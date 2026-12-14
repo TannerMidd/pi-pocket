@@ -1,13 +1,25 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+    chmodSync,
+    existsSync,
+    lstatSync,
+    mkdirSync,
+    mkdtempSync,
+    readFileSync,
+    realpathSync,
+    renameSync,
+    rmSync,
+    writeFileSync,
+} from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { PocketApp } from "../src/server/app.ts";
 import { SessionsDoc } from "../src/server/docs.ts";
 import { createHandler } from "../src/server/http.ts";
+import { WORKTREE_ROOT_MARKER } from "../src/server/worktree-storage.ts";
 import { context, fakeTab, owner, say, scriptedModel, until } from "./helpers.ts";
 
 const gitIn = (cwd: string, ...args: string[]) =>
@@ -27,7 +39,7 @@ function initRepo(dir: string): string {
     gitIn(dir, "config", "core.autocrlf", "false");
     gitIn(dir, "config", "user.email", "test@example.com");
     gitIn(dir, "config", "user.name", "Tester");
-    writeFileSync(join(dir, ".gitignore"), "dist/\n.env\n");
+    writeFileSync(join(dir, ".gitignore"), "dist/\n.env\n*.ignored\n");
     writeFileSync(join(dir, "app.ts"), "export const v = 1;\n");
     gitIn(dir, "add", "-A");
     gitIn(dir, "commit", "-qm", "init");
@@ -40,6 +52,7 @@ async function openTestApp(
     dataDir: string,
     defaultCwd: string,
     graceMs = 25,
+    extra: { worktreesDir?: string } = {},
 ): Promise<PocketApp> {
     const faux = scriptedModel();
     const app = await PocketApp.open({
@@ -48,6 +61,7 @@ async function openTestApp(
         supervised: false,
         browser: null,
         worktreeCompletionGraceMs: graceMs,
+        ...(extra.worktreesDir === undefined ? {} : { worktreesDir: extra.worktreesDir }),
         configureModels: (models) => models.registerNativeProvider(faux.provider),
         log: () => {},
     });
@@ -509,4 +523,590 @@ test("skips dirty, ignored, shared, and final-barrier unarchived/disabled worktr
     app.sessionCleanup.autoWorktreeCleanup.setBeforeRevalidateHookForTest(undefined);
     assert.equal(existsSync(disTree.path), true);
     assert.equal(app.sessionMeta(dis.session)?.worktreeReleased, undefined);
+});
+
+test("durable cancellation prevents revival across re-enable and reopen, allows fresh re-archive, and preserves valid interrupted grace", async (t) => {
+    const base = makeTempDir(t, "pp-5-cancel-");
+    const dataDir = join(base, "data");
+    const repo = initRepo(join(base, "repo"));
+    const app = await openTestApp(t, dataDir, repo, 200);
+
+    const lead = await app.commands.createSession(
+        owner(app),
+        { cwd: repo, title: "Lead" },
+        { model: { provider: "faux", modelId: "faux-1" } },
+    );
+
+    await say(app, lead.id, "ready");
+
+    // 1. Worker A: archived, then receives `team send` and replies while still archived -> never revives on reopen.
+    const followUp = await startFinishedWorker(app, lead.id, "FollowUp", "fu-1", true);
+    const followUpTree = app.sessionMeta(followUp.session)!.worktree!;
+
+    await app.linkedSessions.archive(lead.id, { to: followUp.address, archived: true }, "arch-fu1");
+    await app.linkedSessions.send(
+        lead.id,
+        { to: followUp.address, message: "extra follow-up" },
+        "fu-send-1",
+    );
+    await until(
+        () =>
+            !app.isBusy(followUp.session) && !app.linkedSessions.hasPendingReport(followUp.session),
+        "follow-up worker replied",
+    );
+    assert.equal(app.sessionMeta(followUp.session)?.archived, true);
+    assert.equal(app.sessionMeta(followUp.session)?.worktreeReleaseHandoff, undefined);
+
+    // 2. Worker B: archived while enabled, then owner disables completion cleanup during grace -> never revives.
+    const disabledDuringGrace = await startFinishedWorker(
+        app,
+        lead.id,
+        "DisableGrace",
+        "dg-1",
+        true,
+    );
+    const disabledDuringGraceTree = app.sessionMeta(disabledDuringGrace.session)!.worktree!;
+
+    await app.linkedSessions.archive(
+        lead.id,
+        { to: disabledDuringGrace.address, archived: true },
+        "arch-dg1",
+    );
+    await app.setWorktreeCleanupOnComplete(owner(app), false);
+
+    // 3. Worker C: created while enabled, archived while disabled -> never revives on re-enable + reopen.
+    await app.setWorktreeCleanupOnComplete(owner(app), true);
+    const archivedWhileOff = await startFinishedWorker(app, lead.id, "ArchOff", "ao-1", true);
+    const archivedWhileOffTree = app.sessionMeta(archivedWhileOff.session)!.worktree!;
+
+    await app.setWorktreeCleanupOnComplete(owner(app), false);
+    await app.linkedSessions.archive(
+        lead.id,
+        { to: archivedWhileOff.address, archived: true },
+        "arch-ao1",
+    );
+    assert.equal(app.sessionMeta(archivedWhileOff.session)?.worktreeReleaseHandoff, undefined);
+
+    // 4. Worker D: skipped once due to ignored file -> handoff consumed, never re-arms on restart even if file deleted.
+    await app.setWorktreeCleanupOnComplete(owner(app), true);
+    const skippedOnce = await startFinishedWorker(app, lead.id, "SkipOnce", "so-1", true);
+    const skippedOnceTree = app.sessionMeta(skippedOnce.session)!.worktree!;
+    const skipFile = join(skippedOnceTree.path, "once.ignored");
+
+    writeFileSync(skipFile, "keep\n");
+    await app.close();
+
+    // Reopen with short grace to let Worker D run and consume its handoff, then delete the ignored file.
+    const app2 = await openTestApp(t, dataDir, repo, 25);
+
+    await app2.linkedSessions.archive(
+        lead.id,
+        { to: skippedOnce.address, archived: true },
+        "arch-so1",
+    );
+    await until(
+        () => app2.sessionMeta(skippedOnce.session)?.worktreeReleaseHandoff === undefined,
+        "skipped worker handoff consumed",
+    );
+    assert.equal(existsSync(skippedOnceTree.path), true);
+    rmSync(skipFile);
+
+    // Toggle off -> reopen disabled -> enable -> reopen enabled (exact Astra revival sequence).
+    await app2.setWorktreeCleanupOnComplete(owner(app2), false);
+    await app2.close();
+
+    const reopenedOff = await openTestApp(t, dataDir, repo, 25);
+
+    assert.equal(reopenedOff.config.worktreeCleanupOnComplete, false);
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    await reopenedOff.setWorktreeCleanupOnComplete(owner(reopenedOff), true);
+    await new Promise((resolve) => setTimeout(resolve, 80));
+
+    // Also archive a fresh valid control worker right before close to verify interrupted-grace preservation.
+    const validGrace = await startFinishedWorker(reopenedOff, lead.id, "ValidGrace", "vg-1", true);
+    const validGraceTree = reopenedOff.sessionMeta(validGrace.session)!.worktree!;
+
+    await reopenedOff.linkedSessions.archive(
+        lead.id,
+        { to: validGrace.address, archived: true },
+        "arch-vg1",
+    );
+    await reopenedOff.close();
+
+    const reopenedOn = await openTestApp(t, dataDir, repo, 25);
+
+    // Valid interrupted-grace control releases cleanly.
+    await until(
+        () => reopenedOn.sessionMeta(validGrace.session)?.worktreeReleased?.state === "released",
+        "valid interrupted grace recovered and released",
+    );
+    assert.equal(existsSync(validGraceTree.path), false);
+
+    // None of the 4 cancelled / disabled / skipped workers revived!
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.equal(existsSync(followUpTree.path), true);
+    assert.equal(reopenedOn.sessionMeta(followUp.session)?.worktreeReleased, undefined);
+    assert.equal(existsSync(disabledDuringGraceTree.path), true);
+    assert.equal(reopenedOn.sessionMeta(disabledDuringGrace.session)?.worktreeReleased, undefined);
+    assert.equal(existsSync(archivedWhileOffTree.path), true);
+    assert.equal(reopenedOn.sessionMeta(archivedWhileOff.session)?.worktreeReleased, undefined);
+    assert.equal(existsSync(skippedOnceTree.path), true);
+    assert.equal(reopenedOn.sessionMeta(skippedOnce.session)?.worktreeReleased, undefined);
+
+    // Worker A (follow-up) is NOT permanently disqualified: a fresh explicit archive releases it cleanly!
+    await reopenedOn.linkedSessions.archive(
+        lead.id,
+        { to: followUp.address, archived: true },
+        "arch-fu2",
+    );
+    await until(
+        () => reopenedOn.sessionMeta(followUp.session)?.worktreeReleased?.state === "released",
+        "fresh archive after follow-up released worker cleanly",
+    );
+    assert.equal(existsSync(followUpTree.path), false);
+});
+
+test("in-flight cancellation aborts active checks and post-isolation waits on rapid off/on, team send, and unarchive", async (t) => {
+    const base = makeTempDir(t, "pp-5-inflight-");
+    const dataDir = join(base, "data");
+    const repo = initRepo(join(base, "repo"));
+    const app = await openTestApp(t, dataDir, repo, 15);
+
+    const lead = await app.commands.createSession(
+        owner(app),
+        { cwd: repo, title: "Lead" },
+        { model: { provider: "faux", modelId: "faux-1" } },
+    );
+
+    await say(app, lead.id, "ready");
+
+    // 1. Rapid off -> on toggle while check is held under repo lock -> must reject prior handoff.
+    const toggleWorker = await startFinishedWorker(app, lead.id, "InFlightToggle", "ift-1", true);
+    const toggleTree = app.sessionMeta(toggleWorker.session)!.worktree!;
+    let releaseToggleGate!: () => void;
+    let toggleEntered = false;
+
+    app.sessionCleanup.autoWorktreeCleanup.setBeforeRevalidateHookForTest(async (sessionId) => {
+        if (sessionId === Number(toggleWorker.session)) {
+            toggleEntered = true;
+            await new Promise<void>((resolve) => {
+                releaseToggleGate = resolve;
+            });
+        }
+    });
+
+    await app.linkedSessions.archive(
+        lead.id,
+        { to: toggleWorker.address, archived: true },
+        "arch-ift1",
+    );
+    await until(() => toggleEntered, "toggle worker entered lock");
+    await app.setWorktreeCleanupOnComplete(owner(app), false);
+    await app.setWorktreeCleanupOnComplete(owner(app), true);
+    releaseToggleGate();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.equal(existsSync(toggleTree.path), true);
+    assert.equal(app.sessionMeta(toggleWorker.session)?.worktreeReleased, undefined);
+
+    // 2. `team send` completes while check is held under repo lock -> worker idle again, still must NOT release!
+    const sendWorker = await startFinishedWorker(app, lead.id, "InFlightSend", "ifs-1", true);
+    const sendTree = app.sessionMeta(sendWorker.session)!.worktree!;
+    let releaseSendGate!: () => void;
+    let sendEntered = false;
+
+    app.sessionCleanup.autoWorktreeCleanup.setBeforeRevalidateHookForTest(async (sessionId) => {
+        if (sessionId === Number(sendWorker.session)) {
+            sendEntered = true;
+            await new Promise<void>((resolve) => {
+                releaseSendGate = resolve;
+            });
+        }
+    });
+
+    await app.linkedSessions.archive(
+        lead.id,
+        { to: sendWorker.address, archived: true },
+        "arch-ifs1",
+    );
+    await until(() => sendEntered, "send worker entered lock");
+    await app.linkedSessions.send(
+        lead.id,
+        { to: sendWorker.address, message: "follow up during check" },
+        "ifs-send-1",
+    );
+    await until(
+        () =>
+            !app.isBusy(sendWorker.session) &&
+            !app.linkedSessions.hasPendingReport(sendWorker.session),
+        "in-flight send worker finished and went idle again",
+    );
+    releaseSendGate();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.equal(existsSync(sendTree.path), true);
+    assert.equal(app.sessionMeta(sendWorker.session)?.worktreeReleased, undefined);
+
+    // 3. Post-isolation cancellation (unarchive AFTER `git worktree move` to `.releasing-...`) -> restores exact folder & Git reg!
+    app.sessionCleanup.autoWorktreeCleanup.setBeforeRevalidateHookForTest(undefined);
+    const postIsoWorker = await startFinishedWorker(app, lead.id, "PostIsoCancel", "pic-1", true);
+    const postIsoTree = app.sessionMeta(postIsoWorker.session)!.worktree!;
+    const origIno = lstatSync(postIsoTree.path).ino;
+    let observedIsolatedPath = "";
+
+    app.sessionCleanup.autoWorktreeCleanup.setAfterIsolateHookForTest(
+        async (sessionId, isolatedPath) => {
+            if (sessionId === Number(postIsoWorker.session)) {
+                observedIsolatedPath = isolatedPath;
+                assert.equal(existsSync(isolatedPath), true);
+                assert.equal(existsSync(postIsoTree.path), false);
+                await app.commands.updateSession(postIsoWorker.session, owner(app), {
+                    archived: false,
+                });
+            }
+        },
+    );
+
+    await app.linkedSessions.archive(
+        lead.id,
+        { to: postIsoWorker.address, archived: true },
+        "arch-pic1",
+    );
+    await until(() => observedIsolatedPath !== "", "post-isolation hook ran");
+    await until(
+        () =>
+            existsSync(postIsoTree.path) &&
+            app.sessionMeta(postIsoWorker.session)?.worktreeReleased === undefined,
+        "post-isolation unarchive restored original worktree",
+    );
+    app.sessionCleanup.autoWorktreeCleanup.setAfterIsolateHookForTest(undefined);
+    assert.equal(existsSync(observedIsolatedPath), false);
+    assert.equal(lstatSync(postIsoTree.path).ino, origIno);
+    assert.equal(
+        gitIn(postIsoTree.path, "symbolic-ref", "-q", "HEAD"),
+        `refs/heads/${postIsoTree.branch}`,
+    );
+});
+
+test("late Git races (ignored file after 2nd status and detached commits before/after 2nd status) survive intact with Git registration", async (t) => {
+    const base = makeTempDir(t, "pp-5-race-");
+    const dataDir = join(base, "data");
+    const repo = initRepo(join(base, "repo"));
+    const realGit = execFileSync("which", ["git"], { encoding: "utf8" }).trim();
+    const binDir = join(base, "bin");
+    const stateDir = join(base, "race-state");
+
+    mkdirSync(binDir, { recursive: true });
+    mkdirSync(stateDir, { recursive: true });
+
+    const app = await openTestApp(t, dataDir, repo, 20);
+    const lead = await app.commands.createSession(
+        owner(app),
+        { cwd: repo, title: "Lead" },
+        { model: { provider: "faux", modelId: "faux-1" } },
+    );
+
+    await say(app, lead.id, "ready");
+
+    const wIgnored = await startFinishedWorker(app, lead.id, "RaceIgnored", "ri-1", true);
+    const wDetBefore = await startFinishedWorker(app, lead.id, "RaceDetBefore", "rdb-1", true);
+    const wDetAfter = await startFinishedWorker(app, lead.id, "RaceDetAfter", "rda-1", true);
+
+    const tIgnored = app.sessionMeta(wIgnored.session)!.worktree!;
+    const tDetBefore = app.sessionMeta(wDetBefore.session)!.worktree!;
+    const tDetAfter = app.sessionMeta(wDetAfter.session)!.worktree!;
+    const inoIgnored = lstatSync(tIgnored.path).ino;
+    const inoDetBefore = lstatSync(tDetBefore.path).ino;
+    const inoDetAfter = lstatSync(tDetAfter.path).ino;
+
+    // Private PATH wrapper running real `git` verbatim and injecting the 3 exact timed races.
+    const wrapper = join(binDir, "git");
+
+    writeFileSync(
+        wrapper,
+        `#!/usr/bin/env bash
+set -euo pipefail
+REAL_GIT=${JSON.stringify(realGit)}
+STATE=${JSON.stringify(stateDir)}
+W_IGN=${JSON.stringify(tIgnored.path)}
+W_DB=${JSON.stringify(tDetBefore.path)}
+W_DA=${JSON.stringify(tDetAfter.path)}
+CWD="$(pwd -P)"
+
+is_status=0
+is_symref=0
+for arg in "$@"; do
+    if [ "$arg" = "status" ]; then is_status=1; fi
+    if [ "$arg" = "symbolic-ref" ]; then is_symref=1; fi
+done
+
+set +e
+OUT="$("$REAL_GIT" "$@")"
+RC=$?
+set -e
+
+if [ "$CWD" = "$W_IGN" ] && [ "$is_status" = "1" ]; then
+    n=$(( $(cat "$STATE/ign.cnt" 2>/dev/null || echo 0) + 1 ))
+    echo "$n" > "$STATE/ign.cnt"
+    if [ "$n" = "2" ]; then
+        printf 'late-ignored-proof\\n' > "$W_IGN/proof.ignored"
+        touch "$STATE/ign.injected"
+    fi
+elif [ "$CWD" = "$W_DB" ] && [ "$is_symref" = "1" ]; then
+    n=$(( $(cat "$STATE/db.cnt" 2>/dev/null || echo 0) + 1 ))
+    echo "$n" > "$STATE/db.cnt"
+    if [ "$n" = "2" ]; then
+        "$REAL_GIT" -C "$W_DB" checkout -q --detach HEAD
+        "$REAL_GIT" -C "$W_DB" commit --allow-empty -qm "detached-before-status"
+        "$REAL_GIT" -C "$W_DB" rev-parse HEAD > "$STATE/db.sha"
+    fi
+elif [ "$CWD" = "$W_DA" ] && [ "$is_status" = "1" ]; then
+    n=$(( $(cat "$STATE/da.cnt" 2>/dev/null || echo 0) + 1 ))
+    echo "$n" > "$STATE/da.cnt"
+    if [ "$n" = "2" ]; then
+        "$REAL_GIT" -C "$W_DA" checkout -q --detach HEAD
+        "$REAL_GIT" -C "$W_DA" commit --allow-empty -qm "detached-after-status"
+        "$REAL_GIT" -C "$W_DA" rev-parse HEAD > "$STATE/da.sha"
+    fi
+fi
+
+printf '%s' "$OUT"
+if [ -n "$OUT" ]; then printf '\\n'; fi
+exit "$RC"
+`,
+    );
+    chmodSync(wrapper, 0o755);
+
+    const prevPath = process.env.PATH ?? "";
+
+    process.env.PATH = `${binDir}:${prevPath}`;
+    t.after(() => {
+        process.env.PATH = prevPath;
+    });
+
+    try {
+        await app.linkedSessions.archive(
+            lead.id,
+            { to: wIgnored.address, archived: true },
+            "arch-ri",
+        );
+        await app.linkedSessions.archive(
+            lead.id,
+            { to: wDetBefore.address, archived: true },
+            "arch-rdb",
+        );
+        await app.linkedSessions.archive(
+            lead.id,
+            { to: wDetAfter.address, archived: true },
+            "arch-rda",
+        );
+
+        await until(
+            () =>
+                existsSync(join(stateDir, "ign.injected")) &&
+                existsSync(join(stateDir, "db.sha")) &&
+                existsSync(join(stateDir, "da.sha")),
+            "all 3 timed Git races injected",
+        );
+        await until(
+            () =>
+                app.sessionMeta(wIgnored.session)?.worktreeReleaseHandoff === undefined &&
+                app.sessionMeta(wDetBefore.session)?.worktreeReleaseHandoff === undefined &&
+                app.sessionMeta(wDetAfter.session)?.worktreeReleaseHandoff === undefined,
+            "all 3 release attempts completed and rolled back",
+        );
+    } finally {
+        process.env.PATH = prevPath;
+    }
+
+    const list = gitIn(repo, "worktree", "list", "--porcelain");
+
+    // 1. Late ignored file survived at exact path, inode, file content, and Git registration.
+    assert.equal(existsSync(tIgnored.path), true);
+    assert.equal(lstatSync(tIgnored.path).ino, inoIgnored);
+    assert.equal(
+        readFileSync(join(tIgnored.path, "proof.ignored"), "utf8"),
+        "late-ignored-proof\n",
+    );
+    assert.equal(app.sessionMeta(wIgnored.session)?.worktreeReleased, undefined);
+    assert.equal(app.sessionMeta(wIgnored.session)?.worktree?.path, tIgnored.path);
+    assert.ok(list.includes(`worktree ${tIgnored.path}`));
+
+    // 2. Detached commit before 2nd status survived at exact path, inode, SHA, and Git registration.
+    const dbSha = readFileSync(join(stateDir, "db.sha"), "utf8").trim();
+
+    assert.equal(existsSync(tDetBefore.path), true);
+    assert.equal(lstatSync(tDetBefore.path).ino, inoDetBefore);
+    assert.equal(gitIn(tDetBefore.path, "rev-parse", "HEAD"), dbSha);
+    assert.equal(app.sessionMeta(wDetBefore.session)?.worktreeReleased, undefined);
+    assert.ok(list.includes(`worktree ${tDetBefore.path}`));
+
+    // 3. Detached commit AFTER 2nd status survived reversible isolation + restore with exact SHA and Git registration.
+    const daSha = readFileSync(join(stateDir, "da.sha"), "utf8").trim();
+
+    assert.equal(existsSync(tDetAfter.path), true);
+    assert.equal(lstatSync(tDetAfter.path).ino, inoDetAfter);
+    assert.equal(gitIn(tDetAfter.path, "rev-parse", "HEAD"), daSha);
+    assert.equal(app.sessionMeta(wDetAfter.session)?.worktreeReleased, undefined);
+    assert.ok(list.includes(`worktree ${tDetAfter.path}`));
+});
+
+test("crash recovery handles interrupted isolation, reoccupied original path, offline or tampered external root, and verified post-remove finalization", async (t) => {
+    const base = makeTempDir(t, "pp-5-recov-");
+    const dataDir = join(base, "data");
+    const repo = initRepo(join(base, "repo"));
+    const overrideParent = join(base, "ext-drive");
+
+    mkdirSync(overrideParent, { recursive: true });
+    const app = await openTestApp(t, dataDir, repo, 500, { worktreesDir: overrideParent });
+    const lead = await app.commands.createSession(
+        owner(app),
+        { cwd: repo, title: "Lead" },
+        { model: { provider: "faux", modelId: "faux-1" } },
+    );
+
+    await say(app, lead.id, "ready");
+
+    // 1. Interrupted while isolated with an ignored file -> restored cleanly with exact inode & Git registration.
+    const wRestore = await startFinishedWorker(app, lead.id, "RecovRestore", "rr-1", true);
+    const tRestore = app.sessionMeta(wRestore.session)!.worktree!;
+    const restoreIno = lstatSync(tRestore.path).ino;
+    const restoreProof = app.managedStorage.captureWorktree(tRestore.path);
+    const restoreIso = join(dirname(tRestore.path), `.releasing-${basename(tRestore.path)}-111111`);
+
+    assert.equal(restoreProof.state, "verified");
+    writeFileSync(join(tRestore.path, "survive.ignored"), "keep-through-crash\n");
+    gitIn(repo, "worktree", "move", tRestore.path, restoreIso);
+
+    // 2. Original path reoccupied while isolated -> NEVER overwrites occupant, preserves both fail-closed.
+    const wReocc = await startFinishedWorker(app, lead.id, "RecovReocc", "ro-1", true);
+    const tReocc = app.sessionMeta(wReocc.session)!.worktree!;
+    const reoccProof = app.managedStorage.captureWorktree(tReocc.path);
+    const reoccIso = join(dirname(tReocc.path), `.releasing-${basename(tReocc.path)}-222222`);
+
+    assert.equal(reoccProof.state, "verified");
+    gitIn(repo, "worktree", "move", tReocc.path, reoccIso);
+    mkdirSync(tReocc.path, { mode: 0o700 });
+    writeFileSync(join(tReocc.path, "occupant.txt"), "do-not-overwrite\n");
+
+    // 3. Interrupted after `git worktree remove` on verified root -> finalizes released without falling back to source.
+    const wGone = await startFinishedWorker(app, lead.id, "RecovGone", "rg-1", true);
+    const tGone = app.sessionMeta(wGone.session)!.worktree!;
+    const goneProof = app.managedStorage.captureWorktree(tGone.path);
+    const goneIso = join(dirname(tGone.path), `.releasing-${basename(tGone.path)}-333333`);
+
+    assert.equal(goneProof.state, "verified");
+    gitIn(repo, "worktree", "move", tGone.path, goneIso);
+    gitIn(repo, "worktree", "remove", goneIso);
+
+    // 4. External root goes offline / marker tampered -> NEVER treats absence as released!
+    const wOffline = await startFinishedWorker(app, lead.id, "RecovOffline", "rof-1", true);
+    const tOffline = app.sessionMeta(wOffline.session)!.worktree!;
+    const offlineProof = app.managedStorage.captureWorktree(tOffline.path);
+    const offlineIso = join(dirname(tOffline.path), `.releasing-${basename(tOffline.path)}-444444`);
+    const extRoot = dirname(tOffline.path);
+
+    assert.equal(offlineProof.state, "verified");
+    assert.equal(offlineProof.version, 2);
+
+    await app.harness.commit(async (tx) => {
+        const items = (await tx.doc(SessionsDoc)).items;
+
+        items[String(wRestore.session)]!.archived = true;
+        items[String(wRestore.session)]!.worktreeReleased = {
+            branch: tRestore.branch,
+            source: tRestore.source,
+            at: app.now(),
+            state: "releasing",
+            isolatedPath: restoreIso,
+            proof: restoreProof,
+            handoffToken: "tok-restore",
+        };
+        items[String(wReocc.session)]!.archived = true;
+        items[String(wReocc.session)]!.worktreeReleased = {
+            branch: tReocc.branch,
+            source: tReocc.source,
+            at: app.now(),
+            state: "releasing",
+            isolatedPath: reoccIso,
+            proof: reoccProof,
+            handoffToken: "tok-reocc",
+        };
+        items[String(wGone.session)]!.archived = true;
+        items[String(wGone.session)]!.worktreeReleased = {
+            branch: tGone.branch,
+            source: tGone.source,
+            at: app.now(),
+            state: "releasing",
+            isolatedPath: goneIso,
+            proof: goneProof,
+            handoffToken: "tok-gone",
+        };
+        items[String(wOffline.session)]!.archived = true;
+        items[String(wOffline.session)]!.worktreeReleased = {
+            branch: tOffline.branch,
+            source: tOffline.source,
+            at: app.now(),
+            state: "releasing",
+            isolatedPath: offlineIso,
+            proof: offlineProof,
+            handoffToken: "tok-offline",
+        };
+    }, context);
+    await app.close();
+
+    // First reopen with the external root OFFLINE (parked aside): NOTHING on it may be finalized as `released`!
+    const parkedRoot = `${extRoot}.offline`;
+
+    renameSync(extRoot, parkedRoot);
+    const offlineApp = await openTestApp(t, dataDir, repo, 500, { worktreesDir: overrideParent });
+
+    assert.equal(offlineApp.sessionMeta(wGone.session)?.worktreeReleased?.state, "releasing");
+    assert.notEqual(offlineApp.sessionMeta(wGone.session)?.worktree, undefined);
+    assert.equal(offlineApp.sessionMeta(wOffline.session)?.worktreeReleased?.state, "releasing");
+    assert.notEqual(offlineApp.sessionMeta(wOffline.session)?.worktree, undefined);
+    await offlineApp.close();
+
+    // Bring root back, tamper its marker -> STILL refuses to finalize or move anything!
+    renameSync(parkedRoot, extRoot);
+    const markerPath = join(extRoot, WORKTREE_ROOT_MARKER);
+    const originalMarker = readFileSync(markerPath, "utf8");
+
+    writeFileSync(markerPath, JSON.stringify({ version: 1, token: "tampered" }));
+    const tamperedApp = await openTestApp(t, dataDir, repo, 500, { worktreesDir: overrideParent });
+
+    assert.equal(tamperedApp.sessionMeta(wGone.session)?.worktreeReleased?.state, "releasing");
+    assert.equal(tamperedApp.sessionMeta(wRestore.session)?.worktreeReleased?.state, "releasing");
+    assert.equal(existsSync(restoreIso), true);
+    await tamperedApp.close();
+
+    // Restore exact valid marker -> now recovery runs cleanly against the verified root!
+    writeFileSync(markerPath, originalMarker);
+    const recovered = await openTestApp(t, dataDir, repo, 500, { worktreesDir: overrideParent });
+
+    // 1. Restored worktree is back at original path with exact inode, ignored file, and Git registration.
+    assert.equal(existsSync(tRestore.path), true);
+    assert.equal(existsSync(restoreIso), false);
+    assert.equal(lstatSync(tRestore.path).ino, restoreIno);
+    assert.equal(
+        readFileSync(join(tRestore.path, "survive.ignored"), "utf8"),
+        "keep-through-crash\n",
+    );
+    assert.equal(recovered.sessionMeta(wRestore.session)?.worktreeReleased, undefined);
+    assert.equal(
+        gitIn(tRestore.path, "symbolic-ref", "-q", "HEAD"),
+        `refs/heads/${tRestore.branch}`,
+    );
+
+    // 2. Reoccupied original path was NOT overwritten; isolated folder preserved; session stays fail-closed.
+    assert.equal(readFileSync(join(tReocc.path, "occupant.txt"), "utf8"), "do-not-overwrite\n");
+    assert.equal(existsSync(reoccIso), true);
+    assert.equal(recovered.sessionMeta(wReocc.session)?.worktreeReleased?.state, "releasing");
+
+    // 3. Verified post-remove finalized as `released` without falling back to `worktree.source`.
+    assert.equal(recovered.sessionMeta(wGone.session)?.worktree, undefined);
+    assert.equal(recovered.sessionMeta(wGone.session)?.worktreeReleased?.state, "released");
+    assert.notEqual(recovered.cwdOf(wGone.session), tGone.source);
+
+    // 4. Intact un-moved worktree cleared `releasing` and stayed intact.
+    assert.equal(existsSync(tOffline.path), true);
+    assert.equal(recovered.sessionMeta(wOffline.session)?.worktreeReleased, undefined);
 });
