@@ -367,7 +367,7 @@ export function TurnRecovery({ kind, errorText = "" }) {
                 disabled=${working}
                 onClick=${() => void run(() => actions.submit("Continue", [], "followUp"))}
             >
-                Continue
+                Continue <${Icon} name="chevron" size=${14} />
             </button>
         </div>`;
     }

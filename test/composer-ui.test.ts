@@ -276,6 +276,24 @@ test("the landscape keyboard leaves commands and Send reachable", real, async ()
                 `)) === "true",
             "the active command in the named list",
         );
+        // An approval can leave just one row at the same window size, before any further keystroke.
+        await page.setViewport(landscape(390));
+        await page.press("ArrowDown");
+        const kept = await page.evaluate(`
+            await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+            const chat = document.querySelector(".pane > .scroller");
+            const box = document.activeElement;
+            const selected = document.getElementById(box.getAttribute("aria-activedescendant"));
+            chat.dataset.approval = "pending";
+            await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+            const r = selected.getBoundingClientRect();
+            const visible = [1, r.height - 1].every(dy =>
+                selected.contains(document.elementFromPoint(r.x + r.width / 2, r.top + dy)));
+            delete chat.dataset.approval;
+            return String(visible && document.activeElement === box);
+        `);
+
+        assert.equal(kept, "true", "the approval must not hide the selected command");
         await page.setViewport(landscape(170));
         await until(
             async () =>

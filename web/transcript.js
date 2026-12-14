@@ -1816,10 +1816,15 @@ export function Transcript() {
                 entries.length === 0 &&
                 !view.live.busy &&
                 html`<div class="empty hint">
-                    <div class="pi">π</div>
-                    <p>
-                        ${conversation.kind === "subagent" ? "No messages yet." : "Pi works in this session’s folder."}
-                    </p>
+                    <div class="pi" aria-hidden="true">π</div>
+                    ${
+                        conversation.kind === "subagent"
+                            ? html`<p>No messages yet.</p>`
+                            : html`
+                        <h2>What should we work on?</h2>
+                        <p>Pi works in this session’s folder.</p>
+                    `
+                    }
                 </div>`
             }
             <${Items}
