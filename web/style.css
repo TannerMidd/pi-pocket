@@ -19023,7 +19023,8 @@ textarea.notes {
         opacity: 1;
         transition:
             grid-template-rows 200ms var(--ease-out),
-            opacity 160ms var(--ease-out);
+            opacity 160ms var(--ease-out),
+            visibility 160ms;
     }
 
     .people-fold-clip {
@@ -19036,6 +19037,8 @@ textarea.notes {
     .people-fold:not(.open) > .people-fold-turns:not(.on) {
         grid-template-rows: 0fr;
         opacity: 0;
+        visibility: hidden;
+        interactivity: inert;
         pointer-events: none;
     }
 
@@ -19142,6 +19145,8 @@ textarea.notes {
     .people-sheet .people-fold:not(.open) > .people-fold-turns:not(.on) {
         grid-template-rows: 1fr;
         opacity: 1;
+        visibility: visible;
+        interactivity: auto;
         pointer-events: auto;
     }
     .people-sheet .people-fold .people-roster {
@@ -29155,7 +29160,8 @@ pre.gallery-code {
 :root[data-motion="fluid"] .people-fold-slot {
     transition:
         grid-template-rows 250ms var(--ease-glide),
-        opacity 180ms var(--ease-glide);
+        opacity 180ms var(--ease-glide),
+        visibility 180ms;
 }
 
 :root[data-motion="fluid"] .slide-x {
