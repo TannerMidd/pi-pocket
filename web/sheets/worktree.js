@@ -1,22 +1,46 @@
-import { useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import { actions, attempt, closeSheet, notify, store } from "../store.js";
 import { html, Sheet, shortPath, Spinner, Switch } from "../ui.js";
 
+const readWorktreeSetting = (server, key) => server?.[key] !== false;
+
 function OwnerWorktreeSettings({ grouped }) {
     const { server } = store.state;
-    const worktreesEnabled = server?.worktreesEnabled !== false;
-    const cleanupOnComplete = server?.worktreeCleanupOnComplete !== false;
+    const worktreesEnabled = readWorktreeSetting(server, "worktreesEnabled");
+    const cleanupOnComplete = readWorktreeSetting(server, "worktreeCleanupOnComplete");
     const [saving, setSaving] = useState({
         worktreesEnabled: false,
         worktreeCleanupOnComplete: false,
     });
     const [error, setError] = useState(null);
+    const alive = useRef(true);
+    const savingRef = useRef({
+        worktreesEnabled: false,
+        worktreeCleanupOnComplete: false,
+    });
+
+    useEffect(() => {
+        alive.current = true;
+
+        return () => {
+            alive.current = false;
+        };
+    }, []);
 
     const save = async (key, next) => {
-        if (saving[key]) {
+        if (savingRef.current[key]) {
             return;
         }
 
+        const before = readWorktreeSetting(store.state.server, key);
+        let liveUpdated = false;
+        const stop = store.subscribe((state) => {
+            if (readWorktreeSetting(state.server, key) !== before) {
+                liveUpdated = true;
+            }
+        });
+
+        savingRef.current[key] = true;
         setSaving((was) => ({ ...was, [key]: true }));
         setError(null);
 
@@ -27,13 +51,23 @@ function OwnerWorktreeSettings({ grouped }) {
                 await actions.setWorktreeCleanupOnComplete(next);
             }
 
-            store.set((state) => ({
-                server: state.server ? { ...state.server, [key]: next } : state.server,
-            }));
+            // Keep live broadcasts authoritative; only fall back to the ack when it arrives before its broadcast.
+            if (!liveUpdated) {
+                store.set((state) => ({
+                    server: state.server ? { ...state.server, [key]: next } : state.server,
+                }));
+            }
         } catch (failure) {
-            setError(failure?.message ?? "Could not save the worktree setting.");
+            if (alive.current) {
+                setError(failure?.message ?? "Could not save the worktree setting.");
+            }
         } finally {
-            setSaving((was) => ({ ...was, [key]: false }));
+            stop();
+            savingRef.current[key] = false;
+
+            if (alive.current) {
+                setSaving((was) => ({ ...was, [key]: false }));
+            }
         }
     };
 
