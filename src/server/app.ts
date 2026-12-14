@@ -7,7 +7,11 @@
  * `alerts.ts`, provider sign-ins in `providers.ts`, and each conversation's shared live view in `room.ts`.
  */
 import { type ManagedFolderProof, ManagedStorage } from "./managed-storage.ts";
-import { WORKTREES_DISABLED_MESSAGE } from "./worktree-storage.ts";
+import {
+    WORKTREES_DISABLED_MESSAGE,
+    WorktreeSpaceLedger,
+    type WorktreeStorageFsOps,
+} from "./worktree-storage.ts";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { cpus, homedir, loadavg } from "node:os";
@@ -459,6 +463,8 @@ export interface OpenOptions {
     limits?: Partial<LimitTuning>;
     /** Tests inject a fetch for on-demand subscription usage refreshes (`usage.ts`). */
     usageFetch?: typeof fetch;
+    /** Tests inject filesystem/space probes for drive-aware worktree placement and preview. */
+    worktreeFsOps?: WorktreeStorageFsOps;
     /** The clock durable work runs by, such as scheduled messages. Tests move it ahead. */
     now?: () => number;
     /** How often to look whether the clock jumped ahead, in milliseconds (`watchClock`). Tests make it short. */
@@ -489,6 +495,8 @@ export class PocketApp {
     readonly managedStorage: ManagedStorage;
     readonly defaultCwd: string;
     readonly worktreesDir: string | undefined;
+    readonly worktreeSpaceLedger = new WorktreeSpaceLedger();
+    readonly worktreeFsOps: WorktreeStorageFsOps | undefined;
     readonly supervised: boolean;
     readonly startedAt = Date.now();
     readonly #code = serverBuild();
@@ -714,9 +722,15 @@ export class PocketApp {
         this.#clockCheckMs = options.clockCheckMs ?? 30_000;
         this.dataDir = options.dataDir;
         this.defaultCwd = options.defaultCwd;
-        this.worktreesDir = options.worktreesDir?.trim()
-            ? resolve(options.worktreesDir.trim())
-            : undefined;
+        const rawWorktreesDir = options.worktreesDir?.trim();
+
+        this.worktreesDir =
+            rawWorktreesDir === undefined || rawWorktreesDir === ""
+                ? undefined
+                : workspaceScheme(rawWorktreesDir) !== undefined || rawWorktreesDir.includes("\0")
+                  ? rawWorktreesDir
+                  : resolve(rawWorktreesDir);
+        this.worktreeFsOps = options.worktreeFsOps;
         this.supervised = options.supervised;
         this.updates = new Updates({
             appRoot: this.#appRoot,

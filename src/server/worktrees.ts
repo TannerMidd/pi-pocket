@@ -762,9 +762,23 @@ export async function createWorktree(
     folder: string,
     label: string,
     guard?: {
-        root(): void;
+        root?(): void;
         /** Synchronous recheck inside the per-repo lock right before creating folders or running `git worktree add`. */
         beforeAdd?(tree: Worktree): void;
+        /**
+         * Gate inside the per-repo lock before root creation, pending record, or `git worktree add`.
+         * Returns the verified destination root and an optional reservation release held through file copies.
+         */
+        prepareAdd?(context: {
+            root: string;
+            gitDir: string;
+            head: string;
+            name: string;
+            worktree: Worktree;
+            prepared: boolean;
+        }):
+            | Promise<{ folder: string; release?: () => void }>
+            | { folder: string; release?: () => void };
         /** Before git makes it: a record that a crash in between leaves for the next start. */
         adding?(tree: Worktree): void;
         created(tree: Worktree): void;
@@ -798,25 +812,60 @@ export async function createWorktree(
     // branch. `stash apply` and the file copies still run in parallel, under the read gate, so `worktree remove` and
     // `branch -D` (which rewrite `.git/config`) cannot interleave with them. A lock race (another program's git)
     // gets one retry.
-    const addArgs = ["worktree", "add", "-b", worktree.branch, worktree.path, head];
     let prepared = false;
+    let addAttempted = false;
     let added = false;
+    let releaseReservation: (() => void) | undefined;
+
+    const releaseNow = (): void => {
+        const fn = releaseReservation;
+
+        releaseReservation = undefined;
+        fn?.();
+    };
 
     const add = async (): Promise<void> => {
         guard?.beforeAdd?.(worktree);
+
+        if (guard?.prepareAdd !== undefined) {
+            releaseNow();
+            const prep = await guard.prepareAdd({
+                root,
+                gitDir,
+                head,
+                name,
+                worktree,
+                prepared,
+            });
+
+            releaseReservation = prep.release;
+
+            if (!prepared) {
+                worktree.path = join(prep.folder, name);
+            } else if (dirname(worktree.path) !== prep.folder) {
+                throw new HttpError(
+                    409,
+                    "The worktree destination changed while retrying creation. Try again.",
+                );
+            }
+        }
 
         if (!prepared) {
             if (guard === undefined) {
                 mkdirSync(folder, { recursive: true });
             } else {
-                guard.root();
+                if (guard.prepareAdd === undefined) {
+                    guard.root?.();
+                }
+
                 guard.adding?.(worktree);
             }
 
             prepared = true;
         }
 
-        await git(root, addArgs);
+        addAttempted = true;
+        await git(root, ["worktree", "add", "-b", worktree.branch, worktree.path, head]);
         added = true;
         guard?.created(worktree);
     };
@@ -829,6 +878,9 @@ export async function createWorktree(
                 throw error;
             }
 
+            // Release the first attempt's reservation before waiting on the retry lock so retries
+            // never double-reserve and always recheck live policy, destination, and free space.
+            releaseNow();
             await withRepoLock(gitDir, async () => {
                 await dropNewBranch(root, worktree.branch, head);
                 await add();
@@ -847,9 +899,11 @@ export async function createWorktree(
     } catch (error) {
         if (!added) {
             // Git can make the branch and then fail: that branch, still where it started, goes too.
-            await withRepoLock(gitDir, () => dropNewBranch(root, worktree.branch, head)).catch(
-                () => undefined,
-            );
+            if (addAttempted) {
+                await withRepoLock(gitDir, () => dropNewBranch(root, worktree.branch, head)).catch(
+                    () => undefined,
+                );
+            }
 
             throw error;
         }
@@ -859,6 +913,8 @@ export async function createWorktree(
         );
 
         throw new HttpError(500, `The worktree could not be set up: ${describe(error)}`);
+    } finally {
+        releaseNow();
     }
 }
 

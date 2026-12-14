@@ -36,6 +36,7 @@ import { PlanDoc, type Schedule, SessionsDoc, SubagentsDoc } from "./docs.ts";
 import { ATTACHMENTS_HEADING, NOTE_ENTRY } from "./entry-format.ts";
 import { describe, HttpError, optionalText } from "./errors.ts";
 import { type Attachment, checkedUploads, uploadInput } from "./upload-references.ts";
+import type { WorktreePreviewView } from "./worktree-storage.ts";
 import type { Worktree } from "./worktrees.ts";
 import { forModel, issuedModelImage } from "./model-images.ts";
 import { homePath } from "./paths.ts";
@@ -152,16 +153,31 @@ export class Commands {
     }
 
     /**
-     * Run `create` with the folder a new session works in: `cwd`, or with `isolated` the matching folder in a new git
-     * worktree of its own, discarded when `create` fails (`SessionCommands.inPlace`).
+     * Run `create` with the folder a new session works in: `cwd` itself, or, when `isolated`, the matching folder in a
+     * new git worktree of its own, discarded when `create` fails (`SessionCommands.inPlace`).
      */
     inPlace<T>(
         cwd: string,
         isolated: boolean,
         label: string,
         create: (place: Place) => Promise<T>,
+        options?: { isOwner?: boolean },
     ): Promise<T> {
-        return this.#sessions.inPlace(cwd, isolated, label, create);
+        return this.#sessions.inPlace(cwd, isolated, label, create, options);
+    }
+
+    /** Strictly read-only worktree placement and capacity preview for a new session folder. */
+    previewWorktree(user: User, cwd?: string, signal?: AbortSignal): Promise<WorktreePreviewView> {
+        return this.#sessions.previewWorktree(user, cwd, signal);
+    }
+
+    /** Strictly read-only worktree placement and capacity preview for forking or resending a session. */
+    previewConversationWorktree(
+        id: ConversationId,
+        user: User,
+        signal?: AbortSignal,
+    ): Promise<WorktreePreviewView> {
+        return this.#sessions.previewConversationWorktree(id, user, signal);
     }
 
     /** Continue one of Pi's sessions from the terminal here (`pi-sessions.ts`). */

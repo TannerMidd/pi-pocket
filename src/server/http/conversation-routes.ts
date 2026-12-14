@@ -391,6 +391,18 @@ export async function conversationRoutes(
         return json(response, 200, { ok: true });
     }
 
+    if (third === "worktree-preview" && fourth === undefined && method === "GET") {
+        const gone = new AbortController();
+
+        response.on("close", () => gone.abort());
+
+        return json(
+            response,
+            200,
+            await app.commands.previewConversationWorktree(id, user, gone.signal),
+        );
+    }
+
     if (third === "worktree" && method === "POST") {
         const body = await readJson<{ remove?: unknown; force?: unknown }>(request);
 

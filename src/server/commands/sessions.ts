@@ -8,11 +8,12 @@ import {
     mkdirSync,
     readdirSync,
     readFileSync,
+    realpathSync,
     renameSync,
     rmSync,
     writeFileSync,
 } from "node:fs";
-import { basename, join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { clampThinkingLevel, type ModelThinkingLevel } from "@earendil-works/pi-ai";
 import {
@@ -27,11 +28,27 @@ import { liveBackgroundTaskState } from "../background.ts";
 import type { User } from "../config.ts";
 import { DeletedDoc, SessionsDoc } from "../docs.ts";
 import { describe, HttpError, optionalText } from "../errors.ts";
-import { homePath } from "../paths.ts";
+import { isPrivateManagedWorktreePath } from "../file-policy.ts";
+import { expandHome, homePath } from "../paths.ts";
 import { writePiSession } from "../pi-sessions.ts";
 import { globalModelSettings, projectModelDefault, rememberedLevel } from "../project-model.ts";
 import { canonicalOrResolved } from "../worktree-inventory.ts";
-import { pendingWorktreeStem } from "../worktree-storage.ts";
+import {
+    estimateWorktreeBytes,
+    formatWorktreePreviewForClient,
+    pendingWorktreeStem,
+    type PlacementBlockCode,
+    previewWorktreePlacement,
+    readVolumeInfo,
+    requiredHeadroomBytes,
+    resolveWorktreeProject,
+    safeWorktreeReason,
+    selectWorktreeRoot,
+    WORKTREES_DISABLED_MESSAGE,
+    worktreeErrorStatus,
+    type WorktreePreviewView,
+    type WorktreeRootMode,
+} from "../worktree-storage.ts";
 import {
     createWorktree,
     discardHalfMade,
@@ -114,6 +131,19 @@ export class SessionCommands {
             throw new HttpError(400, "Remote workspaces do not support worktrees.");
         }
 
+        if (
+            request.worktree === true &&
+            !remote &&
+            user.role !== "owner" &&
+            isPrivateManagedWorktreePath(resolve(expandHome(requested.trim() || "~")), {
+                canonicalDataDir: app.canonicalDataDir,
+                managedStorage: app.managedStorage,
+                worktreesDir: app.worktreesDir,
+            })
+        ) {
+            throw new HttpError(403, "That folder is private to the owner.");
+        }
+
         const folder = await app.resolveCwd(requested);
         const now = Date.now();
 
@@ -162,6 +192,7 @@ export class SessionCommands {
 
                 return { id: conversation.id };
             },
+            { isOwner: user.role === "owner" },
         );
     }
 
@@ -228,14 +259,211 @@ export class SessionCommands {
 
     #requireWorktreeCreationAllowed(): void {
         this.#app.requireWorktreesEnabled();
+    }
 
-        // Stage 3A gate: never silently create in `<dataDir>/worktrees` while a launch override is configured.
-        if (this.#app.worktreesDir !== undefined) {
-            throw new HttpError(
-                409,
-                "Worktree directory override (--worktrees / PI_POCKET_WORKTREES_DIR) is not active for creation yet; refusing to create a worktree in the default data folder.",
+    #placementError(
+        code: PlacementBlockCode,
+        isOwner: boolean,
+        detail?: string,
+        inFlightReservedBytes?: number,
+    ): HttpError {
+        if (detail !== undefined && code !== "not-git-repo" && code !== "no-commits") {
+            this.#app.log(`worktree placement refused (${code}): ${detail}`);
+        }
+
+        return new HttpError(
+            worktreeErrorStatus(code),
+            safeWorktreeReason(code, { isOwner, inFlightReservedBytes }),
+        );
+    }
+
+    #isSelectedRootPinnedOk(mode: WorktreeRootMode, rootPath: string, exists: boolean): boolean {
+        const storage = this.#app.managedStorage;
+        const defaultRoot = join(storage.canonicalDataDir, "worktrees");
+
+        if (mode === "data-dir" || rootPath === defaultRoot) {
+            try {
+                return storage.root("worktrees") === defaultRoot;
+            } catch {
+                return false;
+            }
+        }
+
+        if (!exists) {
+            return true;
+        }
+
+        return (
+            storage.worktreeRoots().find((entry) => entry.path === rootPath)?.state === "verified"
+        );
+    }
+
+    /** Strictly read-only worktree placement and capacity preview for a new session folder. */
+    async previewWorktree(
+        user: User,
+        cwd?: string,
+        signal?: AbortSignal,
+    ): Promise<WorktreePreviewView> {
+        const app = this.#app;
+
+        app.requireSteer(user);
+
+        if (user.sessions !== undefined) {
+            throw new HttpError(403, "You were invited to one session and cannot start new ones.");
+        }
+
+        const given = optionalText(cwd, "cwd")?.trim();
+        const requested = given === undefined || given === "" ? app.defaultCwd : given;
+
+        if (requested.includes("\0")) {
+            throw new HttpError(400, "cwd must be a valid folder path.");
+        }
+
+        app.requireWorkspaceOwner(user, requested);
+        const isOwner = user.role === "owner";
+
+        if (!app.config.worktreesEnabled) {
+            return formatWorktreePreviewForClient(
+                {
+                    ok: false,
+                    status: "disabled",
+                    code: "worktrees-disabled",
+                    reason: WORKTREES_DISABLED_MESSAGE,
+                },
+                { isOwner, formatOwnerPath: homePath },
             );
         }
+
+        if (app.workspaceScheme(requested) !== undefined) {
+            return formatWorktreePreviewForClient(
+                {
+                    ok: false,
+                    status: "remote",
+                    code: "remote-workspace",
+                },
+                { isOwner, formatOwnerPath: homePath },
+            );
+        }
+
+        const privateCheck = isOwner
+            ? undefined
+            : {
+                  canonicalDataDir: app.canonicalDataDir,
+                  managedStorage: app.managedStorage,
+                  worktreesDir: app.worktreesDir,
+              };
+
+        if (
+            privateCheck !== undefined &&
+            isPrivateManagedWorktreePath(resolve(expandHome(requested)), privateCheck)
+        ) {
+            throw new HttpError(403, "That folder is private to the owner.");
+        }
+
+        const folder = app.workspace.checkDirectory(requested);
+
+        if (privateCheck !== undefined && isPrivateManagedWorktreePath(folder, privateCheck)) {
+            throw new HttpError(403, "That folder is private to the owner.");
+        }
+
+        return this.#previewFolder(folder, isOwner, signal);
+    }
+
+    /** Strictly read-only worktree placement and capacity preview for forking or resending a session. */
+    async previewConversationWorktree(
+        id: ConversationId,
+        user: User,
+        signal?: AbortSignal,
+    ): Promise<WorktreePreviewView> {
+        const app = this.#app;
+
+        app.requireSee(user, id);
+        app.requireSteer(user);
+
+        if (user.sessions !== undefined) {
+            throw new HttpError(403, "You were invited to one session and cannot start new ones.");
+        }
+
+        const meta = app.sessionMeta(id);
+
+        if (meta === undefined) {
+            throw new HttpError(400, "Only sessions can be forked");
+        }
+
+        const source = await app.agentState(id);
+        const sourceCwd = source?.cwd ?? meta.cwd;
+
+        app.requireWorkspaceOwner(user, sourceCwd);
+
+        if (meta.pip !== undefined) {
+            throw new HttpError(400, "PiP's conversation cannot be forked. Start fresh instead.");
+        }
+
+        const isOwner = user.role === "owner";
+
+        if (!app.config.worktreesEnabled) {
+            return formatWorktreePreviewForClient(
+                {
+                    ok: false,
+                    status: "disabled",
+                    code: "worktrees-disabled",
+                    reason: WORKTREES_DISABLED_MESSAGE,
+                },
+                { isOwner, formatOwnerPath: homePath },
+            );
+        }
+
+        if (app.workspaceScheme(sourceCwd) !== undefined || app.isIsolatedConversation(id)) {
+            return formatWorktreePreviewForClient(
+                {
+                    ok: false,
+                    status: "remote",
+                    code: "remote-workspace",
+                },
+                { isOwner, formatOwnerPath: homePath },
+            );
+        }
+
+        return this.#previewFolder(sourceCwd, isOwner, signal);
+    }
+
+    async #previewFolder(
+        folder: string,
+        isOwner: boolean,
+        signal?: AbortSignal,
+    ): Promise<WorktreePreviewView> {
+        const app = this.#app;
+        const raw = await previewWorktreePlacement({
+            cwd: folder,
+            dataDir: app.canonicalDataDir,
+            worktreesEnabled: app.config.worktreesEnabled,
+            overrideDir: app.worktreesDir,
+            registry: app.managedStorage.worktreeRootRegistry(),
+            allowCreateExternalRoot: isOwner,
+            ledger: app.worktreeSpaceLedger,
+            fsOps: app.worktreeFsOps,
+            ...(signal === undefined ? {} : { estimateOptions: { signal } }),
+        });
+
+        if (
+            raw.placement !== undefined &&
+            !this.#isSelectedRootPinnedOk(
+                raw.placement.mode,
+                raw.placement.rootPath,
+                raw.placement.exists,
+            )
+        ) {
+            return formatWorktreePreviewForClient(
+                {
+                    ok: false,
+                    status: "blocked",
+                    code: "untrusted-existing-root",
+                },
+                { isOwner, formatOwnerPath: homePath },
+            );
+        }
+
+        return formatWorktreePreviewForClient(raw, { isOwner, formatOwnerPath: homePath });
     }
 
     /**
@@ -247,6 +475,7 @@ export class SessionCommands {
         isolated: boolean,
         label: string,
         create: (place: Place) => Promise<T>,
+        options: { isOwner?: boolean } = {},
     ): Promise<T> {
         // A session made in a worktree while it is removed would work in a folder that is gone, and a worktree made from
         // one would run git there.
@@ -275,7 +504,70 @@ export class SessionCommands {
         // Central server-side policy check before any git snapshot, folder creation, or pending record.
         this.#requireWorktreeCreationAllowed();
 
-        const storage = this.#app.managedStorage;
+        const app = this.#app;
+        const isOwner = options.isOwner === true;
+
+        if (app.workspaceScheme(cwd) !== undefined) {
+            throw new HttpError(400, "Remote workspaces do not support worktrees.");
+        }
+
+        const storage = app.managedStorage;
+        const defaultRoot = join(app.canonicalDataDir, "worktrees");
+
+        // Pre-flight check before `snapshotSource` (`git stash create`) so blocked/low-space requests
+        // never create Git objects, directories, pending records, or branches.
+        const preResolved = await resolveWorktreeProject(cwd);
+
+        if (!preResolved.ok) {
+            throw this.#placementError(preResolved.code, isOwner, preResolved.reason);
+        }
+
+        const preSelection = selectWorktreeRoot({
+            dataDir: app.canonicalDataDir,
+            project: preResolved.project,
+            overrideDir: app.worktreesDir,
+            registry: storage.worktreeRootRegistry(),
+            allowCreateExternalRoot: isOwner,
+            fsOps: app.worktreeFsOps,
+        });
+
+        if (!preSelection.ok) {
+            throw this.#placementError(preSelection.code, isOwner, preSelection.reason);
+        }
+
+        if (
+            !this.#isSelectedRootPinnedOk(
+                preSelection.mode,
+                preSelection.rootPath,
+                preSelection.exists,
+            )
+        ) {
+            throw this.#placementError(
+                "untrusted-existing-root",
+                isOwner,
+                "Managed worktree root pin verification failed.",
+            );
+        }
+
+        let preEstimate;
+
+        try {
+            preEstimate = await estimateWorktreeBytes(preResolved.project, {
+                allocUnit: preSelection.volume.allocUnit,
+            });
+        } catch (error) {
+            throw this.#placementError("estimate-failed", isOwner, describe(error));
+        }
+
+        const preReserved = app.worktreeSpaceLedger.reservedBytes(preSelection.volume.volumeKey);
+        const preRequired =
+            preEstimate.estimatedBytes + requiredHeadroomBytes(preEstimate.estimatedBytes);
+        const preEffective = Math.max(0, preSelection.volume.availableBytes - preReserved);
+
+        if (preEffective < preRequired) {
+            throw this.#placementError("insufficient-space", isOwner, undefined, preReserved);
+        }
+
         let pending: { file: string; tree: Worktree } | undefined;
         let made: Place & { worktree: Worktree };
 
@@ -283,13 +575,162 @@ export class SessionCommands {
         this.#placing.push(cwd);
 
         try {
-            made = await createWorktree(cwd, join(this.#app.dataDir, "worktrees"), label, {
-                root: () => storage.root("worktrees"),
-                beforeAdd: () => this.#requireWorktreeCreationAllowed(),
+            made = await createWorktree(cwd, preSelection.rootPath, label, {
+                prepareAdd: async (gate) => {
+                    this.#requireWorktreeCreationAllowed();
+
+                    const liveResolved = await resolveWorktreeProject(cwd);
+
+                    if (!liveResolved.ok) {
+                        throw this.#placementError(liveResolved.code, isOwner, liveResolved.reason);
+                    }
+
+                    let canonicalSnapshotRoot: string | undefined;
+
+                    try {
+                        canonicalSnapshotRoot = realpathSync.native(gate.root);
+                    } catch {
+                        canonicalSnapshotRoot = undefined;
+                    }
+
+                    if (
+                        canonicalSnapshotRoot !== liveResolved.project.sourceTop ||
+                        gate.gitDir !== liveResolved.project.commonDir ||
+                        gate.head !== liveResolved.project.head
+                    ) {
+                        throw new HttpError(
+                            409,
+                            "The repository changed while preparing the worktree. Try again.",
+                        );
+                    }
+
+                    const gatePreSelect = selectWorktreeRoot({
+                        dataDir: app.canonicalDataDir,
+                        project: liveResolved.project,
+                        overrideDir: app.worktreesDir,
+                        registry: storage.worktreeRootRegistry(),
+                        allowCreateExternalRoot: isOwner,
+                        fsOps: app.worktreeFsOps,
+                    });
+
+                    if (!gatePreSelect.ok) {
+                        throw this.#placementError(
+                            gatePreSelect.code,
+                            isOwner,
+                            gatePreSelect.reason,
+                        );
+                    }
+
+                    let gateEstimate;
+
+                    try {
+                        gateEstimate = await estimateWorktreeBytes(liveResolved.project, {
+                            allocUnit: gatePreSelect.volume.allocUnit,
+                        });
+                    } catch (error) {
+                        throw this.#placementError("estimate-failed", isOwner, describe(error));
+                    }
+
+                    // Strictly synchronous atomic gate: recheck policy, live registry/ownership,
+                    // destination volume identity, available space, ledger reservation, and root setup.
+                    this.#requireWorktreeCreationAllowed();
+
+                    const finalSelection = selectWorktreeRoot({
+                        dataDir: app.canonicalDataDir,
+                        project: liveResolved.project,
+                        overrideDir: app.worktreesDir,
+                        registry: storage.worktreeRootRegistry(),
+                        allowCreateExternalRoot: isOwner,
+                        fsOps: app.worktreeFsOps,
+                    });
+
+                    if (!finalSelection.ok) {
+                        throw this.#placementError(
+                            finalSelection.code,
+                            isOwner,
+                            finalSelection.reason,
+                        );
+                    }
+
+                    if (finalSelection.volume.allocUnit !== gatePreSelect.volume.allocUnit) {
+                        throw new HttpError(
+                            409,
+                            "The destination volume changed while preparing the worktree. Try again.",
+                        );
+                    }
+
+                    const isBuiltInDefault =
+                        finalSelection.mode === "data-dir" ||
+                        finalSelection.rootPath === defaultRoot;
+                    const targetFolder = isBuiltInDefault
+                        ? join(app.dataDir, "worktrees")
+                        : finalSelection.rootPath;
+
+                    if (gate.prepared && dirname(gate.worktree.path) !== targetFolder) {
+                        throw new HttpError(
+                            409,
+                            "The worktree destination changed while retrying creation. Try again.",
+                        );
+                    }
+
+                    const probePath = finalSelection.exists
+                        ? finalSelection.rootPath
+                        : finalSelection.parentPath;
+                    const liveVolume = readVolumeInfo(probePath, app.worktreeFsOps);
+
+                    if (
+                        liveVolume === undefined ||
+                        liveVolume.volumeKey !== finalSelection.volume.volumeKey ||
+                        liveVolume.dev !== finalSelection.volume.dev
+                    ) {
+                        throw this.#placementError("unverified-volume", isOwner);
+                    }
+
+                    const reserved = app.worktreeSpaceLedger.tryReserve({
+                        volumeKey: liveVolume.volumeKey,
+                        availableBytes: liveVolume.availableBytes,
+                        estimatedBytes: gateEstimate.estimatedBytes,
+                    });
+
+                    if (!reserved.ok) {
+                        throw this.#placementError(
+                            "insufficient-space",
+                            isOwner,
+                            undefined,
+                            reserved.reservedBytes,
+                        );
+                    }
+
+                    try {
+                        if (
+                            finalSelection.mode === "data-dir" ||
+                            finalSelection.rootPath === defaultRoot
+                        ) {
+                            storage.root("worktrees");
+                        } else {
+                            storage.ensureExternalWorktreeRoot({
+                                rootPath: finalSelection.rootPath,
+                                kind: finalSelection.mode,
+                                expectedDev: liveVolume.dev,
+                                allowCreate: finalSelection.mode === "override" || isOwner,
+                            });
+                        }
+                    } catch (error) {
+                        reserved.release();
+
+                        throw this.#placementError(
+                            "untrusted-existing-root",
+                            isOwner,
+                            describe(error),
+                        );
+                    }
+
+                    return { folder: targetFolder, release: reserved.release };
+                },
                 adding: (worktree) => {
                     pending = { file: this.#pending(worktree), tree: worktree };
                 },
-                created: (worktree) => storage.recordWorktree(basename(worktree.path)),
+                created: (worktree) => storage.recordWorktree(worktree.path),
                 check: (worktree) => this.#checkWorktree(worktree),
                 log: (line) => this.#app.log(line),
             });
@@ -336,11 +777,15 @@ export class SessionCommands {
     /** Record a worktree about to be made, whole or not at all (written aside, then renamed). */
     #pending(worktree: Worktree): string {
         const resolved = this.#app.managedStorage.resolveWorktreePath(worktree.path);
+
+        if (resolved === undefined) {
+            throw new HttpError(409, "That worktree is outside the managed folder.");
+        }
+
         const defaultRoot = join(this.#app.managedStorage.canonicalDataDir, "worktrees");
-        const stem =
-            resolved !== undefined && resolved.external
-                ? pendingWorktreeStem(join(resolved.rootPath, resolved.name), defaultRoot)
-                : basename(worktree.path);
+        const stem = resolved.external
+            ? pendingWorktreeStem(join(resolved.rootPath, resolved.name), defaultRoot)
+            : resolved.name;
         const file = join(this.#pendingFolder, `${stem}.json`);
         const aside = join(this.#pendingFolder, `.${stem}.tmp`);
 

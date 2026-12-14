@@ -43,6 +43,7 @@ import {
 import { ChooseModelError, describe, HttpError } from "./errors.ts";
 import { UPLOAD_INPUT } from "./entry-format.ts";
 import { defang, INVISIBLE_CLASS, quoted } from "./fence.ts";
+import { isPrivateManagedWorktreePath } from "./file-policy.ts";
 import { isThinkingLevel, levelFor, resolveModel, THINKING_LEVELS } from "./models.ts";
 import { snippet } from "./projection.ts";
 import { requestFor, requestPerson } from "./requests.ts";
@@ -2289,6 +2290,23 @@ export class LinkedSessions implements LinkedSessionsApi {
         }
 
         const folder = approved?.cwd ?? (await this.#directory(source, user, agent, request.cwd));
+
+        if (
+            request.worktree === true &&
+            user.role !== "owner" &&
+            typeof request.cwd === "string" &&
+            request.cwd.trim() !== "" &&
+            folder !== (agent.cwd ?? app.cwdOf(source)) &&
+            app.workspaceScheme(folder) === undefined &&
+            isPrivateManagedWorktreePath(folder, {
+                canonicalDataDir: app.canonicalDataDir,
+                managedStorage: app.managedStorage,
+                worktreesDir: app.worktreesDir,
+            })
+        ) {
+            throw new HttpError(403, "That folder is private to the owner.");
+        }
+
         const now = Date.now();
 
         try {
@@ -2404,6 +2422,7 @@ export class LinkedSessions implements LinkedSessionsApi {
 
                         return { session: child.id, address, replyTo, fresh: true };
                     }, actor?.context ?? context),
+                { isOwner: user.role === "owner" },
             );
         } catch (error) {
             if (error instanceof Made) {

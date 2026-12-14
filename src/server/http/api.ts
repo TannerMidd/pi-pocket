@@ -775,6 +775,22 @@ export function createApi(options: HttpOptions, auth: Auth) {
             return json(response, 200, await app.commands.continuePiSession(user, body.path));
         }
 
+        if (first === "worktree-preview" && second === undefined && method === "GET") {
+            const gone = new AbortController();
+
+            response.on("close", () => gone.abort());
+
+            return json(
+                response,
+                200,
+                await app.commands.previewWorktree(
+                    user,
+                    url.searchParams.get("cwd") ?? undefined,
+                    gone.signal,
+                ),
+            );
+        }
+
         if (first === "sessions" && second === undefined && method === "POST") {
             const body = await readJson<{ cwd?: string; title?: string; worktree?: unknown }>(
                 request,

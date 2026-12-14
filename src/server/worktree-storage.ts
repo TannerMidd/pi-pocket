@@ -194,6 +194,42 @@ export type WorktreePlacementPreview = {
     guidance?: string[];
 };
 
+/** Safe client-facing placement display summary (no device IDs, markers, registry, or tokens). */
+export type WorktreePreviewPlacementView = {
+    mode: WorktreeRootMode;
+    isOverride: boolean;
+    sameVolumeAsProject: boolean;
+    exists: boolean;
+    destinationLabel: string;
+    /** Owner-only formatted destination path (never included for non-owners). */
+    destinationPath?: string;
+};
+
+/** Safe client-facing capacity summary (plain finite numbers, no bigints or internal objects). */
+export type WorktreePreviewSpaceView = {
+    availableBytes: number;
+    effectiveAvailableBytes: number;
+    inFlightReservedBytes: number;
+    estimatedBytes: number;
+    headroomBytes: number;
+    requiredBytes: number;
+    remainingAfterBytes: number;
+    lowSpaceWarning: boolean;
+    trackedFiles: number;
+    caveats: string[];
+};
+
+/** Safe client-facing display contract returned by read-only worktree preview endpoints. */
+export type WorktreePreviewView = {
+    ok: boolean;
+    status: WorktreePlacementPreview["status"];
+    code?: PlacementBlockCode;
+    placement?: WorktreePreviewPlacementView;
+    space?: WorktreePreviewSpaceView;
+    reason?: string;
+    guidance?: string[];
+};
+
 export type SelectWorktreeRootInput = {
     dataDir: string;
     project: Pick<
@@ -2321,4 +2357,210 @@ export async function previewWorktreePlacement(
     }
 
     return { ok: true, status: "ready", placement, space };
+}
+
+function finiteNumber(value: number): number {
+    return Number.isFinite(value) ? value : 0;
+}
+
+/** Human-readable destination label safe for both owner and non-owner UI surfaces. */
+export function worktreeDestinationLabel(mode: WorktreeRootMode): string {
+    if (mode === "override") {
+        return "Configured worktree override";
+    }
+
+    if (mode === "project-volume") {
+        return "Project drive";
+    }
+
+    return "Pi Pocket data folder (same drive)";
+}
+
+/** HTTP status code for a refused worktree placement or creation block code. */
+export function worktreeErrorStatus(code: PlacementBlockCode): number {
+    if (code === "worktrees-disabled" || code === "owner-required-for-new-root") {
+        return 403;
+    }
+
+    if (code === "remote-workspace" || code === "not-git-repo" || code === "no-commits") {
+        return 400;
+    }
+
+    return 409;
+}
+
+/**
+ * Role-safe explanation for a worktree block code. Never leaks host paths, raw Git stderr,
+ * ownership markers, registry paths/contents, tokens, or device IDs.
+ */
+export function safeWorktreeReason(
+    code: PlacementBlockCode,
+    options: { isOwner: boolean; inFlightReservedBytes?: number },
+): string {
+    const { isOwner, inFlightReservedBytes = 0 } = options;
+
+    switch (code) {
+        case "worktrees-disabled":
+            return WORKTREES_DISABLED_MESSAGE;
+        case "remote-workspace":
+            return "Remote workspaces do not support worktrees.";
+        case "not-git-repo":
+            return "This folder is not in a git repository, so it cannot have a worktree.";
+        case "no-commits":
+            return "The repository has no commits yet: commit once, then try again.";
+        case "missing-folder":
+            return "The selected folder does not exist or cannot be accessed.";
+        case "git-error":
+            return "Could not verify the git repository for worktree placement.";
+        case "invalid-data-dir":
+            return isOwner
+                ? "Pi Pocket's data folder could not be verified."
+                : "Worktree storage is currently unavailable.";
+        case "unverified-volume":
+            return isOwner
+                ? "Could not verify the destination filesystem volume or free space."
+                : "Could not verify available space on the destination drive.";
+        case "override-invalid":
+            return isOwner
+                ? "The configured worktrees override (--worktrees / PI_POCKET_WORKTREES_DIR) is not a valid local directory."
+                : "Worktree storage configuration is currently unavailable.";
+        case "override-unavailable":
+            return isOwner
+                ? "The configured worktrees override folder is missing or inaccessible."
+                : "Worktree storage configuration is currently unavailable.";
+        case "override-overlap":
+            return isOwner
+                ? "The configured worktrees override overlaps the repository or Pi Pocket's data folder."
+                : "Worktree storage cannot be placed for this repository.";
+        case "no-safe-volume-root":
+            return isOwner
+                ? "No safe writable directory exists outside the repository on the project's drive. Pocket will not silently fall back to the system drive."
+                : "No safe writable worktree location is available on the project's drive.";
+        case "root-not-writable":
+            return isOwner
+                ? "The managed worktree destination folder is not writable."
+                : "The worktree destination is not writable.";
+        case "untrusted-existing-root":
+            return isOwner
+                ? "Managed worktree storage verification failed; refusing to adopt, overwrite, or write to an untrusted or unavailable root."
+                : "Worktree storage is currently unavailable.";
+        case "owner-required-for-new-root":
+            return "Only the owner can initialize a new managed worktree folder on this drive.";
+        case "root-limit-reached":
+            return isOwner
+                ? `This profile already has ${MAX_MANAGED_WORKTREE_ROOTS} managed worktree roots.`
+                : "The managed worktree storage limit has been reached.";
+        case "estimate-failed":
+            return "Could not safely estimate the disk space required for this worktree.";
+        case "insufficient-space":
+            return inFlightReservedBytes > 0
+                ? "Not enough free space remains on the destination drive after accounting for other worktree creations in progress and safety headroom."
+                : "Not enough free space on the destination drive for this worktree and safety headroom.";
+    }
+}
+
+/** Role-safe actionable recovery guidance for a worktree block code. */
+export function safeWorktreeGuidance(
+    code: PlacementBlockCode,
+    options: { isOwner: boolean },
+): string[] | undefined {
+    const { isOwner } = options;
+
+    if (code === "remote-workspace" || code === "not-git-repo" || code === "no-commits") {
+        return undefined;
+    }
+
+    if (code === "worktrees-disabled") {
+        return [
+            isOwner
+                ? "Turn on Allow new worktrees in Settings, or start the session without a worktree."
+                : "Ask the profile owner to turn on Allow new worktrees in Settings, or start the session without a worktree.",
+        ];
+    }
+
+    if (code === "owner-required-for-new-root") {
+        return [
+            isOwner
+                ? "Start the session without a worktree to work directly in the project folder."
+                : "Ask the profile owner to create the first worktree on this drive, or start the session without a worktree.",
+        ];
+    }
+
+    if (code === "insufficient-space") {
+        return isOwner
+            ? [
+                  "Free disk space on the destination drive (or remove old archived worktrees) and try again.",
+                  "Start the session without a worktree to work directly in the project folder.",
+                  "Or restart Pi Pocket with --worktrees <dir> (or PI_POCKET_WORKTREES_DIR) pointing to a dedicated writable folder on a drive with free space.",
+              ]
+            : [
+                  "Start the session without a worktree to work directly in the project folder.",
+                  "Or ask the profile owner to free space on the destination drive.",
+              ];
+    }
+
+    return isOwner
+        ? [
+              "Start the session without a worktree to work directly in the project folder.",
+              "Or restart Pi Pocket with --worktrees <dir> (or PI_POCKET_WORKTREES_DIR) pointing to a dedicated writable folder on a drive with free space.",
+          ]
+        : [
+              "Start the session without a worktree to work directly in the project folder.",
+              "Or ask the profile owner to check worktree storage availability.",
+          ];
+}
+
+/** Project an internal `WorktreePlacementPreview` into the small, role-safe client display contract. */
+export function formatWorktreePreviewForClient(
+    preview: WorktreePlacementPreview,
+    options: { isOwner: boolean; formatOwnerPath?: (path: string) => string },
+): WorktreePreviewView {
+    const { isOwner, formatOwnerPath = (path: string) => path } = options;
+    const placement: WorktreePreviewPlacementView | undefined =
+        preview.placement === undefined
+            ? undefined
+            : {
+                  mode: preview.placement.mode,
+                  isOverride: preview.placement.mode === "override",
+                  sameVolumeAsProject: preview.placement.sameVolumeAsProject,
+                  exists: preview.placement.exists,
+                  destinationLabel: worktreeDestinationLabel(preview.placement.mode),
+                  ...(isOwner
+                      ? { destinationPath: formatOwnerPath(preview.placement.rootPath) }
+                      : {}),
+              };
+    const space: WorktreePreviewSpaceView | undefined =
+        preview.space === undefined
+            ? undefined
+            : {
+                  availableBytes: finiteNumber(preview.space.availableBytes),
+                  effectiveAvailableBytes: finiteNumber(preview.space.effectiveAvailableBytes),
+                  inFlightReservedBytes: finiteNumber(preview.space.inFlightReservedBytes),
+                  estimatedBytes: finiteNumber(preview.space.estimatedBytes),
+                  headroomBytes: finiteNumber(preview.space.headroomBytes),
+                  requiredBytes: finiteNumber(preview.space.requiredBytes),
+                  remainingAfterBytes: finiteNumber(preview.space.remainingAfterBytes),
+                  lowSpaceWarning: preview.space.lowSpaceWarning === true,
+                  trackedFiles: finiteNumber(preview.space.trackedFiles),
+                  caveats: [...preview.space.caveats],
+              };
+    const reason =
+        preview.code === undefined
+            ? undefined
+            : safeWorktreeReason(preview.code, {
+                  isOwner,
+                  inFlightReservedBytes: space?.inFlightReservedBytes,
+              });
+    const guidance =
+        preview.code === undefined ? undefined : safeWorktreeGuidance(preview.code, { isOwner });
+
+    return {
+        ok: preview.ok === true,
+        status: preview.status,
+        ...(preview.code === undefined ? {} : { code: preview.code }),
+        ...(placement === undefined ? {} : { placement }),
+        ...(space === undefined ? {} : { space }),
+        ...(reason === undefined ? {} : { reason }),
+        ...(guidance === undefined ? {} : { guidance }),
+    };
 }

@@ -81,7 +81,7 @@ function authHeaders(token: string, post = false): Record<string, string> {
     };
 }
 
-test("launcher parses --worktrees / PI_POCKET_WORKTREES_DIR and Stage 3A blocks silent default fallback when override is set", async (t) => {
+test("launcher parses --worktrees / PI_POCKET_WORKTREES_DIR, refuses missing override without fallback, and places worktrees in an existing override", async (t) => {
     const prev = process.env.PI_POCKET_WORKTREES_DIR;
     const base = makeTempDir(t, "pp-wt-opt-");
     const envDir = join(base, "from-env");
@@ -119,13 +119,30 @@ test("launcher parses --worktrees / PI_POCKET_WORKTREES_DIR and Stage 3A blocks 
     const plain = await app.commands.createSession(owner(app), { cwd: repo, title: "Plain" });
 
     assert.equal(app.sessionMeta(plain.id)?.worktree, undefined);
-    // Worktree creation refuses rather than silently creating in `<dataDir>/worktrees`.
+    // Missing override directory refuses rather than silently creating in `<dataDir>/worktrees`.
     await assert.rejects(
         app.commands.createSession(owner(app), { cwd: repo, title: "Blocked", worktree: true }),
         (error: unknown) => (error as { status?: number }).status === 409,
     );
     assert.deepEqual(readdirSync(join(dataDir, "worktrees")), []);
     assert.equal(gitIn(repo, "branch", "--list", "pocket/*"), "");
+
+    // Once the override directory exists, creation places the worktree inside the profile-isolated override root.
+    mkdirSync(cliDir, { recursive: true, mode: 0o700 });
+    const placed = await app.commands.createSession(owner(app), {
+        cwd: repo,
+        title: "Override WT",
+        worktree: true,
+    });
+    const worktree = app.sessionMeta(placed.id)?.worktree;
+
+    assert.ok(worktree !== undefined);
+    assert.equal(
+        worktree.path.startsWith(join(cliDir, externalWorktreeRootName(app.canonicalDataDir))),
+        true,
+    );
+    assert.equal(existsSync(worktree.path), true);
+    assert.deepEqual(readdirSync(join(dataDir, "worktrees")), []);
 });
 
 test("Allow new worktrees enforces owner-only mutation, persists across reopen, broadcasts hello, blocks all creation paths without side effects, and re-enables opt-in", async (t) => {

@@ -355,8 +355,12 @@ export class Forks {
             throw new HttpError(400, "Remote workspaces do not support worktrees.");
         }
 
-        return this.#sessions.inPlace(sourceCwd, branch.worktree, title, (place) =>
-            this.#fork(id, user, { ...branch, title, sourceTitle, place }),
+        return this.#sessions.inPlace(
+            sourceCwd,
+            branch.worktree,
+            title,
+            (place) => this.#fork(id, user, { ...branch, title, sourceTitle, place }),
+            { isOwner: user.role === "owner" },
         );
     }
 
