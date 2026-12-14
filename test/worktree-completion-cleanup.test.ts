@@ -364,6 +364,29 @@ test("protects parent, ordinary, legacy, shared-folder, non-owner, disabled-at-c
     assert.equal(app.sessionMeta(inheritedWorker.session)?.worktree?.path, inheritedSrc.path);
     assert.equal(app.sessionMeta(inheritedWorker.session)?.worktreeAutoRelease, undefined);
     assert.equal(app.sessionMeta(inheritedWorker.session)?.worktreeReleased, undefined);
+
+    const movedSrc = await createStandaloneWt("MovedSrc");
+    const movedWorker = await startFinishedWorker(app, lead.id, "MovedWorker", "moved-w-1");
+
+    await app.commands.configure(movedWorker.session, owner(app), { cwd: movedSrc.path });
+    await setArchived(app, movedWorker.session, true);
+    await waitReleased(app, movedWorker.session, "moved worker released own worktree");
+    await setArchived(app, movedSrc.id, true);
+    const blocked = await app.sessionCleanup.remove(owner(app).id, [Number(movedSrc.id)]);
+
+    assert.equal(blocked[0]?.done, false);
+    assert.equal(app.sessionMeta(movedSrc.id)?.worktree?.path, movedSrc.path);
+    assert.equal(app.sessionMeta(movedWorker.session)?.worktree, undefined);
+    assert.equal(existsSync(movedSrc.path), true);
+    assert.equal(
+        (await app.sessionCleanup.remove(owner(app).id, [Number(movedWorker.session)]))[0]?.done,
+        true,
+    );
+    assert.equal(
+        (await app.sessionCleanup.remove(owner(app).id, [Number(movedSrc.id)]))[0]?.done,
+        true,
+    );
+    assert.equal(existsSync(movedSrc.path), false);
 });
 
 test("skips dirty, ignored, shared, and final-barrier unarchived/disabled worktrees without removing them", async (t) => {
