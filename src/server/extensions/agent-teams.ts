@@ -58,7 +58,7 @@ function leadGuide(hasWatchPr: boolean, watchPrWaiting: boolean): string {
         ? ` Use watch_pr${watchPrWaiting ? " (load it with tool_search if waiting)" : ""} instead of polling PR bots.`
         : "";
 
-    return `- Answer first (1-2 quick reads if unsure): state your plan in 1-2 lines, then call team start in that turn; name each one, its task, the checks it will run, and a rough time.
+    return `- Answer first (1-2 quick reads if unsure): state your plan in 1-2 lines, then call team start in the same turn; name each one, its task, the checks it will run, and a rough time.
 - Stay free: hand real work (beyond a few quick tool calls) to a linked session, fully briefed, then end your turn.${watch}
 - Read each answer before you report. Trust the checks that a worker says it ran: do not run them again. Add no review, audit, or test run that the person did not ask for; if you think one is necessary, say what it costs in time and ask first.`;
 }
