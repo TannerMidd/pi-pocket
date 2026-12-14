@@ -1096,6 +1096,14 @@
     font-weight: 500;
 }
 
+@media (max-width: 959px) {
+    /* Move the 2px gap from the padded title to the count. Keep both hit areas. */
+    .topbar .jump:has(+ .changes-button) {
+        margin-inline: -2px 2px;
+        background-clip: padding-box;
+    }
+}
+
 .topbar .navigation-trigger {
     font-weight: 550;
 }

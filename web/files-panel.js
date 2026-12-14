@@ -59,6 +59,7 @@ export function toggleFilesByKey() {
 /** A dock can hide its own button. Follow keyboard focus only when its control actually goes away. */
 function followDock(open) {
     const before = document.activeElement;
+    const coarse = matchMedia("(pointer: coarse)").matches;
     const opener = open ? null : dockOpeners.get(document.querySelector(".files-tile"));
     // Choosing a match removes its row. Focus can already be on the body by the next Alt+E.
     const returning = opener && (before === document.body || before?.closest(".files-tile"));
@@ -66,7 +67,7 @@ function followDock(open) {
         before?.matches(":focus-visible") && before.closest(open ? ".files-toggle" : ".files-tile");
 
     // A resize can turn the dock into a dialog: Alt+E still returns to its opener.
-    const resized = returning && !panelsBeside() && !matchMedia("(pointer: coarse)").matches;
+    const resized = returning && !panelsBeside() && !coarse;
 
     if (panelsBeside() ? !(returning || following) : !resized) {
         return;
@@ -88,13 +89,17 @@ function followDock(open) {
             return;
         }
 
-        const target = opener?.getClientRects().length
-            ? opener
-            : document.querySelector(open ? '.files-tabs [aria-selected="true"]' : ".files-toggle");
+        const keyboard = coarse && opener?.matches("input, textarea, [contenteditable]");
+        const target =
+            !keyboard && opener?.getClientRects().length
+                ? opener
+                : document.querySelector(
+                      open ? '.files-tabs [aria-selected="true"]' : ".files-toggle",
+                  );
 
         if (target?.getClientRects().length) {
             target.focus({ preventScroll: true });
-        } else if (!open && !matchMedia("(pointer: coarse)").matches) {
+        } else if (!open && !coarse) {
             document.querySelector(".composer textarea")?.focus({ preventScroll: true });
         }
     });
