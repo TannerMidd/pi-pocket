@@ -25,8 +25,10 @@ import {
     revealAsked,
     revealFile,
     shortPath,
+    Slide,
     Spinner,
     usePresence,
+    useSlide,
 } from "./ui.js";
 
 const WIDTH_KEY = "pocket.filesWidth";
@@ -73,12 +75,15 @@ function followDock(open) {
     const id = store.state.conversationId;
 
     requestAnimationFrame(() => {
+        // An inert dock can still have a rectangle and own focus until the next layout.
+        const stayed = !resized && !before?.closest("[inert]") && before?.getClientRects().length;
+
         if (
             store.state.conversationId !== id ||
             store.state.filesOpen !== open ||
             (!panelsBeside() && !resized) ||
             (document.activeElement !== document.body &&
-                (document.activeElement !== before || (!resized && before.getClientRects().length)))
+                (document.activeElement !== before || stayed))
         ) {
             return;
         }
@@ -842,7 +847,10 @@ function FilesPanelContent({ leaving = false }) {
     const { changes } = useChanges(true);
     // Pi's edits git does not list count too: outside a repository, they are all there is.
     const count = changes ? changes.files.length + changes.piOnly.length : 0;
-
+    const tabs = useRef(null);
+    const marker = useSlide(tabs, "button.on", "x", `${filesTab}:${count}`);
+    const path = shortPath(root, server?.home);
+    const start = Math.max(0, path.lastIndexOf("/"), path.lastIndexOf("\\"));
     const beside = panelsBeside();
 
     // Over the conversation, back closes the tile.
@@ -872,7 +880,8 @@ function FilesPanelContent({ leaving = false }) {
                     <${Icon} name="back" size=${22} />
                 </button>`
             }
-            <div class="files-tabs" role="tablist">
+            <div class="files-tabs" role="tablist" aria-label="Workspace" ref=${tabs}>
+                <${Slide} box=${marker} axis="x" />
                 <button
                     type="button"
                     role="tab"
@@ -893,7 +902,9 @@ function FilesPanelContent({ leaving = false }) {
                     ${count > 0 && html`<span class="files-count">${count}</span>`}
                 </button>
             </div>
-            <span class="files-root" title=${root}>${shortPath(root, server?.home)}</span>
+            <span class="files-root" title=${root}>
+                <span>${path.slice(0, start)}</span><bdi>${path.slice(start)}</bdi>
+            </span>
             ${
                 beside &&
                 html`<button

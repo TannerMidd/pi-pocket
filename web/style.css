@@ -882,6 +882,8 @@ kbd {
 .layout {
     display: flex;
     height: var(--keyboard-viewport, 100dvh);
+    /* A sliding dock must not create a scrollbar and resize the workspace as it enters. */
+    overflow-x: clip;
     background: var(--bg);
 }
 
@@ -1312,7 +1314,8 @@ kbd {
 
 .tabstrip-tab {
     position: relative;
-    flex: 1 0 40px;
+    flex: 1 0 96px;
+    min-width: 0;
     min-height: 24px;
     padding: 0;
     display: flex;
@@ -1341,7 +1344,7 @@ kbd {
     color: var(--text);
 }
 
-/* The segment: a track, and its fill, which grows from the left to the open one. */
+/* Fill from the side nearest the previous session and retreat toward the new one. */
 .tabstrip-bar {
     position: relative;
     height: 3px;
@@ -1361,8 +1364,20 @@ kbd {
     transition: transform var(--t-in) var(--ease-out);
 }
 
+.tabstrip-tab:has(~ .on) .tabstrip-bar::after {
+    transform-origin: right;
+}
+
 .tabstrip-tab.on .tabstrip-bar::after {
     transform: scaleX(1);
+    /* Keep the starting edge until the segment is full. */
+    transition:
+        transform var(--t-in) var(--ease-out),
+        transform-origin 0s var(--t-in);
+}
+
+.tabstrip-tab.on .tabstrip-name {
+    font-weight: 600;
 }
 
 @media (hover: hover) {
@@ -1417,37 +1432,35 @@ kbd {
     background: repeating-linear-gradient(90deg, var(--err) 0 6px, transparent 6px 9px);
 }
 
+/* A dock can narrow the strip on a large monitor too. Fade only the edges with more tabs. */
+.tabstrip[data-more] {
+    mask-image: linear-gradient(
+        to right,
+        transparent,
+        #000 var(--fade-start, 0px),
+        #000 calc(100% - var(--fade-end, 0px)),
+        transparent
+    );
+}
+
+.tabstrip[data-more~="start"] {
+    --fade-start: 32px;
+}
+
+.tabstrip[data-more~="end"] {
+    --fade-end: 32px;
+}
+
 @media (max-width: 699px) {
     .tabstrip {
-        --fade-start: 0px;
-        --fade-end: 0px;
         gap: 6px;
         padding-inline: calc(var(--inset-l) + 12px) calc(var(--inset-r) + 12px);
         scroll-padding-inline: calc(var(--inset-l) + 12px) calc(var(--inset-r) + 12px);
         scroll-snap-type: x mandatory;
     }
 
-    .tabstrip[data-more] {
-        mask-image: linear-gradient(
-            to right,
-            transparent,
-            #000 var(--fade-start),
-            #000 calc(100% - var(--fade-end)),
-            transparent
-        );
-    }
-
-    .tabstrip[data-more~="start"] {
-        --fade-start: 32px;
-    }
-
-    .tabstrip[data-more~="end"] {
-        --fade-end: 32px;
-    }
-
     .tabstrip-tab {
         flex: 1 0 calc((100% - 12px) / 3);
-        min-width: 0;
         scroll-snap-align: start;
     }
 
@@ -7803,6 +7816,19 @@ pre.diff .del {
 
 .session-items:focus-visible {
     outline-offset: -2px;
+}
+
+/* Move the scroller as one, not each row. Its position is restored independently for each tab. */
+.session-items[data-switch="left"] {
+    --switch-from: -10px;
+}
+
+.session-items[data-switch="right"] {
+    --switch-from: 10px;
+}
+
+:root:not([data-motion="reduced"]) .session-items[data-switch] {
+    animation: switch-view 240ms var(--ease-out);
 }
 
 /* A bar that slides from item to item: the folded rail's open session. */
@@ -17968,29 +17994,6 @@ textarea.notes {
     background: var(--bg);
 }
 
-/* Past the tiled windows' pop-in, which would otherwise win. */
-:root .layout > .people.window {
-    animation: people-in var(--t-in) var(--ease-out) backwards;
-}
-
-:root .layout > .people.window.leaving {
-    animation: people-out var(--t-out) linear forwards;
-}
-
-@keyframes people-in {
-    from {
-        opacity: 0;
-        transform: translateX(48px);
-    }
-}
-
-@keyframes people-out {
-    to {
-        opacity: 0;
-        transform: translateX(48px);
-    }
-}
-
 .people-head {
     display: flex;
     align-items: center;
@@ -18365,14 +18368,6 @@ textarea.notes {
     min-height: 0;
     border-left: 1px solid var(--hair);
     background: var(--panel);
-}
-
-:root .layout > .peeks.window {
-    animation: people-in var(--t-in) var(--ease-out) backwards;
-}
-
-:root .layout > .peeks.window.leaving {
-    animation: people-out var(--t-out) linear forwards;
 }
 
 /* Turned on with nothing to show yet: what will show here. */
@@ -19946,7 +19941,6 @@ button.ft-row:active {
     display: flex;
     flex-direction: column;
     background: var(--bg);
-    animation: popin var(--t-in) var(--ease-out);
 }
 
 .files-resize {
@@ -19963,21 +19957,21 @@ button.ft-row:active {
 }
 
 @media (min-width: 1100px) {
-    /* At the breakpoint allow 40vw for the sidebar, two gaps and the Files minimum, even after a resize. */
-    .layout.filing > .pane {
-        min-width: min(368px, 100% - 40vw - 4 * var(--gap-in) - 320px);
+    /* A wide dock or a saved width must leave the conversation usable on a smaller display. */
+    .layout:is(.filing, .browsing, .paneling) > .pane {
+        min-width: min(368px, 100% - var(--sidebar-limit) - 4 * var(--gap-in) - 320px);
     }
     .layout.filing .files-tile {
         position: relative;
         inset: auto;
         z-index: auto;
-        flex: 0 1 var(--files-w, 44%);
+        /* Favor a two-column file view (600px) before giving extra room to the conversation. */
+        flex: 0 1 var(--files-w, min(44%, max(600px, 39%)));
         min-width: 320px;
         max-width: calc(100% - 440px);
         height: 100dvh;
         border-left: 1px solid var(--hair);
         padding-inline: 0 var(--inset-r);
-        animation-delay: 90ms;
     }
     :root[data-tiling="on"] .layout.filing .files-tile {
         height: auto;
@@ -20021,7 +20015,6 @@ button.ft-row:active {
     display: flex;
     flex-direction: column;
     background: var(--bg);
-    animation: popin var(--t-in) var(--ease-out);
 }
 
 @media (max-width: 1099px) {
@@ -20037,12 +20030,12 @@ button.ft-row:active {
         position: relative;
         inset: auto;
         z-index: auto;
-        flex: 0 0 var(--ext-panel-w, 400px);
+        flex: 0 1 var(--ext-panel-w, 400px);
+        min-width: 320px;
         max-width: calc(100% - 440px);
         height: 100dvh;
         border-left: 1px solid var(--hair);
         padding-inline: 0 var(--inset-r);
-        animation-delay: 90ms;
     }
     .layout.paneling .ext-panel.wide {
         --ext-panel-w: 44%;
@@ -20130,14 +20123,26 @@ button.ft-row:active {
     }
 }
 
+/* Lose the parent path before the working folder on a narrow tile. */
 .files-root {
+    display: flex;
     flex: 1;
     min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
     white-space: nowrap;
     color: var(--faint);
     font: 11.5px var(--mono);
+}
+
+.files-root > * {
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.files-root bdi {
+    flex: none;
+    max-width: 100%;
+    color: var(--text);
+    font-weight: 600;
 }
 
 /* The switch between Files and Changes, and the review's layout: a track with the chosen one raised. */
@@ -20173,7 +20178,19 @@ button.ft-row:active {
     }
 }
 
-.files-tabs button.on,
+.files-tabs,
+.files-tabs button {
+    position: relative;
+}
+
+.files-tabs button.on {
+    color: var(--text);
+}
+
+.files-tabs :is(button:focus-visible, button.on) {
+    outline-offset: -2px;
+}
+
 .dr-layout button.on {
     background: var(--raised);
     color: var(--text);
@@ -20217,6 +20234,22 @@ button.ft-row:active {
 
 .files-body[hidden] {
     display: none;
+}
+
+/* Only the inner views move. The tile remains the containing block for the full-screen file. */
+:root:not([data-motion="reduced"]) .files-body:not([hidden]) :is(.ft-pane, .dr) {
+    animation: switch-view 240ms var(--ease-out);
+}
+
+.files-body .ft-pane {
+    --switch-from: -12px;
+}
+
+@keyframes switch-view {
+    from {
+        translate: var(--switch-from, 12px);
+        opacity: 0.65;
+    }
 }
 
 /* Files: the tree, and the open file beside it when the tile is wide enough, or instead of it when not. */
@@ -20607,7 +20640,6 @@ button.ft-row:active {
     display: flex;
     flex-direction: column;
     background: var(--bg);
-    animation: popin var(--t-in) var(--ease-out);
 }
 
 .browser-resize {
@@ -20628,12 +20660,12 @@ button.ft-row:active {
         position: relative;
         inset: auto;
         z-index: auto;
-        flex: 0 0 var(--browser-w, clamp(420px, 36vw, 520px));
+        flex: 0 1 var(--browser-w, clamp(420px, 36vw, 520px));
+        min-width: 320px;
         max-width: calc(100% - 440px);
         height: 100dvh;
         border-left: 1px solid var(--line);
         padding-inline: 0 var(--inset-r);
-        animation-delay: 90ms;
     }
     :root[data-tiling="on"] .layout.browsing .browser {
         height: auto;
@@ -22038,21 +22070,54 @@ button.ft-row:active {
     outline: none;
 }
 
-/*
- * Where they cover the conversation, the Files tile and the Browser panel are screens pushed over it: they slide in
- * from the right, as a phone's screens do. So does a file opened in the tile over its tree.
- */
-@media (max-width: 1099px) {
-    /* Past the tiled windows' pop-in, which would otherwise win. */
-    :root .layout > .files-tile.window,
-    :root .layout > .browser.window,
-    :root .layout > .ext-panel.window {
-        animation: push-in 0.36s var(--ease-out);
+/* A covering panel pushes in. A dock already has its room: settle into it without scaling text
+ * or exposing a blank tile. Transitions reverse at the current position, including on a quick Back. */
+:root .layout > :is(.files-tile, .browser, .ext-panel, .people, .peeks).window {
+    --panel-travel: 100%;
+    --panel-start: 1;
+    --panel-time: 360ms;
+    --panel-curve: var(--ease-out);
+    animation: none;
+    transition:
+        translate var(--panel-time) var(--panel-curve),
+        opacity var(--t-fade) var(--ease-out),
+        border-color var(--t-border) var(--ease-out),
+        box-shadow var(--t-border) var(--ease-out);
+}
+
+@starting-style {
+    :root:not([data-motion="reduced"])
+        .layout
+        > :is(.files-tile, .browser, .ext-panel, .people, .peeks).window {
+        translate: var(--panel-travel);
+        opacity: var(--panel-start);
     }
-    :root .layout > .files-tile.window.leaving,
-    :root .layout > .browser.window.leaving,
-    :root .layout > .ext-panel.window.leaving {
-        animation: push-out 0.24s var(--ease-in-out) forwards;
+}
+
+:root .layout > :is(.files-tile, .browser, .ext-panel, .people, .peeks).window.leaving {
+    --panel-time: 220ms;
+    --panel-curve: var(--ease-in-out);
+    translate: var(--panel-travel);
+}
+
+@media (min-width: 1100px) {
+    :root .layout > :is(.files-tile, .browser, .ext-panel, .people, .peeks).window {
+        --panel-travel: 28px;
+        --panel-start: 0.7;
+        --panel-time: 280ms;
+    }
+    :root .layout > :is(.files-tile, .browser, .ext-panel, .people, .peeks).window.leaving {
+        --panel-time: var(--t-out);
+        --panel-curve: var(--ease-exit);
+        opacity: 0;
+        transition:
+            translate var(--panel-time) var(--panel-curve),
+            opacity var(--panel-time) var(--ease-in-out);
+    }
+    :root .layout > :is(.files-tile, .browser, .ext-panel).window.leaving {
+        inset: var(--dock-inset, 0 0 0 100%);
+        padding-inline: 0 var(--inset-r);
+        border-left: 1px solid var(--hair);
     }
 }
 
@@ -22103,7 +22168,7 @@ button.ft-row:active {
 
 /* Docked beside the conversation, the tile keeps its tabs and its close button above the file. */
 @media (min-width: 1100px) {
-    .layout.filing .ft {
+    .files-tile .ft {
         position: relative;
     }
 }
@@ -27741,17 +27806,6 @@ pre.gallery-code {
         0 0 0 4px color-mix(in srgb, var(--accent) 9%, transparent);
 }
 
-/* Panels beside the conversation, and screens pushed over it on phones: in on the spring or the glide. */
-:root[data-motion="fluid"] .layout > .people.window {
-    animation:
-        fluid-fade var(--t-fade) var(--ease-glide),
-        people-in var(--t-spring) var(--ease-spring) backwards;
-}
-
-:root[data-motion="fluid"] .layout > .people.window.leaving {
-    animation: people-out var(--t-exit) var(--ease-exit) forwards;
-}
-
 @media (max-width: 959px) {
     :root[data-motion="fluid"] .pane[data-route="forward"] > .scroller {
         animation: route-forward var(--t-glide) var(--ease-glide);
@@ -27762,13 +27816,11 @@ pre.gallery-code {
     }
 }
 
-@media (max-width: 1099px) {
-    :root[data-motion="fluid"] .layout > :is(.files-tile, .browser, .ext-panel).window {
-        animation: push-in var(--t-glide) var(--ease-glide);
-    }
-    :root[data-motion="fluid"] .layout > :is(.files-tile, .browser, .ext-panel).window.leaving {
-        animation: push-out 220ms var(--ease-exit) forwards;
-    }
+:root[data-motion="fluid"]
+    .layout
+    > :is(.files-tile, .browser, .ext-panel, .people, .peeks).window:not(.leaving) {
+    --panel-time: var(--t-glide);
+    --panel-curve: var(--ease-glide);
 }
 
 /*

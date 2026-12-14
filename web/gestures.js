@@ -567,10 +567,18 @@ export function startSwipes(swipes) {
 
     const lean = (offset) => {
         if (swipe?.root) {
-            swipe.root.style.transition =
-                offset === 0 ? `transform ${SPRING_MS}ms var(--ease-out)` : "none";
-            swipe.root.style.transform =
-                offset === 0 ? "" : `translateX(${Math.max(-28, Math.min(28, offset * 0.18))}px)`;
+            const { style } = swipe.root;
+            const x = `${Math.max(-28, Math.min(28, offset * 0.18))}px`;
+
+            // Hand the same property back to Files on release. Its slide continues from the finger.
+            if (swipe.root.classList.contains("files-tile")) {
+                style.transition = offset === 0 ? "" : "none";
+                style.translate = offset === 0 ? "" : x;
+            } else {
+                style.transition =
+                    offset === 0 ? `transform ${SPRING_MS}ms var(--ease-out)` : "none";
+                style.transform = offset === 0 ? "" : `translateX(${x})`;
+            }
         }
     };
 
@@ -726,8 +734,13 @@ export function startSwipes(swipes) {
     );
 
     const ended = (event, act) => {
-        if (swipe && fingerOf(event.changedTouches, swipe.id)) {
-            stop(act);
+        const touch = swipe && fingerOf(event.changedTouches, swipe.id);
+
+        if (touch) {
+            // A quick reversal can end between two touchmove events.
+            const dx = (touch.clientX - swipe.x) * (swipe.dir === "left" ? -1 : 1);
+
+            stop(act && dx >= ARM && Math.abs(touch.clientY - swipe.y) <= DRIFT);
         }
     };
 
