@@ -13,6 +13,7 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { ConversationId, TaskId } from "@earendil-works/pi-durable";
 import type { PocketApp } from "./app.ts";
 import { retireArtifacts, startAssetSweep } from "./artifacts.ts";
+import { isLiveBackgroundTask } from "./background.ts";
 import {
     ArtifactSharesDoc,
     DeletedDoc,
@@ -59,7 +60,7 @@ const MAX_COUNTED = 200_000;
 export const MAX_SESSIONS = 500;
 
 /** `env`: an env file that git ignores, which `git worktree remove` would delete. Only `clean` goes. */
-export type WorktreeState = "clean" | "changes" | "shared" | "busy" | "env";
+export type WorktreeState = "clean" | "changes" | "shared" | "busy" | "background" | "env";
 
 export type SessionPlan = {
     id: number;
@@ -590,7 +591,11 @@ export class SessionCleanup {
         return this.#app.managedStorage.folder("worktrees", this.#worktreeName(worktree));
     }
 
-    async #worktree(id: ConversationId, worktree: Worktree): Promise<SessionPlan["worktree"]> {
+    async #worktree(
+        id: ConversationId,
+        worktree: Worktree,
+        backgroundBlocked = false,
+    ): Promise<SessionPlan["worktree"]> {
         if (this.#worktreeFolder(worktree) === undefined) {
             return undefined;
         }
@@ -619,6 +624,8 @@ export class SessionCleanup {
                 state = "changes";
             } else if (await hasIgnoredEnv(worktree.path).catch(() => true)) {
                 state = "env";
+            } else if (backgroundBlocked) {
+                state = "background";
             }
         }
 
@@ -652,14 +659,19 @@ export class SessionCleanup {
         const numbers = new Set(tree.map(Number));
         let schedules = 0;
         let background = 0;
+        let backgroundUncertain = false;
         let logs = 0;
 
         if (options.fast !== true) {
             for (const each of tree) {
                 schedules += (await app.schedules.list(each)).length;
-                background += (await app.background.list(each)).filter(
-                    (task) => task.status === "running" || task.status === "starting",
-                ).length;
+                const tasks = await app.background.list(each).catch(() => undefined);
+
+                if (tasks === undefined) {
+                    backgroundUncertain = true;
+                } else {
+                    background += tasks.filter(isLiveBackgroundTask).length;
+                }
 
                 try {
                     logs += (await this.#flatFiles("background", Number(each), undefined))
@@ -676,7 +688,11 @@ export class SessionCleanup {
 
         if (meta.worktree !== undefined) {
             try {
-                worktree = await this.#worktree(id, meta.worktree);
+                worktree = await this.#worktree(
+                    id,
+                    meta.worktree,
+                    options.fast !== true && (background > 0 || backgroundUncertain),
+                );
             } catch {
                 unverified = "Its worktree could not be verified.";
             }

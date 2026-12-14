@@ -4,6 +4,7 @@ import { basename, dirname, join, resolve, sep } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { ConversationId } from "@earendil-works/pi-durable";
 import type { PocketApp } from "./app.ts";
+import { liveBackgroundTaskState } from "./background.ts";
 import { DeletedDoc, type RemovedSession, type SessionMeta, SessionsDoc } from "./docs.ts";
 import { describe } from "./errors.ts";
 import { git } from "./git.ts";
@@ -1774,10 +1775,16 @@ async function inspectOwnedSessionFolder(params: {
         };
     }
 
-    const treeIds = new Set(app.conversationsOf(convId).map(Number));
+    const tree = app.conversationsOf(convId);
+    const treeIds = new Set(tree.map(Number));
     const inside = (cwd: string) => inWorktree(worktree, cwd);
-    const busy =
-        app.conversationsOf(convId).some((each) => app.isBusy(each)) || busyCwds.some(inside);
+    const busy = tree.some((each) => app.isBusy(each)) || busyCwds.some(inside);
+    const backgroundState =
+        meta.archived === true && !busy
+            ? await liveBackgroundTaskState(app, convId, {
+                  interrupted: () => signal?.aborted === true || Date.now() > sizeBudget.deadline,
+              })
+            : "none";
     const sharedWith = liveSessionCwds.find((other) => !treeIds.has(other.id) && inside(other.cwd));
     const inFlight = app.commands.isWorktreeInFlight(worktree);
     const locks = await inspectGitLocks(fullPath, gitReg?.commonDir ?? worktree.gitDir);
@@ -1824,6 +1831,10 @@ async function inspectOwnedSessionFolder(params: {
         protectedReason = "Session is active (archive it first).";
     } else if (busy) {
         protectedReason = "Pi is working in this worktree.";
+    } else if (backgroundState === "live") {
+        protectedReason = "Session has active background tasks.";
+    } else if (backgroundState !== "none") {
+        protectedReason = "Could not verify background tasks.";
     } else if (inFlight !== undefined) {
         protectedReason =
             inFlight === "removing"

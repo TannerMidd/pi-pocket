@@ -23,6 +23,7 @@ import {
     type Tx,
 } from "@earendil-works/pi-durable";
 import type { PocketApp } from "../app.ts";
+import { liveBackgroundTaskState } from "../background.ts";
 import type { User } from "../config.ts";
 import { DeletedDoc, SessionsDoc } from "../docs.ts";
 import { describe, HttpError, optionalText } from "../errors.ts";
@@ -482,6 +483,8 @@ export class SessionCommands {
             /** Sync revalidation run before and inside `removeWorktree`'s per-repo lock right before `git worktree remove`. */
             check?: () => void;
             activityNote?: (worktree: Worktree, cwd: string) => string;
+            /** Auto-cleanup already checks live background tasks under its own caps and budget. */
+            skipBackgroundCheck?: boolean;
         },
     ): Promise<void> {
         const app = this.#app;
@@ -531,12 +534,42 @@ export class SessionCommands {
             throw new HttpError(409, "A session is moving into this worktree. Try again.");
         }
 
+        const assertNoLiveBackground = async (): Promise<void> => {
+            const state = await liveBackgroundTaskState(app, id);
+
+            if (state === "live") {
+                throw new HttpError(
+                    409,
+                    "Background tasks are still running in this session: stop them first.",
+                );
+            }
+
+            if (state !== "none") {
+                throw new HttpError(
+                    409,
+                    "Background tasks for this session could not be verified.",
+                );
+            }
+        };
+
+        if (options?.skipBackgroundCheck !== true) {
+            await assertNoLiveBackground();
+        }
+
         const cwd = await this.whileRemoving(worktree, async () => {
             const back = await sourceFolders(worktree);
             const moves = app
                 .conversationsOf(id)
                 .filter((each) => inside(app.cwdOf(each)))
                 .map((each) => ({ id: each, from: app.cwdOf(each), cwd: back(app.cwdOf(each)) }));
+
+            const beforeRemove =
+                options?.skipBackgroundCheck === true
+                    ? options.beforeRemove
+                    : async () => {
+                          await options?.beforeRemove?.();
+                          await assertNoLiveBackground();
+                      };
 
             await removeWorktree(
                 worktree,
@@ -545,7 +578,7 @@ export class SessionCommands {
                     this.#checkWorktree(worktree);
                     options?.check?.();
                 },
-                options?.beforeRemove,
+                beforeRemove,
             );
 
             return this.#forget(id, moves);

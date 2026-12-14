@@ -1683,3 +1683,53 @@ test("repeated sweeps advance past a timed-out candidate without starvation, pre
         }
     }
 });
+
+test("manual worktree paths protect live background tasks and revalidate in lock", async () => {
+    const id = await createWorktreeSession("Manual live bg task");
+    const ownerId = owner(app).id;
+    const tree = app.sessionMeta(id)!.worktree!;
+    const bg = await app.background.start(id, { command: "sleep 30", requestedBy: ownerId });
+    const origList = app.background.list.bind(app.background);
+    const invEntry = async () =>
+        (await app.sessionCleanup.worktreeInventory(ownerId)).folders.find(
+            (f) => f.path === tree.path,
+        )!;
+
+    await archiveAndAge(id, 45);
+
+    try {
+        const entry = await invEntry();
+        const [plan] = await app.sessionCleanup.plan(ownerId, [id]);
+        const [refused] = await app.sessionCleanup.cleanUp(ownerId, [id]);
+
+        assert.equal(entry.eligibleForRemoval, false);
+        assert.match(entry.protectedReason ?? "", /background tasks/i);
+        assert.equal(plan!.worktree?.state, "background");
+        assert.equal(plan!.blocked, undefined);
+        assert.equal(refused!.done, false);
+        assert.equal(existsSync(tree.path), true);
+        assert.ok((await origList(id)).some((t) => t.id === bg.id && t.status === "running"));
+
+        await app.background.stop(id, bg.id);
+        assert.equal((await invEntry()).eligibleForRemoval, true);
+
+        let checks = 0;
+
+        app.background.list = (async (conv: ConversationId) =>
+            Number(conv) === Number(id) && ++checks === 2
+                ? [{ ...(await origList(conv))[0]!, status: "exited", left: [process.pid] }]
+                : origList(conv)) as typeof app.background.list;
+
+        assert.equal((await app.sessionCleanup.cleanUp(ownerId, [id]))[0]!.done, false);
+        assert.equal(checks, 2);
+        assert.equal(existsSync(tree.path), true);
+
+        app.background.list = origList;
+        assert.equal((await app.sessionCleanup.cleanUp(ownerId, [id]))[0]!.done, true);
+        assert.equal(existsSync(tree.path), false);
+    } finally {
+        app.background.list = origList;
+        await app.background.stop(id, bg.id).catch(() => undefined);
+        await app.commands.removeWorktree(id, owner(app), true).catch(() => undefined);
+    }
+});

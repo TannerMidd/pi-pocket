@@ -123,7 +123,9 @@ function branchOwnershipLabel(ownership) {
 /** What a removal frees: the clean worktree, the uploads no fork reads, the logs, and its database rows. */
 function freed(plan) {
     return (
-        (plan.worktree?.state === "clean" ? plan.worktree.bytes : 0) +
+        (plan.worktree?.state === "clean" || plan.worktree?.state === "background"
+            ? plan.worktree.bytes
+            : 0) +
         (plan.uploads.removableBytes ?? (plan.uploads.kept ? 0 : plan.uploads.bytes)) +
         plan.logs +
         (plan.dbBytes ?? 0)
@@ -207,6 +209,7 @@ const WORKTREE_STAYS = {
     changes: "it has uncommitted changes",
     shared: "another session works in it",
     busy: "Pi works in it now",
+    background: "it has active background tasks",
     env: "it has an env file that git ignores",
 };
 

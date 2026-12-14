@@ -3,7 +3,7 @@ import { basename, join, resolve } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { ConversationId } from "@earendil-works/pi-durable";
 import type { PocketApp } from "./app.ts";
-import { isLiveBackgroundTask } from "./background.ts";
+import { liveBackgroundTaskState } from "./background.ts";
 import {
     isValidWorktreeAutoCleanupDays,
     MAX_WORKTREE_AUTO_CLEANUP_DAYS,
@@ -796,6 +796,7 @@ export class WorktreeAutoCleanup {
 
                 try {
                     await this.#app.commands.removeWorktree(convId, ownerUser, false, {
+                        skipBackgroundCheck: true,
                         beforeRemove: async () => {
                             await this.#beforeRevalidateForTest?.(id, expectedWorktree);
 
@@ -1182,16 +1183,14 @@ export class WorktreeAutoCleanup {
                 ),
             );
 
-        for (const each of tree) {
-            if (interrupted()) {
-                return { eligible: false, reason: "Evaluation interrupted." };
-            }
+        const bgState = await liveBackgroundTaskState(app, convId, { interrupted });
 
-            const tasks = await app.background.list(each).catch(() => undefined);
+        if (bgState === "interrupted") {
+            return { eligible: false, reason: "Evaluation interrupted." };
+        }
 
-            if (tasks === undefined || tasks.some(isLiveBackgroundTask)) {
-                return { eligible: false, reason: "Session has active background tasks." };
-            }
+        if (bgState !== "none") {
+            return { eligible: false, reason: "Session has active background tasks." };
         }
 
         // In-flight operations (skipping at most our own `whileRemoving` entry during revalidation).
