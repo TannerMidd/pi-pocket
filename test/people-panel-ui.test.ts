@@ -102,4 +102,24 @@ test("People panel: a hidden page leaves chat unread, and access asks first", as
     );
     assert.match(await value(`window.asked[0]`), /^Let Reader steer Pi\?/);
     assert.equal(app.config.users.find((user) => user.id === reader.id)?.role, "viewer");
+
+    // Sliding tab thumb, live-only chat arrival (never waving initial messages), and immediate user removal.
+    assert.equal(
+        await value(`!!document.querySelector('.people-tabs-row .tabs .slide-x')`),
+        "true",
+    );
+    assert.equal(await value(`document.querySelectorAll('.chat-fresh').length`), "1");
+    await page.evaluate(`window.confirm = () => true`);
+    await page.evaluate(
+        `[...document.querySelectorAll(".person-row")].find((r) => r.textContent.includes("Reader"))?.querySelector(".person-remove")?.click()`,
+    );
+    await ready(
+        `![...document.querySelectorAll(".person-row")].some((r) => r.textContent.includes("Reader"))`,
+    );
+    assert.equal(
+        await value(
+            `document.querySelector('.sheet[data-sheet="people"]')?.textContent.includes("Reader") ?? false`,
+        ),
+        "false",
+    );
 });
