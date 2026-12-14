@@ -4825,18 +4825,10 @@ pre.diff .del {
     }
 }
 
-/* The way back to the newest message: right above the end of the message box, beside the conversation's rows, not at
- * the far edge of a wide pane. A margin's percentage is of the scroller's width, as the column's width is. */
+/* Stay clear of actions in the transcript. The title flexes; Back and the other tools stay put. */
 .jump {
-    position: sticky;
-    bottom: 0.8rem;
-    left: 100%;
-    /* The button overlays the column. It must not move the bottom that decides when to show it. */
-    margin-top: -40px;
-    margin-right: max(
-        0.8rem,
-        calc((100% - min(100%, var(--composer-width))) / 2 + 24px * var(--space-x))
-    );
+    position: relative;
+    flex: none;
     width: 40px;
     height: 40px;
     border: 1px solid var(--hair-2);
@@ -4846,7 +4838,6 @@ pre.diff .del {
     color: var(--body);
     display: grid;
     place-items: center;
-    float: right;
     animation: popin var(--t-in) var(--ease-out);
     transition:
         border-color var(--t-hover) var(--ease-out),
@@ -4854,11 +4845,26 @@ pre.diff .del {
         transform 90ms var(--ease-out);
 }
 
-/* A narrow pane: the message box spans it, and the button keeps to its edge. */
-@media (max-width: 699px) {
-    .jump {
-        margin-right: 0.8rem;
+.topbar .jump {
+    color: var(--accent);
+    border-color: transparent;
+    background: var(--accent-soft);
+    box-shadow: none;
+}
+
+.topbar .jump-new {
+    border-color: var(--accent-line);
+}
+
+@media (pointer: coarse) {
+    .topbar .jump {
+        width: 44px;
+        height: 44px;
     }
+}
+
+.scroller:focus-visible {
+    outline-offset: -2px;
 }
 
 @media (hover: hover) {
@@ -23042,10 +23048,6 @@ button.ft-row:active {
         position: absolute;
         inset: -8px 0;
     }
-    /* Over them, as they scroll by: the way to the bottom keeps its taps. */
-    .jump {
-        z-index: 2;
-    }
     .code-head .copy::after,
     .rich-tabs button::after,
     .rich-run::after {
@@ -25838,8 +25840,7 @@ button.ft-row:active {
         display: block;
     }
 
-    /* Above the message box and the jump to the newest message, both at the bottom right. The message box grows with
-     * what it holds (a held-messages bar, a queue): its height is measured, and the mark keeps above it. */
+    /* The message box grows with what it holds (a held-messages bar, a queue). Keep the mark above it. */
     .pip-bubble {
         bottom: max(
             calc(176px + env(safe-area-inset-bottom)),
@@ -29860,10 +29861,6 @@ button.live-why.open {
     }
 }
 
-.jump {
-    position: sticky;
-}
-
 .jump.jump-pill {
     width: auto;
     padding: 0 0.85rem;
@@ -29890,12 +29887,17 @@ button.live-why.open {
 }
 
 .jump.jump-approval {
-    position: relative;
-    inset: auto;
-    margin-top: 0;
+    margin-right: max(
+        0.8rem,
+        calc((100% - min(100%, var(--composer-width))) / 2 + 24px * var(--space-x))
+    );
     border-color: var(--warn);
     color: var(--warn);
     background: color-mix(in srgb, var(--warn) 12%, var(--bg));
+
+    @media (max-width: 699px) {
+        margin-right: 0.8rem;
+    }
 }
 
 .jump-dot {

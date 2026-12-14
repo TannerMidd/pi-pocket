@@ -568,7 +568,13 @@ function glideLeft(glide, column) {
  */
 function endOf(element, column, glide, base) {
     if (glide?.playState !== "running" || base === null || column === null) {
-        return element.scrollHeight - element.clientHeight;
+        // The entrance adds 8px to scrollHeight, then removes it. Following that temporary
+        // bottom would cancel the rise and can leave a false jump cue when motion changes.
+        const height = column?.matches(".rising:not([data-arrived])")
+            ? column.offsetHeight
+            : element.scrollHeight;
+
+        return height - element.clientHeight;
     }
 
     return base.top + (column.offsetHeight - base.height) - (element.clientHeight - base.client);
@@ -589,12 +595,12 @@ function anchorOf(scroller, column, bottom) {
         return null;
     }
 
-    const box = column.getBoundingClientRect();
-    const at = (y) => column.offsetTop + (y - box.top) - scroller.scrollTop;
-    const rows = [...column.children];
+    const offset = column.offsetTop - column.getBoundingClientRect().top - scroller.scrollTop;
+    const at = (y) => y + offset;
+    const rows = column.children;
 
     if (bottom) {
-        const last = rows.findLast((row) => !passing(row));
+        const last = [...rows].findLast((row) => !passing(row));
 
         // The rows there were, too: if the draw replaces the last one, what is new is what was not there.
         return last
@@ -602,11 +608,26 @@ function anchorOf(scroller, column, bottom) {
             : null;
     }
 
-    for (const row of rows) {
-        const { top, bottom: end } = row.getBoundingClientRect();
+    // Earlier pages can leave hundreds of rows above the reader. Search their ordered edges
+    // instead of measuring every previous row on each scroll.
+    let low = 0;
+    let high = rows.length;
 
-        if (!passing(row) && at(end) > 1) {
-            return { row, bottom, at: at(top) };
+    while (low < high) {
+        const mid = Math.floor((low + high) / 2);
+
+        if (at(rows[mid].getBoundingClientRect().bottom) > 1) {
+            high = mid;
+        } else {
+            low = mid + 1;
+        }
+    }
+
+    for (let i = low; i < rows.length; i++) {
+        const row = rows[i];
+
+        if (!passing(row)) {
+            return { row, bottom, at: at(row.getBoundingClientRect().top) };
         }
     }
 
@@ -765,7 +786,7 @@ function landed({ target, animationName }) {
     }
 }
 
-export function Transcript() {
+export function Transcript({ jumpSlot }) {
     const { view, missing, history, transcriptFrom, holding } = store.state;
     const me = store.state.me?.id;
     // A kept session that changed while the tab was away, behind the loading screen until its changes come.
@@ -826,6 +847,23 @@ export function Transcript() {
     /** The catch-up's glide that runs, if one does, and where the scroller and the column were as it started. */
     const glide = useRef(null);
     const glideBase = useRef(null);
+
+    // When the reader takes over, convert the remaining translation to a real scroll position.
+    // Just cancelling would move the line under the finger by as much as two screens.
+    function interruptGlide(element) {
+        if (!glide.current || !column.current) {
+            return;
+        }
+
+        const top = element.scrollTop - glideLeft(glide.current, column.current);
+
+        // Do not reveal an unfinished desktop entrance under the cancelled glide.
+        column.current.dataset.arrived = "";
+        glide.current.cancel();
+        glide.current = null;
+        glideBase.current = null;
+        element.scrollTop = top;
+    }
 
     // On open or resize, leave room below for a step. Use it up before moving words, and never
     // move them back down as a draft shrinks or a tool folds. Padding counts in the saved position.
@@ -964,6 +1002,7 @@ export function Transcript() {
         stick.current = atBottom && !jumping.current;
 
         if (!stick.current) {
+            interruptGlide(element);
             stopShift();
         }
 
@@ -981,12 +1020,13 @@ export function Transcript() {
         const view = element.getBoundingClientRect();
 
         return [...(column.current?.querySelectorAll("img") ?? [])].some((image) => {
+            if (image.complete) {
+                return false;
+            }
+
             const { top, bottom } = image.getBoundingClientRect();
 
-            return (
-                !image.complete &&
-                (row?.contains(image) || (bottom >= view.top && top < view.bottom))
-            );
+            return row?.contains(image) || (bottom >= view.top && top < view.bottom);
         });
     }
 
@@ -1377,6 +1417,7 @@ export function Transcript() {
         let pressed = -Infinity;
 
         const press = () => {
+            interruptGlide(element);
             stopShift();
             pressed = performance.now();
         };
@@ -1386,6 +1427,7 @@ export function Transcript() {
             stopShift();
 
             if (event.deltaY < 0 && !event.ctrlKey && element.scrollTop > 0) {
+                interruptGlide(element);
                 stick.current = false;
             }
         };
@@ -1638,9 +1680,11 @@ export function Transcript() {
         }
 
         if (lastRowId !== undefined && lastRowId !== seenRowId.current) {
+            const grew = lastRowId > seenRowId.current;
+
             seenRowId.current = lastRowId;
 
-            if (showJump && !stick.current) {
+            if (grew && showJump && !stick.current) {
                 setNewWhileAway(true);
             }
         }
@@ -1667,6 +1711,47 @@ export function Transcript() {
         view.live.busy && newest?.kind === "user" && motionLevel() !== "reduced" ? newest.id : null,
         450,
     );
+
+    const jumpToBottom = (event) => {
+        const element = scroller.current;
+
+        keep.current = null;
+        jumping.current = false;
+        stick.current = true;
+        toBottom(element);
+        setShowJump(false);
+        setNewWhileAway(false);
+
+        if (event.detail === 0) {
+            element.focus({ preventScroll: true });
+        }
+    };
+
+    const approvals = view.approvals ?? [];
+    const busy = view.live.busy;
+    const offer = showJump && conversationId != null && !missing && !held && !approvals.length;
+
+    // Outside the scrollport: never cover a control or a selection, or move the bottom we measure.
+    useLayoutEffect(() => {
+        if (!offer) {
+            return;
+        }
+
+        const show = jumpSlot.current;
+        const label = newWhileAway ? "New messages, jump to bottom" : "To the bottom";
+
+        show(html`<button
+            class=${`jump ${newWhileAway ? "jump-new" : ""}`}
+            aria-label=${label}
+            title=${label}
+            onClick=${jumpToBottom}
+        >
+            <${Icon} name="down" />
+            ${(busy || newWhileAway) && html`<span class=${`jump-dot ${busy ? "pulse" : ""}`} aria-hidden="true"></span>`}
+        </button>`);
+
+        return () => show(null);
+    }, [offer, busy, newWhileAway]);
 
     if (missing) {
         return html`<main class="scroller">
@@ -1737,17 +1822,7 @@ export function Transcript() {
         }).finally(() => setFetching(false));
     };
 
-    const jumpToBottom = () => {
-        keep.current = null;
-        stick.current = true;
-        toBottom(scroller.current);
-        setShowJump(false);
-        setNewWhileAway(false);
-    };
-
-    const approvals = view.approvals ?? [];
     const first = entries[0];
-    const busy = view.live.busy;
     const compacting = (view.live.compactions ?? []).length > 0;
     const conversation = view.conversation;
     const started = runStart(conversation.id, entries, busy);
@@ -1773,6 +1848,7 @@ export function Transcript() {
 
     return html`<main
         class="scroller"
+        tabindex="0"
         data-approval=${approvals.length ? "pending" : undefined}
         ref=${scroller}
         onScroll=${onScroll}
@@ -1876,21 +1952,6 @@ export function Transcript() {
                 />`
             }
         </div>
-        ${
-            showJump &&
-            approvals.length === 0 &&
-            html`<button
-                class=${`jump ${busy ? "jump-busy" : ""} ${newWhileAway ? "jump-new" : ""}`}
-                aria-label=${newWhileAway ? "New messages, jump to bottom" : "To the bottom"}
-                onClick=${jumpToBottom}
-            >
-                <${Icon} name="down" />
-                ${
-                    (busy || newWhileAway) &&
-                    html`<span class=${`jump-dot ${busy ? "pulse" : ""}`} aria-hidden="true"></span>`
-                }
-            </button>`
-        }
     </main>
     ${
         showJump &&
