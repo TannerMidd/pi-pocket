@@ -1621,3 +1621,143 @@ test("shared deadline budget prevents removal after expiry, lets started removal
         await app.commands.removeWorktree(afterExpiryId, owner(app), true).catch(() => undefined);
     }
 });
+
+test("repeated sweeps advance past a timed-out candidate without starvation, preserve pre-candidate expiry, and wrap around to retry it", async () => {
+    await clearArchivedWorktrees();
+    await call("/api/x/session-cleanup/auto-cleanup-config", { enabled: true, idleDays: 30 });
+    await app.sessionCleanup.runAutoWorktreeCleanup("scheduled");
+
+    const slowInspectId = await createWorktreeSession("Slow inspect first");
+    const eligibleId = await createWorktreeSession("Eligible behind slow");
+    const slowRecheckId = await createWorktreeSession("Slow recheck last");
+
+    // Strictly ordered ages (oldest first): slowInspectId -> eligibleId -> slowRecheckId.
+    await archiveAndAge(slowInspectId, 70);
+    await archiveAndAge(eligibleId, 65);
+    await archiveAndAge(slowRecheckId, 60);
+
+    const slowInspectTree = app.sessionMeta(slowInspectId)!.worktree!;
+    const eligibleTree = app.sessionMeta(eligibleId)!.worktree!;
+    const slowRecheckTree = app.sessionMeta(slowRecheckId)!.worktree!;
+
+    const origBgList = app.background.list.bind(app.background);
+    let virtualNow = Date.now();
+    let slowInspectTimesOut = true;
+    let slowRecheckTimesOut = false;
+
+    app.background.list = (async (conversationId: ConversationId) => {
+        if (slowInspectTimesOut && Number(conversationId) === Number(slowInspectId)) {
+            virtualNow += 5_000;
+        }
+
+        return origBgList(conversationId);
+    }) as typeof app.background.list;
+
+    app.sessionCleanup.autoWorktreeCleanup.setBeforeRevalidateHookForTest((sessionId) => {
+        if (slowRecheckTimesOut && sessionId === Number(slowRecheckId)) {
+            virtualNow += 5_000;
+        }
+    });
+
+    try {
+        // Sweep 1: slowInspectId consumes the full time budget during initial inspection.
+        // Its folder survives and nextCursor advances past it instead of retrying it first forever.
+        app.sessionCleanup.autoWorktreeCleanup.setBudgetForTest({
+            maxEvaluations: 50,
+            maxRunMs: 1_000,
+            clock: () => virtualNow,
+        });
+        const run1 = await app.sessionCleanup.runAutoWorktreeCleanup("scheduled");
+
+        assert.ok(run1 !== null);
+        assert.equal(run1.removed.length, 0);
+        assert.equal(run1.skippedTotal, 0);
+        assert.equal(run1.evaluatedCount, 0);
+        assert.equal(run1.totalCandidates, 3);
+        assert.equal(run1.timedOut, true);
+        assert.equal(run1.truncated, true);
+        assert.equal(run1.cancelled, undefined);
+        assert.equal(run1.nextCursor?.sessionId, Number(slowInspectId));
+        assert.equal(existsSync(slowInspectTree.path), true);
+        assert.equal(existsSync(eligibleTree.path), true);
+        assert.equal(existsSync(slowRecheckTree.path), true);
+
+        // Pre-candidate expiry (maxRunMs: 0) must NOT advance the cursor past unstarted eligibleId.
+        app.sessionCleanup.autoWorktreeCleanup.setBudgetForTest({
+            maxEvaluations: 50,
+            maxRunMs: 0,
+            clock: () => virtualNow,
+        });
+        const preExpired = await app.sessionCleanup.runAutoWorktreeCleanup("scheduled");
+
+        assert.ok(preExpired !== null);
+        assert.equal(preExpired.removed.length, 0);
+        assert.equal(preExpired.evaluatedCount, 0);
+        assert.equal(preExpired.timedOut, true);
+        assert.equal(preExpired.truncated, true);
+        assert.equal(preExpired.nextCursor?.sessionId, Number(slowInspectId));
+
+        // Sweep 2: resumes at eligibleId (removing it), then slowRecheckId times out during in-lock recheck.
+        // slowRecheckId survives and nextCursor advances to it so wraparound retries slowInspectId next.
+        slowInspectTimesOut = false;
+        slowRecheckTimesOut = true;
+        app.sessionCleanup.autoWorktreeCleanup.setBudgetForTest({
+            maxEvaluations: 50,
+            maxRunMs: 1_000,
+            clock: () => virtualNow,
+        });
+        const run2 = await app.sessionCleanup.runAutoWorktreeCleanup("scheduled");
+
+        assert.ok(run2 !== null);
+        assert.deepEqual(
+            run2.removed.map((item) => item.sessionId),
+            [Number(eligibleId)],
+            "later eligible candidate must be reached on the next sweep",
+        );
+        assert.equal(run2.skippedTotal, 0);
+        assert.equal(run2.evaluatedCount, 2);
+        assert.equal(run2.totalCandidates, 3);
+        assert.equal(run2.timedOut, true);
+        assert.equal(run2.truncated, true);
+        assert.equal(run2.cancelled, undefined);
+        assert.equal(run2.nextCursor?.sessionId, Number(slowRecheckId));
+        assert.equal(existsSync(eligibleTree.path), false);
+        assert.equal(existsSync(slowInspectTree.path), true);
+        assert.equal(existsSync(slowRecheckTree.path), true);
+
+        // Sweep 3: wraps around past the newest cursor to retry slowInspectId, then retries slowRecheckId.
+        slowRecheckTimesOut = false;
+        app.sessionCleanup.autoWorktreeCleanup.setBudgetForTest({
+            maxEvaluations: 50,
+            maxRunMs: 1_000,
+            clock: () => virtualNow,
+        });
+        const run3 = await app.sessionCleanup.runAutoWorktreeCleanup("scheduled");
+
+        assert.ok(run3 !== null);
+        assert.deepEqual(
+            run3.removed.map((item) => item.sessionId),
+            [Number(slowInspectId), Number(slowRecheckId)],
+            "previously timed-out worktrees must be retried in wraparound order",
+        );
+        assert.equal(run3.skippedTotal, 0);
+        assert.equal(run3.evaluatedCount, 2);
+        assert.equal(run3.totalCandidates, 2);
+        assert.equal(run3.timedOut, undefined);
+        assert.equal(run3.truncated, undefined);
+        assert.equal(run3.nextCursor, undefined);
+        assert.equal(existsSync(slowInspectTree.path), false);
+        assert.equal(existsSync(slowRecheckTree.path), false);
+    } finally {
+        app.background.list = origBgList;
+        app.sessionCleanup.autoWorktreeCleanup.setBeforeRevalidateHookForTest();
+        app.sessionCleanup.autoWorktreeCleanup.setBudgetForTest();
+        await call("/api/x/session-cleanup/auto-cleanup-config", { enabled: false });
+
+        for (const id of [slowInspectId, eligibleId, slowRecheckId]) {
+            if (app.sessionMeta(id)?.worktree !== undefined) {
+                await app.commands.removeWorktree(id, owner(app), true).catch(() => undefined);
+            }
+        }
+    }
+});

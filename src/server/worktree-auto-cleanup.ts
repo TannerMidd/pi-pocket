@@ -759,6 +759,10 @@ export class WorktreeAutoCleanup {
                     break;
                 }
 
+                const itemCursor: AutoCleanupCursor = {
+                    updatedAt: meta.updatedAt,
+                    sessionId: id,
+                };
                 const now = nowOverride ?? this.#budget.clock();
                 const verdict = await this.#evaluateCandidate(
                     id,
@@ -779,16 +783,13 @@ export class WorktreeAutoCleanup {
                 }
 
                 if (runBudget.isExpired()) {
+                    lastCursor = itemCursor;
                     timedOut = true;
                     truncated = true;
                     break;
                 }
 
                 evaluated++;
-                const itemCursor: AutoCleanupCursor = {
-                    updatedAt: meta.updatedAt,
-                    sessionId: id,
-                };
 
                 if (!verdict.eligible) {
                     skipped.push({
@@ -812,6 +813,7 @@ export class WorktreeAutoCleanup {
                 }
 
                 if (runBudget.isExpired()) {
+                    lastCursor = itemCursor;
                     timedOut = true;
                     truncated = true;
                     break;
@@ -924,6 +926,7 @@ export class WorktreeAutoCleanup {
                     lastCursor = itemCursor;
                 } catch (error) {
                     if (error instanceof AutoCleanupBudgetError) {
+                        lastCursor = itemCursor;
                         timedOut = true;
                         truncated = true;
                         break;
