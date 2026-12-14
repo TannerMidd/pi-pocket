@@ -1495,9 +1495,21 @@ a.list-item {
 
 .composer-edit > .composer {
     background: var(--card);
-    border-radius: calc(var(--r-sheet) + 2px);
-    border-color: var(--glyph);
-    box-shadow: none;
+    border-radius: calc(var(--r-sheet) + 4px);
+    border-color: var(--line);
+    box-shadow:
+        inset 0 1px 0 var(--lip),
+        0 8px 24px -20px var(--sh);
+}
+
+@media (hover: hover) {
+    .composer-edit > .composer:not(:focus-within):hover {
+        border-color: var(--line-strong);
+    }
+}
+
+.composer-edit textarea {
+    caret-color: var(--accent);
 }
 
 .composer-edit textarea::placeholder {
@@ -1505,8 +1517,25 @@ a.list-item {
 }
 
 .composer-edit > .composer:has(textarea:focus) {
-    border-color: var(--focus-ring);
-    box-shadow: inset 0 0 0 var(--border) var(--focus-ring);
+    border-color: color-mix(in oklab, var(--accent) 56%, var(--line-strong));
+    box-shadow:
+        inset 0 1px 0 var(--lip),
+        0 0 0 2.5px color-mix(in srgb, var(--accent) 12%, transparent),
+        0 10px 28px -20px var(--sh);
+}
+
+:root[data-mode="light"] .composer-edit > .composer {
+    box-shadow:
+        inset 0 1px 0 var(--lip),
+        0 6px 18px -14px var(--sh);
+}
+
+:root[data-mode="light"] .composer-edit > .composer:has(textarea:focus) {
+    border-color: color-mix(in oklab, var(--accent) 64%, var(--line-strong));
+    box-shadow:
+        inset 0 1px 0 var(--lip),
+        0 0 0 2.5px color-mix(in srgb, var(--accent) 13%, transparent),
+        0 8px 22px -14px var(--sh);
 }
 
 .composer .files {
@@ -1520,6 +1549,7 @@ a.list-item {
 .composer.sending .send-button {
     background: var(--accent-soft);
     color: var(--accent);
+    box-shadow: inset 0 0 0 var(--border) var(--accent-line);
 }
 
 .composer-row :is(.model-chip, .mode-pick-button, .plan-chip) {
@@ -1530,6 +1560,15 @@ a.list-item {
 
 .composer-row .model-chip {
     background: var(--hover);
+    box-shadow: inset 0 0 0 var(--border) var(--hair);
+    transition:
+        background-color var(--t-hover) var(--ease-out),
+        box-shadow var(--t-hover) var(--ease-out),
+        color var(--t-hover) var(--ease-out);
+}
+
+.composer-row .mode-pick-button {
+    box-shadow: inset 0 0 0 var(--border) var(--hair);
 }
 
 /* Give the thinking level the sparkle's room. In smaller boxes the level already folds;
@@ -1553,19 +1592,27 @@ a.list-item {
 
 @media (hover: hover) {
     .composer-row :is(.model-chip, .mode-pick-button):hover:where(:not([data-touch-hover])) {
-        background: var(--raised);
+        background: var(--card-2);
+        box-shadow: inset 0 0 0 var(--border) var(--hair-2);
+    }
+
+    .composer-row .plan-chip:not(.on):hover:where(:not([data-touch-hover])) {
+        background: var(--hover);
+        border-color: var(--line);
     }
 }
 
 .composer-row .plan-chip.on {
     border-color: var(--accent-line);
     background: var(--accent-soft);
-    color: var(--text);
+    color: var(--accent);
+    font-weight: 600;
 }
 
 .mode-switch {
     border-radius: var(--r-control);
     background: var(--code-bg);
+    box-shadow: inset 0 0 0 var(--border) var(--hair);
 }
 
 .mode-switch button {
@@ -1587,6 +1634,20 @@ a.list-item {
 
 .composer-row .send-button {
     border-radius: var(--r-pill);
+    background: var(--hover);
+    box-shadow: inset 0 0 0 var(--border) var(--hair);
+}
+
+.composer-row .send-button.ready {
+    background: var(--accent-fill);
+    box-shadow:
+        inset 0 1px 0 color-mix(in srgb, white 22%, transparent),
+        0 1px 3px color-mix(in srgb, black 22%, transparent);
+}
+
+.composer-row .send-button.ready.interrupt {
+    background: var(--err);
+    box-shadow: inset 0 1px 0 color-mix(in srgb, white 18%, transparent);
 }
 
 .composer-row .send-button .icon {
@@ -1623,11 +1684,12 @@ a.list-item {
     .composer-wrap > .status-line {
         padding-inline: clamp(0px, 50% - 300px, 1px + 16px * var(--space-x));
         justify-content: flex-start;
+        gap: 4px 16px;
         font-size: 12px;
     }
 
     .composer-wrap > .status-line .num {
-        font-size: inherit;
+        font-size: 11.5px;
     }
 
     .composer-wrap > .status-line .guard {
@@ -1641,13 +1703,67 @@ a.list-item {
     border-radius: var(--r-tag);
 }
 
+.status-line .guard {
+    box-shadow: inset 0 0 0 var(--border) color-mix(in srgb, var(--ok) 28%, transparent);
+}
+
+.status-line .guard.off {
+    box-shadow: inset 0 0 0 var(--border) var(--warn-line);
+}
+
+.status-line .schedules-now {
+    box-shadow: inset 0 0 0 var(--border) color-mix(in srgb, var(--spark) 28%, transparent);
+}
+
+.status-line .schedules-now.paused {
+    box-shadow: inset 0 0 0 var(--border) var(--hair-2);
+}
+
 .status-line .background-now {
     background: var(--hover);
     color: var(--text);
+    box-shadow: inset 0 0 0 var(--border) var(--hair-2);
+}
+
+@media (hover: hover) {
+    .status-line .background-now:hover:where(:not([data-touch-hover])) {
+        background: var(--card-2);
+        box-shadow: inset 0 0 0 var(--border) var(--line);
+    }
+
+    .status-line .schedules-now:hover:where(:not([data-touch-hover])) {
+        background: color-mix(in srgb, var(--spark) 20%, transparent);
+    }
+
+    .status-line .guard:hover:where(:not([data-touch-hover])) {
+        background: color-mix(in srgb, var(--ok) 20%, transparent);
+    }
 }
 
 .meter > span {
     background: var(--accent);
+}
+
+@media (forced-colors: active) {
+    .composer-edit > .composer:has(textarea:focus) {
+        border-color: Highlight;
+        box-shadow: none;
+    }
+
+    .composer-row .send-button.ready {
+        background: Highlight;
+        color: HighlightText;
+        border-color: Highlight;
+        box-shadow: none;
+        forced-color-adjust: none;
+    }
+
+    .composer-row .plan-chip.on {
+        background: Highlight;
+        color: HighlightText;
+        border-color: Highlight;
+        forced-color-adjust: none;
+    }
 }
 
 /* Sheets, menus, PiP, floating detail bars, and the launcher are the highest plane. */

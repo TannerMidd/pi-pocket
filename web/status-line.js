@@ -225,7 +225,7 @@ defineItem("status", {
             class=${`here ${here === 1 ? "alone" : ""}`}
             title=${`${(view.viewers ?? []).join(", ")}${view.clients > here ? ` · ${view.clients} tabs` : ""}`}
         >
-            ${here} here
+            <span class="num">${here}</span> here
         </span>`;
     },
 });

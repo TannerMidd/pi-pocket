@@ -6395,19 +6395,24 @@ pre.diff .del {
 .status-line .num {
     font: 500 11px var(--mono);
     font-variant-numeric: tabular-nums;
+    color: color-mix(in oklab, var(--body) 84%, var(--muted));
+}
+
+.status-line :is(.guard, .background-now, .schedules-now, .usage-now, .warn, .ext-status) .num {
+    color: inherit;
 }
 
 /* Keep the meter and its neighbours still when a percentage gains a second digit. */
 .status-line:not([data-short~="context"]) :is(.context, .cache) .num {
     display: inline-block;
     min-width: 3ch;
-    text-align: right;
+    text-align: left;
 }
 
 .status-line .context {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
+    gap: 5px;
 }
 
 .status-line .context .num {
@@ -6416,6 +6421,8 @@ pre.diff .del {
 
 .status-line .meter {
     width: 36px;
+    border-radius: var(--r-pill);
+    background: var(--line);
 }
 
 /* Lancet Guard: a pill that opens Extensions, green while it guards and yellow while it does not. */
@@ -6423,11 +6430,14 @@ pre.diff .del {
     display: inline-flex;
     align-items: center;
     gap: 4px;
-    padding: 2px 8px;
+    padding: 2px 7px;
     border-radius: var(--r-pill);
     background: var(--ok-soft);
     color: var(--ok);
     font: inherit;
+    transition:
+        background-color var(--t-hover) var(--ease-out),
+        color var(--t-hover) var(--ease-out);
 }
 
 .status-line .guard.off {
@@ -6440,11 +6450,14 @@ pre.diff .del {
     display: inline-flex;
     align-items: center;
     gap: 5px;
-    padding: 2px 8px;
+    padding: 2px 7px;
     border-radius: var(--r-pill);
     background: var(--accent-soft);
     color: var(--accent);
     font: inherit;
+    transition:
+        background-color var(--t-hover) var(--ease-out),
+        color var(--t-hover) var(--ease-out);
 }
 
 .status-line .background-now .dot {
@@ -6463,11 +6476,14 @@ pre.diff .del {
     display: inline-flex;
     align-items: center;
     gap: 5px;
-    padding: 2px 8px;
+    padding: 2px 7px;
     border-radius: var(--r-pill);
     background: color-mix(in srgb, var(--spark) 14%, transparent);
     color: var(--spark);
     font: inherit;
+    transition:
+        background-color var(--t-hover) var(--ease-out),
+        color var(--t-hover) var(--ease-out);
 }
 
 .status-line .schedules-now.paused {
@@ -30039,6 +30055,49 @@ textarea.surf-input {
         padding: 0;
         border-width: 5px;
     }
+
+    .composer {
+        border: 1px solid CanvasText;
+    }
+
+    .composer:focus-within {
+        border-color: Highlight;
+        outline: 2px solid Highlight;
+        outline-offset: 1px;
+    }
+
+    .composer-row :is(.model-chip, .mode-pick-button, .mode-switch, .stop-button, .send-button) {
+        border: 1px solid ButtonBorder;
+    }
+
+    .composer-row :is(.plan-chip.on, .mode-switch button.on, .send-button.ready) {
+        border-color: Highlight;
+        background: Highlight;
+        color: HighlightText;
+        forced-color-adjust: none;
+    }
+
+    .composer-row .stop-button .stop-square {
+        background: CanvasText;
+        forced-color-adjust: none;
+    }
+
+    .meter,
+    .usage-meter {
+        border: 1px solid CanvasText;
+        background: Canvas;
+        forced-color-adjust: none;
+    }
+
+    .meter > span,
+    .usage-meter > i {
+        background: Highlight;
+        forced-color-adjust: none;
+    }
+
+    .status-line :is(.guard, .background-now, .schedules-now, button.context, .usage-now) {
+        border: 1px solid ButtonBorder;
+    }
 }
 
 @media (pointer: coarse) {
@@ -30354,11 +30413,15 @@ textarea.surf-input {
 .status-line button.context {
     border: 0;
     background: transparent;
-    padding: 0 2px;
+    padding: 0 4px;
+    margin-inline: -4px;
     font: inherit;
     color: inherit;
     cursor: pointer;
-    border-radius: var(--r-mark);
+    border-radius: var(--r-tag);
+    transition:
+        background-color var(--t-hover) var(--ease-out),
+        color var(--t-hover) var(--ease-out);
 }
 
 /* Keep the row in place. Only the last shortening step can have another row beside it. */
