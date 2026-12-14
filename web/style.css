@@ -5171,6 +5171,11 @@ pre.diff .del {
         --file-row: clamp(36px, var(--compose-height) - 199px, 50px);
     }
 
+    /* Keep the file row inside a landscape keyboard's remaining space, even with a paste hint. */
+    .composer-wrap:has(> .composer-edit[data-tight] .files) {
+        --spare: max(0px, var(--compose-height) - 280px);
+    }
+
     /* A short pane can keep Back and Send together. Use the same space for both
      * previews in landscape, without shortening their touch targets. */
     .composer-wrap:has(> .composer-edit[data-tight] .files + .quote-strips) {
@@ -5584,6 +5589,24 @@ pre.diff .del {
     color: var(--text);
 }
 
+/* Fit the spinner in the size's place so a completed upload never rewraps the row. */
+.composer .chip-size {
+    display: grid;
+    place-items: center;
+
+    & > * {
+        grid-area: 1 / 1;
+    }
+
+    & > [aria-hidden="true"] {
+        visibility: hidden;
+    }
+}
+
+.composer .files .chip:has(.spinner) {
+    border-color: var(--accent-line);
+}
+
 .composer .files .chip.failed {
     border-color: var(--err);
 }
@@ -5594,6 +5617,7 @@ pre.diff .del {
 
 .chip-retry {
     flex: none;
+    min-height: 24px;
 }
 
 .composer .files .chip button:focus-visible {
@@ -5605,6 +5629,10 @@ pre.diff .del {
         --chip-size: min(42px, var(--file-row));
         padding-top: min(8px * var(--space-y), var(--file-row) - var(--chip-size));
         min-height: var(--file-row);
+    }
+
+    .composer-edit[data-tight] .composer .files {
+        max-height: var(--file-row);
     }
 
     .composer .files .chip {
@@ -5657,6 +5685,10 @@ pre.diff .del {
         @starting-style {
             opacity: 0.35;
         }
+    }
+
+    & .composer .files .chip {
+        transition-property: opacity, border-color;
     }
 
     & .mode-pick-label {
