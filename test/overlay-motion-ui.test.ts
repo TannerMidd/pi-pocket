@@ -1032,47 +1032,90 @@ test(
         );
         await ready(`!document.querySelector(".assistant-overlay")`);
 
-        // 4. Mobile inline viewer Escape restores focus to its Open button without scrolling or overriding chosen targets.
+        // 4. Mobile inline viewer Escape (real trusted click) restores focus to Open without scrolling,
+        //    never resurrects the composer keyboard, handles stale openers, and keeps user-chosen targets.
         await page.setViewport(PHONE);
+        await page.evaluate(`
+            const { openSheet } = await import("/store.js");
+            const openBtn = document.createElement("button");
+            openBtn.id = "test-open-viewer";
+            openBtn.type = "button";
+            openBtn.textContent = "Open";
+            openBtn.style.cssText = "position:fixed;top:120px;left:24px;z-index:20;padding:10px 16px;";
+            openBtn.addEventListener("click", () => openSheet({ type: "viewer", id: "missing", version: 1 }));
+            const otherBtn = document.createElement("button");
+            otherBtn.id = "test-other-target";
+            otherBtn.type = "button";
+            otherBtn.textContent = "Other";
+            document.querySelector(".pane")?.append(openBtn);
+            document.body.append(otherBtn);
+            document.body.focus();
+            window.__scrollBefore = document.querySelector(".transcript")?.scrollTop ?? 0;
+        `);
+        await page.click({ selector: "#test-open-viewer" });
+        await ready(`!!document.querySelector(".viewer")`);
+        await page.press("Escape");
+        await ready(`!document.querySelector(".sheet-host")`);
+        const restoredFromBody = await inPage<{ restoredToOpen: boolean; scrollKept: boolean }>(`
+            return JSON.stringify({
+                restoredToOpen: document.activeElement === document.getElementById("test-open-viewer"),
+                scrollKept: (document.querySelector(".transcript")?.scrollTop ?? 0) === window.__scrollBefore,
+            });
+        `);
+
+        // Trusted click while composer textarea had focus restores to Open (no keyboard resurrection).
+        await new Promise((r) => setTimeout(r, 80));
+        await page.evaluate(`document.querySelector(".composer textarea")?.focus()`);
+        await page.click({ selector: "#test-open-viewer" });
+        await ready(`!!document.querySelector(".viewer")`);
+        await page.press("Escape");
+        await ready(`!document.querySelector(".sheet-host")`);
+        const restoredFromComposer = await page.evaluate(
+            `return String(document.activeElement === document.getElementById("test-open-viewer"))`,
+        );
+
+        // User-chosen target outside sheet-host is preserved on close.
+        await new Promise((r) => setTimeout(r, 80));
+        await page.click({ selector: "#test-open-viewer" });
+        await ready(`!!document.querySelector(".viewer")`);
+        await page.evaluate(`
+            document.getElementById("test-other-target").focus({ preventScroll: true });
+            (await import("/store.js")).closeSheet();
+        `);
+        await ready(`!document.querySelector(".sheet-host")`);
+        const keptUserTarget = await page.evaluate(
+            `return String(document.activeElement === document.getElementById("test-other-target"))`,
+        );
+
+        // Stale/disconnected opener does not throw or resurrect composer keyboard.
+        await new Promise((r) => setTimeout(r, 80));
+        await page.click({ selector: "#test-open-viewer" });
+        await ready(`!!document.querySelector(".viewer")`);
+        await page.evaluate(`document.getElementById("test-open-viewer")?.remove()`);
+        await page.press("Escape");
+        await ready(`!document.querySelector(".sheet-host")`);
+        const staleOpenerSafe = await page.evaluate(
+            `return String(!document.activeElement?.matches?.("input, textarea, [contenteditable]"))`,
+        );
+
+        await page.evaluate(`
+            document.getElementById("test-other-target")?.remove();
+            delete window.__scrollBefore;
+        `);
         assert.deepEqual(
-            await inPage<{
-                restoredToOpen: boolean;
-                scrollKept: boolean;
-                keptUserTarget: boolean;
-            }>(`
-                const { openSheet, closeSheet } = await import("/store.js");
-                const scroller = document.querySelector(".transcript");
-                const openBtn = document.createElement("button");
-                openBtn.type = "button";
-                openBtn.textContent = "Open";
-                openBtn.addEventListener("click", () => openSheet({ type: "viewer", id: "missing", version: 1 }));
-                const otherBtn = document.createElement("button");
-                otherBtn.type = "button";
-                otherBtn.textContent = "Other";
-                document.querySelector(".topbar")?.append(openBtn);
-                document.body.append(otherBtn);
-                document.body.focus();
-                const scrollBefore = scroller?.scrollTop ?? 0;
-                openBtn.click();
-                await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
-                dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
-                await new Promise((r) => requestAnimationFrame(r));
-                const restoredToOpen = document.activeElement === openBtn;
-                const scrollKept = (scroller?.scrollTop ?? 0) === scrollBefore;
-                await new Promise((r) => setTimeout(r, 220));
-                document.body.focus();
-                openBtn.click();
-                await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
-                otherBtn.focus({ preventScroll: true });
-                closeSheet();
-                await new Promise((r) => requestAnimationFrame(r));
-                const keptUserTarget = document.activeElement === otherBtn;
-                await new Promise((r) => setTimeout(r, 220));
-                openBtn.remove();
-                otherBtn.remove();
-                return JSON.stringify({ restoredToOpen, scrollKept, keptUserTarget });
-            `),
-            { restoredToOpen: true, scrollKept: true, keptUserTarget: true },
+            {
+                ...restoredFromBody,
+                restoredFromComposer: restoredFromComposer === "true",
+                keptUserTarget: keptUserTarget === "true",
+                staleOpenerSafe: staleOpenerSafe === "true",
+            },
+            {
+                restoredToOpen: true,
+                scrollKept: true,
+                restoredFromComposer: true,
+                keptUserTarget: true,
+                staleOpenerSafe: true,
+            },
         );
     },
 );

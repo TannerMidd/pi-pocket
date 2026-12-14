@@ -14868,6 +14868,14 @@ textarea.notes {
     font-size: 13.5px;
 }
 
+.sched-counts {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 2px 10px;
+    min-width: 0;
+}
+
 .sched-summary b {
     font: 600 15px var(--mono);
 }
@@ -14967,9 +14975,15 @@ textarea.notes {
     color: var(--muted);
     font-size: 11px;
     transition:
+        opacity var(--t-hover) var(--ease-out),
         background-color var(--t-hover) var(--ease-out),
         border-color var(--t-hover) var(--ease-out),
         color var(--t-hover) var(--ease-out);
+}
+
+.sched-pause:disabled {
+    opacity: 0.55;
+    cursor: progress;
 }
 
 .sched-item.paused .sched-pause {
@@ -15224,6 +15238,10 @@ textarea.notes {
     font-size: 12px;
 }
 
+.sched-why:empty {
+    display: none;
+}
+
 .sched-archived {
     margin: 0;
 }
@@ -15319,12 +15337,22 @@ textarea.notes {
         display: grid;
         grid-template-columns: repeat(2, minmax(0, 1fr));
     }
-    .sched-actions .grow {
-        display: none;
+    .sched-actions .sched-why {
+        grid-column: 1 / -1;
+        text-align: center;
     }
     .sched-actions .button {
         padding-inline: 8px;
         white-space: normal;
+    }
+}
+
+@media (max-height: 500px) {
+    .sched-editor {
+        padding: 10px 12px;
+    }
+    .sched-editor textarea {
+        min-height: 76px;
     }
 }
 
@@ -15340,6 +15368,9 @@ textarea.notes {
 }
 
 @media (pointer: coarse) {
+    .sched-editor:focus {
+        outline: none;
+    }
     .sched-day {
         min-width: 0;
         min-height: 40px;
@@ -15420,7 +15451,7 @@ textarea.notes {
         align-items: center;
         padding-right: 10px;
     }
-    .sched-item:hover {
+    .sched-item:has(.sched-card:not(:disabled)):hover {
         background: var(--hover);
     }
     .sched-card,
@@ -15432,10 +15463,20 @@ textarea.notes {
         border: 0;
         border-radius: 0;
     }
+    .sched-list .sched-card:focus-visible,
+    .sched-list > .sched-editor:focus-visible {
+        outline-offset: -2px;
+    }
+    .sched-list:not(:has(.sched-pause)) {
+        grid-template-columns: auto minmax(0, 1fr) fit-content(40%) auto;
+    }
     .sheet.dialog .sched-card {
         grid-column: 1 / 5;
         grid-template-columns: subgrid;
         padding: 10px 14px;
+    }
+    .sheet.dialog .sched-list:not(:has(.sched-pause)) .sched-card {
+        grid-column: 1 / -1;
     }
     .sched-main {
         display: grid;
@@ -15446,6 +15487,7 @@ textarea.notes {
     }
     .sched-main > :nth-child(n + 3) {
         grid-column: 1 / -1;
+        white-space: normal;
     }
     .sched-text,
     .sched-meta {
@@ -15470,6 +15512,15 @@ textarea.notes {
     }
     .sched-item:not(.paused, :hover, :focus-within) .sched-pause {
         opacity: 0;
+    }
+    @media (hover: none), (pointer: coarse) {
+        .sched-pause {
+            width: 40px;
+            height: 40px;
+        }
+        .sched-item:not(.paused, :hover, :focus-within) .sched-pause {
+            opacity: 1;
+        }
     }
 }
 
@@ -17018,10 +17069,37 @@ textarea.notes {
     overflow-wrap: anywhere;
 }
 
+.job-status[open] {
+    max-height: min(32dvh, 260px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+}
+
 .job-status summary {
     cursor: pointer;
-    padding: 10px 0;
+    padding: 8px 0;
     font-weight: 600;
+    color: var(--text);
+}
+
+.background-empty {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+    padding: 24px 12px;
+    color: var(--muted);
+    text-align: center;
+}
+
+.background-empty > .icon {
+    color: var(--accent);
+}
+
+.background-empty p {
+    margin: 0;
+    max-width: 34ch;
+    text-wrap: balance;
 }
 
 .job-status h3 {
@@ -17085,6 +17163,17 @@ textarea.notes {
     color: var(--muted);
     font: inherit;
     font-size: 12px;
+    transition:
+        background-color var(--t-hover) var(--ease-out),
+        border-color var(--t-hover) var(--ease-out),
+        color var(--t-hover) var(--ease-out);
+}
+
+@media (hover: hover) {
+    .background-task:not(.on):hover {
+        background: var(--hover);
+        border-color: var(--line);
+    }
 }
 
 .background-task .mark {
@@ -17162,7 +17251,65 @@ textarea.notes {
 }
 
 .background-said {
-    margin-top: -4px;
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    margin-top: -2px;
+}
+
+.background-said .mark {
+    flex: none;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--line);
+}
+
+.background-said .mark.ok {
+    background: var(--ok);
+}
+
+.background-said .mark.warn {
+    background: var(--warn);
+}
+
+.background-said .mark.err {
+    background: var(--err);
+}
+
+.background-said .mono {
+    font-variant-numeric: tabular-nums;
+}
+
+.background-said.err {
+    color: var(--err);
+}
+
+.background-said.warn {
+    color: var(--warn);
+}
+
+@media (pointer: coarse) {
+    .background-task {
+        min-height: 40px;
+    }
+    .job-status summary {
+        padding-block: 10px;
+        line-height: 20px;
+    }
+}
+
+@media (max-height: 500px) {
+    .job-status[open] {
+        max-height: min(28dvh, 140px);
+    }
+    .background-head .mono {
+        max-height: 3em;
+    }
+    .background-log {
+        max-height: min(44dvh, 190px);
+    }
 }
 
 .background-log {
@@ -22302,6 +22449,9 @@ button.ft-row:active {
         display: grid;
         grid-template-columns: minmax(0, 30%) minmax(0, 1fr);
         grid-template-rows: auto minmax(200px, 1fr);
+    }
+    .sheet.dialog .sheet-body:has(> .background-tasks) > p[role="alert"] {
+        grid-column: 1 / -1;
     }
     .sheet.dialog .job-status {
         grid-column: 1 / -1;
@@ -30679,6 +30829,11 @@ button.live-why.open {
 
 .background-task.err {
     border-color: var(--err-line, var(--err));
+}
+
+.background-task.on.err {
+    background: var(--err-soft);
+    color: var(--err);
 }
 
 .background-code {

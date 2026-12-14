@@ -116,7 +116,9 @@ export function applyChat(data) {
 
     if (data.full || liveChat.conversationId !== data.conversationId) {
         liveChat = { conversationId: data.conversationId, ids: new Set() };
-    } else if (chatLogs > 0 && document.visibilityState !== "hidden") {
+    }
+
+    if (!data.full && chatLogs > 0 && document.visibilityState !== "hidden") {
         if (liveChat.ids.size > CHAT_LIMIT) {
             liveChat.ids.clear();
         }
@@ -209,7 +211,7 @@ export function chatLogShown() {
         chatLogs--;
 
         if (chatLogs === 0) {
-            liveChat = { conversationId: null, ids: new Set() };
+            liveChat.ids.clear();
         }
     };
 }

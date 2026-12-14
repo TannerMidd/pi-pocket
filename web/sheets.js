@@ -180,8 +180,6 @@ let opener = null;
 let focusRoot = null;
 /** What last had focus outside the sheets and the launcher: a sheet the launcher opens goes back there. */
 let lastFocus = null;
-/** Interactive trigger clicked on touch/mobile where click may fire without focusing the button first. */
-let clickOpener = null;
 
 addEventListener("focusin", (event) => {
     if (!event.target.closest?.(".sheet-host, .launcher-overlay, .assistant-overlay")) {
@@ -189,34 +187,15 @@ addEventListener("focusin", (event) => {
     }
 });
 
-addEventListener(
-    "click",
-    (event) => {
-        const trigger = event.target?.closest?.(
-            "button, a[href], [role='button'], [tabindex]:not([tabindex='-1'])",
-        );
-
-        clickOpener =
-            trigger && !trigger.closest(".sheet-host, .launcher-overlay, .assistant-overlay")
-                ? trigger
-                : null;
-        queueMicrotask(() => {
-            clickOpener = null;
-        });
-    },
-    true,
-);
-
 store.subscribe(({ sheet, launcher }) => {
     if (sheet && (!opener || (sheet.navigationRoot && sheet !== focusRoot))) {
         const active = document.activeElement;
         const candidate =
-            clickOpener ??
-            (active && active !== document.body
+            active && active !== document.body
                 ? active.closest(".launcher-overlay")
                     ? lastFocus
                     : active
-                : null);
+                : null;
 
         // A different rail button can replace a docked drawer without first closing it.
         if (!opener || (candidate && !candidate.closest(".sheet-host"))) {
