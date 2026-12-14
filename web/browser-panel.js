@@ -644,11 +644,23 @@ function StartScreen({ steer }) {
         );
     }, []);
 
+    const enterAddress = (event) => {
+        const panel = event.currentTarget.closest(".browser");
+
+        panel.querySelector(".browser-address input").focus();
+    };
+
     return html`<div class="browser-start">
-        <h2>Browser</h2>
-        <p>
-            ${steer ? "Enter an address above or ask Pi to open a page." : "Nothing open yet. Someone who can steer can open a page."}
-        </p>
+        ${
+            steer
+                ? html`<button type="button" class="panel-prompt" onClick=${enterAddress}>
+                      <${Icon} name="globe" size=${20} />
+                      <span><strong>Open a page</strong>Enter an address or ask Pi to browse</span>
+                      <${Icon} name="chevron" size=${16} />
+                  </button>`
+                : html`<h2>Browser</h2>
+                      <p>Nothing open yet. Someone who can steer can open a page.</p>`
+        }
         ${owner && servers === null && html`<${Spinner} label="Looking for servers" />`}
         ${
             servers?.length > 0 &&

@@ -830,8 +830,15 @@ function FilesTab({ changes, covering }) {
                   </div>`
                 : side &&
                   html`<div class="ft-view ft-empty">
-                      <${Icon} name="file" size=${26} />
-                      <p class="muted small">Pick a file to read it here.</p>
+                      <button
+                          type="button"
+                          class="panel-prompt"
+                          onClick=${() => ref.current?.querySelector(".ft-filter")?.focus()}
+                      >
+                          <${Icon} name="search" size=${20} />
+                          <span><strong>Find a file</strong>Search by name or path</span>
+                          <${Icon} name="chevron" size=${16} />
+                      </button>
                   </div>`
         }
     </div>`;

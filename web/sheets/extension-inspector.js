@@ -8,7 +8,7 @@ import {
 } from "../extension-ui.js";
 import { useBack } from "../back.js";
 import { api, attempt, openSheet, store } from "../store.js";
-import { focusLost, html, Icon, Loader, shortPath, Switch } from "../ui.js";
+import { Collapse, focusLost, html, Icon, Loader, shortPath, Switch } from "../ui.js";
 import { ACCESS_WORDS, galleryAvailable } from "./gallery.js";
 import { iconOf, stateOf, summaryOf } from "./extension-library-model.js";
 
@@ -625,43 +625,42 @@ function Inspector({ module, data, onChanged, installed, galleryManaged = false 
             installed?.revoked != null &&
             html`<p class="error-box small">The gallery revoked this version: ${installed.revoked}</p>`
         }
-        ${
-            showConfirm &&
-            html`<div
-            class=${guardOff ? "guard-confirm" : "ext-confirm"}
-            role="alertdialog"
-            aria-label=${`Turn ${guardOff ? "off" : "on"} ${module.title}?`}
-            aria-describedby="ext-confirm-description"
-            onKeyDown=${(event) => {
-                if (event.key === "Escape" && !event.isComposing && event.keyCode !== 229) {
-                    event.preventDefault();
-                    event.stopPropagation();
-                    setConfirm(false);
-                }
-            }}
-        >
-            <strong>Turn ${guardOff ? "off" : "on"} ${module.title}?</strong>
-            <span id="ext-confirm-description">${
-                guardOff
-                    ? "bash, background, write, and edit calls will run without checks in every session here. Pi's own setting stays as it is."
-                    : claude
-                      ? CLAUDE_RISK
-                      : "It runs inside the server with your rights, in every session. Lancet Guard does not check its code. Turn it on only if you trust its code."
-            }</span>
-            <div class="sheet-actions">
-                <button class="button small" ref=${cancel} onClick=${() => setConfirm(false)}>
-                    ${guardOff ? "Keep it on" : "Not now"}
-                </button>
-                <button
-                    class="button small primary"
-                    disabled=${busy}
-                    onClick=${() => mutate(path, { enabled: !guardOff })}
-                >
-                    ${guardOff ? "Turn off" : "Turn on"}
-                </button>
-            </div>
-        </div>`
-        }
+        <${Collapse} open=${showConfirm} ms=${130} className="ext-confirm-wrap">
+            ${() => html`<div
+                class=${guardOff ? "guard-confirm" : "ext-confirm"}
+                role="alertdialog"
+                aria-label=${`Turn ${guardOff ? "off" : "on"} ${module.title}?`}
+                aria-describedby="ext-confirm-description"
+                onKeyDown=${(event) => {
+                    if (event.key === "Escape" && !event.isComposing && event.keyCode !== 229) {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        setConfirm(false);
+                    }
+                }}
+            >
+                <strong>Turn ${guardOff ? "off" : "on"} ${module.title}?</strong>
+                <span id="ext-confirm-description">${
+                    guardOff
+                        ? "bash, background, write, and edit calls will run without checks in every session here. Pi's own setting stays as it is."
+                        : claude
+                          ? CLAUDE_RISK
+                          : "It runs inside the server with your rights, in every session. Lancet Guard does not check its code. Turn it on only if you trust its code."
+                }</span>
+                <div class="sheet-actions">
+                    <button class="button small" ref=${cancel} onClick=${() => setConfirm(false)}>
+                        ${guardOff ? "Keep it on" : "Not now"}
+                    </button>
+                    <button
+                        class="button small primary"
+                        disabled=${busy}
+                        onClick=${() => mutate(path, { enabled: !guardOff })}
+                    >
+                        ${guardOff ? "Turn off" : "Turn on"}
+                    </button>
+                </div>
+            </div>`}
+        <//>
         ${module.error && html`<div class="error-box small">${module.error}</div>`}
         ${module.enabled && here?.status === "failed" && html`<div class="error-box small">In this browser: ${here.error}. Edit the module or reload the page to try again.</div>`}
         ${claude && module.enabled && html`<p class="small warn">${CLAUDE_ON}</p>`}

@@ -606,6 +606,7 @@
     min-height: 26px;
     color: var(--accent);
     cursor: pointer;
+    transition: color var(--t-hover) var(--ease-out);
 }
 
 .models-confirm {
@@ -617,7 +618,6 @@
     background: var(--warn-soft);
     color: var(--body);
     font-size: 12.5px;
-    animation: pop 0.18s var(--ease-out);
 }
 
 .models-confirm strong {

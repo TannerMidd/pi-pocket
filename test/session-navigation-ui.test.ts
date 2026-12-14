@@ -9,7 +9,7 @@ import { VIEWPORTS } from "../src/server/browser/viewport.ts";
 import { SessionsDoc } from "../src/server/docs.ts";
 import { createHandler } from "../src/server/http.ts";
 
-test("phone list tabs own their edges and searches keep the list's place", async (t) => {
+test("phone tabs own their edges and searches and sidebar folds keep the list's place", async (t) => {
     if (!findBrowser()) {
         t.skip("Chromium not installed");
 
@@ -99,4 +99,24 @@ test("phone list tabs own their edges and searches keep the list's place", async
     `);
 
     assert.deepEqual(JSON.parse(positions), [0, 600, 600]);
+
+    await page.setViewport(VIEWPORTS.desktop);
+    assert.ok(await page.waitFor({ selector: ".sidebar .session-items" }));
+    const reversal = await page.evaluate(`
+        const { setPrefs } = await import('/theme.js');
+        const frame = () => new Promise(requestAnimationFrame);
+        const list = document.querySelector('.sidebar .session-items');
+        const button = document.querySelector('.sidebar [data-nav=sessions]');
+        setPrefs({ motion: 'full' });
+        list.scrollTop = 480;
+        await frame();
+        button.click();
+        await frame();
+        const held = list.isConnected && !!list.closest('[inert]');
+        button.click();
+        await frame();
+        return JSON.stringify([held, list.isConnected, !!list.closest('[inert]'), list.scrollTop]);
+    `);
+
+    assert.deepEqual(JSON.parse(reversal), [true, true, false, 480]);
 });

@@ -198,7 +198,12 @@ store.subscribe(({ sheet, launcher }) => {
 
         focusRoot = sheet;
     } else if (!sheet && opener) {
-        const back = opener;
+        // Crossing the sidebar breakpoint replaces the rail, not the destination it opened.
+        const nav = opener.dataset?.nav;
+        const back =
+            !opener.isConnected && nav
+                ? document.querySelector(`.places-rail [data-nav="${CSS.escape(nav)}"]`)
+                : opener;
         const active = document.activeElement;
 
         opener = null;
@@ -208,7 +213,7 @@ store.subscribe(({ sheet, launcher }) => {
         if (
             (active === null || active === document.body || active.closest(".sheet-host")) &&
             !launcher &&
-            back.isConnected &&
+            back?.isConnected &&
             !back.closest(".sheet-host") &&
             !(
                 matchMedia("(pointer: coarse)").matches &&
@@ -338,8 +343,10 @@ function AuthDialogHost({ shown }) {
 export function Sheets({ sideOccupied, sidebarOpen = false }) {
     const docked = sidebarOpen && isRailNavigation(store.state.sheet);
     const activeSheet = docked ? null : store.state.sheet;
-    const [sheet, leaving] = usePresence(activeSheet, docked ? 0 : sheetExitMs());
     const shown = useRef(null);
+    // A new panel takes the menu's space. Never turn the old dock into a departing modal scrim.
+    const replaced = !activeSheet && sideOccupied && shown.current?.kind === "nav-beside";
+    const [sheet, leaving] = usePresence(activeSheet, docked || replaced ? 0 : sheetExitMs());
     const lastNavSide = useRef(undefined);
     const auth = html`<${AuthDialogHost} shown=${Boolean(store.state.auth) && sheet?.type !== "providers"} />`;
 
@@ -370,9 +377,15 @@ export function Sheets({ sideOccupied, sidebarOpen = false }) {
     const depth = trail.length;
 
     // Keep the entrance and handoff decision for this mounted body. Back to the first step is a swap too.
-    if (shown.current?.key !== key) {
+    if (shown.current?.key !== key || (!leaving && shown.current.kind !== kind)) {
         const previous = shown.current;
-        const swapped = previous?.opening === opening;
+        // Another destination starts a fresh Back trail, but shares the same floating frame.
+        const switched =
+            sheet.navigationRoot &&
+            kind === "nav-over" &&
+            previous?.kind === kind &&
+            !previous.leaving;
+        const swapped = previous?.opening === opening || switched;
         const transition = !swapped
             ? "open"
             : depth > previous.depth
@@ -390,6 +403,8 @@ export function Sheets({ sideOccupied, sidebarOpen = false }) {
 
         shown.current = { key, opening, depth, kind, swapped, transition, scrim };
     }
+
+    shown.current.leaving = leaving;
 
     if (navigationSide !== undefined && !leaving) {
         lastNavSide.current = navigationSide;

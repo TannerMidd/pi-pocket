@@ -6,6 +6,7 @@ import { api, closeSheet, openSheet, serverClockOffset, store } from "../store.j
 import { useDragToClose } from "../gestures.js";
 import {
     BOTTOM_SHEETS,
+    Collapse,
     formatWhen,
     html,
     Icon,
@@ -235,9 +236,8 @@ function Row({ view, now, open, onToggle, refreshing = false }) {
             </span>
             <${Icon} name="chevron" size=${12} class="usage-chevron" />
         </button>
-        ${
-            open &&
-            html`<div
+        <${Collapse} open=${open} ms=${150} animateOnMount=${false}>
+            ${() => html`<div
                 class="usage-row-body"
                 id=${body}
                 role="group"
@@ -250,8 +250,8 @@ function Row({ view, now, open, onToggle, refreshing = false }) {
                     </div>`
                 }
                 <${Windows} view=${view} now=${now} refreshing=${refreshing} />
-            </div>`
-        }
+            </div>`}
+        <//>
     </div>`;
 }
 
@@ -483,9 +483,8 @@ function Panel({ onClose }) {
                                     </span>
                                     <${Icon} name="chevron" size=${12} class="usage-chevron" />
                                 </button>
-                                ${
-                                    groupOpen &&
-                                    html`<div class="usage-fold-list" id="usage-fold-list">
+                                <${Collapse} open=${groupOpen} ms=${160} animateOnMount=${false}>
+                                    ${() => html`<div class="usage-fold-list" id="usage-fold-list">
                                         ${none.map(
                                             (view) => html`<${Row}
                                                 key=${view.provider.id}
@@ -496,8 +495,8 @@ function Panel({ onClose }) {
                                                 refreshing=${refreshing}
                                             />`,
                                         )}
-                                    </div>`
-                                }
+                                    </div>`}
+                                <//>
                             </div>`
                         }
                         ${

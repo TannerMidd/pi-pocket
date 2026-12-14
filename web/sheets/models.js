@@ -423,22 +423,24 @@ function ExtensionCard({ id, owner, confirm, setConfirm }) {
                   ? HUSH_ACCURATE_CREDIT
                   : null
         }
-        confirm=${
-            asking &&
-            html`<${Confirm}
-                title=${`Remove ${name}'s model?`}
-                text=${removeWords(
-                    sizeMb,
-                    (status?.tiers?.filter((each) => each.installed).length ?? 0) > 1,
-                )}
-                yes="Remove"
-                onYes=${() => {
-                    setConfirm(null);
-                    removeModel(id);
-                }}
-                onNo=${() => setConfirm(null)}
-            />`
-        }
+        confirm=${html`<${Confirm}
+            open=${asking}
+            title=${`Remove ${name}'s model?`}
+            text=${
+                asking
+                    ? removeWords(
+                          sizeMb,
+                          (status?.tiers?.filter((each) => each.installed).length ?? 0) > 1,
+                      )
+                    : ""
+            }
+            yes="Remove"
+            onYes=${() => {
+                setConfirm(null);
+                removeModel(id);
+            }}
+            onNo=${() => setConfirm(null)}
+        />`}
         foot=${foot}
     />`;
 }
@@ -494,19 +496,17 @@ function PulseCard({ owner, confirm, setConfirm }) {
         }
         noteWarn=${kind === "update"}
         error=${errors.pulse ?? (kind === "failed" ? failureText(status.detail) : null)}
-        confirm=${
-            asking &&
-            html`<${Confirm}
-                title="Remove Pulse Nano's model?"
-                text=${REMOVE_PULSE}
-                yes="Remove"
-                onYes=${() => {
-                    setConfirm(null);
-                    removePulse();
-                }}
-                onNo=${() => setConfirm(null)}
-            />`
-        }
+        confirm=${html`<${Confirm}
+            open=${asking}
+            title="Remove Pulse Nano's model?"
+            text=${REMOVE_PULSE}
+            yes="Remove"
+            onYes=${() => {
+                setConfirm(null);
+                removePulse();
+            }}
+            onNo=${() => setConfirm(null)}
+        />`}
         foot=${
             kind !== "installing" &&
             kind !== "unavailable" &&
@@ -625,19 +625,17 @@ function LancetCard({ owner, confirm, setConfirm }) {
             errors.lancet ??
             (kind === "failed" ? (base === "ready" ? guard.detail : model?.detail) : null)
         }
-        confirm=${
-            asking &&
-            html`<${Confirm}
-                title="Turn off Lancet Guard?"
-                text=${GUARD_OFF}
-                yes="Turn off"
-                onYes=${() => {
-                    setConfirm(null);
-                    setModuleOn("lancet", "guard.ts", false);
-                }}
-                onNo=${() => setConfirm(null)}
-            />`
-        }
+        confirm=${html`<${Confirm}
+            open=${asking}
+            title="Turn off Lancet Guard?"
+            text=${GUARD_OFF}
+            yes="Turn off"
+            onYes=${() => {
+                setConfirm(null);
+                setModuleOn("lancet", "guard.ts", false);
+            }}
+            onNo=${() => setConfirm(null)}
+        />`}
         foot=${
             owner
                 ? (ready || kind === "missing" || base === "failed") &&

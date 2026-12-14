@@ -152,6 +152,7 @@ export function useDragToClose(ref, { dir, onClose, enabled = true, scrim: scrim
 
         const springBack = () => {
             clearTimers();
+            element.style.removeProperty("--drag-carry");
 
             if (motionLevel() === "reduced") {
                 element.style.transition = "";
@@ -211,6 +212,7 @@ export function useDragToClose(ref, { dir, onClose, enabled = true, scrim: scrim
             // Do not cancel pending springBack/fallback timers on a mere touchstart: a plain tap must not
             // strand inline transition or transform styles. Timers are cleared only when a real drag begins.
             ground = null;
+            element.style.removeProperty("--drag-carry");
 
             start =
                 event.touches.length === 1 &&
@@ -300,6 +302,9 @@ export function useDragToClose(ref, { dir, onClose, enabled = true, scrim: scrim
                 speed >= -0.25 &&
                 (at > size() * CLOSE_SHARE || (speed > CLOSE_SPEED && at > SLOP))
             ) {
+                const carry = Math.round(Math.min(56, Math.max(10, speed * 90)));
+
+                element.style.setProperty("--drag-carry", `${carry}px`);
                 close.current();
                 // Still here after its closing animation would have ended: it did not close after all.
                 clearTimers();
@@ -347,6 +352,8 @@ export function useDragToClose(ref, { dir, onClose, enabled = true, scrim: scrim
             if (dragging || pendingSpring) {
                 element.style.transform = "";
                 element.style.transition = "";
+                element.style.removeProperty("--drag-carry");
+                delete element.dataset.dragged;
             }
 
             // The scrim may outlive the element: it never stays dimmed by a drag that closed it.

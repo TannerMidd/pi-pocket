@@ -1697,10 +1697,12 @@ export function useScrollMore() {
 
 /**
  * Keep showing a value for `ms` after it goes away (null or undefined), so what it shows can animate out. Returns the
- * value to show and whether it is leaving.
+ * value to show and whether it is leaving. Keeps the latest live snapshot in a ref rather than mirroring it into state,
+ * so fresh objects or VNodes passed while present never schedule extra renders or effects.
  */
 export function usePresence(value, ms = 200) {
-    const [kept, setKept] = useState(value ?? null);
+    const kept = useRef(value ?? null);
+    const [, setTick] = useState(0);
     const timer = useRef(0);
     const present = value !== null && value !== undefined;
     const instant =
@@ -1708,32 +1710,64 @@ export function usePresence(value, ms = 200) {
         motionLevel() === "reduced" ||
         document.documentElement.dataset.backShown === "on";
 
+    if (present) {
+        kept.current = value;
+    } else if (instant) {
+        kept.current = null;
+    }
+
     useEffect(() => {
         clearTimeout(timer.current);
         timer.current = 0;
 
-        if (present) {
-            setKept(value);
-        } else if (kept !== null) {
-            if (instant) {
-                setKept(null);
-
-                return;
-            }
-
-            timer.current = setTimeout(() => {
-                timer.current = 0;
-                setKept(null);
-            }, ms);
+        if (present || kept.current === null || instant) {
+            return;
         }
-    }, [value, ms, instant]);
+
+        timer.current = setTimeout(() => {
+            timer.current = 0;
+            kept.current = null;
+            setTick((n) => n + 1);
+        }, ms);
+    }, [present, ms, instant]);
     useEffect(() => () => clearTimeout(timer.current), []);
 
     if (present) {
         return [value, false];
     }
 
-    return instant || kept === null ? [null, false] : [kept, true];
+    return kept.current === null ? [null, false] : [kept.current, true];
+}
+
+/**
+ * Smoothly reveals and collapses inline panels, disclosures, and confirmations with CSS Grid 0fr <-> 1fr.
+ * Keeps departing content inert for `ms` so height and opacity fold smoothly; instant under reduced motion.
+ * Accepts a render function (`() => html\`...\``) so closed panels allocate nothing.
+ */
+export function Collapse({ open, ms = 140, className = "", id, animateOnMount = true, children }) {
+    const initial = useRef(open);
+    const settled = initial.current && !animateOnMount;
+
+    if (!open) {
+        initial.current = false;
+    }
+
+    const content = open ? (typeof children === "function" ? children() : children) : null;
+    const [shown, leaving] = usePresence(content, ms);
+
+    if (shown === null) {
+        return null;
+    }
+
+    return html`<div
+        id=${id}
+        class=${`inline-collapse ${leaving ? "leaving" : ""} ${settled ? "settled" : ""} ${className}`.trim()}
+        data-state=${leaving ? "closing" : "open"}
+        inert=${leaving || undefined}
+        aria-hidden=${leaving ? "true" : undefined}
+    >
+        <div class="inline-collapse-clip">${shown}</div>
+    </div>`;
 }
 
 /**
