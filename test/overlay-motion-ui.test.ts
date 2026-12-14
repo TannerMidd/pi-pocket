@@ -933,6 +933,15 @@ test(
         );
         await waitGone(".assistant-overlay");
 
+        await setMotion("reduced");
+        await page.evaluate(`document.querySelector(".composer textarea").focus()`);
+        await page.evaluate(`(await import("/assistant-mode.js")).openAssistant()`);
+        await waitFor(".assistant-overlay");
+        await page.press("Escape");
+        await waitGone(".assistant-overlay");
+        assert.ok(await inPage(`return document.activeElement === $(".composer textarea")`));
+        await setMotion("fluid");
+
         await page.setViewport(PHONE);
         const scrollBefore = await inPage<number>(`
             const { openSheet } = await import("/store.js");

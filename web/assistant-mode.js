@@ -147,6 +147,7 @@ function AssistantOverlay({ snap, leaving }) {
     const holdGestureRef = useRef(null);
     const extRef = useRef(null);
     const retryRef = useRef(null);
+    const pipHandoff = useRef(null);
     const pinned = useRef(true);
     const owner = store.state.me?.role === "owner";
     const [entered, setEntered] = useState(() => motionLevel() === "reduced");
@@ -194,18 +195,22 @@ function AssistantOverlay({ snap, leaving }) {
         const returnTo = snap.returnTo;
         const stage = stageRef.current;
 
-        return () => {
-            const active = document.activeElement;
+        // On instant dismissal the host clears inert later in this commit.
+        return () =>
+            queueMicrotask(() => {
+                const active = document.activeElement;
 
-            if (
-                returnTo instanceof HTMLElement &&
-                returnTo.isConnected &&
-                (active === null || active === document.body || stage?.contains(active)) &&
-                !(isTouch() && returnTo.matches("input, textarea, [contenteditable]"))
-            ) {
-                returnTo.focus({ preventScroll: true });
-            }
-        };
+                if (
+                    getAssistantState().openSeq === snap.openSeq &&
+                    pipHandoff.current !== snap.openSeq &&
+                    returnTo instanceof HTMLElement &&
+                    returnTo.isConnected &&
+                    (active === null || active === document.body || stage?.contains(active)) &&
+                    !(isTouch() && returnTo.matches("input, textarea, [contenteditable]"))
+                ) {
+                    returnTo.focus({ preventScroll: true });
+                }
+            });
     }, [snap.openSeq]);
 
     // Focus follows the phase: Retry on a send error, and back to the stage when a keyboard shortcut starts
@@ -296,6 +301,8 @@ function AssistantOverlay({ snap, leaving }) {
 
     const leaveFor = (open) => {
         const appRoot = document.querySelector('.layout[data-part="app"]');
+
+        pipHandoff.current = snap.openSeq;
 
         if (appRoot) {
             appRoot.inert = false;
