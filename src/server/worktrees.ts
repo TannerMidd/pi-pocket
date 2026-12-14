@@ -763,6 +763,8 @@ export async function createWorktree(
     label: string,
     guard?: {
         root(): void;
+        /** Synchronous recheck inside the per-repo lock right before creating folders or running `git worktree add`. */
+        beforeAdd?(tree: Worktree): void;
         /** Before git makes it: a record that a crash in between leaves for the next start. */
         adding?(tree: Worktree): void;
         created(tree: Worktree): void;
@@ -791,22 +793,29 @@ export async function createWorktree(
         gitDir,
     };
 
-    if (guard === undefined) {
-        mkdirSync(folder, { recursive: true });
-    } else {
-        guard.root();
-        guard.adding?.(worktree);
-    }
-
     // `worktree add` runs alone in its repository: git writes `.git/worktrees/<id>/commondir` with no lock or
     // rename, and a parallel `worktree add` that reads it empty dies ("failed to read …/commondir") after it made its
     // branch. `stash apply` and the file copies still run in parallel, under the read gate, so `worktree remove` and
     // `branch -D` (which rewrite `.git/config`) cannot interleave with them. A lock race (another program's git)
     // gets one retry.
     const addArgs = ["worktree", "add", "-b", worktree.branch, worktree.path, head];
+    let prepared = false;
     let added = false;
 
     const add = async (): Promise<void> => {
+        guard?.beforeAdd?.(worktree);
+
+        if (!prepared) {
+            if (guard === undefined) {
+                mkdirSync(folder, { recursive: true });
+            } else {
+                guard.root();
+                guard.adding?.(worktree);
+            }
+
+            prepared = true;
+        }
+
         await git(root, addArgs);
         added = true;
         guard?.created(worktree);

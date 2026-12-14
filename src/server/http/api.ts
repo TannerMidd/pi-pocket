@@ -25,7 +25,9 @@ import {
 import type { User } from "../config.ts";
 import { MAX_AVATAR, readAvatar } from "../avatars.ts";
 import { HttpError } from "../errors.ts";
+import { isPrivateManagedWorktreePath } from "../file-policy.ts";
 import { desktopTheme, wallpaperFile } from "../omarchy.ts";
+import { expandHome } from "../paths.ts";
 import { runningBoard, runningNow } from "../running.ts";
 import { serveImage } from "./assets.ts";
 import { browserRoutes } from "./browser-routes.ts";
@@ -851,6 +853,19 @@ export function createApi(options: HttpOptions, auth: Auth) {
             const requested = url.searchParams.get("path") || "~";
             const path = app.workspace.checkDirectory(requested);
             const showHidden = url.searchParams.get("hidden") === "1";
+            const privateCheck =
+                user.role === "owner"
+                    ? undefined
+                    : {
+                          canonicalDataDir: app.canonicalDataDir,
+                          managedStorage: app.managedStorage,
+                          worktreesDir: app.worktreesDir,
+                      };
+
+            if (privateCheck !== undefined && isPrivateManagedWorktreePath(path, privateCheck)) {
+                throw new HttpError(403, "That folder is private to the owner.");
+            }
+
             const dirs: { name: string; path: string }[] = [];
             let entries;
 
@@ -882,7 +897,16 @@ export function createApi(options: HttpOptions, auth: Auth) {
                 }
 
                 if (isDir) {
-                    dirs.push({ name: entry.name, path: join(path, entry.name) });
+                    const entryPath = join(path, entry.name);
+
+                    if (
+                        privateCheck !== undefined &&
+                        isPrivateManagedWorktreePath(entryPath, privateCheck)
+                    ) {
+                        continue;
+                    }
+
+                    dirs.push({ name: entry.name, path: entryPath });
                 }
             }
 
@@ -912,6 +936,17 @@ export function createApi(options: HttpOptions, auth: Auth) {
                 throw new HttpError(400, "Name the folder to make.");
             }
 
+            if (
+                user.role !== "owner" &&
+                isPrivateManagedWorktreePath(expandHome(body.path.trim()), {
+                    canonicalDataDir: app.canonicalDataDir,
+                    managedStorage: app.managedStorage,
+                    worktreesDir: app.worktreesDir,
+                })
+            ) {
+                throw new HttpError(403, "That folder is private to the owner.");
+            }
+
             return json(response, 200, { path: app.workspace.makeFolder(user, body.path) });
         }
 
@@ -923,6 +958,7 @@ export function createApi(options: HttpOptions, auth: Auth) {
                 subagentModels?: unknown;
                 limitWaitHours?: unknown;
                 classifierModel?: unknown;
+                worktreesEnabled?: unknown;
             }>(request);
 
             // One at a time: a second that fails must not leave the first changed.
@@ -934,6 +970,7 @@ export function createApi(options: HttpOptions, auth: Auth) {
                     body.subagentModels,
                     body.limitWaitHours,
                     body.classifierModel,
+                    body.worktreesEnabled,
                 ].filter((value) => value !== undefined).length > 1
             ) {
                 throw new HttpError(400, "Change one setting at a time.");
@@ -965,6 +1002,10 @@ export function createApi(options: HttpOptions, auth: Auth) {
             // Null clears it: new sessions start with the last model picked again.
             if (body.defaultModel !== undefined) {
                 await app.setDefaultModel(user, body.defaultModel);
+            }
+
+            if (body.worktreesEnabled !== undefined) {
+                await app.setWorktreesEnabled(user, body.worktreesEnabled);
             }
 
             return json(response, 200, { ok: true });

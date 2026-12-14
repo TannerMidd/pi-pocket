@@ -106,6 +106,10 @@ export class SessionCommands {
         app.requireWorkspaceOwner(user, requested);
         const remote = app.workspaceScheme(requested) !== undefined;
 
+        if (request.worktree === true) {
+            this.#requireWorktreeCreationAllowed();
+        }
+
         if (remote && request.worktree === true) {
             throw new HttpError(400, "Remote workspaces do not support worktrees.");
         }
@@ -222,6 +226,18 @@ export class SessionCommands {
         }
     }
 
+    #requireWorktreeCreationAllowed(): void {
+        this.#app.requireWorktreesEnabled();
+
+        // Stage 3A gate: never silently create in `<dataDir>/worktrees` while a launch override is configured.
+        if (this.#app.worktreesDir !== undefined) {
+            throw new HttpError(
+                409,
+                "Worktree directory override (--worktrees / PI_POCKET_WORKTREES_DIR) is not active for creation yet; refusing to create a worktree in the default data folder.",
+            );
+        }
+    }
+
     /**
      * Run `create` with the folder a new session works in: `cwd` itself, or, when `isolated`, the matching folder in a
      * new git worktree made from it, named after `label`. A worktree whose session `create` did not make is discarded.
@@ -256,6 +272,9 @@ export class SessionCommands {
             }
         }
 
+        // Central server-side policy check before any git snapshot, folder creation, or pending record.
+        this.#requireWorktreeCreationAllowed();
+
         const storage = this.#app.managedStorage;
         let pending: { file: string; tree: Worktree } | undefined;
         let made: Place & { worktree: Worktree };
@@ -266,6 +285,7 @@ export class SessionCommands {
         try {
             made = await createWorktree(cwd, join(this.#app.dataDir, "worktrees"), label, {
                 root: () => storage.root("worktrees"),
+                beforeAdd: () => this.#requireWorktreeCreationAllowed(),
                 adding: (worktree) => {
                     pending = { file: this.#pending(worktree), tree: worktree };
                 },

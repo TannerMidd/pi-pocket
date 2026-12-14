@@ -31,6 +31,8 @@ export const WORKTREE_ROOT_MARKER = ".pi-pocket-worktrees.json";
 export const WORKTREE_ROOT_REGISTRY = "worktree-roots.json";
 
 export const MAX_MANAGED_WORKTREE_ROOTS = 64;
+/** Consistent owner-policy error message when new Pocket-managed worktree creation is turned off. */
+export const WORKTREES_DISABLED_MESSAGE = "Creating new worktrees is disabled by the owner.";
 const MAX_REGISTRY_BYTES = 64 * 1024;
 const MAX_MARKER_BYTES = 4 * 1024;
 const MAX_INCLUDE_LINES = 2_000;
@@ -128,6 +130,7 @@ export type PlacementBlockCode =
     | "untrusted-existing-root"
     | "owner-required-for-new-root"
     | "root-limit-reached"
+    | "worktrees-disabled"
     | "estimate-failed"
     | "insufficient-space";
 
@@ -163,7 +166,7 @@ export type WorktreeSizeEstimate = {
 
 export type WorktreePlacementPreview = {
     ok: boolean;
-    status: "ready" | "low-space" | "blocked" | "not-repo" | "no-commits" | "remote";
+    status: "ready" | "low-space" | "blocked" | "disabled" | "not-repo" | "no-commits" | "remote";
     placement?: {
         mode: WorktreeRootMode;
         rootPath: string;
@@ -216,6 +219,8 @@ export type EstimateWorktreeOptions = {
 export type PreviewWorktreeInput = {
     cwd: string;
     dataDir: string;
+    /** False when the owner disabled new Pocket-managed worktrees: returns `disabled` immediately without inspection. */
+    worktreesEnabled?: boolean;
     overrideDir?: string;
     registry?: WorktreeRootRegistry | null;
     allowCreateExternalRoot?: boolean;
@@ -2010,6 +2015,18 @@ export async function estimateWorktreeBytes(
 export async function previewWorktreePlacement(
     input: PreviewWorktreeInput,
 ): Promise<WorktreePlacementPreview> {
+    if (input.worktreesEnabled === false) {
+        return {
+            ok: false,
+            status: "disabled",
+            code: "worktrees-disabled",
+            reason: WORKTREES_DISABLED_MESSAGE,
+            guidance: [
+                "Ask the profile owner to turn on Allow new worktrees in Settings, or start the session in the repository folder without a worktree.",
+            ],
+        };
+    }
+
     const resolved = await resolveWorktreeProject(input.cwd, {
         signal: input.estimateOptions?.signal,
         timeoutMs: input.estimateOptions?.timeoutMs,

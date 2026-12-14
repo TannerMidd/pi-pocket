@@ -7,6 +7,7 @@
  * `alerts.ts`, provider sign-ins in `providers.ts`, and each conversation's shared live view in `room.ts`.
  */
 import { type ManagedFolderProof, ManagedStorage } from "./managed-storage.ts";
+import { WORKTREES_DISABLED_MESSAGE } from "./worktree-storage.ts";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { cpus, homedir, loadavg } from "node:os";
@@ -218,6 +219,7 @@ import {
     setPipCompactAt,
     setSubagentModels,
     setThemeDefault,
+    setWorktreesEnabled,
     setupGuardModel,
     setupLocalClassifier,
     themeDefaultStillHere,
@@ -446,6 +448,8 @@ function failedSubagents(
 export interface OpenOptions {
     dataDir: string;
     defaultCwd: string;
+    /** Optional launch-time parent override for managed worktrees (`--worktrees` / `PI_POCKET_WORKTREES_DIR`). */
+    worktreesDir?: string;
     supervised: boolean;
     log?: (line: string) => void;
     rotateOwnerToken?: boolean;
@@ -484,6 +488,7 @@ export class PocketApp {
     readonly canonicalDataDir: string;
     readonly managedStorage: ManagedStorage;
     readonly defaultCwd: string;
+    readonly worktreesDir: string | undefined;
     readonly supervised: boolean;
     readonly startedAt = Date.now();
     readonly #code = serverBuild();
@@ -709,6 +714,9 @@ export class PocketApp {
         this.#clockCheckMs = options.clockCheckMs ?? 30_000;
         this.dataDir = options.dataDir;
         this.defaultCwd = options.defaultCwd;
+        this.worktreesDir = options.worktreesDir?.trim()
+            ? resolve(options.worktreesDir.trim())
+            : undefined;
         this.supervised = options.supervised;
         this.updates = new Updates({
             appRoot: this.#appRoot,
@@ -3755,6 +3763,8 @@ export class PocketApp {
                 collab: 2,
                 reactions: REACTIONS,
                 approvalRule: this.config.approvalRule,
+                // Whether new Pocket-managed git worktrees may be created (`POST /api/settings`).
+                worktreesEnabled: this.config.worktreesEnabled,
                 // The model and thinking level new sessions start with, or null for the last one picked.
                 defaultModel: this.config.defaultModel ?? null,
                 // The theme and colors of browsers that have not chosen their own, or null for the app's own.
@@ -4822,6 +4832,17 @@ export class PocketApp {
 
     setApprovalRule(user: User, rule: unknown): Promise<void> {
         return setApprovalRule(this, this.#owner, user, rule);
+    }
+
+    setWorktreesEnabled(user: User, enabled: unknown): Promise<void> {
+        return setWorktreesEnabled(this, this.#owner, user, enabled);
+    }
+
+    /** Refuse new Pocket-managed worktree creation when the owner turned it off. */
+    requireWorktreesEnabled(): void {
+        if (!this.config.worktreesEnabled) {
+            throw new HttpError(403, WORKTREES_DISABLED_MESSAGE);
+        }
     }
 
     setLimitWaitHours(user: User, hours: unknown): Promise<void> {

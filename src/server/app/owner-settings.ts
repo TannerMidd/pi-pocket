@@ -254,6 +254,35 @@ export async function setApprovalRule(
     );
 }
 
+/** The owner enables or disables creating new Pocket-managed git worktrees across all tabs without a restart. */
+export async function setWorktreesEnabled(
+    app: PocketApp,
+    internal: OwnerSettingsAccess,
+    user: User,
+    enabled: unknown,
+): Promise<void> {
+    if (user.role !== "owner") {
+        throw new HttpError(403, "Only the owner can do that");
+    }
+
+    if (typeof enabled !== "boolean") {
+        throw new HttpError(400, "worktreesEnabled must be true or false");
+    }
+
+    if (enabled === app.config.worktreesEnabled) {
+        return;
+    }
+
+    app.config.worktreesEnabled = enabled;
+    await internal.refreshClients();
+    app.notice(
+        "info",
+        enabled
+            ? `${user.name} allowed new git worktrees.`
+            : `${user.name} disabled new git worktrees.`,
+    );
+}
+
 /**
  * The owner chooses how many hours a run waits for a provider's limit to clear, at most; 0 turns waiting off, and
  * runs that wait now go on at once.

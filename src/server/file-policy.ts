@@ -1,19 +1,51 @@
 /** One non-owner file request. Resolve protected roots and the fork's grants once, before looking at candidates. */
-import { realpathSync, statSync } from "node:fs";
-import { join, relative, resolve, sep } from "node:path";
+import { lstatSync, realpathSync, statSync } from "node:fs";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import {
     matchesUpload,
     uploadContent,
     type ReadableFile,
     type UploadContent,
 } from "./upload-content.ts";
-import { WORKTREE_ROOT_MARKER } from "./worktree-storage.ts";
+import {
+    externalWorktreeRootName,
+    WORKTREE_ROOT_MARKER,
+    WORKTREE_ROOT_PREFIX,
+} from "./worktree-storage.ts";
 
 function real(path: string): string | undefined {
     try {
         return realpathSync.native(path);
     } catch {
         return undefined;
+    }
+}
+
+/** Resolve `path`, or its deepest existing ancestor plus trailing segments (catches symlinks above new paths). */
+function realOrAncestor(path: string): string | undefined {
+    const direct = real(path);
+
+    if (direct !== undefined) {
+        return direct;
+    }
+
+    const tail: string[] = [];
+    let cursor = resolve(path);
+
+    for (;;) {
+        const parent = dirname(cursor);
+
+        if (parent === cursor) {
+            return undefined;
+        }
+
+        tail.unshift(cursor.slice(parent.length).replace(/^[/\\]+/, ""));
+        cursor = parent;
+        const resolved = real(cursor);
+
+        if (resolved !== undefined) {
+            return join(resolved, ...tail);
+        }
     }
 }
 
@@ -44,6 +76,90 @@ function regular(path: string): boolean {
     } catch {
         return false;
     }
+}
+
+function hasPrivateWorktreeRootSegment(path: string, ownRootName: string): boolean {
+    let cursor = resolve(path);
+
+    for (;;) {
+        const parent = dirname(cursor);
+        const name = cursor.slice(parent.length).replace(/^[/\\]+/, "");
+
+        if (name !== "") {
+            const lowered = protectedName(name);
+
+            if (lowered === ownRootName) {
+                return true;
+            }
+
+            if (
+                lowered.startsWith(WORKTREE_ROOT_PREFIX) &&
+                lstatSync(join(cursor, WORKTREE_ROOT_MARKER), { throwIfNoEntry: false }) !==
+                    undefined
+            ) {
+                return true;
+            }
+        }
+
+        if (parent === cursor) {
+            return false;
+        }
+
+        cursor = parent;
+    }
+}
+
+/**
+ * Whether `candidate` names or resolves inside a private Pocket-managed worktree root
+ * (built-in, registered external, configured override root, or another marked `.pi-pocket-worktrees-*` root).
+ * Used to keep non-owner folder listings and picker requests from discovering or traversing private roots
+ * without hiding unrelated project folders.
+ */
+export function isPrivateManagedWorktreePath(
+    candidate: string,
+    options: {
+        canonicalDataDir: string;
+        managedStorage: { worktreeRootPaths?(): string[] };
+        worktreesDir?: string;
+    },
+): boolean {
+    const named = resolve(candidate);
+    const resolved = realOrAncestor(named);
+    const ownRootName = protectedName(externalWorktreeRootName(options.canonicalDataDir));
+    const configuredRoot =
+        options.worktreesDir === undefined
+            ? undefined
+            : join(
+                  resolve(options.worktreesDir),
+                  externalWorktreeRootName(options.canonicalDataDir),
+              );
+    const managedRoots = [
+        ...(options.managedStorage.worktreeRootPaths?.() ?? []),
+        ...(configuredRoot === undefined ? [] : [configuredRoot]),
+    ];
+    const protectedRoots = rootNames(
+        ...managedRoots.flatMap((root) => {
+            const abs = resolve(root);
+
+            return [abs, real(abs)];
+        }),
+    );
+    const pNamed = protectedName(named);
+    const pResolved = resolved === undefined ? undefined : protectedName(resolved);
+
+    if (
+        protectedRoots.some(
+            (root) => inside(root, pNamed) || (pResolved !== undefined && inside(root, pResolved)),
+        )
+    ) {
+        return true;
+    }
+
+    if (hasPrivateWorktreeRootSegment(named, ownRootName)) {
+        return true;
+    }
+
+    return resolved !== undefined && hasPrivateWorktreeRootSegment(resolved, ownRootName);
 }
 
 const reference = /^([1-9]\d*)\/([^/\\\x00-\x1f]+)$/u;

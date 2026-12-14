@@ -2062,6 +2062,10 @@ export class LinkedSessions implements LinkedSessionsApi {
         let approved: StartSettings | undefined;
 
         if (actor !== undefined) {
+            if (previous?.conversationId === undefined && request.worktree === true) {
+                app.requireWorktreesEnabled();
+            }
+
             const agent = (await app.agentState(source)) ?? {};
 
             actor.checkSource(agent);
@@ -2258,6 +2262,10 @@ export class LinkedSessions implements LinkedSessionsApi {
         }
 
         await this.#maySend(source, user, actor);
+
+        if (request.worktree === true) {
+            app.requireWorktreesEnabled();
+        }
 
         // Copy omitted settings once; an explicit override must never silently select another model.
         const agent = structuredClone((await app.agentState(source)) ?? {});

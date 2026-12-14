@@ -155,6 +155,8 @@ interface PocketConfig {
      * Disabled by default; an older Pi Pocket ignores it.
      */
     worktreeAutoCleanup?: WorktreeAutoCleanupConfig;
+    /** Whether Pocket may create new managed git worktrees. Absent (default): true. */
+    worktreesEnabled?: boolean;
 }
 
 /** The hours a run waits for a model's limit to clear, until the owner says otherwise. */
@@ -460,6 +462,23 @@ export class ConfigStore {
             delete this.#config.worktreeAutoCleanup;
         } else {
             this.#config.worktreeAutoCleanup = { enabled, idleDays };
+        }
+
+        this.save();
+    }
+
+    /** Whether Pocket may create new managed git worktrees (default true when absent; non-boolean fails closed). */
+    get worktreesEnabled(): boolean {
+        const raw = this.#config.worktreesEnabled;
+
+        return raw === undefined ? true : raw === true;
+    }
+
+    set worktreesEnabled(enabled: boolean) {
+        if (enabled) {
+            delete this.#config.worktreesEnabled;
+        } else {
+            this.#config.worktreesEnabled = false;
         }
 
         this.save();
