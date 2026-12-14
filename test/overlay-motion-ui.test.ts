@@ -567,6 +567,12 @@ test(
         assert.equal(await inPage(`return Boolean($(".sheet-host:not(.leaving) .sheet"))`), true);
         await page.evaluate(`history.back()`);
         await waitGone(".sheet-host");
+
+        await openLauncher();
+        await page.type(undefined, "Switch model");
+        await page.press("Enter");
+        await page.press("ArrowDown");
+        await waitFor('.model-menu .pop-menu-row.on[id$="faux-2"]');
     },
 );
 

@@ -997,7 +997,14 @@ export function Launcher({ leaving, returnTo, over = null }) {
             const sheet = document.querySelector(
                 '.sheet-host:not(.leaving, [data-navigation="sidebar"], [data-navigation="beside"]) :is(.sheet, .pop-menu)',
             );
-            const opener = sheet?.contains(returnTo) ? returnTo : (sheet ?? returnTo);
+            // Sheet and usePicker skip initial focus if the shell already has it.
+            const touch = matchMedia("(pointer: coarse)").matches;
+            const field = touch
+                ? null
+                : sheet?.querySelector("[autofocus], .pop-menu-search input");
+            const opener = sheet?.contains(returnTo)
+                ? returnTo
+                : (field ?? sheet?.querySelector(".pop-menu-list") ?? sheet ?? returnTo);
             const back =
                 opener && opener !== document.body
                     ? opener
@@ -1009,10 +1016,7 @@ export function Launcher({ leaving, returnTo, over = null }) {
                 lost &&
                 back?.isConnected &&
                 typeof back.focus === "function" &&
-                !(
-                    matchMedia("(pointer: coarse)").matches &&
-                    back.matches("input, textarea, [contenteditable]")
-                )
+                !(touch && back.matches("input, textarea, [contenteditable]"))
             ) {
                 back.focus({ preventScroll: true });
             }
