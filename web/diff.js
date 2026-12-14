@@ -442,6 +442,7 @@ function DiffFile({
     open = true,
     onToggle = null,
     note = null,
+    onReflow,
     loading = false,
     error = null,
 }) {
@@ -654,18 +655,32 @@ function DiffFile({
         </table>`;
     }, [drawn, split, file, colored, rowsByHunk, marks, gaps, shown, text, expandable, path, lang]);
 
-    // One tab stop for line numbers per file, not one for every row. Arrows move within the gutter.
+    // Changing layout replaces the rows. Keep the focused line as the gutter's one tab stop.
+    const active = onReflow && table ? document.activeElement : null;
+    const focused =
+        active?.matches(".dv-go") && ref.current?.contains(active) ? active.dataset.n : null;
+
     useLayoutEffect(() => {
         if (!path || !table || ref.current.querySelector('.dv-go[tabindex="0"]')) {
             return;
         }
 
-        const first = ref.current.querySelector(".dv-go");
+        const next = focused && ref.current.querySelector(`.dv-go[data-n="${focused}"]`);
+        const stop = next || ref.current.querySelector(".dv-go");
 
-        if (first) {
-            first.tabIndex = 0;
+        if (stop) {
+            stop.tabIndex = 0;
         }
+
+        next?.focus({ preventScroll: true });
     }, [table, path]);
+
+    // The file can switch layout after the review has made room for the tree.
+    useLayoutEffect(() => {
+        if (width && table) {
+            onReflow?.();
+        }
+    }, [width, split, diffPrefs.wrap]);
 
     let body;
 
@@ -1191,6 +1206,7 @@ function ReviewFile({
     onToggle,
     onViewed,
     onLoaded,
+    onReflow,
     onChanged,
 }) {
     const ref = useRef(null);
@@ -1331,6 +1347,7 @@ function ReviewFile({
             file=${shown}
             path=${`${root}/${file.path}`}
             version=${file.version ?? ""}
+            onReflow=${() => onReflow(file.path, ref.current)}
             loading=${!entry}
             error=${error}
             expand=${true}
@@ -1342,6 +1359,50 @@ function ReviewFile({
             note=${html`${file.byPi && html`<span class="chip dv-chip">Pi</span>`}${stale && html`<span class="chip dv-chip warn" title="It changed after you marked it viewed">changed</span>`}`}
         />
     </div>`;
+}
+
+/** The first line below the sticky file header, without walking the files or their rows. */
+function reviewLine(box) {
+    const x = box.left + box.width * 0.75;
+    const head = document.elementFromPoint(x, box.top + 8)?.closest(".dr-file .dv-head");
+
+    if (!head) {
+        return null;
+    }
+
+    const edge = head.getBoundingClientRect().bottom;
+    const row = document.elementFromPoint(x, edge + 6)?.closest(".dv-row");
+    const section = head.closest(".dr-file");
+
+    if (!row || !section.contains(row)) {
+        return null;
+    }
+
+    // Split pairs become two rows. Prefer the new line, or the old one for a deletion.
+    const current = row.querySelector(".dv-n:not(:first-child)").dataset.n;
+    const side = current ? ":not(:first-child)" : ":first-child";
+    const number = current || row.firstElementChild.dataset.n;
+
+    return {
+        path: section.dataset.path,
+        selector: `.dv-n${side}[data-n="${number}"]`,
+        offset: row.getBoundingClientRect().top - edge,
+    };
+}
+
+function restoreLine(box, section, line) {
+    const row = section.querySelector(line.selector)?.closest("tr");
+
+    if (!row) {
+        return false;
+    }
+
+    const edge = box.getBoundingClientRect().top + section.querySelector(".dv-head").offsetHeight;
+    const offset = line.offset + row.offsetHeight > 6 ? line.offset : 0;
+
+    box.scrollTop += row.getBoundingClientRect().top - edge - offset;
+
+    return true;
 }
 
 /**
@@ -1378,7 +1439,7 @@ export function DiffReview({ active = true, autoFocus = false, covering = false 
     const origin = useRef(null);
     const tools = useRef(null);
     const reading = useRef(null);
-    const lastTop = useRef(0);
+    const last = useRef(null);
 
     useEffect(() => {
         setViewedState(readViewed(id));
@@ -1485,17 +1546,20 @@ export function DiffReview({ active = true, autoFocus = false, covering = false 
 
     const mark = (path, offset = 0) => {
         const file = files.find((each) => each.path === path);
+        const row = last.current?.row;
+        const key = diffKey(id, file, changes.repo.head);
 
-        reading.current = { path, offset, key: diffKey(id, file, changes.repo.head) };
+        reading.current = { path, offset, key, row: row?.path === path ? row : null };
     };
 
     const choose = (path) => {
+        last.current = null;
+
         // Even a single result that cannot scroll replaces the old destination.
         if (filter || onlyPi) {
             mark(path);
         }
 
-        lastTop.current = 0;
         setCurrent(path);
     };
 
@@ -1537,25 +1601,54 @@ export function DiffReview({ active = true, autoFocus = false, covering = false 
             (each) => each.getBoundingClientRect().bottom > top + 48,
         );
 
+    const pastTools = (bounds) => tools.current?.getBoundingClientRect().bottom <= bounds.top;
+
     // Focusing Filter can scroll it into view before even the focus event. Keep the last
-    // reading position, but measure files only when the user actually changes the filter.
+    // reading position. A resize can itself scroll the pane before useWidth catches up.
     useLayoutEffect(() => {
         const box = pane();
 
         const remember = () => {
-            if (tools.current?.getBoundingClientRect().bottom <= box.getBoundingClientRect().top) {
-                lastTop.current = box.scrollTop;
+            const top = box.scrollTop;
+
+            if (top === last.current?.top || ref.current.clientWidth !== width) {
+                return;
+            }
+
+            const bounds = box.getBoundingClientRect();
+
+            if (pastTools(bounds)) {
+                last.current = { top, row: reviewLine(bounds) };
             }
         };
 
         box.addEventListener("scroll", remember);
 
         return () => box.removeEventListener("scroll", remember);
-    }, [id]);
+    }, [id, width]);
+
+    const reflow = (path, section) => {
+        const row = last.current?.row;
+
+        if (row?.path !== path) {
+            return;
+        }
+
+        const box = pane();
+
+        if (
+            box.scrollTop &&
+            pastTools(box.getBoundingClientRect()) &&
+            restoreLine(box, section, row)
+        ) {
+            // Do not sample our own scroll through the resize veil.
+            last.current.top = box.scrollTop;
+        }
+    };
 
     const filterFiles = (text, pi = onlyPi) => {
         const box = pane();
-        const position = lastTop.current;
+        const position = last.current?.top;
 
         if (position > 0) {
             const top = box.getBoundingClientRect().top + position - box.scrollTop;
@@ -1568,7 +1661,7 @@ export function DiffReview({ active = true, autoFocus = false, covering = false 
             }
         }
 
-        lastTop.current = 0;
+        last.current = null;
         setFilter(text);
         setOnlyPi(pi);
     };
@@ -1578,7 +1671,7 @@ export function DiffReview({ active = true, autoFocus = false, covering = false 
             return;
         }
 
-        const { path, key, offset } = reading.current;
+        const { path, key, offset, row } = reading.current;
         const file = files.find((each) => each.path === path);
 
         reading.current = null;
@@ -1588,9 +1681,14 @@ export function DiffReview({ active = true, autoFocus = false, covering = false 
         }
 
         const box = pane();
+        const section = sectionFor(path);
 
-        box.scrollTop +=
-            sectionFor(path).getBoundingClientRect().top - box.getBoundingClientRect().top - offset;
+        if (row && restoreLine(box, section, row)) {
+            last.current = { top: box.scrollTop, row };
+        } else {
+            box.scrollTop +=
+                section.getBoundingClientRect().top - box.getBoundingClientRect().top - offset;
+        }
 
         if (box.scrollTop > 0 && tools.current?.contains(document.activeElement)) {
             ref.current.focus({ preventScroll: true });
@@ -1791,7 +1889,7 @@ export function DiffReview({ active = true, autoFocus = false, covering = false 
                         aria-expanded=${expanded ? "true" : "false"}
                         onClick=${() => setTreeOpen(!treeOpen)}
                     >
-                        Files
+                        File list
                     </button>`
                 }
             </div>`
@@ -1835,6 +1933,7 @@ export function DiffReview({ active = true, autoFocus = false, covering = false 
                             open=${!folded[file.path]}
                             current=${current === file.path}
                             viewedAs=${viewed[file.path]}
+                            onReflow=${reflow}
                             onToggle=${() => {
                                 if (isViewed(file)) {
                                     setViewed(file.path, undefined);
