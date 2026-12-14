@@ -5,6 +5,7 @@ import { Component } from "preact";
 import { useContext, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { Avatar, personColor } from "./avatar.js";
 import { notesDrafts } from "./notes-drafts.js";
+import { isLiveChat } from "./people-state.js";
 import {
     actions,
     attempt,
@@ -692,18 +693,6 @@ function ChatTab({ highlight, focus, leaving = false }) {
     const [mentionPick, setMentionPick] = useState(0);
     const [hasNew, setHasNew] = useState(false);
     const [jumpShown, jumpLeaving] = usePresence(hasNew ? true : null, 150);
-    // Messages present in the initial snapshot never animate; only live arrivals after settle glide in once.
-    const initialIds = useRef(chat.length > 0 ? new Set(chat.map((message) => message.id)) : null);
-    const mountedAt = useRef(Date.now());
-
-    if (initialIds.current === null && chat.length > 0) {
-        // Seed the first snapshot that arrives right after opening (or any multi-message history batch),
-        // while letting a single message arriving later in a genuinely empty chat glide in.
-        const initialBatch = chat.length > 1 || Date.now() - mountedAt.current < 250;
-
-        initialIds.current = initialBatch ? new Set(chat.map((message) => message.id)) : new Set();
-    }
-
     const log = useRef(null);
     const box = useRef(null);
     const mentions = useRef(null);
@@ -985,7 +974,7 @@ function ChatTab({ highlight, focus, leaving = false }) {
                 grouped=${grouped}
                 open=${selected === message.id}
                 pinned=${pinned.has(message.id)}
-                fresh=${initialIds.current !== null && !initialIds.current.has(message.id)}
+                fresh=${isLiveChat(conversationId, message.id)}
                 users=${users}
                 me=${me}
                 steer=${canSteer()}

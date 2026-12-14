@@ -97,6 +97,13 @@ export function markChatRead() {
     setChatReadAt(conversationId, last);
 }
 
+// Live chat message ids arrived via delta (`!data.full`) while a visible chat log is mounted.
+let liveChat = { conversationId: null, ids: new Set() };
+
+export function isLiveChat(conversationId, messageId) {
+    return liveChat.conversationId === conversationId && liveChat.ids.has(messageId);
+}
+
 export function applyChat(data) {
     const state = store.state;
 
@@ -106,6 +113,19 @@ export function applyChat(data) {
 
     const known = new Set(data.full ? [] : state.chat.map((message) => message.id));
     const added = data.messages.filter((message) => !known.has(message.id));
+
+    if (data.full || liveChat.conversationId !== data.conversationId) {
+        liveChat = { conversationId: data.conversationId, ids: new Set() };
+    } else if (chatLogs > 0 && document.visibilityState !== "hidden") {
+        if (liveChat.ids.size > CHAT_LIMIT) {
+            liveChat.ids.clear();
+        }
+
+        for (const message of added) {
+            liveChat.ids.add(message.id);
+        }
+    }
+
     // A repeated activity line comes again with its new time: it replaces the copy here, in its place.
     const changed = new Map(
         data.messages.filter((message) => known.has(message.id)).map((m) => [m.id, m]),
@@ -174,7 +194,9 @@ export function typing(where) {
 let chatLogs = 0;
 
 document.addEventListener("visibilitychange", () => {
-    if (chatLogs > 0 && document.visibilityState === "visible") {
+    if (document.visibilityState === "hidden") {
+        liveChat.ids.clear();
+    } else if (chatLogs > 0 && document.visibilityState === "visible") {
         markChatRead();
     }
 });
@@ -185,5 +207,9 @@ export function chatLogShown() {
 
     return () => {
         chatLogs--;
+
+        if (chatLogs === 0) {
+            liveChat = { conversationId: null, ids: new Set() };
+        }
     };
 }
