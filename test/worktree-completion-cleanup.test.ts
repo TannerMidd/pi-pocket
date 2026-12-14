@@ -939,4 +939,24 @@ test("crash recovery handles interrupted isolation, reoccupied original path, of
 
     assert.equal(existsSync(rOffline.tree.path), true);
     assert.equal(recovered.sessionMeta(rOffline.worker.session)?.worktreeReleased, undefined);
+
+    rmSync(rReocc.tree.path, { recursive: true, force: true });
+
+    for (const force of [false, true]) {
+        await assert.rejects(
+            recovered.commands.removeWorktree(rReocc.worker.session, owner(recovered), force),
+            expectHttpStatus(409, /recovery/i),
+        );
+    }
+
+    const rReoccRemove = await recovered.sessionCleanup.remove(owner(recovered).id, [
+        Number(rReocc.worker.session),
+    ]);
+
+    assert.equal(rReoccRemove[0]?.done, false);
+    await recovered.close();
+    const restoredReocc = await openTestApp(t, dataDir, repo, 500, overrideParent);
+
+    assert.equal(existsSync(rReocc.tree.path) && !existsSync(rReocc.iso), true);
+    assert.equal(restoredReocc.sessionMeta(rReocc.worker.session)?.worktreeReleased, undefined);
 });

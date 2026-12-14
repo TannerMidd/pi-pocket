@@ -986,7 +986,18 @@ export class SessionCommands {
 
         app.requireSee(user, id);
         await app.requireDriver(id, user);
-        const worktree = app.sessionMeta(id)?.worktree;
+        const meta = app.sessionMeta(id);
+        const worktree = meta?.worktree;
+
+        if (
+            meta?.worktreeReleased?.state === "releasing" ||
+            (worktree !== undefined && meta?.worktreeReleased !== undefined)
+        ) {
+            throw new HttpError(
+                409,
+                "This worktree is awaiting automatic release recovery. Restart the server or wait for recovery before removing it.",
+            );
+        }
 
         if (app.workspaceScheme(app.cwdOf(id)) !== undefined) {
             throw new HttpError(400, "Remote workspaces do not support worktrees.");
@@ -1048,6 +1059,13 @@ export class SessionCommands {
         };
 
         const cwd = await this.whileRemoving(worktree, async () => {
+            if (app.sessionMeta(id)?.worktreeReleased !== undefined) {
+                throw new HttpError(
+                    409,
+                    "This worktree is awaiting automatic release recovery. Restart the server or wait for recovery before removing it.",
+                );
+            }
+
             app.sessionCleanup.autoWorktreeCleanup.cancelCompletionRelease(id);
 
             if (options?.skipBackgroundCheck !== true) {
@@ -1211,6 +1229,12 @@ export class SessionCommands {
 
         return app.harness.commit(async (tx) => {
             const sessions = await tx.doc(SessionsDoc);
+            const meta = sessions.items[String(id)];
+
+            if (meta?.worktreeReleased !== undefined) {
+                throw new HttpError(409, "This worktree is awaiting automatic release recovery.");
+            }
+
             const currentCwd = async (each: ConversationId): Promise<string> =>
                 (await tx.doc(AgentDoc, each)).cwd ??
                 sessions.items[String(each)]?.cwd ??
@@ -1223,7 +1247,6 @@ export class SessionCommands {
             }
 
             const cwd = await currentCwd(id);
-            const meta = sessions.items[String(id)];
 
             if (meta !== undefined) {
                 delete meta.worktree;

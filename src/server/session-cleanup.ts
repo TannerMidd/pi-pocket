@@ -668,10 +668,13 @@ export class SessionCleanup {
         }
 
         const watch = await app.watches.get(id);
+        const pendingRelease =
+            meta.worktreeReleased?.state === "releasing" ||
+            (meta.worktree !== undefined && meta.worktreeReleased !== undefined);
         let worktree;
         let unverified: string | undefined;
 
-        if (meta.worktree !== undefined) {
+        if (meta.worktree !== undefined && !pendingRelease) {
             try {
                 worktree = await this.#worktree(
                     id,
@@ -687,15 +690,17 @@ export class SessionCleanup {
         const blocked =
             meta.archived !== true
                 ? "Archive it first."
-                : busy
-                  ? "Pi is working in it. Stop it first."
-                  : worktree?.state === "busy"
-                    ? "Pi is working in its worktree. Stop it first."
-                    : worktree?.state === "changes"
-                      ? "Its worktree has uncommitted changes. Commit or discard them first."
-                      : worktree?.state === "env"
-                        ? ENV_STAYS
-                        : unverified;
+                : pendingRelease
+                  ? "Its worktree is awaiting automatic release recovery. Restart the server or wait for recovery first."
+                  : busy
+                    ? "Pi is working in it. Stop it first."
+                    : worktree?.state === "busy"
+                      ? "Pi is working in its worktree. Stop it first."
+                      : worktree?.state === "changes"
+                        ? "Its worktree has uncommitted changes. Commit or discard them first."
+                        : worktree?.state === "env"
+                          ? ENV_STAYS
+                          : unverified;
 
         let dbBytes = 0;
 
@@ -827,6 +832,18 @@ export class SessionCleanup {
 
                 if (meta?.archived !== true || meta.pip !== undefined) {
                     outcomes.push({ id: Number(id), done: false, why: "It is not archived." });
+                    continue;
+                }
+
+                if (
+                    meta.worktreeReleased?.state === "releasing" ||
+                    (meta.worktree !== undefined && meta.worktreeReleased !== undefined)
+                ) {
+                    outcomes.push({
+                        id: Number(id),
+                        done: false,
+                        why: "Its worktree is awaiting automatic release recovery.",
+                    });
                     continue;
                 }
 
@@ -1202,6 +1219,13 @@ export class SessionCleanup {
 
             if (meta?.archived !== true || meta.pip !== undefined) {
                 throw new HttpError(409, "It is not archived.");
+            }
+
+            if (
+                meta.worktreeReleased?.state === "releasing" ||
+                (meta.worktree !== undefined && meta.worktreeReleased !== undefined)
+            ) {
+                throw new HttpError(409, "Its worktree is awaiting automatic release recovery.");
             }
 
             const deleted = await tx.doc(DeletedDoc);
