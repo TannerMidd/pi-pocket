@@ -1698,7 +1698,7 @@ a.list-item {
 
 @media (hover: hover) {
     .composer-row :is(.model-chip, .mode-pick-button):hover:where(:not([data-touch-hover])) {
-        background: var(--card-2);
+        background: var(--raised);
         box-shadow: inset 0 0 0 var(--border) var(--hair-2);
     }
 
@@ -1833,7 +1833,7 @@ a.list-item {
 
 @media (hover: hover) {
     .status-line .background-now:hover:where(:not([data-touch-hover])) {
-        background: var(--card-2);
+        background: var(--raised);
         box-shadow: inset 0 0 0 var(--border) var(--line);
     }
 
@@ -1851,7 +1851,8 @@ a.list-item {
 }
 
 @media (forced-colors: active) {
-    .composer-edit > .composer:has(textarea:focus) {
+    .composer-edit > .composer:has(textarea:focus),
+    :root[data-mode="light"] .composer-edit > .composer:has(textarea:focus) {
         border-color: Highlight;
         box-shadow: none;
     }

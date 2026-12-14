@@ -10746,7 +10746,8 @@ div.group-head {
 }
 
 .session-menu-item:focus-visible {
-    outline: none;
+    outline: 2px solid var(--focus-ring);
+    outline-offset: -2px;
     background: var(--hover);
 }
 
@@ -22798,7 +22799,7 @@ button.ft-row:active {
     padding: 0 3px;
     border-radius: var(--r-mark);
     background: var(--accent-soft);
-    color: var(--accent);
+    color: var(--text);
     font-weight: 500;
 }
 
@@ -30271,6 +30272,63 @@ textarea.surf-input {
 
     .status-line :is(.guard, .background-now, .schedules-now, button.context, .usage-now) {
         border: 1px solid ButtonBorder;
+    }
+
+    :is(.sheet, .pop-menu, .launcher, .pip-panel, .pip-bubble, .board-bar, .ext-dialog) {
+        border: 1px solid CanvasText;
+    }
+
+    :is(.launcher-item.on, .pop-menu-row.on, .look-card.on, .theme-card.on) {
+        border-color: Highlight;
+        outline: 2px solid Highlight;
+        outline-offset: -2px;
+        box-shadow: none;
+    }
+
+    .segmented {
+        border: 1px solid ButtonBorder;
+    }
+
+    .segmented.has-slide .slide-x {
+        display: none;
+    }
+
+    .launcher-types button[aria-pressed="true"],
+    .segmented button.on,
+    .segmented.has-slide:has(.slide-x) button.on {
+        border-color: Highlight;
+        background: Highlight;
+        color: HighlightText;
+        forced-color-adjust: none;
+    }
+
+    .switch,
+    .sched-row .switch,
+    .appearance-sheet .switch {
+        height: 22px;
+        margin-block: 1px;
+        border: 1px solid ButtonBorder;
+        background: Canvas;
+        background-clip: border-box;
+        forced-color-adjust: none;
+    }
+
+    .switch span {
+        top: 2px;
+        left: 2px;
+        background: CanvasText;
+        box-shadow: none;
+    }
+
+    .switch.on,
+    .sched-row .switch.on,
+    .appearance-sheet .switch.on {
+        border-color: Highlight;
+        background: Highlight;
+    }
+
+    .switch.on span {
+        background: HighlightText;
     }
 }
 
