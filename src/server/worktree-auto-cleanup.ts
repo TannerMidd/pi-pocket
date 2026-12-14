@@ -1779,11 +1779,7 @@ export class WorktreeAutoCleanup {
         }
 
         if (
-            app.shell.activeConversations().some((active) => {
-                const cwd = app.cwdOf(active);
-
-                return workspaceScheme(cwd) === undefined && inside(cwd);
-            })
+            app.shell.activeCwds().some((cwd) => workspaceScheme(cwd) === undefined && inside(cwd))
         ) {
             return { eligible: false, reason: "Pocket shell command is running in this worktree." };
         }
@@ -2270,11 +2266,7 @@ export class WorktreeAutoCleanup {
 
         if (
             app.shell.hasActive(convId) ||
-            app.shell.activeConversations().some((active) => {
-                const cwd = app.cwdOf(active);
-
-                return workspaceScheme(cwd) === undefined && inside(cwd);
-            })
+            app.shell.activeCwds().some((cwd) => workspaceScheme(cwd) === undefined && inside(cwd))
         ) {
             throw new AutoCleanupSkipError("Session has active Pocket shell commands.");
         }

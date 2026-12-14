@@ -390,7 +390,7 @@ test("protects parent, ordinary, legacy, shared-folder, non-owner, disabled-at-c
 });
 
 test("skips dirty, ignored, shared, and final-barrier unarchived/disabled worktrees without removing them", async (t) => {
-    const { base, app, lead } = await setupSuite(t, "pp-4a-safe-", { graceMs: 20 });
+    const { base, repo, app, lead } = await setupSuite(t, "pp-4a-safe-", { graceMs: 20 });
 
     const dirty = await startFinishedWorker(app, lead.id, "Dirty", "dirty-1");
     const dirtyPath = app.sessionMeta(dirty.session)!.worktree!.path;
@@ -499,6 +499,37 @@ test("skips dirty, ignored, shared, and final-barrier unarchived/disabled worktr
     assert.equal(shellPathKept, true, "active Pocket shell checkout must stay");
     assert.equal(app.sessionMeta(shellWorker.session)?.worktreeReleased, undefined);
     assert.equal(readFileSync(out, "utf8"), REPO_FILES["app.ts"]);
+
+    const movedShellWorker = await startFinishedWorker(app, lead.id, "Moved Shell", "shell-move-1");
+    const movedShellPath = app.sessionMeta(movedShellWorker.session)!.worktree!.path;
+    const mover = await app.commands.createSession(owner(app), {
+        cwd: movedShellPath,
+        title: "Shell Mover",
+    });
+    const [m2, g2, o2] = ["m2", "g2", "o2"].map((f) => join(base, f)) as [string, string, string];
+    const { taskId: movedTaskId } = await app.shell.start(mover.id, owner(app), {
+        command: `node ${script} ${m2} ${g2} ${o2}`,
+    });
+
+    await until(() => existsSync(m2), "other session Pocket shell entered");
+    await app.commands.configure(mover.id, owner(app), { cwd: repo });
+    await archiveWorker(app, lead.id, movedShellWorker, "arch-shell-move-1");
+    await until(
+        () => !app.sessionMeta(movedShellWorker.session)?.worktreeReleaseHandoff,
+        "moved shell handoff settled",
+    );
+    const movedShellKept = existsSync(movedShellPath);
+
+    writeFileSync(g2, "1");
+    await until(() => existsSync(o2), "moved Pocket shell finished");
+    await until(
+        async () =>
+            (await app.harness.getTask(movedTaskId as never, context))?.state.status === "terminal",
+        "moved Pocket shell task settled",
+    );
+    assert.equal(movedShellKept, true, "execution cwd must stay protected after session moves");
+    assert.equal(app.sessionMeta(movedShellWorker.session)?.worktreeReleased, undefined);
+    assert.equal(readFileSync(o2, "utf8"), REPO_FILES["app.ts"]);
 
     await runBarrierRace("Race Unarch", "race-unarch-1", (s) =>
         setArchived(app, s, false).then(() => {}),

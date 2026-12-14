@@ -84,10 +84,14 @@ export class Shell {
     readonly #tails = new Map<number, { output: string; clipped: boolean }>();
     /** In-flight `start()` admissions between authorization and durable commit. */
     readonly #starting = new Map<ConversationId, number>();
+    /** Starting working directories for in-flight `start()` admissions. */
+    readonly #startingCwds = new Map<symbol, string>();
     /** Non-terminal durable `pocket.shell` task ids per conversation, seeded on recovery and kept in sync by commits. */
     readonly #live = new Map<ConversationId, Set<number>>();
     /** Currently executing `pocket.shell` `run` phase task ids per conversation. */
     readonly #executing = new Map<ConversationId, Set<number>>();
+    /** Actual execution working directory per running `pocket.shell` task id, kept until `finally`. */
+    readonly #executingCwds = new Map<number, string>();
 
     constructor(app: PocketApp) {
         this.#app = app;
@@ -100,6 +104,7 @@ export class Shell {
                     const taskId = Number(task.id);
 
                     this.#track(this.#executing, runtime.conversationId, taskId);
+                    this.#executingCwds.set(taskId, app.cwdOf(runtime.conversationId));
 
                     try {
                         const permitted = () =>
@@ -124,6 +129,10 @@ export class Shell {
                                 (error: unknown) => ({ error: describe(error) }),
                             );
 
+                            if ("found" in env && env.found !== undefined) {
+                                this.#executingCwds.set(taskId, env.found.cwd);
+                            }
+
                             if (!permitted()) {
                                 return runtime.commit(() => finished, context);
                             }
@@ -138,6 +147,7 @@ export class Shell {
                         this.#tails.delete(taskId);
                         await runtime.commit(() => finished, context);
                     } finally {
+                        this.#executingCwds.delete(taskId);
                         this.#untrack(this.#executing, runtime.conversationId, taskId);
                     }
                 },
@@ -300,7 +310,10 @@ export class Shell {
             );
         }
 
+        const startToken = Symbol("shell-start");
+
         this.#starting.set(id, (this.#starting.get(id) ?? 0) + 1);
+        this.#startingCwds.set(startToken, app.cwdOf(id));
 
         try {
             if (user.role !== "owner" && app.guardOn()) {
@@ -373,6 +386,7 @@ export class Shell {
 
             return { taskId };
         } finally {
+            this.#startingCwds.delete(startToken);
             const remaining = (this.#starting.get(id) ?? 1) - 1;
 
             if (remaining <= 0) {
@@ -467,6 +481,20 @@ export class Shell {
         return [
             ...new Set([...this.#starting.keys(), ...this.#live.keys(), ...this.#executing.keys()]),
         ];
+    }
+
+    /** Working directories of starting, pending, or running Pocket shell commands (including original execution folders after session moves). */
+    activeCwds(): string[] {
+        const cwds = new Set<string>([
+            ...this.#startingCwds.values(),
+            ...this.#executingCwds.values(),
+        ]);
+
+        for (const each of this.activeConversations()) {
+            cwds.add(this.#app.cwdOf(each));
+        }
+
+        return [...cwds];
     }
 
     /** Transaction-scoped check for any live durable `pocket.shell` task in `id` or its subagents. */
