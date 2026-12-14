@@ -4,6 +4,7 @@ import {
     context,
     newSession,
     openApp,
+    owner,
     root,
     say,
     scriptedModel,
@@ -44,11 +45,11 @@ const shortcutsGroup = (p: BrowserPage, host: string) =>
             );
             const more = group?.querySelector('[data-family-open="more-shortcuts"]');
 
-            return group && {
+            return group ? {
                 count: group.querySelector(".group-count").textContent.trim(),
                 more: more?.textContent.trim() ?? null,
                 label: more?.getAttribute("aria-label") ?? null,
-            };
+            } : null;
         })()`,
     );
 const indexState = (p: BrowserPage) =>
@@ -189,7 +190,6 @@ for (const mobile of [false, true]) {
         }
 
         const toggle = sidebar + ' [data-family-toggle="' + lead + '"]';
-        const more = sidebar + ' [data-family-open="more-' + lead + '"]';
 
         await wait(p, toggle);
         assert.equal(
@@ -269,21 +269,38 @@ for (const mobile of [false, true]) {
             4,
         );
         await enter(p, '[aria-label="Back from session index"]');
-        await wait(p, toggle);
         await enter(p, toggle);
-        await wait(p, more);
-        await enter(p, more);
+        const direct = sidebar + ' [data-linked-depth="1"]';
+        const nested = sidebar + ' [data-linked-depth="2"]';
+
+        // The last direct child is pinned. Wait for the list to draw all batches, then open its sibling's branch.
+        await wait(p, direct + '[data-id="100001"]');
+        assert.equal(await get(p, `document.querySelectorAll(${q(direct)}).length`), 927);
+        assert.equal(await get(p, `document.querySelector(${q(nested)})`), null);
+        assert.equal(await get(p, `document.querySelector(${q(sidebar + " .family-more")})`), null);
+        await shot(p, device + "-expanded");
+        await enter(p, direct + ' [data-family-toggle="' + branch + '"]');
+        await wait(p, nested + '[data-id="100003"]');
+        assert.equal(await get(p, `document.querySelectorAll(${q(nested)}).length`), 464);
+        assert.equal(await shortcutsGroup(p, sidebar), null);
+        assert.equal(await get(p, "location.pathname"), "/s/" + proof);
+        assert.equal(await get(p, "document.querySelector('.family-explorer')"), null);
+        await enter(p, toggle);
+        await wait(p, moreShortcuts);
+        assert.equal(await get(p, `document.querySelector(${q(direct)})`), null);
+
+        // The separate shortcut index still pages through the family.
+        await enter(p, moreShortcuts);
         await wait(p, explorer + " .session-row");
-        assert.equal(
-            await get(p, "document.querySelector('.family-range').textContent"),
-            "1–12 of 1,391",
-        );
         const filterState = (value: string) =>
             run(
                 p,
                 `const el=document.querySelector('.family-filters select');el.value=${q(value)};el.dispatchEvent(new Event('change',{bubbles:true}));`,
             );
 
+        await filterState("all");
+        await enter(p, '[aria-label="Next page"]');
+        assert.equal((await indexState(p)).range, "13–24 of 1,391");
         await filterState("archived");
         assert.equal(
             await get(p, "document.querySelector('.family-range').textContent"),
@@ -385,6 +402,11 @@ for (const mobile of [false, true]) {
             2,
         );
         assert.equal(await get(p, "document.documentElement.scrollWidth > innerWidth"), false);
+        await run(p, "history.back()");
+        await enter(p, toggle);
+        await enter(p, direct + '[data-id="' + branch + '"] > .session');
+        await wait(p, '.family-context [data-family-open="header-family"]');
+        assert.equal(await get(p, "location.pathname"), "/s/" + branch);
     });
 }
 
@@ -742,3 +764,81 @@ test(
         await wait(p, ".sidebar .session-group.closed .group-trouble.waiting");
     },
 );
+
+test("a landscape phone keeps session search results and paging in reach", real, async () => {
+    const p = await browsers.open(11);
+
+    await p.setViewport({ width: 568, height: 320, scale: 1, mobile: true });
+    await p.navigate(base + "/login?token=" + encodeURIComponent(app.config.ownerToken));
+    await wait(p, ".home-list .session-row");
+    await p.type({ selector: ".home-list .search input" }, "Sheet");
+    const filters = '.home-list [data-family-open="all"]';
+
+    await wait(p, filters);
+    assert.match(
+        await get<string>(p, `document.querySelector(${q(filters)}).innerText`),
+        /not messages/i,
+    );
+    await enter(p, filters);
+    await wait(p, explorer + " .session-row");
+    assert.equal(await get(p, "document.querySelector('.family-explorer input').value"), "Sheet");
+    assert.equal(
+        await get(
+            p,
+            `(() => {
+                const box = document.querySelector('.family-explorer');
+                const list = box.querySelector('.session-items').getBoundingClientRect();
+                const row = box.querySelector('.session-row').getBoundingClientRect();
+                const pager = box.querySelector('.family-pager').getBoundingClientRect();
+
+                return row.top >= list.top && row.bottom <= list.bottom &&
+                    list.bottom <= pager.top && pager.bottom <= box.getBoundingClientRect().bottom;
+            })()`,
+        ),
+        true,
+    );
+    await enter(p, '[aria-label="Next page"]');
+    assert.match((await indexState(p)).range, /^13–24 of /);
+});
+
+test("a viewer can search the open session's messages and see its pins", real, async () => {
+    const guest = app.config.addUser("Proof reader", "viewer", [String(proof)]);
+    const reply = (await app.transcripts.allEntries(proof, true)).at(-1)!;
+
+    await app.collab.pin(proof, owner(app), { entryId: reply.id });
+    const p = await browsers.open(10);
+    const search = ".sidebar .search input";
+    const find = ".sidebar .sessions-empty button";
+
+    // Wide enough for the sidebar, narrow enough for Pinned to open over Find.
+    await p.setViewport({ ...desktop, width: 1024 });
+    await p.navigate(base + "/login?token=" + encodeURIComponent(guest.token));
+    await p.navigate(base + "/s/" + proof);
+    await wait(p, ".scroller .transcript");
+    await p.type({ selector: search }, "line spacing");
+    await wait(p, ".sidebar .sessions-empty");
+    assert.equal(
+        await get(p, "document.querySelector('.sidebar .session-group:not(.kept)')"),
+        null,
+    );
+
+    // The shortcut does not copy a sidebar search. Only the explicit action uses those words.
+    await p.press("Control+f");
+    await focused(p, ".find-input");
+    assert.equal(await get(p, "document.activeElement.value"), "");
+    await p.press("Escape");
+    await enter(p, find);
+    await focused(p, ".find-input");
+    assert.equal(await get(p, "document.activeElement.value"), "line spacing");
+    await wait(p, ".find-result mark");
+    await p.type(undefined, "spacing");
+    await enter(p, '.sheet-head [aria-label="Pinned messages"]');
+    await wait(p, ".pin-main");
+    assert.equal(await get(p, "document.querySelector('.tabs .on').innerText"), "Pinned 1");
+    await enter(p, ".sheet-back");
+    await focused(p, ".find-input");
+    assert.equal(await get(p, "document.activeElement.value"), "spacing");
+    await p.press("Escape");
+    await focused(p, find);
+    assert.equal(await get(p, `document.querySelector(${q(search)}).value`), "line spacing");
+});

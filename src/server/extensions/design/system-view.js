@@ -220,7 +220,16 @@ export function createSystemView(env, canvas, sections, widgets) {
             .replace(/[^a-z0-9]+/g, "-")
             .replace(/^-+|-+$/g, "");
         const taken = data.modes.includes(slug);
-        const valid = /^[a-z][a-z0-9-]{0,31}$/.test(slug) && !taken && data.modes.length < 8;
+        const full = data.modes.length >= 8;
+        const valid = /^[a-z][a-z0-9-]{0,31}$/.test(slug) && !taken && !full;
+        const whyNot =
+            name.trim() === "" || valid
+                ? ""
+                : taken
+                  ? "There is a mode by that name."
+                  : full
+                    ? "A system can have 8 modes at most."
+                    : "A mode name starts with a letter, then letters, numbers, or dashes.";
 
         return html`<${Popover} label="Modes" onClose=${onClose} sheet=${narrow}>
             <div class="dsn-menu dsy-modes-pop">
@@ -296,7 +305,7 @@ export function createSystemView(env, canvas, sections, widgets) {
                         Add
                     </button>
                 </form>
-                ${slug !== "" && taken && html`<p class="dsy-problem">There is a mode by that name.</p>`}
+                ${whyNot !== "" && html`<p class="dsy-problem" role="status">${whyNot}</p>`}
                 <p class="muted small dsy-note">
                     New modes inherit default values until overridden.
                 </p>

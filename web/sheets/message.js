@@ -16,6 +16,7 @@ import {
     html,
     Icon,
     modelLabel,
+    plainText,
     replyText,
     Sheet,
     Spinner,
@@ -32,6 +33,11 @@ import {
 } from "../entry-presentation.js";
 import { parseAgentMessage } from "../agent-messages.js";
 import { memoryAvailable } from "./memory.js";
+
+// A session switch can unmount the editor without its close handler: keep the change at input time.
+const edits = new Map();
+
+addEventListener("pocket:signedOut", () => edits.clear());
 
 /** What each mode is called where a person chooses it. */
 const MODE_NAMES = { open: "Show", folded: "Fold", hidden: "Hide" };
@@ -149,14 +155,20 @@ function SendAgain({ prompt, worktree, branching, onBranch }) {
                     html`<span class="mono">${model.provider}</span>`,
                     branching,
                 ),
-            )}`
+            )}
+            ${
+                others.length === 0 &&
+                html`<p class="muted small message-model-none" role="status">
+                    ${needle === "" ? "No other models." : `No models match “${query.trim()}”.`}
+                </p>`
+            }`
             : actionItem("With another model…", () => setChoosing(true), undefined, branching)
     }`;
 }
 
 /** What can be done with one message: fork from it, edit it, send it again, or copy it. */
 export function MessageSheet({ entryId }) {
-    const { view } = store.state;
+    const { view, conversationId, me } = store.state;
     const entry =
         view.entries.get(entryId) ?? store.state.history?.find((each) => each.id === entryId);
     const [draft, setDraft] = useState(null);
@@ -182,7 +194,12 @@ export function MessageSheet({ entryId }) {
         }
 
         const onKey = (event) => {
-            if (event.key !== "Escape" || event.isComposing || event.keyCode === 229) {
+            if (
+                event.key !== "Escape" ||
+                event.isComposing ||
+                event.keyCode === 229 ||
+                !field.current?.closest(".sheet")?.contains(document.activeElement)
+            ) {
                 return;
             }
 
@@ -239,7 +256,7 @@ export function MessageSheet({ entryId }) {
     }, [entryId, clipped]);
 
     if (entry?.kind !== "user" && entry?.kind !== "assistant") {
-        return html`<${Sheet} title="Message" onClose=${closeSheet}>
+        return html`<${Sheet} title="Message" size="form" onClose=${closeSheet}>
             <p class="muted">This message is not here anymore.</p>
         <//>`;
     }
@@ -269,6 +286,7 @@ export function MessageSheet({ entryId }) {
     const waiting = clipped && whole === undefined;
     // A message of files alone has no words: its preview says so, and there is nothing to copy or remember.
     const filesAlone = toPi && text.trim() === "";
+    const noWords = !toPi && plainText(text).trim() === "";
     const prompt = toPi ? entry : promptBefore(entryId, view);
 
     const copy = () => {
@@ -279,27 +297,70 @@ export function MessageSheet({ entryId }) {
         );
     };
 
-    if (draft !== null) {
+    const canEdit = me && canBranch && toPi && again && !waiting;
+    const key = `${me?.id}:${conversationId}:${entryId}`;
+    const saved = edits.get(key);
+    const resume = saved?.source === text && saved.original === entry.text;
+
+    const startEdit = () => {
+        if (resume) {
+            setDraft(saved.value);
+
+            return;
+        }
+
+        edits.delete(key);
+        setDraft(text);
+    };
+
+    if (canEdit && (draft === text || (resume && draft === saved.value))) {
         const canSubmit = draft.trim() !== "" && !branching;
+
+        const edit = (value) => {
+            edits.delete(key);
+
+            if (value !== text) {
+                edits.set(key, { source: text, original: entry.text, value });
+            }
+
+            setDraft(value);
+        };
+
+        const discard = () => {
+            if (confirm("Discard your edit and start over from the original message?")) {
+                edit(text);
+            }
+
+            field.current?.focus();
+        };
 
         const submit = () => {
             if (!canSubmit) {
                 return;
             }
 
-            openBranch(() => actions.resend(entry.id, { text: draft, worktree }));
+            openBranch(async () => {
+                const created = await actions.resend(entry.id, { text: draft, worktree });
+
+                if (resume && edits.get(key) === saved) {
+                    edits.delete(key);
+                }
+
+                return created;
+            });
         };
 
-        return html`<${Sheet} title="Edit and send again" onClose=${closeSheet}>
+        return html`<${Sheet} title="Edit and send again" size="form" onClose=${closeSheet}>
             <p class="muted small">
                 Forks into a new session before this message; the original is unchanged.
             </p>
             <textarea
                 ref=${field}
                 rows="6"
+                aria-label="Message to send again"
                 value=${draft}
                 disabled=${branching}
-                onInput=${(event) => setDraft(event.currentTarget.value)}
+                onInput=${(event) => edit(event.currentTarget.value)}
                 onKeyDown=${(event) => {
                     if (
                         (event.metaKey || event.ctrlKey) &&
@@ -311,7 +372,7 @@ export function MessageSheet({ entryId }) {
                     }
                 }}
             ></textarea>
-            <div class="row">
+            <div class="row dialog-bar">
                 <button class="button" disabled=${branching} onClick=${() => setDraft(null)}>
                     Back
                 </button>
@@ -319,14 +380,31 @@ export function MessageSheet({ entryId }) {
                     ${branching ? html`<${Spinner} /> Opening new session…` : "Send in a new session"}
                 </button>
             </div>
+            ${
+                resume &&
+                html`<div class="row">
+                    <span class="muted small grow" role="status">
+                        Edit kept in this tab until reload.
+                    </span>
+                    <button class="button ghost" disabled=${branching} onClick=${discard}>
+                        Discard edit
+                    </button>
+                </div>`
+            }
         <//>`;
     }
 
     return html`<${Sheet}
         title=${fromAgent ? "As Pi received it" : toPi ? "Message" : "Reply"}
+        size="form"
         onClose=${closeSheet}
     >
-        <div class="message-preview">${filesAlone ? "(attachments)" : text}</div>
+        ${
+            !noWords &&
+            html`<div class="message-preview">
+                ${filesAlone ? "(attachments)" : toPi ? text : plainText(text)}
+            </div>`
+        }
         ${
             toPi &&
             entry.presentation &&
@@ -354,13 +432,24 @@ export function MessageSheet({ entryId }) {
             </p>`
         }
         <div class="sheet-list message-actions">
-            ${canBranch && !toPi && actionItem("Fork from here", () => openBranch(() => actions.fork(entry.id, { worktree })), undefined, branching)}
-            ${canBranch && toPi && again && !waiting && actionItem("Edit and send again…", () => setDraft(text), undefined, branching)}
+            ${canBranch && !toPi && html`<div class="group-title">Fork into a new session</div>`}
+            ${canBranch && !toPi && actionItem("Fork from here", () => openBranch(() => actions.fork(entry.id, { worktree })), "keeps the original", branching)}
+            ${
+                canEdit &&
+                actionItem(
+                    resume ? "Resume editing…" : "Edit and send again…",
+                    startEdit,
+                    resume ? "Draft in this tab" : undefined,
+                    branching,
+                )
+            }
             ${canBranch && again && prompt && html`<${SendAgain} prompt=${prompt} worktree=${worktree} branching=${branching} onBranch=${openBranch} />`}
+            ${!filesAlone && !noWords && !waiting && html`<div class="group-title">This text</div>`}
             ${
                 memoryAvailable() &&
                 canSteer() &&
                 !filesAlone &&
+                !noWords &&
                 !waiting &&
                 actionItem(
                     "Remember…",
@@ -369,7 +458,7 @@ export function MessageSheet({ entryId }) {
                     branching,
                 )
             }
-            ${!filesAlone && !waiting && actionItem("Copy text", copy, undefined, branching)}
+            ${!filesAlone && !noWords && !waiting && actionItem("Copy text", copy, undefined, branching)}
         </div>
     <//>`;
 }

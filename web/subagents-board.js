@@ -9,6 +9,7 @@ import { AgentTile } from "./agent-tile.js";
 import { folderColor } from "./avatar.js";
 import { useBack } from "./back.js";
 import { useOnScreen } from "./peeks.js";
+import { useBoardFocus } from "./running-board.js";
 import { fromServer } from "./seen.js";
 import { api, attempt, canSteer, navigate, notify, store } from "./store.js";
 import {
@@ -27,7 +28,7 @@ import { html, Icon, timeAgo } from "./ui.js";
 const STATES = ["waiting", "failed", "working", "stopped", "done"];
 
 const LABELS = {
-    waiting: "Needs approval",
+    waiting: "Approval",
     failed: "Failed",
     working: "Working",
     stopped: "Stopped",
@@ -91,27 +92,10 @@ const BOARD_TILES_PHONE = 3;
 /** Close the board: back to the conversation, or the home screen, it took the place of. */
 export const closeBoard = () => store.set({ board: false, boardAgents: null });
 
-/** "2 need approval · 4 working · 2 done": a session's subagents by state (`counts`), most urgent first. */
-function summaryOf(counts, { short = false } = {}) {
-    if (short) {
-        const parts = STATES.filter(
-            (state) => counts[state] > 0 && !["stopped", "done"].includes(state),
-        );
-
-        // Only finished ones left: those stopped, apart from those done.
-        const finished = ["stopped", "done"]
-            .filter((state) => counts[state] > 0)
-            .map((state) => `${counts[state]} ${state}`);
-
-        return parts.length > 0
-            ? parts
-                  .map((state) => `${counts[state]} ${state === "waiting" ? "approve" : state}`)
-                  .join(" · ")
-            : finished.join(" · ");
-    }
-
+/** "2 waiting · 4 working · 2 done": a session's subagents by state, most urgent first. */
+function summaryOf(counts) {
     return STATES.filter((state) => counts[state] > 0)
-        .map((state) => `${counts[state]} ${state === "waiting" ? "need approval" : state}`)
+        .map((state) => `${counts[state]} ${state}`)
         .join(" · ");
 }
 
@@ -190,8 +174,10 @@ function whenOf(agent) {
     return agent.answeredAt ? ago(agent.answeredAt) : "";
 }
 
-/** One subagent's square: its state's color, and "!" when it needs you. */
-function Cell({ agent, state, dim, selected, onPick, onHover }) {
+const GLYPHS = { waiting: "?", failed: "!", done: "✓", stopped: "–" };
+
+/** Filtered results name matches, including finished agents that have no live tile. */
+function Cell({ agent, state, dim, named, selected, onPick, onHover }) {
     const label = `${agent.name}, ${labelOf(agent)}`;
 
     return html`<button
@@ -199,12 +185,15 @@ function Cell({ agent, state, dim, selected, onPick, onHover }) {
         data-agent=${agent.conversationId}
         aria-label=${label}
         aria-pressed=${selected}
-        title=${agent.name}
+        title=${label}
         onClick=${() => onPick(agent.conversationId)}
         onMouseEnter=${() => onHover(agent.conversationId)}
         onMouseLeave=${() => onHover(null)}
     >
-        <span class="board-cell-core" aria-hidden="true">${needsYou(agent) && "!"}</span>
+        <span class="board-cell-core" aria-hidden="true">
+            ${state === "failed" && agent.dealt ? "×" : GLYPHS[state]}
+        </span>
+        ${named && !dim && !live(state) && html`<span class="board-cell-name">${agent.name}</span>`}
     </button>`;
 }
 
@@ -218,7 +207,9 @@ function Mark({ state, glyph = true }) {
 /** The subagents that need you: waiting for an approval first, then failed with nobody dealing with it yet. */
 function NeedsYou({ needs, titles, selected, onPick }) {
     return html`<div class="board-needs">
-        <div class="label">Needs you <span class="board-needs-count">${needs.length}</span></div>
+        <div class="label">
+            Needs attention <span class="board-needs-count">${needs.length}</span>
+        </div>
         ${needs.map((agent) => {
             const state = boardState(agent);
 
@@ -230,8 +221,9 @@ function NeedsYou({ needs, titles, selected, onPick }) {
                 <${Mark} state=${state} />
                 <span class="board-need-main">
                     <span class="board-need-head">
-                        <b>${agent.name}</b>${" "}<span class="board-need-what">
-                            ${state === "waiting" ? "needs approval" : "failed"}
+                        <b>${agent.name}</b>
+                        <span class="board-need-what">
+                            ${state === "waiting" ? "Approval" : "Failed"}
                         </span>
                     </span>
                     <span class="board-need-session">${titles.get(agent.id)}</span>
@@ -337,7 +329,7 @@ function Detail({ agent, title }) {
         ${agent.reporting && html`<span class="agent-chip">report on its way to Pi</span>`}
         <div class="board-actions">
             <button class="button primary" onClick=${() => open(agent)}>
-                ${state === "waiting" ? "Review the approval" : "Open"}
+                ${state === "waiting" && canSteer() ? "Review approval" : "Open"}
             </button>
             ${
                 now &&
@@ -394,7 +386,7 @@ function DetailBar({ agent, title, onClose }) {
         <div class=${`board-bar-line ${state}`}>${lineOf(agent)}</div>
         <div class="board-bar-actions">
             <button class="button primary" onClick=${() => open(agent)}>
-                ${state === "waiting" ? "Review the approval" : "Open"}
+                ${state === "waiting" && canSteer() ? "Review approval" : "Open"}
             </button>
             ${
                 live(state) &&
@@ -412,6 +404,7 @@ function Search({ query, setQuery }) {
         <${Icon} name="search" size=${14} />
         <input
             placeholder="Find a subagent or task"
+            aria-label="Find a subagent, session or task"
             value=${query}
             onInput=${(event) => setQuery(event.currentTarget.value)}
             onKeyDown=${(event) => {
@@ -462,9 +455,11 @@ export function SubagentsBoard() {
     const matches = (agent) =>
         (filter === "all" || boardState(agent) === filter) &&
         (needle === "" ||
-            `${agent.name} ${agent.asked ?? ""} ${knownNow(agent)} ${agent.error ?? ""}`
+            `${titles.get(agent.id) ?? ""} ${agent.name} ${agent.asked ?? ""} ${knownNow(agent)} ${agent.error ?? ""}`
                 .toLowerCase()
                 .includes(needle));
+
+    const filtering = filter !== "all" || needle !== "";
 
     // One row per session: those with a subagent that needs you first, then the most at work; in each, the squares by
     // state, most urgent first, and the newest first within a state.
@@ -495,19 +490,24 @@ export function SubagentsBoard() {
     // What needs you, in the squares' order: waiting for an approval first, then failed with nobody dealing with it.
     const needs = rows
         .flatMap((row) => row.list)
-        .filter(needsYou)
+        .filter((agent) => needsYou(agent) && matches(agent))
         .sort((a, b) => STATES.indexOf(boardState(a)) - STATES.indexOf(boardState(b)));
     const chosen = byId.get(selected) ?? null;
     const shown = byId.get(hovered) ?? chosen;
     const working = agents.some((agent) => live(boardState(agent)));
 
     useBack(true, closeBoard);
+    useBoardFocus(box);
     // What the subagents at work do now, each sub-tile's own peek, and the selected and hovered ones': their peeks,
     // while they show.
     useOnScreen(box);
 
-    // The first that waits for an approval is selected when the board opens, or else the first square.
+    // On short phones the detail bar would cover the list, so wait for a tap.
     useLayoutEffect(() => {
+        if (phone && matchMedia("(max-height: 600px)").matches) {
+            return;
+        }
+
         if (selected === null && grid.length > 0) {
             setSelected(
                 rows.flatMap((row) => row.list).find((agent) => agent.waiting)?.conversationId ??
@@ -515,6 +515,13 @@ export function SubagentsBoard() {
             );
         }
     }, [grid.length > 0]);
+
+    // Do not leave Stop or Dismiss for an unrelated agent over the new results.
+    useLayoutEffect(() => {
+        if (chosen && !matches(chosen)) {
+            setSelected(null);
+        }
+    }, [filter, needle]);
 
     // A peek tile's "N more" opens the board at the first it left out: selected, and in view once the board has it.
     useEffect(() => {
@@ -618,17 +625,14 @@ export function SubagentsBoard() {
             return;
         }
 
-        let row = grid.findIndex((ids) => ids.includes(selected));
+        const focused = target instanceof Element ? target.closest(".board-cell") : null;
+        const current = focused ? Number(focused.dataset.agent) : selected;
+        let row = grid.findIndex((ids) => ids.includes(current));
+        let column = row === -1 ? 0 : grid[row].indexOf(current);
 
         if (row === -1) {
-            setSelected(grid[0][0]);
-
-            return;
-        }
-
-        let column = grid[row].indexOf(selected);
-
-        if (event.key === "ArrowRight") {
+            row = 0;
+        } else if (event.key === "ArrowRight") {
             if (column < grid[row].length - 1) {
                 column++;
             } else if (row < grid.length - 1) {
@@ -650,7 +654,7 @@ export function SubagentsBoard() {
             column = Math.min(column, grid[row].length - 1);
         }
 
-        setSelected(grid[row][column]);
+        pick(grid[row][column]);
         // The focus goes with the selection, so what a screen reader says and what Enter opens are the square shown.
         const cell = box.current?.querySelector(`.board-cell[data-agent="${grid[row][column]}"]`);
 
@@ -666,11 +670,21 @@ export function SubagentsBoard() {
         return () => removeEventListener("keydown", onKey);
     }, []);
 
-    const pick = (id) => setSelected(id);
+    const pick = (id) => {
+        setSelected(id);
+
+        if (!phone) {
+            // A long attention queue can put the selected agent's actions below the fold.
+            requestAnimationFrame(() =>
+                box.current?.querySelector(".board-actions")?.scrollIntoView({ block: "nearest" }),
+            );
+        }
+    };
+
     const sessionCount = rows.length;
     const legend = [
         { key: "all", label: "All", count: total },
-        ...STATES.filter((state) => counts[state] > 0).map((state) => ({
+        ...STATES.filter((state) => counts[state] > 0 || state === filter).map((state) => ({
             key: state,
             label: LABELS[state],
             count: counts[state],
@@ -680,15 +694,7 @@ export function SubagentsBoard() {
     const sessionRows = rows.map(({ id, list, counts: own }) => {
         // Finished long ago and left off the board: counted, not drawn.
         const older = totalOf(own) - list.length;
-        // The most urgent state there, but for failures someone dealt with, which are quiet now.
-        const top = STATES.find((state) =>
-            list.some(
-                (agent) => boardState(agent) === state && !(state === "failed" && agent.dealt),
-            ),
-        );
-        const tone = top === undefined || top === "done" || top === "stopped" ? "quiet" : top;
         const title = titles.get(id) ?? `Session ${id}`;
-
         const folder = folderColor(cwds.get(id));
         // The ones at work now, as sub-tiles: what each does, without opening any of them. The filter and search apply.
         const active = list.filter((agent) => live(boardState(agent)) && matches(agent));
@@ -719,14 +725,8 @@ export function SubagentsBoard() {
                     <span class="board-session-title">
                         <span class="folder-mark" style=${`--folder:${folder}`}></span>
                         <span class="board-session-name">${title}</span>
-                        ${
-                            phone &&
-                            html`<span class=${`board-summary ${tone}`}>
-                                ${summaryOf(own, { short: true })}
-                            </span>`
-                        }
                     </span>
-                    ${!phone && html`<span class=${`board-summary ${tone}`}>${summaryOf(own)}</span>`}
+                    <span class="board-summary">${summaryOf(own)}</span>
                 </button>
                 <div class="board-cells">
                     ${list.map(
@@ -735,6 +735,7 @@ export function SubagentsBoard() {
                             agent=${agent}
                             state=${boardState(agent)}
                             dim=${!matches(agent)}
+                            named=${filtering}
                             selected=${agent.conversationId === selected}
                             onPick=${pick}
                             onHover=${phone ? () => {} : setHovered}
@@ -779,20 +780,29 @@ export function SubagentsBoard() {
         boardAgents === null
             ? html`<div class="board-empty">Loading subagents…</div>`
             : agents.length === 0
-              ? html`<div class="board-empty">No subagents yet.</div>`
-              : null;
+              ? html`<div class="board-empty">
+                    Subagents that Pi starts in any session show here, while they work and after.
+                </div>`
+              : filtering && !agents.some(matches)
+                ? html`<div class="board-empty">No matching subagents on this board.</div>`
+                : null;
 
     return html`<section
         class=${`board ${phone ? "phone" : ""}`}
         data-part="subagents-board"
         ref=${box}
+        tabindex="-1"
         aria-label="Subagents in every session"
     >
         <header class="board-head">
             <div class="board-title">
                 <h2>Subagents</h2>
                 <div class="board-sub">
-                    ${total} in ${sessionCount} session${sessionCount === 1 ? "" : "s"}
+                    ${
+                        total > 0
+                            ? `${total} in ${sessionCount} session${sessionCount === 1 ? "" : "s"}`
+                            : "None yet"
+                    }
                 </div>
             </div>
             ${!phone && html`<${Search} query=${query} setQuery=${setQuery} />`}
@@ -826,16 +836,19 @@ export function SubagentsBoard() {
                 <div class="board-legend" role="group" aria-label="Show only">
                     ${legend.map(
                         (item) => html`<button
+                            key=${item.key}
                             class=${`board-filter ${item.key} ${filter === item.key ? "on" : ""}`}
                             aria-pressed=${filter === item.key}
                             onClick=${() => setFilter(filter === item.key ? "all" : item.key)}
                         >
-                            ${
-                                item.key !== "all" &&
-                                html`<${Mark} state=${item.key} glyph=${false} />`
-                            }
                             ${item.label}
-                            <span class="board-filter-count">${item.count}</span>
+                            <span class="board-filter-count">
+                                ${
+                                    item.key !== "all" &&
+                                    html`<${Mark} state=${item.key} glyph=${false} />`
+                                }
+                                ${item.count}
+                            </span>
                         </button>`,
                     )}
                 </div>

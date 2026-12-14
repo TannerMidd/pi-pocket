@@ -23,6 +23,7 @@ import type { ConversationId } from "@earendil-works/pi-durable";
 import { Browsers } from "../src/server/browser.ts";
 import { findBrowser } from "../src/server/browser/discovery.ts";
 import type { BrowserPage } from "../src/server/browser/page.ts";
+import { VIEWPORTS } from "../src/server/browser/viewport.ts";
 import { SessionsDoc } from "../src/server/docs.ts";
 import { createHandler } from "../src/server/http.ts";
 import type { ApprovalAnswer } from "../src/server/host.ts";
@@ -171,6 +172,7 @@ test("calls wait in Needs you, oldest first, and are answered in their rows", re
     await click('.sidebar .session-tabs [data-tab="priority"]');
     await present(group("needs"), "Needs you");
     assert.deepEqual(await idsIn("needs"), [Number(short), Number(long)]);
+    assert.equal(await text(`${rowIn("needs", short)} .session-status`), "Approval");
     assert.equal(await text('.sidebar [data-tab="priority"] .tab-count'), "2");
     assert.equal(
         await inPage<string>(
@@ -217,6 +219,7 @@ test("a failed run is dismissed from its row, and goes quiet", real, async () =>
         `${rowIn("needs", id)} [data-part="session-dismiss"]`,
         "the failure in Needs you",
     );
+    assert.equal(await text(`${rowIn("needs", id)} .session-status`), "Failed");
     assert.match(
         await inPage<string>(
             `return JSON.stringify(document.querySelector(${JSON.stringify(`${rowIn("needs", id)} [data-part="session-dismiss"]`)}).title)`,
@@ -241,6 +244,7 @@ test(
         setUnread(${Number(mine)}, true);
     `);
         await present(rowIn("ready", mine), "the session to read");
+        assert.equal(await text(`${rowIn("ready", mine)} .session-status`), "Unread");
         await click(`${rowIn("ready", mine)} > .session`);
         await until(
             async () =>
@@ -569,6 +573,7 @@ test("a look at a session on another device reads it here", real, async () => {
 
     await click('.sidebar .session-tabs [data-tab="priority"]');
     await present(rowIn("ready", id), "the finished session to read");
+    assert.equal(await text(`${rowIn("ready", id)} .session-status`), "Run ended");
     app.seen.add(owner(app), [{ id: Number(id), at: Date.now() }]);
     await gone(rowIn("ready", id), "the session, seen elsewhere");
 });
@@ -817,3 +822,60 @@ test("opening a finished session in one browser reads it in another", real, asyn
         await devices.closeAll({ final: true });
     }
 });
+
+test("Back counts other waiting sessions without asking a viewer to act", real, async () => {
+    const here = await finished("review the draft");
+    const other = await finished("check the changes");
+    const reader = app.config.addUser("Observer", "viewer");
+    const guest = await browsers.open(2, { viewport: VIEWPORTS.mobile });
+    const answer = ask(other, "check changes", Date.now());
+    const call = app.approvals.forConversation(other)[0]!;
+
+    try {
+        await page.navigate(`${base}/s/${here}`);
+        await present(
+            '.topbar-back[aria-label="Back to sessions, 1 waiting for you"]',
+            "owner Back",
+        );
+        await guest.navigate(`${base}/login?token=${encodeURIComponent(reader.token)}`);
+        await guest.navigate(`${base}/s/${here}`);
+        assert.ok(await guest.waitFor({ selector: ".topbar-back .badge" }));
+        assert.equal(
+            await guest.evaluate(`return document.querySelector(".topbar-back").ariaLabel`),
+            "Back to sessions, 1 waiting",
+        );
+    } finally {
+        app.approvals.answer(call.id, { allow: false, by: "test" });
+        await answer;
+        await browsers.close(2);
+    }
+});
+
+test(
+    "Escape from either Activity board keeps focus on its opener over a session",
+    real,
+    async () => {
+        const id = await finished("keep the draft");
+        const activity = '.sidebar [data-nav="activity"]';
+
+        await page.navigate(`${base}/s/${id}`);
+        await present(".composer textarea:focus", "the newly opened session's message box");
+
+        for (const board of ["running", "subagents"]) {
+            await page.evaluate(`
+                const { toggleBoard } = await import("/sessions.js");
+
+                document.querySelector('${activity}').focus();
+                toggleBoard("${board}");
+            `);
+            await present(".board:focus", `${board} board focus`);
+            await page.press("Tab");
+            await page.press("Escape");
+            await present(".composer textarea", "the message box again");
+            assert.ok(
+                await exists(`${activity}:focus-visible`),
+                `${board} must return focus to Activity`,
+            );
+        }
+    },
+);

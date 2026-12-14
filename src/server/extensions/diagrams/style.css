@@ -16,6 +16,8 @@
     height: auto;
     margin-inline: auto;
     max-width: 100%;
+    /* Never so small that its words cannot be read (`narrowest`): the frame scrolls sideways. */
+    min-width: var(--diagram-min, 0px);
 }
 
 .pocket-diagrams-source,

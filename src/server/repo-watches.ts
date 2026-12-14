@@ -272,7 +272,12 @@ export class RepoWatches {
     }
 
     /** Set up a watch for a person. Throws an HttpError a person (or PiP) can act on when it will not do. */
-    async add(person: User, request: RepoWatchRequest): Promise<RepoWatchView> {
+    async add(
+        person: User,
+        request: RepoWatchRequest,
+        // A tool call's own: stopped while GitHub answered, it saves no watch.
+        callContext: Context = context,
+    ): Promise<RepoWatchView> {
         const app = this.#app;
 
         if (!this.running) {
@@ -394,7 +399,7 @@ export class RepoWatches {
             doc.items[id] = item;
 
             return item;
-        }, context);
+        }, callContext);
 
         return this.view(watch);
     }

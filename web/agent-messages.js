@@ -142,7 +142,10 @@ function backgroundCard(match) {
         source: "Background task",
         name: `Task ${id}`,
         mono: true,
-        command,
+        // `quoted` in `fence.ts` quotes the command for Pi.
+        command: command.replace(/^([“`])([\s\S]*)([”`])$/u, (all, open, inner, close) =>
+            (open === "`") === (close === "`") ? inner : all,
+        ),
         ...(agyRun === id ? { agyRun, agyHasReport } : {}),
         body:
             output === undefined

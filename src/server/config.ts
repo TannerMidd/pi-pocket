@@ -93,6 +93,24 @@ export interface ModelChoice {
     thinkingLevel?: string;
 }
 
+export interface WorktreeAutoCleanupConfig {
+    enabled: boolean;
+    idleDays: number;
+}
+
+export const DEFAULT_WORKTREE_AUTO_CLEANUP_DAYS = 30;
+export const MIN_WORKTREE_AUTO_CLEANUP_DAYS = 7;
+export const MAX_WORKTREE_AUTO_CLEANUP_DAYS = 365;
+
+export function isValidWorktreeAutoCleanupDays(value: unknown): value is number {
+    return (
+        typeof value === "number" &&
+        Number.isInteger(value) &&
+        value >= MIN_WORKTREE_AUTO_CLEANUP_DAYS &&
+        value <= MAX_WORKTREE_AUTO_CLEANUP_DAYS
+    );
+}
+
 interface PocketConfig {
     version: 1;
     /** Printed in the login URL at every start. Keep this file private. */
@@ -132,6 +150,11 @@ interface PocketConfig {
      * setting with no value here has its default. Since 0.22.0; an older Pi Pocket ignores it.
      */
     extensionSettings?: Record<string, Record<string, string | number | boolean>>;
+    /**
+     * Opt-in automatic cleanup of idle, clean, Pocket-owned archived session worktrees (`session-cleanup.ts`).
+     * Disabled by default; an older Pi Pocket ignores it.
+     */
+    worktreeAutoCleanup?: WorktreeAutoCleanupConfig;
 }
 
 /** The hours a run waits for a model's limit to clear, until the owner says otherwise. */
@@ -401,6 +424,42 @@ export class ConfigStore {
             delete this.#config.approvals;
         } else {
             this.#config.approvals = rule;
+        }
+
+        this.save();
+    }
+
+    /** Opt-in automatic cleanup of clean, idle, Pocket-owned archived worktrees. Fails closed to disabled. */
+    get worktreeAutoCleanup(): WorktreeAutoCleanupConfig {
+        const raw = this.#config.worktreeAutoCleanup;
+
+        if (raw === undefined || typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+            return { enabled: false, idleDays: DEFAULT_WORKTREE_AUTO_CLEANUP_DAYS };
+        }
+
+        if (typeof raw.enabled !== "boolean" || !isValidWorktreeAutoCleanupDays(raw.idleDays)) {
+            return { enabled: false, idleDays: DEFAULT_WORKTREE_AUTO_CLEANUP_DAYS };
+        }
+
+        return {
+            enabled: raw.enabled,
+            idleDays: raw.idleDays,
+        };
+    }
+
+    set worktreeAutoCleanup(next: WorktreeAutoCleanupConfig) {
+        if (typeof next.enabled !== "boolean" || !isValidWorktreeAutoCleanupDays(next.idleDays)) {
+            throw new RangeError(
+                `worktreeAutoCleanup must have a boolean enabled flag and an integer idleDays from ${MIN_WORKTREE_AUTO_CLEANUP_DAYS} to ${MAX_WORKTREE_AUTO_CLEANUP_DAYS}.`,
+            );
+        }
+
+        const { enabled, idleDays } = next;
+
+        if (!enabled && idleDays === DEFAULT_WORKTREE_AUTO_CLEANUP_DAYS) {
+            delete this.#config.worktreeAutoCleanup;
+        } else {
+            this.#config.worktreeAutoCleanup = { enabled, idleDays };
         }
 
         this.save();

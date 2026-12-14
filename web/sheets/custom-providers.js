@@ -94,7 +94,7 @@ function ThinkingLevels({ id, thinking, onChange }) {
                                 value=${tier.value}
                                 maxlength="64"
                                 autocomplete="off"
-                                placeholder=${tier.level === "off" ? "Nothing" : tier.level}
+                                placeholder=${tier.level === "off" ? "Nothing" : `e.g. ${tier.level}`}
                                 onInput=${(event) => set(index, { value: event.currentTarget.value })}
                             />
                             <button
@@ -127,15 +127,17 @@ function ThinkingLevels({ id, thinking, onChange }) {
                         Defaults
                     </button>
                 </div>
-                ${
-                    tiersBad &&
-                    html`<p class="warn small" role="alert">
-                        Each level except Off needs a value to send.
-                    </p>`
-                }`
+                <${Note}
+                    warn
+                    text=${tiersBad ? "Each level except Off needs a value to send." : ""}
+                />`
         }
     </div>`;
 }
+
+const Note = ({ text, warn = false }) =>
+    text &&
+    html`<p class=${warn ? "warn small" : "muted small"} role=${warn ? "alert" : null}>${text}</p>`;
 
 /** A model's tiers are ready to save: each level but off sends something. */
 const tiersReady = (thinking) =>
@@ -190,8 +192,7 @@ const priceFrom = (cost) =>
               PRICES.map(([part]) => [part, cost[part].trim() === "" ? 0 : amountFrom(cost[part])]),
           );
 
-/** What is wrong with a model's context window, maximum output, or price; empty when nothing is. */
-function limitsProblem({ contextWindow, maxTokens, cost }) {
+function tokensProblem({ contextWindow, maxTokens }) {
     if (Number.isNaN(tokensFrom(contextWindow))) {
         return "The context window is a whole number of tokens.";
     }
@@ -200,6 +201,12 @@ function limitsProblem({ contextWindow, maxTokens, cost }) {
         return "The maximum output is a whole number of tokens.";
     }
 
+    return "";
+}
+
+const limitsProblem = (limits) => tokensProblem(limits) || priceProblem(limits.cost);
+
+function priceProblem(cost) {
     const price = priceFrom(cost);
 
     if (price === null) {
@@ -239,7 +246,6 @@ function limitsSummary(limits) {
  * field is Pi's default; an empty price is no price, so the model costs nothing.
  */
 function ModelLimits({ id, limits, onChange }) {
-    const problem = limitsProblem(limits);
     const tokens = (field, label, fallback) => html`<label class="field">
         <span class="label">${label}</span>
         <input
@@ -260,6 +266,7 @@ function ModelLimits({ id, limits, onChange }) {
         <p class="muted small">
             In tokens (empty = 128k / 16k default). Keep max output within what the endpoint allows.
         </p>
+        <${Note} warn text=${tokensProblem(limits)} />
         <span class="label">Price in dollars per million tokens</span>
         <div class="model-limits-grid">
             ${PRICES.map(
@@ -280,7 +287,7 @@ function ModelLimits({ id, limits, onChange }) {
             )}
         </div>
         <p class="muted small">Used for message cost and spend limits. Empty = $0.</p>
-        ${problem && html`<p class="warn small" role="alert">${problem}</p>`}
+        <${Note} warn text=${priceProblem(limits.cost)} />
     </div>`;
 }
 
@@ -321,14 +328,17 @@ export function EndpointForm({ editing, onDone, onCancel }) {
     const [query, setQuery] = useState("");
     const [busy, setBusy] = useState("");
     const [problem, setProblem] = useState("");
+    const [findProblem, setFindProblem] = useState("");
     const first = useRef(null);
 
-    // The form opens under its row: the name is the first thing to fill in.
+    // Leave room for the keyboard on touch screens, even when a long endpoint wraps in its row.
     useLayoutEffect(() => {
+        const anchor = matchMedia("(pointer: coarse)").matches
+            ? ".custom-endpoint-form"
+            : ".provider-item";
+
         first.current?.focus({ preventScroll: true });
-        first.current
-            ?.closest(".provider-item")
-            ?.scrollIntoView({ block: "start", behavior: "smooth" });
+        first.current?.closest(anchor)?.scrollIntoView({ block: "start", behavior: "smooth" });
     }, []);
 
     // A new model starts with no images, no thinking, no price, and Pi's default output; its
@@ -351,7 +361,7 @@ export function EndpointForm({ editing, onDone, onCancel }) {
 
     const discover = async () => {
         setBusy("discover");
-        setProblem("");
+        setFindProblem("");
 
         try {
             const answer = await api("custom-providers/discover", {
@@ -364,20 +374,24 @@ export function EndpointForm({ editing, onDone, onCancel }) {
             setListed(answer.models);
 
             if (answer.models.length === 0) {
-                setProblem("The endpoint lists no models. Add model IDs by hand.");
+                setFindProblem("The endpoint lists no models. Add model IDs by hand.");
             }
         } catch (error) {
-            setProblem(error.message ?? String(error));
+            setFindProblem(error.message ?? String(error));
         } finally {
             setBusy("");
         }
     };
 
     const addTyped = () => {
-        const ids = typed
-            .split(/[\s,]+/)
-            .map((each) => each.trim())
-            .filter(Boolean);
+        const ids = [
+            ...new Set(
+                typed
+                    .split(/[\s,]+/)
+                    .map((each) => each.trim())
+                    .filter(Boolean),
+            ),
+        ];
 
         if (ids.length > 0) {
             setChosen((was) => [...was, ...ids.filter((id) => !was.includes(id))]);
@@ -521,6 +535,7 @@ export function EndpointForm({ editing, onDone, onCancel }) {
                         ${findLabel}
                     </button>
                 </div>
+                <${Note} warn text=${findProblem} />
                 ${
                     rows.length > MODEL_SEARCH_AT &&
                     html`<label class="search">
@@ -622,7 +637,7 @@ export function EndpointForm({ editing, onDone, onCancel }) {
                                 }
                             </div>`;
                         })}
-                        ${matching.length === 0 && html`<p class="muted small">No model matches.</p>`}
+                        <${Note} text=${matching.length === 0 ? "No model matches." : ""} />
                     </div>`
                 }
                 <div class="row">
@@ -643,13 +658,13 @@ export function EndpointForm({ editing, onDone, onCancel }) {
                     </button>
                 </div>
             </div>
-            ${problem && html`<p class="warn small" role="alert">${problem}</p>`}
             <div class="row custom-endpoint-buttons">
                 <button class="button ghost" onClick=${onCancel}>Cancel</button>
                 <button class="button primary" disabled=${!ready} onClick=${save}>
                     ${busy === "save" ? "Saving…" : "Save"}
                 </button>
             </div>
+            <${Note} warn text=${problem} />
         </div>
     </section>`;
 }

@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { pipAvailable } from "../pip.js";
 import { api, attempt, closeSheet, navigate, notify, store } from "../store.js";
-import { copyText, formatWhen, html, Sheet } from "../ui.js";
+import { copyText, DESKTOP, focusLost, formatWhen, html, Sheet } from "../ui.js";
 
 /** A hook's full address: the server's public one when it has one, else the one this browser uses. */
 const addressOf = (base, hook) => `${(base ?? location.origin).replace(/\/$/, "")}${hook.path}`;
@@ -31,6 +31,10 @@ function HookRow({ hook, base, fresh, editable, onSaved, onRemove, onRotate }) {
     useEffect(() => {
         if (editing) {
             field.current?.focus();
+
+            if (DESKTOP.matches) {
+                field.current?.closest(".field")?.scrollIntoView({ block: "nearest" });
+            }
         } else if (edited.current) {
             change.current?.focus();
         }
@@ -114,7 +118,11 @@ function HookRow({ hook, base, fresh, editable, onSaved, onRemove, onRotate }) {
                         >
                             Cancel
                         </button>
-                        <button class="button small primary" disabled=${saving} onClick=${save}>
+                        <button
+                            class="button small primary"
+                            aria-disabled=${saving ? "true" : undefined}
+                            onClick=${save}
+                        >
                             ${saving ? "Saving…" : "Save"}
                         </button>
                     </div>
@@ -224,6 +232,13 @@ export function HooksSheet() {
     const makingNow = useRef(false);
     const [fresh, setFresh] = useState(null);
     const steer = me?.role !== "viewer";
+    const heading = useRef(null);
+    const toHeading = () =>
+        requestAnimationFrame(() => {
+            if (focusLost()) {
+                heading.current?.focus();
+            }
+        });
     const load = () => attempt(async () => setList(await api("hooks")));
     const targets = [here && ["here", "This session"], pipAvailable() && ["pip", "PiP"]].filter(
         Boolean,
@@ -271,6 +286,7 @@ export function HooksSheet() {
 
             await api(`hooks/${encodeURIComponent(hook.id)}/remove`, {});
             await load();
+            toHeading();
         });
     const rotate = (hook) =>
         attempt(async () => {
@@ -299,6 +315,7 @@ export function HooksSheet() {
 
             await api(`repo-watches/${encodeURIComponent(watch.id)}/remove`, {});
             await load();
+            toHeading();
         });
 
     const setWatchAnyone = (watch, event) => {
@@ -318,7 +335,12 @@ export function HooksSheet() {
         }).finally(load);
     };
 
-    return html`<${Sheet} title="Webhooks and watches" onClose=${closeSheet} wide=${true}>
+    return html`<${Sheet}
+        title="Webhooks and watches"
+        onClose=${closeSheet}
+        wide=${true}
+        size="list"
+    >
         ${
             steer &&
             targets.length > 0 &&
@@ -422,7 +444,7 @@ export function HooksSheet() {
                 )}
             </div>`
         }
-        ${list && html`<div class="group-title">Webhooks</div>`}
+        ${list && html`<div class="group-title" tabindex="-1" ref=${heading}>Webhooks</div>`}
         ${list?.hooks.length === 0 && html`<p class="muted">No webhooks yet.</p>`}
         ${list?.hooks.map(
             (hook) => html`<${HookRow}

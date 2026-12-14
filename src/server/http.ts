@@ -10,7 +10,7 @@ import { Auth } from "./auth.ts";
 import { helloUser } from "./config.ts";
 import { describe, HttpError } from "./errors.ts";
 import { createApi } from "./http/api.ts";
-import { artifact } from "./http/artifacts.ts";
+import { artifact, artifactErrorPage } from "./http/artifacts.ts";
 import { publicArtifactBundle } from "./http/artifacts.ts";
 import { appleTouchIcon, iconAddress, iconRoute, manifestFor } from "./http/icon-route.ts";
 import { extensionFile } from "./http/extension-routes.ts";
@@ -238,6 +238,15 @@ export function createHandler(options: HttpOptions) {
             if (response.headersSent) {
                 response.end();
 
+                return;
+            }
+
+            const first = url.pathname.split("/")[1];
+
+            if (
+                (first === "pub" || first === "a") &&
+                artifactErrorPage(request, response, status, describe(error))
+            ) {
                 return;
             }
 

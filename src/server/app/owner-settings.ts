@@ -28,6 +28,7 @@ const BROWSER_FILE = "browser.ts";
 const PIP_FILE = "pip.ts";
 /** The extension module with the subagent tool, rebuilt when the models subagents may use change. */
 const SUBAGENTS_FILE = "subagents.ts";
+const SESSION_CLEANUP_FILE = "session-cleanup.ts";
 /** The hours a run may wait for a provider's limit, as the owner may choose them (0: not at all). */
 const LIMIT_WAIT_CHOICES = [0, 1, 6, 12, 24];
 /** The most models the owner may allow subagents. */
@@ -118,6 +119,10 @@ export async function setExtensionEnabled(
         app.transcriptRecall.onDisabled();
     }
 
+    if (file === SESSION_CLEANUP_FILE && !enabled) {
+        app.sessionCleanup.autoWorktreeCleanup.onExtensionDisabled();
+    }
+
     try {
         await app.loader.apply(file);
     } catch (error) {
@@ -138,6 +143,10 @@ export async function setExtensionEnabled(
 
     if (file === PIP_FILE && !enabled) {
         await app.pip.stopAll();
+    }
+
+    if (file === SESSION_CLEANUP_FILE && enabled) {
+        app.sessionCleanup.autoWorktreeCleanup.onExtensionEnabled();
     }
 
     app.notice(
@@ -200,19 +209,19 @@ export async function setupGuardModel(
     app.notice(
         "info",
         needsInstall
-            ? `${user.name} started setting up LANCET Guard.`
+            ? `${user.name} started setting up Lancet Guard.`
             : `${user.name} started the LANCET model download.`,
     );
     refresh();
     run.then(
         () => {
-            app.notice("info", "LANCET Guard is installed and ready.");
+            app.notice("info", "Lancet Guard is installed and ready.");
 
             if (app.guardOn()) {
                 void app.guard.warm().catch(() => {});
             }
         },
-        (error: unknown) => app.notice("warning", `LANCET Guard setup failed: ${describe(error)}`),
+        (error: unknown) => app.notice("warning", `Lancet Guard setup failed: ${describe(error)}`),
     ).finally(refresh);
 }
 

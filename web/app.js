@@ -24,12 +24,12 @@ import {
     FilesPanel,
     filesAvailable,
     setFilesOpen,
-    toggleFiles,
+    toggleFilesByKey,
 } from "./files-panel.js";
 import { closeExtPanel, ExtensionPage, ExtensionPanel, extPanelShown } from "./extension-ui.js";
 import { startEdgeBack, startSwipes, useDragToClose } from "./gestures.js";
 import { Splash } from "./home.js";
-import { Launcher } from "./launcher.js";
+import { Launcher, launchSession } from "./launcher.js";
 import "./embedder.js";
 import "./window-controls.js";
 import { registerWorker, syncPushSubscription, updateBadge } from "./notify.js";
@@ -62,6 +62,7 @@ import { PinnedRailShortcuts } from "./rail-pins.js";
 import { isRailNavigation, Sheets, SidebarNavigation } from "./sheets.js";
 import { defineItem, slotItems } from "./slots.js";
 import { branchAvailable, headLabel } from "./sheets/branch.js";
+import { nameOf } from "./sheets/paths.js";
 import { SignIn } from "./signin.js";
 import { openSubagents } from "./subagents.js";
 import { RunningBoard } from "./running-board.js";
@@ -84,10 +85,12 @@ import {
     start,
     store,
     toggleNavigation,
+    viewSynced,
     workspaceOrder,
 } from "./store.js";
 import { prefs, setPrefs, startTheme, thinkingName, toggleThinking } from "./theme.js";
 import { Transcript } from "./transcript.js";
+import { useOpeningAsk } from "./transcript-approvals.js";
 import {
     APPLE,
     Boot,
@@ -128,7 +131,9 @@ function ChangesButton() {
     >
         ${added > 0 && html`<span class="added">+${added}</span>`}
         ${removed > 0 && html`<span class="removed">−${removed}</span>`}
-        <span class=${lines ? "changes-files" : ""}>${counted}</span>
+        <span class=${lines ? "changes-files" : ""}>
+            ${counted}<span class="changes-caption"> changed</span>
+        </span>
     </button>`;
 }
 
@@ -246,49 +251,56 @@ defineItem("topbar", {
 });
 
 function Topbar() {
-    const { view, server } = store.state;
+    const { view, server, me, sessions, conversationId, fromIndex } = store.state;
     const conversation = view.conversation;
     const cwd = view.agent?.cwd ?? conversation?.cwd;
     const sandboxMatch = String(cwd ?? "").match(/^gondolin:\/\/([^/]+)(?:\/(.*))?$/);
-    const folder = sandboxMatch
-        ? `sandbox · ${sandboxMatch[1]}`
-        : String(cwd ?? "")
-              .replace(/\/+$/, "")
-              .split("/")
-              .pop();
+    const folder = sandboxMatch ? `sandbox · ${sandboxMatch[1]}` : cwd && nameOf(cwd, server?.home);
+    const source = me?.role === "owner" && conversation?.worktree?.source;
     const branch = headLabel(view.branch) || conversation?.worktree?.branch;
-    const { sessions, conversationId } = store.state;
     // The top bar draws with each update of the conversation, as an answer streams: the session list is looked
     // through again only when it changes.
-    const { listed, waiting } = useMemo(
-        () => ({
+    const { listed, waiting, forYou } = useMemo(() => {
+        const others = sessions.filter(
+            (session) => session.waiting && !session.archived && session.id !== conversationId,
+        );
+
+        return {
             listed: sessions.find((session) => session.id === conversationId)?.title,
-            // Other sessions waiting for an approval, counted on the way back to them.
-            waiting: sessions.filter(
-                (session) => session.waiting && !session.archived && session.id !== conversationId,
-            ).length,
-        }),
-        [sessions, conversationId],
-    );
+            waiting: others.length,
+            // Questions are personal. The list does not say which calls are owner-only or who can act on a card.
+            forYou:
+                me &&
+                canSteer() &&
+                others.every(
+                    ({ approval }) =>
+                        approval?.requestedBy !== undefined &&
+                        (approval.form ? approval.requestedBy === me.id : me.role === "owner"),
+                ),
+        };
+    }, [sessions, conversationId, me]);
+    const back = waiting
+        ? `Back to sessions, ${waiting} waiting${forYou ? " for you" : ""}`
+        : "Back to sessions";
     const title = conversation?.title ?? listed ?? (store.state.missing ? "Not found" : "Loading…");
     // How far down it reaches: PiP's window on a short wide screen stops below its buttons.
     const edge = useEdge("--topbar-h", (rect) => rect.bottom);
 
     return html`<header class="topbar" data-part="topbar" ref=${edge}>
         <button
-            class=${`icon-button badge-host topbar-back ${store.state.fromIndex ? "index-back" : ""}`}
-            aria-label=${store.state.fromIndex ? "Back to results" : waiting > 0 ? `Back to sessions, ${waiting} waiting for you` : "Back to sessions"}
-            title=${store.state.fromIndex ? "Back to results" : "Sessions"}
-            onClick=${store.state.fromIndex ? goBack : toSessions}
+            class=${`icon-button badge-host topbar-back ${fromIndex ? "index-back" : ""}`}
+            aria-label=${fromIndex ? "Back to results" : back}
+            title=${fromIndex ? "Back to results" : "Sessions"}
+            onClick=${fromIndex ? goBack : toSessions}
         >
             <${Icon} name="back" size=${22} />
-            ${!store.state.fromIndex && waiting > 0 && html`<span class="badge warn">${waiting}</span>`}
+            ${!fromIndex && waiting > 0 && html`<span class="badge warn">${waiting}</span>`}
         </button>
         <div class="title">
             <button
                 class="title-open"
                 aria-label=${`${title}${folder ? `, in ${folder}` : ""}: session menu`}
-                title=${cwd ? `${shortPath(cwd, server?.home)}\nSession menu` : "Session menu"}
+                title=${cwd ? `${title}\n${shortPath(cwd, server?.home)}\nSession menu` : "Session menu"}
                 disabled=${!conversation || store.state.me == null}
                 onClick=${() => toggleNavigation({ type: "menu" })}
             ></button>
@@ -335,12 +347,12 @@ function Topbar() {
                                   ? html`<button
                                         class="title-branch"
                                         aria-label=${view.branch?.detached ? `No branch, at ${branch}: switch to one` : `Branch ${branch}: switch or make a branch`}
-                                        title=${view.branch?.detached ? "No branch: switch to one" : "Switch or make a branch"}
+                                        title=${`${branch}\n${view.branch?.detached ? "No branch: switch to one" : "Switch or make a branch"}`}
                                         onClick=${() => openSheet({ type: "branch" })}
                                     >
                                         <${Icon} name="fork" size=${10} /><span class="title-branch-name">${branch}</span>
                                     </button>`
-                                  : html`<span class="title-branch" title="The git branch">
+                                  : html`<span class="title-branch" title=${branch}>
                                         <${Icon} name="fork" size=${10} /><span class="title-branch-name">${branch}</span>
                                     </span>`)
                           }
@@ -348,10 +360,17 @@ function Topbar() {
                               conversation?.worktree &&
                               html`<button
                                   class="title-worktree"
-                                  title="Inspect or remove this git worktree"
+                                  title=${
+                                      source
+                                          ? `Inspect or remove this git worktree of ${shortPath(source, server?.home)}`
+                                          : "Inspect or remove this git worktree"
+                                  }
                                   onClick=${() => openSheet({ type: "worktree" })}
                               >
-                                  worktree
+                                  worktree${
+                                      source &&
+                                      html`<span class="worktree-source"> of ${nameOf(source, server?.home)}</span>`
+                                  }
                               </button>`
                           }`
                 }
@@ -361,18 +380,37 @@ function Topbar() {
     </header>`;
 }
 
-/**
- * A notice, as a small tile: a state square in its level's color, the message, and a countdown line until it goes. A
- * tap dismisses it, or does what it offers (a chevron says so); on a phone, a swipe up puts it away.
- */
-function Notice({ notice, leaving }) {
+const NOTICE_SIGNS = {
+    error: { word: "Error", path: "M12 3a9 9 0 1 1 0 18a9 9 0 1 1 0-18zM12 8v5M12 16.5v.01" },
+    warning: { word: "Warning", path: "M12 4l9 16H3zM12 10v4M12 17v.01" },
+};
+
+function Notice({ notice, leaving, queued, visible, more, hold }) {
     const ref = useRef(null);
     const [pointed, setPointed] = useState(false);
     const [focused, setFocused] = useState(false);
-    const held = (pointed || focused) && !leaving;
+    const held = pointed || focused;
+    const sign = NOTICE_SIGNS[notice.level];
 
-    // Its countdown, and the line that shows it, wait while it is being read or reached for.
-    useEffect(() => holdNotice(notice.id, held), [held]);
+    useLayoutEffect(() => {
+        if (!visible || queued || leaving) {
+            return;
+        }
+
+        if (held) {
+            hold(notice);
+
+            return () => hold(null);
+        }
+
+        const button = ref.current;
+        const progress = (left) =>
+            button.style.setProperty("--remaining", (left ?? 0) / notice.life);
+
+        progress(holdNotice(notice.id, false));
+
+        return () => progress(holdNotice(notice.id, true));
+    }, [visible, queued, held, leaving]);
 
     useDragToClose(ref, {
         dir: "up",
@@ -386,9 +424,12 @@ function Notice({ notice, leaving }) {
         ref=${ref}
         class=${`notice ${notice.level} ${notice.action ? "acts" : ""} ${held ? "held" : ""} ${leaving ? "leaving" : ""}`}
         data-part="notice"
-        style=${`--life:${notice.life ?? 4500}ms`}
+        hidden=${queued}
+        disabled=${leaving}
+        style=${`--life:${notice.life}ms`}
         onPointerEnter=${() => setPointed(true)}
         onPointerLeave=${() => setPointed(false)}
+        onMouseDown=${(event) => event.preventDefault()}
         onFocus=${() => setFocused(true)}
         onBlur=${() => setFocused(false)}
         onClick=${() => {
@@ -396,51 +437,112 @@ function Notice({ notice, leaving }) {
             notice.action?.();
         }}
     >
-        <span class="notice-mark" aria-hidden="true"></span>
-        <span class="notice-text">${notice.message}</span>
-        <${Icon} name=${notice.action ? "chevron" : "close"} size=${14} />
+        ${
+            sign
+                ? html`<${Icon} path=${sign.path} size=${16} class="notice-sign" />`
+                : html`<span class="notice-mark" aria-hidden="true"></span>`
+        }
+        <span class="notice-text">
+            ${sign && html`<span class="notice-level">${sign.word}: </span>`}${notice.message}
+        </span>
+        ${more > 0 && html`<span class="notice-more">+${more}</span>`}
+        ${
+            notice.label
+                ? html`<span class="notice-action">${notice.label}</span>`
+                : html`<${Icon} name=${notice.action ? "chevron" : "close"} size=${14} />`
+        }
     </button>`;
 }
 
-/** Notices: each slides in, counts down, and slides out when it goes. */
+/** One row in the pane. Over a sheet, use only the space outside it, or wait for it to close. */
 function Notices() {
-    const { notices } = store.state;
-    const [gone, setGone] = useState([]);
-    const before = useRef(notices);
+    const { notices, sheet, auth } = store.state;
+    const ref = useRef(null);
+    const [held, hold] = useState(null);
+    const [shown, show] = useState(null);
+    // An Undo comes first, but never replace a button under a pointer or keyboard focus.
+    const next = notices.includes(held)
+        ? held
+        : (notices.find((notice) => notice.label) ?? notices[0]);
+    const [front, leaving] = usePresence(next ?? null, 160);
+    const visible = shown === front;
 
-    useEffect(() => {
-        const removed = before.current.filter(
-            (notice) => !notices.some((each) => each.id === notice.id),
-        );
+    useLayoutEffect(() => {
+        const row = ref.current;
 
-        before.current = notices;
-
-        if (removed.length === 0) {
+        if (!row) {
             return;
         }
 
-        setGone((list) => [...list, ...removed]);
-        setTimeout(
-            () => setGone((list) => list.filter((notice) => !removed.includes(notice))),
-            160,
-        );
-    }, [notices]);
-    const all = [
-        ...notices,
-        ...gone.filter((notice) => !notices.some((each) => each.id === notice.id)),
-    ].sort((a, b) => a.id - b.id);
+        const viewport = window.visualViewport;
+        const selector = '.sheet[aria-modal="true"]:not([inert] *)';
+        // Leave a short pane to its controls. The dock itself measures this row.
+        const minimum = row.previousElementSibling?.matches(".topbar") ? 420 : 300;
 
-    if (all.length === 0) {
+        const fit = () => {
+            const height = viewport?.height ?? innerHeight;
+            const top = viewport?.offsetTop ?? 0;
+            const modal = [...document.querySelectorAll(selector)].at(-1);
+
+            row.hidden = !modal && height < minimum && row.parentElement.matches(".pane");
+            row.toggleAttribute("data-modal", Boolean(modal));
+
+            // offsetTop is where the sheet will rest, even while it is sliding in.
+            const above = (modal?.offsetTop ?? 0) + top;
+
+            row.toggleAttribute("data-below", Boolean(modal && above < row.offsetHeight + 8));
+
+            const box = row.getBoundingClientRect();
+            const clear = !modal || box.bottom <= above || box.top >= above + modal.offsetHeight;
+            const inView = box.height > 0 && box.top >= top && box.bottom <= top + height;
+
+            show(!document.hidden && clear && inView ? front : null);
+        };
+
+        const observer = new ResizeObserver(fit);
+
+        observer.observe(row);
+        observer.observe(row.parentElement);
+
+        for (const layer of document.querySelectorAll(".sheet")) {
+            observer.observe(layer);
+        }
+
+        viewport?.addEventListener("resize", fit);
+        viewport?.addEventListener("scroll", fit);
+        document.addEventListener("visibilitychange", fit);
+        fit();
+
+        return () => {
+            observer.disconnect();
+            viewport?.removeEventListener("resize", fit);
+            viewport?.removeEventListener("scroll", fit);
+            document.removeEventListener("visibilitychange", fit);
+        };
+    }, [front, sheet, auth]);
+
+    if (!front) {
         return null;
     }
 
-    return html`<div class="notices" data-part="notices" role="status" aria-live="polite">
-        ${all.map(
+    return html`<div
+        ref=${ref}
+        class="notices"
+        data-waiting=${!visible || undefined}
+        data-part="notices"
+        role="status"
+        aria-live="polite"
+    >
+        ${(leaving ? [front] : notices).map(
             (notice) =>
                 html`<${Notice}
                     key=${notice.id}
                     notice=${notice}
-                    leaving=${!notices.includes(notice)}
+                    hold=${hold}
+                    more=${notices.length - 1}
+                    queued=${notice !== front}
+                    visible=${visible}
+                    leaving=${leaving}
                 />`,
         )}
     </div>`;
@@ -547,8 +649,31 @@ function PanelHost({ shown, panel }) {
     return html`<${panel} leaving=${leaving} />`;
 }
 
+// `/s/abc`: neither a session (`/s/12`) nor the index (`/s/index/…`).
+const STRAY = /^\/s\/(?!index\/|\d+(?:\/|$))/;
+
+function NotFound() {
+    return html`<main class="scroller" data-part="not-found">
+        <div class="empty">
+            <p>Session not found. No session has this address.</p>
+            <button class="button" onClick=${() => navigate(null)}>Home</button>
+        </div>
+    </main>`;
+}
+
 function App() {
     const state = store.state;
+    const boardOver = useRef(null);
+    const openingAsk = useOpeningAsk();
+    const ready = state.view.conversation != null;
+
+    // A board returns focus to its opener. Remounting the same message box is not a new session,
+    // even when the conversation arrives after the board closes.
+    useLayoutEffect(() => {
+        if (state.board || ready || state.conversationId !== boardOver.current) {
+            boardOver.current = state.board ? state.conversationId : null;
+        }
+    }, [state.board, state.conversationId, ready]);
 
     useEffect(() => {
         document.title = state.view.conversation?.title
@@ -602,7 +727,11 @@ function App() {
                         <${RailNav} folded=${rail} />
                         ${
                             !rail &&
-                            (sidebarNav ? html`<${SidebarNavigation} />` : html`<${SessionList} />`)
+                            (sidebarNav
+                                ? html`<${SidebarNavigation} />`
+                                : html`<${SessionList}
+                                      canFind=${!placed && !state.missing && Boolean(state.view.conversation)}
+                                  />`)
                         }
                     </div>
                     ${!rail && html`<${ResizeHandle} />`}`
@@ -624,6 +753,7 @@ function App() {
                           : inConversation
                             ? html`${prefs().sessionTabs && html`<${SessionTabs} />`}
                     <${Topbar} />
+                    <${Notices} />
                     <${LinkedSessions} />
                     ${
                         peeking &&
@@ -638,15 +768,26 @@ function App() {
                         // PiP's conversation as a board has PiP's own box, the one its panel has.
                         (pipBoard()
                             ? html`<${PipBoardBox}><${StatusLine} /><//>`
-                            : html`<${Composer} key=${state.conversationId} />`)
+                            : html`<${Composer}
+                                  key=${state.conversationId}
+                                  focusOnOpen=${
+                                      !openingAsk &&
+                                      (!filing || panelsBeside()) &&
+                                      state.conversationId !== chatLaunch &&
+                                      state.conversationId !== boardOver.current
+                                  }
+                              />`)
                     }`
-                            : sidebar
-                              ? html`<${Splash} />`
-                              : html`<div class="home-list" data-part="home-list">
-                                  <${PinnedRailShortcuts} compact=${true} />
-                                  <${SessionList} />
-                              </div>`
+                            : STRAY.test(location.pathname)
+                              ? html`<${NotFound} />`
+                              : sidebar
+                                ? html`<${Splash} />`
+                                : html`<div class="home-list" data-part="home-list">
+                                    <${PinnedRailShortcuts} compact=${true} />
+                                    <${SessionList} />
+                                </div>`
             }
+            ${(!inConversation || placed) && html`<${Notices} />`}
         </div>
         ${
             inConversation &&
@@ -681,11 +822,60 @@ function App() {
         <${QuoteReplyButton} />
         <${LauncherHost} />
     </div>
-    <${AssistantHost} />
-    <${Notices} />`;
+    <${AssistantHost} />`;
 }
 
 // ─── Windows and keys ───────────────────────────────────────────────────────────
+
+/** Some touch browsers ignore interactive-widget=resizes-content and shrink only the visual viewport. */
+function startKeyboardViewport(root) {
+    const viewport = window.visualViewport;
+
+    if (!viewport || window !== window.top || !matchMedia("(any-pointer: coarse)").matches) {
+        return;
+    }
+
+    let frame = 0;
+
+    function fit() {
+        frame = 0;
+
+        const { height, offsetTop, scale } = viewport;
+        const typing = document.activeElement?.matches(".pane > .composer-wrap .composer textarea");
+
+        if (typing && scale === 1 && height > 0) {
+            // #app stays at 100dvh. A normal resize leaves no gap; ignore small gaps from the browser bars.
+            const app = root.getBoundingClientRect();
+            const gap = app.height - height;
+
+            if (gap >= 100) {
+                // Follow the browser's pan without scrolling the page or following elastic overscroll.
+                const top = Math.min(gap, Math.max(0, offsetTop - app.top));
+
+                root.style.setProperty("--keyboard-viewport", `${height}px`);
+                root.style.paddingTop = top ? `${top}px` : "";
+
+                return;
+            }
+        }
+
+        root.style.removeProperty("--keyboard-viewport");
+        root.style.paddingTop = "";
+    }
+
+    const schedule = () => {
+        frame ||= requestAnimationFrame(fit);
+    };
+
+    viewport.addEventListener("resize", schedule);
+    viewport.addEventListener("scroll", schedule);
+    // The border box changes when 100dvh catches up after a resize, not when we change the padding.
+    new ResizeObserver(schedule).observe(root, { box: "border-box" });
+    addEventListener("scroll", schedule);
+    addEventListener("pageshow", schedule);
+    root.addEventListener("focusin", schedule);
+    root.addEventListener("focusout", schedule);
+}
 
 /** Which window has focus, as Hyprland shows it: the one under the mouse (Omarchy's follow_mouse), or that took a tap or a key. */
 function focusWindow(event) {
@@ -888,7 +1078,7 @@ addEventListener("keydown", (event) => {
                     openingByAlt(session.id);
                 }
 
-                navigate(session.id);
+                launchSession(session.id);
             }
 
             return;
@@ -940,7 +1130,7 @@ addEventListener("keydown", (event) => {
 
         if (event.code === "KeyE" && !store.state.board && !store.state.page && filesAvailable()) {
             event.preventDefault();
-            toggleFiles();
+            toggleFilesByKey();
 
             return;
         }
@@ -1087,8 +1277,16 @@ startSwipes((where) => {
         return {};
     }
 
+    // Files opened by the page's first gesture has no history entry yet: `back.js` waits for a tap.
     if (where === "files") {
-        return { right: { path: iconPath("back"), label: "Back", run: goBack } };
+        return {
+            right: {
+                path: iconPath("back"),
+                label: "Back",
+                run: () =>
+                    (history.state?.pocket?.layers ?? 0) > 0 ? goBack() : setFilesOpen(false),
+            },
+        };
     }
 
     // Back to the list, or to the session before when that is where back goes.
@@ -1108,6 +1306,9 @@ startSwipes((where) => {
 });
 const root = document.getElementById("app");
 let queued = false;
+let chatLaunch = null;
+
+startKeyboardViewport(root);
 
 store.subscribe(() => {
     if (queued) {
@@ -1121,11 +1322,60 @@ store.subscribe(() => {
     });
 });
 render(html`<${App} />`, root);
+// Back or forward between two addresses with no session changes nothing in the store.
+addEventListener("popstate", () => queueMicrotask(() => render(html`<${App} />`, root)));
 
-// A notification's link can ask for the chat: `/s/12?chat=1`.
-if (new URLSearchParams(location.search).has("chat")) {
+// Wait for the server's view, after the initial panel layout. A cached conversation can appear first:
+// do not put the caret in Pi's box, or take it back from someone who already chose another destination.
+if (
+    new URLSearchParams(location.search).get("chat") === "1" &&
+    store.state.conversationId !== null
+) {
     replaceAddress(location.pathname);
-    openSheet({ type: "chat" });
+    chatLaunch = store.state.conversationId;
+
+    const cancel = () => {
+        // The first server view can also mount both boxes in the render already queued above.
+        queueMicrotask(() => (chatLaunch = null));
+        stop();
+        removeEventListener("focusin", moved);
+        removeEventListener("click", moved, true);
+        removeEventListener("keydown", moved);
+    };
+
+    const moved = (event) => {
+        if (
+            event.defaultPrevented ||
+            event.target.closest?.("button, a, input, textarea, select, [contenteditable]")
+        ) {
+            cancel();
+        }
+    };
+
+    const stop = store.subscribe((state) => {
+        if (
+            state.conversationId !== chatLaunch ||
+            state.me === null ||
+            state.missing ||
+            state.sheet ||
+            state.launcher ||
+            state.board ||
+            state.page ||
+            state.drawer
+        ) {
+            cancel();
+        } else if (viewSynced(chatLaunch)) {
+            cancel();
+
+            if (state.me && state.server?.chat && !pipBoard()) {
+                openSheet({ type: "chat" });
+            }
+        }
+    });
+
+    addEventListener("focusin", moved);
+    addEventListener("click", moved, true);
+    addEventListener("keydown", moved);
 }
 
 // PiP's notifications open its panel, over whatever was open: `/?pip=1`. Opened once the server says PiP is here.

@@ -69,7 +69,57 @@ export default function createSessionCleanup(host: PocketHost, web?: ExtensionWe
         ...(typeof cleanup.jobStatus === "function"
             ? { job: cleanup.jobStatus(request.user.id) }
             : {}),
+        ...(typeof cleanup.autoWorktreeCleanupStatus === "function"
+            ? { autoCleanup: cleanup.autoWorktreeCleanupStatus(request.user.id) }
+            : {}),
     }));
+
+    web.route("POST", "worktree-inventory", async (request) => {
+        if (typeof cleanup.worktreeInventory !== "function") {
+            throw web.error(501, "Restart the server to inspect the worktree inventory.");
+        }
+
+        return {
+            inventory: await cleanup.worktreeInventory(request.user.id, request.signal),
+        };
+    });
+
+    web.route("GET", "auto-cleanup", async (request) => {
+        if (typeof cleanup.autoWorktreeCleanupStatus !== "function") {
+            throw web.error(501, "Restart the server to configure automatic worktree cleanup.");
+        }
+
+        return {
+            autoCleanup: cleanup.autoWorktreeCleanupStatus(request.user.id),
+        };
+    });
+
+    web.route("POST", "auto-cleanup-preview", async (request) => {
+        if (typeof cleanup.previewAutoWorktreeCleanup !== "function") {
+            throw web.error(501, "Restart the server to preview automatic worktree cleanup.");
+        }
+
+        return {
+            preview: await cleanup.previewAutoWorktreeCleanup(
+                request.user.id,
+                request.body.idleDays,
+                request.signal,
+            ),
+        };
+    });
+
+    web.route("POST", "auto-cleanup-config", async (request) => {
+        if (typeof cleanup.setAutoWorktreeCleanup !== "function") {
+            throw web.error(501, "Restart the server to configure automatic worktree cleanup.");
+        }
+
+        return {
+            autoCleanup: cleanup.setAutoWorktreeCleanup(request.user.id, {
+                ...(request.body.enabled === undefined ? {} : { enabled: request.body.enabled }),
+                ...(request.body.idleDays === undefined ? {} : { idleDays: request.body.idleDays }),
+            }),
+        };
+    });
 
     web.route("POST", "clean-up", async (request) => ({
         outcomes: await cleanup.cleanUp(request.user.id, named(request)),

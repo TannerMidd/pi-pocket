@@ -3,9 +3,16 @@
 // covers the screen on phones. Alt+E, the menu's Files tile, the launcher, or /files show it (and the top bar's folder
 // button while it is open, or Alt+E, hides it); the top bar's count of changes opens it on Changes.
 
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { useBack } from "./back.js";
-import { DiffReview, KIND_LETTERS, reloadChanges, useChanges, useWidth } from "./diff.js";
+import {
+    DiffReview,
+    KIND_LETTERS,
+    reloadChanges,
+    treeLabel,
+    useChanges,
+    useWidth,
+} from "./diff.js";
 import { loadFiles, suggestFiles } from "./files.js";
 import { FileView } from "./sheets/file.js";
 import { actions, canSteer, closePeople, panelsBeside, store } from "./store.js";
@@ -18,6 +25,7 @@ import {
     revealAsked,
     revealFile,
     shortPath,
+    Spinner,
     usePresence,
 } from "./ui.js";
 
@@ -34,11 +42,66 @@ export const filesAvailable = () =>
     !isWorkspaceUri(store.state.view.agent?.cwd) &&
     !isWorkspaceUri(store.state.view.conversation?.cwd);
 
+// Only Alt+E sends typing to Go to file. Do not repeat it when a session restores its dock.
+let shortcutAsk = null;
+const dockOpeners = new WeakMap();
+
+export function toggleFilesByKey() {
+    toggleFiles();
+
+    const { filesOpen, filesTab, filesAsk, conversationId } = store.state;
+
+    shortcutAsk = filesOpen && filesTab === "files" ? { filesAsk, conversationId } : null;
+}
+
+/** A dock can hide its own button. Follow keyboard focus only when its control actually goes away. */
+function followDock(open) {
+    const before = document.activeElement;
+    const opener = open ? null : dockOpeners.get(document.querySelector(".files-tile"));
+    // Choosing a match removes its row. Focus can already be on the body by the next Alt+E.
+    const returning = opener && (before === document.body || before?.closest(".files-tile"));
+    const following =
+        before?.matches(":focus-visible") && before.closest(open ? ".files-toggle" : ".files-tile");
+
+    // A resize can turn the dock into a dialog: Alt+E still returns to its opener.
+    const resized = returning && !panelsBeside() && !matchMedia("(pointer: coarse)").matches;
+
+    if (panelsBeside() ? !(returning || following) : !resized) {
+        return;
+    }
+
+    const id = store.state.conversationId;
+
+    requestAnimationFrame(() => {
+        if (
+            store.state.conversationId !== id ||
+            store.state.filesOpen !== open ||
+            (!panelsBeside() && !resized) ||
+            (document.activeElement !== document.body &&
+                (document.activeElement !== before || (!resized && before.getClientRects().length)))
+        ) {
+            return;
+        }
+
+        const target = opener?.getClientRects().length
+            ? opener
+            : document.querySelector(open ? '.files-tabs [aria-selected="true"]' : ".files-toggle");
+
+        if (target?.getClientRects().length) {
+            target.focus({ preventScroll: true });
+        } else if (!open && !matchMedia("(pointer: coarse)").matches) {
+            document.querySelector(".composer textarea")?.focus({ preventScroll: true });
+        }
+    });
+}
+
 /** Show or hide the tile. It takes the Browser and People panels' place. */
 export function setFilesOpen(open, tab) {
     if (open && !filesAvailable()) {
         return;
     }
+
+    followDock(open);
 
     if (open) {
         closePeople();
@@ -156,11 +219,16 @@ function TreeFolder({ path, depth, ctx }) {
     const folder = useFolder(ctx.id, path, ctx.version);
 
     if (folder === null) {
-        return html`<div class="ft-row muted" style=${`--depth:${depth}`}>…</div>`;
+        return html`<div class="ft-row ft-status muted small" role="status" style=${`--depth:${depth}`}>
+            <${Spinner} hidden=${true} />
+            Opening the folder…
+        </div>`;
     }
 
     if (folder.error) {
-        return html`<div class="ft-row muted small" style=${`--depth:${depth}`}>${folder.error}</div>`;
+        return html`<div class="ft-row ft-status muted small" role="alert" style=${`--depth:${depth}`}>
+            ${folder.error}
+        </div>`;
     }
 
     if (folder.entries.length === 0) {
@@ -179,6 +247,8 @@ function TreeFolder({ path, depth, ctx }) {
             <button
                 type="button"
                 role="treeitem"
+                aria-level=${depth + 1}
+                aria-selected=${entry.dir ? undefined : ctx.selected === full ? "true" : "false"}
                 aria-expanded=${entry.dir ? (open ? "true" : "false") : undefined}
                 class=${`ft-row ${entry.dir ? "dir" : "file"} ${ctx.selected === full ? "on" : ""} ${entry.name.startsWith(".") ? "dot" : ""} ${change ? `changed ${change}` : ""}`}
                 style=${`--depth:${depth}`}
@@ -196,7 +266,7 @@ function TreeFolder({ path, depth, ctx }) {
                         ? html`<${Icon} name="chevron" size=${11} class=${`chev ${open ? "open" : ""}`} />`
                         : html`<span class="ft-spacer"></span>`
                 }
-                <span class="ft-name">${entry.name}</span>
+                <span class="ft-name">${treeLabel(entry.name)}</span>
                 ${inside && !open && html`<span class="ft-dot" title="Has changes"></span>`}
                 ${change && html`<span class=${`ft-kind ${change}`}>${KIND_LETTERS[change]}</span>`}
             </button>
@@ -229,15 +299,25 @@ function Matches({ query, root, onPick }) {
                 type="button"
                 class="ft-row match"
                 role="option"
+                title=${entry.path}
                 data-path=${`${root}/${entry.path.replace(/\/$/, "")}`}
                 onClick=${(event) =>
                     revealAsked(event)
                         ? revealFile(event.currentTarget.dataset.path)
-                        : onPick(event.currentTarget.dataset.path, entry.dir)}
+                        : onPick(
+                              event.currentTarget.dataset.path,
+                              entry.dir,
+                              event.detail === 0 && event.currentTarget === document.activeElement,
+                          )}
             >
                 <${Icon} name=${entry.dir ? "folder" : "file"} size=${14} />
                 <span class="ft-name"><${Marked} text=${entry.name} hits=${entry.nameHits} /></span>
-                <span class="ft-parent"><${Marked} text=${entry.parent} hits=${entry.parentHits} /></span>
+                ${
+                    entry.parent &&
+                    html`<span class="ft-parent">
+                        <${Marked} text=${entry.parent} hits=${entry.parentHits} />
+                    </span>`
+                }
             </button>`,
         )}
     </div>`;
@@ -254,16 +334,21 @@ function ResizeEdge() {
 
         event.preventDefault();
         const tile = event.currentTarget.parentElement;
-        const right = tile.getBoundingClientRect().right;
+        const width = tile.getBoundingClientRect().width;
+        const startX = event.clientX;
 
         dragWidth(event, {
             element: tile,
             property: "flex-basis",
-            widthAt: (each) =>
-                Math.round(Math.min(innerWidth - 420, Math.max(320, right - each.clientX))),
-            done: (width) => {
-                document.documentElement.style.setProperty("--files-w", `${width}px`);
-                localStorage.setItem(WIDTH_KEY, String(width));
+            widthAt: (each) => Math.max(0, Math.round(width + startX - each.clientX)),
+            done: () => {
+                // CSS can limit a drag: save only a visible change, not the overshoot.
+                const actual = Math.round(tile.getBoundingClientRect().width);
+
+                if (actual > 0 && actual !== Math.round(width) && panelsBeside()) {
+                    document.documentElement.style.setProperty("--files-w", `${actual}px`);
+                    localStorage.setItem(WIDTH_KEY, String(actual));
+                }
             },
         });
     };
@@ -294,7 +379,7 @@ if (savedWidth > 0) {
  * screen and is not on its way out, so back closes a file that hides the tree.
  */
 function FilesTab({ changes, covering }) {
-    const { conversationId: id, view, server, filesTarget } = store.state;
+    const { conversationId: id, view, server, filesTarget, filesAsk } = store.state;
     const root = view.agent?.cwd ?? view.conversation?.cwd ?? "";
     const [expanded, setExpanded] = useState(() => readExpanded(id));
     const [selected, setSelectedState] = useState(() => readOpen(id));
@@ -334,7 +419,7 @@ function FilesTab({ changes, covering }) {
             return;
         }
 
-        const row = ref.current.querySelector(`.ft-row[data-path="${CSS.escape(path)}"]`);
+        const row = ref.current.querySelector(`[role="treeitem"][data-path="${CSS.escape(path)}"]`);
 
         if (row) {
             row.scrollIntoView({ block: "nearest" });
@@ -496,8 +581,39 @@ function FilesTab({ changes, covering }) {
     const covered = !side && Boolean(selected);
     const name = shown?.path.split("/").pop();
     const coveredNow = useRef(covered);
+    const dock = panelsBeside() && !matchMedia("(pointer: coarse)").matches;
 
     coveredNow.current = covered;
+    // Wait for the measured width: a restored file can hide the tree and make its field inert.
+    useLayoutEffect(() => {
+        if (!width || filesAsk !== shortcutAsk?.filesAsk || id !== shortcutAsk?.conversationId) {
+            return;
+        }
+
+        shortcutAsk = null;
+
+        const tree = ref.current;
+        const tile = tree?.closest(".files-tile");
+        const opener = document.activeElement;
+        const { filesTab, launcher, sheet } = store.state;
+
+        if (!tile || filesTab !== "files" || launcher || sheet) {
+            return;
+        }
+
+        if (panelsBeside() && opener !== document.body) {
+            dockOpeners.set(tile, opener);
+        }
+
+        // A covering PanelHost must record its opener first, even if it reopens mid-slide.
+        queueMicrotask(() => {
+            if (document.activeElement === opener || document.activeElement === tile) {
+                tree.querySelector(covered ? ".ft-view-head button" : ".ft-filter")?.focus({
+                    preventScroll: true,
+                });
+            }
+        });
+    }, [filesAsk, width]);
     // Focus follows the file: into its header when it covers the tree (whose row it was on goes inert), and back to
     // its row when it goes, unless something else took focus meanwhile.
     useEffect(() => {
@@ -507,8 +623,12 @@ function FilesTab({ changes, covering }) {
 
         const box = ref.current;
         const path = selected.path;
+        // While a question opens, the body's focus is for its answer.
+        const idle = () =>
+            document.activeElement === document.body &&
+            store.state.openingAsk?.approval.conversationId !== id;
 
-        if (document.activeElement === document.body || box?.contains(document.activeElement)) {
+        if (idle() || box?.contains(document.activeElement)) {
             box?.querySelector(".ft-view:not(.leaving) .ft-view-head button")?.focus({
                 preventScroll: true,
             });
@@ -520,7 +640,7 @@ function FilesTab({ changes, covering }) {
             if (
                 !coveredNow.current &&
                 box?.isConnected &&
-                (left === document.body || box.querySelector(".ft-view")?.contains(left))
+                (idle() || box.querySelector(".ft-view")?.contains(left))
             ) {
                 box.querySelector(`.ft-row[data-path="${CSS.escape(path)}"]`)?.focus({
                     preventScroll: true,
@@ -533,6 +653,71 @@ function FilesTab({ changes, covering }) {
     if (root === "") {
         return html`<div class="ft" ref=${ref}><${Loader} label="Opening the folder" /></div>`;
     }
+
+    // A keyboard pick removes the focused match: the focus must not fall to the body.
+    const followKey = (selector) => {
+        queueMicrotask(() => {
+            if (document.activeElement === document.body && store.state.filesOpen) {
+                const box = ref.current;
+                const target = box?.querySelector(selector) ?? box?.querySelector(".ft-filter");
+
+                target?.focus();
+            }
+        });
+    };
+
+    const bar = (display, details, controls) => {
+        const parent = display?.slice(0, display.lastIndexOf("/") + 1);
+        const dot = name.lastIndexOf(".");
+        const label =
+            dock && dot > 0
+                ? html`<span>${name.slice(0, dot)}</span><span>${name.slice(dot)}</span>`
+                : name;
+
+        // A header: `notices.js` keeps notices clear of it.
+        return html`<header class=${`ft-view-head ${controls ? "docked" : ""}`}>
+            ${
+                !side &&
+                html`<button
+                    class="icon-button"
+                    type="button"
+                    aria-label=${shown.from === "changes" ? "Back to Changes" : "Back to the files"}
+                    onClick=${closeFile}
+                >
+                    <${Icon} name="back" size=${22} />
+                </button>`
+            }
+            <div class="ft-title" title=${shown.path}>
+                <strong class="ft-view-name">${label}</strong>
+                ${
+                    controls &&
+                    html`<div class="ft-info">
+                        ${parent && html`<span class="ft-folder"><bdi>${parent}</bdi></span>`}
+                        ${details && html`<span>${parent ? " · " : ""}${details}</span>`}
+                    </div>`
+                }
+            </div>
+            ${
+                side &&
+                html`<button
+                    class="icon-button ft-close"
+                    type="button"
+                    aria-label="Close the file"
+                    title="Close the file"
+                    onClick=${(event) => {
+                        setSelected(null);
+
+                        if (event.detail === 0 && event.currentTarget === document.activeElement) {
+                            followKey(`.ft-row[data-path="${CSS.escape(shown.path)}"]`);
+                        }
+                    }}
+                >
+                    <${Icon} name="close" size=${16} />
+                </button>`
+            }
+            ${controls && html`<div class="file-tools">${controls}</div>`}
+        </header>`;
+    };
 
     return html`<div class=${`ft ${side ? "side" : ""}`} ref=${ref}>
         <div
@@ -592,13 +777,21 @@ function FilesTab({ changes, covering }) {
                         : html`<${Matches}
                               query=${query}
                               root=${root}
-                              onPick=${(path, dir) => {
+                              onPick=${(path, dir, keyboard) => {
                                   setQuery("");
 
                                   if (dir) {
                                       reveal(path, true);
                                   } else {
                                       pick(path);
+                                  }
+
+                                  if (keyboard) {
+                                      followKey(
+                                          dir
+                                              ? `.ft-row[data-path="${CSS.escape(path)}"]`
+                                              : ".ft-view-head button",
+                                      );
                                   }
                               }}
                           />`
@@ -619,38 +812,15 @@ function FilesTab({ changes, covering }) {
                           }
                       }}
                   >
-                      <div class="ft-view-head">
-                          ${
-                              !side &&
-                              html`<button
-                                  class="icon-button"
-                                  type="button"
-                                  aria-label=${shown.from === "changes" ? "Back to Changes" : "Back to the files"}
-                                  onClick=${closeFile}
-                              >
-                                  <${Icon} name="back" size=${22} />
-                              </button>`
-                          }
-                          <strong class="ft-view-name" title=${shown.path}>${name}</strong>
-                          ${
-                              side &&
-                              html`<button
-                                  class="icon-button"
-                                  type="button"
-                                  aria-label="Close the file"
-                                  title="Close the file"
-                                  onClick=${() => setSelected(null)}
-                              >
-                                  <${Icon} name="close" size=${16} />
-                              </button>`
-                          }
-                      </div>
                       <${FileView}
                           key=${`${shown.path}:${shown.line ?? ""}:${head}`}
+                          header=${bar}
+                          inlineTools=${dock}
                           path=${shown.path}
                           line=${shown.line}
                           refresh=${shown.n}
                           onOpen=${(path) => pick(path)}
+                          afterMention=${covering ? () => setFilesOpen(false) : undefined}
                       />
                   </div>`
                 : side &&
@@ -761,7 +931,7 @@ export function FilesButton() {
 
     // Out of the top bar where its pane is narrow (a phone's): the menu's tiles, Alt+E, and a swipe left open it.
     return html`<button
-        class=${`icon-button top-toggle ${filesOpen ? "on" : ""}`}
+        class=${`icon-button top-toggle files-toggle ${filesOpen ? "on" : ""}`}
         aria-label="Files"
         aria-pressed=${filesOpen}
         title="Files and changes (Alt+E)"

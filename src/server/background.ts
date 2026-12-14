@@ -292,6 +292,44 @@ export function duration(ms: number): string {
     return `${Math.floor(seconds / 3600)}h ${String(Math.floor(seconds / 60) % 60).padStart(2, "0")}m`;
 }
 
+export function isLiveBackgroundTask(item: BackgroundView): boolean {
+    return (
+        item.status === "running" ||
+        item.status === "starting" ||
+        (item.left !== undefined && item.left.length > 0)
+    );
+}
+
+export type LiveBackgroundTaskState = "none" | "live" | "uncertain" | "interrupted";
+
+/**
+ * Whether `id` or any of its subagents has a live background task (including ended commands with live `left`
+ * processes). Fails closed as `"uncertain"` on lookup error, or `"interrupted"` if `interrupted()` fires.
+ */
+export async function liveBackgroundTaskState(
+    app: PocketApp,
+    id: ConversationId,
+    options: { interrupted?: () => boolean } = {},
+): Promise<LiveBackgroundTaskState> {
+    for (const each of app.conversationsOf(id)) {
+        if (options.interrupted?.() === true) {
+            return "interrupted";
+        }
+
+        const tasks = await app.background.list(each).catch(() => undefined);
+
+        if (tasks === undefined) {
+            return "uncertain";
+        }
+
+        if (tasks.some(isLiveBackgroundTask)) {
+            return "live";
+        }
+    }
+
+    return "none";
+}
+
 /** How a task ended, in words, with what it left running. */
 export function outcome(item: BackgroundView): string {
     const left = item.left?.length ?? 0;

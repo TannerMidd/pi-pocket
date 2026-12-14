@@ -78,8 +78,13 @@
 
 .cleanup-buttons {
     display: flex;
+    flex-wrap: wrap;
     justify-content: flex-end;
     gap: 8px;
+}
+
+.cleanup-part .cleanup-buttons {
+    justify-content: flex-start;
 }
 
 .cleanup-sheet .button {
@@ -120,11 +125,171 @@
     animation: cleanup-slide 1.2s ease-in-out infinite;
 }
 
+.cleanup-section-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    width: 100%;
+}
+
+.cleanup-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 11.5px;
+    font-weight: 500;
+    color: var(--muted);
+    background: var(--well, var(--surface-2, rgba(128, 128, 128, 0.16)));
+    white-space: nowrap;
+}
+
+.cleanup-pill.on {
+    color: var(--accent);
+}
+
+.cleanup-inv-body {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    width: 100%;
+    min-width: 0;
+}
+
+.cleanup-inv-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    max-height: clamp(180px, 45vh, 360px);
+    overflow-y: auto;
+    width: 100%;
+}
+
+.cleanup-inv-item {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 8px 10px;
+    border: 1px solid var(--line);
+    border-radius: var(--r-card, 8px);
+    min-width: 0;
+}
+
+.cleanup-inv-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    min-width: 0;
+}
+
+.cleanup-inv-name {
+    font-weight: 600;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.cleanup-inv-meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 10px;
+    min-width: 0;
+}
+
+.cleanup-inv-meta > span,
+.cleanup-stays li > span:not(.cleanup-title) {
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.cleanup-inv-path {
+    min-width: 0;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+}
+
+.cleanup-inv-reason {
+    overflow-wrap: anywhere;
+}
+
+.cleanup-inv-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 4px;
+}
+
+.cleanup-note {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    width: 100%;
+    box-sizing: border-box;
+    padding: 8px 10px;
+    border: 1px solid var(--line);
+    border-radius: var(--r-card, 8px);
+    background: var(--well, var(--surface-2, rgba(128, 128, 128, 0.08)));
+}
+
+.cleanup-err-line {
+    color: var(--err);
+    overflow-wrap: anywhere;
+}
+
+.cleanup-subnote {
+    margin: 4px 0 6px;
+}
+
+.cleanup-stays {
+    width: 100%;
+    min-width: 0;
+}
+
+.cleanup-age .segmented {
+    flex-wrap: wrap;
+}
+
 @keyframes cleanup-slide {
     0% {
         left: -40%;
     }
     100% {
         left: 100%;
+    }
+}
+
+@media (min-width: 960px) and (pointer: fine) {
+    .cleanup-age {
+        flex-direction: row;
+        align-items: center;
+        justify-content: space-between;
+    }
+    .cleanup-part {
+        border: 1px solid var(--hair);
+        border-radius: var(--r-card);
+        padding: 12px 14px;
+        background: var(--card);
+    }
+    .cleanup-part > .button,
+    .cleanup-part > .cleanup-buttons {
+        align-self: flex-end;
+    }
+    .cleanup-sheet .button {
+        min-height: 34px;
+    }
+    .cleanup-stays li {
+        flex-direction: row;
+        gap: 10px;
+    }
+    .cleanup-inv-body .cleanup-stays li {
+        flex-direction: column;
+        gap: 2px;
     }
 }

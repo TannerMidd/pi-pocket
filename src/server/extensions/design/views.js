@@ -12,7 +12,8 @@ export function createViews(env, canvas) {
 
     // ─── Compare ─────────────────────────────────────────────────────────────
 
-    function ComparePane({ s, design, version, size, scale, onPick, side, onSwap }) {
+    // `other` is off in this side's list: both sides would show one page.
+    function ComparePane({ s, design, version, other, size, scale, onPick, side, onSwap }) {
         const box = useRef(null);
 
         return html`<section class="dsn-compare-pane" aria-label=${`Version ${version}`}>
@@ -27,7 +28,10 @@ export function createViews(env, canvas) {
                         .reverse()
                         .map(
                             (each) =>
-                                html`<option value=${each.version}>
+                                html`<option
+                                    value=${each.version}
+                                    disabled=${each.version === other}
+                                >
                                     v${each.version} · ${ago(each.createdAt)}
                                 </option>`,
                         )}
@@ -78,6 +82,7 @@ export function createViews(env, canvas) {
                 s=${s}
                 design=${design}
                 version=${a}
+                other=${b}
                 size=${size}
                 scale=${scale}
                 side="Before"
@@ -88,6 +93,7 @@ export function createViews(env, canvas) {
                 s=${s}
                 design=${design}
                 version=${b}
+                other=${a}
                 size=${size}
                 scale=${scale}
                 side="After"
@@ -237,6 +243,8 @@ export function createViews(env, canvas) {
         const frame = useRef(null);
         const wrap = useRef(null);
         const [ready, setReady] = useState(0);
+        // The slide the canvas showed: the new frame reports slide 1 when it loads, before it can go there.
+        const start = useRef(s.deck?.current ?? s.slide ?? 0);
         const deck = s.deck;
         const bridge = useArtifactBridge(frame, {
             artifact: design.id,
@@ -267,10 +275,11 @@ export function createViews(env, canvas) {
 
         const leave = () => store.set({ present: false });
 
-        // Start at the slide the canvas showed.
         useEffect(() => {
-            if (ready > 0 && (store.get().deck?.current ?? 0) > 0) {
-                bridge?.send?.({ type: "pocket-goto", slide: store.get().deck.current });
+            const to = ready === 1 ? start.current : (store.get().deck?.current ?? 0);
+
+            if (ready > 0 && to > 0) {
+                go(to);
             }
         }, [ready]);
 

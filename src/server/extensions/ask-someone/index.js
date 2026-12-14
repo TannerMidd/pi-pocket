@@ -1,6 +1,8 @@
 // Ask someone's browser module: "Ask someone" under Pi's answers, the Questions sheet (drafts to edit and share, links
 // waiting for an answer, and answers to give Pi), a status item while a session has any, and how ask_someone's calls
 // show. It uses only `pocket`.
+import { Confirm } from "/model-confirm.js";
+
 export const pocketApi = 2;
 
 /** Lucide's message-circle-question icon. */
@@ -58,6 +60,8 @@ export default function setup(pocket) {
     let questions = [];
     let shown = null;
     let loading = null;
+    let read = false;
+    let failure = null;
     const listeners = new Set();
     let status = null;
 
@@ -110,6 +114,8 @@ export default function setup(pocket) {
         // Another session: nothing of the one before shows while its questions load.
         if (conversation !== shown) {
             questions = [];
+            read = false;
+            failure = null;
             publish();
         }
 
@@ -123,12 +129,16 @@ export default function setup(pocket) {
             (answer) => {
                 if (loading === asked && shown === conversation) {
                     questions = answer.questions ?? [];
+                    read = true;
+                    failure = null;
                     publish();
                 }
             },
-            () => {
+            (error) => {
+                // The list stays as it was: an empty one would say there are no questions.
                 if (loading === asked && shown === conversation) {
-                    questions = [];
+                    read = true;
+                    failure = error?.message || "The server did not answer.";
                     publish();
                 }
             },
@@ -167,6 +177,7 @@ export default function setup(pocket) {
         const [hours, setHours] = useState(168);
         const [busy, setBusy] = useState(false);
         const [error, setError] = useState(null);
+        const [asking, setAsking] = useState(false);
         const edited = title !== question.title || text !== question.text;
 
         const run = async (work) => {
@@ -238,7 +249,8 @@ export default function setup(pocket) {
                 <button
                     class="button"
                     disabled=${busy}
-                    onClick=${() => run(() => call(question, `/${question.id}`, undefined, "DELETE"))}
+                    aria-expanded=${asking}
+                    onClick=${() => setAsking(!asking)}
                 >
                     Delete
                 </button>
@@ -267,6 +279,19 @@ export default function setup(pocket) {
                     Create link
                 </button>
             </div>
+            ${
+                asking &&
+                html`<${Confirm}
+                    title="Delete this draft?"
+                    text="It cannot be restored."
+                    yes="Delete"
+                    onNo=${() => setAsking(false)}
+                    onYes=${() => {
+                        setAsking(false);
+                        run(() => call(question, `/${question.id}`, undefined, "DELETE"));
+                    }}
+                />`
+            }
         </div>`;
     }
 
@@ -352,6 +377,7 @@ export default function setup(pocket) {
 
     function Answered({ question, close }) {
         const [error, setError] = useState(null);
+        const [asking, setAsking] = useState(false);
         const answer = question.answer;
 
         const give = async () => {
@@ -385,19 +411,28 @@ export default function setup(pocket) {
             </p>
             ${error && html`<div class="error-box">${error}</div>`}
             <div class="ask-buttons">
-                <button
-                    class="button"
-                    onClick=${() =>
-                        call(question, `/${question.id}`, undefined, "DELETE").catch((failure) =>
-                            setError(failure.message),
-                        )}
-                >
+                <button class="button" aria-expanded=${asking} onClick=${() => setAsking(!asking)}>
                     Delete
                 </button>
                 <button class="button primary" onClick=${give}>
                     ${question.used ? "Give to Pi again" : "Give to Pi"}
                 </button>
             </div>
+            ${
+                asking &&
+                html`<${Confirm}
+                    title="Delete this question and its answer?"
+                    text="They cannot be restored."
+                    yes="Delete"
+                    onNo=${() => setAsking(false)}
+                    onYes=${() => {
+                        setAsking(false);
+                        call(question, `/${question.id}`, undefined, "DELETE").catch((failure) =>
+                            setError(failure.message),
+                        );
+                    }}
+                />`
+            }
         </div>`;
     }
 
@@ -408,9 +443,28 @@ export default function setup(pocket) {
             return html`<p class="muted">Open a session to see its questions.</p>`;
         }
 
+        if (!read) {
+            return html`<${pocket.Loader} label="Reading the questions" />`;
+        }
+
+        const again = () => {
+            read = false;
+            failure = null;
+            publish();
+            load(shown);
+        };
+
         return html`<div class="ask-sheet">
             ${
+                failure &&
+                html`<div class="error-box">Could not read the questions: ${failure}</div>
+                    <div class="ask-buttons">
+                        <button class="button" onClick=${again}>Try again</button>
+                    </div>`
+            }
+            ${
                 list.length === 0 &&
+                !failure &&
                 html`<p class="muted">
                     No questions yet. Tap Ask someone under a reply to draft one.
                 </p>`
@@ -433,7 +487,12 @@ export default function setup(pocket) {
     }
 
     pocket.style("style.css");
-    pocket.sheet({ id: "questions", title: "Questions for others", component: QuestionsSheet });
+    pocket.sheet({
+        id: "questions",
+        title: "Questions for others",
+        component: QuestionsSheet,
+        size: "list",
+    });
     pocket.menu({
         id: "questions",
         label: "Questions for others",
@@ -441,14 +500,16 @@ export default function setup(pocket) {
         group: "session",
         sheet: "questions",
     });
-    pocket.launcher({
+    const questionsSpec = {
         id: "questions",
         label: "Questions for others",
         detail: "Drafts, links, and answers in this session",
         iconPath: ASK_PATH,
         keywords: ["ask", "share", "question", "answer"],
         sheet: "questions",
-    });
+    };
+    let questionsItem = null;
+
     pocket.toolCall({
         tool: "ask_someone",
         iconPath: ASK_PATH,
@@ -488,9 +549,14 @@ export default function setup(pocket) {
         pocket.notify("info", `${name ?? "Someone"} answered "${title}".`);
     });
 
-    if (typeof pocket.onConversation === "function") {
-        pocket.onConversation((conversation) => load(conversation));
-    } else {
-        load(pocket.conversationId());
-    }
+    pocket.onConversation((conversation) => {
+        if (conversation === null) {
+            questionsItem?.remove();
+            questionsItem = null;
+        } else {
+            questionsItem ??= pocket.launcher(questionsSpec);
+        }
+
+        load(conversation);
+    });
 }

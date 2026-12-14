@@ -15,8 +15,15 @@ import {
 import { basename, join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { clampThinkingLevel, type ModelThinkingLevel } from "@earendil-works/pi-ai";
-import type { ConversationId, ModelRef, Tx } from "@earendil-works/pi-durable";
+import {
+    AgentDoc,
+    configure,
+    type ConversationId,
+    type ModelRef,
+    type Tx,
+} from "@earendil-works/pi-durable";
 import type { PocketApp } from "../app.ts";
+import { liveBackgroundTaskState } from "../background.ts";
 import type { User } from "../config.ts";
 import { DeletedDoc, SessionsDoc } from "../docs.ts";
 import { describe, HttpError, optionalText } from "../errors.ts";
@@ -55,6 +62,10 @@ export class SessionCommands {
     #stopping = false;
     /** Folders that a session without a worktree of its own is being made in now (`inPlace`). */
     readonly #placing: string[] = [];
+    /** Folders that a session moves to now (`whileMoving`), until its move is committed. */
+    readonly #moving: string[] = [];
+    /** Who waits for a move in `#moving` to end (`whileRemoving`). */
+    readonly #moveEnded: (() => void)[] = [];
 
     constructor(app: PocketApp) {
         this.#app = app;
@@ -423,8 +434,59 @@ export class SessionCommands {
         }
     }
 
+    isWorktreeInFlight(
+        worktree: Worktree,
+        options: { ignoreSelfRemoving?: string } = {},
+    ): "removing" | "moving" | "placing" | undefined {
+        const inside = (cwd: string) => inWorktree(worktree, cwd);
+        let ignoredSelf = false;
+
+        for (const tree of this.#removing) {
+            if (
+                !ignoredSelf &&
+                options.ignoreSelfRemoving !== undefined &&
+                tree.path === options.ignoreSelfRemoving
+            ) {
+                ignoredSelf = true;
+                continue;
+            }
+
+            if (
+                tree.path === worktree.path ||
+                inWorktree(tree, worktree.path) ||
+                inWorktree(tree, worktree.source) ||
+                inside(tree.source)
+            ) {
+                return "removing";
+            }
+        }
+
+        if (this.#moving.some(inside)) {
+            return "moving";
+        }
+
+        if (this.#placing.some(inside)) {
+            return "placing";
+        }
+
+        return undefined;
+    }
+
     /** Remove a session's worktree folder; its branch stays. One with uncommitted changes stays too, unless `force`. */
-    async removeWorktree(id: ConversationId, user: User, force: unknown): Promise<void> {
+    async removeWorktree(
+        id: ConversationId,
+        user: User,
+        force: unknown,
+        options?: {
+            /** Async revalidation run inside `removeWorktree`'s per-repo lock right before the final sync check and git removal. */
+            beforeRemove?: () => Promise<void>;
+            /** Sync revalidation run before and inside `removeWorktree`'s per-repo lock right before `git worktree remove`. */
+            check?: () => void;
+            activityNote?: (worktree: Worktree, cwd: string) => string;
+            /** Auto-cleanup already checks live background tasks under its own caps and budget. */
+            skipBackgroundCheck?: boolean;
+        },
+    ): Promise<void> {
         const app = this.#app;
 
         app.requireSee(user, id);
@@ -467,14 +529,57 @@ export class SessionCommands {
             throw new HttpError(409, "A session is being made in this worktree. Try again.");
         }
 
+        // A session that moves there now is not listed there yet either.
+        if (this.#moving.some(inside)) {
+            throw new HttpError(409, "A session is moving into this worktree. Try again.");
+        }
+
+        const assertNoLiveBackground = async (): Promise<void> => {
+            const state = await liveBackgroundTaskState(app, id);
+
+            if (state === "live") {
+                throw new HttpError(
+                    409,
+                    "Background tasks are still running in this session: stop them first.",
+                );
+            }
+
+            if (state !== "none") {
+                throw new HttpError(
+                    409,
+                    "Background tasks for this session could not be verified.",
+                );
+            }
+        };
+
         const cwd = await this.whileRemoving(worktree, async () => {
+            if (options?.skipBackgroundCheck !== true) {
+                await assertNoLiveBackground();
+            }
+
             const back = await sourceFolders(worktree);
             const moves = app
                 .conversationsOf(id)
                 .filter((each) => inside(app.cwdOf(each)))
-                .map((each) => ({ id: each, cwd: back(app.cwdOf(each)) }));
+                .map((each) => ({ id: each, from: app.cwdOf(each), cwd: back(app.cwdOf(each)) }));
 
-            await removeWorktree(worktree, force === true, () => this.#checkWorktree(worktree));
+            const beforeRemove =
+                options?.skipBackgroundCheck === true
+                    ? options.beforeRemove
+                    : async () => {
+                          await options?.beforeRemove?.();
+                          await assertNoLiveBackground();
+                      };
+
+            await removeWorktree(
+                worktree,
+                force === true,
+                () => {
+                    this.#checkWorktree(worktree);
+                    options?.check?.();
+                },
+                beforeRemove,
+            );
 
             return this.#forget(id, moves);
         });
@@ -482,7 +587,8 @@ export class SessionCommands {
         await app.collab.activity(
             id,
             user,
-            `removed the worktree; the branch ${worktree.branch} stays, and Pi works in ${homePath(cwd)} again`,
+            options?.activityNote?.(worktree, cwd) ??
+                `removed the worktree; the branch ${worktree.branch} stays, and Pi works in ${homePath(cwd)} again`,
         );
     }
 
@@ -532,6 +638,11 @@ export class SessionCommands {
         this.#removing.push(worktree);
         const work = (async () => {
             try {
+                // No move there starts from now on (`whileMoving`); one that started lands first, and `remove` sees it.
+                while (this.#moving.some(inside)) {
+                    await new Promise<void>((resolve) => this.#moveEnded.push(resolve));
+                }
+
                 return await remove();
             } finally {
                 this.#removing.splice(this.#removing.lastIndexOf(worktree), 1);
@@ -566,33 +677,64 @@ export class SessionCommands {
     }
 
     /**
+     * Run `move`, which moves a session to `cwd` and commits it, as no removal of a worktree that holds `cwd` runs: one
+     * that runs refuses the move, and one that starts meanwhile is refused or waits for it (`whileRemoving`).
+     */
+    async whileMoving<T>(cwd: string, move: () => Promise<T>): Promise<T> {
+        if (this.#removing.some((tree) => inWorktree(tree, cwd))) {
+            throw new HttpError(
+                409,
+                "This worktree is being removed. Move the session to another folder.",
+            );
+        }
+
+        this.#moving.push(cwd);
+
+        try {
+            return await move();
+        } finally {
+            this.#moving.splice(this.#moving.indexOf(cwd), 1);
+
+            for (const wake of this.#moveEnded.splice(0)) {
+                wake();
+            }
+        }
+    }
+
+    /**
      * After the worktree's folder went: the session and its subagents go back to the folders the worktree came from, and
-     * the session no longer has it. Returns the session's folder.
+     * the session no longer has it. One moved elsewhere since the removal began (`from`) stays there. Returns the
+     * session's folder.
      */
     async #forget(
         id: ConversationId,
-        moves: { id: ConversationId; cwd: string }[],
+        moves: { id: ConversationId; from: string; cwd: string }[],
     ): Promise<string> {
         const app = this.#app;
 
-        for (const move of moves) {
-            await (await app.conversation(move.id)).configure({ cwd: move.cwd }, context);
-        }
+        return app.harness.commit(async (tx) => {
+            const sessions = await tx.doc(SessionsDoc);
+            const currentCwd = async (each: ConversationId): Promise<string> =>
+                (await tx.doc(AgentDoc, each)).cwd ??
+                sessions.items[String(each)]?.cwd ??
+                app.defaultCwd;
 
-        const cwd = app.cwdOf(id);
-
-        await app.harness.commit(async (tx) => {
-            const meta = (await tx.doc(SessionsDoc)).items[String(id)];
-
-            if (meta === undefined) {
-                return;
+            for (const move of moves) {
+                if ((await currentCwd(move.id)) === move.from) {
+                    await configure(tx, move.id, { cwd: move.cwd });
+                }
             }
 
-            delete meta.worktree;
-            meta.cwd = cwd;
-        }, context);
+            const cwd = await currentCwd(id);
+            const meta = sessions.items[String(id)];
 
-        return cwd;
+            if (meta !== undefined) {
+                delete meta.worktree;
+                meta.cwd = cwd;
+            }
+
+            return cwd;
+        }, context);
     }
 
     /**
@@ -625,7 +767,11 @@ export class SessionCommands {
                             (app.workspaceScheme(cwd) === undefined && !existsSync(cwd))
                         );
                     })
-                    .map((each) => ({ id: each, cwd: back(app.cwdOf(each)) }));
+                    .map((each) => ({
+                        id: each,
+                        from: app.cwdOf(each),
+                        cwd: back(app.cwdOf(each)),
+                    }));
 
                 await this.#forget(id, moves);
                 app.log(

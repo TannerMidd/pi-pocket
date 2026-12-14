@@ -269,18 +269,20 @@ export function createRunView(pocket) {
             ${
                 words[diff.data.state]
                     ? html`<p class="agt-ln agt-dim">${words[diff.data.state]}</p>`
-                    : shown.map((line) => {
-                          const tone =
-                              line.startsWith("+") && !line.startsWith("+++")
-                                  ? "a"
-                                  : line.startsWith("-") && !line.startsWith("---")
-                                    ? "d"
-                                    : line.startsWith("@@")
-                                      ? "h"
-                                      : "";
+                    : html`<div class="agt-diff-lines">
+                          ${shown.map((line) => {
+                              const tone =
+                                  line.startsWith("+") && !line.startsWith("+++")
+                                      ? "a"
+                                      : line.startsWith("-") && !line.startsWith("---")
+                                        ? "d"
+                                        : line.startsWith("@@")
+                                          ? "h"
+                                          : "";
 
-                          return html`<div class=${`agt-dl ${tone}`}>${line || " "}</div>`;
-                      })
+                              return html`<div class=${`agt-dl ${tone}`}>${line || " "}</div>`;
+                          })}
+                      </div>`
             }
             ${
                 (lines.length > shown.length || diff.data.clipped) &&
@@ -492,7 +494,7 @@ export function createRunView(pocket) {
         const minutes = report?.cost?.wall_minutes ?? (result.seconds ? result.seconds / 60 : null);
 
         return html`<div class=${`agt-box ${bad ? "err" : ""}`} data-part="agy-report">
-            <span class="agt-legend">agy-report · ${status}</span>
+            <div class="agt-legend">agy-report · ${status}</div>
             ${report?.summary && html`<p class="agt-ln agt-br">${say(report.summary)}</p>`}
             ${
                 files.length > 0 &&
@@ -628,7 +630,7 @@ export function createRunView(pocket) {
             role="alert"
             data-part="agy-ended"
         >
-            <span class="agt-legend">${legend}</span>
+            <div class="agt-legend">${legend}</div>
             ${result?.error && html`<p class="agt-ln agt-pre agt-br">${result.error}</p>`}
             ${
                 stopped &&
@@ -640,7 +642,7 @@ export function createRunView(pocket) {
                 ${"Turn did not finish; work may be incomplete. Ask Pi to resume."}
             </p>
             <div class="agt-keys agt-inbox">
-                <button class="agt-key" type="button" onClick=${onRaw}>≡ raw log</button>
+                <button class="agt-key" type="button" onClick=${onRaw}>Raw log</button>
             </div>
         </div>`;
     }
@@ -1110,6 +1112,9 @@ export function createRunView(pocket) {
             ),
         ];
 
+        const modelLine =
+            [meta.model, meta.agent, meta.mode].filter(Boolean).join(" · ") || "Antigravity CLI";
+
         return html`<div class="agt" data-part="agy-tui" data-state=${state.word}>
             <div
                 class=${`agt-banner ${sessionRunCount > 1 && onShowAll ? "has-all" : ""}`}
@@ -1130,9 +1135,7 @@ export function createRunView(pocket) {
                         All runs (${sessionRunCount})
                     </button>`
                 }
-                <span class="agt-dim agt-meta">
-                    ${[meta.model, meta.agent, meta.mode].filter(Boolean).join(" · ") || "Antigravity CLI"}
-                </span>
+                <span class="agt-dim agt-meta agt-model" title=${modelLine}>${modelLine}</span>
             </div>
             <div
                 class="agt-screen"
@@ -1215,14 +1218,14 @@ ${rawText.text || "It printed nothing yet."}</pre>`
                           `
                 }
             </div>
-            ${
-                !follow &&
-                unseen > 0 &&
-                html`<button class="agt-jump" type="button" onClick=${toEnd}>
-                    ↧ ${unseen} new · end
-                </button>`
-            }
             <div class="agt-foot">
+                ${
+                    !follow &&
+                    unseen > 0 &&
+                    html`<button class="agt-jump" type="button" onClick=${toEnd}>
+                        ↧ ${unseen} new · end
+                    </button>`
+                }
                 ${
                     live && steer?.can
                         ? html`<label class="agt-prompt">
@@ -1231,7 +1234,7 @@ ${rawText.text || "It printed nothing yet."}</pre>`
                                   ref=${input}
                                   type="text"
                                   aria-label="Steer this run"
-                                  placeholder="steer: send an update"
+                                  placeholder="Send a steering update"
                                   value=${steerText}
                                   disabled=${sending}
                                   maxlength="4000"
@@ -1247,7 +1250,7 @@ ${rawText.text || "It printed nothing yet."}</pre>`
                         : html`<div class="agt-prompt off" data-part="agy-steer-off">
                               <span class="agt-pr">></span>
                               <span class="agt-dim">
-                                  ${live ? (steer?.reason ?? "Steer is not open for this run.") : "run ended · ask Pi to resume it to continue"}
+                                  ${live ? (steer?.reason ?? "Steer is not open for this run.") : "Ask Pi to resume this run."}
                               </span>
                           </div>`
                 }
@@ -1262,7 +1265,6 @@ ${rawText.text || "It printed nothing yet."}</pre>`
                             ${`${tokens(usageTotal(meta.usage) || usageTotal(meta.result?.usage))} tok`}
                         </span>
                     </span>
-                    <span class="agt-sr">${meta.model ?? "model unknown"}</span>
                 </div>
                 <div class="agt-keys" role="toolbar" aria-label="Run keys">
                     ${
@@ -1272,19 +1274,19 @@ ${rawText.text || "It printed nothing yet."}</pre>`
                             type="button"
                             onClick=${stop}
                         >
-                            ■ ${arming ? "tap again to stop" : "stop"}
+                            ${arming ? "Confirm stop" : "Stop"}
                         </button>`
                     }
                     ${
                         live &&
                         html`<button
-                            class="agt-key"
+                            class="agt-key agt-key-steer"
                             type="button"
                             disabled=${!steer?.can || sending}
                             title=${steer?.can ? "Send the update" : (steer?.reason ?? "")}
                             onClick=${sendSteer}
                         >
-                            ↲ steer
+                            ${sending ? "Sending…" : "Steer"}
                         </button>`
                     }
                     <button
@@ -1293,15 +1295,15 @@ ${rawText.text || "It printed nothing yet."}</pre>`
                         aria-pressed=${expandAll ? "true" : "false"}
                         onClick=${toggleAll}
                     >
-                        ${expandAll ? "▴ collapse" : "▾ expand"}<kbd>e</kbd>
+                        ${expandAll ? "Collapse" : "Expand"}<kbd>e</kbd>
                     </button>
                     ${
                         live || !hasResult
                             ? html`<button class="agt-key" type="button" onClick=${toEnd}>
-                                  ↧ end<kbd>G</kbd>
+                                  End<kbd>G</kbd>
                               </button>`
                             : html`<button class="agt-key" type="button" onClick=${toTop}>
-                                  ↥ top<kbd>g</kbd>
+                                  Top<kbd>g</kbd>
                               </button>`
                     }
                     <button
@@ -1313,7 +1315,7 @@ ${rawText.text || "It printed nothing yet."}</pre>`
                             setFollow(true);
                         }}
                     >
-                        ${raw ? "✦ steps" : "≡ raw"}
+                        ${raw ? "Steps" : "Raw"}
                     </button>
                 </div>
                 ${error && html`<p class="agt-ln agt-r" role="alert">${error}</p>`}

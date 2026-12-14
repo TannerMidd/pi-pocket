@@ -11,7 +11,6 @@ const {
     expandFamilyRows,
     familyAttention,
     folderRoots,
-    INLINE_FAMILY_LIMIT,
     recentRows,
     SHORTCUT_LIMIT,
     shortcutsMore,
@@ -89,7 +88,7 @@ test("a missing parent has no breadcrumb; cycles and deep chains do not lose row
     assert.match(breadcrumb(index.nodes.get(9999)), /^… › /);
 });
 
-test("expandFamilyRows starts collapsed, draws nested connectors when expanded, caps at INLINE_FAMILY_LIMIT, and respects Folders scope", () => {
+test("expandFamilyRows starts collapsed, draws nested connectors and respects Folders scope", () => {
     const sessions = [
         { ...record(1), cwd: "/a", updatedAt: 100 },
         { ...record(2, 1), cwd: "/a", updatedAt: 90 },
@@ -163,23 +162,6 @@ test("expandFamilyRows starts collapsed, draws nested connectors when expanded, 
         [1, 2, 3],
     );
 
-    // Large family caps inline children at INLINE_FAMILY_LIMIT and appends a "+N more" item with a closing elbow.
-    const many = [
-        record(100),
-        ...Array.from({ length: INLINE_FAMILY_LIMIT + 5 }, (_, i) => ({
-            ...record(200 + i, 100),
-            updatedAt: 500 + i,
-        })),
-    ];
-    const manyIndex = familyIndex(many);
-    const capped = expandFamilyRows([{ session: many[0]! }], manyIndex, new Set([100]));
-
-    assert.equal(capped.length, 1 + INLINE_FAMILY_LIMIT + 1);
-    assert.equal(capped.at(-1).kind, "more");
-    assert.equal(capped.at(-1).count, 5);
-    assert.deepEqual(capped.at(-1).branches, [false]);
-    assert.deepEqual(capped.at(-2).branches, [true]);
-
     // Recent shortcuts omit a child that is already visible inside an expanded parent.
     const rCollapsed = recentRows(sessions, index, [], 2, new Set());
     const rExpanded = recentRows(sessions, index, [], 2, new Set([1]));
@@ -189,6 +171,30 @@ test("expandFamilyRows starts collapsed, draws nested connectors when expanded, 
         [2],
     );
     assert.deepEqual(rExpanded.shortcuts, []);
+});
+
+test("expanding a large family shows all eligible children inline without duplicate shortcuts", () => {
+    const lead = record(1);
+    const children = Array.from({ length: 1400 }, (_, i) => ({ ...record(i + 2, 1), busy: true }));
+    const shown = [lead, ...children];
+    const index = familyIndex([...shown, { ...record(2000, 1), archived: true }, record(2001, 1)]);
+    const expanded = new Set([lead.id]);
+    const { roots, shortcuts, overflow } = recentRows(shown, index, [2], 3, expanded);
+    const rows = expandFamilyRows(
+        roots.map((session: typeof lead) => ({ session })),
+        index,
+        expanded,
+        { shownIds: new Set(shown.map((s) => s.id)) },
+    );
+
+    assert.deepEqual(shortcuts, []);
+    assert.deepEqual(overflow, []);
+    assert.deepEqual(
+        rows.map((item: { row: { session: typeof lead } }) => item.row.session.id),
+        [lead.id, ...children.map((s) => s.id).reverse()],
+    );
+    assert.deepEqual(rows.at(-1).branches, [false]);
+    assert.deepEqual(rows.at(-2).branches, [true]);
 });
 
 test("recent shortcuts past the limit are overflow, counted once, and say where +N more goes", () => {

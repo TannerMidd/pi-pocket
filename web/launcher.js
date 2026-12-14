@@ -20,7 +20,8 @@ import { assistantEnabled, openAssistant } from "./assistant-mode.js";
 import { shortcutKeys } from "./assistant-shortcut.js";
 import { openPip, pipAvailable } from "./pip.js";
 import { finishedUnseen } from "./seen.js";
-import { markRead, setArchived, toggleBoard } from "./sessions.js";
+import { DraftLabel } from "./session-draft.js";
+import { markRead, sessionStatus, setArchived, toggleBoard } from "./sessions.js";
 import { branchAvailable, headLabel } from "./sheets/branch.js";
 import { recentLabels } from "./sheets/folder.js";
 import { galleryAvailable } from "./sheets/gallery.js";
@@ -75,6 +76,7 @@ import {
     scrimPress,
     shortPath,
     timeAgo,
+    useLayerViewport,
 } from "./ui.js";
 
 /** How far a letter that does not begin a word may be from the one before it, in a match that is not contiguous. */
@@ -618,6 +620,26 @@ function actionItems() {
     }));
 }
 
+export function launchSession(id) {
+    const { launcher, conversationId } = store.state;
+
+    // Keep the launcher in charge until navigation closes the old sheet. Otherwise the sheet
+    // restores its opener and the launcher's focus guard pulls focus back into search.
+    navigate(id);
+
+    if (launcher) {
+        // A cached session mounts before the browser blurs the inert launcher. Its composer
+        // must not mistake this search box for another field where the person is still typing.
+        const active = document.activeElement;
+
+        if (id !== conversationId && active?.matches(".launcher input")) {
+            active.blur();
+        }
+
+        store.set({ launcher: false });
+    }
+}
+
 function sessionItems() {
     const { sessions, server } = store.state;
     // The launcher includes every visible session, even without a numbered sidebar shortcut.
@@ -625,18 +647,20 @@ function sessionItems() {
 
     return sessions.map((session) => {
         const number = numbers.get(session.id) ?? -1;
+        const waiting = session.waiting ? sessionStatus(session, {}).text : null;
         // Words extensions give it (`pocket.sessionSearch`), such as tags: matched after the title and folder.
         const words = sessionWords(session);
 
         return {
             kind: "session",
+            session,
             key: `session:${session.id}`,
             label: session.title ?? "New session",
             detail: shortPath(session.cwd, server?.home),
             status:
                 [
                     session.id === openId() ? "Current" : null,
-                    session.waiting ? "Waiting" : session.busy ? "Working" : null,
+                    waiting ?? (session.busy ? "Working" : null),
                     session.archived ? "Archived" : null,
                 ]
                     .filter(Boolean)
@@ -645,7 +669,6 @@ function sessionItems() {
             words,
             keys: number >= 0 && number < 9 ? `Alt ${number + 1}` : undefined,
             rank: session.archived ? -20 : number < 0 ? -10 : -number * 0.01,
-            run: () => navigate(session.id),
             folder: folderColor(session.cwd),
             tone: session.waiting ? "waiting" : session.busy ? "working" : "quiet",
         };
@@ -743,6 +766,9 @@ export function Launcher({ leaving, returnTo }) {
     const list = useRef(null);
     const dialog = useRef(null);
     const chosen = useRef(false);
+    const hovered = useRef(null);
+
+    useLayerViewport(dialog);
 
     // Phones: a sheet from the bottom edge, which drags back down to close, as the app's other sheets do.
     useDragToClose(dialog, {
@@ -969,15 +995,25 @@ export function Launcher({ leaving, returnTo }) {
                 active === document.body ||
                 active === input.current ||
                 active === dialog.current;
-            const sheet = document.querySelector(".sheet-host:not(.leaving) .sheet");
-            const back = sheet?.contains(returnTo) ? returnTo : (sheet ?? returnTo);
+            const sheet = document.querySelector(
+                ".sheet-host:not(.leaving) :is(.sheet, .pop-menu)",
+            );
+            const opener = sheet?.contains(returnTo) ? returnTo : (sheet ?? returnTo);
+            const back =
+                opener && opener !== document.body
+                    ? opener
+                    : document.querySelector(".pane .composer textarea, .splash-launcher");
 
             // A new launcher or a destination that already took focus keeps it.
             if (
                 !store.state.launcher &&
                 lost &&
                 back?.isConnected &&
-                typeof back.focus === "function"
+                typeof back.focus === "function" &&
+                !(
+                    matchMedia("(pointer: coarse)").matches &&
+                    back.matches("input, textarea, [contenteditable]")
+                )
             ) {
                 back.focus({ preventScroll: true });
             }
@@ -996,9 +1032,20 @@ export function Launcher({ leaving, returnTo }) {
         preview(selected?.kind === "theme" && selected.theme ? selected.theme : null);
     }, [selected?.key, leaving]);
     useLayoutEffect(() => {
-        if (!leaving) {
-            list.current?.querySelector(".launcher-item.on")?.scrollIntoView({ block: "nearest" });
+        // A partial row under the mouse must not scroll the list away from the pointer.
+        if (!leaving && selected?.key !== hovered.current) {
+            if (selected) {
+                list.current
+                    ?.querySelector(".launcher-item.on")
+                    ?.scrollIntoView({ block: "nearest" });
+            } else {
+                dialog.current
+                    ?.querySelector(".launcher-empty")
+                    ?.scrollIntoView({ block: "start" });
+            }
         }
+
+        hovered.current = null;
     }, [selected?.key, index, needle, prefix, leaving]);
     useEffect(() => {
         const timer = setTimeout(() => {
@@ -1015,11 +1062,16 @@ export function Launcher({ leaving, returnTo }) {
     const changeQuery = (next) => {
         setQuery(next);
         setPick(0);
+        list.current?.scrollTo({ top: 0 });
     };
 
     const chooseType = (next) => {
         changeQuery(next + (prefix ? query.slice(1) : query));
-        input.current?.focus({ preventScroll: true });
+
+        // Touch can browse the filters without summoning a keyboard over the matches.
+        if (document.activeElement !== dialog.current) {
+            input.current?.focus({ preventScroll: true });
+        }
     };
 
     const clear = () => {
@@ -1030,7 +1082,14 @@ export function Launcher({ leaving, returnTo }) {
     const close = () => store.set({ launcher: false });
 
     const run = (item, event) => {
-        if (!item) {
+        // Enter can reach the previous selection before a shortcut's close is painted.
+        if (!item || !store.state.launcher) {
+            return;
+        }
+
+        if (item.kind === "session") {
+            launchSession(item.session.id);
+
             return;
         }
 
@@ -1057,7 +1116,9 @@ export function Launcher({ leaving, returnTo }) {
     };
 
     const move = (by) => {
-        setPick((index + by + flat.length) % Math.max(1, flat.length));
+        const count = Math.max(1, flat.length);
+
+        setPick((index + (by % count) + count) % count);
         input.current?.focus({ preventScroll: true });
     };
 
@@ -1074,13 +1135,16 @@ export function Launcher({ leaving, returnTo }) {
             !event.metaKey &&
             (altGr || (!event.ctrlKey && !event.altKey) || composing);
 
+        if (composing) {
+            event.stopPropagation();
+        }
+
         if (onDialog && typing) {
             input.current?.focus({ preventScroll: true });
 
             return;
         }
 
-        // The keys an input method uses to compose (Escape, Enter among them) are its own, not the launcher's.
         if (composing) {
             return;
         }
@@ -1235,6 +1299,8 @@ export function Launcher({ leaving, returnTo }) {
                                 const mine = at++;
                                 const on = mine === index;
                                 const fullDetail = item.fullDetail;
+                                const draft =
+                                    item.kind === "session" ? `${optionId(item)}-draft` : undefined;
                                 const description = [
                                     item.label,
                                     fullDetail,
@@ -1253,10 +1319,16 @@ export function Launcher({ leaving, returnTo }) {
                                     role="option"
                                     tabindex="-1"
                                     aria-label=${description}
+                                    aria-describedby=${draft}
                                     aria-selected=${on}
                                     title=${description}
                                     onFocus=${() => mine !== index && setPick(mine)}
-                                    onMouseMove=${() => mine !== index && setPick(mine)}
+                                    onPointerMove=${(event) => {
+                                        if (event.pointerType === "mouse" && mine !== index) {
+                                            hovered.current = item.key;
+                                            setPick(mine);
+                                        }
+                                    }}
                                     onClick=${(event) => run(item, event)}
                                 >
                                     ${
@@ -1294,6 +1366,7 @@ export function Launcher({ leaving, returnTo }) {
                                     }
                                     <span class="main">
                                         <span class="launcher-title">
+                                            ${draft && html`<${DraftLabel} session=${item.session} labelId=${draft} />`}
                                             <${Marked} text=${item.label} hits=${item.hits} />
                                         </span>
                                         ${

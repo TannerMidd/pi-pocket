@@ -50,6 +50,12 @@ export default function setup(pocket) {
     let failure = null;
     const listeners = new Set();
 
+    const tell = () => {
+        for (const listener of listeners) {
+            listener();
+        }
+    };
+
     const menu = pocket.menu({ id: "updates", label: "Update Pi Pocket", sheet: "updates" });
     const launcher = pocket.launcher({
         id: "updates",
@@ -79,9 +85,7 @@ export default function setup(pocket) {
                     ) {
                         slow = true;
 
-                        for (const listener of listeners) {
-                            listener();
-                        }
+                        tell();
                     }
 
                     later();
@@ -140,9 +144,7 @@ export default function setup(pocket) {
             pocket.notify(last.ok ? "info" : "warning", last.message);
         }
 
-        for (const listener of listeners) {
-            listener();
-        }
+        tell();
     };
 
     const fail = (error) => {
@@ -151,13 +153,16 @@ export default function setup(pocket) {
         }
 
         failure = error.message;
-
-        for (const listener of listeners) {
-            listener();
-        }
+        tell();
     };
 
     const refresh = () => pocket.api("status").then(publish, fail);
+
+    const again = () => {
+        failure = null;
+        tell();
+        refresh();
+    };
 
     pocket.on("status", publish);
     refresh();
@@ -242,7 +247,12 @@ export default function setup(pocket) {
 
         if (current === null) {
             return failure
-                ? html`<div class="error-box">${failure}</div>`
+                ? html`<div class="updates-sheet">
+                      <div class="error-box">${failure}</div>
+                      <div class="updates-again">
+                          <button class="button" onClick=${again}>Try again</button>
+                      </div>
+                  </div>`
                 : html`<${pocket.Loader} label="Reading the version" />`;
         }
 
@@ -425,6 +435,6 @@ export default function setup(pocket) {
         </div>`;
     }
 
-    pocket.sheet({ id: "updates", title: "Update Pi Pocket", component: Updates });
+    pocket.sheet({ id: "updates", title: "Update Pi Pocket", component: Updates, size: "form" });
     pocket.style("style.css");
 }

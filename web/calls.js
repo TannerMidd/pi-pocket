@@ -16,6 +16,31 @@ let ownDescription = () => undefined;
 /** Goes up when what extensions describe changes, so that calls drawn before draw again. */
 let ownRevision = 0;
 
+const shown = (value) => (typeof value === "string" ? value : JSON.stringify(value, null, 2));
+
+function argsLine(args) {
+    const named = Object.entries(args ?? {}).filter(
+        ([, value]) => value !== undefined && value !== null && value !== "",
+    );
+
+    if (named.length === 1 && typeof named[0][1] !== "object") {
+        return String(named[0][1]);
+    }
+
+    return named
+        .map(
+            ([name, value]) =>
+                `${name} ${typeof value === "object" ? JSON.stringify(value) : value}`,
+        )
+        .join(" · ");
+}
+
+export function argsText(args) {
+    return Object.entries(args ?? {})
+        .map(([name, value]) => `${name}: ${shown(value)}`)
+        .join("\n");
+}
+
 export function setCallDescriber(describe) {
     ownDescription = describe;
 }
@@ -179,7 +204,7 @@ export function describeCall(call) {
             return {
                 icon: "⚙",
                 label: call.name,
-                subject: short(JSON.stringify(args), 100),
+                subject: short(argsLine(args), 100),
                 mono: true,
             };
         }

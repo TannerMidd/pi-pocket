@@ -52,6 +52,12 @@
     min-height: 40px;
 }
 
+.gondolin-check input[type="checkbox"] {
+    flex: none;
+    width: auto;
+    margin: 0;
+}
+
 .gondolin-btn {
     min-height: 40px;
     padding: 0.4rem 0.85rem;
@@ -96,6 +102,12 @@
     align-self: center;
     font-size: 0.85rem;
     color: var(--err, #dc2626);
+}
+
+@media (max-width: 640px) {
+    .gondolin-confirm-note {
+        flex-basis: 100%;
+    }
 }
 
 .gondolin-actions {
@@ -189,5 +201,73 @@
     .gondolin-chip,
     .gondolin-btn {
         min-height: 40px;
+    }
+}
+
+/* A finger's target for the status item, past its 16 px line: 24 px tall, and half the 14 px gap on each side. */
+@media (pointer: coarse) {
+    .status-line button.ext-status[data-module="gondolin"] {
+        position: relative;
+    }
+
+    .status-line button.ext-status[data-module="gondolin"]::before {
+        content: "";
+        position: absolute;
+        inset: -4px -7px;
+    }
+}
+
+@media (min-width: 960px) and (pointer: fine) {
+    .gondolin-sheet .gondolin-btn {
+        min-height: 34px;
+        border-radius: var(--r-control);
+    }
+    .gondolin-section {
+        min-width: 0;
+        background: var(--card);
+        border: 1px solid var(--hair);
+        border-radius: var(--r-card);
+        padding: 14px;
+    }
+    .gondolin-sheet h4,
+    .gondolin-sheet p {
+        margin: 0;
+    }
+    .gondolin-sheet:has(.gondolin-create) {
+        display: grid;
+        grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+        align-items: start;
+    }
+    .gondolin-sheet > :not(.gondolin-create, .gondolin-create + .gondolin-section) {
+        grid-column: 1 / -1;
+    }
+    .gondolin-item + .gondolin-item {
+        border-top: 1px solid var(--line);
+        padding-top: 8px;
+    }
+    .gondolin-sheet .gondolin-form input,
+    .gondolin-sheet .gondolin-form select {
+        min-width: 0;
+        max-width: 100%;
+    }
+    .gondolin-review:has(.gondolin-form) {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) 340px;
+        gap: 12px 20px;
+    }
+    .gondolin-review > :not(.gondolin-form) {
+        grid-column: 1;
+    }
+    .gondolin-review .gondolin-form {
+        grid-area: 1 / 2 / 5 / 3;
+        align-self: start;
+        padding: 16px;
+        background: var(--card);
+        border-radius: var(--r-card);
+    }
+    .gondolin-review .gondolin-diff {
+        margin: 0;
+        max-height: 44dvh;
+        overscroll-behavior: contain;
     }
 }

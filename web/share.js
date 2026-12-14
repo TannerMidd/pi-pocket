@@ -89,7 +89,7 @@ export function ShareSheet({ share }) {
             deliver(created.id);
         });
 
-    return html`<${Sheet} title="Share to Pi" onClose=${closeSheet}>
+    return html`<${Sheet} title="Share to Pi" onClose=${closeSheet} size="form">
         ${share.text && html`<p class="share-text">${share.text}</p>`}
         ${
             share.files.length > 0 &&
@@ -112,7 +112,10 @@ export function ShareSheet({ share }) {
                         </span>
                     </button>`
                 }
-                <div class="group-title">Recent sessions</div>
+                ${
+                    (!sessionsLoaded || recent.length > 0) &&
+                    html`<div class="group-title">Recent sessions</div>`
+                }
                 ${!sessionsLoaded && html`<${Loader} label="Loading sessions" />`}
                 ${recent.map(
                     (session) =>

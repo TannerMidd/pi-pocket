@@ -1400,7 +1400,12 @@ export class PocketApp {
             );
         void this.sessionCleanup
             .resume()
-            .catch((error: unknown) => this.#log(`Removals could not go on: ${describe(error)}`));
+            .catch((error: unknown) => this.#log(`Removals could not go on: ${describe(error)}`))
+            .finally(() => {
+                if (this.#closing === undefined) {
+                    this.sessionCleanup.autoWorktreeCleanup.start();
+                }
+            });
         // Asset bytes that a deleted artifact left, if a restart cut its sweep off (`artifacts.ts`).
         void sweepAssets(this).catch((error: unknown) =>
             this.#log(`Unused artifact assets could not be removed: ${describe(error)}`),
@@ -4983,12 +4988,13 @@ export class PocketApp {
 
     close(): Promise<void> {
         this.#closing ??= (async () => {
-            // First, while everything still works: a worktree removal that git runs ends with its commit. Not for long:
-            // the rest must close too, and the next start finishes a removal that a stop cut off after git.
+            // First, while everything still works: stop automatic housekeeping and let in-flight worktree
+            // removals finish their commits. Not for long: the rest must close too, and the next start finishes
+            // any removal cut off after git.
             let removalsLimit: NodeJS.Timeout | undefined;
 
             await Promise.race([
-                this.commands.removalsSettled(),
+                Promise.allSettled([this.sessionCleanup.close(), this.commands.removalsSettled()]),
                 new Promise<void>((resolve) => {
                     removalsLimit = setTimeout(resolve, CLEANUP_LIMIT_MS);
                 }),

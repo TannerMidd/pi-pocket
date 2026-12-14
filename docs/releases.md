@@ -2,7 +2,9 @@
 
 Pi Pocket ships a stable release every Friday. Between two Fridays, the next release comes out as betas that people can choose to run.
 
-**[0.34.0](https://github.com/TannerMidd/pi-pocket/pull/572) · Total Recall and Pi 1.10.** Pi can reread earlier messages after a long chat is summarized. This release also fixes cases where a stop, restart, or crash could lose a message, report, or notice.
+**[0.35.0](https://github.com/TannerMidd/pi-pocket/pull/603) · Desktop dialogs, phone editing and worktree cleanup.** Dialogs fit their contents on desktop. On a phone, you can keep reading an earlier reply as new text arrives. Owners can inspect worktrees and remove eligible ones by hand. Automatic cleanup is off by default. It removes only clean worktrees from their own archived sessions after a period of inactivity.
+
+**[0.34.0](https://github.com/TannerMidd/pi-pocket/releases/tag/v0.34.0) · Total Recall and Pi 1.10.** Pi can reread earlier messages after a long chat is summarized. This release also fixes cases where a stop, restart, or crash could lose a message, report, or notice.
 
 > [!WARNING]
 > **0.34.0 changes stored data one way.** Pi 1.10 upgrades stored conversation documents (`pi.live` 3 → 4) the first time it writes them. Pi Pocket 0.33, on Pi 1.8, then cannot start on that data. Back up `~/.pi-pocket` before you update. To go back to 0.33, restore that backup: do not install 0.33 over the upgraded data.

@@ -2,7 +2,7 @@
 // continues, as a short conversation.
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { actions, attempt, closeSheet, navigate, notify, openSheet, store } from "../store.js";
-import { html, Icon, Loader, Sheet, shortPath, timeAgo } from "../ui.js";
+import { DESKTOP, html, Icon, Loader, Sheet, shortPath, timeAgo } from "../ui.js";
 
 /** Only the owner: Pi's sessions are the owner's files. */
 export const piSessionsAvailable = () => store.state.me?.role === "owner";
@@ -30,12 +30,13 @@ function byFolder(sessions) {
     return [...folders];
 }
 
-function SessionRow({ session }) {
+function SessionRow({ session, current, choose }) {
     const pocket = session.pocket;
 
     return html`<button
         class="pi-session"
-        onClick=${() => openSheet({ type: "pi-session", id: session.path })}
+        aria-current=${current ? "true" : undefined}
+        onClick=${() => choose(session.path)}
     >
         <span class="pi-session-text">
             <span class="pi-session-title">${session.title}</span>
@@ -57,6 +58,7 @@ function SessionRow({ session }) {
 export function PiSessionsSheet() {
     const home = store.state.server?.home;
     const [sessions, setSessions] = useState(null);
+    const [selected, setSelected] = useState(null);
     // Whether Pi has any at all, from the first list: a search that finds none is not "no sessions".
     const [any, setAny] = useState(null);
     const [problem, setProblem] = useState(null);
@@ -90,10 +92,21 @@ export function PiSessionsSheet() {
         };
     }, [needle]);
     const folders = byFolder(sessions ?? []);
+    const preview = DESKTOP.matches
+        ? (sessions?.find((session) => session.path === selected) ?? sessions?.[0])
+        : null;
+
+    const choose = (path) => {
+        if (DESKTOP.matches) {
+            setSelected(path);
+        } else {
+            openSheet({ type: "pi-session", id: path });
+        }
+    };
 
     useLayoutEffect(() => {
         if (floor === 0 && needle === "" && sessions?.length > 0 && results.current) {
-            setFloor(results.current.offsetHeight);
+            setFloor(results.current.scrollHeight);
         }
     }, [sessions]);
     // Straight to the search where there are keys to type it with.
@@ -103,7 +116,12 @@ export function PiSessionsSheet() {
         }
     }, [any]);
 
-    return html`<${Sheet} title="Continue a Pi session" onClose=${closeSheet}>
+    return html`<${Sheet}
+        title="Continue a Pi session"
+        onClose=${closeSheet}
+        wide=${true}
+        size=${any === false ? "form" : "wide"}
+    >
         <p class="muted small">
             Terminal sessions on this computer. Continuing creates a new session without modifying the original file.
         </p>
@@ -125,7 +143,7 @@ export function PiSessionsSheet() {
         <div
             class="pi-results"
             ref=${results}
-            style=${floor > 0 ? `min-height:${floor}px` : ""}
+            style=${needle && floor > 0 ? `flex-basis:${floor}px` : ""}
         >
             ${folders.map(([cwd, list]) => {
                 const { name, parent } = folderParts(cwd, home);
@@ -137,7 +155,14 @@ export function PiSessionsSheet() {
                         ${parent && html`<span class="pi-folder-parent">${parent}</span>`}
                     </div>
                     <div class="pi-folder-list">
-                        ${list.map((session) => html`<${SessionRow} key=${session.path} session=${session} />`)}
+                        ${list.map(
+                            (session) => html`<${SessionRow}
+                                key=${session.path}
+                                session=${session}
+                                current=${session === preview}
+                                choose=${choose}
+                            />`,
+                        )}
                     </div>
                 </section>`;
             })}
@@ -148,11 +173,28 @@ export function PiSessionsSheet() {
                 html`<p class="muted">No session matches “${needle}”.</p>`
             }
         </div>
+        ${
+            preview &&
+            html`<section
+                class="pi-preview"
+                key=${preview.path}
+                aria-label="Session preview"
+                tabindex="0"
+            >
+                <${PiPreview} path=${preview.path} />
+            </section>`
+        }
     <//>`;
 }
 
 /** One of Pi's sessions: where it worked and with what, its last messages, and continuing it here. */
 export function PiSessionSheet({ path }) {
+    return html`<${Sheet} title="Pi session" onClose=${closeSheet} wide=${true} size="form">
+        <${PiPreview} path=${path} />
+    <//>`;
+}
+
+function PiPreview({ path }) {
     const home = store.state.server?.home;
     const [info, setInfo] = useState(null);
     const [problem, setProblem] = useState(null);
@@ -194,17 +236,12 @@ export function PiSessionSheet({ path }) {
     };
 
     if (info === null) {
-        return html`<${Sheet} title="Pi session" onClose=${closeSheet}>
-            ${
-                problem === null
-                    ? html`<${Loader} label="Reading the session" />`
-                    : html`<div class="error-box small">${problem}</div>`
-            }
-        <//>`;
+        return problem === null
+            ? html`<${Loader} label="Reading the session" />`
+            : html`<div class="error-box small">${problem}</div>`;
     }
 
-    return html`<${Sheet} title="Pi session" onClose=${closeSheet}>
-        <h3 class="pi-title">${info.title}</h3>
+    return html`<h3 class="pi-title">${info.title}</h3>
         <dl class="pi-facts">
             <div>
                 <dt>Folder</dt>
@@ -257,6 +294,5 @@ export function PiSessionSheet({ path }) {
             <p class="muted small">
                 Imports history without re-running tools or modifying the original file.
             </p>
-        </div>
-    <//>`;
+        </div>`;
 }

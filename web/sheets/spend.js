@@ -77,6 +77,11 @@ function SpendLimit({ budget, editable, save, label }) {
         <button class="icon-button" aria-label="Cancel" onClick=${() => setDraft(null)}>
             <${Icon} name="close" size=${16} />
         </button>
+        ${
+            draft.trim() !== "" &&
+            !(Number(draft) > 0) &&
+            html`<span class="warn small" role="status">More than $0</span>`
+        }
     </span>`;
 }
 
@@ -244,7 +249,7 @@ export function SpendSheet() {
     const save = (target) => async (budget) => setData(await api("spend", { ...target, budget }));
     const peopleMax = largest(data?.people ?? []);
 
-    return html`<${Sheet} title="Spend" onClose=${closeSheet} wide=${true}>
+    return html`<${Sheet} title="Spend" onClose=${closeSheet} wide=${true} size="list">
         ${
             error &&
             html`<div class="error-box small">

@@ -1,6 +1,8 @@
 // Hush's browser module: the mic's recognizer (`pocket.dictation`) once Hush is set up, and the owner's Hush sheet to
 // set it up. The recognizer records the microphone in this tab and streams it to the server's speech engine; the
 // words come back as results, as the browser's own speech recognition gives them. Nothing is stored in the browser.
+import { Confirm } from "/model-confirm.js";
+
 export const pocketApi = 2;
 
 /** About this much audio goes in one request, and at most one request is on its way at a time. */
@@ -332,7 +334,7 @@ class HushRecognition {
 // the space at a line break.
 /** What the setup sheet says Hush does. */
 const SETUP_ABOUT =
-    "Runs dictation locally on this server; audio stays in memory with no network use after setup.";
+    "Runs dictation locally on this server. English only for now. Audio stays in memory with no network use after setup.";
 
 /** The setup sheet's credits and licences. */
 const SETUP_CREDITS =
@@ -340,6 +342,9 @@ const SETUP_CREDITS =
 /** The Accurate tier's credits: NVIDIA's model, under CC-BY-4.0, which asks for this attribution. */
 const ACCURATE_CREDITS =
     "Parakeet TDT 0.6B v2 by NVIDIA Corporation (CC-BY-4.0, huggingface.co/nvidia/parakeet-tdt-0.6b-v2; 4-bit quantized from istupakov/parakeet-tdt-0.6b-v2-onnx; NVIDIA does not endorse Pi Pocket) and Silero VAD (MIT) via ONNX Runtime (~344 MB, SHA-256 verified).";
+
+const REMOVE_WORDS =
+    "This deletes the Hush engine and all installed models (Lite and Accurate) from this server. No one can use Hush until you download a model again.";
 
 export default function setup(pocket) {
     const { html, useEffect, useState } = pocket;
@@ -387,6 +392,7 @@ export default function setup(pocket) {
     function Setup() {
         const [shown, setShown] = useState(status);
         const [error, setError] = useState(null);
+        const [removing, setRemoving] = useState(null);
 
         useEffect(() => {
             listeners.add(setShown);
@@ -396,7 +402,8 @@ export default function setup(pocket) {
 
         const act = (method) => {
             setError(null);
-            pocket
+
+            return pocket
                 .api("setup", method === "POST" ? {} : undefined, { method })
                 .then(apply, (failure) => setError(failure.message));
         };
@@ -406,6 +413,8 @@ export default function setup(pocket) {
         }
 
         const { state, detail, updateAvailable, latestVersion, updateError } = shown;
+        const asking = removing === shown;
+        const pending = removing === "pending";
 
         return html`<div class="hush-setup">
             <p>${SETUP_ABOUT}</p>
@@ -415,34 +424,62 @@ export default function setup(pocket) {
                     <div class=${`small ${state === "failed" ? "warn" : "muted"}`}>${detail}</div>
                 </div>
                 ${
-                    state === "installing"
-                        ? html`<${pocket.Loader} label="Setting up" />`
-                        : state === "missing" || state === "failed"
-                          ? html`<button class="button small primary" onClick=${() => act("POST")}>
-                                ${state === "failed" ? "Try again" : "Set up"}
-                            </button>`
-                          : state === "ready"
-                            ? html`<div class="hush-actions">
-                                  ${
-                                      updateAvailable &&
-                                      html`<button
-                                          class="button small primary"
-                                          onClick=${() => act("POST")}
-                                      >
-                                          ${
-                                              latestVersion
-                                                  ? `Update to v${latestVersion}`
-                                                  : "Update model"
-                                          }
-                                      </button>`
-                                  }
-                                  <button class="button small" onClick=${() => act("DELETE")}>
-                                      Remove
-                                  </button>
-                              </div>`
-                            : null
+                    state === "installing" || state === "missing" || state === "failed"
+                        ? html`<button
+                              class="button small primary"
+                              aria-disabled=${state === "installing"}
+                              onClick=${() => state !== "installing" && act("POST")}
+                          >
+                              ${
+                                  state === "installing"
+                                      ? "Setting up…"
+                                      : state === "failed"
+                                        ? "Try again"
+                                        : "Set up"
+                              }
+                          </button>`
+                        : state === "ready"
+                          ? html`<div class="hush-actions">
+                                ${
+                                    updateAvailable &&
+                                    html`<button
+                                        class="button small primary"
+                                        disabled=${asking || pending}
+                                        onClick=${() => act("POST")}
+                                    >
+                                        ${
+                                            latestVersion
+                                                ? `Update to v${latestVersion}`
+                                                : "Update model"
+                                        }
+                                    </button>`
+                                }
+                                <button
+                                    type="button"
+                                    class="button small"
+                                    disabled=${pending}
+                                    aria-expanded=${asking}
+                                    onClick=${() => setRemoving(asking ? null : shown)}
+                                >
+                                    Remove
+                                </button>
+                            </div>`
+                          : null
                 }
             </div>
+            ${
+                asking &&
+                html`<${Confirm}
+                    title="Remove Hush's models?"
+                    text=${REMOVE_WORDS}
+                    yes="Remove"
+                    onNo=${() => setRemoving(null)}
+                    onYes=${() => {
+                        setRemoving("pending");
+                        act("DELETE").finally(() => setRemoving(null));
+                    }}
+                />`
+            }
             ${
                 (error || updateError) &&
                 html`<div class="error-box small">${error || `Update failed: ${updateError}`}</div>`
@@ -453,14 +490,15 @@ export default function setup(pocket) {
                     This version of Pi Pocket cannot give the mic to Hush.
                 </div>`
             }
-            <p class="muted small">
-                ${shown.tier === "accurate" ? ACCURATE_CREDITS : SETUP_CREDITS}
-            </p>
+            <details class="models-credit">
+                <summary>Credits and licence</summary>
+                <p class="muted">${shown.tier === "accurate" ? ACCURATE_CREDITS : SETUP_CREDITS}</p>
+            </details>
         </div>`;
     }
 
     pocket.style("style.css");
-    pocket.sheet({ id: "setup", title: "Hush", component: Setup });
+    pocket.sheet({ id: "setup", title: "Hush", component: Setup, size: "form" });
     pocket.menu({
         id: "hush",
         label: "Hush dictation",
