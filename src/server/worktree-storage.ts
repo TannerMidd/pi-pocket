@@ -15,6 +15,7 @@ import {
     lstatSync,
     readSync,
     realpathSync,
+    type Stats,
     type StatFsOptions,
     statfsSync,
 } from "node:fs";
@@ -214,6 +215,8 @@ export type EstimateWorktreeOptions = {
     maxModifiedFiles?: number;
     timeoutMs?: number;
     signal?: AbortSignal;
+    /** Optional injectable `lstat` for deterministic I/O failure testing. */
+    lstat?: (target: string) => Promise<Stats>;
 };
 
 export type PreviewWorktreeInput = {
@@ -729,6 +732,7 @@ export function verifyExternalWorktreeRoot(
         marker === undefined ||
         marker.profileId !== profileTagForDataDir(canonicalDataDir) ||
         marker.dataPath !== canonicalDataDir ||
+        marker.kind !== record.kind ||
         !timingSafeHexEqual(marker.token, record.token)
     ) {
         return {
@@ -1796,9 +1800,31 @@ async function streamTrackedCheckoutBytes(params: {
     });
 }
 
+function isMissingEntryError(error: unknown): boolean {
+    const code = (error as NodeJS.ErrnoException | undefined)?.code;
+
+    return code === "ENOENT" || code === "ENOTDIR";
+}
+
+async function lstatIfPresent(
+    target: string,
+    lstatFn: (path: string) => Promise<Stats>,
+): Promise<Stats | undefined> {
+    try {
+        return await lstatFn(target);
+    } catch (error) {
+        if (isMissingEntryError(error)) {
+            return undefined;
+        }
+
+        throw error;
+    }
+}
+
 async function estimateIncludeBytes(
     sourceTop: string,
     allocUnit: number,
+    lstatFn: (path: string) => Promise<Stats>,
     signal?: AbortSignal,
 ): Promise<number> {
     const manifest = join(sourceTop, ".worktreeinclude");
@@ -1817,16 +1843,28 @@ async function estimateIncludeBytes(
         const { bytesRead } = await handle.read(buf, 0, info.size, 0);
 
         raw = buf.subarray(0, bytesRead).toString("utf8");
-    } catch {
-        return 0;
+    } catch (error) {
+        const code = (error as NodeJS.ErrnoException | undefined)?.code;
+
+        if (code === "ENOENT" || code === "ENOTDIR" || code === "ELOOP" || code === "EISDIR") {
+            return 0;
+        }
+
+        throw error;
     } finally {
         await handle?.close().catch(() => undefined);
     }
 
-    const realRoot = realStrict(sourceTop, (p) => realpathSync.native(p));
+    let realRoot: string;
 
-    if (realRoot === undefined) {
-        return 0;
+    try {
+        realRoot = realpathSync.native(sourceTop);
+    } catch (error) {
+        if (isMissingEntryError(error)) {
+            return 0;
+        }
+
+        throw error;
     }
 
     let rawCopied = 0;
@@ -1863,17 +1901,29 @@ async function estimateIncludeBytes(
             continue;
         }
 
-        const entry = await lstat(from).catch(() => undefined);
+        const entry = await lstatIfPresent(from, lstatFn);
 
         if (entry === undefined || !entry.isFile()) {
             continue;
         }
 
-        const resolvedFrom = realStrict(from, (p) => realpathSync.native(p));
+        let resolvedFrom: string;
+
+        try {
+            resolvedFrom = realpathSync.native(from);
+        } catch (error) {
+            const code = (error as NodeJS.ErrnoException | undefined)?.code;
+
+            if (code === "ENOENT" || code === "ENOTDIR" || code === "ELOOP") {
+                continue;
+            }
+
+            throw error;
+        }
 
         if (
-            resolvedFrom === undefined ||
-            (resolvedFrom !== realRoot && !isSameOrInside(realRoot, resolvedFrom, process.platform))
+            resolvedFrom !== realRoot &&
+            !isSameOrInside(realRoot, resolvedFrom, process.platform)
         ) {
             continue;
         }
@@ -1900,6 +1950,7 @@ export async function estimateWorktreeBytes(
     const maxModifiedFiles = options.maxModifiedFiles ?? MAX_ESTIMATE_MODIFIED_FILES;
     const timeoutMs = options.timeoutMs ?? DEFAULT_ESTIMATE_TIMEOUT_MS;
     const signal = options.signal;
+    const lstatFn = options.lstat ?? ((target: string) => lstat(target));
 
     if (signal?.aborted) {
         throw new Error("Worktree capacity estimate was aborted.");
@@ -1916,7 +1967,7 @@ export async function estimateWorktreeBytes(
             timeoutMs,
             signal,
         }),
-        estimateIncludeBytes(project.sourceTop, allocUnit, signal),
+        estimateIncludeBytes(project.sourceTop, allocUnit, lstatFn, signal),
     ]);
 
     const modifiedList = modifiedRaw.split("\0").filter((entry) => entry !== "");
@@ -1951,7 +2002,7 @@ export async function estimateWorktreeBytes(
             throw new Error("Worktree capacity estimate was aborted.");
         }
 
-        const stats = await lstat(join(project.sourceTop, relPath)).catch(() => undefined);
+        const stats = await lstatIfPresent(join(project.sourceTop, relPath), lstatFn);
 
         if (stats === undefined || !stats.isFile()) {
             continue;
@@ -1974,7 +2025,7 @@ export async function estimateWorktreeBytes(
             throw new Error("Worktree capacity estimate was aborted.");
         }
 
-        const stats = await lstat(join(project.sourceTop, relPath)).catch(() => undefined);
+        const stats = await lstatIfPresent(join(project.sourceTop, relPath), lstatFn);
 
         if (stats === undefined || !stats.isFile()) {
             continue;

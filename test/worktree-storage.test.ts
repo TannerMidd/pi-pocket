@@ -12,8 +12,10 @@ import {
     renameSync,
     rmSync,
     symlinkSync,
+    unlinkSync,
     writeFileSync,
 } from "node:fs";
+import { lstat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -956,5 +958,58 @@ test("remote workspaces, non-git folders, and repos without commits return expli
         } finally {
             chmodSync(lockedParent, 0o755);
         }
+    }
+});
+
+test("estimateWorktreeBytes propagates lstat EIO on modified, untracked, and include files while preserving deleted tracked files", async (t) => {
+    const sandbox = makeTempDir(t, tmpdir(), "pp-wt-eio-");
+    const dataDir = join(sandbox, "data");
+
+    mkdirSync(join(dataDir, "worktrees"), { recursive: true });
+    const repo = initRepo(join(sandbox, "repo"), {
+        "a.bin": Buffer.alloc(64 * 1024, 1),
+        "b.bin": Buffer.alloc(4 * 1024, 2),
+        "deleted.txt": "gone later\n",
+        ".gitignore": "env.local\n",
+        ".worktreeinclude": "env.local\n",
+    });
+
+    writeFileSync(join(repo, "b.bin"), Buffer.alloc(64 * 1024, 3));
+    writeFileSync(join(repo, "untracked.bin"), Buffer.alloc(64 * 1024, 4));
+    writeFileSync(join(repo, "env.local"), Buffer.alloc(32 * 1024, 5));
+    unlinkSync(join(repo, "deleted.txt"));
+
+    // Baseline succeeds with deleted tracked file ignored cleanly.
+    const okPreview = await previewWorktreePlacement({
+        cwd: repo,
+        dataDir,
+        fsOps: makeFakeSpaceFs(2 * 1024 * 1024 * 1024),
+    });
+
+    assert.equal(okPreview.ok, true);
+    assert.equal(okPreview.status, "ready");
+    assert.ok(okPreview.space!.breakdown.modifiedBytes > 0);
+    assert.ok(okPreview.space!.breakdown.untrackedBytes > 0);
+    assert.ok(okPreview.space!.breakdown.includeBytes > 0);
+
+    const eioFor = (name: string) => async (target: string) => {
+        if (target.endsWith(name)) {
+            throw Object.assign(new Error(`EIO: i/o error, lstat '${target}'`), { code: "EIO" });
+        }
+
+        return lstat(target);
+    };
+
+    for (const failingFile of ["b.bin", "untracked.bin", "env.local"]) {
+        const blocked = await previewWorktreePlacement({
+            cwd: repo,
+            dataDir,
+            fsOps: makeFakeSpaceFs(2 * 1024 * 1024 * 1024),
+            estimateOptions: { lstat: eioFor(failingFile) },
+        });
+
+        assert.equal(blocked.ok, false, `expected EIO on ${failingFile} to block`);
+        assert.equal(blocked.status, "blocked");
+        assert.equal(blocked.code, "estimate-failed");
     }
 });

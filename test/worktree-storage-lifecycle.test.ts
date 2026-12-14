@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import {
+    chmodSync,
     existsSync,
     lstatSync,
     mkdirSync,
@@ -21,6 +22,7 @@ import { ManagedStorage } from "../src/server/managed-storage.ts";
 import {
     externalWorktreeRootName,
     pendingWorktreeStem,
+    previewWorktreePlacement,
     WORKTREE_ROOT_MARKER,
     WORKTREE_ROOT_REGISTRY,
 } from "../src/server/worktree-storage.ts";
@@ -130,7 +132,7 @@ test("ManagedStorage registers external roots, isolates v1/v2 proofs, defers mis
     const extStatus = offline.worktreeRoots().find((r) => r.path === rootPath);
 
     assert.equal(extStatus?.state, "unavailable");
-    assert.throws(() => offline.worktreeFolder(child), /expected/);
+    assert.throws(() => offline.worktreeFolder(child), /unavailable|offline|expected/i);
     assert.throws(
         () => offline.ensureExternalWorktreeRoot({ rootPath, kind: "project-volume" }),
         /not present|unavailable|changed/i,
@@ -454,4 +456,89 @@ test("filePolicy hides external root markers, registry, and adjacent checkouts o
 
     assert.equal(guestPolicy.allow(join(extRoot, WORKTREE_ROOT_MARKER)), false);
     assert.equal(guestPolicy.allow(join(dataDir, WORKTREE_ROOT_REGISTRY)), false);
+});
+
+test("ManagedStorage revalidates marker removal live, reconciles returning offline roots with preview, and isolates live per-root I/O errors", async (t) => {
+    const profileBase = makeTempDir(t, tmpdir(), "pp-ms-reval-");
+    const extParentA = makeTempDir(t, separateDeviceParent(), "pp-ms-reval-a-");
+    const extParentB = makeTempDir(t, separateDeviceParent(), "pp-ms-reval-b-");
+    const dataDir = join(profileBase, "data");
+
+    mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+    const repo = initRepo(join(extParentA, "repo"));
+    const storage1 = new ManagedStorage(dataDir);
+    const rootA = join(extParentA, externalWorktreeRootName(storage1.canonicalDataDir));
+    const rootB = join(extParentB, externalWorktreeRootName(storage1.canonicalDataDir));
+
+    storage1.ensureExternalWorktreeRoot({ rootPath: rootA, kind: "project-volume" });
+    storage1.ensureExternalWorktreeRoot({ rootPath: rootB, kind: "override" });
+
+    const wtA = join(rootA, "wt-a");
+
+    mkdirSync(wtA, { mode: 0o700 });
+    storage1.recordWorktree(wtA);
+    const oldProof = storage1.captureWorktree(wtA);
+
+    assert.equal(oldProof.state, "verified");
+
+    // 1. Missing-on-reopen -> restored-before-restart: preview and ManagedStorage agree once exact root returns.
+    const aside = `${rootA}.offline`;
+
+    renameSync(rootA, aside);
+    const storage2 = new ManagedStorage(dataDir);
+
+    assert.equal(storage2.worktreeRootState(wtA)?.state, "unavailable");
+    renameSync(aside, rootA);
+    const previewReturned = await previewWorktreePlacement({
+        cwd: repo,
+        dataDir,
+        registry: storage2.worktreeRootRegistry(),
+    });
+
+    assert.equal(previewReturned.status, "ready");
+    assert.equal(storage2.worktreeRootState(wtA)?.state, "verified");
+    assert.equal(
+        storage2.ensureExternalWorktreeRoot({ rootPath: rootA, kind: "project-volume" }),
+        rootA,
+    );
+    assert.equal(storage2.worktreeFolder(wtA), wtA);
+    assert.equal(storage2.verifiedWorktreeFolder(wtA, oldProof), wtA);
+    assert.equal(storage2.captureWorktree(wtA).state, "verified");
+
+    // 2. Removing the marker AFTER open denies all point-of-use operations immediately.
+    const markerPath = join(rootA, WORKTREE_ROOT_MARKER);
+
+    renameSync(markerPath, `${markerPath}.bak`);
+    assert.equal(storage2.worktreeRootState(wtA)?.state, "untrusted");
+    assert.equal(storage2.worktreeRoots().find((r) => r.path === rootB)?.state, "verified");
+    assert.throws(() => storage2.worktreeFolder(wtA));
+    assert.throws(() => storage2.verifiedWorktreeFolder(wtA, oldProof));
+    assert.throws(() =>
+        storage2.ensureExternalWorktreeRoot({ rootPath: rootA, kind: "project-volume" }),
+    );
+    assert.throws(() => storage2.recordWorktree(join(rootA, "wt-new")));
+    assert.equal(storage2.captureWorktree(wtA).state, "changed");
+    renameSync(`${markerPath}.bak`, markerPath);
+
+    // 3. Live non-ENOENT inspection error (EACCES) on rootA is isolated in worktreeRoots()/worktreeRootState().
+    if (
+        process.platform !== "win32" &&
+        typeof process.getuid === "function" &&
+        process.getuid() !== 0
+    ) {
+        chmodSync(extParentA, 0o000);
+
+        try {
+            const roots = storage2.worktreeRoots();
+
+            assert.equal(roots.find((r) => r.kind === "data-dir")?.state, "verified");
+            assert.equal(roots.find((r) => r.path === rootA)?.state, "untrusted");
+            assert.equal(roots.find((r) => r.path === rootB)?.state, "verified");
+            assert.equal(storage2.worktreeRootState(wtA)?.state, "untrusted");
+            assert.throws(() => storage2.worktreeFolder(wtA));
+            assert.throws(() => storage2.verifiedWorktreeFolder(wtA, oldProof));
+        } finally {
+            chmodSync(extParentA, 0o700);
+        }
+    }
 });
