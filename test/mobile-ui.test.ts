@@ -351,6 +351,65 @@ test("clearing a Changes filter restores the file and its reading offset", real,
     await reach({ files: false, layers: 0 }, "back to the session");
 });
 
+test("Changes keeps the reading line on wrap, split and rotation", real, async () => {
+    const cwd = mkdtempSync(join(work, "reflow-"));
+    const text = "Follow the path from the dry dock to the old ferry landing. ".repeat(3);
+
+    execFileSync("git", ["init", "-q"], { cwd });
+    writeFileSync(
+        join(cwd, "harbor.md"),
+        Array.from({ length: 100 }, (_, i) => `${i}. ${text}\n`).join(""),
+    );
+
+    const id = await newSession(app, cwd);
+    const read = `
+        const file = document.querySelector('.dr-file');
+        const box = file.closest('.files-body');
+        const line = file.querySelector('.dv-go[data-n="60"]');
+        const offset = () => Math.round(line.closest('tr').getBoundingClientRect().top -
+            box.getBoundingClientRect().top - file.querySelector('.dv-head').offsetHeight);
+        const settle = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    `;
+
+    const check = async () => {
+        const top = Number(await page.evaluate(`${read} await settle(); return offset()`));
+
+        assert.ok(Math.abs(top - 3) <= 2, `line 60 at ${top}`);
+    };
+
+    await fresh();
+    await goTo(id);
+    await reach({ path: `/s/${id}` }, "the review session");
+    await page.evaluate(`(await import("/files-panel.js")).setFilesOpen(true, "changes")`);
+    assert.ok(await page.waitFor({ selector: '.dr .dv-go[data-n="60"]' }));
+    await page.evaluate(`${read}
+        await document.fonts.ready;
+        await settle();
+        box.scrollTop += offset() - 3;
+        line.focus({ preventScroll: true });
+        await settle();
+    `);
+    await page.press("w");
+    await check();
+    await page.press("w");
+    await page.press("s");
+    assert.ok(await page.waitFor({ selector: ".dr .dv-table.split" }));
+    assert.equal(await page.evaluate("return document.activeElement.dataset.n"), "60");
+    await check();
+    await page.press("s");
+    await page.press("s");
+    await page.setViewport({ ...VIEWPORTS.mobile, width: 844, height: 390 });
+    await check();
+    await page.type({ selector: ".dr-filter" }, "absent");
+    assert.ok(await page.waitFor({ selector: ".dr [role=status]" }));
+    await page.setViewport(VIEWPORTS.mobile);
+    await page.press("Escape");
+    assert.ok(await page.waitFor({ selector: '.dr .dv-go[data-n="60"]' }));
+    await check();
+    await back();
+    await reach({ files: false, layers: 0 }, "back to the session");
+});
+
 test("Alt+E sends typing to Go to file and returns to the selected draft", real, async () => {
     const id = await newSession(app);
     const draft = "Compare these steps";

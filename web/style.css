@@ -20289,6 +20289,11 @@ textarea.notes {
     width: var(--dv-n);
 }
 
+/* Even a 1ms gutter transition makes Changes measure the reading line before the code wraps. */
+:root[data-motion="reduced"] .dr .dv-col-n {
+    transition-property: none;
+}
+
 .dv-n {
     padding: 0 8px 0 0;
     text-align: right;
