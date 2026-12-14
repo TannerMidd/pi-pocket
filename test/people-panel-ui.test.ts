@@ -99,6 +99,19 @@ test("People panel: a hidden page leaves chat unread, and access asks first", as
     await app.collab.postChat(id, mara, { text: "Live now.", requestId: "m4" });
     await ready(`window.pocketStore.state.chat.at(-1).text === "Live now."`);
     assert.equal(await value(`document.querySelectorAll(".chat-fresh").length`), "1");
+
+    // Leaving chat and returning without a fresh snapshot must not replay earlier messages,
+    // and the very first real live delta after returning must still animate as new.
+    await page.evaluate(`(await import("/store.js")).closePeople()`);
+    await ready(`!document.querySelector('[data-part="people-panel"] .chat-log')`);
+    await app.collab.postChat(id, mara, { text: "While chat closed.", requestId: "m4b" });
+    await ready(`window.pocketStore.state.chat.at(-1).text === "While chat closed."`);
+    await page.evaluate(`(await import("/store.js")).openSheet({ type: "chat" })`);
+    await ready(`document.querySelectorAll(".chat-text").length >= 5`);
+    assert.equal(await value(`document.querySelectorAll(".chat-fresh").length`), "0");
+    await app.collab.postChat(id, mara, { text: "Live after reopen.", requestId: "m4c" });
+    await ready(`window.pocketStore.state.chat.at(-1).text === "Live after reopen."`);
+    assert.equal(await value(`document.querySelectorAll(".chat-fresh").length`), "1");
     assert.equal(
         await value(`!!document.querySelector(".people-tabs-row .tabs .slide-x")`),
         "true",
