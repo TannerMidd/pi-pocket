@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { personStorage } from "../person-storage.js";
 import { api, attempt, closeSheet, store } from "../store.js";
-import { html, Icon, Loader, Sheet } from "../ui.js";
+import { Collapse, html, Icon, Loader, Sheet } from "../ui.js";
 
 const money = (amount) => `$${amount.toFixed(2)}`;
 const largest = (rows) => rows.reduce((max, row) => Math.max(max, row.spent), 1);
@@ -157,10 +157,9 @@ function TeamSpend({ team, budget, budgets, max, owner, save }) {
                 label=${`Change team limit for ${title}`}
             />
         </div>
-        <div id=${id} class="spend-team-members" hidden=${!open}>
-            ${
-                open &&
-                team.members.map(
+        <${Collapse} open=${open} ms=${160} animateOnMount=${false}>
+            <div id=${id} class="spend-team-members">
+                ${team.members.map(
                     (member) => html`<${SessionRow}
                         key=${member.id}
                         session=${member}
@@ -170,9 +169,9 @@ function TeamSpend({ team, budget, budgets, max, owner, save }) {
                         owner=${owner}
                         save=${save}
                     />`,
-                )
-            }
-        </div>
+                )}
+            </div>
+        <//>
     </section>`;
 }
 

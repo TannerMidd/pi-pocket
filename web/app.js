@@ -88,7 +88,7 @@ import {
     viewSynced,
     workspaceOrder,
 } from "./store.js";
-import { prefs, setPrefs, startTheme, thinkingName, toggleThinking } from "./theme.js";
+import { motionLevel, prefs, setPrefs, startTheme, thinkingName, toggleThinking } from "./theme.js";
 import { Transcript } from "./transcript.js";
 import { useOpeningAsk } from "./transcript-approvals.js";
 import {
@@ -385,7 +385,17 @@ const NOTICE_SIGNS = {
     warning: { word: "Warning", path: "M12 4l9 16H3zM12 10v4M12 17v.01" },
 };
 
-function Notice({ notice, leaving, queued, visible, more, hold }) {
+function Notice({
+    notice,
+    leaving,
+    replacing = false,
+    promoted = false,
+    below = false,
+    queued,
+    visible,
+    more,
+    hold,
+}) {
     const ref = useRef(null);
     const [pointed, setPointed] = useState(false);
     const [focused, setFocused] = useState(false);
@@ -413,19 +423,22 @@ function Notice({ notice, leaving, queued, visible, more, hold }) {
     }, [visible, queued, held, leaving]);
 
     useDragToClose(ref, {
-        dir: "up",
+        dir: below ? "down" : "up",
         onClose: () => dismiss(notice.id),
-        enabled: BOTTOM_SHEETS.matches,
+        enabled: true,
         // It fades as it goes, not the stack behind it.
         scrim: ref,
     });
 
     return html`<button
         ref=${ref}
-        class=${`notice ${notice.level} ${notice.action ? "acts" : ""} ${held ? "held" : ""} ${leaving ? "leaving" : ""}`}
+        class=${`notice ${notice.level} ${notice.action ? "acts" : ""} ${held ? "held" : ""} ${leaving ? "leaving" : ""} ${replacing ? "replacing" : ""}`}
         data-part="notice"
+        data-promoted=${promoted ? "true" : undefined}
         hidden=${queued}
         disabled=${leaving}
+        inert=${leaving || undefined}
+        aria-hidden=${leaving ? "true" : undefined}
         style=${`--life:${notice.life}ms`}
         onPointerEnter=${() => setPointed(true)}
         onPointerLeave=${() => setPointed(false)}
@@ -433,6 +446,10 @@ function Notice({ notice, leaving, queued, visible, more, hold }) {
         onFocus=${() => setFocused(true)}
         onBlur=${() => setFocused(false)}
         onClick=${() => {
+            if (leaving) {
+                return;
+            }
+
             dismiss(notice.id);
             notice.action?.();
         }}
@@ -460,12 +477,58 @@ function Notices() {
     const ref = useRef(null);
     const [held, hold] = useState(null);
     const [shown, show] = useState(null);
+    const [below, setBelow] = useState(false);
     // An Undo comes first, but never replace a button under a pointer or keyboard focus.
     const next = notices.includes(held)
         ? held
         : (notices.find((notice) => notice.label) ?? notices[0]);
     const [front, leaving] = usePresence(next ?? null, 160);
     const visible = shown === front;
+    const prevFront = useRef(front);
+    const swapTimer = useRef(0);
+    const [swap, setSwap] = useState(null);
+    const reduced = motionLevel() === "reduced";
+
+    // When a front notice departs with another queued behind it, keep its exact DOM node leaving
+    // in place for 160ms so tap, timeout, and touch-swipe exits stay continuous as the next promotes.
+    const prev = prevFront.current;
+    let activeSwap = reduced ? null : swap;
+
+    if (
+        !reduced &&
+        prev &&
+        front &&
+        !leaving &&
+        prev.id !== front.id &&
+        !notices.some((each) => each.id === prev.id)
+    ) {
+        activeSwap = { leaving: prev, promotedId: front.id };
+    } else if (
+        activeSwap &&
+        (!front || leaving || notices.some((each) => each.id === activeSwap.leaving.id))
+    ) {
+        activeSwap = null;
+    }
+
+    prevFront.current = leaving ? null : front;
+
+    useEffect(() => {
+        if (activeSwap === swap) {
+            return;
+        }
+
+        clearTimeout(swapTimer.current);
+        swapTimer.current = 0;
+        setSwap(activeSwap);
+
+        if (activeSwap) {
+            swapTimer.current = setTimeout(() => {
+                swapTimer.current = 0;
+                setSwap(null);
+            }, 160);
+        }
+    }, [activeSwap, swap]);
+    useEffect(() => () => clearTimeout(swapTimer.current), []);
 
     useLayoutEffect(() => {
         const row = ref.current;
@@ -489,8 +552,10 @@ function Notices() {
 
             // offsetTop is where the sheet will rest, even while it is sliding in.
             const above = (modal?.offsetTop ?? 0) + top;
+            const isBelow = Boolean(modal && above < row.offsetHeight + 8);
 
-            row.toggleAttribute("data-below", Boolean(modal && above < row.offsetHeight + 8));
+            row.toggleAttribute("data-below", isBelow);
+            setBelow(isBelow);
 
             const box = row.getBoundingClientRect();
             const clear = !modal || box.bottom <= above || box.top >= above + modal.offsetHeight;
@@ -525,24 +590,33 @@ function Notices() {
         return null;
     }
 
+    const items = [
+        ...(activeSwap ? [{ notice: activeSwap.leaving, replacing: true }] : []),
+        ...(leaving ? [front] : notices).map((notice) => ({ notice, replacing: false })),
+    ];
+
     return html`<div
         ref=${ref}
         class="notices"
         data-waiting=${!visible || undefined}
+        data-stacked=${(!leaving && notices.length > 1) || undefined}
         data-part="notices"
         role="status"
         aria-live="polite"
     >
-        ${(leaving ? [front] : notices).map(
-            (notice) =>
+        ${items.map(
+            ({ notice, replacing }) =>
                 html`<${Notice}
                     key=${notice.id}
                     notice=${notice}
                     hold=${hold}
-                    more=${notices.length - 1}
-                    queued=${notice !== front}
+                    more=${replacing ? notices.length : notices.length - 1}
+                    below=${below}
+                    promoted=${!replacing && activeSwap?.promotedId === notice.id}
+                    queued=${!replacing && notice !== front}
                     visible=${visible}
-                    leaving=${leaving}
+                    leaving=${replacing || leaving}
+                    replacing=${replacing}
                 />`,
         )}
     </div>`;
