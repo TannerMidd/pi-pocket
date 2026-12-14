@@ -255,7 +255,15 @@ test("a file and a quote share the landscape row without covering Back or Send",
 test("a failed upload stays reachable and retry keeps the draft in focus", real, async () => {
     await withComposer(async (page) => {
         await page.setViewport({ width: 390, height: 350, scale: 1, mobile: true });
+        await page.evaluate(`document.querySelector(".composer textarea").focus()`);
+        await page.type(
+            undefined,
+            "Line one\nLine two\nLine three\nThe bridge closes at four.\nWhich way?\n",
+        );
         await page.evaluate(`
+            const paste = new DataTransfer();
+            paste.setData("text/plain", "Platform times\\n".repeat(24));
+            document.activeElement.dispatchEvent(new ClipboardEvent("paste", { clipboardData: paste, bubbles: true }));
             const { actions } = await import("/store.js");
             const upload = actions.upload;
             actions.upload = async file => {
@@ -276,11 +284,19 @@ test("a failed upload stays reachable and retry keeps the draft in focus", real,
             const retry = document.querySelector(".chip-retry");
             const r = retry.getBoundingClientRect();
             const visible = retry.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+            const chip = retry.closest(".chip").getBoundingClientRect();
+            const list = retry.closest(".files").getBoundingClientRect();
+            const box = document.querySelector(".composer textarea");
+            const style = getComputedStyle(box);
+            const line = parseFloat(style.lineHeight);
+            const bridge = parseFloat(style.paddingTop) + 3 * line - box.scrollTop;
+            const caret = box.selectionStart === box.value.length && box.scrollHeight - box.scrollTop <= box.clientHeight + 1;
             retry.focus();
-            return visible;
+            return JSON.stringify([visible, chip.top > list.top && chip.bottom < list.bottom,
+                bridge >= -1 && bridge + line <= box.clientHeight, caret]);
         `);
 
-        assert.equal(shown, "true");
+        assert.deepEqual(JSON.parse(shown), [true, true, true, true]);
         await page.press("Enter");
         assert.ok(await page.waitFor({ selector: ".send-button.ready" }));
         assert.equal(

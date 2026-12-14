@@ -5171,19 +5171,19 @@ pre.diff .del {
         --file-row: clamp(36px, var(--compose-height) - 199px, 50px);
     }
 
-    /* Keep the file row inside a landscape keyboard's remaining space, even with a paste hint. */
+    /* Keep short attachment drafts on whole lines. Use the available space for
+     * text rather than extra padding around the controls. */
     .composer-wrap:has(> .composer-edit[data-tight] .files) {
         --spare: max(0px, var(--compose-height) - 280px);
     }
 
-    /* A short pane can keep Back and Send together. Use the same space for both
-     * previews in landscape, without shortening their touch targets. */
+    .composer-edit[data-tight] .composer:has(> .files),
     .composer-wrap:has(> .composer-edit[data-tight] .files + .quote-strips) {
         --spare: 0px;
     }
 
-    .composer-wrap:has(> .composer-edit[data-side-extras] .files + .quote-strips) {
-        --spare: max(0px, var(--compose-height) - 340px);
+    .composer-edit[data-side-extras]:has(> .command-hint.muted:not(.wraps) + .composer > .files) {
+        --hint-row: calc(1lh + 6px);
     }
 
     .composer-edit[data-side-extras]:has(.files + .quote-strips) {
@@ -5633,6 +5633,12 @@ pre.diff .del {
 
     .composer-edit[data-tight] .composer .files {
         max-height: var(--file-row);
+        padding-block: calc((var(--file-row) - var(--chip-size)) / 2);
+        scroll-snap-type: y mandatory;
+
+        & .chip {
+            scroll-snap-align: center;
+        }
     }
 
     .composer .files .chip {

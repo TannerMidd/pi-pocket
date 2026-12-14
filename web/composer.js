@@ -445,8 +445,7 @@ export function Composer({ focusOnOpen = true }) {
                 height &&
                 following &&
                 document.activeElement === element &&
-                element.selectionStart === element.value.length &&
-                !atEnd(element)
+                element.selectionStart === element.value.length
             ) {
                 element.scrollTop = element.scrollHeight;
             }
