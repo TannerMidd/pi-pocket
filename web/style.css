@@ -1903,6 +1903,10 @@ kbd {
     }
 }
 
+.changes-button .changes-dot {
+    display: none;
+}
+
 .changes-button .added,
 .changes-button .removed {
     font-family: var(--mono);

@@ -136,6 +136,7 @@ function ChangesButton() {
         aria-label=${`Changes: ${counted}${lines ? `, ${added} lines added and ${removed} removed` : ""}`}
         onClick=${() => setFilesOpen(true, "changes")}
     >
+        <span class="changes-dot" aria-hidden="true"></span>
         ${added > 0 && html`<span class="added">+${added}</span>`}
         ${removed > 0 && html`<span class="removed">−${removed}</span>`}
         <span class=${lines ? "changes-files" : ""}>
