@@ -552,11 +552,11 @@ export class SessionCommands {
             }
         };
 
-        if (options?.skipBackgroundCheck !== true) {
-            await assertNoLiveBackground();
-        }
-
         const cwd = await this.whileRemoving(worktree, async () => {
+            if (options?.skipBackgroundCheck !== true) {
+                await assertNoLiveBackground();
+            }
+
             const back = await sourceFolders(worktree);
             const moves = app
                 .conversationsOf(id)

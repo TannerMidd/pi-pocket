@@ -1695,6 +1695,9 @@ test("manual worktree paths protect live background tasks and revalidate in lock
             (f) => f.path === tree.path,
         )!;
 
+    const mover = await newSession(app, repo);
+    const release = Promise.withResolvers<void>();
+
     await archiveAndAge(id, 45);
 
     try {
@@ -1724,10 +1727,31 @@ test("manual worktree paths protect live background tasks and revalidate in lock
         assert.equal(checks, 2);
         assert.equal(existsSync(tree.path), true);
 
-        app.background.list = origList;
-        assert.equal((await app.sessionCleanup.cleanUp(ownerId, [id]))[0]!.done, true);
+        const paused = Promise.withResolvers<void>();
+
+        app.background.list = (async (conv: ConversationId) => {
+            if (Number(conv) === Number(id) && ++checks === 3) {
+                paused.resolve();
+                await release.promise;
+            }
+
+            return origList(conv);
+        }) as typeof app.background.list;
+
+        const removal = app.sessionCleanup.cleanUp(ownerId, [id]);
+
+        await paused.promise;
+        await assert.rejects(app.commands.createSession(owner(app), { cwd: tree.path }), {
+            status: 409,
+        });
+        await assert.rejects(app.commands.configure(mover, owner(app), { cwd: tree.path }), {
+            status: 409,
+        });
+        release.resolve();
+        assert.equal((await removal)[0]!.done, true);
         assert.equal(existsSync(tree.path), false);
     } finally {
+        release.resolve();
         app.background.list = origList;
         await app.background.stop(id, bg.id).catch(() => undefined);
         await app.commands.removeWorktree(id, owner(app), true).catch(() => undefined);
