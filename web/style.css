@@ -22482,6 +22482,23 @@ button.ft-row:active {
     overflow-wrap: anywhere;
 }
 
+/* Keep the bottom-anchored phone Find sheet from jumping vertically as queries toggle between matches and 0 results. */
+@media (max-width: 699px) and (min-height: 520px) {
+    .sheet[data-sheet="find"] {
+        min-height: min(60dvh, 460px);
+    }
+}
+
+.sheet[data-sheet="find"] > .sheet-body {
+    overflow: hidden;
+}
+
+.find-search {
+    flex: none;
+    gap: 6px;
+    padding: 0 6px 0 12px;
+}
+
 .find-input {
     width: 100%;
     min-height: 42px;
@@ -22492,18 +22509,144 @@ button.ft-row:active {
     min-height: 40px;
 }
 
+.find-search .find-input::-webkit-search-cancel-button,
+.find-search .find-input::-webkit-search-decoration {
+    -webkit-appearance: none;
+    appearance: none;
+}
+
+.find-clear {
+    width: 28px;
+    height: 28px;
+    border-radius: calc(var(--r-control) - 2px);
+}
+
 .find-count {
     color: var(--muted);
     font-size: 12px;
+    font-variant-numeric: tabular-nums;
     white-space: nowrap;
+    padding: 0 4px;
+}
+
+.find-steps {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    flex: none;
+    padding-left: 6px;
+}
+
+.find-steps::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: 50%;
+    width: 1px;
+    height: 16px;
+    transform: translateY(-50%);
+    background: var(--hair);
+}
+
+.find-step {
+    width: 28px;
+    height: 28px;
+    display: grid;
+    place-items: center;
+    border-radius: calc(var(--r-control) - 2px);
+    color: var(--muted);
+    transition:
+        background-color var(--t-hover) var(--ease-out),
+        color var(--t-hover) var(--ease-out);
+}
+
+.find-step-prev .icon {
+    transform: rotate(180deg);
+}
+
+.find-step:disabled {
+    opacity: 0.35;
+    cursor: default;
+}
+
+@media (hover: hover) {
+    .find-step:hover:not(:disabled) {
+        background: var(--hover);
+        color: var(--text);
+    }
+}
+
+@media (pointer: coarse) {
+    .find-clear,
+    .find-step {
+        width: 36px;
+        height: 36px;
+    }
+}
+
+@media (max-width: 360px) {
+    .find-search {
+        gap: 4px;
+        padding: 0 4px 0 10px;
+    }
+    .find-clear,
+    .find-step {
+        width: 32px;
+        height: 32px;
+    }
+}
+
+.find-note {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin: 0;
+}
+
+.find-empty {
+    flex: 1 1 auto;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: 20px 16px;
+    text-align: center;
+}
+
+.find-empty strong {
+    max-width: 100%;
+    color: var(--text);
+    font-size: 14px;
+    overflow-wrap: anywhere;
+}
+
+.find-empty p {
+    margin: 0;
+}
+
+.find-empty .button {
+    margin-top: 8px;
 }
 
 .sheet-body > .find-results {
-    flex-shrink: 1;
+    flex: 1 1 auto;
+    min-height: 0;
     display: flex;
     flex-direction: column;
     gap: 2px;
     overflow-y: auto;
+    overscroll-behavior-y: contain;
+    scroll-padding-block: 6px;
+    padding-inline-end: 4px;
+    margin-inline-end: -4px;
+}
+
+.find-results:empty {
+    display: none;
 }
 
 .find-results:not(:empty) {
@@ -22522,13 +22665,44 @@ button.ft-row:active {
     transition: background-color var(--t-hover) var(--ease-out);
 }
 
+.find-meta {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 0.5rem;
+    width: 100%;
+    min-width: 0;
+}
+
+.find-who {
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    min-width: 0;
+}
+
+.find-time {
+    flex: none;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
 @container dialog (min-width: 720px) {
     .sheet.dialog .find-result {
         grid-template-columns: 96px minmax(0, 1fr) auto;
-        min-height: 44px;
+        align-items: start;
+        min-height: 40px;
     }
     .find-result .find-meta {
         display: contents;
+    }
+    .sheet.dialog .find-who,
+    .sheet.dialog .find-time {
+        line-height: 1.45;
+        padding-top: 1px;
     }
     .find-time {
         grid-column: 3;
@@ -22555,13 +22729,9 @@ button.ft-row:active {
     }
 }
 
-.find-who {
-    font-size: 12px;
-    color: var(--muted);
-}
-
 .find-snippet {
     font-size: 13.5px;
+    line-height: 1.45;
     overflow-wrap: anywhere;
     display: -webkit-box;
     -webkit-line-clamp: 2;
@@ -22570,10 +22740,62 @@ button.ft-row:active {
 }
 
 .find-snippet mark {
-    padding: 0 2px;
+    padding: 0 3px;
     border-radius: var(--r-mark);
     background: var(--accent-soft);
     color: var(--accent);
+    font-weight: 500;
+}
+
+.find-result.on .find-snippet mark {
+    background: color-mix(in srgb, var(--accent) 28%, transparent);
+    color: var(--text);
+    font-weight: 600;
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 42%, transparent);
+}
+
+.find-foot {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    padding-top: 8px;
+    border-top: 1px solid var(--hair);
+    font-size: 11.5px;
+    color: var(--faint);
+}
+
+.find-foot span {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+}
+
+.find-foot kbd {
+    padding: 1px 5px;
+    border: 0;
+    color: inherit;
+    font-size: inherit;
+}
+
+@media (pointer: coarse), (max-height: 520px) {
+    .find-foot {
+        display: none;
+    }
+}
+
+@media (forced-colors: active) {
+    .find-result.on {
+        outline: 2px solid Highlight;
+        outline-offset: -2px;
+        box-shadow: none;
+    }
+    .find-snippet mark,
+    .find-result.on .find-snippet mark {
+        background: Mark;
+        color: MarkText;
+        box-shadow: none;
+    }
 }
 
 /* Ctrl+R: messages sent before. */
@@ -30683,18 +30905,6 @@ button.live-why.open {
     border-radius: var(--r-row);
     color: var(--text);
     background: var(--card);
-}
-
-.find-meta {
-    display: flex;
-    align-items: baseline;
-    justify-content: space-between;
-    gap: 0.5rem;
-    width: 100%;
-}
-
-.find-time {
-    flex: none;
 }
 
 .message-branching {

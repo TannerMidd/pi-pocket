@@ -47,8 +47,8 @@ function snippetAround(text, at, length, first = 0) {
     };
 }
 
-/** Last search query per session so reopening Find lets the reader jump again or type to replace. */
-const lastQueries = new Map();
+/** Last search query and chosen entry per session so reopening Find resumes where the reader left off. */
+const lastFinds = new Map();
 
 const clock = (at) => clockTime(new Date(fromServer(at)));
 
@@ -132,12 +132,28 @@ function speaker(entry) {
 export function FindSheet({ initial }) {
     const { view, conversationId } = store.state;
     const [query, setQuery] = useState(() =>
-        initial !== undefined && initial !== "" ? initial : (lastQueries.get(conversationId) ?? ""),
+        initial !== undefined && initial !== ""
+            ? initial
+            : (lastFinds.get(conversationId)?.query ?? ""),
     );
-    const [pick, setPick] = useState(0);
+    const [pickId, setPickId] = useState(() => {
+        const saved = lastFinds.get(conversationId);
+
+        if (!saved) {
+            return null;
+        }
+
+        if (initial !== undefined && initial !== "" && saved.query !== initial) {
+            return null;
+        }
+
+        return saved.entryId ?? null;
+    });
     // History before a compaction or a new context, page by page, oldest first; `done` once all of it (or as much as
     // is searched) is here.
     const [earlier, setEarlier] = useState({ entries: [], done: false, all: true });
+    // Delay the earlier-history spinner so short or already-loaded sessions never flash and shift layout on open.
+    const [showLoading, setShowLoading] = useState(false);
     // The whole text of presented inputs the view clipped, by entry id: the view has only their start and end.
     const [wholes, setWholes] = useState(() => new Map());
     const box = useRef(null);
@@ -162,15 +178,26 @@ export function FindSheet({ initial }) {
         }
 
         if (query === "") {
-            lastQueries.delete(conversationId);
+            lastFinds.delete(conversationId);
         } else {
-            lastQueries.set(conversationId, query);
+            lastFinds.set(conversationId, { query, entryId: pickId });
 
-            if (lastQueries.size > 50) {
-                lastQueries.delete(lastQueries.keys().next().value);
+            if (lastFinds.size > 50) {
+                lastFinds.delete(lastFinds.keys().next().value);
             }
         }
-    }, [conversationId, query]);
+    }, [conversationId, query, pickId]);
+    useEffect(() => {
+        if (earlier.done) {
+            setShowLoading(false);
+
+            return;
+        }
+
+        const timer = setTimeout(() => setShowLoading(true), 160);
+
+        return () => clearTimeout(timer);
+    }, [earlier.done]);
     useEffect(() => {
         let live = true;
 
@@ -252,6 +279,11 @@ export function FindSheet({ initial }) {
      * from its first row on: earlier history shows above the rows of now only when they all show.
      */
     const jump = (entry) => {
+        if (conversationId != null && query !== "") {
+            lastFinds.set(conversationId, { query, entryId: entry.id });
+        }
+
+        setPickId(entry.id);
         const at = earlier.entries.findIndex((each) => each.id === entry.id);
 
         if (at !== -1 && !document.getElementById(`entry-${entry.id}`)) {
@@ -306,24 +338,70 @@ export function FindSheet({ initial }) {
         }
     }
 
-    const active = Math.min(pick, results.length - 1);
-    const chosen = results[active];
+    const active =
+        results.length === 0
+            ? -1
+            : pickId == null
+              ? 0
+              : Math.max(
+                    0,
+                    results.findIndex((result) => result.entry.id === pickId),
+                );
+    const chosen = active >= 0 ? results[active] : undefined;
 
     useLayoutEffect(() => {
         list.current?.querySelector(".on")?.scrollIntoView({ block: "nearest" });
     }, [active, query]);
+
+    const keepFocus = (event) => event.preventDefault();
+
+    const step = (delta, { wrap = true } = {}) => {
+        if (results.length === 0) {
+            return;
+        }
+
+        const current = active < 0 ? 0 : active;
+        const next = wrap
+            ? (current + delta + results.length) % results.length
+            : Math.max(0, Math.min(results.length - 1, current + delta));
+
+        setPickId(results[next].entry.id);
+    };
+
+    const clear = () => {
+        setQuery("");
+        setPickId(null);
+        box.current?.focus({ preventScroll: true });
+    };
 
     const onKey = (event) => {
         if (event.isComposing || event.keyCode === 229) {
             return;
         }
 
-        const move = { ArrowDown: 1, ArrowUp: -1 }[event.key];
+        const key = event.key;
 
-        if (move !== undefined && results.length > 0) {
+        if (
+            key === "ArrowDown" ||
+            (event.ctrlKey && key === "n") ||
+            (key === "F3" && !event.shiftKey)
+        ) {
             event.preventDefault();
-            setPick((active + move + results.length) % results.length);
-        } else if (event.key === "Enter" && chosen) {
+            step(1);
+        } else if (
+            key === "ArrowUp" ||
+            (event.ctrlKey && key === "p") ||
+            (key === "F3" && event.shiftKey)
+        ) {
+            event.preventDefault();
+            step(-1);
+        } else if (key === "PageDown") {
+            event.preventDefault();
+            step(6, { wrap: false });
+        } else if (key === "PageUp") {
+            event.preventDefault();
+            step(-6, { wrap: false });
+        } else if (key === "Enter" && chosen) {
             event.preventDefault();
             jump(chosen.entry);
         }
@@ -352,12 +430,23 @@ export function FindSheet({ initial }) {
         size="list"
         actions=${pinned}
     >
-        <label class="search find-search">
+        <div
+            class="search find-search"
+            onMouseDown=${(event) => {
+                if (event.target === event.currentTarget) {
+                    event.preventDefault();
+                    box.current?.focus({ preventScroll: true });
+                }
+            }}
+        >
             <${Icon} name="search" size=${16} />
             <input
                 class="find-input"
                 ref=${box}
                 type="search"
+                autocomplete="off"
+                autocapitalize="none"
+                spellcheck=${false}
                 aria-label="Find in session"
                 role="combobox"
                 aria-expanded="true"
@@ -368,41 +457,102 @@ export function FindSheet({ initial }) {
                 value=${query}
                 onInput=${(event) => {
                     setQuery(event.currentTarget.value);
-                    setPick(0);
+                    setPickId(null);
                 }}
                 onKeyDown=${onKey}
             />
             ${
-                needle &&
-                html`<span class="find-count mono" role="status">
+                query !== "" &&
+                html`<button
+                    type="button"
+                    class="search-clear find-clear"
+                    aria-label="Clear search"
+                    title="Clear search"
+                    onMouseDown=${keepFocus}
+                    onClick=${clear}
+                >
+                    <${Icon} name="close" size=${14} />
+                </button>`
+            }
+            ${
+                needle !== "" &&
+                html`<span
+                    class="find-count mono"
+                    role="status"
+                    aria-live="polite"
+                    aria-atomic="true"
+                >
                     ${chosen ? `${active + 1} of ${results.length}` : "0"}
                 </span>`
             }
-        </label>
+            ${
+                results.length > 0 &&
+                html`<span class="find-steps">
+                    <button
+                        type="button"
+                        class="find-step find-step-prev"
+                        aria-label="Previous match"
+                        title="Previous match (↑)"
+                        disabled=${results.length <= 1}
+                        onMouseDown=${keepFocus}
+                        onClick=${() => step(-1)}
+                    >
+                        <${Icon} name="down" size=${14} />
+                    </button>
+                    <button
+                        type="button"
+                        class="find-step find-step-next"
+                        aria-label="Next match"
+                        title="Next match (↓)"
+                        disabled=${results.length <= 1}
+                        onMouseDown=${keepFocus}
+                        onClick=${() => step(1)}
+                    >
+                        <${Icon} name="down" size=${14} />
+                    </button>
+                </span>`
+            }
+        </div>
         ${
-            needle !== "" &&
-            results.length === 0 &&
-            earlier.done &&
-            html`<p class="muted">No matches in this session. Try part of a word.</p>`
-        }
-        ${
+            showLoading &&
             !earlier.done &&
-            html`<p class="muted small"><${Spinner} /> Searching earlier history too…</p>`
+            html`<p class="find-note muted small">
+                <${Spinner} /> Searching earlier history too…
+            </p>`
         }
         ${
             earlier.done &&
             !earlier.all &&
-            html`<p class="muted small">
+            html`<p class="find-note muted small">
                 Searched only the latest ${earlier.entries.length} earlier entries.
             </p>`
         }
         ${
             allClipped.length > FULL_READS &&
-            html`<p class="muted small">
+            html`<p class="find-note muted small">
                 Only the latest ${FULL_READS} long inputs were searched in full.
             </p>`
         }
-        ${results.length === 100 && html`<p class="muted small">The newest 100 are listed.</p>`}
+        ${
+            results.length === 100 &&
+            html`<p class="find-note muted small">The newest 100 are listed.</p>`
+        }
+        ${
+            needle === "" &&
+            html`<div class="find-empty">
+                <p class="muted">Search messages, commands, and file paths in this session.</p>
+            </div>`
+        }
+        ${
+            needle !== "" &&
+            results.length === 0 &&
+            earlier.done &&
+            html`<div class="find-empty">
+                <strong>No matches for “${query.trim()}”.</strong>
+                <p class="muted small">Try part of a word, a file path, or a command.</p>
+                <button type="button" class="button small" onClick=${clear}>Clear search</button>
+            </div>`
+        }
         <div
             class="find-results"
             id="find-results"
@@ -412,11 +562,14 @@ export function FindSheet({ initial }) {
         >
             ${results.map(
                 (result) => html`<button
+                    type="button"
                     key=${result.entry.id}
                     role="option"
+                    tabindex="-1"
                     id=${`find-match-${result.entry.id}`}
                     aria-selected=${result === chosen}
                     class=${`find-result dialog-row ${result === chosen ? "on" : ""}`}
+                    onMouseDown=${keepFocus}
                     onClick=${() => jump(result.entry)}
                 >
                     <span class="find-meta">
@@ -436,6 +589,11 @@ export function FindSheet({ initial }) {
                     </span>
                 </button>`,
             )}
+        </div>
+        <div class="find-foot" aria-hidden="true">
+            <span><kbd>↑</kbd><kbd>↓</kbd> step</span>
+            <span><kbd>↵</kbd> jump</span>
+            <span><kbd>Esc</kbd> close</span>
         </div>
     <//>`;
 }
