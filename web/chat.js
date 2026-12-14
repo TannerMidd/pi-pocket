@@ -162,9 +162,6 @@ export function ago(at) {
 /** The newest jump: an earlier one still loading gives way to it. */
 let jumps = 0;
 
-/** The last element given `.flash`, so repeated jumps clear it immediately without leaving stale classes behind. */
-let flashed = null;
-
 /**
  * Close the sheet and scroll the transcript to a message, briefly highlighted. The docked People panel stays. Resolves
  * true once it shows, false when it cannot: not in the session's transcript, the session changed, or a newer jump came.
@@ -267,11 +264,12 @@ function show(entryId, jump, quiet) {
                 });
             }
 
-            flashed?.classList.remove("flash");
-            element.classList.remove("flash");
+            for (const prior of (scroller ?? document).querySelectorAll(".flash:not(.step)")) {
+                prior.classList.remove("flash");
+            }
+
             void element.offsetWidth;
             element.classList.add("flash");
-            flashed = element;
             resolve(true);
         }),
     );
