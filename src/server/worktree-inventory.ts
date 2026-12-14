@@ -245,6 +245,19 @@ function isPathInside(root: string, candidate: string): boolean {
     return candidate.startsWith(prefix);
 }
 
+type PathPresence = "present" | "absent" | "inaccessible";
+
+function probePathPresence(target: string): { state: PathPresence; error?: unknown } {
+    try {
+        return {
+            state:
+                lstatSync(target, { throwIfNoEntry: false }) !== undefined ? "present" : "absent",
+        };
+    } catch (error) {
+        return { state: "inaccessible", error };
+    }
+}
+
 export async function boundedSizeOf(
     target: string,
     budget: SizeBudget,
@@ -1001,9 +1014,8 @@ export async function scanWorktreeInventory(
     }
 
     const allRootPaths = app.managedStorage.worktreeRootPaths();
-    const unavailableRootPaths = managedRoots
-        .filter((r) => r.state === "unavailable")
-        .map((r) => r.path);
+    const managedRootFor = (candidate: string) =>
+        managedRoots.find((r) => candidate === r.path || isPathInside(r.path, candidate));
     const isUnderAnyManagedRoot = (candidate: string) =>
         allRootPaths.some((root) => candidate === root || isPathInside(root, candidate));
 
@@ -1514,11 +1526,13 @@ export async function scanWorktreeInventory(
                 continue;
             }
 
-            const existsOnDisk = lstatSync(canonical, { throwIfNoEntry: false }) !== undefined;
+            let probe: { state: PathPresence; error?: unknown } | undefined;
 
             for (const { id, meta } of list) {
                 const worktree = meta.worktree!;
-                const ownerRoot = app.managedStorage.worktreeRootState(worktree.path);
+                const ownerRoot =
+                    managedRootFor(canonical) ??
+                    app.managedStorage.worktreeRootState(worktree.path);
 
                 // If the built-in root itself failed verification, preserve legacy behavior (do not fabricate missing rows).
                 if (ownerRoot?.kind === "data-dir" && rootError !== undefined) {
@@ -1530,11 +1544,22 @@ export async function scanWorktreeInventory(
                 const unavailableRoot = ownerRoot?.state === "unavailable";
                 const untrustedRoot = ownerRoot?.state === "untrusted";
 
+                if (!unavailableRoot && !untrustedRoot && probe === undefined) {
+                    probe = probePathPresence(canonical);
+
+                    if (probe.state === "inaccessible") {
+                        addError(`Could not inspect ${worktree.path}: ${describe(probe.error)}`);
+                    }
+                }
+
+                const existsOnDisk = probe?.state === "present";
+                const inaccessible = probe?.state === "inaccessible";
+                const uncertain = unavailableRoot || untrustedRoot || existsOnDisk || inaccessible;
+
                 folders.push({
                     name: basename(worktree.path),
                     path: worktree.path,
-                    kind:
-                        unavailableRoot || untrustedRoot || existsOnDisk ? "ambiguous" : "session",
+                    kind: uncertain ? "ambiguous" : "session",
                     ownership: {
                         status: "session",
                         sessionId: id,
@@ -1550,19 +1575,18 @@ export async function scanWorktreeInventory(
                     source: worktree.source,
                     lastActivityAt: meta.updatedAt,
                     lastActivitySource: "session",
-                    ...(unavailableRoot || untrustedRoot || existsOnDisk ? {} : { bytes: 0 }),
-                    gitState:
-                        unavailableRoot || untrustedRoot || existsOnDisk
-                            ? "not-checked"
-                            : "missing",
+                    ...(uncertain ? {} : { bytes: 0 }),
+                    gitState: uncertain ? "not-checked" : "missing",
                     eligibleForRemoval: false,
                     protectedReason: unavailableRoot
                         ? "Worktree root is currently unavailable (drive or folder offline) — restore access before managing."
                         : untrustedRoot
                           ? "Worktree root failed managed storage verification — inspect manually."
-                          : existsOnDisk
-                            ? "Worktree path is outside managed worktrees root."
-                            : "Worktree folder is missing on disk — restart recovers the session's folder.",
+                          : inaccessible
+                            ? "Worktree folder could not be inspected — inspect manually."
+                            : existsOnDisk
+                              ? "Worktree path is outside managed worktrees root."
+                              : "Worktree folder is missing on disk — restart recovers the session's folder.",
                     gitRegistered: gitWorktreeByCanonical.has(canonical),
                 });
             }
@@ -1575,9 +1599,9 @@ export async function scanWorktreeInventory(
         // Index 0 is the repository's main worktree; only inspect linked worktrees.
         for (const wt of snapshot.worktrees.slice(1)) {
             const underRoot = isUnderAnyManagedRoot(wt.canonicalPath);
-            const underUnavailableRoot = unavailableRootPaths.some((root) =>
-                isPathInside(root, wt.canonicalPath),
-            );
+            const matchedRoot = managedRootFor(wt.canonicalPath);
+            const underUnavailableRoot = matchedRoot?.state === "unavailable";
+            const underUntrustedRoot = matchedRoot?.state === "untrusted";
             const sessionMatches = sessionsByCanonical.get(wt.canonicalPath) ?? [];
             const deletedMatch = deletedByCanonical.get(wt.canonicalPath);
             const pocketBranch = wt.branch?.startsWith("pocket/") === true;
@@ -1591,7 +1615,19 @@ export async function scanWorktreeInventory(
                 continue;
             }
 
-            const exists = lstatSync(wt.canonicalPath, { throwIfNoEntry: false }) !== undefined;
+            const probe =
+                underUnavailableRoot || underUntrustedRoot
+                    ? undefined
+                    : probePathPresence(wt.canonicalPath);
+
+            if (probe?.state === "inaccessible") {
+                addError(
+                    `Could not inspect registered worktree ${wt.path}: ${describe(probe.error)}`,
+                );
+            }
+
+            const absent = probe?.state === "absent";
+            const inaccessible = probe?.state === "inaccessible";
             const ownership: StaleGitWorktreeEntry["ownership"] =
                 sessionMatches.length === 1
                     ? {
@@ -1608,7 +1644,7 @@ export async function scanWorktreeInventory(
                         }
                       : "unknown";
 
-            if (wt.prunable || !exists) {
+            if (wt.prunable || underUnavailableRoot || absent) {
                 staleRegistrations.push({
                     repoPath: snapshot.repoPath,
                     path: wt.path,
@@ -1616,9 +1652,13 @@ export async function scanWorktreeInventory(
                     status: "prunable",
                     detail: underUnavailableRoot
                         ? "Managed worktree root is currently unavailable (drive or folder offline) — restore access instead of pruning."
-                        : wt.prunableReason
-                          ? `Missing folder (${wt.prunableReason}) — inspect or prune manually with git.`
-                          : "Worktree folder is missing on disk — inspect or prune manually with git.",
+                        : underUntrustedRoot
+                          ? "Managed worktree root failed managed storage verification — inspect manually instead of pruning."
+                          : inaccessible
+                            ? "Worktree folder could not be inspected — inspect manually instead of pruning."
+                            : wt.prunableReason
+                              ? `Missing folder (${wt.prunableReason}) — inspect or prune manually with git.`
+                              : "Worktree folder is missing on disk — inspect or prune manually with git.",
                     ownership,
                 });
             } else if (sessionMatches.length === 0 && deletedMatch === undefined) {
@@ -1664,9 +1704,29 @@ export async function scanWorktreeInventory(
             );
 
             if (sessionMatch !== undefined) {
-                const liveCheckout =
-                    info.worktreePath !== undefined &&
-                    lstatSync(info.worktreePath, { throwIfNoEntry: false }) !== undefined;
+                let branchState: RetainedBranchEntry["state"] = "retained";
+
+                if (info.worktreePath !== undefined) {
+                    const matchedRoot = managedRootFor(info.worktreePath);
+
+                    if (
+                        matchedRoot?.state === "unavailable" ||
+                        matchedRoot?.state === "untrusted"
+                    ) {
+                        branchState = "unknown";
+                    } else {
+                        const probe = probePathPresence(info.worktreePath);
+
+                        if (probe.state === "present") {
+                            branchState = "active-worktree";
+                        } else if (probe.state === "inaccessible") {
+                            addError(
+                                `Could not inspect branch checkout ${info.worktreePath}: ${describe(probe.error)}`,
+                            );
+                            branchState = "unknown";
+                        }
+                    }
+                }
 
                 branches.push({
                     repoPath: snapshot.repoPath,
@@ -1674,7 +1734,7 @@ export async function scanWorktreeInventory(
                     commit: info.commit,
                     ...(info.lastCommitAt === undefined ? {} : { lastCommitAt: info.lastCommitAt }),
                     ...(info.worktreePath === undefined ? {} : { checkedOutIn: info.worktreePath }),
-                    state: liveCheckout ? "active-worktree" : "retained",
+                    state: branchState,
                     ownership: {
                         status: "session",
                         sessionId: sessionMatch.id,

@@ -314,6 +314,47 @@ test("multi-root lifecycle: inventory, duplicate-basename pending/recovery, offl
     assert.equal(existsSync(halfPath), false, "half-made external worktree folder removed");
     assert.equal(existsSync(activeWt.path), true, "active external worktree preserved");
     assert.equal(app.sessionMeta(dupDefaultId)?.worktree?.path, dupDefault.path);
+
+    if (canEnforcePosixPermissions()) {
+        const deniedParent = join(profileBase, "denied-ovr");
+
+        mkdirSync(deniedParent, { mode: 0o700 });
+        const deniedRoot = app.managedStorage.ensureExternalWorktreeRoot({
+            rootPath: join(deniedParent, externalWorktreeRootName(app.canonicalDataDir)),
+            kind: "override",
+        });
+        const deniedWt = addManagedWorktree(deniedRoot, "denied-777777");
+
+        await attachSession("Denied ext", deniedWt, { archived: true });
+        chmodSync(deniedParent, 0o000);
+
+        try {
+            const deniedInv = await app.sessionCleanup.worktreeInventory(owner(app).id);
+            const deniedFolder = deniedInv.folders.find((f) => f.path === deniedWt.path);
+
+            assert.equal(deniedInv.roots?.find((r) => r.kind === "data-dir")?.state, "verified");
+            assert.equal(deniedInv.roots?.find((r) => r.path === deniedRoot)?.state, "untrusted");
+            assert.equal(
+                deniedInv.folders.find((f) => f.path === dupDefault.path)?.gitState,
+                "clean",
+            );
+            assert.equal(deniedFolder?.kind, "ambiguous");
+            assert.equal(deniedFolder?.eligibleForRemoval, false);
+            assert.equal(deniedFolder?.gitState, "not-checked");
+            assert.equal(
+                deniedInv.branches.find((b) => b.branch === deniedWt.branch)?.state,
+                "unknown",
+            );
+            assert.equal(
+                deniedInv.staleRegistrations.some(
+                    (s) => s.path === deniedWt.path && /missing folder/i.test(s.detail),
+                ),
+                false,
+            );
+        } finally {
+            chmodSync(deniedParent, 0o700);
+        }
+    }
 });
 
 test("filePolicy hides external root markers, registry, and adjacent checkouts on parent and child inspection", (t) => {
