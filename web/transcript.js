@@ -909,8 +909,14 @@ export function Transcript({ jumpSlot }) {
         }
 
         const selection = getSelection();
+        const active = document.activeElement;
 
-        if (selection && !selection.isCollapsed && element.contains(selection.anchorNode)) {
+        // A new reply must not scroll an answer being typed or an open preview out of reach.
+        if (
+            (selection && !selection.isCollapsed && element.contains(selection.anchorNode)) ||
+            (element.contains(active) &&
+                active.closest(".surf-field, .surf-confirm, .inline-artifact"))
+        ) {
             readPosition(element);
 
             return;
@@ -1382,7 +1388,7 @@ export function Transcript({ jumpSlot }) {
         const disclose = (event) => {
             if (
                 event.target.closest?.(
-                    ".activity-head, .step-head, .timeline-earlier, .code [data-more]",
+                    ".activity-head, .step-head, .timeline-earlier, .code [data-more], .inline-artifact :is(.rich-tabs button, .rich-run)",
                 )
             ) {
                 const group = event.target.closest(".activity");
