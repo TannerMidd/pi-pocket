@@ -37,6 +37,9 @@ services:
             PI_POCKET_BROWSER_ARGS: ${PI_POCKET_BROWSER_ARGS:---no-sandbox --disable-dev-shm-usage}
             # Uncomment to make Lancet Guard unavailable:
             # PI_POCKET_GUARD: off
+            # Optional: explicit parent folder for a private managed worktrees root when
+            # /data and /workspace are on separate mounts (also bind-mount the folder below):
+            # PI_POCKET_WORKTREES_DIR: /worktrees
             #
             # Provider keys can go here instead of signing in from the app, for example:
             # ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}

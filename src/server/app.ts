@@ -4437,6 +4437,15 @@ export class PocketApp {
             ...(meta?.worktree === undefined
                 ? {}
                 : { worktree: { branch: meta.worktree.branch, source: meta.worktree.source } }),
+            ...(meta?.worktreeReleased === undefined
+                ? {}
+                : {
+                      worktreeReleased: {
+                          branch: meta.worktreeReleased.branch,
+                          at: meta.worktreeReleased.at,
+                          state: meta.worktreeReleased.state,
+                      },
+                  }),
             // Whether a fork could get a worktree of its own.
             ...(meta === undefined
                 ? {}

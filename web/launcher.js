@@ -372,16 +372,24 @@ function actionItems() {
                   icon: "fork",
                   run: () => openSheet({ type: "worktree" }),
               }
-            : conversation &&
-              steer &&
-              driving &&
-              !scoped() && {
-                  label: "Working directory",
-                  detail: shortPath(view.agent?.cwd, server?.home),
-                  keywords: "folder cwd",
-                  icon: "folder",
-                  run: () => openSheet({ type: "cwd", mode: "change" }),
-              },
+            : conversation?.worktreeReleased && steer
+              ? {
+                    label: "Worktree",
+                    detail: `released · ${conversation.worktreeReleased.branch}`,
+                    keywords: "git branch released",
+                    icon: "fork",
+                    run: () => openSheet({ type: "worktree" }),
+                }
+              : conversation &&
+                steer &&
+                driving &&
+                !scoped() && {
+                    label: "Working directory",
+                    detail: shortPath(view.agent?.cwd, server?.home),
+                    keywords: "folder cwd",
+                    icon: "folder",
+                    run: () => openSheet({ type: "cwd", mode: "change" }),
+                },
         conversation &&
             trustAvailable() && {
                 label: "Project trust",
@@ -542,6 +550,18 @@ function actionItems() {
             keywords: "sign in api key models",
             icon: "key",
             run: () => openSheet({ type: "providers" }),
+        },
+        me?.role === "owner" && {
+            label: "Worktrees",
+            detail:
+                server?.worktreesEnabled === false
+                    ? "new worktrees off"
+                    : server?.worktreeCleanupOnComplete === false
+                      ? "new worktrees on · worker cleanup off"
+                      : "allow new worktrees and worker cleanup",
+            keywords: "git worktree settings allow cleanup release",
+            icon: "fork",
+            run: () => openSheet({ type: "worktree" }),
         },
         modelRefreshAvailable() && {
             label: "Refresh models",

@@ -40,6 +40,8 @@ Every folder that matters is a bind mount, so it stays outside the container and
 | `PI_POCKET_PI_DIR`     | `./data/pi`         | `/home/node/.pi`   | Pi's `agent/` folder: `auth.json`, `settings.json`, skills, prompts, trust, sessions, packages    |
 | `PI_POCKET_WORKSPACE`  | `./data/workspace`  | `/workspace`       | The projects Pi works on, and where new sessions start                                            |
 
+**Worktrees across bind mounts.** New Pocket-managed worktrees reuse `/data/worktrees` when `/data` and `/workspace` are on the same filesystem, or otherwise look for a private sibling root beside the repository on the project's mount (never silently falling back to another drive). If `/workspace` is a separate mount whose parent inside the container is not writable or should stay clean, bind-mount a dedicated writable folder (for example `/worktrees`) and set `PI_POCKET_WORKTREES_DIR=/worktrees` so Pocket creates its private managed leaf there. Existing worktrees stay where they were created (no automatic migration), and unmounted drives show as unavailable in Worktree inventory.
+
 The mounts are nested on purpose: `extensions`, `themes`, `pi`, and `workspace` are separate host folders under `./data`, even though the app reads them inside `/data` or `/home/node`. Dropping a `.ts` file into `./data/extensions` makes it appear in Menu → Extensions, off until the owner turns it on. The gallery's **Install** writes there too.
 
 Pi's sign-ins live in `./data/pi/agent/auth.json`, not in Pi Pocket's database. Keeping that folder means a fresh database reuses the same sign-ins, and a Pi CLI on the host can share it (`PI_CODING_AGENT_DIR=/absolute/path/to/data/pi/agent`).

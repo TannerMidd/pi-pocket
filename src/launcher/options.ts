@@ -20,7 +20,8 @@ Usage: pi-pocket [options]
   -p, --port N        Port (default 8787)
       --cwd DIR       Folder for new sessions (default: the current folder)
       --data DIR      Data folder (default ~/.pi-pocket)
-      --worktrees DIR Parent folder for managed git worktrees (default: project drive)
+      --worktrees DIR Parent folder for a private managed worktrees leaf (default: same-drive data
+                      folder or project-drive sibling; no fallback to another drive)
       --host HOST     Listen on this address instead of choosing an access mode; it overrides the
                       address a named mode would pick, except with --access tailscale-serve, which
                       always listens on 127.0.0.1

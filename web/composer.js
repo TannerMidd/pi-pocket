@@ -62,6 +62,7 @@ import {
     modeHint,
     ParentSessionButton,
     PlanBar,
+    ReleasedWorktreeBar,
     SEND_MODES,
     WatchBar,
 } from "./composer-bars.js";
@@ -2053,6 +2054,7 @@ export function Composer({ focusOnOpen = true }) {
                 <${PlanBar} blocked=${true} />
                 <${GoalBar} />
                 <${WatchBar} />
+                <${ReleasedWorktreeBar} />
                 <${TeamBar} />
             </div>
             <${ParentSessionButton} />
@@ -2221,6 +2223,7 @@ export function Composer({ focusOnOpen = true }) {
             <${PlanBar} blocked=${blocked} />
             <${GoalBar} />
             <${WatchBar} />
+            <${ReleasedWorktreeBar} />
             <${TeamBar} />
             <${TrustBar} />
         </div>

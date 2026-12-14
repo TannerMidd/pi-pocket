@@ -1,17 +1,104 @@
-// This session's git worktree: its branch, and removing it.
+// This session's git worktree (inspect/remove) and the owner's built-in Worktrees settings.
 import { useState } from "preact/hooks";
 import { actions, attempt, closeSheet, notify, store } from "../store.js";
-import { html, Sheet, shortPath } from "../ui.js";
+import { html, Sheet, shortPath, Spinner, Switch } from "../ui.js";
 
-/** A session's own git worktree: where it is, and removing it (its branch stays). */
+/** Owner-only switches for Pocket-managed worktree creation and linked-worker completion release. */
+function OwnerWorktreeSettings({ grouped }) {
+    const { server } = store.state;
+    const worktreesEnabled = server?.worktreesEnabled !== false;
+    const cleanupOnComplete = server?.worktreeCleanupOnComplete !== false;
+    const [saving, setSaving] = useState({
+        worktreesEnabled: false,
+        worktreeCleanupOnComplete: false,
+    });
+    const [error, setError] = useState(null);
+
+    const save = async (key, next) => {
+        if (saving[key]) {
+            return;
+        }
+
+        setSaving((was) => ({ ...was, [key]: true }));
+        setError(null);
+
+        try {
+            if (key === "worktreesEnabled") {
+                await actions.setWorktreesEnabled(next);
+            } else {
+                await actions.setWorktreeCleanupOnComplete(next);
+            }
+
+            store.set((state) => ({
+                server: state.server ? { ...state.server, [key]: next } : state.server,
+            }));
+        } catch (failure) {
+            setError(failure?.message ?? "Could not save the worktree setting.");
+        } finally {
+            setSaving((was) => ({ ...was, [key]: false }));
+        }
+    };
+
+    const busy = saving.worktreesEnabled || saving.worktreeCleanupOnComplete;
+
+    return html`<section class="wt-settings" data-section="worktree-settings">
+        ${grouped && html`<h3 class="group-title">Worktree settings</h3>`}
+        <div class="sheet-list">
+            <div class="setting-row">
+                <div class="setting-text">
+                    <span>Allow new worktrees</span>
+                    <span>
+                        On by default; worktrees remain opt-in per session, fork, or worker. Turning this off blocks new Pocket-managed worktrees server-wide without affecting ordinary sessions or existing checkouts.
+                    </span>
+                </div>
+                <${Switch}
+                    on=${worktreesEnabled}
+                    disabled=${saving.worktreesEnabled}
+                    label="Allow new worktrees"
+                    onChange=${() => save("worktreesEnabled", !worktreesEnabled)}
+                />
+            </div>
+            <div class="setting-row">
+                <div class="setting-text">
+                    <span>Clean up finished workers' worktrees</span>
+                    <span>
+                        On by default. Releases only newly created owner-owned linked workers' clean worktrees 30 seconds after archival by their lead on acceptance or by a person. Parent and ordinary sessions, dirty checkouts, and ignored files (including dependencies) are skipped when checked. The branch and conversation stay; start a new session or worker to continue. Separate from Session cleanup's opt-in idle archive sweep.
+                    </span>
+                </div>
+                <${Switch}
+                    on=${cleanupOnComplete}
+                    disabled=${saving.worktreeCleanupOnComplete}
+                    label="Clean up finished workers' worktrees"
+                    onChange=${() => save("worktreeCleanupOnComplete", !cleanupOnComplete)}
+                />
+            </div>
+        </div>
+        ${
+            busy &&
+            html`<p class="muted small wt-saving" role="status">
+                <${Spinner} /> Saving…
+            </p>`
+        }
+        ${
+            error &&
+            html`<div class="error-box small" role="alert">
+                ${error}
+            </div>`
+        }
+    </section>`;
+}
+
+/** A session's own git worktree and (for the owner) built-in Worktrees settings. */
 export function WorktreeSheet() {
-    const { view, server } = store.state;
+    const { view, server, me } = store.state;
+    const owner = me?.role === "owner";
     const worktree = view.conversation?.worktree;
+    const released = !worktree ? view.conversation?.worktreeReleased : undefined;
     const [dirty, setDirty] = useState(false);
     const [busy, setBusy] = useState(false);
 
     const remove = (force) => {
-        if (busy) {
+        if (busy || !worktree) {
             return;
         }
 
@@ -35,47 +122,75 @@ export function WorktreeSheet() {
         });
     };
 
-    if (!worktree) {
-        return html`<${Sheet} title="Worktree" onClose=${closeSheet} size="form">
-            <p class="muted">This session works in its folder, not in a worktree.</p>
-        <//>`;
-    }
+    const title = worktree ? "Worktree" : owner ? "Worktrees" : "Worktree";
+    const hasSessionInfo = Boolean(worktree || released);
 
-    return html`<${Sheet} title="Worktree" onClose=${closeSheet} size="form">
-        <p>
-            Branch <span class="mono">${worktree.branch}</span> in an isolated checkout of <span class="mono">${shortPath(worktree.source, server?.home)}</span>.
-        </p>
-        <p class="muted small">
-            Removing the worktree deletes its folder and returns to the original folder; the branch and commits stay.
-        </p>
+    return html`<${Sheet} title=${title} onClose=${closeSheet} size="form">
         ${
-            dirty
-                ? html`<div class="error-box small">
-                    The worktree has uncommitted changes. Removing it anyway loses them.
-                </div>
-                <div class="sheet-actions dialog-bar">
-                    <button type="button" class="button" disabled=${busy} onClick=${closeSheet}>
-                        Cancel
-                    </button>
-                    <button
-                        type="button"
-                        class="button danger"
-                        disabled=${busy}
-                        onClick=${() => remove(true)}
-                    >
-                        ${busy ? "Removing…" : "Remove anyway"}
-                    </button>
-                </div>`
-                : html`<div class="dialog-bar">
-                    <button
-                        type="button"
-                        class="button wide"
-                        disabled=${busy}
-                        onClick=${() => remove(false)}
-                    >
-                        ${busy ? "Removing…" : "Remove the worktree"}
-                    </button>
-                </div>`
+            worktree &&
+            html`<section class="wt-sheet-section" data-section="current-worktree">
+                <p>
+                    Branch <span class="mono">${worktree.branch}</span> in an isolated checkout${
+                        owner && worktree.source
+                            ? html` of <span class="mono">${shortPath(worktree.source, server?.home)}</span>`
+                            : ""
+                    }.
+                </p>
+                <p class="muted small">
+                    Removing the worktree deletes its folder and returns to the original folder; the branch and commits stay.
+                </p>
+                ${
+                    dirty
+                        ? html`<div class="error-box small">
+                              The worktree has uncommitted changes. Removing it anyway loses them.
+                          </div>
+                          <div class="sheet-actions dialog-bar">
+                              <button
+                                  type="button"
+                                  class="button"
+                                  disabled=${busy}
+                                  onClick=${closeSheet}
+                              >
+                                  Cancel
+                              </button>
+                              <button
+                                  type="button"
+                                  class="button danger"
+                                  disabled=${busy}
+                                  onClick=${() => remove(true)}
+                              >
+                                  ${busy ? "Removing…" : "Remove anyway"}
+                              </button>
+                          </div>`
+                        : html`<div class="dialog-bar">
+                              <button
+                                  type="button"
+                                  class="button wide"
+                                  disabled=${busy}
+                                  onClick=${() => remove(false)}
+                              >
+                                  ${busy ? "Removing…" : "Remove the worktree"}
+                              </button>
+                          </div>`
+                }
+            </section>`
         }
+        ${
+            released &&
+            html`<section class="wt-sheet-section" data-section="released-worktree">
+                <p>
+                    This worker's worktree was released after completion. Branch <span class="mono">${released.branch}</span> and this conversation stay in history.
+                </p>
+                <p class="muted small">
+                    To continue working on this branch, start a new session or worker. Released workers do not resume in a shared folder.
+                </p>
+            </section>`
+        }
+        ${
+            !hasSessionInfo &&
+            !owner &&
+            html`<p class="muted">This session works in its folder, not in a worktree.</p>`
+        }
+        ${owner && html`<${OwnerWorktreeSettings} grouped=${hasSessionInfo} />`}
     <//>`;
 }

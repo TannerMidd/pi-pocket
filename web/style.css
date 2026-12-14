@@ -4959,11 +4959,13 @@ pre.diff .del {
 }
 
 /* Little room for the conversation: each bar keeps one line, its words cut short, its buttons whole. */
-.dock[data-compact] > :is(.plan-bar, .goal-bar, .watch-bar, .trust-bar) {
+.dock[data-compact] > :is(.plan-bar, .goal-bar, .watch-bar, .trust-bar, .worktree-released-bar) {
     flex-wrap: nowrap;
 }
 
-.dock[data-compact] > :is(.plan-bar, .goal-bar, .watch-bar, .trust-bar) > .grow {
+.dock[data-compact]
+    > :is(.plan-bar, .goal-bar, .watch-bar, .trust-bar, .worktree-released-bar)
+    > .grow {
     flex: 1 1 0;
     min-width: 0;
     white-space: nowrap;
@@ -4971,7 +4973,9 @@ pre.diff .del {
     text-overflow: ellipsis;
 }
 
-.dock[data-compact] > :is(.plan-bar, .goal-bar, .watch-bar, .trust-bar) > :not(.grow) {
+.dock[data-compact]
+    > :is(.plan-bar, .goal-bar, .watch-bar, .trust-bar, .worktree-released-bar)
+    > :not(.grow) {
     flex: none;
     white-space: nowrap;
 }
@@ -5711,7 +5715,17 @@ pre.diff .del {
     }
 
     & :is(.command-hint, .quote-strip, .quote-count, .queued-actions, .held-list, .mode-switch),
-    & .dock > :is(.plan-bar, .goal-bar, .watch-bar, .held-bar, .trust-bar, .driver-bar),
+    &
+        .dock
+        > :is(
+            .plan-bar,
+            .goal-bar,
+            .watch-bar,
+            .held-bar,
+            .trust-bar,
+            .driver-bar,
+            .worktree-released-bar
+        ),
     & .inbox > .queued,
     & .composer .files .chip {
         transition: opacity var(--t-fade) var(--ease-out);
@@ -7315,6 +7329,172 @@ pre.diff .del {
 .notifications-sheet .extension,
 .message-worktree {
     align-items: center;
+}
+
+.message-worktree-box .wt-preview {
+    margin: 0;
+    border: 0;
+    border-top: 1px solid var(--hair);
+    border-radius: 0;
+}
+
+.wt-sheet-section {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.wt-sheet-section p {
+    margin: 0;
+}
+
+.wt-settings {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.wt-sheet-section + .wt-settings {
+    margin-top: 12px;
+    padding-top: 12px;
+    border-top: 1px solid var(--hair);
+}
+
+.wt-settings .group-title {
+    margin: 0;
+}
+
+.wt-saving {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    margin: 0;
+}
+
+.wt-preview {
+    flex: 1 0 100%;
+    min-width: 0;
+    box-sizing: border-box;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 9px 12px;
+    border: 1px solid var(--hair-2);
+    border-radius: var(--r-card);
+    background: var(--card);
+    font-size: 12.5px;
+    line-height: 1.4;
+    color: var(--body);
+}
+
+.wt-preview.compact {
+    padding: 8px 10px;
+}
+
+.wt-preview.warn {
+    border-color: var(--warn-line);
+    background: var(--warn-soft);
+}
+
+.wt-preview.err {
+    border-color: var(--err-line);
+    background: var(--err-soft);
+    color: var(--err);
+}
+
+.wt-preview-loading {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--muted);
+}
+
+.wt-preview-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+}
+
+.wt-preview-head > .button {
+    margin-left: auto;
+}
+
+.wt-preview-dest {
+    color: var(--text);
+    font-weight: 500;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.wt-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 7px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--accent);
+    background: var(--accent-soft);
+    border: 1px solid var(--accent-line);
+    white-space: nowrap;
+}
+
+.wt-badge.muted-badge {
+    color: var(--muted);
+    background: var(--card-2);
+    border-color: var(--hair-2);
+}
+
+.wt-preview-path {
+    font-size: 11.5px;
+    color: var(--muted);
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.wt-preview-metrics {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px 12px;
+    min-width: 0;
+}
+
+.wt-preview-warn {
+    margin: 0;
+    color: var(--warn);
+    font-weight: 500;
+}
+
+.wt-preview-reason {
+    margin: 0;
+    overflow-wrap: anywhere;
+}
+
+.wt-preview-note {
+    margin: 0;
+    color: var(--muted);
+    font-size: 11.5px;
+    overflow-wrap: anywhere;
+}
+
+.wt-preview.err .wt-preview-note {
+    color: var(--body);
+}
+
+.wt-preview-guidance {
+    margin: 2px 0 0;
+    padding-left: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    color: var(--body);
+}
+
+.fp-options .check.disabled {
+    opacity: 0.65;
+    cursor: default;
 }
 
 .notifications-sheet .notify-kinds-idle {
@@ -14467,6 +14647,7 @@ textarea.notes {
 .goal-bar,
 .watch-bar,
 .trust-bar,
+.worktree-released-bar,
 .view-only {
     --tone: var(--warn);
     display: flex;
@@ -14488,6 +14669,7 @@ textarea.notes {
 .goal-bar::before,
 .watch-bar::before,
 .trust-bar::before,
+.worktree-released-bar::before,
 .view-only::before {
     content: "";
     flex: none;

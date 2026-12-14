@@ -496,3 +496,18 @@ export function WatchBar() {
         }
     </div>`;
 }
+
+/** Shown on a linked worker whose worktree was released after completion. */
+export function ReleasedWorktreeBar() {
+    const released = store.state.view.conversation?.worktreeReleased;
+
+    if (!released) {
+        return null;
+    }
+
+    return html`<div class="worktree-released-bar" role="status" data-part="worktree-released">
+        <span class="grow">
+            <strong>Worktree released.</strong> Branch <span class="mono">${released.branch}</span> and this conversation stay in history. Start a new session or worker to continue.
+        </span>
+    </div>`;
+}

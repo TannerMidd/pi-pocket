@@ -18,6 +18,7 @@ import {
 } from "../store.js";
 import { sessionStarted } from "../extension-ui.js";
 import { APPLE, html, Icon, Sheet, shortPath } from "../ui.js";
+import { useWorktreePreview, WorktreePreview } from "../worktree-preview.js";
 import { crumbsOf, joined, nameOf, notThere, typedPath } from "./paths.js";
 import { piSessionsAvailable } from "./pi-sessions.js";
 
@@ -91,8 +92,10 @@ function LineInput({ value, placeholder, label, onSubmit, onCancel, class: class
 }
 
 export function CwdSheet({ mode, fromList = false }) {
-    const { view, server, folderFavorites: favorites } = store.state;
+    const { view, server, me, folderFavorites: favorites } = store.state;
     const changing = mode === "change";
+    const owner = me?.role === "owner";
+    const worktreesEnabled = server?.worktreesEnabled !== false;
     const [alwaysDefault, setAlwaysDefault] = useState(
         () => localStorage.getItem(ALWAYS_DEFAULT_KEY) === "1",
     );
@@ -128,6 +131,17 @@ export function CwdSheet({ mode, fromList = false }) {
     const dirs = listing?.dirs ?? [];
     const target = selected ?? folder;
     const here = changing && target !== null && target === view.agent?.cwd;
+    const previewEndpoint =
+        !changing && worktree && target !== null
+            ? `worktree-preview?cwd=${encodeURIComponent(target)}`
+            : null;
+    const worktreePreview = useWorktreePreview({
+        enabled: !changing && worktree,
+        endpoint: previewEndpoint,
+        worktreesEnabled,
+        debounceMs: 120,
+    });
+    const worktreeBlocked = !changing && worktree && !worktreePreview.ready;
 
     /** Show a folder; `select`, a folder in it to select (the one stepped up from, with a mouse). */
     const load = (path, { showHidden = hidden, select = null } = {}) => {
@@ -214,7 +228,12 @@ export function CwdSheet({ mode, fromList = false }) {
 
     /** Start the session in the folder Open names (or a favorite's), or move this one there. */
     const use = async (path = target) => {
-        if (path === null || starting.current || (changing && path === view.agent?.cwd)) {
+        if (
+            path === null ||
+            starting.current ||
+            (changing && path === view.agent?.cwd) ||
+            (!changing && worktree && (!worktreePreview.ready || path !== target))
+        ) {
             return;
         }
 
@@ -296,14 +315,18 @@ export function CwdSheet({ mode, fromList = false }) {
             event.stopImmediatePropagation();
 
             if (!event.repeat) {
-                use(favorite);
+                if (worktree && (favorite !== target || !worktreePreview.ready)) {
+                    load(favorite);
+                } else {
+                    use(favorite);
+                }
             }
         };
 
         addEventListener("keydown", shortcut, true);
 
         return () => removeEventListener("keydown", shortcut, true);
-    }, [changing, favorites, worktree]);
+    }, [changing, favorites, worktree, target, worktreePreview.ready]);
 
     const toggleHidden = () => {
         const next = !hidden;
@@ -667,19 +690,37 @@ export function CwdSheet({ mode, fromList = false }) {
                     </button>`
                 }
             </div>
+            ${
+                !changing &&
+                html`<${WorktreePreview}
+                    active=${worktree}
+                    state=${worktreePreview}
+                    owner=${owner}
+                    compact=${true}
+                />`
+            }
             <div class="fp-options">
                 ${
                     !changing &&
                     html`<label
-                        class="check"
-                        title="The session gets a branch of its own, apart from this folder"
+                        class=${`check${!worktreesEnabled && !worktree ? " disabled" : ""}`}
+                        title=${
+                            !worktreesEnabled && !worktree
+                                ? "New worktrees are turned off by the owner"
+                                : "The session gets a branch of its own, apart from this folder"
+                        }
                     >
                         <input
                             type="checkbox"
                             checked=${worktree}
+                            disabled=${!worktreesEnabled && !worktree}
                             onChange=${(event) => setWorktree(event.currentTarget.checked)}
                         />
-                        Own git worktree
+                        Own git worktree${
+                            !worktreesEnabled && !worktree
+                                ? html` <span class="muted small">(turned off)</span>`
+                                : ""
+                        }
                     </label>`
                 }
                 <label class="check">
@@ -692,7 +733,7 @@ export function CwdSheet({ mode, fromList = false }) {
                     type="button"
                     class="button primary"
                     title=${touch ? undefined : "Ctrl+Enter"}
-                    disabled=${target === null || busy || here}
+                    disabled=${target === null || busy || here || worktreeBlocked}
                     onClick=${() => use()}
                 >
                     ${here ? "Already here" : changing ? "Move here" : "Open"}
