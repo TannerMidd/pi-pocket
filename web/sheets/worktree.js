@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "preact/hooks";
-import { actions, attempt, closeSheet, notify, store } from "../store.js";
+import { actions, attempt, closeSheet, helloRevision, notify, store } from "../store.js";
 import { html, Sheet, shortPath, Spinner, Switch } from "../ui.js";
 
 const readWorktreeSetting = (server, key) => server?.[key] !== false;
@@ -32,14 +32,8 @@ function OwnerWorktreeSettings({ grouped }) {
             return;
         }
 
-        const before = readWorktreeSetting(store.state.server, key);
+        const beforeHello = helloRevision();
         const streamId = store.state.streamId;
-        let liveUpdated = false;
-        const stop = store.subscribe((state) => {
-            if (state.streamId !== streamId || readWorktreeSetting(state.server, key) !== before) {
-                liveUpdated = true;
-            }
-        });
 
         savingRef.current[key] = true;
         setSaving((was) => ({ ...was, [key]: true }));
@@ -52,8 +46,8 @@ function OwnerWorktreeSettings({ grouped }) {
                 await actions.setWorktreeCleanupOnComplete(next);
             }
 
-            // Keep live broadcasts and fresh stream hellos authoritative; only fall back on the same stream.
-            if (!liveUpdated && store.state.streamId === streamId) {
+            // Keep any accepted server hello authoritative; only fall back if none arrived on this stream during save.
+            if (helloRevision() === beforeHello && store.state.streamId === streamId) {
                 store.set((state) => ({
                     server: state.server ? { ...state.server, [key]: next } : state.server,
                 }));
@@ -63,7 +57,6 @@ function OwnerWorktreeSettings({ grouped }) {
                 setError(failure?.message ?? "Could not save the worktree setting.");
             }
         } finally {
-            stop();
             savingRef.current[key] = false;
 
             if (alive.current) {

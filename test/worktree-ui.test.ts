@@ -11,6 +11,7 @@ import type { BrowserPage } from "../src/server/browser/page.ts";
 import type { WorktreeStorageFsOps } from "../src/server/worktree-storage.ts";
 import {
     commitSessionMeta,
+    createGate,
     initWorktreeRepo,
     openWorktreeApp,
     startPrivateHttp,
@@ -223,6 +224,39 @@ test(
         await ownerPage.evaluate(`window.fetch = window.__f; window.__rel();`);
         await waitStore(ownerPage, "!document.querySelector('.wt-saving')", "ack settled");
         assert.equal(await inPage(ownerPage, "return JSON.stringify(window.__on())"), true);
+
+        const modelList = app.modelList.bind(app);
+        const holdHello = createGate();
+        let pausedHello = false;
+
+        app.modelList = async (...args) => {
+            if (!pausedHello) {
+                pausedHello = true;
+                await holdHello.hold();
+            }
+
+            return modelList(...args);
+        };
+
+        try {
+            await ownerPage.evaluate(`window.__s = window.__st.state.streamId;`);
+            await click(ownerPage, '[aria-label="Allow new worktrees"]');
+            await holdHello.entered;
+            await app.setWorktreesEnabled(owner(app), true);
+            holdHello.release();
+            await waitStore(ownerPage, "!document.querySelector('.wt-saving')", "same-stream ack");
+            assert.equal(
+                await inPage(
+                    ownerPage,
+                    "return JSON.stringify(window.__st.state.streamId === window.__s)",
+                ),
+                true,
+            );
+            assert.equal(await inPage(ownerPage, "return JSON.stringify(window.__on())"), true);
+        } finally {
+            holdHello.release();
+            app.modelList = modelList;
+        }
 
         await openSheetIn(ownerPage, { type: "cwd", mode: "new" });
         await waitForSelector(ownerPage, ".folder-sheet", "owner folder picker");

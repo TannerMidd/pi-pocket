@@ -333,6 +333,13 @@ window.addEventListener("online", () => {
  * that. Undefined for a hello the server sends of itself, or after a stream reconnects by itself.
  */
 let helloAsked;
+/** Monotonic count of accepted server `hello` snapshots, incremented even when `keptServer` retains identity. */
+let helloSeq = 0;
+
+/** How many server `hello` snapshots this tab has accepted so far. */
+export function helloRevision() {
+    return helloSeq;
+}
 
 /** Who hears extensions' events: `extension-ui.js`, which imports this module and so cannot be imported here. */
 const extensionListeners = new Set();
@@ -362,6 +369,7 @@ const handlers = {
             return;
         }
 
+        helloSeq++;
         const state = store.state;
         // Only a new connection's first hello answers this tab's asking; any later one, the server sent of itself.
         const asked = helloAsked;
@@ -1327,6 +1335,7 @@ export async function start() {
             return;
         }
 
+        helloSeq++;
         store.set({
             me: hello.user,
             users: hello.users,
