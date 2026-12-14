@@ -1301,21 +1301,6 @@ function checkCandidateRoot(params: {
         );
     }
 
-    if (!allowCreate) {
-        return blockRoot(
-            "owner-required-for-new-root",
-            "Only the owner can initialize a new managed worktree folder on this drive.",
-            "Ask the owner to create the first worktree on this drive or configure --worktrees.",
-        );
-    }
-
-    if ((registry?.roots.length ?? 0) >= MAX_MANAGED_WORKTREE_ROOTS) {
-        return blockRoot(
-            "root-limit-reached",
-            `This profile already has ${MAX_MANAGED_WORKTREE_ROOTS} managed worktree roots.`,
-        );
-    }
-
     const parentVolume = readVolumeInfo(parentPath, ops);
 
     if (parentVolume === undefined || parentVolume.volumeKey !== expectedVolumeKey) {
@@ -1329,6 +1314,21 @@ function checkCandidateRoot(params: {
         return blockRoot(
             "root-not-writable",
             `Cannot create managed worktree root in ${parentPath}: directory is not writable.`,
+        );
+    }
+
+    if (!allowCreate) {
+        return blockRoot(
+            "owner-required-for-new-root",
+            "Only the owner can initialize a new managed worktree folder on this drive.",
+            "Ask the owner to create the first worktree on this drive or configure --worktrees.",
+        );
+    }
+
+    if ((registry?.roots.length ?? 0) >= MAX_MANAGED_WORKTREE_ROOTS) {
+        return blockRoot(
+            "root-limit-reached",
+            `This profile already has ${MAX_MANAGED_WORKTREE_ROOTS} managed worktree roots.`,
         );
     }
 
