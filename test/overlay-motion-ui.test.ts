@@ -362,6 +362,7 @@ test(
                     instantUnmount: boolean;
                     assistantTransitions: boolean;
                     pipFluidAnim: boolean;
+                    boardAnim: boolean;
                 }>(
                     `const sheetAnim = getComputedStyle(document.querySelector(".sheet")).animationName !== "none";
                     const detailsTransitions =
@@ -373,6 +374,7 @@ test(
                     const instantUnmount = !document.querySelector(".sheet-host");
                     const { openAssistant, closeAssistant } = await import("/assistant-mode.js");
                     const { openPip, closePip } = await import("/pip.js");
+                    const { store } = await import("/store.js");
                     openAssistant();
                     await new Promise((r) => requestAnimationFrame(r));
                     const assistantTransitions =
@@ -386,6 +388,11 @@ test(
                         getComputedStyle(document.querySelector(".pip-panel")).animationName.includes("fluid-float-in");
                     closePip();
                     await new Promise((r) => setTimeout(r, 220));
+                    store.set({ board: "running" });
+                    await new Promise((r) => requestAnimationFrame(r));
+                    const boardEl = document.querySelector('[data-part="running-board"]');
+                    const boardAnim = Boolean(boardEl && getComputedStyle(boardEl).animationName === "board-in");
+                    store.set({ board: false });
                     return JSON.stringify({
                         osReduce: matchMedia("(prefers-reduced-motion: reduce)").matches,
                         motion: document.documentElement.dataset.motion ?? null,
@@ -395,6 +402,7 @@ test(
                         instantUnmount,
                         assistantTransitions,
                         pipFluidAnim,
+                        boardAnim,
                     });`,
                     reducedPage,
                 );
@@ -409,6 +417,7 @@ test(
                 instantUnmount: true,
                 assistantTransitions: false,
                 pipFluidAnim: false,
+                boardAnim: false,
             });
             assert.deepEqual(await probe("fluid"), {
                 osReduce: true,
@@ -419,6 +428,7 @@ test(
                 instantUnmount: false,
                 assistantTransitions: true,
                 pipFluidAnim: true,
+                boardAnim: true,
             });
         } finally {
             await osReducedBrowsers.closeAll({ final: true });

@@ -167,6 +167,14 @@ test(
             `return JSON.stringify(document.querySelector('.rb-row.rb-kid[data-row="${worker}"]') !== null && /leads 1/.test(document.querySelector('.rb-row[data-row="${lead}"]')?.textContent ?? ""))`,
             "the worker under its idle lead on the board",
         );
+        assert.equal(
+            await text(`.rb-row.rb-kid[data-row="${worker}"] .rb-step-text`),
+            "Counting the files",
+        );
+        assert.match(
+            (await text(`.rb-row.rb-kid[data-row="${worker}"] .rb-step-eta`)) ?? "",
+            /^~[45]m left$/,
+        );
         await inPage(`(await import("/store.js")).store.set({ board: false }); return "null"`);
         await see(
             `return JSON.stringify(document.querySelector(".team-bar .agents-summary") !== null)`,

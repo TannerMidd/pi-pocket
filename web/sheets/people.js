@@ -14,7 +14,7 @@ import {
     scoped,
     store,
 } from "../store.js";
-import { copyText, html, Icon, Loader, Sheet } from "../ui.js";
+import { Collapse, copyText, html, Icon, Loader, Sheet } from "../ui.js";
 
 const ROLE_TEXT = {
     guest: "Can steer Pi, which can run commands on this machine",
@@ -171,57 +171,56 @@ export function InviteSheet({ session = null }) {
                 </span>
             </label>`
         }
-        ${
-            collab() &&
-            !asOwner &&
-            html`<div class="field">
-                <div class="label">They can</div>
-                <div class="segmented">
-                    <button
-                        class=${role === "guest" ? "on" : ""}
-                        aria-pressed=${role === "guest"}
-                        onClick=${() => setRole("guest")}
-                    >
-                        Steer
-                    </button>
-                    <button
-                        class=${role === "viewer" ? "on" : ""}
-                        aria-pressed=${role === "viewer"}
-                        onClick=${() => setRole("viewer")}
-                    >
-                        View only
-                    </button>
-                </div>
-                <div class="muted small">
-                    ${ROLE_TEXT[role]}.${role === "guest" && only ? " Seeing one session in the app does not limit what Pi can reach on the machine." : ""}
-                </div>
-            </div>
-            ${
-                here &&
-                html`<div class="field">
-                    <div class="label">In</div>
+        <${Collapse} open=${collab() && !asOwner} animateOnMount=${false} className="invite-fields">
+            ${() => html`<div class="invite-fields-stack">
+                <div class="field">
+                    <div class="label">They can</div>
                     <div class="segmented">
                         <button
-                            class=${!only ? "on" : ""}
-                            aria-pressed=${!only}
-                            onClick=${() => setOnly(false)}
+                            class=${role === "guest" ? "on" : ""}
+                            aria-pressed=${role === "guest"}
+                            onClick=${() => setRole("guest")}
                         >
-                            Every session
+                            Steer
                         </button>
                         <button
-                            class=${only ? "on" : ""}
-                            aria-pressed=${only}
-                            onClick=${() => setOnly(true)}
+                            class=${role === "viewer" ? "on" : ""}
+                            aria-pressed=${role === "viewer"}
+                            onClick=${() => setRole("viewer")}
                         >
-                            Only this session
+                            View only
                         </button>
                     </div>
-                </div>`
-            }`
-        }
-        ${
-            !asOwner &&
-            html`<div class="field">
+                    <div class="muted small">
+                        ${ROLE_TEXT[role]}.${role === "guest" && only ? " Seeing one session in the app does not limit what Pi can reach on the machine." : ""}
+                    </div>
+                </div>
+                ${
+                    here &&
+                    html`<div class="field">
+                        <div class="label">In</div>
+                        <div class="segmented">
+                            <button
+                                class=${!only ? "on" : ""}
+                                aria-pressed=${!only}
+                                onClick=${() => setOnly(false)}
+                            >
+                                Every session
+                            </button>
+                            <button
+                                class=${only ? "on" : ""}
+                                aria-pressed=${only}
+                                onClick=${() => setOnly(true)}
+                            >
+                                Only this session
+                            </button>
+                        </div>
+                    </div>`
+                }
+            </div>`}
+        <//>
+        <${Collapse} open=${!asOwner} animateOnMount=${false}>
+            ${() => html`<div class="field">
                 <div class="label">Expires after</div>
                 <div class="segmented">
                     ${LASTS.map(
@@ -234,11 +233,11 @@ export function InviteSheet({ session = null }) {
                         </button>`,
                     )}
                 </div>
-            </div>`
-        }
+            </div>`}
+        <//>
         ${
             asOwner
-                ? html`<div class="error-box" role="note">
+                ? html`<div class="error-box invite-owner-note" role="note">
                       <b>Full owner control.</b> ${OWNER_WARNING}
                   </div>`
                 : html`<p class="muted small">Single-use · expires ${lasting} · sees ${where}.</p>`
@@ -249,14 +248,14 @@ export function InviteSheet({ session = null }) {
         }
         ${
             invite
-                ? html`<div class="invite">
+                ? html`<div class="invite invite-appear" key=${invite.code}>
                     ${
                         invite.local &&
                         html`<div class="error-box">
                             This link only works on this device. To let other devices in, press <span class="mono">a</span> in the Pi Pocket terminal (or start it with <span class="mono">--access</span>) and pick Local network, Cloudflare Tunnel, or Tailscale. Then make a new invite.
                         </div>`
                     }
-                    <div class="invite-details">
+                    <div class="invite-details invite-appear">
                     <div class="qr" dangerouslySetInnerHTML=${{ __html: invite.svg }}></div>
                     <p class="invite-ready" role="status">
                         ${`Invite ready, code ${invite.code.split("").join(" ")}. Copy is below.`}
@@ -399,7 +398,9 @@ function PeopleList() {
     const ordered = [...users].sort(
         (a, b) =>
             Number(Boolean(b.online)) - Number(Boolean(a.online)) ||
-            (b.lastSeen ?? 0) - (a.lastSeen ?? 0),
+            (b.lastSeen ?? 0) - (a.lastSeen ?? 0) ||
+            a.name.localeCompare(b.name) ||
+            a.id.localeCompare(b.id),
     );
     const change = (person, patch, question) =>
         (!question || confirm(question)) &&
@@ -408,10 +409,19 @@ function PeopleList() {
         person.role === "owner" ? "Owner" : person.role === "viewer" ? "View only" : "Can steer";
 
     return html`<div class="group">
-        <div class="group-title">Who has access</div>
+        <div class="group-title people-group-head">
+            <span>Who has access</span>
+            <span class="people-list-count">${users.length}</span>
+        </div>
         <div class="sheet-list">
-        ${ordered.map(
-            (person) => html`<div class="person-row dialog-row" key=${person.id}>
+        ${ordered.map((person) => {
+            const hasActions = owner && person.role !== "owner";
+            const multiActions = hasActions && collab() && Boolean(person.sessions);
+
+            return html`<div
+                class=${`person-row dialog-row ${hasActions ? "with-actions" : ""} ${multiActions ? "multi-actions" : ""}`}
+                key=${person.id}
+            >
                 <span class="people-here">
                     <${Avatar} person=${person} size=${32} />
                     <span
@@ -420,19 +430,25 @@ function PeopleList() {
                     ></span>
                 </span>
                 <div class="person-main">
-                    <div>
-                        ${person.name}
-                        ${person.id === me?.id ? html` <span class="muted small">(you)</span>` : ""}
+                    <div class="person-name">
+                        <span>${person.name}</span>
+                        ${person.id === me?.id ? html`<span class="muted small">(you)</span>` : ""}
                     </div>
                     <div class="muted small person-status">
                         <span class=${`person-role role-${person.role}`}>${roleOf(person)}</span>
-                        ${person.sessions ? ` only ${person.sessions.map(sessionTitle).join(", ")} ·` : ""} ${lastSeen(person)}
+                        ${
+                            person.sessions &&
+                            html`<span class="person-scope">
+                                only ${person.sessions.map(sessionTitle).join(", ")}
+                            </span>
+                            <span class="person-sep" aria-hidden="true">·</span>`
+                        }
+                        <span class="person-seen">${lastSeen(person)}</span>
                     </div>
                 </div>
                 ${
-                    owner &&
-                    person.role !== "owner" &&
-                    html`<div class="person-actions">
+                    hasActions &&
+                    html`<div class=${`person-actions ${multiActions ? "multi" : ""}`}>
                         ${
                             collab() &&
                             html`<button
@@ -467,7 +483,7 @@ function PeopleList() {
                             </button>`
                         }
                         <button
-                            class="button small ghost"
+                            class="button small ghost person-remove"
                             onClick=${() =>
                                 confirm(`Remove ${person.name}? Their devices are signed out.`) &&
                                 attempt(async () => {
@@ -483,8 +499,8 @@ function PeopleList() {
                         </button>
                     </div>`
                 }
-            </div>`,
-        )}
+            </div>`;
+        })}
         </div>
     </div>`;
 }
