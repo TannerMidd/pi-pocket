@@ -433,7 +433,6 @@ export class SessionCommands {
         }
     }
 
-    /** Whether an in-flight removal, session creation, or folder move currently touches `worktree` or its chain. */
     isWorktreeInFlight(
         worktree: Worktree,
         options: { ignoreSelfRemoving?: string } = {},
@@ -482,7 +481,6 @@ export class SessionCommands {
             beforeRemove?: () => Promise<void>;
             /** Sync revalidation run before and inside `removeWorktree`'s per-repo lock right before `git worktree remove`. */
             check?: () => void;
-            /** Custom activity line; defaults to the standard manual removal note. */
             activityNote?: (worktree: Worktree, cwd: string) => string;
         },
     ): Promise<void> {

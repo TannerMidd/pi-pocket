@@ -1,17 +1,3 @@
-/**
- * Opt-in automatic background cleanup of idle, clean, confidently Pocket-owned archived session worktrees.
- *
- * Safety invariants:
- * - Disabled by default (`config.worktreeAutoCleanup.enabled === false`).
- * - Removes ONLY clean worktrees belonging to owner-owned archived sessions idle for at least `idleDays` (7..365).
- * - Preserves sessions, transcripts, history, and Git branches (reuses `SessionCommands.removeWorktree` with `force: false`).
- * - Refuses worktrees with tracked changes, untracked files, ANY ignored files, Git locks, non-Pocket branches,
- *   detached HEAD, missing/non-owner ownership, sharing, chained worktrees, active linked work, busy/background
- *   activity, in-flight moves/removals, incomplete removals, pending creations, or unverified managed storage.
- * - Revalidates both asynchronously and synchronously inside `withRepoLock` immediately before
- *   `git worktree remove` runs, failing closed on any uncertainty or cancellation.
- * - Non-overlapping, bounded per sweep, respects server lifecycle and immediate cancellation when disabled.
- */
 import { existsSync, lstatSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
@@ -45,16 +31,12 @@ const context = BACKGROUND_CONTEXT;
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** Delay after startup before the first scheduled sweep runs, avoiding heavy startup disk/git work. */
 const INITIAL_DELAY_MS = 5 * 60 * 1000;
-/** Cadence between scheduled sweeps while enabled. */
 const SWEEP_INTERVAL_MS = 6 * 60 * 60 * 1000;
 
-/** Maximum worktrees removed in a single automatic sweep. */
 export const MAX_AUTO_REMOVALS_PER_SWEEP = 20;
 /** Maximum archived worktree candidates evaluated in a single preview or sweep (including protected entries). */
 export const MAX_AUTO_EVALUATIONS_PER_RUN = INVENTORY_LIMITS.maxEntries;
-/** Maximum wall-clock time budget for a single preview or automatic sweep evaluation loop. */
 export const MAX_AUTO_RUN_MS = INVENTORY_LIMITS.maxScanMs;
-/** Maximum skipped items persisted in `worktree-auto-cleanup.json`. */
 const MAX_STORED_SKIPPED = 50;
 const AUTO_CLEANUP_STATE_FILE = "worktree-auto-cleanup.json";
 
@@ -238,7 +220,6 @@ export class WorktreeAutoCleanup {
     /** Test-only hook invoked inside `withRepoLock` immediately before final async revalidation. */
     #beforeRevalidateForTest:
         ((sessionId: number, worktree: Worktree) => Promise<void> | void) | undefined;
-    /** Shared preview/sweep evaluation cap, deadline budget, and clock (overridable in tests). */
     #budget: AutoCleanupBudgetOptions = {
         maxEvaluations: MAX_AUTO_EVALUATIONS_PER_RUN,
         maxRunMs: MAX_AUTO_RUN_MS,
@@ -250,14 +231,12 @@ export class WorktreeAutoCleanup {
         this.#isManualCleanupBusy = isManualCleanupBusy;
     }
 
-    /** Test-only hook to deterministically inject activity races immediately before revalidation. */
     setBeforeRevalidateHookForTest(
         hook?: (sessionId: number, worktree: Worktree) => Promise<void> | void,
     ): void {
         this.#beforeRevalidateForTest = hook;
     }
 
-    /** Test-only hook to override evaluation cap, time budget, or clock without real wall-clock waits. */
     setBudgetForTest(overrides?: Partial<AutoCleanupBudgetOptions>): void {
         this.#budget = {
             maxEvaluations: overrides?.maxEvaluations ?? MAX_AUTO_EVALUATIONS_PER_RUN,
@@ -391,13 +370,11 @@ export class WorktreeAutoCleanup {
         }
     }
 
-    /** Called if the owner turns off the Session cleanup extension module. */
     onExtensionDisabled(): void {
         this.#extensionDisabled = true;
         this.#cancelPendingAndRunning();
     }
 
-    /** Called if the owner re-enables the Session cleanup extension module. */
     onExtensionEnabled(): void {
         this.#extensionDisabled = false;
 
@@ -406,7 +383,6 @@ export class WorktreeAutoCleanup {
         }
     }
 
-    /** Stop timers and cancel any running sweep on server shutdown. */
     async close(): Promise<void> {
         this.#closed = true;
         this.#cancelPendingAndRunning();
@@ -453,7 +429,6 @@ export class WorktreeAutoCleanup {
         this.#timer.unref();
     }
 
-    /** Current configuration, running flag, and last persisted outcome (fast, no disk scan). */
     status(userId: string): AutoCleanupStatus {
         this.#requireOwner(userId);
 
@@ -468,7 +443,6 @@ export class WorktreeAutoCleanup {
         };
     }
 
-    /** Owner updates opt-in enabled state and/or conservative idle threshold in days. */
     configure(userId: string, patch: { enabled?: unknown; idleDays?: unknown }): AutoCleanupStatus {
         this.#requireOwner(userId);
         const current = this.#app.config.worktreeAutoCleanup;
@@ -507,7 +481,6 @@ export class WorktreeAutoCleanup {
         return this.status(userId);
     }
 
-    /** Read-only preview of which archived worktrees qualify right now and why others would be skipped. */
     async preview(
         userId: string,
         idleDaysInput?: unknown,
@@ -637,10 +610,6 @@ export class WorktreeAutoCleanup {
         }
     }
 
-    /**
-     * Run a single bounded, non-overlapping automatic worktree cleanup sweep.
-     * Respects `enabled` strictly for scheduled runs and fails closed if disabled, stopping, or cancelled.
-     */
     async runSweep(
         trigger: "scheduled" | "manual" = "scheduled",
         options: { now?: number } = {},
@@ -1087,7 +1056,6 @@ export class WorktreeAutoCleanup {
             return { eligible: false, reason: "Remote workspaces are excluded." };
         }
 
-        // Strict Pocket ownership: owner-created session, no non-owner requester, Pocket-managed branch & folder.
         if (meta.createdBy === undefined) {
             return { eligible: false, reason: "Session ownership is unknown." };
         }
@@ -1149,7 +1117,6 @@ export class WorktreeAutoCleanup {
 
         const canonicalFolder = canonicalOrResolved(folder);
 
-        // Idle check against session updatedAt.
         if (!Number.isFinite(meta.updatedAt) || meta.updatedAt <= 0) {
             return { eligible: false, reason: "Last activity time is unknown." };
         }
@@ -1161,7 +1128,6 @@ export class WorktreeAutoCleanup {
             };
         }
 
-        // Duplicate session ownership, incomplete removal, or pending creation -> fail closed.
         for (const [otherKey, other] of Object.entries(snapshot.sessions)) {
             if (Number(otherKey) === id || other.pip !== undefined) {
                 continue;
@@ -1188,7 +1154,6 @@ export class WorktreeAutoCleanup {
             return { eligible: false, reason: "Worktree creation record is still pending." };
         }
 
-        // Live activity: busy conversations or active background tasks.
         const treeIds = new Set(tree.map(Number));
         const inside = (cwd: string) => inWorktree(worktree, cwd);
 
@@ -1244,7 +1209,6 @@ export class WorktreeAutoCleanup {
             };
         }
 
-        // Worktree sharing (another session or its subagents working in it) or chained worktree made from it.
         for (const [otherKey, other] of Object.entries(snapshot.sessions)) {
             const otherId = Number(otherKey);
 
@@ -1276,7 +1240,6 @@ export class WorktreeAutoCleanup {
             }
         }
 
-        // Active linked work: lead or linked worker still active or busy.
         if (meta.linkedFrom !== undefined) {
             const leadKey = String(meta.linkedFrom.id);
             const lead = snapshot.sessions[leadKey];
@@ -1306,7 +1269,6 @@ export class WorktreeAutoCleanup {
             return { eligible: false, reason: "Evaluation interrupted." };
         }
 
-        // Git pointer & lock checks (fails closed if `.git` is symlinked/malformed or admin dir unconfined).
         const locks = await inspectGitLocks(folder, worktree.gitDir);
 
         if (!locks.validPointer || locks.wtAdmin === undefined || locks.commonDir === undefined) {
@@ -1333,7 +1295,6 @@ export class WorktreeAutoCleanup {
             return { eligible: false, reason: "Evaluation interrupted." };
         }
 
-        // Verify HEAD is on the expected Pocket branch (never remove detached HEAD or foreign branch checkouts).
         const symbolic = await git(folder, ["symbolic-ref", "-q", "HEAD"], {
             safeReadOnly: true,
             allowExit: [1],
@@ -1382,7 +1343,6 @@ export class WorktreeAutoCleanup {
             return { eligible: false, reason: "Evaluation interrupted." };
         }
 
-        // Strict cleanliness: zero modified, zero staged, zero untracked, AND zero ignored files.
         const status = await inspectWorktreeGitStatus(folder, {
             signal,
             timeoutMs: gitTimeoutMs(),

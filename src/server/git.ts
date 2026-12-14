@@ -13,7 +13,6 @@ export type GitOptions = {
     maxBuffer?: number;
     /** Disable hooks and file-protocol handlers for read-only metadata inspection. */
     safeReadOnly?: boolean;
-    /** Optional cancellation signal for bounded background or on-demand inspection. */
     signal?: AbortSignal;
 };
 

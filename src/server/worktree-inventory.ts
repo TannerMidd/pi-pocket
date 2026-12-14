@@ -1,13 +1,3 @@
-/**
- * On-demand, read-only reconciliation of Pi Pocket's managed `worktrees/` folder, durable session records
- * (`SessionsDoc`, `DeletedDoc`, `worktree-pending/`), and Git metadata of known local repositories.
- *
- * Safety invariants:
- * - Never scans arbitrary host paths: only inspects repositories already referenced by Pocket's own records.
- * - Never traverses symlinks inside or outside `worktrees/`, and fails closed on an unverified root.
- * - Never invokes `git` inside abandoned, unowned, or ambiguous folders (no untrusted hooks or configs).
- * - All disk walks and Git commands are strictly bounded by entry counts, repo counts, and timeouts.
- */
 import { lstatSync, realpathSync } from "node:fs";
 import { lstat, opendir, stat } from "node:fs/promises";
 import { basename, dirname, join, resolve, sep } from "node:path";
@@ -24,7 +14,6 @@ import { inWorktree, type Worktree } from "./worktrees.ts";
 
 const context = BACKGROUND_CONTEXT;
 
-/** Inventory scan bounds so even large monorepos or big worktree roots finish predictably. */
 export const INVENTORY_LIMITS = {
     maxEntries: 200,
     maxRepos: 64,
@@ -247,10 +236,6 @@ export function isPathInside(root: string, candidate: string): boolean {
     return candidate.startsWith(prefix);
 }
 
-/**
- * Compute bounded disk size without following symlinks.
- * Stops early when hitting per-entry count, global budget, deadline, or cancellation.
- */
 export async function boundedSizeOf(
     target: string,
     budget: SizeBudget,
@@ -332,10 +317,6 @@ export async function boundedSizeOf(
     return { bytes, truncated };
 }
 
-/**
- * Safely read a regular `.git` pointer file without following symlinks or invoking git.
- * Returns the resolved `gitdir` target string if present, or undefined.
- */
 export async function readDotGitPointerNoFollow(folder: string): Promise<string | undefined> {
     const dotGit = join(folder, ".git");
     let handle;
@@ -392,11 +373,6 @@ async function readSmallTextFileNoFollow(
     }
 }
 
-/**
- * Check for Git worktree lock (`locked`) and active lockfiles (`index.lock`, `HEAD.lock`, common-dir locks)
- * without invoking git. Fails closed (`validPointer: false`) when `.git` is missing/symlinked/malformed,
- * when the admin dir is a symlink or non-directory, or when confinement under the common git dir fails.
- */
 export async function inspectGitLocks(
     worktreePath: string,
     knownCommonDir?: string,
@@ -498,7 +474,6 @@ export async function inspectGitLocks(
     };
 }
 
-/** Bounded walk checking if an ignored directory holds an `.env` file (skipping symlinks and `node_modules`). */
 async function folderHasEnvFile(
     folder: string,
     maxCounted: number,
@@ -644,7 +619,6 @@ export async function inspectWorktreeGitStatus(
     return { state, hasIgnored, hasIgnoredEnv, hasUntracked, hasTrackedChanges };
 }
 
-/** O(1) check for an active or in-flight `<dataDir>/worktree-pending/` record for `name`. */
 export function hasPendingWorktreeFile(dataDir: string, name: string): boolean {
     if (name === "" || name === "." || name === ".." || basename(name) !== name) {
         return true;
@@ -658,7 +632,6 @@ export function hasPendingWorktreeFile(dataDir: string, name: string): boolean {
     );
 }
 
-/** Read `<dataDir>/worktree-pending/*.json` safely without following symlinks. */
 export async function readPendingWorktreeRecords(
     dataDir: string,
     maxRecords: number = INVENTORY_LIMITS.maxEntries,
@@ -750,7 +723,6 @@ export async function readPendingWorktreeRecords(
     return records;
 }
 
-/** Parse `git worktree list --porcelain` output into structured entries. */
 export function parseWorktreeListPorcelain(output: string): PorcelainWorktree[] {
     const entries: PorcelainWorktree[] = [];
     let current: PorcelainWorktree | undefined;
@@ -829,7 +801,6 @@ async function resolveKnownRepo(
         return undefined;
     }
 
-    // Never run git on missing paths or non-directories.
     const info = await stat(candidate).catch(() => undefined);
 
     if (info === undefined || !info.isDirectory()) {
@@ -936,7 +907,6 @@ async function inspectKnownRepo(
         });
     }
 
-    // Prefer the main worktree path reported by git when available.
     const main = worktrees[0];
     const resolvedRepoPath = main !== undefined && !main.bare ? main.canonicalPath : repoPath;
 
@@ -949,10 +919,6 @@ async function inspectKnownRepo(
     };
 }
 
-/**
- * Reconcile Pocket's managed worktree root, durable session records, pending creation files, and
- * known local repositories' Git metadata into an honest, bounded, read-only inventory.
- */
 export async function scanWorktreeInventory(
     app: PocketApp,
     options: { signal?: AbortSignal; maxScanMs?: number } = {},
@@ -1002,7 +968,6 @@ export async function scanWorktreeInventory(
     const sessions = sessionsDoc?.items ?? {};
     const deleted = deletedDoc?.items ?? {};
 
-    // Index session worktrees by canonical path and folder name.
     const sessionsByCanonical = new Map<string, { id: number; meta: SessionMeta }[]>();
     const sessionsByBranch = new Map<string, { id: number; meta: SessionMeta }[]>();
     const deletedByCanonical = new Map<string, { id: number; record: RemovedSession }>();
@@ -1087,7 +1052,6 @@ export async function scanWorktreeInventory(
         addCandidate(pending.worktree?.gitDir);
     }
 
-    // Inspect unique known local repositories (strictly bounded).
     const repos: InspectedRepoSummary[] = [];
     const repoSnapshots = new Map<string, RepoSnapshot>();
     const gitWorktreeByCanonical = new Map<
@@ -1156,7 +1120,6 @@ export async function scanWorktreeInventory(
         }
     }
 
-    // Precompute busy conversations and active session CWDs for sharing detection.
     const busyCwds = app
         .busyConversations()
         .map((busyId) => app.cwdOf(busyId))
@@ -1189,7 +1152,6 @@ export async function scanWorktreeInventory(
     const folders: WorktreeFolderEntry[] = [];
     const seenSessionWorktreePaths = new Set<string>();
 
-    // Scan `<dataDir>/worktrees/` only when `managedStorage.root("worktrees")` succeeded.
     if (rootError === undefined) {
         let dir;
 
@@ -1224,7 +1186,6 @@ export async function scanWorktreeInventory(
                         continue;
                     }
 
-                    // Symlinks are never traversed or inspected with git.
                     if (stat.isSymbolicLink()) {
                         folders.push({
                             name,
@@ -1431,7 +1392,6 @@ export async function scanWorktreeInventory(
                         continue;
                     }
 
-                    // Abandoned/unowned directory: read-only `.git` pointer hint without running git.
                     const pointer = await readDotGitPointerNoFollow(fullPath);
                     const hint =
                         gitReg !== undefined
@@ -1512,7 +1472,6 @@ export async function scanWorktreeInventory(
         }
     }
 
-    // Reconcile stale Git worktree registrations in known local repositories.
     const staleRegistrations: StaleGitWorktreeEntry[] = [];
 
     for (const snapshot of repoSnapshots.values()) {
@@ -1575,7 +1534,6 @@ export async function scanWorktreeInventory(
         }
     }
 
-    // Reconcile retained/leftover `pocket/*` branches in known local repositories.
     const branches: RetainedBranchEntry[] = [];
 
     const matchesRepo = (worktree: Worktree, snapshot: RepoSnapshot): boolean => {
@@ -1652,7 +1610,6 @@ export async function scanWorktreeInventory(
         }
     }
 
-    // Sort folders: eligible first, then orphans/ambiguous, then protected sessions (oldest activity first).
     const orderOf = (entry: WorktreeFolderEntry): number => {
         if (entry.eligibleForRemoval) {
             return 0;

@@ -93,7 +93,6 @@ export interface ModelChoice {
     thinkingLevel?: string;
 }
 
-/** Opt-in automatic cleanup of idle, clean, Pocket-owned archived session worktrees. Disabled by default. */
 export interface WorktreeAutoCleanupConfig {
     enabled: boolean;
     idleDays: number;
@@ -103,7 +102,6 @@ export const DEFAULT_WORKTREE_AUTO_CLEANUP_DAYS = 30;
 export const MIN_WORKTREE_AUTO_CLEANUP_DAYS = 7;
 export const MAX_WORKTREE_AUTO_CLEANUP_DAYS = 365;
 
-/** Whether `value` is a valid whole-day retention threshold for automatic worktree cleanup. */
 export function isValidWorktreeAutoCleanupDays(value: unknown): value is number {
     return (
         typeof value === "number" &&

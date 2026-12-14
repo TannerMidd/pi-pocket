@@ -372,7 +372,6 @@ export class SessionCleanup {
         );
     }
 
-    /** On-demand, read-only reconciliation of managed worktrees, stale Git registrations, and Pocket branches. */
     async worktreeInventory(userId: string, signal?: AbortSignal): Promise<WorktreeInventory> {
         this.#requireOwner(userId);
         await this.#resuming?.catch(() => undefined);
@@ -380,12 +379,10 @@ export class SessionCleanup {
         return scanWorktreeInventory(this.#app, { signal });
     }
 
-    /** Current opt-in automatic worktree cleanup settings and last run outcome. */
     autoWorktreeCleanupStatus(userId: string): AutoCleanupStatus {
         return this.autoWorktreeCleanup.status(userId);
     }
 
-    /** Owner updates opt-in automatic worktree cleanup enabled flag and/or idle threshold (days). */
     setAutoWorktreeCleanup(
         userId: string,
         patch: { enabled?: unknown; idleDays?: unknown },
@@ -393,7 +390,6 @@ export class SessionCleanup {
         return this.autoWorktreeCleanup.configure(userId, patch);
     }
 
-    /** Read-only preview of archived worktrees qualifying for automatic cleanup right now. */
     async previewAutoWorktreeCleanup(
         userId: string,
         idleDays?: unknown,
@@ -404,7 +400,6 @@ export class SessionCleanup {
         return this.autoWorktreeCleanup.preview(userId, idleDays, signal);
     }
 
-    /** Run a single bounded automatic worktree cleanup sweep (respecting opt-in setting and lifecycle). */
     runAutoWorktreeCleanup(
         trigger: "scheduled" | "manual" = "scheduled",
         options?: { now?: number },
@@ -412,7 +407,6 @@ export class SessionCleanup {
         return this.autoWorktreeCleanup.runSweep(trigger, options);
     }
 
-    /** Stop background housekeeping timers and cancel any in-flight automatic sweep. */
     close(): Promise<void> {
         return this.autoWorktreeCleanup.close();
     }
