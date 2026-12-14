@@ -1414,8 +1414,16 @@ function ReviewFile({
             onShown=${
                 onExpand
                     ? (update) => {
+                          const fresh = !restorable.current;
+
                           restorable.current = true;
-                          onExpand(file.path, key, update);
+                          onExpand(
+                              file.path,
+                              key,
+                              fresh && typeof update === "function"
+                                  ? () => update(EMPTY_SHOWN)
+                                  : update,
+                          );
                       }
                     : null
             }
