@@ -130,6 +130,7 @@ before(async () => {
 });
 
 after(async () => {
+    app?.sessionCleanup.autoWorktreeCleanup.setBudgetForTest();
     await browsers?.closeAll().catch(() => undefined);
     server?.closeAllConnections();
     server?.close();
@@ -219,6 +220,27 @@ test(
         );
 
         assert.equal(autoInitial, "off", "auto-cleanup starts disabled");
+
+        // Verify truncated preview renders an honest incomplete notice in the UI.
+        app.sessionCleanup.autoWorktreeCleanup.setBudgetForTest({
+            maxEvaluations: 1,
+            maxRunMs: 60_000,
+        });
+
+        try {
+            await click('[data-action="preview-auto-cleanup"]');
+            await waitForSelector(
+                '[data-preview-incomplete="true"]',
+                "truncated preview notice shown",
+            );
+            const incompleteText = await inPage<string>(
+                `return JSON.stringify(document.querySelector('[data-preview-incomplete="true"]')?.textContent ?? "")`,
+            );
+
+            assert.match(incompleteText, /1 of 3 archived worktrees/i);
+        } finally {
+            app.sessionCleanup.autoWorktreeCleanup.setBudgetForTest();
+        }
 
         await click('[data-action="start-enable-auto-cleanup"]');
         await waitForSelector('[data-section="auto-enable-confirm"]', "enable confirmation shown");

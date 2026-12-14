@@ -149,6 +149,60 @@ function endsLine(plans) {
     return parts.length === 0 ? "" : `These end too: ${parts.join(", ")}.`;
 }
 
+function autoPreviewIncompleteNote(preview) {
+    if (!preview || (!preview.truncated && !preview.timedOut)) {
+        return "";
+    }
+
+    const checked =
+        typeof preview.evaluatedCount === "number" && typeof preview.totalCandidates === "number"
+            ? `${preview.evaluatedCount} of ${preview.totalCandidates} archived worktrees`
+            : "part of the archived worktrees";
+
+    return preview.timedOut
+        ? `Preview reached its time budget after checking ${checked}; results are incomplete.`
+        : `Preview checked the first ${checked}; remaining worktrees were not inspected.`;
+}
+
+function autoOutcomeSummary(last, status) {
+    if (last.error) {
+        return `Error: ${last.error}`;
+    }
+
+    const parts = [
+        `removed ${plural(last.removed.length, "worktree")}${last.bytesFreed > 0 ? ` (${bytes(last.bytesFreed)})` : ""}, skipped ${last.skippedTotal}.`,
+    ];
+
+    if (last.cancelled) {
+        parts.push("Stopped early.");
+    }
+
+    const hasCounts =
+        typeof last.evaluatedCount === "number" && typeof last.totalCandidates === "number";
+
+    if (last.timedOut) {
+        parts.push(
+            hasCounts
+                ? `Reached time budget after checking ${last.evaluatedCount} of ${last.totalCandidates} archived worktrees; later runs continue from here.`
+                : "Reached time budget; later runs continue from here.",
+        );
+    } else if (last.truncated) {
+        if (last.removed.length >= status.maxRemovalsPerSweep) {
+            parts.push(
+                `Reached per-run removal cap (${status.maxRemovalsPerSweep}); later runs continue from here.`,
+            );
+        } else if (hasCounts) {
+            parts.push(
+                `Checked ${last.evaluatedCount} of ${last.totalCandidates} archived worktrees; later runs continue from here.`,
+            );
+        } else {
+            parts.push("Reached per-run limit.");
+        }
+    }
+
+    return parts.join(" ");
+}
+
 const WORKTREE_STAYS = {
     changes: "it has uncommitted changes",
     shared: "another session works in it",
@@ -1017,6 +1071,12 @@ export default function setup(pocket) {
                         ${` · ${preview.skippedTotal} skipped.`}
                     </p>
                     ${
+                        (preview.truncated || preview.timedOut) &&
+                        html`<p class="muted small" data-preview-incomplete="true" role="status">
+                            ${autoPreviewIncompleteNote(preview)}
+                        </p>`
+                    }
+                    ${
                         preview.eligible.length > 0 &&
                         html`<ul class="cleanup-list" aria-label="Eligible for automatic cleanup">
                             ${preview.eligible.slice(0, 12).map(
@@ -1054,11 +1114,7 @@ export default function setup(pocket) {
                 html`<div class="cleanup-note small" data-section="auto-cleanup-outcome">
                     <p>
                         <strong>${`Last automatic run (${formatAge(last.ranAt)}): `}</strong>
-                        ${
-                            last.error
-                                ? `Error: ${last.error}`
-                                : `removed ${plural(last.removed.length, "worktree")}${last.bytesFreed > 0 ? ` (${bytes(last.bytesFreed)})` : ""}, skipped ${last.skippedTotal}.${last.cancelled ? " Stopped early." : ""}${last.truncated ? ` Reached per-run cap (${status.maxRemovalsPerSweep}).` : ""}`
-                        }
+                        ${autoOutcomeSummary(last, status)}
                     </p>
                     ${
                         last.skipped.length > 0 &&

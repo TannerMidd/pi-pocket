@@ -8,6 +8,7 @@ import {
     root,
     say,
     scriptedModel,
+    until,
 } from "./helpers.ts";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -23,7 +24,8 @@ import {
 import { createServer, type Server } from "node:http";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
-import type { ConversationId } from "@earendil-works/pi-durable";
+import type { ConversationId, TaskId } from "@earendil-works/pi-durable";
+import type { BackgroundView } from "../src/server/background.ts";
 import { ConfigStore } from "../src/server/config.ts";
 import { DeletedDoc, SessionsDoc } from "../src/server/docs.ts";
 import { git as runGit } from "../src/server/git.ts";
@@ -139,6 +141,7 @@ before(async () => {
 after(async () => {
     setWorktreeGitForTest();
     app?.sessionCleanup.autoWorktreeCleanup.setBeforeRevalidateHookForTest();
+    app?.sessionCleanup.autoWorktreeCleanup.setBudgetForTest();
     await stop();
     cleanUp();
 });
@@ -702,6 +705,10 @@ test("activity races: revalidation immediately before removal aborts on dirty wr
         if (app.sessionMeta(id)?.worktree !== undefined) {
             await app.commands.removeWorktree(id, owner(app), true).catch(() => undefined);
         }
+
+        if (app.sessionMeta(id)?.archived === true && app.sessionMeta(id)?.worktree !== undefined) {
+            await app.commands.updateSession(id, owner(app), { archived: false });
+        }
     }
 });
 
@@ -1150,4 +1157,467 @@ test("queued removal: final async revalidation runs inside per-repo lock so late
     );
 
     await app.commands.removeWorktree(headRun.victimId, owner(app), true);
+});
+
+test("ended background task with live left processes blocks preview, sweep, and final in-lock recheck", async () => {
+    const endedLeftId = await createWorktreeSession("Ended task with live left");
+    const lateLeftRaceId = await createWorktreeSession("Late left process race");
+
+    await archiveAndAge(endedLeftId, 45);
+    await archiveAndAge(lateLeftRaceId, 45);
+
+    const endedLeftTree = app.sessionMeta(endedLeftId)!.worktree!;
+    const lateLeftTree = app.sessionMeta(lateLeftRaceId)!.worktree!;
+
+    const makeEndedWithLeft = (id: string, cwd: string): BackgroundView => ({
+        id,
+        command: "setsid sleep 300 &",
+        cwd,
+        pid: 0,
+        startedAt: Date.now() - 46 * DAY_MS,
+        endedAt: Date.now() - 46 * DAY_MS + 100,
+        status: "exited",
+        code: 0,
+        left: [process.pid],
+        notify: false,
+        taskId: 1 as unknown as TaskId,
+        read: 0,
+    });
+
+    const origList = app.background.list.bind(app.background);
+    let lateLeftLive = false;
+    let endedLeftLive = true;
+
+    app.background.list = (async (conversationId: ConversationId) => {
+        if (Number(conversationId) === Number(endedLeftId)) {
+            return endedLeftLive ? [makeEndedWithLeft("ended-left", endedLeftTree.path)] : [];
+        }
+
+        if (Number(conversationId) === Number(lateLeftRaceId)) {
+            return lateLeftLive ? [makeEndedWithLeft("late-left", lateLeftTree.path)] : [];
+        }
+
+        return origList(conversationId);
+    }) as typeof app.background.list;
+
+    try {
+        // Preview excludes endedLeftId (ended task with live left) while lateLeftRaceId initially qualifies.
+        const preview = await app.sessionCleanup.previewAutoWorktreeCleanup(owner(app).id, 30);
+
+        assert.equal(
+            preview.eligible.some((item) => item.sessionId === Number(endedLeftId)),
+            false,
+            "preview must protect worktree of ended background task with live left processes",
+        );
+        assert.match(
+            preview.skipped.find((item) => item.sessionId === Number(endedLeftId))!.reason,
+            /background tasks/i,
+        );
+        assert.equal(
+            preview.eligible.some((item) => item.sessionId === Number(lateLeftRaceId)),
+            true,
+        );
+
+        // Sweep rejects endedLeftId on initial check AND aborts lateLeftRaceId during final in-lock recheck.
+        await call("/api/x/session-cleanup/auto-cleanup-config", { enabled: true, idleDays: 30 });
+        app.sessionCleanup.autoWorktreeCleanup.setBeforeRevalidateHookForTest((sessionId) => {
+            if (sessionId === Number(lateLeftRaceId)) {
+                lateLeftLive = true;
+            }
+        });
+
+        const outcome = await app.sessionCleanup.runAutoWorktreeCleanup("scheduled");
+
+        assert.ok(outcome !== null);
+        assert.equal(
+            outcome.removed.length,
+            0,
+            "neither worktree with live left processes may be removed",
+        );
+        assert.equal(existsSync(endedLeftTree.path), true);
+        assert.equal(existsSync(lateLeftTree.path), true);
+
+        const skippedById = new Map(outcome.skipped.map((item) => [item.sessionId, item.reason]));
+
+        assert.match(skippedById.get(Number(endedLeftId))!, /background tasks/i);
+        assert.match(skippedById.get(Number(lateLeftRaceId))!, /background tasks/i);
+
+        // Once left clears (no live processes remain), preview sees it as eligible again.
+        endedLeftLive = false;
+        const afterClear = await app.sessionCleanup.previewAutoWorktreeCleanup(owner(app).id, 30);
+
+        assert.equal(
+            afterClear.eligible.some((item) => item.sessionId === Number(endedLeftId)),
+            true,
+        );
+    } finally {
+        app.background.list = origList;
+        app.sessionCleanup.autoWorktreeCleanup.setBeforeRevalidateHookForTest();
+        await call("/api/x/session-cleanup/auto-cleanup-config", { enabled: false });
+        await app.commands.removeWorktree(endedLeftId, owner(app), true).catch(() => undefined);
+        await app.commands.removeWorktree(lateLeftRaceId, owner(app), true).catch(() => undefined);
+    }
+
+    // Real /proc integration check on Linux with guaranteed daemon termination (zero leftover processes).
+    if (existsSync("/proc/self/stat")) {
+        const realLeftId = await createWorktreeSession("Real ended daemon left");
+        const realLeftTree = app.sessionMeta(realLeftId)!.worktree!;
+        const pidFile = join(root, "real-left-daemon.pid");
+        let daemonPid: number | undefined;
+
+        const isAlive = (pid: number): boolean => {
+            try {
+                process.kill(pid, 0);
+
+                return true;
+            } catch {
+                return false;
+            }
+        };
+
+        const task = await app.background.start(realLeftId, {
+            requestedBy: owner(app).id,
+            notify: false,
+            command: `setsid sleep 300 > /dev/null 2>&1 < /dev/null & echo $! > ${JSON.stringify(pidFile)}`,
+        });
+
+        try {
+            await until(
+                () => existsSync(pidFile) && readFileSync(pidFile, "utf8").trim() !== "",
+                "left daemon pid written",
+            );
+            daemonPid = Number(readFileSync(pidFile, "utf8").trim());
+            await until(async () => {
+                const list = await app.background.list(realLeftId);
+                const found = list.find((item) => item.id === task.id);
+
+                return found?.status === "exited" && (found.left?.includes(daemonPid!) ?? false);
+            }, "background task exited with live left daemon");
+
+            await archiveAndAge(realLeftId, 45);
+
+            const realPreview = await app.sessionCleanup.previewAutoWorktreeCleanup(
+                owner(app).id,
+                30,
+            );
+
+            assert.equal(
+                realPreview.eligible.some((item) => item.sessionId === Number(realLeftId)),
+                false,
+                "real exited task with live left daemon must be excluded from preview",
+            );
+            assert.match(
+                realPreview.skipped.find((item) => item.sessionId === Number(realLeftId))!.reason,
+                /background tasks/i,
+            );
+
+            await call("/api/x/session-cleanup/auto-cleanup-config", {
+                enabled: true,
+                idleDays: 30,
+            });
+            const realOutcome = await app.sessionCleanup.runAutoWorktreeCleanup("scheduled");
+
+            assert.ok(realOutcome !== null);
+            assert.equal(realOutcome.removed.length, 0);
+            assert.equal(existsSync(realLeftTree.path), true);
+            assert.match(
+                realOutcome.skipped.find((item) => item.sessionId === Number(realLeftId))!.reason,
+                /background tasks/i,
+            );
+        } finally {
+            await call("/api/x/session-cleanup/auto-cleanup-config", { enabled: false });
+            await app.background.stop(realLeftId, task.id).catch(() => undefined);
+
+            if (daemonPid !== undefined && isAlive(daemonPid)) {
+                try {
+                    process.kill(daemonPid, "SIGKILL");
+                } catch {
+                    // Already gone.
+                }
+            }
+
+            if (daemonPid !== undefined) {
+                await until(() => !isAlive(daemonPid!), "left daemon process terminated");
+                assert.equal(isAlive(daemonPid), false, "no leftover daemon process");
+            }
+
+            rmSync(pidFile, { force: true });
+            await app.commands.removeWorktree(realLeftId, owner(app), true).catch(() => undefined);
+        }
+    }
+});
+
+async function clearArchivedWorktrees(): Promise<void> {
+    for (const session of app.sessions()) {
+        const id = session.id as unknown as ConversationId;
+        const meta = app.sessionMeta(id);
+
+        if (meta?.archived === true && meta.worktree !== undefined) {
+            await app.commands.removeWorktree(id, owner(app), true).catch(() => undefined);
+
+            if (app.sessionMeta(id)?.worktree !== undefined) {
+                await app.commands.updateSession(id, owner(app), { archived: false });
+            }
+        }
+    }
+}
+
+test("evaluation budget counts protected entries, reports truncated previews, and advances sweep cursor without starvation", async () => {
+    await clearArchivedWorktrees();
+
+    const p1 = await createWorktreeSession("Protected prefix 1");
+    const p2 = await createWorktreeSession("Protected prefix 2");
+    const p3 = await createWorktreeSession("Protected prefix 3");
+    const e1 = await createWorktreeSession("Eligible tail 1");
+    const e2 = await createWorktreeSession("Eligible tail 2");
+
+    // Strictly ordered ages (oldest first): P1, P2, P3 (protected) followed by E1, E2 (clean eligible).
+    await archiveAndAge(p1, 60);
+    await archiveAndAge(p2, 58);
+    await archiveAndAge(p3, 56);
+    await archiveAndAge(e1, 54);
+    await archiveAndAge(e2, 52);
+
+    const p1Tree = app.sessionMeta(p1)!.worktree!;
+    const p2Tree = app.sessionMeta(p2)!.worktree!;
+    const p3Tree = app.sessionMeta(p3)!.worktree!;
+    const e1Tree = app.sessionMeta(e1)!.worktree!;
+    const e2Tree = app.sessionMeta(e2)!.worktree!;
+
+    writeFileSync(join(p1Tree.path, "dirty.txt"), "keep 1\n");
+    writeFileSync(join(p2Tree.path, "dirty.txt"), "keep 2\n");
+    writeFileSync(join(p3Tree.path, "dirty.txt"), "keep 3\n");
+
+    app.sessionCleanup.autoWorktreeCleanup.setBudgetForTest({
+        maxEvaluations: 2,
+        maxRunMs: 60_000,
+    });
+
+    try {
+        // Preview counts protected entries against the 2-candidate budget and reports truncation honestly.
+        const previewRes = await call("/api/x/session-cleanup/auto-cleanup-preview", {
+            idleDays: 30,
+        });
+
+        assert.equal(previewRes.status, 200);
+        const preview = previewRes.data.preview;
+
+        assert.equal(preview.evaluatedCount, 2);
+        assert.equal(preview.totalCandidates, 5);
+        assert.equal(preview.truncated, true);
+        assert.equal(preview.timedOut, false);
+        assert.equal(preview.eligible.length, 0);
+        assert.equal(preview.skippedTotal, 2);
+
+        // Enable auto-cleanup and run 3 recurring sweeps with cap=2: protected prefix never starves E1 or E2.
+        await call("/api/x/session-cleanup/auto-cleanup-config", { enabled: true, idleDays: 30 });
+
+        const run1 = await app.sessionCleanup.runAutoWorktreeCleanup("scheduled");
+
+        assert.ok(run1 !== null);
+        assert.equal(run1.evaluatedCount, 2);
+        assert.equal(run1.totalCandidates, 5);
+        assert.equal(run1.truncated, true);
+        assert.equal(run1.timedOut, undefined);
+        assert.equal(run1.removed.length, 0);
+        assert.equal(run1.skippedTotal, 2);
+        assert.equal(run1.nextCursor?.sessionId, Number(p2));
+
+        const run2 = await app.sessionCleanup.runAutoWorktreeCleanup("scheduled");
+
+        assert.ok(run2 !== null);
+        assert.equal(run2.evaluatedCount, 2);
+        assert.equal(run2.totalCandidates, 5);
+        assert.equal(run2.truncated, true);
+        assert.deepEqual(
+            run2.removed.map((item) => item.sessionId),
+            [Number(e1)],
+        );
+        assert.equal(
+            existsSync(e1Tree.path),
+            false,
+            "sweep 2 reached and removed E1 behind protected prefix",
+        );
+        assert.equal(existsSync(e2Tree.path), true);
+
+        const run3 = await app.sessionCleanup.runAutoWorktreeCleanup("scheduled");
+
+        assert.ok(run3 !== null);
+        assert.equal(run3.evaluatedCount, 2);
+        assert.equal(run3.totalCandidates, 4);
+        assert.equal(run3.truncated, true);
+        assert.deepEqual(
+            run3.removed.map((item) => item.sessionId),
+            [Number(e2)],
+        );
+        assert.equal(
+            existsSync(e2Tree.path),
+            false,
+            "sweep 3 reached and removed E2 behind protected prefix",
+        );
+
+        // All 3 protected worktrees stay untouched.
+        assert.equal(existsSync(p1Tree.path), true);
+        assert.equal(existsSync(p2Tree.path), true);
+        assert.equal(existsSync(p3Tree.path), true);
+    } finally {
+        app.sessionCleanup.autoWorktreeCleanup.setBudgetForTest();
+        await call("/api/x/session-cleanup/auto-cleanup-config", { enabled: false });
+
+        for (const id of [p1, p2, p3, e1, e2]) {
+            if (app.sessionMeta(id)?.worktree !== undefined) {
+                await app.commands.removeWorktree(id, owner(app), true).catch(() => undefined);
+            }
+        }
+    }
+});
+
+test("shared deadline budget prevents removal after expiry, lets started removals finish safely, and reports timedOut honestly", async () => {
+    await clearArchivedWorktrees();
+
+    // 1. Budget expires right before final revalidation -> removal is prevented, worktree survives, timedOut reported.
+    const preventId = await createWorktreeSession("Budget prevents removal");
+
+    await archiveAndAge(preventId, 45);
+    const preventTree = app.sessionMeta(preventId)!.worktree!;
+
+    let virtualNow = Date.now();
+
+    app.sessionCleanup.autoWorktreeCleanup.setBudgetForTest({
+        maxEvaluations: 50,
+        maxRunMs: 1_000,
+        clock: () => virtualNow,
+    });
+    await call("/api/x/session-cleanup/auto-cleanup-config", { enabled: true, idleDays: 30 });
+    app.sessionCleanup.autoWorktreeCleanup.setBeforeRevalidateHookForTest((sessionId) => {
+        if (sessionId === Number(preventId)) {
+            virtualNow += 5_000;
+        }
+    });
+
+    try {
+        const prevented = await app.sessionCleanup.runAutoWorktreeCleanup("scheduled");
+
+        assert.ok(prevented !== null);
+        assert.equal(prevented.removed.length, 0);
+        assert.equal(prevented.timedOut, true);
+        assert.equal(prevented.truncated, true);
+        assert.equal(prevented.cancelled, undefined);
+        assert.equal(
+            existsSync(preventTree.path),
+            true,
+            "worktree must not be removed after budget expires",
+        );
+
+        // 2. Preview with expired budget (maxRunMs: 0) stops immediately without evaluating any candidates.
+        app.sessionCleanup.autoWorktreeCleanup.setBudgetForTest({
+            maxEvaluations: 50,
+            maxRunMs: 0,
+            clock: () => virtualNow,
+        });
+        const timedOutPreview = await app.sessionCleanup.previewAutoWorktreeCleanup(
+            owner(app).id,
+            30,
+        );
+
+        assert.equal(timedOutPreview.evaluatedCount, 0);
+        assert.ok(timedOutPreview.totalCandidates >= 1);
+        assert.equal(timedOutPreview.truncated, true);
+        assert.equal(timedOutPreview.timedOut, true);
+        assert.equal(timedOutPreview.eligible.length, 0);
+
+        // 2b. Budget expiring mid-evaluation (via virtual clock, zero real wait) aborts read-only inspection promptly
+        // without recording a false skip or continuing to subsequent candidates.
+        const origBgList = app.background.list.bind(app.background);
+
+        virtualNow = Date.now();
+        app.sessionCleanup.autoWorktreeCleanup.setBudgetForTest({
+            maxEvaluations: 50,
+            maxRunMs: 1_000,
+            clock: () => virtualNow,
+        });
+        app.background.list = (async (conversationId: ConversationId) => {
+            if (Number(conversationId) === Number(preventId)) {
+                virtualNow += 5_000;
+            }
+
+            return origBgList(conversationId);
+        }) as typeof app.background.list;
+
+        try {
+            const midTimeoutPreview = await app.sessionCleanup.previewAutoWorktreeCleanup(
+                owner(app).id,
+                30,
+            );
+
+            assert.equal(midTimeoutPreview.evaluatedCount, 0);
+            assert.equal(
+                midTimeoutPreview.skippedTotal,
+                0,
+                "timed-out evaluation must not record a false skip",
+            );
+            assert.equal(midTimeoutPreview.truncated, true);
+            assert.equal(midTimeoutPreview.timedOut, true);
+        } finally {
+            app.background.list = origBgList;
+        }
+    } finally {
+        app.sessionCleanup.autoWorktreeCleanup.setBeforeRevalidateHookForTest();
+        app.sessionCleanup.autoWorktreeCleanup.setBudgetForTest();
+        await call("/api/x/session-cleanup/auto-cleanup-config", { enabled: false });
+        await app.commands.removeWorktree(preventId, owner(app), true).catch(() => undefined);
+    }
+
+    // 3. Budget expires AFTER git worktree remove has already started for candidate 1:
+    //    candidate 1 finishes cleanly and safely, candidate 2 is NOT removed.
+    const startedId = await createWorktreeSession("Started before budget expiry");
+    const afterExpiryId = await createWorktreeSession("Queued after budget expiry");
+
+    await archiveAndAge(startedId, 60);
+    await archiveAndAge(afterExpiryId, 55);
+    const startedTree = app.sessionMeta(startedId)!.worktree!;
+    const afterExpiryTree = app.sessionMeta(afterExpiryId)!.worktree!;
+
+    virtualNow = Date.now();
+    app.sessionCleanup.autoWorktreeCleanup.setBudgetForTest({
+        maxEvaluations: 50,
+        maxRunMs: 1_000,
+        clock: () => virtualNow,
+    });
+    await call("/api/x/session-cleanup/auto-cleanup-config", { enabled: true, idleDays: 30 });
+
+    setWorktreeGitForTest(async (cwd, args, options) => {
+        if (args[0] === "worktree" && args[1] === "remove" && args.includes(startedTree.path)) {
+            virtualNow += 5_000;
+        }
+
+        return runGit(cwd, args, options);
+    });
+
+    try {
+        const outcome = await app.sessionCleanup.runAutoWorktreeCleanup("scheduled");
+
+        assert.ok(outcome !== null);
+        assert.deepEqual(
+            outcome.removed.map((item) => item.sessionId),
+            [Number(startedId)],
+            "already-started removal must complete safely",
+        );
+        assert.equal(existsSync(startedTree.path), false);
+        assert.equal(app.sessionMeta(startedId)?.worktree, undefined);
+        assert.equal(
+            existsSync(afterExpiryTree.path),
+            true,
+            "second candidate must not be removed after budget expired",
+        );
+        assert.equal(outcome.timedOut, true);
+        assert.equal(outcome.truncated, true);
+        assert.equal(outcome.evaluatedCount, 1);
+        assert.equal(outcome.totalCandidates, 2);
+    } finally {
+        setWorktreeGitForTest();
+        app.sessionCleanup.autoWorktreeCleanup.setBudgetForTest();
+        await call("/api/x/session-cleanup/auto-cleanup-config", { enabled: false });
+        await app.commands.removeWorktree(afterExpiryId, owner(app), true).catch(() => undefined);
+    }
 });

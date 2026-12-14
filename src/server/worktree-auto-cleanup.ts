@@ -17,6 +17,7 @@ import { basename, join, resolve } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { ConversationId } from "@earendil-works/pi-durable";
 import type { PocketApp } from "./app.ts";
+import { isLiveBackgroundTask } from "./background.ts";
 import {
     isValidWorktreeAutoCleanupDays,
     MAX_WORKTREE_AUTO_CLEANUP_DAYS,
@@ -49,11 +50,26 @@ const SWEEP_INTERVAL_MS = 6 * 60 * 60 * 1000;
 
 /** Maximum worktrees removed in a single automatic sweep. */
 export const MAX_AUTO_REMOVALS_PER_SWEEP = 20;
+/** Maximum archived worktree candidates evaluated in a single preview or sweep (including protected entries). */
+export const MAX_AUTO_EVALUATIONS_PER_RUN = INVENTORY_LIMITS.maxEntries;
+/** Maximum wall-clock time budget for a single preview or automatic sweep evaluation loop. */
+export const MAX_AUTO_RUN_MS = INVENTORY_LIMITS.maxScanMs;
 /** Maximum skipped items persisted in `worktree-auto-cleanup.json`. */
 const MAX_STORED_SKIPPED = 50;
 const AUTO_CLEANUP_STATE_FILE = "worktree-auto-cleanup.json";
 
 const yieldTurn = (): Promise<void> => new Promise((resolveTurn) => setImmediate(resolveTurn));
+
+export type AutoCleanupCursor = {
+    updatedAt: number;
+    sessionId: number;
+};
+
+export type AutoCleanupBudgetOptions = {
+    maxEvaluations: number;
+    maxRunMs: number;
+    clock: () => number;
+};
 
 export type AutoCleanupPreviewItem = {
     sessionId: number;
@@ -80,6 +96,10 @@ export type AutoCleanupPreview = {
     estimatedBytes: number;
     bytesTruncated: boolean;
     maxRemovalsPerSweep: number;
+    evaluatedCount: number;
+    totalCandidates: number;
+    truncated: boolean;
+    timedOut: boolean;
 };
 
 export type AutoCleanupRemovedItem = {
@@ -99,8 +119,12 @@ export type AutoCleanupOutcome = {
     skipped: AutoCleanupSkippedItem[];
     skippedTotal: number;
     bytesFreed: number;
+    evaluatedCount?: number;
+    totalCandidates?: number;
     truncated?: boolean;
+    timedOut?: boolean;
     cancelled?: boolean;
+    nextCursor?: AutoCleanupCursor;
     error?: string;
 };
 
@@ -111,6 +135,7 @@ export type AutoCleanupStatus = {
     minIdleDays: number;
     maxIdleDays: number;
     maxRemovalsPerSweep: number;
+    maxEvaluationsPerRun: number;
 };
 
 /** Internal refusal raised during revalidation so `removeWorktree` aborts cleanly with a clear skip reason. */
@@ -120,6 +145,13 @@ class AutoCleanupSkipError extends Error {
     constructor(reason: string) {
         super(reason);
         this.skipReason = reason;
+    }
+}
+
+/** Internal refusal raised when the run time budget expires before `git worktree remove` starts. */
+class AutoCleanupBudgetError extends Error {
+    constructor() {
+        super("Automatic cleanup reached its time budget before removal.");
     }
 }
 
@@ -151,6 +183,18 @@ function readLastOutcome(dataDir: string): AutoCleanupOutcome | null {
             return null;
         }
 
+        const rawCursor = parsed.nextCursor as Partial<AutoCleanupCursor> | undefined;
+        const nextCursor =
+            rawCursor !== undefined &&
+            typeof rawCursor === "object" &&
+            rawCursor !== null &&
+            typeof rawCursor.updatedAt === "number" &&
+            Number.isFinite(rawCursor.updatedAt) &&
+            typeof rawCursor.sessionId === "number" &&
+            Number.isInteger(rawCursor.sessionId)
+                ? { updatedAt: rawCursor.updatedAt, sessionId: rawCursor.sessionId }
+                : undefined;
+
         return {
             version: 1,
             ranAt: parsed.ranAt,
@@ -164,8 +208,16 @@ function readLastOutcome(dataDir: string): AutoCleanupOutcome | null {
                     ? parsed.skippedTotal
                     : parsed.skipped.length,
             bytesFreed: typeof parsed.bytesFreed === "number" ? parsed.bytesFreed : 0,
+            ...(typeof parsed.evaluatedCount === "number"
+                ? { evaluatedCount: parsed.evaluatedCount }
+                : {}),
+            ...(typeof parsed.totalCandidates === "number"
+                ? { totalCandidates: parsed.totalCandidates }
+                : {}),
             ...(parsed.truncated === true ? { truncated: true } : {}),
+            ...(parsed.timedOut === true ? { timedOut: true } : {}),
             ...(parsed.cancelled === true ? { cancelled: true } : {}),
+            ...(nextCursor === undefined ? {} : { nextCursor }),
             ...(typeof parsed.error === "string" ? { error: parsed.error } : {}),
         };
     } catch {
@@ -186,6 +238,12 @@ export class WorktreeAutoCleanup {
     /** Test-only hook invoked inside `withRepoLock` immediately before final async revalidation. */
     #beforeRevalidateForTest:
         ((sessionId: number, worktree: Worktree) => Promise<void> | void) | undefined;
+    /** Shared preview/sweep evaluation cap, deadline budget, and clock (overridable in tests). */
+    #budget: AutoCleanupBudgetOptions = {
+        maxEvaluations: MAX_AUTO_EVALUATIONS_PER_RUN,
+        maxRunMs: MAX_AUTO_RUN_MS,
+        clock: () => Date.now(),
+    };
 
     constructor(app: PocketApp, isManualCleanupBusy: () => boolean) {
         this.#app = app;
@@ -197,6 +255,85 @@ export class WorktreeAutoCleanup {
         hook?: (sessionId: number, worktree: Worktree) => Promise<void> | void,
     ): void {
         this.#beforeRevalidateForTest = hook;
+    }
+
+    /** Test-only hook to override evaluation cap, time budget, or clock without real wall-clock waits. */
+    setBudgetForTest(overrides?: Partial<AutoCleanupBudgetOptions>): void {
+        this.#budget = {
+            maxEvaluations: overrides?.maxEvaluations ?? MAX_AUTO_EVALUATIONS_PER_RUN,
+            maxRunMs: overrides?.maxRunMs ?? MAX_AUTO_RUN_MS,
+            clock: overrides?.clock ?? (() => Date.now()),
+        };
+    }
+
+    #createRunBudget(outerSignal?: AbortSignal): {
+        inspectionSignal: AbortSignal;
+        isExpired: () => boolean;
+        remainingMs: () => number;
+        dispose: () => void;
+    } {
+        const { maxRunMs, clock } = this.#budget;
+        const deadline = clock() + maxRunMs;
+        const controller = new AbortController();
+        let timerFired = false;
+
+        const onOuterAbort = () => {
+            if (!controller.signal.aborted) {
+                controller.abort();
+            }
+        };
+
+        if (outerSignal !== undefined) {
+            if (outerSignal.aborted) {
+                controller.abort();
+            } else {
+                outerSignal.addEventListener("abort", onOuterAbort, { once: true });
+            }
+        }
+
+        let timer: NodeJS.Timeout | undefined;
+
+        if (maxRunMs <= 0) {
+            timerFired = true;
+            controller.abort();
+        } else if (Number.isFinite(maxRunMs)) {
+            timer = setTimeout(() => {
+                timerFired = true;
+
+                if (!controller.signal.aborted) {
+                    controller.abort();
+                }
+            }, maxRunMs);
+            timer.unref();
+        }
+
+        const remainingMs = (): number => Math.max(0, deadline - clock());
+
+        const isExpired = (): boolean => {
+            if (timerFired || clock() >= deadline) {
+                if (!controller.signal.aborted) {
+                    controller.abort();
+                }
+
+                return true;
+            }
+
+            return false;
+        };
+
+        return {
+            inspectionSignal: controller.signal,
+            isExpired,
+            remainingMs,
+            dispose: () => {
+                if (timer !== undefined) {
+                    clearTimeout(timer);
+                    timer = undefined;
+                }
+
+                outerSignal?.removeEventListener("abort", onOuterAbort);
+            },
+        };
     }
 
     #requireOwner(userId: string): void {
@@ -327,6 +464,7 @@ export class WorktreeAutoCleanup {
             minIdleDays: MIN_WORKTREE_AUTO_CLEANUP_DAYS,
             maxIdleDays: MAX_WORKTREE_AUTO_CLEANUP_DAYS,
             maxRemovalsPerSweep: MAX_AUTO_REMOVALS_PER_SWEEP,
+            maxEvaluationsPerRun: this.#budget.maxEvaluations,
         };
     }
 
@@ -380,73 +518,123 @@ export class WorktreeAutoCleanup {
             idleDaysInput === undefined
                 ? this.#app.config.worktreeAutoCleanup.idleDays
                 : this.#validateIdleDays(idleDaysInput);
-        const now = Date.now();
-        const snapshot = await this.#snapshotState();
+        const now = this.#budget.clock();
+        const runBudget = this.#createRunBudget(signal);
         const eligible: AutoCleanupPreviewItem[] = [];
         const skipped: AutoCleanupSkippedItem[] = [];
-        const budget: SizeBudget = {
-            remainingTotal: INVENTORY_LIMITS.maxTotalFiles,
-            deadline: now + INVENTORY_LIMITS.maxScanMs,
-            signal,
-        };
         let estimatedBytes = 0;
         let bytesTruncated = false;
+        let evaluated = 0;
+        let totalCandidates = 0;
+        let truncated = false;
+        let timedOut = false;
 
-        const candidates = this.#archivedWorktreeSessions(snapshot.sessions);
+        try {
+            const snapshot = await this.#snapshotState();
+            const candidates = this.#archivedWorktreeSessions(snapshot.sessions);
 
-        for (const { id, meta } of candidates) {
-            if (signal?.aborted) {
-                break;
-            }
+            totalCandidates = candidates.length;
+            const sizeBudget: SizeBudget = {
+                remainingTotal: INVENTORY_LIMITS.maxTotalFiles,
+                deadline: Date.now() + runBudget.remainingMs(),
+                signal: runBudget.inspectionSignal,
+            };
 
-            const verdict = await this.#evaluateCandidate(
-                id,
-                meta,
-                idleDays,
-                now,
-                snapshot,
-                signal,
-            );
-
-            if (verdict.eligible) {
-                const sized = await boundedSizeOf(verdict.folder, budget);
-
-                estimatedBytes += sized.bytes;
-
-                if (sized.truncated) {
-                    bytesTruncated = true;
+            for (const { id, meta } of candidates) {
+                if (signal?.aborted) {
+                    truncated = true;
+                    break;
                 }
 
-                eligible.push({
-                    sessionId: id,
-                    title: meta.title ?? "New session",
-                    branch: verdict.worktree.branch,
-                    path: verdict.folder,
-                    updatedAt: meta.updatedAt,
-                    bytes: sized.bytes,
-                    ...(sized.truncated ? { bytesTruncated: true } : {}),
-                });
-            } else {
-                skipped.push({
-                    sessionId: id,
-                    title: meta.title ?? "New session",
-                    ...(meta.worktree?.branch === undefined
-                        ? {}
-                        : { branch: meta.worktree.branch }),
-                    reason: verdict.reason,
-                });
-            }
-        }
+                if (evaluated >= this.#budget.maxEvaluations) {
+                    truncated = true;
+                    break;
+                }
 
-        return {
-            idleDays,
-            eligible,
-            skipped: skipped.slice(0, MAX_STORED_SKIPPED),
-            skippedTotal: skipped.length,
-            estimatedBytes,
-            bytesTruncated,
-            maxRemovalsPerSweep: MAX_AUTO_REMOVALS_PER_SWEEP,
-        };
+                if (runBudget.isExpired()) {
+                    timedOut = true;
+                    truncated = true;
+                    break;
+                }
+
+                const verdict = await this.#evaluateCandidate(
+                    id,
+                    meta,
+                    idleDays,
+                    now,
+                    snapshot,
+                    runBudget.inspectionSignal,
+                    {
+                        remainingMs: runBudget.remainingMs,
+                        isExpired: runBudget.isExpired,
+                    },
+                );
+
+                if (signal?.aborted) {
+                    truncated = true;
+                    break;
+                }
+
+                if (runBudget.isExpired()) {
+                    timedOut = true;
+                    truncated = true;
+                    break;
+                }
+
+                evaluated++;
+
+                if (verdict.eligible) {
+                    sizeBudget.deadline = Date.now() + runBudget.remainingMs();
+                    const sized = await boundedSizeOf(verdict.folder, sizeBudget);
+
+                    if (signal?.aborted) {
+                        truncated = true;
+                        break;
+                    }
+
+                    estimatedBytes += sized.bytes;
+
+                    if (sized.truncated) {
+                        bytesTruncated = true;
+                    }
+
+                    eligible.push({
+                        sessionId: id,
+                        title: meta.title ?? "New session",
+                        branch: verdict.worktree.branch,
+                        path: verdict.folder,
+                        updatedAt: meta.updatedAt,
+                        bytes: sized.bytes,
+                        ...(sized.truncated ? { bytesTruncated: true } : {}),
+                    });
+                } else {
+                    skipped.push({
+                        sessionId: id,
+                        title: meta.title ?? "New session",
+                        ...(meta.worktree?.branch === undefined
+                            ? {}
+                            : { branch: meta.worktree.branch }),
+                        reason: verdict.reason,
+                    });
+                }
+            }
+
+            return {
+                idleDays,
+                eligible,
+                skipped: skipped.slice(0, MAX_STORED_SKIPPED),
+                skippedTotal: skipped.length,
+                estimatedBytes,
+                bytesTruncated,
+                maxRemovalsPerSweep: MAX_AUTO_REMOVALS_PER_SWEEP,
+                evaluatedCount: evaluated,
+                totalCandidates,
+                truncated,
+                timedOut,
+            };
+        } finally {
+            runBudget.dispose();
+        }
     }
 
     /**
@@ -504,11 +692,17 @@ export class WorktreeAutoCleanup {
         signal: AbortSignal,
         nowOverride?: number,
     ): Promise<AutoCleanupOutcome> {
-        const ranAt = nowOverride ?? Date.now();
+        const ranAt = nowOverride ?? this.#budget.clock();
+        const runBudget = this.#createRunBudget(signal);
+        const resumeAfter = this.#loadOutcome()?.nextCursor;
         const removed: AutoCleanupRemovedItem[] = [];
         const skipped: AutoCleanupSkippedItem[] = [];
         let bytesFreed = 0;
+        let evaluated = 0;
+        let totalCandidates = 0;
+        let lastCursor: AutoCleanupCursor | undefined;
         let truncated = false;
+        let timedOut = false;
         let cancelled = false;
         let fatalError: string | undefined;
 
@@ -534,13 +728,16 @@ export class WorktreeAutoCleanup {
 
             const snapshot = await this.#snapshotState();
             const candidates = this.#archivedWorktreeSessions(snapshot.sessions);
+
+            totalCandidates = candidates.length;
+            const ordered = this.#orderCandidates(candidates, resumeAfter);
             const sizeBudget: SizeBudget = {
                 remainingTotal: INVENTORY_LIMITS.maxTotalFiles,
-                deadline: Date.now() + INVENTORY_LIMITS.maxScanMs,
-                signal,
+                deadline: Date.now() + runBudget.remainingMs(),
+                signal: runBudget.inspectionSignal,
             };
 
-            for (const { id, meta } of candidates) {
+            for (const { id, meta } of ordered) {
                 if (isCancelled() || this.#isManualCleanupBusy()) {
                     cancelled = true;
                     break;
@@ -551,15 +748,47 @@ export class WorktreeAutoCleanup {
                     break;
                 }
 
-                const now = nowOverride ?? Date.now();
+                if (evaluated >= this.#budget.maxEvaluations) {
+                    truncated = true;
+                    break;
+                }
+
+                if (runBudget.isExpired()) {
+                    timedOut = true;
+                    truncated = true;
+                    break;
+                }
+
+                const now = nowOverride ?? this.#budget.clock();
                 const verdict = await this.#evaluateCandidate(
                     id,
                     meta,
                     idleDays,
                     now,
                     snapshot,
-                    signal,
+                    runBudget.inspectionSignal,
+                    {
+                        remainingMs: runBudget.remainingMs,
+                        isExpired: runBudget.isExpired,
+                    },
                 );
+
+                if (isCancelled()) {
+                    cancelled = true;
+                    break;
+                }
+
+                if (runBudget.isExpired()) {
+                    timedOut = true;
+                    truncated = true;
+                    break;
+                }
+
+                evaluated++;
+                const itemCursor: AutoCleanupCursor = {
+                    updatedAt: meta.updatedAt,
+                    sessionId: id,
+                };
 
                 if (!verdict.eligible) {
                     skipped.push({
@@ -570,10 +799,24 @@ export class WorktreeAutoCleanup {
                             : { branch: meta.worktree.branch }),
                         reason: verdict.reason,
                     });
+                    lastCursor = itemCursor;
                     continue;
                 }
 
+                sizeBudget.deadline = Date.now() + runBudget.remainingMs();
                 const sized = await boundedSizeOf(verdict.folder, sizeBudget);
+
+                if (isCancelled() || this.#isManualCleanupBusy()) {
+                    cancelled = true;
+                    break;
+                }
+
+                if (runBudget.isExpired()) {
+                    timedOut = true;
+                    truncated = true;
+                    break;
+                }
+
                 const convId = id as unknown as ConversationId;
                 const expectedWorktree = verdict.worktree;
                 const expectedFolder = verdict.folder;
@@ -593,6 +836,10 @@ export class WorktreeAutoCleanup {
                                 );
                             }
 
+                            if (runBudget.isExpired()) {
+                                throw new AutoCleanupBudgetError();
+                            }
+
                             if (this.#isManualCleanupBusy()) {
                                 throw new AutoCleanupSkipError(
                                     "Manual session cleanup started concurrently.",
@@ -610,11 +857,27 @@ export class WorktreeAutoCleanup {
                                 id,
                                 freshMeta,
                                 idleDays,
-                                nowOverride ?? Date.now(),
+                                nowOverride ?? this.#budget.clock(),
                                 freshSnapshot,
-                                signal,
-                                { ignoreSelfRemoving: expectedWorktree.path },
+                                runBudget.inspectionSignal,
+                                {
+                                    ignoreSelfRemoving: expectedWorktree.path,
+                                    remainingMs: runBudget.remainingMs,
+                                    isExpired: runBudget.isExpired,
+                                },
                             );
+
+                            if (isCancelled()) {
+                                cancelled = true;
+
+                                throw new AutoCleanupSkipError(
+                                    "Automatic cleanup was disabled, changed, or stopped.",
+                                );
+                            }
+
+                            if (runBudget.isExpired()) {
+                                throw new AutoCleanupBudgetError();
+                            }
 
                             if (!recheck.eligible) {
                                 throw new AutoCleanupSkipError(recheck.reason);
@@ -640,10 +903,11 @@ export class WorktreeAutoCleanup {
                                 expectedWorktree,
                                 expectedFolder,
                                 idleDays,
-                                nowOverride ?? Date.now(),
+                                nowOverride ?? this.#budget.clock(),
                                 verifiedWtAdmin,
                                 verifiedCommonDir,
                                 isCancelled,
+                                runBudget.isExpired,
                             );
                         },
                         activityNote: (worktree, cwd) =>
@@ -657,7 +921,14 @@ export class WorktreeAutoCleanup {
                         bytes: sized.bytes,
                     });
                     bytesFreed += sized.bytes;
+                    lastCursor = itemCursor;
                 } catch (error) {
+                    if (error instanceof AutoCleanupBudgetError) {
+                        timedOut = true;
+                        truncated = true;
+                        break;
+                    }
+
                     const reason =
                         error instanceof AutoCleanupSkipError ? error.skipReason : describe(error);
 
@@ -667,28 +938,43 @@ export class WorktreeAutoCleanup {
                         branch: expectedWorktree.branch,
                         reason,
                     });
+                    lastCursor = itemCursor;
+
+                    if (isCancelled()) {
+                        cancelled = true;
+                        break;
+                    }
                 }
 
                 await yieldTurn();
             }
         } catch (error) {
             fatalError = describe(error);
+        } finally {
+            runBudget.dispose();
         }
 
         cancelled ||= isCancelled();
+        const incomplete = truncated || timedOut || cancelled || fatalError !== undefined;
+        const nextCursor =
+            incomplete && totalCandidates > 0 ? (lastCursor ?? resumeAfter) : undefined;
 
         const outcome: AutoCleanupOutcome = {
             version: 1,
             ranAt,
-            finishedAt: Date.now(),
+            finishedAt: this.#budget.clock(),
             trigger,
             idleDays,
             removed,
             skipped: skipped.slice(0, MAX_STORED_SKIPPED),
             skippedTotal: skipped.length,
             bytesFreed,
+            evaluatedCount: evaluated,
+            totalCandidates,
             ...(truncated ? { truncated: true } : {}),
+            ...(timedOut ? { timedOut: true } : {}),
             ...(cancelled ? { cancelled: true } : {}),
+            ...(nextCursor === undefined ? {} : { nextCursor }),
             ...(fatalError === undefined ? {} : { error: fatalError }),
         };
 
@@ -733,6 +1019,27 @@ export class WorktreeAutoCleanup {
             .sort((a, b) => a.meta.updatedAt - b.meta.updatedAt || a.id - b.id);
     }
 
+    #orderCandidates(
+        candidates: { id: number; meta: SessionMeta }[],
+        resumeAfter?: AutoCleanupCursor,
+    ): { id: number; meta: SessionMeta }[] {
+        if (resumeAfter === undefined || candidates.length <= 1) {
+            return candidates;
+        }
+
+        const startIndex = candidates.findIndex(
+            ({ id, meta }) =>
+                meta.updatedAt > resumeAfter.updatedAt ||
+                (meta.updatedAt === resumeAfter.updatedAt && id > resumeAfter.sessionId),
+        );
+
+        if (startIndex <= 0) {
+            return candidates;
+        }
+
+        return [...candidates.slice(startIndex), ...candidates.slice(0, startIndex)];
+    }
+
     async #evaluateCandidate(
         id: number,
         meta: SessionMeta,
@@ -744,7 +1051,11 @@ export class WorktreeAutoCleanup {
             pendingNames: Set<string>;
         },
         signal?: AbortSignal,
-        options: { ignoreSelfRemoving?: string } = {},
+        options: {
+            ignoreSelfRemoving?: string;
+            remainingMs?: () => number;
+            isExpired?: () => boolean;
+        } = {},
     ): Promise<
         | { eligible: true; worktree: Worktree; folder: string; wtAdmin: string; commonDir: string }
         | { eligible: false; reason: string }
@@ -892,13 +1203,25 @@ export class WorktreeAutoCleanup {
             return { eligible: false, reason: "Pi is working in this worktree." };
         }
 
+        const interrupted = (): boolean =>
+            signal?.aborted === true || options.isExpired?.() === true;
+        const gitTimeoutMs = (): number =>
+            Math.max(
+                1,
+                Math.min(
+                    INVENTORY_LIMITS.gitTimeoutMs,
+                    options.remainingMs?.() ?? INVENTORY_LIMITS.gitTimeoutMs,
+                ),
+            );
+
         for (const each of tree) {
+            if (interrupted()) {
+                return { eligible: false, reason: "Evaluation interrupted." };
+            }
+
             const tasks = await app.background.list(each).catch(() => undefined);
 
-            if (
-                tasks === undefined ||
-                tasks.some((task) => task.status === "running" || task.status === "starting")
-            ) {
+            if (tasks === undefined || tasks.some(isLiveBackgroundTask)) {
                 return { eligible: false, reason: "Session has active background tasks." };
             }
         }
@@ -976,6 +1299,10 @@ export class WorktreeAutoCleanup {
             }
         }
 
+        if (interrupted()) {
+            return { eligible: false, reason: "Evaluation interrupted." };
+        }
+
         // Git pointer & lock checks (fails closed if `.git` is symlinked/malformed or admin dir unconfined).
         const locks = await inspectGitLocks(folder, worktree.gitDir);
 
@@ -999,11 +1326,15 @@ export class WorktreeAutoCleanup {
             return { eligible: false, reason: `Git lock file present (${locks.busyLock}).` };
         }
 
+        if (interrupted()) {
+            return { eligible: false, reason: "Evaluation interrupted." };
+        }
+
         // Verify HEAD is on the expected Pocket branch (never remove detached HEAD or foreign branch checkouts).
         const symbolic = await git(folder, ["symbolic-ref", "-q", "HEAD"], {
             safeReadOnly: true,
             allowExit: [1],
-            timeoutMs: INVENTORY_LIMITS.gitTimeoutMs,
+            timeoutMs: gitTimeoutMs(),
             signal,
         }).catch(() => undefined);
 
@@ -1011,11 +1342,15 @@ export class WorktreeAutoCleanup {
             return { eligible: false, reason: "Worktree is not checked out on its Pocket branch." };
         }
 
+        if (interrupted()) {
+            return { eligible: false, reason: "Evaluation interrupted." };
+        }
+
         // Verify HEAD commit timestamp: for legacy worktrees (`base === undefined`) or branches with new commits,
         // ensure HEAD is also older than the idle window, failing closed if unreadable.
         const headInfo = await git(folder, ["show", "-s", "--format=%H%n%ct", "HEAD"], {
             safeReadOnly: true,
-            timeoutMs: INVENTORY_LIMITS.gitTimeoutMs,
+            timeoutMs: gitTimeoutMs(),
             signal,
         }).catch(() => undefined);
 
@@ -1040,8 +1375,15 @@ export class WorktreeAutoCleanup {
             };
         }
 
+        if (interrupted()) {
+            return { eligible: false, reason: "Evaluation interrupted." };
+        }
+
         // Strict cleanliness: zero modified, zero staged, zero untracked, AND zero ignored files.
-        const status = await inspectWorktreeGitStatus(folder, { signal });
+        const status = await inspectWorktreeGitStatus(folder, {
+            signal,
+            timeoutMs: gitTimeoutMs(),
+        });
 
         if (status.state === "changes" || status.hasTrackedChanges) {
             return { eligible: false, reason: "Worktree has uncommitted changes." };
@@ -1085,9 +1427,14 @@ export class WorktreeAutoCleanup {
         wtAdmin: string | undefined,
         commonDir: string | undefined,
         isCancelled: () => boolean,
+        isBudgetExpired: () => boolean,
     ): void {
         if (isCancelled()) {
             throw new AutoCleanupSkipError("Automatic cleanup was disabled, changed, or stopped.");
+        }
+
+        if (isBudgetExpired()) {
+            throw new AutoCleanupBudgetError();
         }
 
         if (this.#isManualCleanupBusy()) {

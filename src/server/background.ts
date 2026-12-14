@@ -292,6 +292,15 @@ export function duration(ms: number): string {
     return `${Math.floor(seconds / 3600)}h ${String(Math.floor(seconds / 60) % 60).padStart(2, "0")}m`;
 }
 
+/** Whether a task view from `BackgroundTasks.list` still has a starting, running, or left-behind live process. */
+export function isLiveBackgroundTask(item: BackgroundView): boolean {
+    return (
+        item.status === "running" ||
+        item.status === "starting" ||
+        (item.left !== undefined && item.left.length > 0)
+    );
+}
+
 /** How a task ended, in words, with what it left running. */
 export function outcome(item: BackgroundView): string {
     const left = item.left?.length ?? 0;
