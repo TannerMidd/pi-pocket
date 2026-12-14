@@ -147,6 +147,24 @@ type SourceSnapshot = {
 /** Singleflight map coalescing strictly overlapping source-repo snapshots for the same `cwd` (deleted on settlement). */
 const sourceSnapshots = new Map<string, Promise<SourceSnapshot>>();
 
+async function readTrackedChanges(root: string): Promise<string> {
+    // Only skip `stash create` when no-lock porcelain status positively confirms tracked files and submodules
+    // are clean, avoiding a Git 2.56.1 false exit 1 on stale index stat entries with unchanged bytes.
+    const tracked = await git(root, [
+        "status",
+        "--porcelain=v1",
+        "-z",
+        "-uno",
+        "--ignore-submodules=none",
+    ]);
+
+    if (tracked === "") {
+        return "";
+    }
+
+    return (await git(root, ["stash", "create"])).trim();
+}
+
 async function readSourceSnapshot(
     root: string,
     within: string,
@@ -155,8 +173,8 @@ async function readSourceSnapshot(
 ): Promise<SourceSnapshot> {
     try {
         // Uncommitted changes to tracked files (as a commit object) and untracked file list, read once per concurrent wave.
-        const [changesRaw, untrackedRaw] = await Promise.all([
-            git(root, ["stash", "create"]),
+        const [changes, untrackedRaw] = await Promise.all([
+            readTrackedChanges(root),
             git(root, ["ls-files", "--others", "--exclude-standard", "-z"]),
         ]);
 
@@ -165,7 +183,7 @@ async function readSourceSnapshot(
             within,
             gitDir,
             head,
-            changes: changesRaw.trim(),
+            changes,
             untracked: untrackedRaw.split("\0").filter((path) => path !== ""),
         };
     } catch (error) {
