@@ -14848,8 +14848,18 @@ textarea.notes {
     color: var(--accent);
 }
 
+:where(.flash) {
+    border-radius: var(--r-window);
+}
+
 .flash {
     animation: flash 1.6s ease-out;
+}
+
+/* Reduced motion keeps a static, temporary target cue with no fade sweep or leftover highlight. */
+:root[data-motion="reduced"] .flash {
+    animation-duration: 1.6s !important;
+    animation-timing-function: steps(1, end) !important;
 }
 
 @keyframes flash {
@@ -22559,6 +22569,38 @@ button.ft-row:active {
     overflow-wrap: anywhere;
 }
 
+/* Keep the bottom-anchored phone Find sheet's top edge pinned as results change, matching Launcher. */
+@media (max-width: 699px) {
+    .sheet[data-sheet="find"] {
+        height: min(86dvh, 100%);
+    }
+}
+
+@media (max-width: 699px) and (max-height: 500px) {
+    .sheet[data-sheet="find"] {
+        height: min(94dvh, 100%);
+        max-height: min(94dvh, 100%);
+    }
+    .sheet[data-sheet="find"] > .sheet-head {
+        min-height: 48px;
+        padding-top: 10px;
+    }
+    .sheet[data-sheet="find"] > .sheet-body {
+        padding-block: 10px 12px;
+        gap: 10px;
+    }
+}
+
+.sheet[data-sheet="find"] > .sheet-body {
+    overflow: hidden;
+}
+
+.find-search {
+    flex: none;
+    gap: 6px;
+    padding: 0 8px 0 12px;
+}
+
 .find-input {
     width: 100%;
     min-height: 42px;
@@ -22569,18 +22611,90 @@ button.ft-row:active {
     min-height: 40px;
 }
 
+.find-search .find-input::-webkit-search-cancel-button,
+.find-search .find-input::-webkit-search-decoration {
+    -webkit-appearance: none;
+    appearance: none;
+}
+
+.find-clear {
+    width: 28px;
+    height: 28px;
+    border-radius: calc(var(--r-control) - 2px);
+}
+
 .find-count {
     color: var(--muted);
     font-size: 12px;
+    font-variant-numeric: tabular-nums;
     white-space: nowrap;
+    padding: 0 2px;
+}
+
+@media (pointer: coarse) {
+    .find-clear {
+        width: 36px;
+        height: 36px;
+    }
+}
+
+@media (max-width: 360px) {
+    .find-search {
+        gap: 4px;
+        padding: 0 6px 0 10px;
+    }
+    .find-clear {
+        width: 32px;
+        height: 32px;
+    }
+}
+
+.find-note {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin: 0;
+}
+
+.find-empty {
+    flex: 1 1 auto;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: 20px 16px;
+    text-align: center;
+}
+
+.find-empty strong {
+    max-width: 100%;
+    color: var(--text);
+    font-size: 14px;
+    overflow-wrap: anywhere;
+}
+
+.find-empty p {
+    margin: 0;
 }
 
 .sheet-body > .find-results {
-    flex-shrink: 1;
+    flex: 1 1 auto;
+    min-height: 0;
     display: flex;
     flex-direction: column;
     gap: 2px;
     overflow-y: auto;
+    overscroll-behavior-y: contain;
+    scroll-padding-block: 6px;
+    padding-inline-end: 4px;
+    margin-inline-end: -4px;
+}
+
+.find-results:empty {
+    display: none;
 }
 
 .find-results:not(:empty) {
@@ -22599,13 +22713,44 @@ button.ft-row:active {
     transition: background-color var(--t-hover) var(--ease-out);
 }
 
+.find-meta {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 0.5rem;
+    width: 100%;
+    min-width: 0;
+}
+
+.find-who {
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    min-width: 0;
+}
+
+.find-time {
+    flex: none;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
 @container dialog (min-width: 720px) {
     .sheet.dialog .find-result {
         grid-template-columns: 96px minmax(0, 1fr) auto;
-        min-height: 44px;
+        align-items: start;
+        min-height: 40px;
     }
     .find-result .find-meta {
         display: contents;
+    }
+    .sheet.dialog .find-who,
+    .sheet.dialog .find-time {
+        line-height: 1.45;
+        padding-top: 1px;
     }
     .find-time {
         grid-column: 3;
@@ -22632,13 +22777,9 @@ button.ft-row:active {
     }
 }
 
-.find-who {
-    font-size: 12px;
-    color: var(--muted);
-}
-
 .find-snippet {
     font-size: 13.5px;
+    line-height: 1.45;
     overflow-wrap: anywhere;
     display: -webkit-box;
     -webkit-line-clamp: 2;
@@ -22647,10 +22788,32 @@ button.ft-row:active {
 }
 
 .find-snippet mark {
-    padding: 0 2px;
+    padding: 0 3px;
     border-radius: var(--r-mark);
     background: var(--accent-soft);
     color: var(--accent);
+    font-weight: 500;
+}
+
+.find-result.on .find-snippet mark {
+    background: color-mix(in srgb, var(--accent) 28%, transparent);
+    color: var(--text);
+    font-weight: 600;
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 42%, transparent);
+}
+
+@media (forced-colors: active) {
+    .find-result.on {
+        outline: 2px solid Highlight;
+        outline-offset: -2px;
+        box-shadow: none;
+    }
+    .find-snippet mark,
+    .find-result.on .find-snippet mark {
+        background: Mark;
+        color: MarkText;
+        box-shadow: none;
+    }
 }
 
 /* Ctrl+R: messages sent before. */
@@ -30760,18 +30923,6 @@ button.live-why.open {
     border-radius: var(--r-row);
     color: var(--text);
     background: var(--card);
-}
-
-.find-meta {
-    display: flex;
-    align-items: baseline;
-    justify-content: space-between;
-    gap: 0.5rem;
-    width: 100%;
-}
-
-.find-time {
-    flex: none;
 }
 
 .message-branching {
