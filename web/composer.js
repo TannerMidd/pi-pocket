@@ -1077,6 +1077,34 @@ export function Composer({ focusOnOpen = true }) {
     // Something in the box: on a phone while Pi works, Send takes the mic's place (style.css).
     const filled = boxText.trim() !== "" || strips.length > 0 || files.length > 0;
     const uploading = files.some((file) => file.state === "uploading");
+    const failed = files.find((file) => file.state === "failed");
+    const fileList = useRef(null);
+
+    // A short keyboard viewport can show just one row. Reveal a new file there,
+    // or the first failed upload that prevents sending.
+    const showFile = () => {
+        const list = fileList.current;
+        const chip = list?.querySelector(".chip.failed") ?? list?.lastElementChild;
+
+        if (chip && list.scrollHeight > list.clientHeight) {
+            // Scroll only the chips. Moving the pane here could hide the keyboard's text field.
+            const row = chip.getBoundingClientRect();
+            const view = list.getBoundingClientRect();
+
+            list.scrollTop +=
+                Math.min(0, row.top - view.top) + Math.max(0, row.bottom - view.bottom);
+        }
+    };
+
+    useLayoutEffect(() => {
+        if (
+            (failed || files.at(-1)?.state === "uploading") &&
+            !fileList.current?.contains(document.activeElement)
+        ) {
+            showFile();
+        }
+    }, [failed, files.length]);
+
     const canSend =
         store.state.me != null &&
         !sending &&
@@ -1144,9 +1172,8 @@ export function Composer({ focusOnOpen = true }) {
             return;
         }
 
-        const failed = files.find((file) => file.state === "failed");
-
         if (failed) {
+            showFile();
             notify("error", `${failed.name} did not upload. Retry it or remove it first.`);
 
             return;
@@ -2428,12 +2455,26 @@ export function Composer({ focusOnOpen = true }) {
                 >
                     ${
                         files.length > 0 &&
-                        html`<div class="files" data-no-swipe aria-busy=${uploading}>
+                        html`<div
+                            class="files"
+                            ref=${fileList}
+                            data-no-swipe
+                            aria-busy=${uploading}
+                            onClickCapture=${(event) => {
+                                // Retry and Remove can detach the focused button before the click bubbles.
+                                if (
+                                    event.detail === 0 &&
+                                    event.currentTarget.contains(document.activeElement)
+                                ) {
+                                    box.current?.focus({ preventScroll: true });
+                                }
+                            }}
+                        >
                             ${files.map(
                                 (file) => html`<span
                                     key=${file.key}
                                     class=${`chip ${file.preview ? "with-thumb" : ""} ${file.state === "failed" ? "failed" : ""}`}
-                                    title=${file.state === "failed" ? `${file.name} did not upload: ${file.error}` : undefined}
+                                    title=${file.state === "failed" ? `${file.name} did not upload: ${file.error}` : file.state === "uploading" ? `Uploading ${file.name}…` : undefined}
                                 >
                                     ${
                                         file.preview &&
@@ -2456,7 +2497,7 @@ export function Composer({ focusOnOpen = true }) {
                                             }}
                                         />`
                                     }
-                                    ${file.state === "uploading" ? html`<${Spinner} />` : file.preview ? "" : html`<${Icon} name="clip" size=${13} />`}
+                                    ${!file.preview && html`<${Icon} name="clip" size=${13} />`}
                                     <span class="chip-name" title=${file.name}>${file.name}</span>
                                     ${
                                         file.state === "failed"
@@ -2469,9 +2510,10 @@ export function Composer({ focusOnOpen = true }) {
                                                   >
                                                       Retry
                                                   </button>`
-                                            : file.state === "uploading"
-                                              ? html`<span class="muted">Uploading…</span>`
-                                              : html`<span class="muted">${formatBytes(file.size)}</span>`
+                                            : html`<span class="chip-size muted">
+                                                  <span aria-hidden=${file.state === "uploading"}>${formatBytes(file.size)}</span>
+                                                  ${file.state === "uploading" && html`<${Spinner} label="Uploading" />`}
+                                              </span>`
                                     }
                                     <button
                                         class="icon-button small"

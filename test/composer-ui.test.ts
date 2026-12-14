@@ -252,6 +252,44 @@ test("a file and a quote share the landscape row without covering Back or Send",
     });
 });
 
+test("a failed upload stays reachable and retry keeps the draft in focus", real, async () => {
+    await withComposer(async (page) => {
+        await page.setViewport({ width: 390, height: 350, scale: 1, mobile: true });
+        await page.evaluate(`
+            const { actions } = await import("/store.js");
+            const upload = actions.upload;
+            actions.upload = async file => {
+                if (file.name === "notes.txt") {
+                    actions.upload = upload;
+                    throw new Error("Interrupted");
+                }
+                return upload(file);
+            };
+            const files = new DataTransfer();
+            for (const name of ["train-times-for-the-whole-week.csv", "notes.txt"]) {
+                files.items.add(new File(["North Park"], name, { type: "text/plain" }));
+            }
+            document.querySelector(".composer").dispatchEvent(new DragEvent("drop", { dataTransfer: files }));
+        `);
+        assert.ok(await page.waitFor({ selector: '.files[aria-busy="false"] .chip-retry' }));
+        const shown = await page.evaluate(`
+            const retry = document.querySelector(".chip-retry");
+            const r = retry.getBoundingClientRect();
+            const visible = retry.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+            retry.focus();
+            return visible;
+        `);
+
+        assert.equal(shown, "true");
+        await page.press("Enter");
+        assert.ok(await page.waitFor({ selector: ".send-button.ready" }));
+        assert.equal(
+            await page.evaluate(`return document.activeElement.matches(".composer textarea")`),
+            "true",
+        );
+    });
+});
+
 test("the landscape keyboard leaves commands and Send reachable", real, async () => {
     await withComposer(async (page) => {
         await page.setViewport(landscape(290));
