@@ -374,12 +374,11 @@ function DetailBar({ agent, title, leaving = false, onClose }) {
 
     return html`<div
         class=${`board-bar ${leaving ? "leaving" : ""}`}
-        data-peek=${agent.conversationId}
         data-state=${leaving ? "closing" : "open"}
         inert=${leaving || undefined}
         aria-hidden=${leaving ? "true" : undefined}
     >
-        <div class="board-bar-swap" key=${agent.conversationId}>
+        <div class="board-bar-swap" data-peek=${agent.conversationId} key=${agent.conversationId}>
             <div class="board-bar-head">
                 <${Mark} state=${state} glyph=${needsYou(agent)} />
                 <span class="board-detail-name">${agent.name}</span>
