@@ -156,12 +156,12 @@
                 </figure>
             </section>
 
-            <nav class="release wrap" aria-label="In 0.34">
-                <strong>In 0.34</strong>
-                <a href="#recall">Total Recall</a>
-                <a href="#antigravity">Antigravity runs</a>
-                <a href="#queue">Queue recovery</a>
-                <a href="https://github.com/TannerMidd/pi-pocket/pull/572"
+            <nav class="release wrap" aria-label="In 0.35">
+                <strong>In 0.35</strong>
+                <a href="#teams">Linked sessions</a>
+                <a href="#pip">PiP Board</a>
+                <a href="#worktrees">Worktree cleanup</a>
+                <a href="https://github.com/TannerMidd/pi-pocket/pull/603"
                     >Release notes <span aria-hidden="true">↗</span></a
                 >
             </nav>
@@ -252,12 +252,20 @@
                     <p>
                         While you work on a fix, ask Pi to start a linked session for the tests in a
                         separate Git worktree. Open it to steer the work, or wait for the report in
-                        the original chat.
+                        the original chat. In Recent or Folders, expand the lead session to see its
+                        workers.
                     </p>
                     <h3 id="pip">Ask PiP what needs you</h3>
                     <p>
                         Type <code>/pip</code> to open the owner’s assistant. It can start sessions,
-                        watch pull requests and send you a notification when the work finishes.
+                        watch pull requests and send you a notification when the work finishes. On
+                        PiP Board, choose PiP’s model below the message box.
+                    </p>
+                    <h3 id="worktrees">Clean up idle worktrees</h3>
+                    <p>
+                        Owners can check disk use and remove eligible worktrees by hand. Automatic
+                        cleanup is off by default. It removes only clean worktrees from their own
+                        archived sessions after a wait they choose. Sessions and branches stay.
                     </p>
                     <h3 id="antigravity">Follow Antigravity runs</h3>
                     <p>
