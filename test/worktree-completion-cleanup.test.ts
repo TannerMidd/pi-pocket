@@ -374,10 +374,36 @@ test("skips dirty, ignored, shared, and final-barrier unarchived/disabled worktr
     await app.commands.createSession(owner(app), { cwd: sharedPath, title: "Occupant" });
     await archiveWorker(app, lead.id, shared, "arch-shared");
 
+    const flagged: { session: ConversationId; path: string; flag: string; tag: string }[] = [];
+
+    for (const [flag, tag, key] of [
+        ["--skip-worktree", "S", "skip-wt-1"],
+        ["--assume-unchanged", "h", "assume-unch-1"],
+    ] as const) {
+        const w = await startFinishedWorker(app, lead.id, flag.slice(2), key);
+        const wPath = app.sessionMeta(w.session)!.worktree!.path;
+
+        gitIn(wPath, "update-index", flag, "app.ts");
+        writeFileSync(join(wPath, "app.ts"), `export const v = "${flag}";\n`);
+        await archiveWorker(app, lead.id, w, `arch-${key}`);
+        flagged.push({ session: w.session, path: wPath, flag, tag });
+    }
+
     await sleep(140);
+    await until(
+        () => flagged.every(({ session }) => !app.sessionMeta(session)?.worktreeReleaseHandoff),
+        "index-flagged handoffs settled",
+    );
 
     for (const kept of [dirtyPath, ignoredPath, sharedPath]) {
         assert.equal(existsSync(kept), true);
+    }
+
+    for (const { session, path: kept, flag, tag } of flagged) {
+        assert.equal(existsSync(kept), true, `${flag} checkout must stay`);
+        assert.equal(app.sessionMeta(session)?.worktreeReleased, undefined);
+        assert.equal(readFileSync(join(kept, "app.ts"), "utf8"), `export const v = "${flag}";\n`);
+        assert.equal(gitIn(kept, "ls-files", "-v", "app.ts"), `${tag} app.ts`);
     }
 
     const runBarrierRace = async (
@@ -627,7 +653,7 @@ for arg in "$@"; do
 done
 
 set +e
-OUT="$("$REAL_GIT" "$@")"
+"$REAL_GIT" "$@"
 RC=$?
 set -e
 
@@ -656,8 +682,6 @@ elif [ "$CWD" = "$W_DA" ] && [ "$is_status" = "1" ]; then
     fi
 fi
 
-printf '%s' "$OUT"
-if [ -n "$OUT" ]; then printf '\\n'; fi
 exit "$RC"
 `,
     );

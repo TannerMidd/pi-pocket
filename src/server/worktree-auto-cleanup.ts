@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
@@ -52,6 +53,191 @@ const MAX_STORED_SKIPPED = 50;
 const AUTO_CLEANUP_STATE_FILE = "worktree-auto-cleanup.json";
 const COMPLETION_GRACE_MS = 30_000;
 const MAX_STARTUP_COMPLETION_RECOVERY = 16;
+const MAX_INDEX_INSPECTION_ENTRIES = 250_000;
+const MAX_INDEX_INSPECTION_BYTES = 64 * 1024 * 1024;
+
+/**
+ * Stream `git ls-files --cached -v -z` read-only and fail closed unless every index record starts with `H `
+ * (normal cached entry). Rejects skip-worktree (`S`/`s`), assume-unchanged (lowercase tags like `h`), non-standard
+ * tags, malformed/truncated records, oversized indexes, timeouts, and process errors without modifying the index.
+ */
+async function inspectWorktreeIndexFlags(
+    worktreePath: string,
+    options: { timeoutMs?: number; signal?: AbortSignal } = {},
+): Promise<string | undefined> {
+    const { timeoutMs = INVENTORY_LIMITS.gitTimeoutMs, signal } = options;
+
+    if (signal?.aborted === true) {
+        return "Evaluation interrupted.";
+    }
+
+    return new Promise<string | undefined>((resolveResult) => {
+        let settled = false;
+        let state: 0 | 1 | 2 | 3 = 0;
+        let totalBytes = 0;
+        let totalEntries = 0;
+        let failureReason: string | undefined;
+
+        const child = spawn(
+            "git",
+            [
+                "-c",
+                "core.fsmonitor=false",
+                "-c",
+                "core.hooksPath=/dev/null",
+                "-c",
+                "protocol.file.allow=never",
+                "ls-files",
+                "--cached",
+                "-v",
+                "-z",
+            ],
+            {
+                cwd: worktreePath,
+                stdio: ["ignore", "pipe", "ignore"],
+                env: {
+                    ...process.env,
+                    GIT_LITERAL_PATHSPECS: "1",
+                    GIT_OPTIONAL_LOCKS: "0",
+                    LC_ALL: "C",
+                },
+            },
+        );
+
+        const finish = (reason: string | undefined): void => {
+            if (settled) {
+                return;
+            }
+
+            settled = true;
+
+            if (timer !== undefined) {
+                clearTimeout(timer);
+            }
+
+            signal?.removeEventListener("abort", onAbort);
+            resolveResult(reason);
+        };
+
+        const abortChild = (reason: string, force = false): void => {
+            if (failureReason === undefined) {
+                failureReason = reason;
+            }
+
+            child.stdout.destroy();
+
+            if (child.exitCode === null && child.signalCode === null) {
+                child.kill(force ? "SIGKILL" : undefined);
+            }
+        };
+
+        const onAbort = (): void => {
+            abortChild("Evaluation interrupted.", true);
+        };
+
+        signal?.addEventListener("abort", onAbort, { once: true });
+
+        const timer =
+            Number.isFinite(timeoutMs) && timeoutMs > 0
+                ? setTimeout(() => {
+                      abortChild("Could not verify worktree Git index flags.", true);
+                  }, timeoutMs)
+                : undefined;
+
+        timer?.unref();
+
+        child.stdout.on("data", (chunk: Buffer) => {
+            if (failureReason !== undefined) {
+                return;
+            }
+
+            totalBytes += chunk.length;
+
+            if (totalBytes > MAX_INDEX_INSPECTION_BYTES) {
+                abortChild("Worktree index is too large to verify safely.");
+
+                return;
+            }
+
+            let i = 0;
+
+            while (i < chunk.length) {
+                if (state === 0) {
+                    const byte = chunk[i++]!;
+
+                    if (byte === 0x48) {
+                        state = 1;
+                    } else if (byte === 0x53 || byte === 0x73) {
+                        abortChild("Worktree index has skip-worktree entries.");
+
+                        return;
+                    } else if (byte >= 0x61 && byte <= 0x7a) {
+                        abortChild("Worktree index has assume-unchanged entries.");
+
+                        return;
+                    } else {
+                        abortChild("Worktree index has non-standard entries.");
+
+                        return;
+                    }
+                } else if (state === 1) {
+                    if (chunk[i++] !== 0x20) {
+                        abortChild("Could not verify worktree Git index flags.");
+
+                        return;
+                    }
+
+                    state = 2;
+                } else if (state === 2) {
+                    if (chunk[i++] === 0x00) {
+                        abortChild("Could not verify worktree Git index flags.");
+
+                        return;
+                    }
+
+                    state = 3;
+                } else {
+                    const nul = chunk.indexOf(0, i);
+
+                    if (nul === -1) {
+                        i = chunk.length;
+                    } else {
+                        totalEntries++;
+
+                        if (totalEntries > MAX_INDEX_INSPECTION_ENTRIES) {
+                            abortChild("Worktree index is too large to verify safely.");
+
+                            return;
+                        }
+
+                        state = 0;
+                        i = nul + 1;
+                    }
+                }
+            }
+        });
+
+        child.on("error", () => {
+            finish(failureReason ?? "Could not verify worktree Git index flags.");
+        });
+
+        child.on("close", (code, sig) => {
+            if (failureReason !== undefined) {
+                finish(failureReason);
+
+                return;
+            }
+
+            if (code !== 0 || sig !== null || state !== 0) {
+                finish("Could not verify worktree Git index flags.");
+
+                return;
+            }
+
+            finish(undefined);
+        });
+    });
+}
 
 const yieldTurn = (): Promise<void> => new Promise((resolveTurn) => setImmediate(resolveTurn));
 
@@ -1896,6 +2082,15 @@ export class WorktreeAutoCleanup {
             return { eligible: false, reason: statusReason };
         }
 
+        const indexFlagReason = await inspectWorktreeIndexFlags(folder, {
+            signal,
+            timeoutMs: gitTimeoutMs(),
+        });
+
+        if (indexFlagReason !== undefined) {
+            return { eligible: false, reason: indexFlagReason };
+        }
+
         // Re-verify HEAD attachment synchronously after status to catch a detached HEAD switch between checks.
         if (!this.#wtAdminHeadMatchesBranch(locks.wtAdmin, worktree.branch)) {
             return {
@@ -2381,6 +2576,21 @@ export class WorktreeAutoCleanup {
 
         if (isoStatusReason !== undefined) {
             throw new AutoCleanupSkipError(isoStatusReason);
+        }
+
+        const isoIndexFlagReason = await inspectWorktreeIndexFlags(isolatedPath, {
+            signal,
+            timeoutMs,
+        });
+
+        if (isCancelled()) {
+            throw new AutoCleanupSkipError(
+                "Completed worker worktree cleanup was disabled, cancelled, or stopped.",
+            );
+        }
+
+        if (isoIndexFlagReason !== undefined) {
+            throw new AutoCleanupSkipError(isoIndexFlagReason);
         }
 
         if (!this.#wtAdminHeadMatchesBranch(isoLocks.wtAdmin, expectedWorktree.branch)) {
