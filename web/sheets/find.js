@@ -283,7 +283,13 @@ export function FindSheet({ initial }) {
             });
         }
 
-        requestAnimationFrame(() => jumpToEntry(entry.id));
+        requestAnimationFrame(async () => {
+            if (await jumpToEntry(entry.id)) {
+                document
+                    .querySelector("#composer-options[data-floating]")
+                    ?.dispatchEvent(new Event("cancel"));
+            }
+        });
     };
 
     const needle = query.trim().toLowerCase();
