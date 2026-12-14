@@ -7942,6 +7942,14 @@ pre.diff .del {
     .search-launcher {
         display: grid;
     }
+    .search-launcher::before {
+        content: "";
+        position: absolute;
+        left: 0;
+        height: 16px;
+        width: 1px;
+        background: var(--hair-2);
+    }
     .sessions .search {
         height: 40px;
         padding-right: 0;
@@ -8096,6 +8104,10 @@ pre.diff .del {
 
 .session-items[data-switch="right"] {
     --switch-from: 10px;
+}
+
+.session-items[data-switch="filter"] {
+    --switch-from: 0 5px;
 }
 
 :root:not([data-motion="reduced"]) .session-items[data-switch] {

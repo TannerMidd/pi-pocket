@@ -373,12 +373,43 @@
 .sessions-name {
     font-size: var(--text-3xl, 19.2px);
     font-weight: 700;
-    letter-spacing: -0.01em;
-    line-height: 1.35;
+    letter-spacing: -0.035em;
+    line-height: 1.2;
 }
 
 .sessions-count:not(.offline) {
     color: var(--muted);
+    font-size: 12px;
+}
+
+@container sessions (min-width: 280px) {
+    .sessions-summary {
+        display: flex;
+        align-items: baseline;
+        gap: 9px;
+        flex: 1;
+    }
+}
+
+.sessions-empty.first-session {
+    align-items: center;
+    text-align: center;
+    padding-top: clamp(20px, 15vh, 132px);
+    color: var(--muted);
+    font-size: 14px;
+}
+
+.first-session strong {
+    font-size: 18px;
+    letter-spacing: -0.02em;
+    color: var(--text);
+}
+
+.first-session p {
+    max-width: 26ch;
+    text-wrap: balance;
+    line-height: 1.5;
+    margin-bottom: 8px;
 }
 
 .new-button {
@@ -432,9 +463,20 @@
 }
 
 .session-tabs {
-    margin-top: 10px;
-    padding: 3px;
-    background: var(--field);
+    margin-top: 6px;
+    padding: 0;
+    border-radius: 0;
+    background: none;
+    border-bottom: 1px solid var(--hair-2);
+}
+
+.session-tabs .slide-x {
+    top: auto;
+    bottom: -1px;
+    height: 2px;
+    border-radius: 0;
+    background: var(--accent);
+    box-shadow: none;
 }
 
 .session-tabs button {
@@ -443,7 +485,35 @@
 }
 
 .session-tabs button.on {
-    font-weight: 500;
+    color: var(--accent);
+    font-weight: 600;
+}
+
+@media (max-width: 959px) and (min-height: 501px) {
+    .home-list .sessions-head {
+        padding-left: 5px;
+        height: 40px;
+    }
+    .home-list .sessions-name {
+        font-size: 26px;
+    }
+    .home-list .new-button {
+        height: 40px;
+        font-size: 14px;
+    }
+    .home-list .sessions .search {
+        height: 44px;
+        margin-top: 14px;
+        padding-left: 13px;
+    }
+    .home-list .search > .icon {
+        width: 17px;
+        height: 17px;
+    }
+    .home-list .session-tabs button {
+        height: 40px;
+        font-size: 14px;
+    }
 }
 
 .slide-x {
@@ -460,11 +530,36 @@
     line-height: 1;
 }
 
-/* Find any session, Needs attention, Pinned & working: calm rows, 36px on a desktop. */
+/* The session index shortcuts share one line where they fit. Search keeps its full hint. */
+@container sessions (min-width: 278px) {
+    .family-routes.index-shortcuts {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: space-between;
+    }
+    .index-shortcuts .family-index-link {
+        padding: 0 3px;
+        width: auto;
+        gap: 4px;
+        font-size: 12px;
+        font-weight: 500;
+    }
+    .index-shortcuts .family-index-link[data-family-open="attention"] {
+        color: var(--warn);
+    }
+    .index-shortcuts .family-index-link .icon:last-child {
+        display: none;
+    }
+}
+
+@container sessions (min-width: 278px) and (max-width: 329px) {
+    .index-shortcuts .family-index-link .icon:first-child {
+        display: none;
+    }
+}
+
 .family-routes {
-    margin: 8px 0 0;
-    padding-bottom: 4px;
-    border-bottom: 0;
+    margin: 0;
 }
 
 .family-index-link {
@@ -487,9 +582,9 @@
     }
 }
 
-/* Group heads: air above, a quiet label, lined up with the state marks. Priority's are mono capitals. */
+/* Group names use Pocket's small caps except for folder paths. */
 .group-head {
-    padding: 15px 14px 8px;
+    padding: 12px 11px 6px;
     min-height: 44px;
     font-size: 12px;
     font-weight: 500;
@@ -502,22 +597,18 @@
 }
 
 .group-count {
-    font-size: 12px;
+    padding: 0 2px;
+    background: none;
+    font-size: 11px;
     font-variant-numeric: tabular-nums;
 }
 
-.session-group[data-group] .group-head,
-.group-bar .group-head {
+.session-group:not([data-key^="dir:"]) .group-head {
     font-family: var(--mono);
-    font-size: var(--label-size, 10.5px);
+    font-size: 11px;
     font-weight: 600;
     letter-spacing: 0.06em;
     text-transform: uppercase;
-}
-
-.session-group[data-group] .group-head .group-count {
-    font-size: 10.5px;
-    font-weight: 400;
 }
 
 .group-head.attn .group-name {
@@ -544,8 +635,8 @@
 
 .session {
     grid-template-columns: 10px minmax(0, 1fr) auto;
-    gap: 0 8px;
-    padding-left: 14px;
+    gap: 0 10px;
+    padding-left: 11px;
     border-radius: var(--r-row);
 }
 
@@ -556,7 +647,7 @@
 
 .session-title {
     font-size: 13.5px;
-    font-weight: 400;
+    font-weight: 450;
     color: var(--text);
 }
 
@@ -601,22 +692,19 @@
     z-index: 1;
 }
 
-.session-row.active .session-title {
-    font-weight: 400;
-}
-
 .session-row.selected .session {
     background: var(--row-on);
     border-color: var(--hair-2);
 }
 
+.session-row.active .session-title,
 .session-row.marked-unread .session-title,
 .session-row.unseen .session-title,
 .session.unread .session-title,
 .session-row.needs-you .session-title,
 .session-row[data-state="waiting"] .session-title,
 .session-row[data-state="failed"] .session-title {
-    font-weight: 500;
+    font-weight: 600;
 }
 
 /* The state mark: 10px, the shapes the app draws, the state's own color, and quiet when read. */
@@ -627,7 +715,7 @@
 }
 
 .state-mark.fresh {
-    color: var(--text);
+    color: var(--accent);
 }
 
 .state-mark.seen {
@@ -672,6 +760,18 @@
     color: var(--err);
 }
 
+/* The quadrant or command count carries Working. The mark retains the accessible label.
+ * Selection replaces the mark, so keep the word then. */
+.session-row:not(.selected) .session-status.indicated {
+    display: none;
+}
+
+/* Reserve the same title space at rest and at work. */
+.session-row:not(.selected)
+    .session-side:not(:has(.session-status:not(.indicated), .session-limit)) {
+    width: auto;
+}
+
 /* What is on a row's right: one quiet item. */
 .session-side {
     gap: 6px;
@@ -697,7 +797,8 @@
 
 @media (pointer: coarse) {
     :root[data-density="comfortable"] .session-row:not(.lead-row) .session-title {
-        font-weight: 500;
+        font-size: 14.5px;
+        letter-spacing: -0.01em;
     }
 }
 
@@ -728,21 +829,25 @@
 
 .session-fork,
 .session-background {
-    padding-inline: 4px;
+    background: none;
+    padding-inline: 2px;
+    gap: 4px;
+    color: var(--body);
+}
+
+.session-side :is(.session-fork, .session-background) .icon {
+    width: 13px;
+    height: 13px;
 }
 
 .session-fork {
-    border-radius: var(--r-tag);
-    background: var(--hover);
-    color: var(--text);
+    color: var(--accent);
 }
 
 .session-fork.failed {
-    background: var(--err-soft);
     color: var(--err);
 }
 
-.session-background,
 .session-limit {
     border-radius: var(--r-tag);
 }
@@ -876,22 +981,6 @@
         outline-offset: -2px;
     }
 
-    .sidebar .session-tabs {
-        padding: 0;
-        background: none;
-        border-radius: 0;
-        border-bottom: 1px solid var(--hair-2);
-    }
-
-    .sidebar .session-tabs .slide-x {
-        top: auto;
-        bottom: -1px;
-        height: 2px;
-        border-radius: 0;
-        background: var(--accent);
-        box-shadow: none;
-    }
-
     .sidebar .session-tabs button {
         height: 31px;
     }
@@ -928,15 +1017,11 @@
         }
 
         .sidebar .sessions-name {
-            font-size: 18px;
+            font-size: 21px;
         }
 
         .sidebar .session-title {
             font-size: 14px;
-        }
-
-        .sidebar .session-row.active .session-title {
-            font-weight: 600;
         }
 
         .sidebar .session-time {
