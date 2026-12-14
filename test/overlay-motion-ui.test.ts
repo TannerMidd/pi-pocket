@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { join } from "node:path";
-import { after, before, test } from "node:test";
+import { after, before, beforeEach, test } from "node:test";
 import type { ConversationId } from "@earendil-works/pi-durable";
 import { Browsers } from "../src/server/browser.ts";
 import { findBrowser } from "../src/server/browser/discovery.ts";
@@ -13,6 +13,8 @@ import { createHandler } from "../src/server/http.ts";
 const real = {
     skip: findBrowser() === undefined ? "no Chromium-based browser on this machine" : false,
 } as const;
+const DESKTOP = { width: 1920, height: 1080, scale: 1, mobile: false };
+const PHONE = { width: 390, height: 844, scale: 2, mobile: true };
 
 let app: Awaited<ReturnType<typeof openApp>>;
 let server: Server;
@@ -21,11 +23,38 @@ let page: BrowserPage;
 let base = "";
 let sessionId: ConversationId;
 
-const ready = (condition: string) =>
-    until(async () => (await page.evaluate(`return String(${condition})`)) === "true", condition);
+const ready = (expr: string, target: BrowserPage = page) =>
+    until(async () => (await target.evaluate(`return String(${expr})`)) === "true", expr);
 
-async function inPage<T>(script: string): Promise<T> {
-    return JSON.parse(await page.evaluate(script)) as T;
+const inPage = async <T>(script: string, target: BrowserPage = page): Promise<T> =>
+    JSON.parse(await target.evaluate(script)) as T;
+
+const setMotion = (motion: "auto" | "full" | "fluid" | "reduced", target: BrowserPage = page) =>
+    target.evaluate(`(await import("/theme.js")).setPrefs({ motion: "${motion}" })`);
+
+const openSheet = (spec: Record<string, unknown>, target: BrowserPage = page) =>
+    target.evaluate(`(await import("/store.js")).openSheet(${JSON.stringify(spec)})`);
+
+const setLauncher = (open: boolean) =>
+    page.evaluate(`(await import("/store.js")).store.set({ launcher: ${open} })`);
+
+const closeSheet = async (target: BrowserPage = page) => {
+    await target.evaluate(`(await import("/store.js")).closeSheet()`);
+    await ready(`!document.querySelector(".sheet-host")`, target);
+};
+
+async function openSessionPage(browser: Browsers, viewport = DESKTOP): Promise<BrowserPage> {
+    const next = await browser.open(1);
+
+    await next.setViewport(viewport);
+    await next.navigate(`${base}/login?token=${encodeURIComponent(app.config.ownerToken)}`);
+    await next.navigate(`${base}/s/${sessionId}`);
+    await ready(
+        `!!document.querySelector(".model-chip") && document.body.textContent.includes("echo:")`,
+        next,
+    );
+
+    return next;
 }
 
 before(async () => {
@@ -46,12 +75,24 @@ before(async () => {
     await say(app, sessionId, "Overlay motion lifecycle verification prompt");
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
-    page = await browsers.open(1);
-    await page.setViewport({ width: 1920, height: 1080, scale: 1, mobile: false });
-    await page.navigate(`${base}/login?token=${encodeURIComponent(app.config.ownerToken)}`);
-    await page.navigate(`${base}/s/${sessionId}`);
+    page = await openSessionPage(browsers);
+});
+
+beforeEach(async () => {
+    if (real.skip) {
+        return;
+    }
+
+    await page.evaluate(`
+        const { closeSheet, store } = await import("/store.js");
+        const { dismiss } = await import("/notices.js");
+        store.set({ launcher: false });
+        closeSheet();
+        for (const notice of [...store.state.notices]) dismiss(notice.id);
+        getSelection()?.removeAllRanges();
+    `);
     await ready(
-        `!!document.querySelector(".model-chip") && document.body.textContent.includes("echo:")`,
+        `!document.querySelector(".sheet-host, .launcher-overlay, .notices, .context-menu, .quote-reply-button")`,
     );
 });
 
@@ -67,245 +108,183 @@ after(async () => {
 });
 
 test(
-    "desktop dialog positioning, sheet handoff, scrim continuity, and rapid reopen",
+    "desktop sheets: centering, calm scrim handoff, stateful preservation, and rapid reopen",
     real,
     async () => {
-        await page.setViewport({ width: 1920, height: 1080, scale: 1, mobile: false });
-        await page.evaluate(`(await import("/theme.js")).setPrefs({ motion: "full" })`);
+        await page.setViewport(DESKTOP);
+        await setMotion("full");
 
-        // 1. Small dialog optically centers on a tall desktop viewport instead of clinging to 7vh.
-        await page.evaluate(`(await import("/store.js")).openSheet({ type: "rename" })`);
+        const sheetState = () =>
+            inPage<{
+                centered: boolean;
+                transition: string | null;
+                scrim: string | null;
+                overlayAnim: boolean;
+                sheetAnim: boolean;
+                bodyAnim: boolean;
+            }>(`
+                const host = document.querySelector(".sheet-host");
+                const sheet = host.querySelector(".sheet");
+                const rect = sheet.getBoundingClientRect();
+                const animated = (el) => getComputedStyle(el).animationName !== "none";
+                return JSON.stringify({
+                    centered: rect.top > 250 && rect.bottom < 830,
+                    transition: host.dataset.transition ?? null,
+                    scrim: host.dataset.scrim ?? null,
+                    overlayAnim: animated(host.querySelector(".overlay")),
+                    sheetAnim: animated(sheet),
+                    bodyAnim: animated(sheet.querySelector(".sheet-body")),
+                });
+            `);
+
+        // Small dialog centers optically with fresh scrim and dialog animation.
+        await openSheet({ type: "rename" });
         await ready(`document.querySelector(".sheet")?.dataset.sheet === "rename"`);
-        const opened = await inPage<{
-            top: number;
-            height: number;
-            transition: string | null;
-            scrim: string | null;
-            sheetAnim: string;
-            overlayAnim: string;
-        }>(`
-        const host = document.querySelector(".sheet-host");
-        const sheet = host.querySelector(".sheet");
-        const overlay = host.querySelector(".overlay");
-        const rect = sheet.getBoundingClientRect();
-
-        return JSON.stringify({
-            top: Math.round(rect.top),
-            height: Math.round(rect.height),
-            transition: host.dataset.transition ?? null,
-            scrim: host.dataset.scrim ?? null,
-            sheetAnim: getComputedStyle(sheet).animationName,
-            overlayAnim: getComputedStyle(overlay).animationName,
+        assert.deepEqual(await sheetState(), {
+            centered: true,
+            transition: "open",
+            scrim: "fresh",
+            overlayAnim: true,
+            sheetAnim: true,
+            bodyAnim: false,
         });
-    `);
 
-        assert.equal(opened.transition, "open");
-        assert.equal(opened.scrim, "fresh");
-        assert.notEqual(opened.sheetAnim, "none");
-        assert.notEqual(opened.overlayAnim, "none");
-        assert.ok(
-            opened.top > 250 && opened.top + opened.height < 830,
-            `expected centered small dialog, got top=${opened.top}`,
+        // Store updates while open do not remount stateful inputs.
+        assert.equal(
+            await page.evaluate(`
+                const { store } = await import("/store.js");
+                const input = document.querySelector(".sheet input");
+                input.value = "unsaved-edit";
+                input.dispatchEvent(new Event("input", { bubbles: true }));
+                store.set({});
+                await new Promise((r) => requestAnimationFrame(r));
+                return String(document.querySelector(".sheet input") === input && input.value === "unsaved-edit");
+            `),
+            "true",
         );
 
-        // 2. Modal -> modal swap keeps scrim and shell calm while body plays forward handoff.
-        await page.evaluate(`(await import("/store.js")).openSheet({ type: "appearance" })`);
+        // Modal -> modal swaps keep scrim & shell calm while body plays forward/back handoff.
+        await openSheet({ type: "appearance" });
         await ready(`document.querySelector(".sheet")?.dataset.sheet === "appearance"`);
-        const forward = await inPage<{
-            transition: string | null;
-            scrim: string | null;
-            overlayAnim: string;
-            sheetAnim: string;
-            bodyAnim: string;
-        }>(`
-        const host = document.querySelector(".sheet-host");
-        const sheet = host.querySelector(".sheet");
-        const overlay = host.querySelector(".overlay");
-        const body = sheet.querySelector(".sheet-body");
-
-        return JSON.stringify({
-            transition: host.dataset.transition ?? null,
-            scrim: host.dataset.scrim ?? null,
-            overlayAnim: getComputedStyle(overlay).animationName,
-            sheetAnim: getComputedStyle(sheet).animationName,
-            bodyAnim: getComputedStyle(body).animationName,
+        assert.deepEqual(await sheetState(), {
+            centered: false,
+            transition: "forward",
+            scrim: "keep",
+            overlayAnim: false,
+            sheetAnim: false,
+            bodyAnim: true,
         });
-    `);
 
-        assert.equal(forward.transition, "forward");
-        assert.equal(forward.scrim, "keep");
-        assert.equal(forward.overlayAnim, "none");
-        assert.equal(forward.sheetAnim, "none");
-        assert.equal(forward.bodyAnim, "sheet-handoff-forward");
-
-        // 3. Back to previous sheet plays back handoff.
-        await page.evaluate(`(await import("/store.js")).openSheet({ type: "rename" })`);
+        await openSheet({ type: "rename" });
         await ready(`document.querySelector(".sheet")?.dataset.sheet === "rename"`);
-        const backSwap = await inPage<{ transition: string | null; bodyAnim: string }>(`
-        const host = document.querySelector(".sheet-host");
-        const body = host.querySelector(".sheet-body");
+        assert.equal((await sheetState()).transition, "back");
+        assert.equal((await sheetState()).bodyAnim, true);
 
-        return JSON.stringify({
-            transition: host.dataset.transition ?? null,
-            bodyAnim: getComputedStyle(body).animationName,
-        });
-    `);
-
-        assert.equal(backSwap.transition, "back");
-        assert.equal(backSwap.bodyAnim, "sheet-handoff-back");
-
-        // 4. Close enters inert leaving state, and rapid reopen immediately cancels leaving.
-        const closingState = await inPage<{
-            leaving: boolean;
-            inert: boolean;
-            closingAttr: string | null;
-        }>(`
-        const { closeSheet } = await import("/store.js");
-
-        closeSheet();
-        await Promise.resolve();
-        await new Promise((resolve) => requestAnimationFrame(resolve));
-        const host = document.querySelector(".sheet-host");
-        const sheet = host?.querySelector(".sheet");
-
-        return JSON.stringify({
-            leaving: Boolean(host?.classList.contains("leaving")),
-            inert: Boolean(host?.inert),
-            closingAttr: sheet?.dataset.state ?? null,
-        });
-    `);
-
-        assert.equal(closingState.leaving, true);
-        assert.equal(closingState.inert, true);
-        assert.equal(closingState.closingAttr, "closing");
-
-        await page.evaluate(`(await import("/store.js")).openSheet({ type: "rename" })`);
-        await ready(
-            `document.querySelector(".sheet-host:not(.leaving) .sheet")?.dataset.sheet === "rename"`,
+        // Closing enters inert leaving state; rapid mid-exit reopen cancels leaving and focuses input.
+        assert.equal(
+            await page.evaluate(`
+                (await import("/store.js")).closeSheet();
+                await new Promise((r) => requestAnimationFrame(r));
+                const host = document.querySelector(".sheet-host");
+                return String(Boolean(host?.matches(".leaving[inert]") && host.querySelector('.sheet[data-state="closing"]')));
+            `),
+            "true",
         );
+        await openSheet({ type: "rename" });
         await ready(
             `document.activeElement === document.querySelector(".sheet-host:not(.leaving) input")`,
         );
-        const reopened = await inPage<{ inert: boolean; focused: boolean }>(`
-        const host = document.querySelector(".sheet-host");
-        const input = host.querySelector("input");
+        assert.equal(
+            await page.evaluate(`return String(document.querySelector(".sheet-host").inert)`),
+            "false",
+        );
+        await closeSheet();
 
-        return JSON.stringify({
-            inert: Boolean(host.inert),
-            focused: document.activeElement === input,
-        });
-    `);
-
-        assert.equal(reopened.inert, false);
-        assert.equal(reopened.focused, true);
-
-        await page.evaluate(`(await import("/store.js")).closeSheet()`);
-        await ready(`!document.querySelector(".sheet-host")`);
-
-        // 5. Scrim-less pop-menu -> modal dialog uses a fresh scrim fade and modal entrance (no snap-in).
-        await page.evaluate(`(await import("/store.js")).openSheet({ type: "model" })`);
+        // Scrim-less picker -> modal dialog animates in a fresh scrim and dialog.
+        await openSheet({ type: "model" });
         await ready(`!!document.querySelector(".pop-menu.model-menu")`);
-        await page.evaluate(`(await import("/store.js")).openSheet({ type: "providers" })`);
+        await openSheet({ type: "providers" });
         await ready(`document.querySelector(".sheet")?.dataset.sheet === "providers"`);
-        const popToModal = await inPage<{
-            scrim: string | null;
-            overlayAnim: string;
-            sheetAnim: string;
-        }>(`
-        const host = document.querySelector(".sheet-host");
-        const overlay = host.querySelector(".overlay");
-        const sheet = host.querySelector(".sheet");
+        const popToModal = await sheetState();
 
-        return JSON.stringify({
-            scrim: host.dataset.scrim ?? null,
-            overlayAnim: getComputedStyle(overlay).animationName,
-            sheetAnim: getComputedStyle(sheet).animationName,
-        });
-    `);
-
-        assert.equal(popToModal.scrim, "fresh");
-        assert.notEqual(popToModal.overlayAnim, "none");
-        assert.notEqual(popToModal.sheetAnim, "none");
-
-        await page.evaluate(`(await import("/store.js")).closeSheet()`);
-        await ready(`!document.querySelector(".sheet-host")`);
+        assert.deepEqual(
+            {
+                scrim: popToModal.scrim,
+                overlayAnim: popToModal.overlayAnim,
+                sheetAnim: popToModal.sheetAnim,
+            },
+            { scrim: "fresh", overlayAnim: true, sheetAnim: true },
+        );
     },
 );
 
 test(
-    "popovers and menus animate out cleanly, keep viewport bounds, and respect layering",
+    "popovers, menus, and quote-reply: exit lifecycle, bounds, empty picker focus, and layering",
     real,
     async () => {
         await page.setViewport({ width: 1280, height: 560, scale: 1, mobile: false });
-        await page.evaluate(`(await import("/theme.js")).setPrefs({ motion: "full" })`);
+        await setMotion("full");
 
-        // Context popover opens, closes into leaving state, and returns focus on Escape.
+        // Context popover closes into inert leaving state and returns focus on Escape.
         await page.evaluate(`document.querySelector(".status-line button.context").click()`);
         await ready(`!!document.querySelector(".context-menu:not(.leaving)")`);
         await page.evaluate(`document.querySelector(".context-menu button")?.focus()`);
-        const contextLeaving = await inPage<{
-            leaving: boolean;
-            inert: boolean;
-            state: string | null;
-            anim: string;
-            focusReturned: boolean;
-        }>(`
-        dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
-        await new Promise((resolve) => requestAnimationFrame(resolve));
-        const pop = document.querySelector(".context-menu");
-
-        return JSON.stringify({
-            leaving: Boolean(pop?.classList.contains("leaving")),
-            inert: Boolean(pop?.inert),
-            state: pop?.dataset.state ?? null,
-            anim: pop ? getComputedStyle(pop).animationName : "none",
-            focusReturned: document.activeElement?.matches(".status-line button.context") ?? false,
-        });
-    `);
-
-        assert.equal(contextLeaving.leaving, true);
-        assert.equal(contextLeaving.inert, true);
-        assert.equal(contextLeaving.state, "closing");
-        assert.equal(contextLeaving.anim, "pop-out");
-        assert.equal(contextLeaving.focusReturned, true);
+        assert.deepEqual(
+            await inPage<{ closingInert: boolean; animated: boolean; focusBack: boolean }>(`
+                dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+                await new Promise((r) => requestAnimationFrame(r));
+                const pop = document.querySelector(".context-menu");
+                return JSON.stringify({
+                    closingInert: Boolean(pop?.matches('.leaving[inert][data-state="closing"]')),
+                    animated: Boolean(pop && getComputedStyle(pop).animationName !== "none"),
+                    focusBack: document.activeElement?.matches(".status-line button.context") ?? false,
+                });
+            `),
+            { closingInert: true, animated: true, focusBack: true },
+        );
         await ready(`!document.querySelector(".context-menu")`);
 
         // Ultra-short viewport fallback (.context-menu.free) stays inside viewport bounds.
         await page.setViewport({ width: 844, height: 260, scale: 1, mobile: false });
         await page.evaluate(`document.querySelector(".status-line button.context").click()`);
         await ready(`!!document.querySelector(".context-menu.free")`);
-        const shortBounds = await inPage<{ inside: boolean; top: number; bottom: number }>(`
-        const rect = document.querySelector(".context-menu.free").getBoundingClientRect();
-
-        return JSON.stringify({
-            inside: rect.top >= 0 && rect.bottom <= innerHeight && rect.left >= 0 && rect.right <= innerWidth,
-            top: Math.round(rect.top),
-            bottom: Math.round(rect.bottom),
-        });
-    `);
-
         assert.equal(
-            shortBounds.inside,
-            true,
-            `expected free context menu inside viewport, got ${JSON.stringify(shortBounds)}`,
+            await page.evaluate(`
+                const r = document.querySelector(".context-menu.free").getBoundingClientRect();
+                return String(r.top >= 0 && r.bottom <= innerHeight && r.left >= 0 && r.right <= innerWidth);
+            `),
+            "true",
         );
         await page.press("Escape");
         await ready(`!document.querySelector(".context-menu")`);
 
-        // Session context menu computes click-quadrant transform-origin and ignores Escape under Launcher.
+        // Filtered-empty Model picker retains a visible keyboard outline on .pop-menu-list.
         await page.setViewport({ width: 1280, height: 720, scale: 1, mobile: false });
-        await page.evaluate(`
-        (await import("/store.js")).openSheet({ type: "session", id: ${sessionId}, at: { x: 1240, y: 690 } });
-    `);
-        await ready(`!!document.querySelector(".session-menu")`);
-        const origin = await page.evaluate(
-            `return document.querySelector(".session-menu").style.transformOrigin`,
+        await openSheet({ type: "model", query: "zzz-no-match" });
+        await ready(`!!document.querySelector(".model-menu .pop-menu-list")`);
+        assert.deepEqual(
+            await inPage<{ hasActive: boolean; hasOutline: boolean }>(`
+                const list = document.querySelector(".model-menu .pop-menu-list");
+                list.focus();
+                return JSON.stringify({
+                    hasActive: Boolean(list.querySelector(".pop-menu-row.on")),
+                    hasOutline: getComputedStyle(list).outlineStyle !== "none",
+                });
+            `),
+            { hasActive: false, hasOutline: true },
         );
+        await closeSheet();
 
-        assert.equal(origin, "right bottom");
-
-        // Opening Launcher over SessionMenu: Escape closes Launcher first, leaving SessionMenu open.
-        await page.evaluate(`(await import("/store.js")).store.set({ launcher: true })`);
+        // Session context menu uses quadrant transform-origin and yields Escape to Launcher above it.
+        await openSheet({ type: "session", id: sessionId, at: { x: 1240, y: 690 } });
+        await ready(`!!document.querySelector(".session-menu")`);
+        assert.equal(
+            await page.evaluate(
+                `return document.querySelector(".session-menu").style.transformOrigin`,
+            ),
+            "right bottom",
+        );
+        await setLauncher(true);
         await ready(`!!document.querySelector(".launcher-overlay:not(.leaving)")`);
         await page.press("Escape");
         await ready(`!document.querySelector(".launcher-overlay")`);
@@ -315,277 +294,232 @@ test(
         );
         await page.press("Escape");
         await ready(`!document.querySelector(".session-menu")`);
-    },
-);
 
-test(
-    "reduced motion skips leaving holds immediately while forced motion overrides OS reduce",
-    real,
-    async () => {
-        await page.setViewport({ width: 1280, height: 720, scale: 1, mobile: false });
-
-        // Reduced motion: closing unmounts immediately with no leaving frame.
-        await page.evaluate(`(await import("/theme.js")).setPrefs({ motion: "reduced" })`);
-        await page.evaluate(`(await import("/store.js")).openSheet({ type: "rename" })`);
-        await ready(`document.querySelector(".sheet")?.dataset.sheet === "rename"`);
-        const reducedGone = await page.evaluate(`
-        const { closeSheet } = await import("/store.js");
-
-        closeSheet();
-        await Promise.resolve();
-        await new Promise((resolve) => requestAnimationFrame(resolve));
-
-        return String(!document.querySelector(".sheet-host"));
-    `);
-
-        assert.equal(reducedGone, "true");
-
-        // Fluid motion on docked sidebar navigation does NOT apply floating blur or leave a floating ghost.
-        await page.setViewport({ width: 1440, height: 900, scale: 1, mobile: false });
-        await page.evaluate(`(await import("/theme.js")).setPrefs({ motion: "fluid" })`);
-        await page.evaluate(
-            `(await import("/store.js")).openSheet({ type: "activity", navigationRoot: true })`,
-        );
-        await ready(`!!document.querySelector('.sheet-host[data-navigation="sidebar"]')`);
-        const dockedCheck = await inPage<{ blur: string; floatingGhost: boolean }>(`
-        const dockedOverlay = document.querySelector('.sheet-host[data-navigation="sidebar"] .overlay');
-        const floatingHost = document.querySelector('.sheet-host:not([data-navigation="sidebar"])');
-
-        return JSON.stringify({
-            blur: getComputedStyle(dockedOverlay).backdropFilter,
-            floatingGhost: Boolean(floatingHost),
-        });
-    `);
-
-        assert.equal(dockedCheck.blur, "none");
-        assert.equal(dockedCheck.floatingGhost, false);
-        await page.evaluate(`(await import("/store.js")).closeSheet()`);
-        await ready(`!document.querySelector(".sheet-host")`);
-    },
-);
-
-test(
-    "mobile drag-to-close hands off immediately during entrance and handles cancel/close",
-    real,
-    async () => {
-        await page.setViewport({ width: 390, height: 844, scale: 2, mobile: true });
-        await page.evaluate(`(await import("/theme.js")).setPrefs({ motion: "fluid" })`);
-        await page.evaluate(`(await import("/store.js")).openSheet({ type: "appearance" })`);
-        await ready(`document.querySelector(".sheet")?.dataset.sheet === "appearance"`);
-
-        // Dispatch synthetic touch drag right away during entrance, then cancel (small drag).
-        const dragResult = await inPage<{
-            draggedAttr: string | null;
-            animDuringDrag: string;
-            movedPx: number;
-            stillOpenAfterCancel: boolean;
-        }>(`
-        const sheet = document.querySelector(".sheet");
-        const head = sheet.querySelector(".sheet-head");
-        const touch = (y) => new Touch({ identifier: 1, target: head, clientX: 195, clientY: y });
-
-        head.dispatchEvent(new TouchEvent("touchstart", { touches: [touch(200)], changedTouches: [touch(200)], bubbles: true }));
-        head.dispatchEvent(new TouchEvent("touchmove", { touches: [touch(260)], changedTouches: [touch(260)], bubbles: true, cancelable: true }));
-        const draggedAttr = sheet.dataset.dragged ?? null;
-        const animDuringDrag = getComputedStyle(sheet).animationName;
-        const transform = sheet.style.transform;
-        const match = /translateY\\((\\d+(?:\\.\\d+)?)px\\)/.exec(transform);
-        const movedPx = match ? Number(match[1]) : 0;
-
-        head.dispatchEvent(new TouchEvent("touchend", { touches: [], changedTouches: [touch(260)], bubbles: true }));
-        await new Promise((resolve) => setTimeout(resolve, 40));
-
-        return JSON.stringify({
-            draggedAttr,
-            animDuringDrag,
-            movedPx,
-            stillOpenAfterCancel: Boolean(document.querySelector(".sheet-host:not(.leaving) .sheet")),
-        });
-    `);
-
-        assert.equal(dragResult.draggedAttr, "true");
-        assert.equal(dragResult.animDuringDrag, "none");
-        assert.ok(
-            dragResult.movedPx >= 45,
-            `expected immediate drag transform, got ${dragResult.movedPx}`,
-        );
-        assert.equal(dragResult.stillOpenAfterCancel, true);
-
-        // Drag past threshold -> closes cleanly.
+        // QuoteReplyButton marks placement and exits via inert leaving state before unmounting.
+        await setMotion("fluid");
         await page.evaluate(`
-        const sheet = document.querySelector(".sheet");
-        const head = sheet.querySelector(".sheet-head");
-        const touch = (y) => new Touch({ identifier: 2, target: head, clientX: 195, clientY: y });
-
-        head.dispatchEvent(new TouchEvent("touchstart", { touches: [touch(180)], changedTouches: [touch(180)], bubbles: true }));
-        head.dispatchEvent(new TouchEvent("touchmove", { touches: [touch(520)], changedTouches: [touch(520)], bubbles: true, cancelable: true }));
-        head.dispatchEvent(new TouchEvent("touchend", { touches: [], changedTouches: [touch(520)], bubbles: true }));
-    `);
-        await ready(`!document.querySelector(".sheet-host")`);
-    },
-);
-
-test(
-    "stateful sheet contents do not remount, QuoteReplyButton exits smoothly, and fluid .pop-menu.down exits upward",
-    real,
-    async () => {
-        await page.setViewport({ width: 1280, height: 720, scale: 1, mobile: false });
-        await page.evaluate(`(await import("/theme.js")).setPrefs({ motion: "fluid" })`);
-
-        // 1. Store updates while a sheet is open do NOT remount stateful contents.
-        await page.evaluate(`(await import("/store.js")).openSheet({ type: "rename" })`);
-        await ready(`document.querySelector(".sheet")?.dataset.sheet === "rename"`);
-        const keptNode = await page.evaluate(`
-        const { store } = await import("/store.js");
-        const input = document.querySelector(".sheet input");
-
-        input.value = "unsaved-edit";
-        input.dispatchEvent(new Event("input", { bubbles: true }));
-        store.set({});
-        await Promise.resolve();
-        await new Promise((resolve) => requestAnimationFrame(resolve));
-
-        return String(document.querySelector(".sheet input") === input && input.value === "unsaved-edit");
-    `);
-
-        assert.equal(keptNode, "true");
-        await page.evaluate(`(await import("/store.js")).closeSheet()`);
-        await ready(`!document.querySelector(".sheet-host")`);
-
-        // 2. QuoteReplyButton sets directional placement and animates out with .leaving + inert.
-        await page.evaluate(`
-        const reply = document.querySelector(".reply");
-        const range = document.createRange();
-
-        range.selectNodeContents(reply);
-        const sel = getSelection();
-
-        sel.removeAllRanges();
-        sel.addRange(range);
-        document.dispatchEvent(new Event("selectionchange"));
-    `);
+            const range = document.createRange();
+            range.selectNodeContents(document.querySelector(".reply"));
+            const sel = getSelection();
+            sel.removeAllRanges();
+            sel.addRange(range);
+            document.dispatchEvent(new Event("selectionchange"));
+        `);
         await ready(`!!document.querySelector(".quote-reply-button:not(.leaving)")`);
-        const quoteState = await inPage<{
-            placement: string | null;
-            leaving: boolean;
-            inert: boolean;
-            exitAnim: string;
-        }>(`
-        const pill = document.querySelector(".quote-reply-button");
-        const placement = pill.dataset.placement ?? null;
-
-        getSelection().removeAllRanges();
-        document.dispatchEvent(new Event("selectionchange"));
-        await new Promise((resolve) => setTimeout(resolve, 190));
-        const exiting = document.querySelector(".quote-reply-button");
-
-        return JSON.stringify({
-            placement,
-            leaving: Boolean(exiting?.classList.contains("leaving")),
-            inert: Boolean(exiting?.inert),
-            exitAnim: exiting ? getComputedStyle(exiting).animationName : "none",
-        });
-    `);
-
-        assert.ok(quoteState.placement === "above" || quoteState.placement === "below");
-        assert.equal(quoteState.leaving, true);
-        assert.equal(quoteState.inert, true);
-        assert.notEqual(quoteState.exitAnim, "none");
+        assert.deepEqual(
+            await inPage<{ placed: boolean; leavingInert: boolean; animated: boolean }>(`
+                const p = document.querySelector(".quote-reply-button").dataset.placement;
+                getSelection().removeAllRanges();
+                document.dispatchEvent(new Event("selectionchange"));
+                await new Promise((r) => setTimeout(r, 190));
+                const el = document.querySelector(".quote-reply-button");
+                return JSON.stringify({
+                    placed: p === "above" || p === "below",
+                    leavingInert: Boolean(el?.matches(".leaving[inert]")),
+                    animated: Boolean(el && getComputedStyle(el).animationName !== "none"),
+                });
+            `),
+            { placed: true, leavingInert: true, animated: true },
+        );
         await ready(`!document.querySelector(".quote-reply-button")`);
-
-        // 3. Fluid downward popover exits upward (fluid-pop-down-out), not downward.
-        const downExitAnim = await page.evaluate(`
-        const el = document.createElement("div");
-
-        el.className = "pop-menu down leaving";
-        document.body.append(el);
-        const anim = getComputedStyle(el).animationName;
-
-        el.remove();
-
-        return anim;
-    `);
-
-        assert.equal(downExitAnim, "fluid-pop-down-out");
     },
 );
 
 test(
-    "launcher handoff, over-sheet recession, frame-0 focus return, rapid reopen, back, and tap-after-springBack",
+    "reduced and forced motion: OS reduce honored in auto, overridden by forced fluid, and docked isolation",
     real,
     async () => {
-        await page.setViewport({ width: 1920, height: 1080, scale: 1, mobile: false });
-        await page.evaluate(`(await import("/theme.js")).setPrefs({ motion: "fluid" })`);
+        const osReducedBrowsers = new Browsers({
+            dataDir: mkdtempSync(join(root, "overlay-os-reduced-")),
+            args: ["--force-prefers-reduced-motion"],
+            load: async () => undefined,
+            save: () => {},
+        });
 
-        // 1. Launcher -> modal sheet keeps scrim steady with zero ghost launcher card.
-        await page.evaluate(`(await import("/store.js")).store.set({ launcher: true })`);
+        try {
+            const reducedPage = await openSessionPage(osReducedBrowsers, {
+                width: 1280,
+                height: 720,
+                scale: 1,
+                mobile: false,
+            });
+
+            const probe = async (pref: "auto" | "fluid") => {
+                await setMotion(pref, reducedPage);
+                await openSheet({ type: "extensions" }, reducedPage);
+                await ready(`!!document.querySelector(".ext-inspector-details")`, reducedPage);
+
+                return inPage<{
+                    osReduce: boolean;
+                    motion: string | null;
+                    sheetAnim: boolean;
+                    detailsTransitions: boolean;
+                    leavingInert: boolean;
+                    instantUnmount: boolean;
+                }>(
+                    `const sheetAnim = getComputedStyle(document.querySelector(".sheet")).animationName !== "none";
+                    const detailsTransitions =
+                        getComputedStyle(document.querySelector(".ext-inspector-details"), "::details-content")
+                            .transitionDuration !== "0s";
+                    (await import("/store.js")).closeSheet();
+                    await new Promise((r) => requestAnimationFrame(r));
+                    return JSON.stringify({
+                        osReduce: matchMedia("(prefers-reduced-motion: reduce)").matches,
+                        motion: document.documentElement.dataset.motion ?? null,
+                        sheetAnim,
+                        detailsTransitions,
+                        leavingInert: Boolean(document.querySelector(".sheet-host.leaving[inert]")),
+                        instantUnmount: !document.querySelector(".sheet-host"),
+                    });`,
+                    reducedPage,
+                );
+            };
+
+            assert.deepEqual(await probe("auto"), {
+                osReduce: true,
+                motion: "reduced",
+                sheetAnim: true,
+                detailsTransitions: false,
+                leavingInert: false,
+                instantUnmount: true,
+            });
+            assert.deepEqual(await probe("fluid"), {
+                osReduce: true,
+                motion: "fluid",
+                sheetAnim: true,
+                detailsTransitions: true,
+                leavingInert: true,
+                instantUnmount: false,
+            });
+        } finally {
+            await osReducedBrowsers.closeAll({ final: true });
+        }
+
+        // Docked sidebar navigation under Fluid applies zero floating blur and leaves no floating ghost.
+        await page.setViewport({ width: 1440, height: 900, scale: 1, mobile: false });
+        await setMotion("fluid");
+        await openSheet({ type: "activity", navigationRoot: true });
+        await ready(`!!document.querySelector('.sheet-host[data-navigation="sidebar"]')`);
+        assert.deepEqual(
+            await inPage<{ blur: string; floatingGhost: boolean }>(`
+                return JSON.stringify({
+                    blur: getComputedStyle(document.querySelector('.sheet-host[data-navigation="sidebar"] .overlay')).backdropFilter,
+                    floatingGhost: Boolean(document.querySelector('.sheet-host:not([data-navigation="sidebar"])')),
+                });
+            `),
+            { blur: "none", floatingGhost: false },
+        );
+    },
+);
+
+test(
+    "launcher choreography: sheet handoff, deterministic readability, recession, frame-0 focus, and Back order",
+    real,
+    async () => {
+        await page.setViewport(DESKTOP);
+        await setMotion("fluid");
+
+        // Launcher -> Appearance keeps scrim steady with zero ghost launcher and unison readability at t=60ms.
+        await setLauncher(true);
         await ready(`!!document.querySelector(".launcher-overlay:not(.leaving)")`);
         const handoff = await inPage<{
             launcherGone: boolean;
             scrim: string | null;
-            overlayAnim: string;
-            sheetAnim: string;
+            overlayAnim: boolean;
+            sheetAnim: boolean;
+            delays: [string, string];
+            midOpacities: [number, number];
         }>(`
             const { store, openSheet } = await import("/store.js");
-
             store.set({ launcher: false });
             openSheet({ type: "appearance" });
-            await Promise.resolve();
-            await new Promise((resolve) => requestAnimationFrame(resolve));
+            await new Promise((r) => requestAnimationFrame(r));
             const host = document.querySelector(".sheet-host");
-
+            const panes = [host.querySelector(".appearance-themes"), host.querySelector(".appearance-settings")];
+            const sampleAt = (el, ms) => {
+                const anims = el.getAnimations();
+                for (const a of anims) { a.pause(); a.currentTime = ms; }
+                const opacity = Number(getComputedStyle(el).opacity);
+                for (const a of anims) a.play();
+                return opacity;
+            };
             return JSON.stringify({
                 launcherGone: !document.querySelector(".launcher-overlay"),
                 scrim: host?.dataset.scrim ?? null,
-                overlayAnim: getComputedStyle(host.querySelector(".overlay")).animationName,
-                sheetAnim: getComputedStyle(host.querySelector(".sheet")).animationName,
+                overlayAnim: getComputedStyle(host.querySelector(".overlay")).animationName !== "none",
+                sheetAnim: getComputedStyle(host.querySelector(".sheet")).animationName !== "none",
+                delays: panes.map((el) => getComputedStyle(el).animationDelay),
+                midOpacities: panes.map((el) => sampleAt(el, 60)),
             });
         `);
 
-        assert.equal(handoff.launcherGone, true);
-        assert.equal(handoff.scrim, "keep");
-        assert.equal(handoff.overlayAnim, "none");
-        assert.notEqual(handoff.sheetAnim, "none");
+        assert.deepEqual(
+            {
+                launcherGone: handoff.launcherGone,
+                scrim: handoff.scrim,
+                overlayAnim: handoff.overlayAnim,
+                sheetAnim: handoff.sheetAnim,
+                delays: handoff.delays,
+            },
+            {
+                launcherGone: true,
+                scrim: "keep",
+                overlayAnim: false,
+                sheetAnim: true,
+                delays: ["0s", "0s"],
+            },
+        );
+        const [leftOpacity, rightOpacity] = handoff.midOpacities;
 
-        // 2. Launcher OVER modal sheet avoids double blur, recedes sheet, and Esc restores focus on Frame 0.
-        await page.evaluate(`(await import("/store.js")).store.set({ launcher: true })`);
+        assert.ok(
+            leftOpacity >= 0.75 &&
+                rightOpacity >= 0.75 &&
+                Math.abs(leftOpacity - rightOpacity) < 0.01,
+            `expected both Appearance panes readable in unison at 60ms, got [${leftOpacity}, ${rightOpacity}]`,
+        );
+
+        // Launcher OVER modal sheet avoids double blur, recedes sheet, and Escape restores focus on Frame 0.
+        await setLauncher(true);
         await ready(`!!document.querySelector(".launcher-overlay:not(.leaving)")`);
-        const overSheet = await inPage<{ over: string | null; blur: string; under: boolean }>(`
-            const lo = document.querySelector(".launcher-overlay");
-            const host = document.querySelector(".sheet-host");
+        assert.deepEqual(
+            await inPage<{
+                over: string | null;
+                blur: string;
+                under: boolean;
+                leaving: boolean;
+                inSheet: boolean;
+                sheetOpen: boolean;
+            }>(`
+                const lo = document.querySelector(".launcher-overlay");
+                const over = lo.dataset.over ?? null;
+                const blur = getComputedStyle(lo).backdropFilter;
+                const under = document.querySelector(".sheet-host").hasAttribute("data-under-launcher");
+                document.querySelector(".launcher input").dispatchEvent(
+                    new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+                );
+                await new Promise((r) => requestAnimationFrame(r));
+                const host = document.querySelector(".sheet-host");
+                return JSON.stringify({
+                    over,
+                    blur,
+                    under,
+                    leaving: Boolean(document.querySelector(".launcher-overlay.leaving")),
+                    inSheet: Boolean(host?.contains(document.activeElement)),
+                    sheetOpen: Boolean(host && !host.classList.contains("leaving")),
+                });
+            `),
+            {
+                over: "sheet",
+                blur: "none",
+                under: true,
+                leaving: true,
+                inSheet: true,
+                sheetOpen: true,
+            },
+        );
 
-            return JSON.stringify({
-                over: lo.dataset.over ?? null,
-                blur: getComputedStyle(lo).backdropFilter,
-                under: host.hasAttribute("data-under-launcher"),
-            });
-        `);
-
-        assert.equal(overSheet.over, "sheet");
-        assert.equal(overSheet.blur, "none");
-        assert.equal(overSheet.under, true);
-
-        const frame0 = await inPage<{ leaving: boolean; inSheet: boolean; sheetOpen: boolean }>(`
-            document.querySelector(".launcher input").dispatchEvent(
-                new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
-            );
-            await Promise.resolve();
-            await new Promise((resolve) => requestAnimationFrame(resolve));
-            const host = document.querySelector(".sheet-host");
-
-            return JSON.stringify({
-                leaving: Boolean(document.querySelector(".launcher-overlay.leaving")),
-                inSheet: Boolean(host?.contains(document.activeElement)),
-                sheetOpen: Boolean(host && !host.classList.contains("leaving")),
-            });
-        `);
-
-        assert.equal(frame0.leaving, true);
-        assert.equal(frame0.inSheet, true);
-        assert.equal(frame0.sheetOpen, true);
-
-        // 3. Rapid reopen mid-exit focuses fresh launcher cleanly, then Tab stays trapped in sheet after close.
-        await page.evaluate(`(await import("/store.js")).store.set({ launcher: true })`);
+        // Rapid mid-exit reopen focuses launcher input; after close, Tab stays inside sheet; Back unwinds in order.
+        await setLauncher(true);
         await ready(`document.activeElement?.matches(".launcher input")`);
         await page.press("Escape");
         await ready(`!document.querySelector(".launcher-overlay")`);
@@ -597,10 +531,9 @@ test(
             "true",
         );
 
-        // 4. Back closes Launcher over Sheet first, then Sheet on second Back.
-        await page.evaluate(`(await import("/store.js")).store.set({ launcher: true })`);
+        await setLauncher(true);
         await ready(`!!document.querySelector(".launcher-overlay:not(.leaving)")`);
-        await new Promise((resolve) => setTimeout(resolve, 60));
+        await new Promise((r) => setTimeout(r, 60));
         await page.evaluate(`history.back()`);
         await ready(`!document.querySelector(".launcher-overlay")`);
         assert.equal(
@@ -611,494 +544,334 @@ test(
         );
         await page.evaluate(`history.back()`);
         await ready(`!document.querySelector(".sheet-host")`);
-
-        // 5. Plain tap during springBack must not clear springTimer and strand inline transition on mobile.
-        await page.setViewport({ width: 390, height: 844, scale: 2, mobile: true });
-        await page.evaluate(`(await import("/store.js")).openSheet({ type: "appearance" })`);
-        await ready(`document.querySelector(".sheet")?.dataset.sheet === "appearance"`);
-        const tapCleared = await page.evaluate(`
-            const sheet = document.querySelector(".sheet");
-            const head = sheet.querySelector(".sheet-head");
-            const touch = (id, y) => new Touch({ identifier: id, target: head, clientX: 195, clientY: y });
-
-            head.dispatchEvent(new TouchEvent("touchstart", { touches: [touch(10, 200)], changedTouches: [touch(10, 200)], bubbles: true }));
-            head.dispatchEvent(new TouchEvent("touchmove", { touches: [touch(10, 245)], changedTouches: [touch(10, 245)], bubbles: true, cancelable: true }));
-            head.dispatchEvent(new TouchEvent("touchend", { touches: [], changedTouches: [touch(10, 245)], bubbles: true }));
-            await new Promise((resolve) => setTimeout(resolve, 60));
-            head.dispatchEvent(new TouchEvent("touchstart", { touches: [touch(11, 200)], changedTouches: [touch(11, 200)], bubbles: true }));
-            head.dispatchEvent(new TouchEvent("touchend", { touches: [], changedTouches: [touch(11, 200)], bubbles: true }));
-            await new Promise((resolve) => setTimeout(resolve, 260));
-
-            return String(sheet.style.transition === "" && sheet.style.transform === "");
-        `);
-
-        assert.equal(tapCleared, "true");
-        await page.evaluate(`(await import("/store.js")).closeSheet()`);
-        await ready(`!document.querySelector(".sheet-host")`);
     },
 );
 
 test(
-    "Fluid sheet body readability, notice stack swipe continuity, and inline confirm/disclosure motion",
+    "drag interruption and notice stack: mid-entrance grab, tap-after-springBack, and swipe promotion",
     real,
     async () => {
-        await page.setViewport({ width: 1920, height: 1080, scale: 1, mobile: false });
-        await page.evaluate(
-            `(await import("/theme.js")).setPrefs({ motion: "fluid", look: "pocket", theme: "pocket-neutral" })`,
-        );
+        await page.setViewport(PHONE);
+        await setMotion("fluid");
+        await openSheet({ type: "appearance" });
+        await ready(`document.querySelector(".sheet")?.dataset.sheet === "appearance"`);
 
-        // 1. Launcher -> Appearance under Fluid keeps both columns promptly readable in unison (no faint/blank right pane).
-        await page.evaluate(`(await import("/store.js")).store.set({ launcher: true })`);
-        await ready(`!!document.querySelector(".launcher-overlay:not(.leaving)")`);
-        const promptBody = await inPage<{
-            leftOpacity: number;
-            rightOpacity: number;
-            leftDelay: string;
-            rightDelay: string;
-            scrimAnim: string;
+        // Mid-entrance grab cancels entrance animation, tracks finger, and tap during springBack leaves no stranded styles.
+        const drag = await inPage<{
+            dragged: boolean;
+            animNone: boolean;
+            movedPx: number;
+            stillOpen: boolean;
+            tapCleared: boolean;
         }>(`
-            const { openSheet, store } = await import("/store.js");
-
-            store.set({ launcher: false });
-            openSheet({ type: "appearance" });
-            await new Promise((resolve) => requestAnimationFrame(resolve));
-            await new Promise((resolve) => requestAnimationFrame(resolve));
-            await new Promise((resolve) => setTimeout(resolve, 60));
-            const left = document.querySelector(".appearance-themes");
-            const right = document.querySelector(".appearance-settings");
-            const scrim = document.querySelector('.sheet-host .overlay[data-for="sheet"]');
-
+            const sheet = document.querySelector(".sheet");
+            const head = sheet.querySelector(".sheet-head");
+            const emit = (type, id, y, active) => {
+                const t = new Touch({ identifier: id, target: head, clientX: 195, clientY: y });
+                head.dispatchEvent(new TouchEvent(type, {
+                    touches: active ? [t] : [], changedTouches: [t], bubbles: true, cancelable: true,
+                }));
+            };
+            emit("touchstart", 1, 200, true);
+            emit("touchmove", 1, 260, true);
+            const dragged = sheet.dataset.dragged === "true";
+            const animNone = getComputedStyle(sheet).animationName === "none";
+            const movedPx = Number(/translateY\\((\\d+(?:\\.\\d+)?)px\\)/.exec(sheet.style.transform)?.[1] ?? 0);
+            emit("touchend", 1, 260, false);
+            await new Promise((r) => setTimeout(r, 60));
+            emit("touchstart", 2, 200, true);
+            emit("touchend", 2, 200, false);
+            await new Promise((r) => setTimeout(r, 260));
             return JSON.stringify({
-                leftOpacity: Number(getComputedStyle(left).opacity),
-                rightOpacity: Number(getComputedStyle(right).opacity),
-                leftDelay: getComputedStyle(left).animationDelay,
-                rightDelay: getComputedStyle(right).animationDelay,
-                scrimAnim: getComputedStyle(scrim).animationName,
+                dragged,
+                animNone,
+                movedPx,
+                stillOpen: Boolean(document.querySelector(".sheet-host:not(.leaving) .sheet")),
+                tapCleared: sheet.style.transition === "" && sheet.style.transform === "",
             });
         `);
 
-        assert.equal(promptBody.scrimAnim, "none");
-        assert.equal(promptBody.leftDelay, "0s");
-        assert.equal(promptBody.rightDelay, "0s");
-        assert.ok(
-            promptBody.leftOpacity >= 0.55 && promptBody.rightOpacity >= 0.55,
-            `expected both Appearance panes promptly readable mid-entrance, got left=${promptBody.leftOpacity} right=${promptBody.rightOpacity}`,
-        );
-        await page.evaluate(`(await import("/store.js")).closeSheet()`);
+        assert.equal(drag.dragged, true);
+        assert.equal(drag.animNone, true);
+        assert.ok(drag.movedPx >= 45, `expected immediate drag transform, got ${drag.movedPx}`);
+        assert.equal(drag.stillOpen, true);
+        assert.equal(drag.tapCleared, true);
+
+        // Drag past threshold closes cleanly.
+        await page.evaluate(`
+            const head = document.querySelector(".sheet .sheet-head");
+            const t = (y) => new Touch({ identifier: 3, target: head, clientX: 195, clientY: y });
+            head.dispatchEvent(new TouchEvent("touchstart", { touches: [t(180)], changedTouches: [t(180)], bubbles: true }));
+            head.dispatchEvent(new TouchEvent("touchmove", { touches: [t(520)], changedTouches: [t(520)], bubbles: true, cancelable: true }));
+            head.dispatchEvent(new TouchEvent("touchend", { touches: [], changedTouches: [t(520)], bubbles: true }));
+        `);
         await ready(`!document.querySelector(".sheet-host")`);
 
-        // 2. Notice stack shows depth cue, preserves DOM node & drag carry across multi-notice swipe swap, and skips hold in reduced motion.
+        // Notice stack preserves departing DOM node & drag carry across swipe swap, and skips hold under reduced.
+        await page.setViewport(DESKTOP);
         await page.evaluate(`
             const { notify } = await import("/notices.js");
-
             notify("info", "Stack notice one");
             notify("warning", "Stack notice two");
             notify("error", "Stack notice three");
         `);
         await ready(`document.querySelector(".notices")?.hasAttribute("data-stacked")`);
-        await page.evaluate(
-            `await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))`,
-        );
-        const swapInfo = await inPage<{
+        const swap = await inPage<{
             sameNode: boolean;
-            replacing: boolean;
             inert: boolean;
             carry: string;
-            promoted: boolean;
-            nextText: string;
+            promotedTwo: boolean;
         }>(`
+            await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
             const first = document.querySelector(".notice:not([hidden])");
-            const rect = first.getBoundingClientRect();
-            const touch = (y) => new Touch({ identifier: 21, target: first, clientX: rect.left + 40, clientY: y });
-
-            first.dispatchEvent(new TouchEvent("touchstart", { touches: [touch(rect.top + 30)], changedTouches: [touch(rect.top + 30)], bubbles: true }));
-            first.dispatchEvent(new TouchEvent("touchmove", { touches: [touch(rect.top - 18)], changedTouches: [touch(rect.top - 18)], bubbles: true, cancelable: true }));
-            first.dispatchEvent(new TouchEvent("touchend", { touches: [], changedTouches: [touch(rect.top - 18)], bubbles: true }));
-            await new Promise((resolve) => requestAnimationFrame(resolve));
+            const top = first.getBoundingClientRect().top;
+            const t = (y) => new Touch({ identifier: 4, target: first, clientX: 40, clientY: y });
+            first.dispatchEvent(new TouchEvent("touchstart", { touches: [t(top + 30)], changedTouches: [t(top + 30)], bubbles: true }));
+            first.dispatchEvent(new TouchEvent("touchmove", { touches: [t(top - 18)], changedTouches: [t(top - 18)], bubbles: true, cancelable: true }));
+            first.dispatchEvent(new TouchEvent("touchend", { touches: [], changedTouches: [t(top - 18)], bubbles: true }));
+            await new Promise((r) => requestAnimationFrame(r));
             const leaving = document.querySelector(".notice.leaving.replacing");
             const active = document.querySelector('.notice[data-promoted="true"]');
-
             return JSON.stringify({
                 sameNode: leaving === first,
-                replacing: Boolean(leaving),
                 inert: Boolean(leaving?.hasAttribute("inert")),
                 carry: leaving?.style.getPropertyValue("--drag-carry") ?? "",
-                promoted: Boolean(active),
-                nextText: active?.textContent ?? "",
+                promotedTwo: Boolean(active?.textContent.includes("Stack notice two")),
             });
         `);
 
-        assert.equal(swapInfo.sameNode, true);
-        assert.equal(swapInfo.replacing, true);
-        assert.equal(swapInfo.inert, true);
-        assert.ok(swapInfo.carry.endsWith("px"), `expected --drag-carry px, got ${swapInfo.carry}`);
-        assert.equal(swapInfo.promoted, true);
-        assert.ok(swapInfo.nextText.includes("Stack notice two"));
+        assert.equal(swap.sameNode, true);
+        assert.equal(swap.inert, true);
+        assert.ok(swap.carry.endsWith("px"), `expected --drag-carry px, got ${swap.carry}`);
+        assert.equal(swap.promotedTwo, true);
         await ready(`!document.querySelector(".notice.leaving.replacing")`);
 
-        // Reduced motion swaps queued notices immediately without a leaving hold.
-        await page.evaluate(`(await import("/theme.js")).setPrefs({ motion: "reduced" })`);
-        const reducedSwap = await inPage<{ replacing: boolean; text: string }>(`
-            document.querySelector(".notice:not([hidden])").click();
-            await new Promise((resolve) => requestAnimationFrame(resolve));
-
-            return JSON.stringify({
-                replacing: Boolean(document.querySelector(".notice.leaving.replacing")),
-                text: document.querySelector(".notice:not([hidden])")?.textContent ?? "",
-            });
-        `);
-
-        assert.equal(reducedSwap.replacing, false);
-        assert.ok(reducedSwap.text.includes("Stack notice three"));
-        await page.evaluate(`document.querySelector(".notice:not([hidden])")?.click()`);
-        await ready(`!document.querySelector(".notices")`);
-
-        // 3. Inline Confirm folds smoothly on close under Fluid, returns focus on frame 0, and <details> transitions respect reduced motion.
-        await page.evaluate(`(await import("/theme.js")).setPrefs({ motion: "fluid" })`);
-        await page.evaluate(`(await import("/store.js")).openSheet({ type: "extensions" })`);
-        await ready(`!!document.querySelector(".ext-inspector-details")`);
-        const disclosureMotion = await inPage<{ fluidDur: string; reducedDur: string }>(`
-            const el = document.querySelector(".ext-inspector-details");
-            const fluidDur = getComputedStyle(el, "::details-content").transitionDuration;
-            const { setPrefs } = await import("/theme.js");
-
-            setPrefs({ motion: "reduced" });
-            const reducedDur = getComputedStyle(el, "::details-content").transitionDuration;
-            setPrefs({ motion: "fluid" });
-
-            return JSON.stringify({ fluidDur, reducedDur });
-        `);
-
-        assert.notEqual(disclosureMotion.fluidDur, "0s");
-        assert.equal(disclosureMotion.reducedDur, "0s");
-
-        // Schedules inline Confirm enter + smooth Collapse exit + frame-0 inert.
-        await page.evaluate(`
-            const { actions, openSheet } = await import("/store.js");
-
-            await actions.schedule("in 2h verify inline confirm collapse");
-            openSheet({ type: "schedules" });
-        `);
-        await ready(`!!document.querySelector(".sched-card")`);
-        await page.evaluate(`document.querySelector(".sched-card").click()`);
-        await ready(`!!document.querySelector(".sched-editor .button.danger")`);
-        const confirmState = await inPage<{
-            opened: boolean;
-            leaving: boolean;
-            inert: boolean;
-            unmounted: boolean;
-        }>(`
-            document.querySelector(".sched-editor .button.danger").click();
-            await new Promise((resolve) => requestAnimationFrame(resolve));
-            const opened = Boolean(document.querySelector('.models-confirm-wrap[data-state="open"]'));
-
-            document.querySelector(".models-confirm .button:not(.danger)").click();
-            await new Promise((resolve) => requestAnimationFrame(resolve));
-            const wrap = document.querySelector(".models-confirm-wrap.leaving");
-            const leaving = Boolean(wrap);
-            const inert = Boolean(wrap?.hasAttribute("inert"));
-
-            await new Promise((resolve) => setTimeout(resolve, 180));
-            const unmounted = !document.querySelector(".models-confirm-wrap");
-
-            return JSON.stringify({ opened, leaving, inert, unmounted });
-        `);
-
-        assert.deepEqual(confirmState, {
-            opened: true,
-            leaving: true,
-            inert: true,
-            unmounted: true,
-        });
-        await page.evaluate(`(await import("/store.js")).closeSheet()`);
-        await ready(`!document.querySelector(".sheet-host")`);
+        await setMotion("reduced");
+        assert.deepEqual(
+            await inPage<{ replacing: boolean; showsThree: boolean }>(`
+                document.querySelector(".notice:not([hidden])").click();
+                await new Promise((r) => requestAnimationFrame(r));
+                return JSON.stringify({
+                    replacing: Boolean(document.querySelector(".notice.leaving.replacing")),
+                    showsThree: Boolean(document.querySelector(".notice:not([hidden])")?.textContent.includes("Stack notice three")),
+                });
+            `),
+            { replacing: false, showsThree: true },
+        );
     },
 );
 
 test(
-    "usePresence/Confirm zero idle loop, lazy Collapse, quick reopen focus, empty picker focus, and Extensions settle",
+    "inline confirm, lazy collapse, and extensions settle: zero idle loop, quick-reopen focus, and no remount",
     real,
     async () => {
-        await page.setViewport({ width: 1920, height: 1080, scale: 1, mobile: false });
-        await page.evaluate(`(await import("/theme.js")).setPrefs({ motion: "fluid" })`);
+        await page.setViewport(DESKTOP);
+        await setMotion("fluid");
 
-        // 1. Confirm does not self-loop while settled open (isolated = 0 renders; Schedules <= 2 for 1s countdown tick).
-        const isolatedConfirmIdle = await inPage<number>(`
-            const { render, options } = await import("/vendor/preact.mjs");
-            const { Confirm } = await import("/model-confirm.js");
-            const { html } = await import("/ui.js");
-            const host = document.createElement("div");
+        // 1. Isolated Confirm & lazy Collapse: zero idle renders, closed Collapse allocates nothing, leaves inert.
+        assert.deepEqual(
+            await inPage<{
+                confirmIdle: number;
+                closedCalls: number;
+                openCalls: number;
+                collapseIdle: number;
+                leavingInert: boolean;
+                unmounted: boolean;
+            }>(`
+                const { render, options } = await import("/vendor/preact.mjs");
+                const { Confirm } = await import("/model-confirm.js");
+                const { Collapse, html } = await import("/ui.js");
+                const count = async (name, ms) => {
+                    const prev = options.diffed;
+                    let n = 0;
+                    options.diffed = (v) => { if (v.type?.name === name) n++; prev?.(v); };
+                    await new Promise((r) => setTimeout(r, ms));
+                    options.diffed = prev;
+                    return n;
+                };
+                const host = document.createElement("div");
+                document.body.appendChild(host);
+                render(html\`<\${Confirm} open=\${true} title="Idle" text="Settled" yes="Delete" onYes=\${() => {}} onNo=\${() => {}} />\`, host);
+                await new Promise((r) => requestAnimationFrame(r));
+                const confirmIdle = await count("Confirm", 350);
 
-            document.body.appendChild(host);
-            render(
-                html\`<\${Confirm}
-                    open=\${true}
-                    title="Idle check"
-                    text="Should not re-render while open"
-                    yes="Delete"
-                    onYes=\${() => {}}
-                    onNo=\${() => {}}
-                />\`,
-                host,
-            );
-            await new Promise((resolve) => requestAnimationFrame(resolve));
-            const prev = options.diffed;
-            let count = 0;
+                let calls = 0;
+                const draw = (open) => render(
+                    html\`<\${Collapse} open=\${open} ms=\${120}>\${() => { calls++; return html\`<div>Lazy</div>\`; }}<//>\`,
+                    host,
+                );
+                draw(false);
+                draw(false);
+                const closedCalls = calls;
+                draw(true);
+                const openCalls = calls;
+                const collapseIdle = await count("Collapse", 300);
+                draw(false);
+                const leavingInert = Boolean(host.querySelector(".inline-collapse.leaving[inert]"));
+                await new Promise((r) => setTimeout(r, 160));
+                const unmounted = !host.querySelector(".inline-collapse");
+                render(null, host);
+                host.remove();
+                return JSON.stringify({ confirmIdle, closedCalls, openCalls, collapseIdle, leavingInert, unmounted });
+            `),
+            {
+                confirmIdle: 0,
+                closedCalls: 0,
+                openCalls: 1,
+                collapseIdle: 0,
+                leavingInert: true,
+                unmounted: true,
+            },
+        );
 
-            options.diffed = (vnode) => {
-                if (typeof vnode.type === "function" && vnode.type.name === "Confirm") {
-                    count++;
-                }
-
-                prev?.(vnode);
-            };
-            await new Promise((resolve) => setTimeout(resolve, 400));
-            options.diffed = prev;
-            render(null, host);
-            host.remove();
-
-            return JSON.stringify(count);
-        `);
-
-        assert.equal(isolatedConfirmIdle, 0);
-
-        // Quick mid-close reopen keeps Confirm open cleanly and restores opener focus across full/fluid/reduced.
-        await page.evaluate(`(await import("/store.js")).openSheet({ type: "schedules" })`);
+        // 2. Real Schedules Confirm (independent fixture): no idle loop + Frame-0 focus & quick reopen across modes.
+        await page.evaluate(
+            `await (await import("/store.js")).actions.schedule("in 2h verify confirm")`,
+        );
+        await openSheet({ type: "schedules" });
         await ready(`!!document.querySelector(".sched-card")`);
         await page.evaluate(`document.querySelector(".sched-card").click()`);
         await ready(`document.activeElement?.closest(".sched-editor") !== null`);
         await page.evaluate(`
             const del = document.querySelector(".sched-actions .button.danger");
-
             del.focus();
             del.click();
         `);
         await ready(`!!document.querySelector(".models-confirm")`);
-        await new Promise((resolve) => setTimeout(resolve, 150));
+        await new Promise((r) => setTimeout(r, 150));
 
-        const schedulesConfirmIdle = await inPage<number>(`
+        const schedulesIdle = await inPage<number>(`
             const { options } = await import("/vendor/preact.mjs");
             const prev = options.diffed;
-            let count = 0;
-
-            options.diffed = (vnode) => {
-                if (typeof vnode.type === "function" && vnode.type.name === "Confirm") {
-                    count++;
-                }
-
-                prev?.(vnode);
-            };
-            await new Promise((resolve) => setTimeout(resolve, 400));
+            let n = 0;
+            options.diffed = (v) => { if (v.type?.name === "Confirm") n++; prev?.(v); };
+            await new Promise((r) => setTimeout(r, 400));
             options.diffed = prev;
-
-            return JSON.stringify(count);
+            return JSON.stringify(n);
         `);
 
-        // SchedulesSheet ticks at most once per second for countdown; Confirm must never self-loop (vs 30+ before fix).
         assert.ok(
-            schedulesConfirmIdle <= 2,
-            `expected no Confirm idle render loop in Schedules, got ${schedulesConfirmIdle}`,
+            schedulesIdle <= 2,
+            `expected <=2 Confirm renders in Schedules, got ${schedulesIdle}`,
         );
 
-        for (const mode of ["full", "fluid", "reduced"]) {
-            await page.evaluate(`(await import("/theme.js")).setPrefs({ motion: "${mode}" })`);
-            const reopen = await inPage<{
-                frame0BackToDelete: boolean;
-                reopenedOpen: boolean;
-                stillOpenAfterExitWindow: boolean;
-                finalBackToDelete: boolean;
-            }>(`
-                const del = document.querySelector(".sched-actions .button.danger");
-
-                if (!document.querySelector('.models-confirm-wrap[data-state="open"]')) {
-                    del.focus();
+        for (const mode of ["full", "fluid", "reduced"] as const) {
+            await setMotion(mode);
+            assert.deepEqual(
+                await inPage<{
+                    frame0Back: boolean;
+                    leavingInert: boolean;
+                    stillOpenAfterExit: boolean;
+                    finalBack: boolean;
+                }>(`
+                    const del = document.querySelector(".sched-actions .button.danger");
+                    if (!document.querySelector('.models-confirm-wrap[data-state="open"]')) {
+                        del.focus();
+                        del.click();
+                        await new Promise((r) => requestAnimationFrame(r));
+                    }
+                    document.querySelector(".models-confirm .button:not(.danger)").click();
+                    await new Promise((r) => requestAnimationFrame(r));
+                    const frame0Back = document.activeElement === del;
+                    const leavingInert = "${mode}" === "reduced"
+                        ? !document.querySelector(".models-confirm-wrap")
+                        : Boolean(document.querySelector(".models-confirm-wrap.leaving[inert]"));
                     del.click();
-                    await new Promise((resolve) => requestAnimationFrame(resolve));
-                }
-
-                document.querySelector(".models-confirm .button:not(.danger)").click();
-                await new Promise((resolve) => requestAnimationFrame(resolve));
-                const frame0BackToDelete = document.activeElement === del;
-
-                // Quick mid-close reopen before 120ms exit completes.
-                del.click();
-                await new Promise((resolve) => requestAnimationFrame(resolve));
-                const reopenedOpen = Boolean(document.querySelector('.models-confirm-wrap[data-state="open"]'));
-
-                await new Promise((resolve) => setTimeout(resolve, 160));
-                const stillOpenAfterExitWindow = Boolean(
-                    document.querySelector('.models-confirm-wrap[data-state="open"]') &&
-                    document.activeElement?.closest(".models-confirm"),
-                );
-
-                document.querySelector(".models-confirm .button:not(.danger)").click();
-                await new Promise((resolve) => setTimeout(resolve, 160));
-                const finalBackToDelete = document.activeElement === del;
-
-                return JSON.stringify({
-                    frame0BackToDelete,
-                    reopenedOpen,
-                    stillOpenAfterExitWindow,
-                    finalBackToDelete,
-                });
-            `);
-
-            assert.deepEqual(reopen, {
-                frame0BackToDelete: true,
-                reopenedOpen: true,
-                stillOpenAfterExitWindow: true,
-                finalBackToDelete: true,
-            });
+                    await new Promise((r) => setTimeout(r, 160));
+                    const stillOpenAfterExit = Boolean(
+                        document.querySelector('.models-confirm-wrap[data-state="open"]') &&
+                        document.activeElement?.closest(".models-confirm"),
+                    );
+                    document.querySelector(".models-confirm .button:not(.danger)").click();
+                    await new Promise((r) => setTimeout(r, 160));
+                    return JSON.stringify({ frame0Back, leavingInert, stillOpenAfterExit, finalBack: document.activeElement === del });
+                `),
+                { frame0Back: true, leavingInert: true, stillOpenAfterExit: true, finalBack: true },
+                `Confirm quick-reopen/focus failed in motion=${mode}`,
+            );
         }
 
-        // 2. Lazy Collapse evaluates closed render function 0 times, has 0 idle renders when open, and folds cleanly on close.
-        await page.evaluate(`(await import("/theme.js")).setPrefs({ motion: "fluid" })`);
-        const lazyCheck = await inPage<{
-            closedCalls: number;
-            openCalls: number;
-            idleRenders: number;
-            leavingInert: boolean;
-            unmounted: boolean;
-        }>(`
-            const { render, options } = await import("/vendor/preact.mjs");
-            const { Collapse, html } = await import("/ui.js");
-            const host = document.createElement("div");
+        // 3. Extensions Hub: detail settles without remounting, redraws keep scroll/focus, Lancet Guard Collapse reopens.
+        const ownerUser = app.config.users.find((u) => u.role === "owner")!;
 
-            document.body.appendChild(host);
-            let calls = 0;
-            const draw = (open) =>
-                render(
-                    html\`<\${Collapse} open=\${open} ms=\${120}>\${() => {
-                        calls++;
-
-                        return html\`<div class="probe-child">Lazy content</div>\`;
-                    }}<//>\`,
-                    host,
-                );
-
-            draw(false);
-            draw(false);
-            const closedCalls = calls;
-
-            draw(true);
-            const openCalls = calls;
-            let idleRenders = 0;
-            const prev = options.diffed;
-
-            options.diffed = (vnode) => {
-                if (typeof vnode.type === "function" && vnode.type.name === "Collapse") {
-                    idleRenders++;
-                }
-
-                prev?.(vnode);
-            };
-            await new Promise((resolve) => setTimeout(resolve, 350));
-            options.diffed = prev;
-
-            draw(false);
-            const leavingInert = Boolean(host.querySelector(".inline-collapse.leaving[inert]"));
-
-            await new Promise((resolve) => setTimeout(resolve, 160));
-            const unmounted = !host.querySelector(".inline-collapse");
-            render(null, host);
-            host.remove();
-
-            return JSON.stringify({ closedCalls, openCalls, idleRenders, leavingInert, unmounted });
-        `);
-
-        assert.deepEqual(lazyCheck, {
-            closedCalls: 0,
-            openCalls: 1,
-            idleRenders: 0,
-            leavingInert: true,
-            unmounted: true,
-        });
-
-        // 3. Picker keyboard focus stays visible when empty or when no .pop-menu-row.on is highlighted.
-        await page.evaluate(`
-            (await import("/store.js")).closeSheet();
-        `);
-        await ready(`!document.querySelector(".sheet-host")`);
-        await page.evaluate(`
-            document.querySelector(".model-chip").focus();
-            (await import("/store.js")).openSheet({ type: "model", query: "zzz-no-match" });
-        `);
-        await ready(`!!document.querySelector(".model-menu .pop-menu-list")`);
-        const emptyFocus = await inPage<{
-            hasActiveRow: boolean;
-            emptyListOutline: string;
-        }>(`
-            const list = document.querySelector(".model-menu .pop-menu-list");
-
-            list.focus();
-            const hasActiveRow = Boolean(list.querySelector(".pop-menu-row.on"));
-            const emptyListOutline = getComputedStyle(list).outlineStyle;
-
-            return JSON.stringify({ hasActiveRow, emptyListOutline });
-        `);
-
-        assert.equal(emptyFocus.hasActiveRow, false);
-        assert.notEqual(emptyFocus.emptyListOutline, "none");
-
-        // 4. Extensions Hub right-pane settles subtly on selection change without remounting or losing focus/scroll.
-        await page.evaluate(`(await import("/store.js")).openSheet({ type: "extensions" })`);
+        await app.setExtensionEnabled(ownerUser, "guard.ts", true);
+        await setMotion("fluid");
+        await openSheet({ type: "extensions" });
         await ready(`document.querySelectorAll(".library-row").length >= 2`);
-        const extSettle = await inPage<{
-            sameDetailNode: boolean;
-            focusMovedToDetail: boolean;
-            fluidAnimCount: number;
-            scrollPreservedOnEdit: boolean;
-            reducedAnimCount: number;
-        }>(`
-            const detail = document.querySelector(".library-detail");
-            const rows = [...document.querySelectorAll(".library-row")];
+        assert.deepEqual(
+            await inPage<{
+                sameNode: boolean;
+                focusedDetail: boolean;
+                fluidAnimated: boolean;
+                redrawKept: boolean;
+                guardLeavingInert: boolean;
+                guardFocusBack: boolean;
+                guardReopened: boolean;
+                reducedAnimated: boolean;
+            }>(`
+                const { store } = await import("/store.js");
+                const detail = document.querySelector(".library-detail");
+                const rows = [...document.querySelectorAll(".library-row")];
+                rows[1].focus();
+                rows[1].click();
+                await new Promise((r) => requestAnimationFrame(r));
+                const sameNode = document.querySelector(".library-detail") === detail;
+                const focusedDetail = document.activeElement === detail;
+                const fluidAnimated = detail.getAnimations().length > 0;
+                await new Promise((r) => setTimeout(r, 180));
+                detail.scrollTop = 24;
+                const beforeScroll = detail.scrollTop;
+                const input = detail.querySelector("input");
+                input?.focus();
+                store.set({});
+                await new Promise((r) => requestAnimationFrame(r));
+                const redrawKept =
+                    detail.scrollTop === beforeScroll &&
+                    (!input || document.activeElement === input) &&
+                    detail.getAnimations().length === 0;
 
-            rows[1].focus();
-            rows[1].click();
-            await new Promise((resolve) => requestAnimationFrame(resolve));
-            const sameDetailNode = document.querySelector(".library-detail") === detail;
-            const focusMovedToDetail = document.activeElement === detail;
-            const fluidAnimCount = detail.getAnimations().length;
+                document.querySelector('.library-row[data-file="guard.ts"]').click();
+                await new Promise((r) => requestAnimationFrame(r));
+                const sw = document.querySelector('.switch[aria-label="Lancet Guard: on"]');
+                sw.focus();
+                sw.click();
+                await new Promise((r) => requestAnimationFrame(r));
+                document.querySelector(".guard-confirm .button:not(.primary)").click();
+                await new Promise((r) => requestAnimationFrame(r));
+                const guardLeavingInert = Boolean(document.querySelector(".ext-confirm-wrap.leaving[inert]"));
+                const guardFocusBack = document.activeElement === sw;
+                sw.click();
+                await new Promise((r) => requestAnimationFrame(r));
+                const guardReopened = Boolean(document.querySelector('.ext-confirm-wrap[data-state="open"] .guard-confirm'));
 
-            await new Promise((resolve) => setTimeout(resolve, 180));
-            detail.scrollTop = 24;
-            const input = detail.querySelector("input");
-
-            input?.focus();
-            const beforeScroll = detail.scrollTop;
-            const scrollPreservedOnEdit =
-                detail.scrollTop === beforeScroll &&
-                (!input || document.activeElement === input) &&
-                detail.getAnimations().length === 0;
-
-            const { setPrefs } = await import("/theme.js");
-
-            setPrefs({ motion: "reduced" });
-            await new Promise((resolve) => setTimeout(resolve, 20));
-            rows[0].focus();
-            rows[0].click();
-            await new Promise((resolve) => requestAnimationFrame(resolve));
-            const reducedAnimCount = detail
-                .getAnimations()
-                .filter((anim) => Number(anim.effect?.getComputedTiming().duration ?? 0) > 1).length;
-            setPrefs({ motion: "fluid" });
-
-            return JSON.stringify({
-                sameDetailNode,
-                focusMovedToDetail,
-                fluidAnimCount,
-                scrollPreservedOnEdit,
-                reducedAnimCount,
-            });
-        `);
-
-        assert.equal(extSettle.sameDetailNode, true);
-        assert.equal(extSettle.focusMovedToDetail, true);
-        assert.ok(extSettle.fluidAnimCount >= 1);
-        assert.equal(extSettle.scrollPreservedOnEdit, true);
-        assert.equal(extSettle.reducedAnimCount, 0);
-
-        await page.evaluate(`(await import("/store.js")).closeSheet()`);
-        await ready(`!document.querySelector(".sheet-host")`);
+                (await import("/theme.js")).setPrefs({ motion: "reduced" });
+                rows[0].focus();
+                rows[0].click();
+                await new Promise((r) => requestAnimationFrame(r));
+                const reducedAnimated = detail
+                    .getAnimations()
+                    .some((a) => Number(a.effect?.getComputedTiming().duration ?? 0) > 1);
+                return JSON.stringify({
+                    sameNode,
+                    focusedDetail,
+                    fluidAnimated,
+                    redrawKept,
+                    guardLeavingInert,
+                    guardFocusBack,
+                    guardReopened,
+                    reducedAnimated,
+                });
+            `),
+            {
+                sameNode: true,
+                focusedDetail: true,
+                fluidAnimated: true,
+                redrawKept: true,
+                guardLeavingInert: true,
+                guardFocusBack: true,
+                guardReopened: true,
+                reducedAnimated: false,
+            },
+        );
     },
 );

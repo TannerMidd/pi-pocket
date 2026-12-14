@@ -288,6 +288,9 @@ const surfaceKind = (sheet, navigation) => {
     return "modal";
 };
 
+const navigationMode = (sheet, sideOccupied) =>
+    isNavigation(sheet) ? (NAV_BESIDE.matches && !sideOccupied ? "beside" : "over") : undefined;
+
 const hasScrim = (kind) => kind === "modal" || kind === "nav-over";
 
 /** Whether a floating sheet or auth dialog currently presents a dimmed modal scrim ("modal"), a picker ("pop"), or none. */
@@ -300,12 +303,7 @@ export function sheetScrimState(sheet, { sideOccupied = false, sidebarOpen = fal
         return null;
     }
 
-    const navigation = isNavigation(sheet)
-        ? NAV_BESIDE.matches && !sideOccupied
-            ? "beside"
-            : "over"
-        : undefined;
-    const kind = surfaceKind(sheet, navigation);
+    const kind = surfaceKind(sheet, navigationMode(sheet, sideOccupied));
 
     return hasScrim(kind) ? "modal" : kind === "pop" || kind === "viewer" ? kind : null;
 }
@@ -360,11 +358,7 @@ export function Sheets({ sideOccupied, sidebarOpen = false }) {
         ? `${opening}:extension-hub`
         : `${opening}:${sheet.type}:${sheet.section ?? sheet.entryId ?? sheet.id ?? sheet.pipId ?? ""}`;
     const navigationTrail = trail.some((step) => isNavigation(step.sheet));
-    const navigation = isNavigation(sheet)
-        ? NAV_BESIDE.matches && !sideOccupied
-            ? "beside"
-            : "over"
-        : undefined;
+    const navigation = navigationMode(sheet, sideOccupied);
     const navRoot = trail.find((step) => isNavigation(step.sheet))?.sheet ?? sheet;
     const navigationSide = navigation
         ? leaving

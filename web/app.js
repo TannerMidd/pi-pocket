@@ -485,49 +485,50 @@ function Notices() {
     const [front, leaving] = usePresence(next ?? null, 160);
     const visible = shown === front;
     const prevFront = useRef(front);
+    const swap = useRef(null);
     const swapTimer = useRef(0);
-    const [swap, setSwap] = useState(null);
+    const [, setSwapTick] = useState(0);
     const reduced = motionLevel() === "reduced";
 
     // When a front notice departs with another queued behind it, keep its exact DOM node leaving
     // in place for 160ms so tap, timeout, and touch-swipe exits stay continuous as the next promotes.
     const prev = prevFront.current;
-    let activeSwap = reduced ? null : swap;
 
-    if (
-        !reduced &&
+    if (reduced) {
+        swap.current = null;
+    } else if (
         prev &&
         front &&
         !leaving &&
         prev.id !== front.id &&
         !notices.some((each) => each.id === prev.id)
     ) {
-        activeSwap = { leaving: prev, promotedId: front.id };
+        swap.current = { leaving: prev, promotedId: front.id };
     } else if (
-        activeSwap &&
-        (!front || leaving || notices.some((each) => each.id === activeSwap.leaving.id))
+        swap.current &&
+        (!front || leaving || notices.some((each) => each.id === swap.current.leaving.id))
     ) {
-        activeSwap = null;
+        swap.current = null;
     }
 
     prevFront.current = leaving ? null : front;
+    const activeSwap = swap.current;
+    const swapId = activeSwap?.leaving.id ?? null;
 
     useEffect(() => {
-        if (activeSwap === swap) {
+        clearTimeout(swapTimer.current);
+        swapTimer.current = 0;
+
+        if (swapId === null) {
             return;
         }
 
-        clearTimeout(swapTimer.current);
-        swapTimer.current = 0;
-        setSwap(activeSwap);
-
-        if (activeSwap) {
-            swapTimer.current = setTimeout(() => {
-                swapTimer.current = 0;
-                setSwap(null);
-            }, 160);
-        }
-    }, [activeSwap, swap]);
+        swapTimer.current = setTimeout(() => {
+            swapTimer.current = 0;
+            swap.current = null;
+            setSwapTick((n) => n + 1);
+        }, 160);
+    }, [swapId]);
     useEffect(() => () => clearTimeout(swapTimer.current), []);
 
     useLayoutEffect(() => {

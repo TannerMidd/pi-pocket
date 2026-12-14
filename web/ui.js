@@ -2506,7 +2506,12 @@ export const shortModelName = (name) =>
 export function focusLost() {
     const active = document.activeElement;
 
-    return active === null || active === document.body || !active.isConnected;
+    return (
+        active === null ||
+        active === document.body ||
+        !active.isConnected ||
+        Boolean(active.closest("[inert]"))
+    );
 }
 
 /** An on and off switch, named for screen readers by `label`. */
