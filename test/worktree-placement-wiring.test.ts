@@ -352,7 +352,7 @@ test("atomic space ledger across repos, reservation held through copies, LOCK_RA
 
         const out = await runGit(cwd, args, options);
 
-        if (args[0] === "stash" && args[1] === "create") {
+        if (args[0] === "status") {
             await headGate.hold();
         }
 
@@ -365,11 +365,24 @@ test("atomic space ledger across repos, reservation held through copies, LOCK_RA
         worktree: true,
     });
 
-    await headGate.entered;
-    writeFileSync(join(repoB, "packages", "app", "index.ts"), "export const v = 99;\n");
-    gitIn(repoB, "add", "-A");
-    gitIn(repoB, "commit", "-qm", "advance head");
-    headGate.release();
+    try {
+        await Promise.race([
+            headGate.entered,
+            staleHeadAttempt.then(
+                () => {
+                    throw new Error("stale HEAD gate was not reached");
+                },
+                (error: unknown) => {
+                    throw error;
+                },
+            ),
+        ]);
+        writeFileSync(join(repoB, "packages", "app", "index.ts"), "export const v = 99;\n");
+        gitIn(repoB, "add", "-A");
+        gitIn(repoB, "commit", "-qm", "advance head");
+    } finally {
+        headGate.release();
+    }
 
     await assert.rejects(staleHeadAttempt, expectHttpStatus(409, /changed while preparing/i));
     assert.equal(headAdds, 0, "stale HEAD must refuse before running git worktree add");
