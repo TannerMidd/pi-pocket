@@ -13621,8 +13621,7 @@ div.group-head {
     visibility: hidden;
 }
 
-.notices[data-stacked]::before {
-    content: "";
+.notice-stack {
     position: absolute;
     inset: 5px 10px -5px;
     border-radius: var(--r-card);
@@ -13636,11 +13635,11 @@ div.group-head {
         transform var(--t-hover) var(--ease-out);
 }
 
-.notices[data-stacked][data-below]::before {
+.notices[data-below] .notice-stack {
     inset: -5px 10px 5px;
 }
 
-.notices[data-waiting]::before {
+.notices[data-waiting] .notice-stack {
     opacity: 0;
 }
 

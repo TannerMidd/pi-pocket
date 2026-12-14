@@ -120,7 +120,7 @@ export const openingByAlt = (id) => (openedByAlt = APPLE ? id : null);
 
 const OPTION_LABELS = { history: "Sent before", file: "Files", slash: "Slash commands" };
 
-function Options({ kind, pick, count, children }) {
+function Options({ kind, pick, count, onCancel, children }) {
     const [shown, leaving] = usePresence(kind, 140);
     const rows = useRef(null);
     const list = useRef(null);
@@ -211,6 +211,7 @@ function Options({ kind, pick, count, children }) {
         class=${`commands ${shown}-options`}
         role="listbox"
         aria-label=${OPTION_LABELS[shown]}
+        onCancel=${onCancel}
         data-state=${leaving ? "closing" : undefined}
         inert=${leaving}
         ref=${list}
@@ -2229,7 +2230,18 @@ export function Composer({ focusOnOpen = true }) {
                     class=${`composer-edit ${released ? "released" : ""}`}
                     style=${reserve ? { height: `${release.height}px` } : undefined}
                 >
-                <${Options} kind=${optionKind} pick=${pick} count=${optionCount}>
+                <${Options}
+                    kind=${optionKind}
+                    pick=${pick}
+                    count=${optionCount}
+                    onCancel=${() => {
+                        if (optionKind === "slash") {
+                            setHideCommands(true);
+                        } else if (optionKind === "file") {
+                            setHiddenMention(mention.start);
+                        }
+                    }}
+                >
                     ${
                         optionKind === "history" &&
                         html`

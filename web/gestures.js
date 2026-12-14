@@ -99,6 +99,18 @@ export function useDragToClose(ref, { dir, onClose, enabled = true, scrim: scrim
         let fallbackTimer = 0;
         let width = innerWidth;
 
+        const clearDrag = () => {
+            element.style.transform = "";
+            element.style.transition = "";
+            element.style.removeProperty("--drag-carry");
+            delete element.dataset.dragged;
+        };
+
+        // The drawer exits from the release point. A quick reopen reuses that same element.
+        if (!vertical && element.style.getPropertyValue("--drag-carry")) {
+            clearDrag();
+        }
+
         const clearTimers = () => {
             clearTimeout(springTimer);
             clearTimeout(fallbackTimer);
@@ -348,10 +360,7 @@ export function useDragToClose(ref, { dir, onClose, enabled = true, scrim: scrim
             removeEventListener("resize", onResize);
 
             if (dragging || pendingSpring) {
-                element.style.transform = "";
-                element.style.transition = "";
-                element.style.removeProperty("--drag-carry");
-                delete element.dataset.dragged;
+                clearDrag();
             }
 
             // The scrim may outlive the element: it never stays dimmed by a drag that closed it.

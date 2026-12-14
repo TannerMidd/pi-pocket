@@ -179,7 +179,10 @@ function savedPrefs() {
     }
 
     // A width that was the default in a different version is a deliberate choice here.
-    if (saved.sidebarWidth === (version === "2" ? 344 : 432)) {
+    if (
+        (version === "1" && saved.sidebarWidth === 432) ||
+        (version === "2" && saved.sidebarWidth === 344)
+    ) {
         delete saved.sidebarWidth;
     }
 
