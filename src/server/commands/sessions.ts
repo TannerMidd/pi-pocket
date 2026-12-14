@@ -571,190 +571,206 @@ export class SessionCommands {
         const storage = app.managedStorage;
         const defaultRoot = join(app.canonicalDataDir, "worktrees");
 
-        // Pre-flight check before `snapshotSource` (`git stash create`) so blocked/low-space requests
-        // never create Git objects, directories, pending records, or branches.
-        const preResolved = await resolveWorktreeProject(cwd);
-
-        if (!preResolved.ok) {
-            throw this.#placementError(preResolved.code, isOwner, preResolved.reason);
-        }
-
-        const preSelection = this.#selectRootForProject(preResolved.project, isOwner);
-
-        if (
-            !this.#isSelectedRootPinnedOk(
-                preSelection.mode,
-                preSelection.rootPath,
-                preSelection.exists,
-            )
-        ) {
-            throw this.#placementError(
-                "untrusted-existing-root",
-                isOwner,
-                "Managed worktree root pin verification failed.",
-            );
-        }
-
-        const preEstimate = await this.#estimateBytesOrThrow(
-            preResolved.project,
-            preSelection.volume.allocUnit,
-            isOwner,
-        );
-
-        const preReserved = app.worktreeSpaceLedger.reservedBytes(preSelection.volume.volumeKey);
-        const preRequired =
-            preEstimate.estimatedBytes + requiredHeadroomBytes(preEstimate.estimatedBytes);
-        const preEffective = Math.max(0, preSelection.volume.availableBytes - preReserved);
-
-        if (preEffective < preRequired) {
-            throw this.#placementError("insufficient-space", isOwner, undefined, preReserved);
-        }
-
         let pending: { file: string; tree: Worktree } | undefined;
         let made: Place & { worktree: Worktree };
 
-        // A worktree made from a folder runs git there: a Remove worktree of the folder is refused until it is made.
+        // A worktree made from a folder runs git there: exclude concurrent removal from the start of
+        // preflight (before any await) through creation, and release on all errors/retries.
         this.#placing.push(cwd);
 
         try {
-            made = await createWorktree(cwd, preSelection.rootPath, label, {
-                prepareAdd: async (gate) => {
-                    this.#requireWorktreeCreationAllowed();
+            // Pre-flight check before `snapshotSource` (`git stash create`) so blocked/low-space requests
+            // never create Git objects, directories, pending records, or branches.
+            const preResolved = await resolveWorktreeProject(cwd);
 
-                    const liveResolved = await resolveWorktreeProject(cwd);
-
-                    if (!liveResolved.ok) {
-                        throw this.#placementError(liveResolved.code, isOwner, liveResolved.reason);
-                    }
-
-                    let canonicalSnapshotRoot: string | undefined;
-
-                    try {
-                        canonicalSnapshotRoot = realpathSync.native(gate.root);
-                    } catch {
-                        canonicalSnapshotRoot = undefined;
-                    }
-
-                    if (
-                        canonicalSnapshotRoot !== liveResolved.project.sourceTop ||
-                        gate.gitDir !== liveResolved.project.commonDir ||
-                        gate.head !== liveResolved.project.head
-                    ) {
-                        throw new HttpError(
-                            409,
-                            "The repository changed while preparing the worktree. Try again.",
-                        );
-                    }
-
-                    const gatePreSelect = this.#selectRootForProject(liveResolved.project, isOwner);
-                    const gateEstimate = await this.#estimateBytesOrThrow(
-                        liveResolved.project,
-                        gatePreSelect.volume.allocUnit,
-                        isOwner,
-                    );
-
-                    // Strictly synchronous atomic gate: recheck policy, live registry/ownership,
-                    // destination volume identity, available space, ledger reservation, and root setup.
-                    this.#requireWorktreeCreationAllowed();
-
-                    const finalSelection = this.#selectRootForProject(
-                        liveResolved.project,
-                        isOwner,
-                    );
-
-                    if (finalSelection.volume.allocUnit !== gatePreSelect.volume.allocUnit) {
-                        throw new HttpError(
-                            409,
-                            "The destination volume changed while preparing the worktree. Try again.",
-                        );
-                    }
-
-                    const isBuiltInDefault =
-                        finalSelection.mode === "data-dir" ||
-                        finalSelection.rootPath === defaultRoot;
-                    const targetFolder = isBuiltInDefault
-                        ? join(app.dataDir, "worktrees")
-                        : finalSelection.rootPath;
-
-                    if (gate.prepared && dirname(gate.worktree.path) !== targetFolder) {
-                        throw new HttpError(
-                            409,
-                            "The worktree destination changed while retrying creation. Try again.",
-                        );
-                    }
-
-                    const probePath = finalSelection.exists
-                        ? finalSelection.rootPath
-                        : finalSelection.parentPath;
-                    const liveVolume = readVolumeInfo(probePath, app.worktreeFsOps);
-
-                    if (
-                        liveVolume === undefined ||
-                        liveVolume.volumeKey !== finalSelection.volume.volumeKey ||
-                        liveVolume.dev !== finalSelection.volume.dev
-                    ) {
-                        throw this.#placementError("unverified-volume", isOwner);
-                    }
-
-                    const reserved = app.worktreeSpaceLedger.tryReserve({
-                        volumeKey: liveVolume.volumeKey,
-                        availableBytes: liveVolume.availableBytes,
-                        estimatedBytes: gateEstimate.estimatedBytes,
-                    });
-
-                    if (!reserved.ok) {
-                        throw this.#placementError(
-                            "insufficient-space",
-                            isOwner,
-                            undefined,
-                            reserved.reservedBytes,
-                        );
-                    }
-
-                    try {
-                        if (
-                            finalSelection.mode === "data-dir" ||
-                            finalSelection.rootPath === defaultRoot
-                        ) {
-                            storage.root("worktrees");
-                        } else {
-                            storage.ensureExternalWorktreeRoot({
-                                rootPath: finalSelection.rootPath,
-                                kind: finalSelection.mode,
-                                expectedDev: liveVolume.dev,
-                                allowCreate: finalSelection.mode === "override" || isOwner,
-                            });
-                        }
-                    } catch (error) {
-                        reserved.release();
-
-                        throw this.#placementError(
-                            "untrusted-existing-root",
-                            isOwner,
-                            describe(error),
-                        );
-                    }
-
-                    return { folder: targetFolder, release: reserved.release };
-                },
-                adding: (worktree) => {
-                    pending = { file: this.#pending(worktree), tree: worktree };
-                },
-                created: (worktree) => storage.recordWorktree(worktree.path),
-                check: (worktree) => this.#checkWorktree(worktree),
-                log: (line) => this.#app.log(line),
-            });
-        } catch (error) {
-            // createWorktree undid its work, or tried: the record stays while anything of it is left.
-            const left = pending;
-
-            if (left !== undefined && !(await worktreeLeftovers(left.tree).catch(() => true))) {
-                this.#settled(left.file);
+            if (!preResolved.ok) {
+                throw this.#placementError(preResolved.code, isOwner, preResolved.reason);
             }
 
-            throw error;
+            const preSelection = this.#selectRootForProject(preResolved.project, isOwner);
+
+            if (
+                !this.#isSelectedRootPinnedOk(
+                    preSelection.mode,
+                    preSelection.rootPath,
+                    preSelection.exists,
+                )
+            ) {
+                throw this.#placementError(
+                    "untrusted-existing-root",
+                    isOwner,
+                    "Managed worktree root pin verification failed.",
+                );
+            }
+
+            const preEstimate = await this.#estimateBytesOrThrow(
+                preResolved.project,
+                preSelection.volume.allocUnit,
+                isOwner,
+            );
+
+            const preReserved = app.worktreeSpaceLedger.reservedBytes(
+                preSelection.volume.volumeKey,
+            );
+            const preRequired =
+                preEstimate.estimatedBytes + requiredHeadroomBytes(preEstimate.estimatedBytes);
+            const preEffective = Math.max(0, preSelection.volume.availableBytes - preReserved);
+
+            if (preEffective < preRequired) {
+                throw this.#placementError("insufficient-space", isOwner, undefined, preReserved);
+            }
+
+            try {
+                made = await createWorktree(cwd, preSelection.rootPath, label, {
+                    prepareAdd: async (gate) => {
+                        this.#requireWorktreeCreationAllowed();
+
+                        const liveResolved = await resolveWorktreeProject(cwd);
+
+                        if (!liveResolved.ok) {
+                            throw this.#placementError(
+                                liveResolved.code,
+                                isOwner,
+                                liveResolved.reason,
+                            );
+                        }
+
+                        let canonicalSnapshotRoot: string | undefined;
+
+                        try {
+                            canonicalSnapshotRoot = realpathSync.native(gate.root);
+                        } catch {
+                            canonicalSnapshotRoot = undefined;
+                        }
+
+                        if (
+                            canonicalSnapshotRoot !== liveResolved.project.sourceTop ||
+                            gate.gitDir !== liveResolved.project.commonDir ||
+                            gate.head !== liveResolved.project.head
+                        ) {
+                            throw new HttpError(
+                                409,
+                                "The repository changed while preparing the worktree. Try again.",
+                            );
+                        }
+
+                        const gatePreSelect = this.#selectRootForProject(
+                            liveResolved.project,
+                            isOwner,
+                        );
+                        const gateEstimate = await this.#estimateBytesOrThrow(
+                            liveResolved.project,
+                            gatePreSelect.volume.allocUnit,
+                            isOwner,
+                        );
+
+                        // Strictly synchronous atomic gate: recheck policy, live registry/ownership,
+                        // destination volume identity, available space, ledger reservation, and root setup.
+                        this.#requireWorktreeCreationAllowed();
+
+                        const finalSelection = this.#selectRootForProject(
+                            liveResolved.project,
+                            isOwner,
+                        );
+
+                        if (finalSelection.volume.allocUnit !== gatePreSelect.volume.allocUnit) {
+                            throw new HttpError(
+                                409,
+                                "The destination volume changed while preparing the worktree. Try again.",
+                            );
+                        }
+
+                        const isBuiltInDefault =
+                            finalSelection.mode === "data-dir" ||
+                            finalSelection.rootPath === defaultRoot;
+                        const targetFolder = isBuiltInDefault
+                            ? join(app.dataDir, "worktrees")
+                            : finalSelection.rootPath;
+
+                        if (gate.prepared && dirname(gate.worktree.path) !== targetFolder) {
+                            throw new HttpError(
+                                409,
+                                "The worktree destination changed while retrying creation. Try again.",
+                            );
+                        }
+
+                        const probePath = finalSelection.exists
+                            ? finalSelection.rootPath
+                            : finalSelection.parentPath;
+                        const liveVolume = readVolumeInfo(probePath, app.worktreeFsOps);
+
+                        if (
+                            liveVolume === undefined ||
+                            liveVolume.volumeKey !== finalSelection.volume.volumeKey ||
+                            liveVolume.dev !== finalSelection.volume.dev
+                        ) {
+                            throw this.#placementError("unverified-volume", isOwner);
+                        }
+
+                        const reserved = app.worktreeSpaceLedger.tryReserve({
+                            volumeKey: liveVolume.volumeKey,
+                            availableBytes: liveVolume.availableBytes,
+                            estimatedBytes: gateEstimate.estimatedBytes,
+                        });
+
+                        if (!reserved.ok) {
+                            throw this.#placementError(
+                                "insufficient-space",
+                                isOwner,
+                                undefined,
+                                reserved.reservedBytes,
+                            );
+                        }
+
+                        try {
+                            if (
+                                finalSelection.mode === "data-dir" ||
+                                finalSelection.rootPath === defaultRoot
+                            ) {
+                                storage.root("worktrees");
+                            } else {
+                                storage.ensureExternalWorktreeRoot({
+                                    rootPath: finalSelection.rootPath,
+                                    kind: finalSelection.mode,
+                                    expectedDev: liveVolume.dev,
+                                    allowCreate: finalSelection.mode === "override" || isOwner,
+                                });
+                            }
+                        } catch (error) {
+                            reserved.release();
+
+                            throw this.#placementError(
+                                "untrusted-existing-root",
+                                isOwner,
+                                describe(error),
+                            );
+                        }
+
+                        return { folder: targetFolder, release: reserved.release };
+                    },
+                    adding: (worktree) => {
+                        pending = { file: this.#pending(worktree), tree: worktree };
+                    },
+                    created: (worktree) => storage.recordWorktree(worktree.path),
+                    check: (worktree) => this.#checkWorktree(worktree),
+                    log: (line) => this.#app.log(line),
+                });
+            } catch (error) {
+                // createWorktree undid its work, or tried: the record stays while anything of it is left.
+                const left = pending;
+
+                if (left !== undefined && !(await worktreeLeftovers(left.tree).catch(() => true))) {
+                    this.#settled(left.file);
+                }
+
+                throw error;
+            }
         } finally {
-            this.#placing.splice(this.#placing.indexOf(cwd), 1);
+            const index = this.#placing.lastIndexOf(cwd);
+
+            if (index !== -1) {
+                this.#placing.splice(index, 1);
+            }
         }
 
         let result: T;

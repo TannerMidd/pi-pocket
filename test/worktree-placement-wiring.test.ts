@@ -231,6 +231,7 @@ test("atomic space ledger across repos, reservation held through copies, LOCK_RA
 
     const bsize = 4096n;
     let injectedAvailableBytes = BigInt(MIN_HEADROOM_BYTES + 2 * 1024 * 1024);
+    let onStatfs: (() => void) | undefined;
 
     t.after(() => setWorktreeGitForTest(undefined));
     const app = await openWorktreeApp(t, {
@@ -238,11 +239,15 @@ test("atomic space ledger across repos, reservation held through copies, LOCK_RA
         defaultCwd: repoA,
         provider: scriptedModel().provider,
         worktreeFsOps: {
-            statfsSync: () => ({
-                bsize,
-                bavail: injectedAvailableBytes / bsize,
-                blocks: (injectedAvailableBytes * 4n) / bsize,
-            }),
+            statfsSync: () => {
+                onStatfs?.();
+
+                return {
+                    bsize,
+                    bavail: injectedAvailableBytes / bsize,
+                    blocks: (injectedAvailableBytes * 4n) / bsize,
+                };
+            },
         },
     });
 
@@ -387,6 +392,29 @@ test("atomic space ledger across repos, reservation held through copies, LOCK_RA
     );
     assert.equal(app.worktreeSpaceLedger.reservedBytes(volKey), 0);
     assert.deepEqual(readdirSync(join(app.canonicalDataDir, "worktrees")), wtEntriesBeforeFail);
+
+    setWorktreeGitForTest(undefined);
+    const doneWt = app.sessionMeta(doneA.id)!.worktree!;
+    let preflightState: string | undefined;
+    let concurrentRemove: Promise<void> | undefined;
+
+    onStatfs = () => {
+        onStatfs = undefined;
+        preflightState = app.commands.isWorktreeInFlight(doneWt);
+        concurrentRemove = assert.rejects(
+            app.commands.removeWorktree(doneA.id, owner(app), false),
+            expectHttpStatus(409, /being made in this worktree/i),
+        );
+    };
+
+    await app.commands.createSession(owner(app), {
+        cwd: doneWt.path,
+        title: "Preflight Guard",
+        worktree: true,
+    });
+    assert.equal(preflightState, "placing");
+    await concurrentRemove;
+    assert.equal(app.commands.isWorktreeInFlight(doneWt), undefined);
 });
 
 test("preview authorization, disabled no-lookup, remote/private guards, override visibility, and malformed registry fail-closed", async (t) => {
