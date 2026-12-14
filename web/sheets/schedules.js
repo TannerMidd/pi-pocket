@@ -632,16 +632,14 @@ function ScheduleEditor({ schedule, onDone }) {
                 Set in ${schedule.zone}. Changing the time uses ${deviceZone()}.
             </p>`
         }
-        ${
-            confirmDelete &&
-            html`<${Confirm}
-                title="Delete this schedule?"
-                text="It will not go out again."
-                yes="Delete"
-                onYes=${remove}
-                onNo=${() => setConfirmDelete(false)}
-            />`
-        }
+        <${Confirm}
+            open=${confirmDelete}
+            title="Delete this schedule?"
+            text="It will not go out again."
+            yes="Delete"
+            onYes=${remove}
+            onNo=${() => setConfirmDelete(false)}
+        />
         <div class="sched-actions" hidden=${confirmDelete}>
             ${
                 schedule !== undefined &&

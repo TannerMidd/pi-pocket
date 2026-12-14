@@ -10669,6 +10669,15 @@ div.group-head {
     outline-offset: -2px;
 }
 
+/* When keyboard focus lives on the listbox (aria-activedescendant), highlight the active row rather than boxing the whole list. */
+:is(.model-menu, .branch-picker) > .pop-menu-list:focus-visible:has(.pop-menu-row.on) {
+    outline: none;
+}
+
+:is(.model-menu, .branch-picker) > .pop-menu-list:focus-visible .pop-menu-row.on {
+    box-shadow: inset 0 0 0 1.5px var(--focus-ring);
+}
+
 :is(.model-menu, .branch-picker) > .pop-menu-list:has(> :nth-child(3)) {
     min-height: 144px;
 }
@@ -11148,6 +11157,124 @@ div.group-head {
     font-size: 12px;
 }
 
+/* Delay inline sheet spinners briefly so fast local loads never flash a 1-frame loader. */
+.sheet-body .loader {
+    animation: fade 180ms var(--ease-out) 90ms backwards;
+}
+
+/* Shared inline collapse for confirmations and expandable panels inside sheets (0fr <-> 1fr). */
+.inline-collapse {
+    display: grid;
+    grid-template-rows: 1fr;
+    animation: inline-collapse-open 200ms var(--ease-out);
+}
+
+.inline-collapse.settled {
+    animation: none;
+}
+
+.inline-collapse.leaving {
+    grid-template-rows: 0fr;
+    opacity: 0;
+    pointer-events: none;
+    animation: inline-collapse-close 130ms var(--ease-exit) forwards;
+}
+
+.inline-collapse-clip {
+    min-height: 0;
+    overflow: hidden;
+}
+
+@keyframes inline-collapse-open {
+    from {
+        grid-template-rows: 0fr;
+        opacity: 0;
+        transform: translateY(-3px);
+    }
+}
+
+@keyframes inline-collapse-close {
+    from {
+        grid-template-rows: 1fr;
+        opacity: 1;
+        transform: translateY(0);
+    }
+    to {
+        grid-template-rows: 0fr;
+        opacity: 0;
+        transform: translateY(-2px);
+    }
+}
+
+/* Native <details> disclosures inside sheets: smooth height + opacity where supported, graceful fade fallback elsewhere. */
+@supports (interpolate-size: allow-keywords) {
+    .sheet details {
+        interpolate-size: allow-keywords;
+    }
+
+    .sheet details::details-content {
+        block-size: 0;
+        opacity: 0;
+        overflow-y: clip;
+        transition:
+            block-size 210ms var(--ease-out),
+            opacity 160ms var(--ease-out),
+            content-visibility 210ms allow-discrete;
+    }
+
+    .sheet details[open]::details-content {
+        block-size: auto;
+        opacity: 1;
+    }
+
+    :root[data-motion="reduced"] .sheet details::details-content {
+        transition: none;
+    }
+}
+
+@supports not (interpolate-size: allow-keywords) {
+    @keyframes disclosure-in {
+        from {
+            opacity: 0;
+            transform: translateY(-4px);
+        }
+    }
+
+    .sheet details[open] > :not(summary) {
+        animation: disclosure-in 180ms var(--ease-out);
+    }
+}
+
+.sheet details > summary {
+    transition: color var(--t-hover) var(--ease-out);
+}
+
+@media (hover: hover) {
+    .sheet details > summary:hover {
+        color: var(--text);
+    }
+}
+
+:root[data-motion="reduced"] .sheet-body .loader,
+:root[data-motion="reduced"] .inline-collapse,
+:root[data-motion="reduced"] .inline-collapse.leaving,
+:root[data-motion="reduced"] .sheet details[open] > :not(summary) {
+    animation: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    :root:not([data-motion="full"], [data-motion="fluid"]) .sheet-body .loader,
+    :root:not([data-motion="full"], [data-motion="fluid"]) .inline-collapse,
+    :root:not([data-motion="full"], [data-motion="fluid"]) .inline-collapse.leaving,
+    :root:not([data-motion="full"], [data-motion="fluid"]) .sheet details[open] > :not(summary) {
+        animation: none;
+    }
+
+    :root:not([data-motion="full"], [data-motion="fluid"]) .sheet details::details-content {
+        transition: none;
+    }
+}
+
 .sheet-list {
     overflow: hidden;
     border: 1px solid var(--hair);
@@ -11432,6 +11559,7 @@ div.group-head {
     padding: 3px;
     border-radius: var(--r-control);
     background: var(--card);
+    box-shadow: inset 0 0 0 1px var(--hair);
 }
 
 .segmented button {
@@ -12050,6 +12178,22 @@ div.group-head {
     flex-wrap: wrap;
     align-items: center;
     gap: 6px;
+}
+
+@media (max-width: 999px) {
+    .providers-jumps {
+        flex-wrap: nowrap;
+        overflow-x: auto;
+        scrollbar-width: none;
+        padding-bottom: 2px;
+    }
+    .providers-jumps::-webkit-scrollbar {
+        display: none;
+    }
+    .providers-jumps > * {
+        flex: none;
+        white-space: nowrap;
+    }
 }
 
 .providers-settings {
@@ -13195,6 +13339,30 @@ div.group-head {
     visibility: hidden;
 }
 
+/* Tactile back-card cue when additional notices are queued behind the front notice. */
+.notices[data-stacked]::before {
+    content: "";
+    position: absolute;
+    inset: 5px 10px -5px;
+    border-radius: var(--r-card);
+    background: var(--card);
+    border: 1px solid var(--hair);
+    box-shadow: 0 2px 10px color-mix(in srgb, var(--bg) 28%, transparent);
+    pointer-events: none;
+    z-index: 0;
+    transition:
+        opacity var(--t-hover) var(--ease-out),
+        transform var(--t-hover) var(--ease-out);
+}
+
+.notices[data-stacked][data-below]::before {
+    inset: -5px 10px 5px;
+}
+
+.notices[data-waiting]::before {
+    opacity: 0;
+}
+
 :root:is([data-assistant], [data-account-check]) .notices,
 .layout:has([aria-modal="true"]:not(.sheet), .drawer, .pop-overlay, .pip-panel, .sheet-host.leaving)
     .notices,
@@ -13205,6 +13373,7 @@ div.group-head {
 .notice {
     --level: var(--accent);
     position: relative;
+    z-index: 1;
     display: grid;
     grid-template-columns: auto minmax(0, 1fr) auto;
     align-items: start;
@@ -13350,7 +13519,7 @@ div.group-head {
 @keyframes toast-out {
     to {
         opacity: 0;
-        translate: 0 -8px;
+        translate: 0 calc(var(--drag-carry, 8px) * -1);
         scale: 0.97;
     }
 }
@@ -13366,13 +13535,47 @@ div.group-head {
 @keyframes toast-out-below {
     to {
         opacity: 0;
-        translate: 0 8px;
+        translate: 0 var(--drag-carry, 8px);
         scale: 0.97;
+    }
+}
+
+@keyframes toast-promote {
+    from {
+        opacity: 0.55;
+        translate: 0 6px;
+        scale: 0.975;
+    }
+}
+
+@keyframes toast-promote-below {
+    from {
+        opacity: 0.55;
+        translate: 0 -6px;
+        scale: 0.975;
     }
 }
 
 .notices[data-below] .notice {
     animation: toast-in-below 0.28s var(--ease-out);
+}
+
+.notice[data-promoted="true"] {
+    animation: toast-promote 220ms var(--ease-out);
+}
+
+.notices[data-below] .notice[data-promoted="true"] {
+    animation: toast-promote-below 220ms var(--ease-out);
+}
+
+.notice.replacing {
+    position: absolute;
+    inset: 0 0 auto 0;
+    z-index: 2;
+}
+
+.notices[data-below] .notice.replacing {
+    inset: auto 0 0 0;
 }
 
 .notice.leaving {
@@ -14391,6 +14594,7 @@ textarea.notes {
     justify-content: space-between;
     gap: 12px;
     padding: 12px 14px;
+    border: 1px solid color-mix(in srgb, var(--sched) 22%, transparent);
     border-radius: var(--r-card);
     background: var(--sched-soft);
     color: var(--text);
@@ -14453,6 +14657,7 @@ textarea.notes {
 .sched-empty p {
     margin: 0;
     max-width: 34ch;
+    text-wrap: balance;
 }
 
 .sched-list {
@@ -14624,6 +14829,11 @@ textarea.notes {
     border: 1px solid var(--sched-line);
     border-radius: var(--r-card);
     background: var(--card);
+    animation: inline-collapse-open 200ms var(--ease-out);
+}
+
+:root[data-motion="reduced"] .sched-editor {
+    animation: none;
 }
 
 .sched-fields {
@@ -14907,6 +15117,7 @@ textarea.notes {
     .sched-sheet .sched-summary {
         flex: 1 1 0;
         padding: 0;
+        border: 0;
         background: none;
     }
     .sched-sheet .sched-add {
@@ -17634,6 +17845,7 @@ textarea.notes {
     min-width: 0;
     display: flex;
     flex-direction: column;
+    gap: 2px;
 }
 
 .setting-row .setting-text span:first-child {
@@ -17642,6 +17854,8 @@ textarea.notes {
 
 .setting-row .setting-text span + span {
     font-size: 12px;
+    line-height: 1.4;
+    text-wrap: pretty;
     color: var(--muted);
 }
 
@@ -17777,13 +17991,26 @@ textarea.notes {
     border-radius: var(--r-card);
     background: var(--card);
     border: 1px solid var(--hair-2);
-    transition: border-color var(--t-hover) var(--ease-out);
+    transition:
+        border-color var(--t-hover) var(--ease-out),
+        box-shadow var(--t-hover) var(--ease-out),
+        background-color var(--t-hover) var(--ease-out);
 }
 
 @media (hover: hover) {
     .look-card:not(:disabled):hover {
         border-color: var(--accent-line);
+        background: var(--card-2);
     }
+}
+
+.look-card:not(:disabled):active {
+    transform: scale(0.985);
+}
+
+:root[data-motion="reduced"] .look-card:not(:disabled):active,
+:root[data-motion="reduced"] .theme-card:active {
+    transform: none;
 }
 
 .look-card.on {
@@ -27054,8 +27281,11 @@ button.ft-row:active {
 }
 .ext-inspector > .error-box,
 .ext-inspector > .warn,
-.ext-inspector > .ext-confirm {
+.ext-inspector > .ext-confirm-wrap {
     margin-block: 12px;
+}
+.ext-confirm-wrap .guard-confirm {
+    margin-top: 0;
 }
 .ext-inspector-details {
     border-top: 1px solid var(--hair-2);
@@ -27470,6 +27700,17 @@ pre.gallery-code {
     }
 }
 
+/* Sheet contents settle quickly into full readability so the body never looks faint against a settled shell. */
+@keyframes fluid-sheet-rise {
+    0% {
+        opacity: 0.48;
+        transform: translateY(6px);
+    }
+    40% {
+        opacity: 1;
+    }
+}
+
 /* The scrim: a soft frost over the app as it dims. Its blur stays still; only its opacity moves, quickly, since what
  * it holds fades with it. Docked navigation panels keep no floating scrim or blur. */
 :root[data-motion="fluid"]
@@ -27509,7 +27750,7 @@ pre.gallery-code {
     animation: sheet-down 190ms var(--ease-exit) forwards;
 }
 
-/* What a sheet holds rises behind it, the first eight parts a step apart. */
+/* What a sheet holds settles right behind it, becoming readable immediately while gliding softly into place. */
 :root[data-motion="fluid"]
     .sheet-body:not(.sheet-host[data-swapped][data-scrim="keep"] *):not(
         .sheet-host[data-navigation="sidebar"] *,
@@ -27523,8 +27764,21 @@ pre.gallery-code {
         .sheet-host[data-navigation="beside"] *
     )
     > :nth-child(-n + 9) {
-    animation: fluid-rise var(--t-glide) var(--ease-glide) backwards;
-    animation-delay: calc(50ms + var(--fluid-i, 0) * var(--stagger));
+    animation: fluid-sheet-rise 260ms var(--ease-glide) backwards;
+    animation-delay: calc(var(--fluid-i, 0) * 14ms);
+}
+
+:root[data-motion="fluid"] .inline-collapse {
+    animation: inline-collapse-open 240ms var(--ease-glide);
+}
+
+@supports (interpolate-size: allow-keywords) {
+    :root[data-motion="fluid"] .sheet details::details-content {
+        transition:
+            block-size 260ms var(--ease-glide),
+            opacity 180ms var(--ease-glide),
+            content-visibility 260ms allow-discrete;
+    }
 }
 
 :root[data-motion="fluid"] :is(.sheet-body, .places) > :nth-child(2) {
@@ -27557,6 +27811,15 @@ pre.gallery-code {
 
 :root[data-motion="fluid"] :is(.sheet-body, .places) > :nth-child(9) {
     --fluid-i: 8;
+}
+
+/* Side-by-side multi-column sheets settle both panes in unison so neither column looks empty mid-entrance. */
+@media (min-width: 1000px) {
+    :root[data-motion="fluid"] .appearance-sheet .sheet-body > :nth-child(n),
+    :root[data-motion="fluid"] .providers-sheet.with-side .sheet-body > :nth-child(n),
+    :root[data-motion="fluid"] .extension-hub > .sheet-body > :nth-child(n) {
+        --fluid-i: 0;
+    }
 }
 
 /* Wide screens: a sheet floats in on the spring, and the menu grows from its corner by the button. */
@@ -27631,7 +27894,7 @@ pre.gallery-code {
 }
 
 :root[data-motion="fluid"] .launcher-list {
-    animation: fluid-rise var(--t-glide) var(--ease-glide) 40ms backwards;
+    animation: fluid-sheet-rise 240ms var(--ease-glide) 16ms backwards;
 }
 
 :root[data-motion="fluid"] .leaving .launcher {
@@ -27771,6 +28034,14 @@ pre.gallery-code {
         fluid-toast-in-below var(--t-spring) var(--ease-spring);
 }
 
+:root[data-motion="fluid"] .notice[data-promoted="true"] {
+    animation: toast-promote 280ms var(--ease-glide);
+}
+
+:root[data-motion="fluid"] .notices[data-below] .notice[data-promoted="true"] {
+    animation: toast-promote-below 280ms var(--ease-glide);
+}
+
 :root[data-motion="fluid"] .notice.leaving {
     animation: fluid-toast-out var(--t-exit) var(--ease-exit) forwards;
 }
@@ -27789,7 +28060,7 @@ pre.gallery-code {
 @keyframes fluid-toast-out {
     to {
         opacity: 0;
-        translate: 0 -8px;
+        translate: 0 calc(var(--drag-carry, 8px) * -1);
         scale: 0.98;
     }
 }
@@ -27804,7 +28075,7 @@ pre.gallery-code {
 @keyframes fluid-toast-out-below {
     to {
         opacity: 0;
-        translate: 0 8px;
+        translate: 0 var(--drag-carry, 8px);
         scale: 0.98;
     }
 }

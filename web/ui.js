@@ -1737,6 +1737,35 @@ export function usePresence(value, ms = 200) {
 }
 
 /**
+ * Smoothly reveals and collapses inline panels, disclosures, and confirmations with CSS Grid 0fr <-> 1fr.
+ * Keeps departing content inert for `ms` so height and opacity fold smoothly; instant under reduced motion.
+ */
+export function Collapse({ open, ms = 140, className = "", id, animateOnMount = true, children }) {
+    const initial = useRef(open);
+    const settled = initial.current && !animateOnMount;
+
+    if (!open) {
+        initial.current = false;
+    }
+
+    const [shown, leaving] = usePresence(open ? children : null, ms);
+
+    if (shown === null) {
+        return null;
+    }
+
+    return html`<div
+        id=${id}
+        class=${`inline-collapse ${leaving ? "leaving" : ""} ${settled ? "settled" : ""} ${className}`.trim()}
+        data-state=${leaving ? "closing" : "open"}
+        inert=${leaving || undefined}
+        aria-hidden=${leaving ? "true" : undefined}
+    >
+        <div class="inline-collapse-clip">${shown}</div>
+    </div>`;
+}
+
+/**
  * Where a sliding indicator goes: the offset and size of the element matching `selector` inside `ref`. null when there
  * is none, or it is in a folded group. `instant` is true the first time it shows, so it appears in place instead of
  * sliding in from the top. `key` says which element is selected: it is measured again when `key` changes, and when the

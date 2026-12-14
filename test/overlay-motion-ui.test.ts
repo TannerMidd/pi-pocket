@@ -637,3 +637,180 @@ test(
         await ready(`!document.querySelector(".sheet-host")`);
     },
 );
+
+test(
+    "Fluid sheet body readability, notice stack swipe continuity, and inline confirm/disclosure motion",
+    real,
+    async () => {
+        await page.setViewport({ width: 1920, height: 1080, scale: 1, mobile: false });
+        await page.evaluate(
+            `(await import("/theme.js")).setPrefs({ motion: "fluid", look: "pocket", theme: "pocket-neutral" })`,
+        );
+
+        // 1. Launcher -> Appearance under Fluid keeps both columns promptly readable in unison (no faint/blank right pane).
+        await page.evaluate(`(await import("/store.js")).store.set({ launcher: true })`);
+        await ready(`!!document.querySelector(".launcher-overlay:not(.leaving)")`);
+        const promptBody = await inPage<{
+            leftOpacity: number;
+            rightOpacity: number;
+            leftDelay: string;
+            rightDelay: string;
+            scrimAnim: string;
+        }>(`
+            const { openSheet, store } = await import("/store.js");
+
+            store.set({ launcher: false });
+            openSheet({ type: "appearance" });
+            await new Promise((resolve) => requestAnimationFrame(resolve));
+            await new Promise((resolve) => requestAnimationFrame(resolve));
+            await new Promise((resolve) => setTimeout(resolve, 60));
+            const left = document.querySelector(".appearance-themes");
+            const right = document.querySelector(".appearance-settings");
+            const scrim = document.querySelector('.sheet-host .overlay[data-for="sheet"]');
+
+            return JSON.stringify({
+                leftOpacity: Number(getComputedStyle(left).opacity),
+                rightOpacity: Number(getComputedStyle(right).opacity),
+                leftDelay: getComputedStyle(left).animationDelay,
+                rightDelay: getComputedStyle(right).animationDelay,
+                scrimAnim: getComputedStyle(scrim).animationName,
+            });
+        `);
+
+        assert.equal(promptBody.scrimAnim, "none");
+        assert.equal(promptBody.leftDelay, "0s");
+        assert.equal(promptBody.rightDelay, "0s");
+        assert.ok(
+            promptBody.leftOpacity >= 0.55 && promptBody.rightOpacity >= 0.55,
+            `expected both Appearance panes promptly readable mid-entrance, got left=${promptBody.leftOpacity} right=${promptBody.rightOpacity}`,
+        );
+        await page.evaluate(`(await import("/store.js")).closeSheet()`);
+        await ready(`!document.querySelector(".sheet-host")`);
+
+        // 2. Notice stack shows depth cue, preserves DOM node & drag carry across multi-notice swipe swap, and skips hold in reduced motion.
+        await page.evaluate(`
+            const { notify } = await import("/notices.js");
+
+            notify("info", "Stack notice one");
+            notify("warning", "Stack notice two");
+            notify("error", "Stack notice three");
+        `);
+        await ready(`document.querySelector(".notices")?.hasAttribute("data-stacked")`);
+        await page.evaluate(
+            `await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))`,
+        );
+        const swapInfo = await inPage<{
+            sameNode: boolean;
+            replacing: boolean;
+            inert: boolean;
+            carry: string;
+            promoted: boolean;
+            nextText: string;
+        }>(`
+            const first = document.querySelector(".notice:not([hidden])");
+            const rect = first.getBoundingClientRect();
+            const touch = (y) => new Touch({ identifier: 21, target: first, clientX: rect.left + 40, clientY: y });
+
+            first.dispatchEvent(new TouchEvent("touchstart", { touches: [touch(rect.top + 30)], changedTouches: [touch(rect.top + 30)], bubbles: true }));
+            first.dispatchEvent(new TouchEvent("touchmove", { touches: [touch(rect.top - 18)], changedTouches: [touch(rect.top - 18)], bubbles: true, cancelable: true }));
+            first.dispatchEvent(new TouchEvent("touchend", { touches: [], changedTouches: [touch(rect.top - 18)], bubbles: true }));
+            await new Promise((resolve) => requestAnimationFrame(resolve));
+            const leaving = document.querySelector(".notice.leaving.replacing");
+            const active = document.querySelector('.notice[data-promoted="true"]');
+
+            return JSON.stringify({
+                sameNode: leaving === first,
+                replacing: Boolean(leaving),
+                inert: Boolean(leaving?.hasAttribute("inert")),
+                carry: leaving?.style.getPropertyValue("--drag-carry") ?? "",
+                promoted: Boolean(active),
+                nextText: active?.textContent ?? "",
+            });
+        `);
+
+        assert.equal(swapInfo.sameNode, true);
+        assert.equal(swapInfo.replacing, true);
+        assert.equal(swapInfo.inert, true);
+        assert.ok(swapInfo.carry.endsWith("px"), `expected --drag-carry px, got ${swapInfo.carry}`);
+        assert.equal(swapInfo.promoted, true);
+        assert.ok(swapInfo.nextText.includes("Stack notice two"));
+        await ready(`!document.querySelector(".notice.leaving.replacing")`);
+
+        // Reduced motion swaps queued notices immediately without a leaving hold.
+        await page.evaluate(`(await import("/theme.js")).setPrefs({ motion: "reduced" })`);
+        const reducedSwap = await inPage<{ replacing: boolean; text: string }>(`
+            document.querySelector(".notice:not([hidden])").click();
+            await new Promise((resolve) => requestAnimationFrame(resolve));
+
+            return JSON.stringify({
+                replacing: Boolean(document.querySelector(".notice.leaving.replacing")),
+                text: document.querySelector(".notice:not([hidden])")?.textContent ?? "",
+            });
+        `);
+
+        assert.equal(reducedSwap.replacing, false);
+        assert.ok(reducedSwap.text.includes("Stack notice three"));
+        await page.evaluate(`document.querySelector(".notice:not([hidden])")?.click()`);
+        await ready(`!document.querySelector(".notices")`);
+
+        // 3. Inline Confirm folds smoothly on close under Fluid, returns focus on frame 0, and <details> transitions respect reduced motion.
+        await page.evaluate(`(await import("/theme.js")).setPrefs({ motion: "fluid" })`);
+        await page.evaluate(`(await import("/store.js")).openSheet({ type: "extensions" })`);
+        await ready(`!!document.querySelector(".ext-inspector-details")`);
+        const disclosureMotion = await inPage<{ fluidDur: string; reducedDur: string }>(`
+            const el = document.querySelector(".ext-inspector-details");
+            const fluidDur = getComputedStyle(el, "::details-content").transitionDuration;
+            const { setPrefs } = await import("/theme.js");
+
+            setPrefs({ motion: "reduced" });
+            const reducedDur = getComputedStyle(el, "::details-content").transitionDuration;
+            setPrefs({ motion: "fluid" });
+
+            return JSON.stringify({ fluidDur, reducedDur });
+        `);
+
+        assert.notEqual(disclosureMotion.fluidDur, "0s");
+        assert.equal(disclosureMotion.reducedDur, "0s");
+
+        // Schedules inline Confirm enter + smooth Collapse exit + frame-0 inert.
+        await page.evaluate(`
+            const { actions, openSheet } = await import("/store.js");
+
+            await actions.schedule("in 2h verify inline confirm collapse");
+            openSheet({ type: "schedules" });
+        `);
+        await ready(`!!document.querySelector(".sched-card")`);
+        await page.evaluate(`document.querySelector(".sched-card").click()`);
+        await ready(`!!document.querySelector(".sched-editor .button.danger")`);
+        const confirmState = await inPage<{
+            opened: boolean;
+            leaving: boolean;
+            inert: boolean;
+            unmounted: boolean;
+        }>(`
+            document.querySelector(".sched-editor .button.danger").click();
+            await new Promise((resolve) => requestAnimationFrame(resolve));
+            const opened = Boolean(document.querySelector('.models-confirm-wrap[data-state="open"]'));
+
+            document.querySelector(".models-confirm .button:not(.danger)").click();
+            await new Promise((resolve) => requestAnimationFrame(resolve));
+            const wrap = document.querySelector(".models-confirm-wrap.leaving");
+            const leaving = Boolean(wrap);
+            const inert = Boolean(wrap?.hasAttribute("inert"));
+
+            await new Promise((resolve) => setTimeout(resolve, 180));
+            const unmounted = !document.querySelector(".models-confirm-wrap");
+
+            return JSON.stringify({ opened, leaving, inert, unmounted });
+        `);
+
+        assert.deepEqual(confirmState, {
+            opened: true,
+            leaving: true,
+            inert: true,
+            unmounted: true,
+        });
+        await page.evaluate(`(await import("/store.js")).closeSheet()`);
+        await ready(`!document.querySelector(".sheet-host")`);
+    },
+);
