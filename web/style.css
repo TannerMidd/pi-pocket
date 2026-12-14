@@ -10270,24 +10270,10 @@ div.group-head {
     }
 }
 
-@keyframes sheet-handoff-forward {
+@keyframes sheet-handoff {
     from {
         opacity: 0;
-        transform: translateX(12px);
-    }
-}
-
-@keyframes sheet-handoff-back {
-    from {
-        opacity: 0;
-        transform: translateX(-12px);
-    }
-}
-
-@keyframes sheet-handoff-replace {
-    from {
-        opacity: 0;
-        transform: translateY(6px);
+        transform: var(--handoff-from, translateY(6px));
     }
 }
 
@@ -10313,15 +10299,9 @@ div.group-head {
         [data-navigation="beside"]
     )
     .overlay
-    > .sheet {
+    > :is(.sheet, .pop-menu) {
     transform: scale(0.985);
     opacity: 0.62;
-}
-
-@media (max-width: 699px) {
-    .sheet-host[data-under-launcher]:not(.leaving) .overlay > .sheet {
-        transform-origin: 50% 100%;
-    }
 }
 
 .sheet-host[data-under-launcher]:not(
@@ -10331,34 +10311,26 @@ div.group-head {
     )
     .overlay
     > .pop-menu {
-    transform: scale(0.985);
     opacity: 0.45;
 }
 
+@media (max-width: 699px) {
+    .sheet-host[data-under-launcher]:not(.leaving) .overlay > .sheet {
+        transform-origin: 50% 100%;
+    }
+}
+
 /* Content inside the grounded frame settles directionally on forward, back, and replace handoffs. */
-.sheet-host[data-scrim="keep"][data-transition="forward"]:not(
-        .leaving,
-        [data-navigation="sidebar"],
-        [data-navigation="beside"]
-    )
-    .overlay[data-for="sheet"]
-    > .sheet
-    > .sheet-body {
-    animation: sheet-handoff-forward 180ms var(--ease-out);
+.sheet-host[data-transition="forward"] {
+    --handoff-from: translateX(12px);
 }
 
-.sheet-host[data-scrim="keep"][data-transition="back"]:not(
-        .leaving,
-        [data-navigation="sidebar"],
-        [data-navigation="beside"]
-    )
-    .overlay[data-for="sheet"]
-    > .sheet
-    > .sheet-body {
-    animation: sheet-handoff-back 180ms var(--ease-out);
+.sheet-host[data-transition="back"] {
+    --handoff-from: translateX(-12px);
 }
 
-.sheet-host[data-scrim="keep"][data-transition="replace"]:not(
+.sheet-host[data-scrim="keep"][data-transition]:not(
+        [data-transition="open"],
         .leaving,
         [data-navigation="sidebar"],
         [data-navigation="beside"]
@@ -10366,7 +10338,7 @@ div.group-head {
     .overlay[data-for="sheet"]
     > .sheet
     > .sheet-body {
-    animation: sheet-handoff-replace 180ms var(--ease-out);
+    animation: sheet-handoff var(--t-handoff, 180ms) var(--ease-out);
 }
 
 /* The drawer: the session list sliding in from the left on narrow screens. Over `.overlay`'s place for sheets. */
@@ -11166,7 +11138,7 @@ div.group-head {
 .inline-collapse {
     display: grid;
     grid-template-rows: 1fr;
-    animation: inline-collapse-open 200ms var(--ease-out);
+    animation: inline-collapse-open var(--t-collapse, 200ms) var(--ease-out);
 }
 
 .inline-collapse.settled {
@@ -13331,6 +13303,7 @@ div.group-head {
 }
 
 .notices[data-below] {
+    --toast-dir: -1;
     top: auto;
     bottom: calc(env(safe-area-inset-bottom) + 10px);
 }
@@ -13506,12 +13479,12 @@ div.group-head {
     }
 }
 
-/* Like the popovers' pop, but from above: the notice hangs from the top edge. `translate`, not `transform`, so one
- * swiped away goes on up from where the finger left it. */
+/* Like the popovers' pop, but from above (or below when `data-below` flips `--toast-dir` to -1).
+ * `translate`, not `transform`, so one swiped away goes on off-edge from where the finger left it. */
 @keyframes toast-in {
     from {
         opacity: 0;
-        translate: 0 -8px;
+        translate: 0 calc(-8px * var(--toast-dir, 1));
         scale: 0.97;
     }
 }
@@ -13519,23 +13492,7 @@ div.group-head {
 @keyframes toast-out {
     to {
         opacity: 0;
-        translate: 0 calc(var(--drag-carry, 8px) * -1);
-        scale: 0.97;
-    }
-}
-
-@keyframes toast-in-below {
-    from {
-        opacity: 0;
-        translate: 0 8px;
-        scale: 0.97;
-    }
-}
-
-@keyframes toast-out-below {
-    to {
-        opacity: 0;
-        translate: 0 var(--drag-carry, 8px);
+        translate: 0 calc(var(--drag-carry, 8px) * -1 * var(--toast-dir, 1));
         scale: 0.97;
     }
 }
@@ -13543,29 +13500,13 @@ div.group-head {
 @keyframes toast-promote {
     from {
         opacity: 0.55;
-        translate: 0 6px;
+        translate: 0 calc(6px * var(--toast-dir, 1));
         scale: 0.975;
     }
-}
-
-@keyframes toast-promote-below {
-    from {
-        opacity: 0.55;
-        translate: 0 -6px;
-        scale: 0.975;
-    }
-}
-
-.notices[data-below] .notice {
-    animation: toast-in-below 0.28s var(--ease-out);
 }
 
 .notice[data-promoted="true"] {
-    animation: toast-promote 220ms var(--ease-out);
-}
-
-.notices[data-below] .notice[data-promoted="true"] {
-    animation: toast-promote-below 220ms var(--ease-out);
+    animation: toast-promote var(--t-promote, 220ms) var(--ease-out);
 }
 
 .notice.replacing {
@@ -13581,10 +13522,6 @@ div.group-head {
 .notice.leaving {
     pointer-events: none;
     animation: toast-out var(--t-out) var(--ease-exit) forwards;
-}
-
-.notices[data-below] .notice.leaving {
-    animation: toast-out-below var(--t-out) var(--ease-exit) forwards;
 }
 
 :root[data-account-check] body > :not(.account-cover) {
@@ -27705,6 +27642,9 @@ pre.gallery-code {
  */
 :root[data-motion="fluid"] {
     --ease-out: var(--ease-glide);
+    --t-handoff: 220ms;
+    --t-collapse: 240ms;
+    --t-promote: 280ms;
 }
 
 @supports not (animation-timing-function: linear(0, 1)) {
@@ -27815,10 +27755,6 @@ pre.gallery-code {
     animation-delay: calc(var(--fluid-i, 0) * 14ms);
 }
 
-:root[data-motion="fluid"] .inline-collapse {
-    animation: inline-collapse-open 240ms var(--ease-glide);
-}
-
 @supports (interpolate-size: allow-keywords) {
     :root[data-motion="fluid"] .sheet details::details-content {
         transition:
@@ -27894,42 +27830,6 @@ pre.gallery-code {
     .overlay[data-for="sheet"]
     > .sheet {
     animation: none;
-}
-
-:root[data-motion="fluid"]
-    .sheet-host[data-scrim="keep"][data-transition="forward"]:not(
-        .leaving,
-        [data-navigation="sidebar"],
-        [data-navigation="beside"]
-    )
-    .overlay[data-for="sheet"]
-    > .sheet
-    > .sheet-body {
-    animation: sheet-handoff-forward 220ms var(--ease-glide);
-}
-
-:root[data-motion="fluid"]
-    .sheet-host[data-scrim="keep"][data-transition="back"]:not(
-        .leaving,
-        [data-navigation="sidebar"],
-        [data-navigation="beside"]
-    )
-    .overlay[data-for="sheet"]
-    > .sheet
-    > .sheet-body {
-    animation: sheet-handoff-back 220ms var(--ease-glide);
-}
-
-:root[data-motion="fluid"]
-    .sheet-host[data-scrim="keep"][data-transition="replace"]:not(
-        .leaving,
-        [data-navigation="sidebar"],
-        [data-navigation="beside"]
-    )
-    .overlay[data-for="sheet"]
-    > .sheet
-    > .sheet-body {
-    animation: sheet-handoff-replace 220ms var(--ease-glide);
 }
 
 /* The launcher: from just above, as if it dropped into place; its results follow. */
@@ -28075,31 +27975,17 @@ pre.gallery-code {
         fluid-toast-in var(--t-spring) var(--ease-spring);
 }
 
-:root[data-motion="fluid"] .notices[data-below] .notice {
-    animation:
-        fluid-fade var(--t-fade) var(--ease-glide),
-        fluid-toast-in-below var(--t-spring) var(--ease-spring);
-}
-
 :root[data-motion="fluid"] .notice[data-promoted="true"] {
-    animation: toast-promote 280ms var(--ease-glide);
-}
-
-:root[data-motion="fluid"] .notices[data-below] .notice[data-promoted="true"] {
-    animation: toast-promote-below 280ms var(--ease-glide);
+    animation: toast-promote var(--t-promote) var(--ease-glide);
 }
 
 :root[data-motion="fluid"] .notice.leaving {
     animation: fluid-toast-out var(--t-exit) var(--ease-exit) forwards;
 }
 
-:root[data-motion="fluid"] .notices[data-below] .notice.leaving {
-    animation: fluid-toast-out-below var(--t-exit) var(--ease-exit) forwards;
-}
-
 @keyframes fluid-toast-in {
     from {
-        translate: 0 -10px;
+        translate: 0 calc(-10px * var(--toast-dir, 1));
         scale: 0.98;
     }
 }
@@ -28107,22 +27993,7 @@ pre.gallery-code {
 @keyframes fluid-toast-out {
     to {
         opacity: 0;
-        translate: 0 calc(var(--drag-carry, 8px) * -1);
-        scale: 0.98;
-    }
-}
-
-@keyframes fluid-toast-in-below {
-    from {
-        translate: 0 10px;
-        scale: 0.98;
-    }
-}
-
-@keyframes fluid-toast-out-below {
-    to {
-        opacity: 0;
-        translate: 0 var(--drag-carry, 8px);
+        translate: 0 calc(var(--drag-carry, 8px) * -1 * var(--toast-dir, 1));
         scale: 0.98;
     }
 }
