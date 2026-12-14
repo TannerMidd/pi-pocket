@@ -10,6 +10,24 @@ const AGES = [
     { days: 30, label: "30 days" },
     { days: 90, label: "90 days" },
 ];
+const AUTO_AGES = [
+    { days: 14, label: "14 days" },
+    { days: 30, label: "30 days" },
+    { days: 60, label: "60 days" },
+    { days: 90, label: "90 days" },
+];
+const GIT_STATE_LABELS = {
+    clean: "Clean",
+    changes: "Uncommitted changes",
+    untracked: "Untracked files",
+    ignored: "Ignored files",
+    "ignored-env": "Ignored .env file",
+    locked: "Locked in Git",
+    detached: "Detached HEAD",
+    missing: "Missing on disk",
+    "not-checked": "Not checked",
+    unknown: "Unknown",
+};
 const stays = (count) =>
     count === 1
         ? "Its files and artifact versions are deleted right away; its durable transcript rows stay in pocket.sqlite until you schedule a purge and restart the server to erase them and reclaim space (rows needed by a live fork stay until that fork is removed too). This cannot be undone."
@@ -33,6 +51,74 @@ function bytes(count) {
 }
 
 const plural = (count, one, many = `${one}s`) => `${count} ${count === 1 ? one : many}`;
+
+function formatAge(timestamp) {
+    if (typeof timestamp !== "number" || !Number.isFinite(timestamp) || timestamp <= 0) {
+        return "Unknown";
+    }
+
+    const diff = Math.max(0, Date.now() - timestamp);
+    const minute = 60 * 1000;
+    const hour = 60 * minute;
+    const day = 24 * hour;
+
+    if (diff < minute) {
+        return "just now";
+    }
+
+    if (diff < hour) {
+        return `${Math.floor(diff / minute)}m ago`;
+    }
+
+    if (diff < day) {
+        return `${Math.floor(diff / hour)}h ago`;
+    }
+
+    return `${Math.floor(diff / day)}d ago`;
+}
+
+function formatSize(count, truncated = false) {
+    if (typeof count !== "number" || !Number.isFinite(count) || count < 0) {
+        return "Unknown";
+    }
+
+    return `${truncated ? "≥ " : ""}${bytes(count)}`;
+}
+
+function ownershipLabel(ownership) {
+    if (!ownership) {
+        return "Ownership: unknown";
+    }
+
+    if (ownership.status === "session") {
+        const who = ownership.ownerName ? ` · ${ownership.ownerName}` : " · owner unknown";
+        const state = ownership.archived ? "archived" : "active";
+
+        return `Session #${ownership.sessionId} (${state}${who})`;
+    }
+
+    if (ownership.status === "incomplete-removal") {
+        return `Incomplete removal (session #${ownership.sessionId}${ownership.title ? `: ${ownership.title}` : ""})`;
+    }
+
+    if (ownership.status === "pending-creation") {
+        return "Pending creation record";
+    }
+
+    return ownership.hint ? `Ownership: unknown (${ownership.hint})` : "Ownership: unknown";
+}
+
+function branchOwnershipLabel(ownership) {
+    if (!ownership || ownership.status === "unknown") {
+        return "Ownership: unknown";
+    }
+
+    if (ownership.status === "session") {
+        return `Session #${ownership.sessionId}: ${ownership.title} (${ownership.archived ? "archived" : "active"})`;
+    }
+
+    return `Removed session #${ownership.sessionId}${ownership.title ? `: ${ownership.title}` : ""}`;
+}
 
 /** What a removal frees: the clean worktree, the uploads no fork reads, the logs, and its database rows. */
 function freed(plan) {
@@ -96,6 +182,7 @@ export default function setup(pocket) {
                             plans: answer.sessions,
                             storage: answer.storage,
                             job: answer.job ?? null,
+                            autoCleanup: answer.autoCleanup ?? null,
                         }),
                 )
                 .catch((failure) => live && setState({ error: failure.message }));
@@ -391,6 +478,609 @@ export default function setup(pocket) {
         return html`<${RemoveConfirm} plans=${state.plans} close=${close} />`;
     }
 
+    function WorktreeInventorySection({ onRemoved, close }) {
+        const [scanning, setScanning] = useState(false);
+        const [removingId, setRemovingId] = useState(null);
+        const [inventory, setInventory] = useState(null);
+        const [error, setError] = useState(null);
+
+        const scan = async () => {
+            setScanning(true);
+            setError(null);
+
+            try {
+                const { inventory: next } = await pocket.api("worktree-inventory", {});
+
+                setInventory(next);
+            } catch (failure) {
+                setError(failure.message);
+            }
+
+            setScanning(false);
+        };
+
+        const removeEligible = async (ids, label) => {
+            if (ids.length === 0) {
+                return;
+            }
+
+            setRemovingId(label);
+            setError(null);
+
+            try {
+                const { outcomes } = await pocket.api("clean-up", { ids });
+                const done = outcomes.filter((outcome) => outcome.done);
+                const failed = outcomes.filter((outcome) => !outcome.done);
+
+                pocket.notify(
+                    failed.length === 0 ? "info" : "warning",
+                    failed.length === 0
+                        ? `Removed ${plural(done.length, "worktree")}, ${bytes(
+                              done.reduce((total, outcome) => total + (outcome.bytes ?? 0), 0),
+                          )}. Sessions and branches stay.`
+                        : `Removed ${plural(done.length, "worktree")}. ${plural(failed.length, "worktree")} stayed: ${failed[0].why}`,
+                );
+                onRemoved?.();
+                await scan();
+            } catch (failure) {
+                setError(failure.message);
+            }
+
+            setRemovingId(null);
+        };
+
+        const eligibleFolders =
+            inventory?.folders.filter(
+                (item) => item.eligibleForRemoval && item.ownership?.status === "session",
+            ) ?? [];
+        const limitNotes = [];
+
+        if (inventory?.limits) {
+            const { limits } = inventory;
+
+            if (limits.timedOut) {
+                limitNotes.push("Scan reached its time budget; some items may be incomplete.");
+            }
+
+            if (limits.truncatedEntries) {
+                limitNotes.push(
+                    `Listed the first ${limits.maxEntries} entries in the managed worktrees folder.`,
+                );
+            }
+
+            if (limits.truncatedRepos) {
+                limitNotes.push(`Inspected the first ${limits.maxRepos} known local repositories.`);
+            }
+
+            if (limits.truncatedBranches) {
+                limitNotes.push(
+                    `Listed up to ${limits.maxBranchesPerRepo} Pocket branches per repository.`,
+                );
+            }
+
+            if (limits.truncatedSizes) {
+                limitNotes.push(
+                    "One or more size estimates hit the file-count or time limit (marked with ≥).",
+                );
+            }
+        }
+
+        const busy = scanning || removingId !== null;
+
+        return html`<section
+            class="cleanup-part cleanup-inventory"
+            data-section="worktree-inventory"
+        >
+            <div class="cleanup-section-head">
+                <h3>Worktree inventory</h3>
+                <button
+                    class="button"
+                    data-action="scan-worktree-inventory"
+                    disabled=${busy}
+                    onClick=${scan}
+                >
+                    ${scanning ? "Scanning…" : inventory ? "Refresh inventory" : "Scan worktrees"}
+                </button>
+            </div>
+            <p class="muted small">
+                ${"Reconciles Pocket's managed worktrees folder, session records, stale Git registrations, and retained Pocket branches across known local repositories on demand. Orphans, ambiguous entries, branches, and Git records are read-only and never deleted here."}
+            </p>
+            ${error && html`<div class="error-box small">${error}</div>`}
+            ${
+                inventory !== null &&
+                html`<div class="cleanup-inv-body">
+                    <p class="small">
+                        <strong>${plural(inventory.summary.folderCount, "worktree entry")}</strong>
+                        ${` (${formatSize(inventory.summary.totalDiskBytes, inventory.summary.totalDiskBytesTruncated)} on disk) · `}
+                        <strong>${`${inventory.summary.eligibleCount} eligible`}</strong>
+                        ${inventory.summary.eligibleCount > 0 ? ` (${formatSize(inventory.summary.eligibleBytes, inventory.summary.eligibleBytesTruncated)})` : ""}
+                        ${` · ${inventory.summary.protectedCount} protected`}
+                        ${
+                            inventory.summary.orphanCount + inventory.summary.ambiguousCount > 0
+                                ? ` · ${inventory.summary.orphanCount + inventory.summary.ambiguousCount} unowned/ambiguous`
+                                : ""
+                        }
+                        ${
+                            inventory.summary.staleRegistrationCount > 0
+                                ? ` · ${plural(inventory.summary.staleRegistrationCount, "stale Git record")}`
+                                : ""
+                        }
+                        ${
+                            inventory.summary.leftoverBranchCount > 0
+                                ? ` · ${plural(inventory.summary.leftoverBranchCount, "leftover branch", "leftover branches")}`
+                                : ""
+                        }
+                    </p>
+                    ${
+                        (limitNotes.length > 0 || inventory.errors.length > 0) &&
+                        html`<div class="cleanup-note small" role="status">
+                            ${limitNotes.map((note, index) => html`<p key=${`lim-${index}`}>${note}</p>`)}
+                            ${inventory.errors.map(
+                                (item, index) =>
+                                    html`<p key=${`err-${index}`} class="cleanup-err-line">
+                                        ${item}
+                                    </p>`,
+                            )}
+                        </div>`
+                    }
+                    ${
+                        eligibleFolders.length > 1 &&
+                        html`<div class="cleanup-buttons">
+                            <button
+                                class="button"
+                                data-action="remove-all-eligible"
+                                disabled=${busy}
+                                onClick=${() =>
+                                    removeEligible(
+                                        eligibleFolders.map((item) => item.ownership.sessionId),
+                                        "all",
+                                    )}
+                            >
+                                ${
+                                    removingId === "all"
+                                        ? "Removing…"
+                                        : `Remove ${plural(eligibleFolders.length, "eligible worktree")}`
+                                }
+                            </button>
+                        </div>`
+                    }
+                    ${
+                        inventory.folders.length === 0
+                            ? html`<p class="muted small">
+                                  ${"No folders found in Pocket's managed worktrees root."}
+                              </p>`
+                            : html`<ul class="cleanup-inv-list" aria-label="Worktree folders">
+                                  ${inventory.folders.map((item) => {
+                                      const isSession = item.ownership?.status === "session";
+                                      const sessionId = isSession ? item.ownership.sessionId : null;
+                                      const activitySuffix =
+                                          item.lastActivitySource === "session"
+                                              ? "session"
+                                              : item.lastActivitySource === "folder-mtime"
+                                                ? "folder"
+                                                : "";
+
+                                      return html`<li
+                                          key=${`${item.kind}:${item.path}`}
+                                          class=${`cleanup-inv-item${item.eligibleForRemoval ? " eligible" : ""}`}
+                                          data-kind=${item.kind}
+                                          data-eligible=${String(item.eligibleForRemoval)}
+                                      >
+                                          <div class="cleanup-inv-top">
+                                              <span class="cleanup-inv-name">
+                                                  ${isSession ? item.ownership.title : item.name}
+                                              </span>
+                                              <span class="cleanup-pill">
+                                                  ${
+                                                      item.eligibleForRemoval
+                                                          ? "Eligible"
+                                                          : item.kind === "orphan"
+                                                            ? "Unowned"
+                                                            : item.kind === "ambiguous"
+                                                              ? "Ambiguous"
+                                                              : "Protected"
+                                                  }
+                                              </span>
+                                          </div>
+                                          <div class="cleanup-inv-meta muted small">
+                                              <span>${ownershipLabel(item.ownership)}</span>
+                                              <span>
+                                                  ${`Activity: ${formatAge(item.lastActivityAt)}${activitySuffix ? ` (${activitySuffix})` : ""}`}
+                                              </span>
+                                              <span>
+                                                  ${`Space: ${formatSize(item.bytes, item.bytesTruncated)}`}
+                                              </span>
+                                              <span>
+                                                  ${`Git: ${GIT_STATE_LABELS[item.gitState] ?? item.gitState}`}
+                                              </span>
+                                          </div>
+                                          ${
+                                              item.branch &&
+                                              html`<div class="cleanup-inv-path muted small mono">
+                                                  ${item.branch}
+                                              </div>`
+                                          }
+                                          <div class="cleanup-inv-reason muted small">
+                                              ${
+                                                  item.eligibleForRemoval
+                                                      ? "Eligible for safe worktree removal (keeps session, history, and branch)."
+                                                      : (item.protectedReason ??
+                                                        "Protected — manual review required.")
+                                              }
+                                          </div>
+                                          ${
+                                              (item.eligibleForRemoval ||
+                                                  (isSession &&
+                                                      typeof pocket.openConversation ===
+                                                          "function")) &&
+                                              html`<div class="cleanup-inv-actions">
+                                                  ${
+                                                      item.eligibleForRemoval &&
+                                                      sessionId !== null &&
+                                                      html`<button
+                                                          class="button"
+                                                          data-action="remove-worktree"
+                                                          data-session-id=${sessionId}
+                                                          disabled=${busy}
+                                                          onClick=${() =>
+                                                              removeEligible(
+                                                                  [sessionId],
+                                                                  String(sessionId),
+                                                              )}
+                                                      >
+                                                          ${
+                                                              removingId === String(sessionId)
+                                                                  ? "Removing…"
+                                                                  : "Remove worktree"
+                                                          }
+                                                      </button>`
+                                                  }
+                                                  ${
+                                                      isSession &&
+                                                      sessionId !== null &&
+                                                      typeof pocket.openConversation ===
+                                                          "function" &&
+                                                      html`<button
+                                                          class="button"
+                                                          data-action="open-session"
+                                                          disabled=${busy}
+                                                          onClick=${() => {
+                                                              close?.();
+                                                              pocket.openConversation(sessionId);
+                                                          }}
+                                                      >
+                                                          Open session
+                                                      </button>`
+                                                  }
+                                              </div>`
+                                          }
+                                      </li>`;
+                                  })}
+                              </ul>`
+                    }
+                    ${
+                        inventory.staleRegistrations.length > 0 &&
+                        html`<details class="cleanup-stays" data-section="stale-registrations">
+                            <summary>
+                                ${`Stale Git registrations (${inventory.staleRegistrations.length})`}
+                            </summary>
+                            <p class="muted small cleanup-subnote">
+                                ${"Read-only Git metadata from known local repositories. Pocket never prunes Git worktree records automatically."}
+                            </p>
+                            <ul>
+                                ${inventory.staleRegistrations.map(
+                                    (entry, index) =>
+                                        html`<li key=${`${entry.repoPath}:${entry.path}:${index}`}>
+                                            <span class="cleanup-inv-path mono">${entry.path}</span>
+                                            <span class="muted small">
+                                                ${`${entry.repoPath}${entry.branch ? ` · ${entry.branch}` : ""} · ${entry.ownership === "unknown" ? "Ownership: unknown" : `Session #${entry.ownership.sessionId}${entry.ownership.title ? ` (${entry.ownership.title})` : ""}`}`}
+                                            </span>
+                                            <span class="muted small">${entry.detail}</span>
+                                        </li>`,
+                                )}
+                            </ul>
+                        </details>`
+                    }
+                    ${
+                        inventory.branches.length > 0 &&
+                        html`<details class="cleanup-stays" data-section="retained-branches">
+                            <summary>
+                                ${`Pocket branches in known repos (${inventory.branches.length} total · ${inventory.summary.leftoverBranchCount} without worktree)`}
+                            </summary>
+                            <p class="muted small cleanup-subnote">
+                                ${"Branches are kept by default so commits are never lost. Review and delete unneeded branches manually with git."}
+                            </p>
+                            <ul>
+                                ${inventory.branches.map(
+                                    (entry, index) =>
+                                        html`<li
+                                            key=${`${entry.repoPath}:${entry.branch}:${index}`}
+                                        >
+                                            <span class="cleanup-inv-path mono">
+                                                ${entry.branch}
+                                            </span>
+                                            <span class="muted small">
+                                                ${`${entry.repoPath} · ${entry.commit} · Commit: ${formatAge(entry.lastCommitAt)} · ${entry.state === "active-worktree" ? "Checked out" : entry.state === "retained" ? "Retained" : "Unmatched"}`}
+                                            </span>
+                                            <span class="muted small">
+                                                ${branchOwnershipLabel(entry.ownership)}
+                                            </span>
+                                        </li>`,
+                                )}
+                            </ul>
+                        </details>`
+                    }
+                </div>`
+            }
+        </section>`;
+    }
+
+    function AutoWorktreeCleanupSection({ initialStatus, onUpdated }) {
+        const [status, setStatus] = useState(initialStatus);
+        const [selectedDays, setSelectedDays] = useState(initialStatus?.config?.idleDays ?? 30);
+        const [preview, setPreview] = useState(null);
+        const [confirmEnable, setConfirmEnable] = useState(false);
+        const [loadingPreview, setLoadingPreview] = useState(false);
+        const [saving, setSaving] = useState(false);
+        const [error, setError] = useState(null);
+        const cancelEnableRef = useRef(null);
+
+        useEffect(() => {
+            if (initialStatus) {
+                setStatus(initialStatus);
+                setSelectedDays(initialStatus.config?.idleDays ?? 30);
+            }
+        }, [initialStatus]);
+
+        useEffect(() => {
+            if (confirmEnable) {
+                cancelEnableRef.current?.focus();
+            }
+        }, [confirmEnable]);
+
+        if (!status) {
+            return null;
+        }
+
+        const enabled = status.config?.enabled === true;
+        const configuredDays = status.config?.idleDays ?? 30;
+
+        const loadPreview = async (idleDays, openConfirm = false) => {
+            setLoadingPreview(true);
+            setError(null);
+
+            try {
+                const { preview: next } = await pocket.api("auto-cleanup-preview", { idleDays });
+
+                setPreview(next);
+
+                if (openConfirm) {
+                    setConfirmEnable(true);
+                }
+            } catch (failure) {
+                setError(failure.message);
+            }
+
+            setLoadingPreview(false);
+        };
+
+        const saveConfig = async (patch, noticeText) => {
+            setSaving(true);
+            setError(null);
+
+            try {
+                const { autoCleanup: next } = await pocket.api("auto-cleanup-config", patch);
+
+                setStatus(next);
+                setSelectedDays(next.config.idleDays);
+                setConfirmEnable(false);
+                pocket.notify("info", noticeText);
+                onUpdated?.(next);
+            } catch (failure) {
+                setError(failure.message);
+            }
+
+            setSaving(false);
+        };
+
+        const busy = loadingPreview || saving;
+        const last = status.lastOutcome;
+
+        return html`<section class="cleanup-part cleanup-auto" data-section="auto-worktree-cleanup">
+            <div class="cleanup-section-head">
+                <h3>Automatic worktree cleanup</h3>
+                <span
+                    class=${`cleanup-pill${enabled ? " on" : ""}`}
+                    data-auto-state=${enabled ? "on" : "off"}
+                >
+                    ${enabled ? `On · ${configuredDays}d` : "Off"}
+                </span>
+            </div>
+            <p class="muted small">
+                ${"Disabled by default. When enabled, Pocket periodically removes only clean, Pocket-owned worktrees of your archived sessions that have been idle for at least the chosen threshold, with no uncommitted, untracked, or ignored files, no Git locks, no shared sessions, and no live or linked activity. Sessions, transcripts, and Git branches stay. Orphans, other users' work, and Git records are never touched."}
+            </p>
+            <div class="cleanup-age">
+                <span class="muted small">Idle threshold</span>
+                <div class="segmented" role="group" aria-label="Automatic cleanup idle threshold">
+                    ${AUTO_AGES.map(
+                        (age) =>
+                            html`<button
+                                key=${age.days}
+                                class=${selectedDays === age.days ? "on" : ""}
+                                aria-pressed=${selectedDays === age.days}
+                                disabled=${busy}
+                                onClick=${() => {
+                                    setSelectedDays(age.days);
+                                    setPreview(null);
+                                    setConfirmEnable(false);
+
+                                    if (enabled) {
+                                        void saveConfig(
+                                            { idleDays: age.days },
+                                            `Automatic worktree cleanup threshold updated to ${age.days} days.`,
+                                        );
+                                    }
+                                }}
+                            >
+                                ${age.label}
+                            </button>`,
+                    )}
+                </div>
+            </div>
+            ${
+                enabled
+                    ? html`<p class="muted small">
+                              ${`Automatic cleanup is on (idle ≥ ${configuredDays} days, up to ${status.maxRemovalsPerSweep} worktrees per run). Disable anytime below or by turning off Session cleanup in Extensions.`}
+                          </p>
+                          <div class="cleanup-buttons">
+                              <button
+                                  class="button"
+                                  data-action="preview-auto-cleanup"
+                                  disabled=${busy}
+                                  onClick=${() => loadPreview(selectedDays, false)}
+                              >
+                                  ${loadingPreview ? "Checking…" : "Preview scope"}
+                              </button>
+                              <button
+                                  class="button"
+                                  data-action="disable-auto-cleanup"
+                                  disabled=${busy}
+                                  onClick=${() =>
+                                      saveConfig(
+                                          { enabled: false },
+                                          "Automatic worktree cleanup disabled.",
+                                      )}
+                              >
+                                  ${saving ? "Saving…" : "Disable automatic cleanup"}
+                              </button>
+                          </div>`
+                    : confirmEnable
+                      ? html`<div class="cleanup-note small" data-section="auto-enable-confirm">
+                            <p>
+                                <strong>
+                                    ${`Review scope before enabling (idle ≥ ${selectedDays} days):`}
+                                </strong>
+                            </p>
+                            <p class="muted small">
+                                ${"Only clean worktrees owned by your archived sessions will be removed. Sessions, transcripts, and Git branches stay. You can turn this off anytime in Clean up archived sessions or in Extensions."}
+                            </p>
+                            <div class="cleanup-buttons">
+                                <button
+                                    class="button"
+                                    ref=${cancelEnableRef}
+                                    disabled=${busy}
+                                    onClick=${() => setConfirmEnable(false)}
+                                >
+                                    Cancel
+                                </button>
+                                <button
+                                    class="button"
+                                    data-action="confirm-enable-auto-cleanup"
+                                    disabled=${busy}
+                                    onClick=${() =>
+                                        saveConfig(
+                                            { enabled: true, idleDays: selectedDays },
+                                            `Automatic worktree cleanup enabled (idle ≥ ${selectedDays} days).`,
+                                        )}
+                                >
+                                    ${saving ? "Enabling…" : `Enable (${selectedDays} days)`}
+                                </button>
+                            </div>
+                        </div>`
+                      : html`<div class="cleanup-buttons">
+                            <button
+                                class="button"
+                                data-action="preview-auto-cleanup"
+                                disabled=${busy}
+                                onClick=${() => loadPreview(selectedDays, false)}
+                            >
+                                ${loadingPreview ? "Checking…" : "Preview scope"}
+                            </button>
+                            <button
+                                class="button"
+                                data-action="start-enable-auto-cleanup"
+                                disabled=${busy}
+                                onClick=${() => loadPreview(selectedDays, true)}
+                            >
+                                ${loadingPreview ? "Loading preview…" : "Enable automatic cleanup…"}
+                            </button>
+                        </div>`
+            }
+            ${
+                preview !== null &&
+                html`<div class="cleanup-note small" data-section="auto-cleanup-preview">
+                    <p>
+                        <strong>
+                            ${`Preview (${preview.idleDays}d): ${plural(preview.eligible.length, "archived worktree")} would qualify now`}
+                        </strong>
+                        ${preview.eligible.length > 0 ? ` (${formatSize(preview.estimatedBytes, preview.bytesTruncated)})` : ""}
+                        ${` · ${preview.skippedTotal} skipped.`}
+                    </p>
+                    ${
+                        preview.eligible.length > 0 &&
+                        html`<ul class="cleanup-list" aria-label="Eligible for automatic cleanup">
+                            ${preview.eligible.slice(0, 12).map(
+                                (item) =>
+                                    html`<li key=${item.sessionId}>
+                                        <span class="cleanup-title">${item.title}</span>
+                                        <span class="muted small">
+                                            ${`${formatAge(item.updatedAt)} · ${formatSize(item.bytes, item.bytesTruncated)}`}
+                                        </span>
+                                    </li>`,
+                            )}
+                        </ul>`
+                    }
+                    ${
+                        preview.skipped.length > 0 &&
+                        html`<details class="cleanup-stays">
+                            <summary>
+                                ${`Skipped archived worktrees (${preview.skippedTotal})`}
+                            </summary>
+                            <ul>
+                                ${preview.skipped.map(
+                                    (item) =>
+                                        html`<li key=${item.sessionId}>
+                                            <span class="cleanup-title">${item.title}</span>
+                                            <span class="muted small">${item.reason}</span>
+                                        </li>`,
+                                )}
+                            </ul>
+                        </details>`
+                    }
+                </div>`
+            }
+            ${
+                last !== null &&
+                html`<div class="cleanup-note small" data-section="auto-cleanup-outcome">
+                    <p>
+                        <strong>${`Last automatic run (${formatAge(last.ranAt)}): `}</strong>
+                        ${
+                            last.error
+                                ? `Error: ${last.error}`
+                                : `removed ${plural(last.removed.length, "worktree")}${last.bytesFreed > 0 ? ` (${bytes(last.bytesFreed)})` : ""}, skipped ${last.skippedTotal}.${last.cancelled ? " Stopped early." : ""}${last.truncated ? ` Reached per-run cap (${status.maxRemovalsPerSweep}).` : ""}`
+                        }
+                    </p>
+                    ${
+                        last.skipped.length > 0 &&
+                        html`<details class="cleanup-stays">
+                            <summary>${`Skipped reasons (${last.skippedTotal})`}</summary>
+                            <ul>
+                                ${last.skipped.map(
+                                    (item) =>
+                                        html`<li key=${item.sessionId}>
+                                            <span class="cleanup-title">${item.title}</span>
+                                            <span class="muted small">${item.reason}</span>
+                                        </li>`,
+                                )}
+                            </ul>
+                        </details>`
+                    }
+                </div>`
+            }
+            ${error && html`<div class="error-box small">${error}</div>`}
+        </section>`;
+    }
+
     function CleanupSheet({ close }) {
         const [days, setDays] = useState(30);
         const [confirming, setConfirming] = useState(false);
@@ -571,6 +1261,8 @@ export default function setup(pocket) {
                         </button>
                     </section>`
             }
+            <${WorktreeInventorySection} onRemoved=${() => setRound(round + 1)} close=${close} />
+            <${AutoWorktreeCleanupSection} initialStatus=${state.autoCleanup} />
             ${
                 storage !== undefined &&
                 html`<section class="cleanup-part">
