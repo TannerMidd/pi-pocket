@@ -11,15 +11,26 @@ import {
 } from "./helpers.ts";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+    chmodSync,
+    existsSync,
+    mkdirSync,
+    readFileSync,
+    rmSync,
+    symlinkSync,
+    writeFileSync,
+} from "node:fs";
 import { createServer, type Server } from "node:http";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import type { ConversationId } from "@earendil-works/pi-durable";
+import { ConfigStore } from "../src/server/config.ts";
 import { DeletedDoc, SessionsDoc } from "../src/server/docs.ts";
+import { git as runGit } from "../src/server/git.ts";
 import { createHandler } from "../src/server/http.ts";
 import type { AutoCleanupStatus } from "../src/server/worktree-auto-cleanup.ts";
 import type { WorktreeInventory } from "../src/server/worktree-inventory.ts";
+import { setWorktreeGitForTest } from "../src/server/worktrees.ts";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const dataDir = join(root, "data");
@@ -126,6 +137,7 @@ before(async () => {
 });
 
 after(async () => {
+    setWorktreeGitForTest();
     app?.sessionCleanup.autoWorktreeCleanup.setBeforeRevalidateHookForTest();
     await stop();
     cleanUp();
@@ -838,8 +850,304 @@ test("hardened edge cases: chained worktree, active linked child, foreign branch
     await app.setExtensionEnabled(owner(app), "session-cleanup.ts", true);
     await call("/api/x/session-cleanup/auto-cleanup-config", { enabled: false });
 
-    // Clean up background task and synthetic lock/symlink fixtures.
+    // Clean up background task and synthetic lock/symlink fixtures so later tests start clean.
     await app.background.stop(bgId, bgTask.id).catch(() => undefined);
     rmSync(indexLockFile, { force: true });
     rmSync(dotGitFile, { force: true });
+
+    for (const id of [
+        childId,
+        parentId,
+        leadId,
+        foreignBranchId,
+        indexLockId,
+        bgId,
+        invDetachedId,
+        thresholdRaceId,
+    ]) {
+        if (app.sessionMeta(id)?.worktree !== undefined) {
+            await app.commands.removeWorktree(id, owner(app), true).catch(() => undefined);
+        }
+    }
+
+    await app.commands.updateSession(symlinkGitId, owner(app), { archived: false });
+});
+
+test("ConfigStore.worktreeAutoCleanup fails closed on missing, invalid, or out-of-range config", async () => {
+    const isolatedDir = join(root, "malformed-config-store");
+    const store = new ConfigStore(isolatedDir);
+
+    assert.deepEqual(store.worktreeAutoCleanup, { enabled: false, idleDays: 30 });
+
+    // Valid custom disabled and enabled settings round-trip cleanly.
+    store.worktreeAutoCleanup = { enabled: false, idleDays: 90 };
+    assert.deepEqual(new ConfigStore(isolatedDir).worktreeAutoCleanup, {
+        enabled: false,
+        idleDays: 90,
+    });
+
+    store.worktreeAutoCleanup = { enabled: true, idleDays: 45 };
+    assert.deepEqual(new ConfigStore(isolatedDir).worktreeAutoCleanup, {
+        enabled: true,
+        idleDays: 45,
+    });
+
+    // Setter rejects malformed or out-of-range values instead of silently clamping or shortening retention.
+    for (const bad of [
+        { enabled: true, idleDays: 0 },
+        { enabled: true, idleDays: 6 },
+        { enabled: true, idleDays: 366 },
+        { enabled: true, idleDays: 900 },
+        { enabled: true, idleDays: 14.5 },
+        { enabled: true, idleDays: Number.NaN },
+        { enabled: true, idleDays: Number.POSITIVE_INFINITY },
+        { enabled: "true" as unknown as boolean, idleDays: 30 },
+    ]) {
+        assert.throws(
+            () => {
+                store.worktreeAutoCleanup = bad;
+            },
+            RangeError,
+            `setter must reject ${JSON.stringify(bad)}`,
+        );
+    }
+
+    // Malformed on-disk config.json entries MUST disable auto-cleanup (never keep enabled: true with fallback 30d).
+    const writeRawAutoCleanup = (value: unknown) => {
+        const raw = JSON.parse(readFileSync(store.file, "utf8")) as Record<string, unknown>;
+
+        raw.worktreeAutoCleanup = value;
+        writeFileSync(store.file, JSON.stringify(raw, null, 2) + "\n");
+    };
+
+    for (const [label, malformed] of [
+        ["enabled with missing idleDays", { enabled: true }],
+        ["enabled with null idleDays", { enabled: true, idleDays: null }],
+        ["enabled with string idleDays", { enabled: true, idleDays: "60" }],
+        ["enabled with float idleDays", { enabled: true, idleDays: 14.5 }],
+        ["enabled with zero idleDays", { enabled: true, idleDays: 0 }],
+        ["enabled with below-min idleDays", { enabled: true, idleDays: 6 }],
+        ["enabled with above-max idleDays (366)", { enabled: true, idleDays: 366 }],
+        ["enabled with large idleDays (900)", { enabled: true, idleDays: 900 }],
+        ["non-boolean enabled", { enabled: "true", idleDays: 30 }],
+        ["missing enabled", { idleDays: 30 }],
+        ["disabled with invalid idleDays", { enabled: false, idleDays: 900 }],
+        ["null value", null],
+        ["array value", []],
+        ["primitive value", "on"],
+    ] as const) {
+        writeRawAutoCleanup(malformed);
+        const reloaded = new ConfigStore(isolatedDir);
+
+        assert.deepEqual(
+            reloaded.worktreeAutoCleanup,
+            { enabled: false, idleDays: 30 },
+            `malformed config (${label}) must fail closed to disabled`,
+        );
+    }
+
+    // End-to-end: an app restarted with enabled: true and out-of-range idleDays (900) refuses to delete eligible worktrees
+    // and updating idleDays alone cannot accidentally opt in.
+    const safeSession = await createWorktreeSession("Malformed config guard");
+
+    await archiveAndAge(safeSession, 45);
+    const safeTree = app.sessionMeta(safeSession)!.worktree!;
+
+    await stop();
+    const rawAppConfig = JSON.parse(readFileSync(join(dataDir, "config.json"), "utf8")) as Record<
+        string,
+        unknown
+    >;
+
+    rawAppConfig.worktreeAutoCleanup = { enabled: true, idleDays: 900 };
+    writeFileSync(join(dataDir, "config.json"), JSON.stringify(rawAppConfig, null, 2) + "\n");
+    await start();
+
+    assert.deepEqual(app.config.worktreeAutoCleanup, { enabled: false, idleDays: 30 });
+    assert.equal(await app.sessionCleanup.runAutoWorktreeCleanup("scheduled"), null);
+    assert.equal(existsSync(safeTree.path), true, "malformed config must never delete worktrees");
+
+    const updated = app.sessionCleanup.setAutoWorktreeCleanup(owner(app).id, { idleDays: 60 });
+
+    assert.equal(updated.config.enabled, false, "updating idleDays alone must not opt in");
+    assert.equal(updated.config.idleDays, 60);
+    assert.equal(await app.sessionCleanup.runAutoWorktreeCleanup("scheduled"), null);
+
+    await call("/api/x/session-cleanup/auto-cleanup-config", { enabled: false, idleDays: 30 });
+    await app.commands.removeWorktree(safeSession, owner(app), true);
+});
+
+test("queued removal: final async revalidation runs inside per-repo lock so late ignored files and HEAD changes survive", async () => {
+    async function runQueuedRace(
+        label: string,
+        mutateWhileQueued: (worktreePath: string) => void,
+    ): Promise<{
+        outcome: NonNullable<Awaited<ReturnType<typeof app.sessionCleanup.runAutoWorktreeCleanup>>>;
+        blockerPath: string;
+        victimId: ConversationId;
+        victimPath: string;
+        revalidatedWhileLocked: boolean;
+        revalidatedAfterRelease: boolean;
+    }> {
+        // Active (unarchived) blocker session so auto-cleanup ignores it; manual removal holds the repo lock.
+        const blockerId = await createWorktreeSession(`Lock blocker (${label})`);
+        const victimId = await createWorktreeSession(`Queued victim (${label})`);
+
+        await archiveAndAge(victimId, 45);
+        const blockerTree = app.sessionMeta(blockerId)!.worktree!;
+        const victimTree = app.sessionMeta(victimId)!.worktree!;
+
+        let signalBlockerInLock!: () => void;
+        const blockerInLock = new Promise<void>((resolve) => {
+            signalBlockerInLock = resolve;
+        });
+        let releaseBlocker!: () => void;
+        const holdBlocker = new Promise<void>((resolve) => {
+            releaseBlocker = resolve;
+        });
+        let signalVictimPastSourceFolders!: () => void;
+        const victimPastSourceFolders = new Promise<void>((resolve) => {
+            signalVictimPastSourceFolders = resolve;
+        });
+
+        let blockerHoldingLock = false;
+        let toplevelCallsDuringHold = 0;
+        let revalidatedWhileLocked = false;
+        let revalidatedAfterRelease = false;
+
+        setWorktreeGitForTest(async (cwd, args, options) => {
+            if (args[0] === "worktree" && args[1] === "remove" && args.includes(blockerTree.path)) {
+                blockerHoldingLock = true;
+                signalBlockerInLock();
+                await holdBlocker;
+                blockerHoldingLock = false;
+            }
+
+            const result = await runGit(cwd, args, options);
+
+            // `sourceFolders(victimTree)` invokes `repositoryOf` (`rev-parse --show-toplevel`) twice while
+            // `victimTree` is in `whileRemoving`, immediately before entering `removeWorktree` -> `withRepoLock`.
+            if (
+                blockerHoldingLock &&
+                args[0] === "rev-parse" &&
+                args[1] === "--show-toplevel" &&
+                app.commands.isWorktreeInFlight(victimTree) === "removing"
+            ) {
+                toplevelCallsDuringHold++;
+
+                if (toplevelCallsDuringHold >= 2) {
+                    signalVictimPastSourceFolders();
+                }
+            }
+
+            return result;
+        });
+
+        app.sessionCleanup.autoWorktreeCleanup.setBeforeRevalidateHookForTest((sessionId) => {
+            if (sessionId !== Number(victimId)) {
+                return;
+            }
+
+            if (blockerHoldingLock) {
+                revalidatedWhileLocked = true;
+            } else {
+                revalidatedAfterRelease = true;
+            }
+        });
+
+        await call("/api/x/session-cleanup/auto-cleanup-config", { enabled: true, idleDays: 30 });
+
+        try {
+            const blockerRemoval = app.commands.removeWorktree(blockerId, owner(app), false);
+
+            await blockerInLock;
+
+            const sweepPromise = app.sessionCleanup.runAutoWorktreeCleanup("scheduled");
+
+            await victimPastSourceFolders;
+            // Allow `sourceFolders` -> pre-lock `check` -> `withRepoLock` waiter enqueue to settle.
+            await new Promise((resolve) => setImmediate(resolve));
+
+            assert.equal(
+                revalidatedWhileLocked,
+                false,
+                `[${label}] beforeRemove must wait for per-repo lock rather than running before it`,
+            );
+
+            // Mutate victim worktree AFTER initial evaluation & sourceFolders, WHILE queued on `withRepoLock`.
+            mutateWhileQueued(victimTree.path);
+
+            releaseBlocker();
+
+            const [, outcome] = await Promise.all([blockerRemoval, sweepPromise]);
+
+            assert.ok(outcome !== null);
+
+            return {
+                outcome,
+                blockerPath: blockerTree.path,
+                victimId,
+                victimPath: victimTree.path,
+                revalidatedWhileLocked,
+                revalidatedAfterRelease,
+            };
+        } finally {
+            releaseBlocker();
+            setWorktreeGitForTest();
+            app.sessionCleanup.autoWorktreeCleanup.setBeforeRevalidateHookForTest();
+            await call("/api/x/session-cleanup/auto-cleanup-config", { enabled: false });
+        }
+    }
+
+    // Case 1: Late gitignored file appears while queued on the per-repo lock (non-force git worktree remove would delete it!).
+    const ignoredRun = await runQueuedRace("late-ignored", (worktreePath) => {
+        writeFileSync(join(worktreePath, "late-queued.ignored"), "survive queued lock wait\n");
+    });
+
+    assert.equal(
+        existsSync(ignoredRun.blockerPath),
+        false,
+        "manual blocker removal still succeeded",
+    );
+    assert.equal(ignoredRun.revalidatedWhileLocked, false);
+    assert.equal(ignoredRun.revalidatedAfterRelease, true);
+    assert.equal(ignoredRun.outcome.removed.length, 0);
+    assert.equal(
+        existsSync(ignoredRun.victimPath),
+        true,
+        "queued worktree with late ignored file must survive",
+    );
+    assert.equal(
+        readFileSync(join(ignoredRun.victimPath, "late-queued.ignored"), "utf8"),
+        "survive queued lock wait\n",
+        "late gitignored content must survive intact",
+    );
+    assert.match(
+        ignoredRun.outcome.skipped.find((item) => item.sessionId === Number(ignoredRun.victimId))!
+            .reason,
+        /ignored files/i,
+    );
+
+    await app.commands.removeWorktree(ignoredRun.victimId, owner(app), true);
+
+    // Case 2: HEAD detaches while queued on the per-repo lock.
+    const headRun = await runQueuedRace("late-head-detach", (worktreePath) => {
+        gitIn(worktreePath, "checkout", "--detach", "-q");
+    });
+
+    assert.equal(existsSync(headRun.blockerPath), false, "manual blocker removal still succeeded");
+    assert.equal(headRun.revalidatedWhileLocked, false);
+    assert.equal(headRun.revalidatedAfterRelease, true);
+    assert.equal(headRun.outcome.removed.length, 0);
+    assert.equal(
+        existsSync(headRun.victimPath),
+        true,
+        "queued worktree with detached HEAD must survive",
+    );
+    assert.match(
+        headRun.outcome.skipped.find((item) => item.sessionId === Number(headRun.victimId))!.reason,
+        /Pocket branch/i,
+    );
+
+    await app.commands.removeWorktree(headRun.victimId, owner(app), true);
 });

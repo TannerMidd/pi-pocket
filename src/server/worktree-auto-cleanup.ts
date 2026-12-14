@@ -8,8 +8,8 @@
  * - Refuses worktrees with tracked changes, untracked files, ANY ignored files, Git locks, non-Pocket branches,
  *   detached HEAD, missing/non-owner ownership, sharing, chained worktrees, active linked work, busy/background
  *   activity, in-flight moves/removals, incomplete removals, pending creations, or unverified managed storage.
- * - Revalidates both asynchronously (inside `whileRemoving`) and synchronously (inside `withRepoLock`) immediately
- *   before `git worktree remove` runs, failing closed on any uncertainty or cancellation.
+ * - Revalidates both asynchronously and synchronously inside `withRepoLock` immediately before
+ *   `git worktree remove` runs, failing closed on any uncertainty or cancellation.
  * - Non-overlapping, bounded per sweep, respects server lifecycle and immediate cancellation when disabled.
  */
 import { existsSync, lstatSync, readFileSync, renameSync, writeFileSync } from "node:fs";
@@ -18,6 +18,7 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { ConversationId } from "@earendil-works/pi-durable";
 import type { PocketApp } from "./app.ts";
 import {
+    isValidWorktreeAutoCleanupDays,
     MAX_WORKTREE_AUTO_CLEANUP_DAYS,
     MIN_WORKTREE_AUTO_CLEANUP_DAYS,
     type WorktreeAutoCleanupConfig,
@@ -182,7 +183,7 @@ export class WorktreeAutoCleanup {
     #started = false;
     #extensionDisabled = false;
     #lastOutcome: AutoCleanupOutcome | null | undefined;
-    /** Test-only hook invoked right after `whileRemoving` acquires the worktree lock, before revalidation. */
+    /** Test-only hook invoked inside `withRepoLock` immediately before final async revalidation. */
     #beforeRevalidateForTest:
         ((sessionId: number, worktree: Worktree) => Promise<void> | void) | undefined;
 
@@ -205,12 +206,7 @@ export class WorktreeAutoCleanup {
     }
 
     #validateIdleDays(value: unknown): number {
-        if (
-            typeof value !== "number" ||
-            !Number.isInteger(value) ||
-            value < MIN_WORKTREE_AUTO_CLEANUP_DAYS ||
-            value > MAX_WORKTREE_AUTO_CLEANUP_DAYS
-        ) {
+        if (!isValidWorktreeAutoCleanupDays(value)) {
             throw new HttpError(
                 400,
                 `Idle threshold must be a whole number of days from ${MIN_WORKTREE_AUTO_CLEANUP_DAYS} to ${MAX_WORKTREE_AUTO_CLEANUP_DAYS}.`,

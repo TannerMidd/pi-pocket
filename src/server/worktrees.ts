@@ -960,6 +960,7 @@ export async function removeWorktree(
     worktree: Worktree,
     force: boolean,
     check?: () => void,
+    beforeRemove?: () => Promise<void>,
 ): Promise<void> {
     check?.();
 
@@ -987,6 +988,10 @@ export async function removeWorktree(
                 throw new HttpError(409, `${worktree.source} is not in a git repository anymore.`);
             }
 
+            if (beforeRemove !== undefined) {
+                await beforeRemove();
+            }
+
             check?.();
             await removeWorktreeLocked(root, worktree, force);
         });
@@ -1009,6 +1014,11 @@ export async function removeWorktree(
 
         if (!existsSync(worktree.path)) {
             return;
+        }
+
+        if (beforeRemove !== undefined) {
+            await beforeRemove();
+            check?.();
         }
 
         await removeWorktreeLocked(root, worktree, force);

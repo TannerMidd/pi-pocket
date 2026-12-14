@@ -103,6 +103,16 @@ export const DEFAULT_WORKTREE_AUTO_CLEANUP_DAYS = 30;
 export const MIN_WORKTREE_AUTO_CLEANUP_DAYS = 7;
 export const MAX_WORKTREE_AUTO_CLEANUP_DAYS = 365;
 
+/** Whether `value` is a valid whole-day retention threshold for automatic worktree cleanup. */
+export function isValidWorktreeAutoCleanupDays(value: unknown): value is number {
+    return (
+        typeof value === "number" &&
+        Number.isInteger(value) &&
+        value >= MIN_WORKTREE_AUTO_CLEANUP_DAYS &&
+        value <= MAX_WORKTREE_AUTO_CLEANUP_DAYS
+    );
+}
+
 interface PocketConfig {
     version: 1;
     /** Printed in the login URL at every start. Keep this file private. */
@@ -429,26 +439,24 @@ export class ConfigStore {
             return { enabled: false, idleDays: DEFAULT_WORKTREE_AUTO_CLEANUP_DAYS };
         }
 
-        const idleDays =
-            typeof raw.idleDays === "number" &&
-            Number.isInteger(raw.idleDays) &&
-            raw.idleDays >= MIN_WORKTREE_AUTO_CLEANUP_DAYS &&
-            raw.idleDays <= MAX_WORKTREE_AUTO_CLEANUP_DAYS
-                ? raw.idleDays
-                : DEFAULT_WORKTREE_AUTO_CLEANUP_DAYS;
+        if (typeof raw.enabled !== "boolean" || !isValidWorktreeAutoCleanupDays(raw.idleDays)) {
+            return { enabled: false, idleDays: DEFAULT_WORKTREE_AUTO_CLEANUP_DAYS };
+        }
 
         return {
-            enabled: raw.enabled === true,
-            idleDays,
+            enabled: raw.enabled,
+            idleDays: raw.idleDays,
         };
     }
 
     set worktreeAutoCleanup(next: WorktreeAutoCleanupConfig) {
-        const idleDays = Math.min(
-            MAX_WORKTREE_AUTO_CLEANUP_DAYS,
-            Math.max(MIN_WORKTREE_AUTO_CLEANUP_DAYS, Math.trunc(next.idleDays)),
-        );
-        const enabled = next.enabled === true;
+        if (typeof next.enabled !== "boolean" || !isValidWorktreeAutoCleanupDays(next.idleDays)) {
+            throw new RangeError(
+                `worktreeAutoCleanup must have a boolean enabled flag and an integer idleDays from ${MIN_WORKTREE_AUTO_CLEANUP_DAYS} to ${MAX_WORKTREE_AUTO_CLEANUP_DAYS}.`,
+            );
+        }
+
+        const { enabled, idleDays } = next;
 
         if (!enabled && idleDays === DEFAULT_WORKTREE_AUTO_CLEANUP_DAYS) {
             delete this.#config.worktreeAutoCleanup;

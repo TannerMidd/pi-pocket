@@ -478,9 +478,9 @@ export class SessionCommands {
         user: User,
         force: unknown,
         options?: {
-            /** Async revalidation run inside `whileRemoving`, after in-flight moves settle and before git runs. */
+            /** Async revalidation run inside `removeWorktree`'s per-repo lock right before the final sync check and git removal. */
             beforeRemove?: () => Promise<void>;
-            /** Sync revalidation run inside `removeWorktree`'s per-repo lock right before `git worktree remove`. */
+            /** Sync revalidation run before and inside `removeWorktree`'s per-repo lock right before `git worktree remove`. */
             check?: () => void;
             /** Custom activity line; defaults to the standard manual removal note. */
             activityNote?: (worktree: Worktree, cwd: string) => string;
@@ -534,17 +534,21 @@ export class SessionCommands {
         }
 
         const cwd = await this.whileRemoving(worktree, async () => {
-            await options?.beforeRemove?.();
             const back = await sourceFolders(worktree);
             const moves = app
                 .conversationsOf(id)
                 .filter((each) => inside(app.cwdOf(each)))
                 .map((each) => ({ id: each, from: app.cwdOf(each), cwd: back(app.cwdOf(each)) }));
 
-            await removeWorktree(worktree, force === true, () => {
-                this.#checkWorktree(worktree);
-                options?.check?.();
-            });
+            await removeWorktree(
+                worktree,
+                force === true,
+                () => {
+                    this.#checkWorktree(worktree);
+                    options?.check?.();
+                },
+                options?.beforeRemove,
+            );
 
             return this.#forget(id, moves);
         });
