@@ -61,11 +61,9 @@ test("launcher parses --worktrees / PI_POCKET_WORKTREES_DIR, refuses missing ove
     });
 
     assert.equal(app.worktreesDir, cliDir);
-    // Ordinary non-worktree session still succeeds.
     const plain = await app.commands.createSession(owner(app), { cwd: repo, title: "Plain" });
 
     assert.equal(app.sessionMeta(plain.id)?.worktree, undefined);
-    // Missing override directory refuses rather than silently creating in `<dataDir>/worktrees`.
     await assert.rejects(
         app.commands.createSession(owner(app), { cwd: repo, title: "Blocked", worktree: true }),
         expectHttpStatus(409),
@@ -73,7 +71,6 @@ test("launcher parses --worktrees / PI_POCKET_WORKTREES_DIR, refuses missing ove
     assert.deepEqual(readdirSync(join(dataDir, "worktrees")), []);
     assert.equal(gitIn(repo, "branch", "--list", "pocket/*"), "");
 
-    // Once the override directory exists, creation places the worktree inside the profile-isolated override root.
     mkdirSync(cliDir, { recursive: true, mode: 0o700 });
     const placed = await app.commands.createSession(owner(app), {
         cwd: repo,
@@ -114,11 +111,9 @@ test("Allow new worktrees enforces owner-only mutation, persists across reopen, 
         (tab.last("hello") as { server?: { worktreesEnabled?: boolean } })?.server
             ?.worktreesEnabled;
 
-    // Default allowed.
     assert.equal(app.config.worktreesEnabled, true);
     assert.equal(tabEnabled(ownerTab), true);
 
-    // Non-owner cannot mutate; non-boolean rejected.
     assert.equal(
         (await apiPost(url, "/api/settings", guestAdded.token, { worktreesEnabled: false })).status,
         403,
@@ -130,7 +125,6 @@ test("Allow new worktrees enforces owner-only mutation, persists across reopen, 
         400,
     );
 
-    // Create an existing worktree session + a normal session with one turn (for fork/resend/linked tests).
     const existingWt = await app.commands.createSession(owner(app), {
         cwd: repo,
         title: "Existing WT",
@@ -149,7 +143,6 @@ test("Allow new worktrees enforces owner-only mutation, persists across reopen, 
 
     assert.ok(userEntry);
 
-    // Owner disables without restart -> broadcasts fresh hello to owner and guest tabs.
     assert.equal(
         (await apiPost(url, "/api/settings", app.config.ownerToken, { worktreesEnabled: false }))
             .status,
@@ -159,7 +152,6 @@ test("Allow new worktrees enforces owner-only mutation, persists across reopen, 
     assert.equal(tabEnabled(ownerTab), false);
     assert.equal(tabEnabled(guestTab), false);
 
-    // Preview returns actionable `disabled` with no placement, no path, no disk info, and no git inspection.
     const disabledPreview = await previewWorktreePlacement({
         cwd: join(base, "does-not-exist"),
         dataDir,
@@ -175,7 +167,6 @@ test("Allow new worktrees enforces owner-only mutation, persists across reopen, 
     const wtEntriesBefore = readdirSync(join(dataDir, "worktrees"));
     const branchesBefore = gitIn(repo, "branch", "--list", "pocket/*");
 
-    // Stale client requests across new session, fork, resend, and linked session all refuse with 403 and no side effects.
     const sessionRes = await apiPost(url, "/api/sessions", guestAdded.token, {
         cwd: repo,
         title: "Stale New",
@@ -220,7 +211,6 @@ test("Allow new worktrees enforces owner-only mutation, persists across reopen, 
         0,
     );
 
-    // Ordinary sessions and existing worktree removal still work while disabled.
     assert.equal(
         (await apiPost(url, "/api/sessions", guestAdded.token, { cwd: repo, title: "Ordinary" }))
             .status,
@@ -229,7 +219,6 @@ test("Allow new worktrees enforces owner-only mutation, persists across reopen, 
     await app.commands.removeWorktree(existingWt.id, owner(app), false);
     assert.equal(existsSync(existingWtPath), false);
 
-    // Close and reopen: disabled state persists across restarts.
     await app.close();
     const reopened = await openApp(scriptedModel(), dataDir);
 
@@ -240,7 +229,6 @@ test("Allow new worktrees enforces owner-only mutation, persists across reopen, 
         expectHttpStatus(403),
     );
 
-    // Re-enable without restart: ordinary remains opt-in, worktree: true succeeds again.
     await reopened.setWorktreesEnabled(owner(reopened), true);
     const optInCheck = await reopened.commands.createSession(owner(reopened), {
         cwd: repo,
@@ -256,7 +244,6 @@ test("Allow new worktrees enforces owner-only mutation, persists across reopen, 
 
     assert.ok(reopened.sessionMeta(reenabledWt.id)?.worktree !== undefined);
 
-    // Queued waiter recheck: pause A inside `git worktree add`, queue B on repo lock, disable while B waits -> B refuses with 403.
     let addCalls = 0;
     const addGate = createGate();
 
@@ -344,7 +331,6 @@ test("non-owner GET/POST /api/fs hides and denies private managed worktree roots
         return ((await res.json()) as { dirs: { name: string }[] }).dirs.map((each) => each.name);
     };
 
-    // Non-owner listing with hidden=1 keeps normal & ordinary hidden folders, omits managed roots and symlink bypass.
     const guestDirs = await listDirs(guestAdded.token);
 
     assert.ok(guestDirs.includes("my-app"));
@@ -353,7 +339,6 @@ test("non-owner GET/POST /api/fs hides and denies private managed worktree roots
     assert.ok(!guestDirs.includes(".pi-pocket-worktrees-deadbeefcafebabe"));
     assert.ok(!guestDirs.includes("innocent-link"));
 
-    // Non-owner direct listing & folder creation inside managed roots (or via symlink) are denied with 403.
     for (const deniedPath of [ownExtRoot, symlinkBypass, join(app.canonicalDataDir, "worktrees")]) {
         const res = await apiGet(
             url,
@@ -374,7 +359,6 @@ test("non-owner GET/POST /api/fs hides and denies private managed worktree roots
     );
     assert.equal(existsSync(join(ownExtRoot, "sneaky")), false);
 
-    // Owner still sees everything with hidden=1.
     assert.ok(
         (await listDirs(app.config.ownerToken)).includes(
             externalWorktreeRootName(app.canonicalDataDir),

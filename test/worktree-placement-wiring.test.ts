@@ -82,7 +82,6 @@ test("real cross-device creation, owner-only first registration, subfolders, for
     const expectedExtRoot = join(projectsParent, externalWorktreeRootName(app.canonicalDataDir));
     const gitObjectsBefore = gitIn(repo, "rev-list", "--all", "--objects");
 
-    // 1. Read-only owner preview before first root registration: creates nothing on disk or in Git.
     const ownerPre = await fetchPreview(
         url,
         `/api/worktree-preview?cwd=${encodeURIComponent(subDir)}&dest=${encodeURIComponent(join(dataBase, "evil"))}`,
@@ -108,7 +107,6 @@ test("real cross-device creation, owner-only first registration, subfolders, for
     assert.equal(existsSync(join(dataDir, "worktree-pending")), false);
     assert.equal(gitIn(repo, "rev-list", "--all", "--objects"), gitObjectsBefore);
 
-    // 2. Non-owner before first registration: preview blocked without leaking host paths; creation refused 403.
     const guestForbidden = [
         expectedExtRoot,
         app.canonicalDataDir,
@@ -136,7 +134,6 @@ test("real cross-device creation, owner-only first registration, subfolders, for
     assert.equal(existsSync(expectedExtRoot), false);
     assert.equal(gitIn(repo, "branch", "--list", "pocket/*"), "");
 
-    // 3. Owner creates worktree from subfolder: lands on /var/tmp beside repo, preserves subfolder, dataDir/worktrees stays empty.
     const ownerSession = await app.commands.createSession(
         owner(app),
         { cwd: subDir, title: "Owner Subfolder WT", worktree: true },
@@ -159,7 +156,6 @@ test("real cross-device creation, owner-only first registration, subfolders, for
 
     assert.ok(userEntry !== undefined);
 
-    // 4. Now that the owner registered the external root, non-owner preview succeeds (scrubbed) and fork/resend/linked all work!
     const guestConvPreview = await fetchPreview(
         url,
         `/api/c/${String(ownerSession.id)}/worktree-preview?cwd=${encodeURIComponent(dataBase)}`,
@@ -173,7 +169,6 @@ test("real cross-device creation, owner-only first registration, subfolders, for
     assert.equal(guestConvPreview.placement?.exists, true);
     assert.equal(guestConvPreview.placement?.destinationPath, undefined);
 
-    // Guest fork from worktree subfolder -> sibling in same external root, preserving subfolder.
     const forkRes = await apiPost(url, `/api/c/${String(ownerSession.id)}/fork`, guest.token, {
         worktree: true,
     });
@@ -186,7 +181,6 @@ test("real cross-device creation, owner-only first registration, subfolders, for
     assert.equal(dirname(forkMeta.worktree.path), expectedExtRoot);
     assert.equal(app.cwdOf(forked.id as never), join(forkMeta.worktree.path, "packages", "app"));
 
-    // Guest resend with worktree -> sibling in same external root.
     const resendRes = await apiPost(url, `/api/c/${String(ownerSession.id)}/resend`, guest.token, {
         entryId: userEntry.id,
         worktree: true,
@@ -199,7 +193,6 @@ test("real cross-device creation, owner-only first registration, subfolders, for
     assert.ok(resentMeta?.worktree !== undefined);
     assert.equal(dirname(resentMeta.worktree.path), expectedExtRoot);
 
-    // Linked session started from owner worktree -> sibling in same external root.
     const linked = await app.linkedSessions.start(
         ownerSession.id,
         { title: "Worker", message: "do task", worktree: true },
@@ -209,7 +202,6 @@ test("real cross-device creation, owner-only first registration, subfolders, for
     assert.ok(linked.worktree !== undefined);
     assert.equal(dirname(linked.worktree.path), expectedExtRoot);
 
-    // 5. Reopen PocketApp: external root verified, inventory sees worktrees, removeWorktree cleanly removes them.
     await app.close();
     const reopened = await openWorktreeApp(t, {
         dataDir,
@@ -256,7 +248,6 @@ test("atomic space ledger across repos, reservation held through copies, LOCK_RA
 
     const volKey = `dev:${lstatSync(app.canonicalDataDir, { bigint: true }).dev.toString()}`;
 
-    // 1. Low-space refusal before checkout, pending records, or Git branches.
     injectedAvailableBytes = BigInt(MIN_HEADROOM_BYTES - 1024 * 1024);
     await assert.rejects(
         app.commands.createSession(owner(app), { cwd: repoA, title: "Too Small", worktree: true }),
@@ -266,7 +257,6 @@ test("atomic space ledger across repos, reservation held through copies, LOCK_RA
     assert.equal(gitIn(repoA, "branch", "--list", "pocket/*"), "");
     assert.equal(existsSync(join(dataDir, "worktree-pending")), false);
 
-    // 2. Two concurrent sessions on DIFFERENT repos sharing one drive: room for exactly one.
     // Available = 256 MiB + 1.5 MiB: first needs ~257.01 MiB (fits, reserves ~1.26 MiB);
     // second sees ~256.24 MiB effective < ~257.01 MiB required -> refused!
     injectedAvailableBytes = BigInt(MIN_HEADROOM_BYTES + Math.floor(1.5 * 1024 * 1024));
@@ -290,19 +280,16 @@ test("atomic space ledger across repos, reservation held through copies, LOCK_RA
     });
 
     await stashGate.entered;
-    // Reservation MUST still be held while A is in `stash apply` / copies!
     const reservedDuringCopies = app.worktreeSpaceLedger.reservedBytes(volKey);
 
     assert.ok(reservedDuringCopies > 1024 * 1024, "reservation held through copies");
 
-    // Live preview reflects the in-flight reservation and reports low-space for repoB.
     const livePreviewB = await app.commands.previewWorktree(owner(app), repoB);
 
     assert.equal(livePreviewB.ok, false);
     assert.equal(livePreviewB.status, "low-space");
     assert.equal(livePreviewB.space?.inFlightReservedBytes, reservedDuringCopies);
 
-    // Repo B on the same volume is atomically refused with zero side effects.
     await assert.rejects(
         app.commands.createSession(owner(app), {
             cwd: repoB,
@@ -319,7 +306,6 @@ test("atomic space ledger across repos, reservation held through copies, LOCK_RA
     assert.ok(app.sessionMeta(doneA.id)?.worktree !== undefined);
     assert.equal(app.worktreeSpaceLedger.reservedBytes(volKey), 0, "released in finally");
 
-    // 3. LOCK_RACE retry: rechecks space/policy without double-reservation, and releases on failure.
     injectedAvailableBytes = BigInt(MIN_HEADROOM_BYTES + 10 * 1024 * 1024);
     let addAttempts = 0;
 
@@ -331,7 +317,6 @@ test("atomic space ledger across repos, reservation held through copies, LOCK_RA
                 throw new GitError("Unable to create '.git/index.lock': File exists.", 128);
             }
 
-            // Inside retry add: exactly one reservation should be held (no double reservation).
             assert.equal(
                 app.worktreeSpaceLedger.reservedBytes(volKey),
                 reservedDuringCopies,
@@ -352,7 +337,6 @@ test("atomic space ledger across repos, reservation held through copies, LOCK_RA
     assert.ok(app.sessionMeta(retried.id)?.worktree !== undefined);
     assert.equal(app.worktreeSpaceLedger.reservedBytes(volKey), 0);
 
-    // 4. HEAD change between `snapshotSource` and `prepareAdd` refuses stale snapshot with no leak or branch.
     const headGate = createGate();
     let headAdds = 0;
 
@@ -386,7 +370,6 @@ test("atomic space ledger across repos, reservation held through copies, LOCK_RA
     assert.equal(headAdds, 0, "stale HEAD must refuse before running git worktree add");
     assert.equal(app.worktreeSpaceLedger.reservedBytes(volKey), 0);
 
-    // 5. Post-add failure (stash apply throws) cleans up worktree and releases reservation.
     writeFileSync(join(repoA, "packages", "app", "index.ts"), "export const v = 3;\n");
     setWorktreeGitForTest(async (cwd, args, options) => {
         if (args[0] === "stash" && args[1] === "apply") {
@@ -430,7 +413,6 @@ test("preview authorization, disabled no-lookup, remote/private guards, override
     const { base: url } = await startPrivateHttp(t, app);
     const convPreview = `/api/c/${String(ownerSession.id)}/worktree-preview`;
 
-    // 1. Unauthorized callers denied before any disclosure.
     assert.equal((await apiGet(url, "/api/worktree-preview")).status, 401);
 
     for (const [path, token] of [
@@ -442,7 +424,6 @@ test("preview authorization, disabled no-lookup, remote/private guards, override
         assert.equal((await apiGet(url, path, token)).status, 403);
     }
 
-    // 2. Non-owner remote workspace & private managed worktree path (including symlink) denied 403.
     const remotePath = `/api/worktree-preview?cwd=${encodeURIComponent("ssh://host/repo")}`;
 
     assert.equal((await apiGet(url, remotePath, guest.token)).status, 403);
@@ -462,7 +443,6 @@ test("preview authorization, disabled no-lookup, remote/private guards, override
         403,
     );
 
-    // 3. Explicit override preview: owner sees destinationPath & isOverride=true; guest sees isOverride=true without path!
     const repoQuery = `/api/worktree-preview?cwd=${encodeURIComponent(repo)}`;
     const ownerOverride = await fetchPreview(url, repoQuery, app.config.ownerToken);
 
@@ -485,7 +465,6 @@ test("preview authorization, disabled no-lookup, remote/private guards, override
     assert.equal(guestOverride.placement?.isOverride, true);
     assert.equal(guestOverride.placement?.destinationPath, undefined);
 
-    // 4. Disabled switch: zero filesystem lookup (even nonexistent cwd returns 200 disabled, no placement/space).
     await app.setWorktreesEnabled(owner(app), false);
     const disabled = await fetchPreview(
         url,
@@ -500,13 +479,11 @@ test("preview authorization, disabled no-lookup, remote/private guards, override
     assert.equal(disabled.placement, undefined);
     assert.equal(disabled.space, undefined);
 
-    // Re-enable without restart: ordinary session does not take a worktree by default.
     await app.setWorktreesEnabled(owner(app), true);
     const plainAfter = await app.commands.createSession(owner(app), { cwd: repo, title: "Plain" });
 
     assert.equal(app.sessionMeta(plainAfter.id)?.worktree, undefined);
 
-    // 5. Malformed registry is NOT coerced into 'absent': blocks external override preview & creation without leaks.
     writeFileSync(join(app.canonicalDataDir, WORKTREE_ROOT_REGISTRY), "{corrupt-json");
     const guestBroken = await fetchPreview(url, repoQuery, guest.token, [
         overrideDir,
@@ -528,6 +505,5 @@ test("preview authorization, disabled no-lookup, remote/private guards, override
         "must not create external root when registry is malformed",
     );
     assert.equal(gitIn(repo, "branch", "--list", "pocket/*"), "");
-    // Confirm the test never used legacy basename on override root or leaked a temp file.
     assert.equal(basename(overrideDir), "override-parent");
 });

@@ -162,18 +162,15 @@ test(
                  return JSON.stringify({ checked: box.checked, openDisabled: openBtn.disabled });`,
             );
 
-        // 1. Owner reaches Worktrees in App settings and Launcher with no current worktree and session-cleanup off.
         await openSheetIn(ownerPage, { type: "menu", section: "settings" });
         await waitForSelector(ownerPage, ".nav-menu", "owner settings menu");
         assert.equal(await hasSettingsButton(ownerPage, "Worktrees"), true);
 
-        // Open Worktrees sheet from App settings.
         await ownerPage.evaluate(
             `[...document.querySelectorAll(".nav-menu button")].find((b) => b.textContent.includes("Worktrees")).click();`,
         );
         await waitForSelector(ownerPage, '[data-section="worktree-settings"]', "owner switches");
 
-        // Toggle both switches off and verify server persistence + live broadcast to guest tab, without enabling idle sweep.
         await click(ownerPage, '[aria-label="Allow new worktrees"]');
         await until(() => app.config.worktreesEnabled === false, "worktreesEnabled persisted");
         await click(ownerPage, '[aria-label="Clean up finished workers\' worktrees"]');
@@ -189,16 +186,13 @@ test(
             "guest received live hello broadcast",
         );
 
-        // Guest sees no Worktrees entry in App settings and no owner mutation controls in WorktreeSheet.
         await openSheetIn(guestPage, { type: "menu", section: "settings" });
         await waitForSelector(guestPage, ".nav-menu", "guest settings menu");
         assert.equal(await hasSettingsButton(guestPage, "Worktrees"), false);
 
-        // Re-enable worktrees for preview checks.
         await click(ownerPage, '[aria-label="Allow new worktrees"]');
         await until(() => app.config.worktreesEnabled === true, "worktreesEnabled restored");
 
-        // 2. New session picker: preview, override badge, low-space block, and live-disable no silent fallback.
         await openSheetIn(ownerPage, { type: "cwd", mode: "new" });
         await waitForSelector(ownerPage, ".folder-sheet", "owner folder picker");
         await click(ownerPage, '.fp-options input[type="checkbox"]');
@@ -213,7 +207,6 @@ test(
         assert.match(readyText, /Available:/);
         assert.match(readyText, /Est\. needed:/);
 
-        // Live disable while checked keeps checkbox checked and blocks Open without silent fallback.
         await app.setWorktreesEnabled(owner(app), false);
         await waitForSelector(
             ownerPage,
@@ -222,11 +215,9 @@ test(
         );
         assert.deepEqual(await folderOptionState(), { checked: true, openDisabled: true });
 
-        // Explicitly unchecking restores ordinary Open.
         await click(ownerPage, '.fp-options input[type="checkbox"]');
         assert.deepEqual(await folderOptionState(), { checked: false, openDisabled: false });
 
-        // Re-enable and verify low-space blocks creation with recovery guidance.
         await app.setWorktreesEnabled(owner(app), true);
         await waitInPage(
             ownerPage,
@@ -243,7 +234,6 @@ test(
         assert.equal(await isDisabled(ownerPage, ".fp-buttons .button.primary"), true);
         fakeAvailableBytes = null;
 
-        // 3. Create a session + reply and verify MessageSheet (fork/resend/edit) preview and guest privacy.
         const created = await app.commands.createSession(owner(app), {
             cwd: realpathSync.native(repo),
             title: "Preview session",
@@ -261,7 +251,6 @@ test(
         });
         await until(() => Boolean(app.sessionMeta(created.id)), "session committed");
 
-        // Guest inspects the worktree session: no owner controls, no source path leak, no destinationPath in preview.
         await guestPage.evaluate(
             `const { navigate } = await import("/store.js"); navigate(${created.id});`,
         );
@@ -284,7 +273,6 @@ test(
         assert.match(guestSheet.text, new RegExp(wtBranch));
         assert.equal(guestSheet.text.includes("wt-ui-repo"), false);
 
-        // Guest preview in MessageSheet omits destinationPath.
         await guestPage.evaluate(`
             const { store, openSheet } = await import("/store.js");
             const firstUser = [...store.state.view.entries.values()].find((e) => e.kind === "user");
@@ -305,7 +293,6 @@ test(
             false,
         );
 
-        // Edit and send again keeps worktree toggle + preview, blocks submit on low space, and keeps Escape back working.
         fakeAvailableBytes = 1024;
         await guestPage.evaluate(
             `[...document.querySelectorAll(".message-actions button")].find((b) => b.textContent.includes("Edit and send again")).click();`,
@@ -324,16 +311,13 @@ test(
             "edit low-space preview",
         );
         assert.equal(await isDisabled(guestPage, ".dialog-bar .button.primary"), true);
-        // Turning worktree off restores ordinary Send in a new session immediately.
         await click(guestPage, '.message-worktree [role="switch"]');
         assert.equal(await isDisabled(guestPage, ".dialog-bar .button.primary"), false);
-        // Escape inside edit view returns to message actions instead of closing the whole sheet.
         await guestPage.evaluate(`document.querySelector(".sheet textarea").focus()`);
         await guestPage.press("Escape");
         await waitForSelector(guestPage, ".message-actions", "Escape returned to message actions");
         fakeAvailableBytes = null;
 
-        // 4. Released worker conversation renders ReleasedWorktreeBar without leaking source path.
         const releasedSession = await app.commands.createSession(owner(app), {
             cwd: realpathSync.native(repo),
             title: "Released worker",
@@ -361,7 +345,6 @@ test(
         assert.match(releasedBarText, /Start a new session or worker to continue/);
         assert.equal(releasedBarText.includes("/secret/host/path"), false);
 
-        // Verify zero console errors across both tabs.
         assert.equal(ownerPage.state(true).errors, 0);
         assert.equal(guestPage.state(true).errors, 0);
     },

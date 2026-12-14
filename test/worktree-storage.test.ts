@@ -125,7 +125,6 @@ test("cross-device repo, subfolder, symlink, and legacy profile-device worktree 
             assert.equal(preview.placement?.projectRoot, repo);
         };
 
-        // Direct repo + subfolder
         const direct = await previewWorktreePlacement({ cwd: join(repo, "sub"), dataDir });
 
         assertProjectVolume(direct);
@@ -133,7 +132,6 @@ test("cross-device repo, subfolder, symlink, and legacy profile-device worktree 
         assert.equal(direct.placement?.sameVolumeAsProject, true);
         assert.equal(existsSync(expectedRoot), false, "preview must be strictly read-only");
 
-        // Symlinked path on profile device pointing to project repo
         const repoLink = join(profileBase, "repo-alias");
 
         symlinkSync(repo, repoLink);
@@ -141,7 +139,6 @@ test("cross-device repo, subfolder, symlink, and legacy profile-device worktree 
             await previewWorktreePlacement({ cwd: join(repoLink, "sub"), dataDir }),
         );
 
-        // Legacy linked worktree living on profile device (dev 57), plus a second-generation worktree
         const legacyWt = join(dataWorktrees, "legacy-111111");
         const secondWt = join(dataWorktrees, "legacy-222222");
 
@@ -154,7 +151,6 @@ test("cross-device repo, subfolder, symlink, and legacy profile-device worktree 
             await previewWorktreePlacement({ cwd: join(secondWt, "sub"), dataDir }),
         );
 
-        // Profile isolation: a second profile gets a distinct root name beside the same repo
         const otherProfile = join(profileBase, "data-b");
 
         mkdirSync(join(otherProfile, "worktrees"), { recursive: true });
@@ -232,7 +228,6 @@ test("mount-point boundary and non-writable parent fail closed with guidance and
         !mountBlocked.ok && mountBlocked.guidance.some((l) => l.includes("without a worktree")),
     );
 
-    // Parent on same volume is not writable -> fail closed, no fallback to dataDir.
     assertRejected(
         selectWorktreeRoot({
             dataDir,
@@ -262,7 +257,6 @@ test("never adopts unknown existing folders and verifies registered roots with m
         lstatSync: makeFakeDevLstat((target) => (target.startsWith(projectParent) ? 6001n : 6002n)),
     };
 
-    // Unregistered pre-existing directory at the sibling root path must be refused.
     mkdirSync(rootPath, { mode: 0o700 });
     writeFileSync(join(rootPath, "user-file.txt"), "keep me\n");
     assertRejected(
@@ -275,7 +269,6 @@ test("never adopts unknown existing folders and verifies registered roots with m
         "untrusted-existing-root",
     );
 
-    // Properly registered root with matching token + marker + dev:ino:birth verifies cleanly.
     const { marker, record, registry } = createRegisteredRootFixture(
         dataDir,
         rootPath,
@@ -293,7 +286,6 @@ test("never adopts unknown existing folders and verifies registered roots with m
     assert.equal(accepted.exists, true);
     assert.equal(accepted.rootPath, rootPath);
 
-    // Replacing the root directory invalidates verification even if marker is copied over.
     const moved = `${rootPath}.old`;
 
     renameSync(rootPath, moved);
@@ -301,7 +293,6 @@ test("never adopts unknown existing folders and verifies registered roots with m
     writeFileSync(join(rootPath, WORKTREE_ROOT_MARKER), JSON.stringify(marker), { mode: 0o600 });
     assertRejected(verifyExternalWorktreeRoot(rootPath, dataDir, record, crossDevFs), "changed");
 
-    // Wrong-token marker is untrusted.
     rmSync(rootPath, { recursive: true, force: true });
     renameSync(moved, rootPath);
     writeFileSync(
@@ -331,7 +322,6 @@ test("explicit launch-time override isolates under profile leaf and rejects unsa
     assert.equal(preview.placement?.rootPath, join(overrideDir, expectedTag));
     assert.equal(preview.placement?.exists, false);
 
-    // Override pointing to a shared volume/parent containing the repo still isolates under `.pi-pocket-worktrees-<tag>`.
     const sharedParent = await previewWorktreePlacement({
         cwd: repo,
         dataDir,
@@ -342,7 +332,6 @@ test("explicit launch-time override isolates under profile leaf and rejects unsa
     assert.equal(sharedParent.placement?.mode, "override");
     assert.equal(sharedParent.placement?.rootPath, join(sandbox, expectedTag));
 
-    // Symlink, inside dataDir, inside repo, and missing overrides are all refused.
     const linkOverride = join(sandbox, "link-override");
 
     symlinkSync(overrideDir, linkOverride);
@@ -368,7 +357,6 @@ test("capacity estimate counts tracked, modified growth, untracked, and .worktre
         ".worktreeinclude": "node_modules\nsecret.bin\n",
     });
 
-    // Grow tracked file by +20 KiB, add untracked file, add ignored file in .worktreeinclude, and symlinked dir.
     writeFileSync(join(repo, "a.bin"), Buffer.alloc(30_000, 2));
     writeFileSync(join(repo, "untracked.bin"), Buffer.alloc(12_000, 3));
     writeFileSync(join(repo, "secret.bin"), Buffer.alloc(16_000, 4));
@@ -414,7 +402,6 @@ test("low-space preflight, tight-space warning, unverified volume, and concurren
         "payload.bin": Buffer.alloc(2 * 1024 * 1024, 7),
     });
 
-    // Insufficient space (below estimated + 256 MiB headroom floor)
     const low = await previewWorktreePlacement({
         cwd: repo,
         dataDir,
@@ -425,7 +412,6 @@ test("low-space preflight, tight-space warning, unverified volume, and concurren
     assert.ok(low.space!.requiredBytes >= MIN_HEADROOM_BYTES);
     assert.ok((low.guidance?.length ?? 0) > 0);
 
-    // Tight space (passes requiredBytes, triggers advisory lowSpaceWarning below 1 GiB remaining)
     const tight = await previewWorktreePlacement({
         cwd: repo,
         dataDir,
@@ -436,7 +422,6 @@ test("low-space preflight, tight-space warning, unverified volume, and concurren
     assert.equal(tight.status, "ready");
     assert.equal(tight.space?.lowSpaceWarning, true);
 
-    // Unverified statfs fails closed
     assertRejected(
         await previewWorktreePlacement({
             cwd: repo,
@@ -447,7 +432,6 @@ test("low-space preflight, tight-space warning, unverified volume, and concurren
         "blocked",
     );
 
-    // Concurrent add accounting via WorktreeSpaceLedger
     const ledger = new WorktreeSpaceLedger();
     const vol = readVolumeInfo(dataDir)!;
     const estBytes = 200 * 1024 * 1024;
@@ -468,7 +452,6 @@ test("low-space preflight, tight-space warning, unverified volume, and concurren
     assert.equal(second.effectiveAvailableBytes, 350 * 1024 * 1024);
     assert.equal(second.requiredBytes, estBytes + requiredHeadroomBytes(estBytes));
 
-    // Preview also observes active in-flight reservations
     const duringFlight = await previewWorktreePlacement({
         cwd: repo,
         dataDir,
@@ -480,7 +463,6 @@ test("low-space preflight, tight-space warning, unverified volume, and concurren
     assert.equal(duringFlight.status, "low-space");
     assert.equal(duringFlight.space?.inFlightReservedBytes, 250 * 1024 * 1024);
 
-    // Releasing first reservation restores capacity (idempotent release)
     first.release();
     first.release();
     assert.equal(ledger.reservedBytes(vol.volumeKey), 0);
@@ -494,7 +476,6 @@ test("low-space preflight, tight-space warning, unverified volume, and concurren
 test("Stage 1 safety fixes: separate-git-dir, sibling forks under override, missing/EIO registered root, win32/UNC, BAD blob, abort, and non-owner guard", async (t) => {
     const { sandbox, dataDir, worktreesDir: dataWorktrees } = makeStorageSandbox(t, "pp-wt-s1fix-");
 
-    // 1. --separate-git-dir: main checkout on dev 92, metadata + profile on dev 57 -> selects project volume 92.
     const projParent = join(sandbox, "proj92");
     const sepRepo = initWorktreeRepo(
         join(projParent, "repo"),
@@ -513,7 +494,6 @@ test("Stage 1 safety fixes: separate-git-dir, sibling forks under override, miss
     assert.equal(sepPreview.placement?.volumeKey, "dev:92");
     assert.equal(sepPreview.placement?.projectRoot, sepRepo);
 
-    // Non-owner cannot initialize a brand-new external root.
     assertRejected(
         await previewWorktreePlacement({
             cwd: sepRepo,
@@ -524,7 +504,6 @@ test("Stage 1 safety fixes: separate-git-dir, sibling forks under override, miss
         "owner-required-for-new-root",
     );
 
-    // Linked worktree of a --separate-git-dir repo (where Git lists only metadata dir): fails closed rather than guessing dev 57.
     const sepLinked = join(sandbox, "sep-linked");
 
     gitIn(sepRepo, "worktree", "add", "-q", "-b", "pocket/sep-linked", sepLinked, "HEAD");
@@ -533,7 +512,6 @@ test("Stage 1 safety fixes: separate-git-dir, sibling forks under override, miss
         "git-error",
     );
 
-    // 2. Sibling fork from a linked worktree inside a registered override root (and inside same-device data-dir).
     const normalRepo = initRepo(join(sandbox, "normal-repo"));
     const overrideParent = join(sandbox, "ovr");
     const overrideRoot = join(overrideParent, externalWorktreeRootName(dataDir));
@@ -556,7 +534,6 @@ test("Stage 1 safety fixes: separate-git-dir, sibling forks under override, miss
     assert.equal(childPreview.placement?.mode, "override");
     assert.equal(childPreview.placement?.rootPath, overrideRoot);
 
-    // Same-device legacy <dataDir>/worktrees sibling fork stays mode: "data-dir".
     const legacyChild = join(dataWorktrees, "wt-legacy-same");
 
     gitIn(normalRepo, "worktree", "add", "-q", "-b", "pocket/wt-legacy-same", legacyChild, "HEAD");
@@ -566,7 +543,6 @@ test("Stage 1 safety fixes: separate-git-dir, sibling forks under override, miss
     assert.equal(sameLegacyPreview.placement?.mode, "data-dir");
     assert.equal(sameLegacyPreview.placement?.rootPath, dataWorktrees);
 
-    // 3. Registered-but-missing root blocks (never returns ready), and EIO returns blocked (never throws).
     assertRejected(
         await previewWorktreePlacement({
             cwd: sepRepo,
@@ -599,7 +575,6 @@ test("Stage 1 safety fixes: separate-git-dir, sibling forks under override, miss
     assert.equal(eioPreview.ok, false);
     assert.equal(eioPreview.status, "blocked");
 
-    // 4. Impossible bavail > blocks rejected; win32 //server/share UNC rejected; equal serials C: vs D: distinct.
     assert.equal(
         readVolumeInfo(dataDir, {
             statfsSync: () => ({ bsize: 4096n, bavail: (1n << 64n) - 1n, blocks: 524_288n }),
@@ -634,7 +609,6 @@ test("Stage 1 safety fixes: separate-git-dir, sibling forks under override, miss
     assert.ok(winVolC !== undefined && winVolD !== undefined);
     assert.notEqual(winVolC.volumeKey, winVolD.volumeKey);
 
-    // 5. Pre-aborted signal and maxTrackedFiles cap both fail closed (no TDZ error, no lower-bound ready).
     const aborted = new AbortController();
 
     aborted.abort();
@@ -720,7 +694,6 @@ test("estimateWorktreeBytes propagates lstat EIO on modified, untracked, and inc
 
     const fsOps = makeFakeSpaceFs(2 * 1024 * 1024 * 1024);
 
-    // Baseline succeeds with deleted tracked file ignored cleanly.
     const okPreview = await previewWorktreePlacement({ cwd: repo, dataDir, fsOps });
 
     assert.equal(okPreview.ok, true);
