@@ -160,7 +160,7 @@ test("phone tabs own their edges and searches and sidebar folds keep the list's 
 
     assert.deepEqual(JSON.parse(reversal), [true, true, false, 480]);
 
-    // Old profiles saved even the untouched default. A later drag to that width must stick.
+    // Only the default of the saved version migrates. A later drag to that width must stick.
     const reloadWidth = async () => {
         await page.navigate(`${base}/`);
         assert.ok(await page.waitFor({ selector: ".sidebar .session-items" }));
@@ -170,18 +170,30 @@ test("phone tabs own their edges and searches and sidebar folds keep the list's 
         );
     };
 
-    for (const width of [390, 432]) {
+    for (const [version, width, expected] of [
+        [1, 432, 376],
+        [1, 344, 344],
+        [2, 432, 432],
+        [2, 344, 376],
+    ] as const) {
         await page.evaluate(`
-            localStorage.setItem('pocket.softTiles', '1');
+            localStorage.setItem('pocket.softTiles', '${version}');
             localStorage.setItem('pocket.appearance', JSON.stringify({sidebarWidth: ${width}, motion: 'reduced'}));
         `);
-        assert.equal(await reloadWidth(), width === 432 ? 344 : width);
+        assert.equal(await reloadWidth(), expected);
     }
 
-    await page.evaluate(`(await import('/theme.js')).setPrefs({sidebarWidth: 432})`);
-    assert.equal(await reloadWidth(), 432);
+    await page.evaluate(`(await import('/theme.js')).setPrefs({sidebarWidth: 344})`);
+    assert.equal(await reloadWidth(), 344);
     await page.evaluate(
         `document.querySelector('.sidebar > .resize-handle').dispatchEvent(new MouseEvent('dblclick'))`,
     );
-    assert.equal(await reloadWidth(), 344);
+    assert.equal(await reloadWidth(), 376);
+    assert.equal(
+        await page.evaluate(`
+            (await import('/theme.js')).setPrefs({motion: 'full'});
+            return String('sidebarWidth' in JSON.parse(localStorage.getItem('pocket.appearance')));
+        `),
+        "false",
+    );
 });

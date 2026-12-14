@@ -61,15 +61,7 @@ import {
 import { dismiss as dismissSubagent } from "./subagents.js";
 import { openApproval } from "./transcript-approvals.js";
 import { finishedUnseen, fromServer, markSeen, restoreSeen, seenSnapshot } from "./seen.js";
-import {
-    isPinned,
-    isRailPinned,
-    motionLevel,
-    prefs,
-    setPrefs,
-    SIDEBAR_WIDTH,
-    togglePin,
-} from "./theme.js";
+import { isPinned, isRailPinned, motionLevel, prefs, setPrefs, togglePin } from "./theme.js";
 import {
     APPLE,
     dragWidth,
@@ -4552,7 +4544,7 @@ export function ResizeHandle() {
         aria-orientation="vertical"
         title="Drag to resize"
         onPointerDown=${start}
-        onDblClick=${() => setPrefs({ sidebarWidth: SIDEBAR_WIDTH })}
+        onDblClick=${() => setPrefs({ sidebarWidth: undefined })}
     ></div>`;
 }
 

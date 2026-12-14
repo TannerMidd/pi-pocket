@@ -36,7 +36,7 @@ export function textSizeOf(value) {
     return Math.min(MAX_TEXT, Math.max(MIN_TEXT, Math.round(size / STEP_TEXT) * STEP_TEXT));
 }
 
-export const SIDEBAR_WIDTH = 344;
+const SIDEBAR_WIDTH = 376;
 
 const DEFAULTS = {
     /**
@@ -67,8 +67,6 @@ const DEFAULTS = {
     width: "comfortable",
     /** The sidebar on wide screens: "open", or "rail" (icons and numbered sessions only). */
     sidebar: "open",
-    /** A labeled rail and a readable session list. A saved width still wins. */
-    sidebarWidth: SIDEBAR_WIDTH,
     /**
      * How sessions are switched: false for the sidebar's list; true for tabs, a strip of the numbered sessions above the
      * conversation (`session-tabs.js`), which Appearance pairs with the folded sidebar.
@@ -146,7 +144,7 @@ const lightQuery = matchMedia("(prefers-color-scheme: light)");
 
 /** Set once this browser's saved look has the sidebar's width for the rail beside the list. */
 const RAIL_KEY = "pocket.railBeside";
-/** Version 1 moved to soft tiles. Version 2 retires the wider Places default. */
+/** Version 1 moved to soft tiles, 2 retired the Places width, 3 saves only explicit resizes. */
 const SOFT_KEY = "pocket.softTiles";
 
 /** What this browser saved. Earlier versions stored the default width even without a resize. */
@@ -161,7 +159,7 @@ function savedPrefs() {
 
     const version = localStorage.getItem(SOFT_KEY);
 
-    if (version === "2") {
+    if (version === "3") {
         return saved;
     }
 
@@ -180,13 +178,13 @@ function savedPrefs() {
         localStorage.setItem(RAIL_KEY, "1");
     }
 
-    // Migrate once, so a later drag to exactly 432px survives a reload.
-    if (saved.sidebarWidth === 432) {
+    // A width that was the default in a different version is a deliberate choice here.
+    if (saved.sidebarWidth === (version === "2" ? 344 : 432)) {
         delete saved.sidebarWidth;
     }
 
     localStorage.setItem(KEY, JSON.stringify(saved));
-    localStorage.setItem(SOFT_KEY, "2");
+    localStorage.setItem(SOFT_KEY, "3");
 
     return saved;
 }
@@ -231,6 +229,7 @@ function inForce() {
 
     return {
         ...own,
+        sidebarWidth: own.sidebarWidth ?? SIDEBAR_WIDTH,
         ...(fallback && !chosen.look ? { look: fallback.look } : {}),
         // Colors nobody chose are the owner's default, or else the app's: what this browser saved before it chose none
         // (the desktop's colors, once the default) does not stand.

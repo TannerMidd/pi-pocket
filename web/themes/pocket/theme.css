@@ -604,7 +604,7 @@
 }
 
 .session-tabs {
-    margin-top: 6px;
+    margin-top: 8px;
     padding: 2px;
     border-radius: 7px;
     background: var(--field);
@@ -850,12 +850,8 @@
         :root[data-density="comfortable"]
             .sessions:not(.family-explorer)
             .session-row:not(.with-chips, .needs-you, .lead-row) {
-            --row-line: 42px;
+            --row-line: 48px;
             contain-intrinsic-size: auto var(--row-line);
-
-            @media (pointer: coarse) {
-                --row-line: 48px;
-            }
 
             & > .session {
                 height: var(--row-line);
@@ -864,7 +860,7 @@
             & .session-title[data-project] {
                 display: grid;
                 grid-template-columns: auto minmax(0, 1fr);
-                row-gap: 1px;
+                row-gap: 3px;
                 letter-spacing: -0.01em;
                 white-space: nowrap;
                 line-height: 1.25;
@@ -900,8 +896,7 @@
 
 .session-row.active .session {
     --muted: color-mix(in oklab, var(--body) min(100%, var(--mute) + 12%), var(--panel));
-    background: color-mix(in oklab, var(--accent) 11%, var(--panel));
-    box-shadow: inset 2px 0 var(--accent);
+    background: color-mix(in oklab, var(--accent) 13%, var(--panel));
 }
 
 .session-row.active .session-draft:not(:empty) {
@@ -913,7 +908,6 @@
     border-color: var(--edge);
 }
 
-.session-row.active .session-title,
 .session-row.marked-unread .session-title,
 .session-row.unseen .session-title,
 .session.unread .session-title,
@@ -922,6 +916,11 @@
 .session-row[data-state="failed"] .session-title {
     color: var(--text);
     font-weight: 600;
+}
+
+.session-row.active .session-title {
+    color: var(--text);
+    font-weight: 650;
 }
 
 /* The state mark: 10px, the shapes the app draws, the state's own color, and quiet when read. */
@@ -942,11 +941,12 @@
 
 /* A hollow conversation mark, not a checkbox. Read failures still show the cross. */
 .session-mark .state-mark.seen:not(.failed) {
-    width: 13px;
-    height: 12px;
-    border: 1.5px solid currentColor;
-    border-radius: 6px 6px 6px 1px;
+    width: 15px;
+    height: 15px;
+    border-radius: 0;
     box-shadow: none;
+    background: currentColor;
+    mask: url("conversation.svg") center / contain no-repeat;
 }
 
 .session-row.active .session-mark .state-mark.seen:not(.failed) {
@@ -1589,7 +1589,10 @@
         outline: 2px solid Highlight;
     }
 
-    .session-row.active::before,
+    .session-row.active .session {
+        border-color: Highlight;
+    }
+
     .rail-edge,
     .places-rail .rail-pinned.on::before,
     .session-tabs .slide-x {
@@ -1598,6 +1601,7 @@
     }
 
     .session-row .session-mark .state-mark,
+    .session-row.active .session-mark .state-mark.seen:not(.failed),
     .places-rail .rail-place.on > .icon {
         forced-color-adjust: none;
         color: ButtonText;
