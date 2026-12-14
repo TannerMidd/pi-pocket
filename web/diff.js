@@ -77,6 +77,8 @@ export const KIND_LETTERS = { modified: "M", added: "A", deleted: "D", renamed: 
 const BIG_DIFF = 1200;
 /** Hidden lines shown per tap on a long gap. */
 const EXPAND_STEP = 20;
+/** Shared empty gap-expansion map so unchanged files keep stable memo inputs. */
+const EMPTY_SHOWN = Object.freeze({});
 
 /** The highlighted HTML of each line of a file's hunks, by line object: each side of a hunk colored as one run. */
 function highlightHunks(file, lang) {
@@ -435,6 +437,8 @@ function DiffFile({
     path = "",
     version = "",
     expand = false,
+    shown: controlledShown = null,
+    onShown = null,
     head = true,
     tools = null,
     viewed = null,
@@ -452,8 +456,15 @@ function DiffFile({
     const lang = langOf(file.path);
     const size = file.added + file.removed;
     const [force, setForce] = useState(false);
-    const [shown, setShown] = useState({});
+    const [localShown, setLocalShown] = useState(EMPTY_SHOWN);
+    const onShownRef = useRef(onShown);
     const anchor = useRef(null);
+
+    onShownRef.current = onShown;
+
+    const shown = controlledShown ?? localShown;
+    const setShown = (update) =>
+        onShownRef.current ? onShownRef.current(update) : setLocalShown(update);
     const drawn =
         open && !loading && !file.binary && file.hunks.length > 0 && (size <= BIG_DIFF || force);
     const colored = useMemo(
@@ -464,7 +475,11 @@ function DiffFile({
     const marks = useMemo(() => wordMarks(rowsByHunk.flat()), [rowsByHunk]);
 
     // Another version of the diff has other gaps: what was shown of the old ones does not apply.
-    useEffect(() => setShown({}), [file]);
+    useEffect(() => {
+        if (!onShownRef.current) {
+            setLocalShown(EMPTY_SHOWN);
+        }
+    }, [file]);
     // A diff cut short cannot say where its last hunk ends, so the lines after it are not known either.
     const canExpand =
         expand && path !== "" && file.hunks.length > 0 && !wholeFile(file) && !file.truncated;
@@ -1203,6 +1218,8 @@ function ReviewFile({
     open,
     current,
     viewedAs,
+    expanded = null,
+    onExpand = null,
     onToggle,
     onViewed,
     onLoaded,
@@ -1347,6 +1364,8 @@ function ReviewFile({
             file=${shown}
             path=${`${root}/${file.path}`}
             version=${file.version ?? ""}
+            shown=${expanded?.key === key ? expanded.shown : EMPTY_SHOWN}
+            onShown=${onExpand ? (update) => onExpand(file.path, key, update) : null}
             onReflow=${() => onReflow(file.path, ref.current)}
             loading=${!entry}
             error=${error}
@@ -1423,12 +1442,14 @@ export function DiffReview({ active = true, autoFocus = false, covering = false 
 
     const refresh = () => {
         forgetDiffs(id);
+        setExpandedGaps({});
         // An answer equal to the one shown draws nothing, yet the diffs on screen have a new key to read again.
         load().finally(() => store.set({}));
     };
 
     const [viewed, setViewedState] = useState(() => readViewed(id));
     const [folded, setFolded] = useState({});
+    const [expandedGaps, setExpandedGaps] = useState({});
     const [filter, setFilter] = useState("");
     const [onlyPi, setOnlyPi] = useState(false);
     const [current, setCurrent] = useState(null);
@@ -1446,7 +1467,16 @@ export function DiffReview({ active = true, autoFocus = false, covering = false 
 
     useEffect(() => {
         setViewedState(readViewed(id));
+        setExpandedGaps({});
     }, [id]);
+
+    const expandGap = (path, key, update) =>
+        setExpandedGaps((all) => {
+            const before = all[path]?.key === key ? all[path].shown : EMPTY_SHOWN;
+            const next = typeof update === "function" ? update(before) : update;
+
+            return { ...all, [path]: { key, shown: next } };
+        });
     // Keys reach the review when someone asks for it (its tab picked, the tile opened on it, the sheet), away from touch
     // screens: not on a reload, nor on a phone, where it would only move the page.
     const ask = store.state.filesAsk;
@@ -1936,6 +1966,8 @@ export function DiffReview({ active = true, autoFocus = false, covering = false 
                             open=${!folded[file.path]}
                             current=${current === file.path}
                             viewedAs=${viewed[file.path]}
+                            expanded=${expandedGaps[file.path]}
+                            onExpand=${expandGap}
                             onReflow=${reflow}
                             onToggle=${() => {
                                 if (isViewed(file)) {
