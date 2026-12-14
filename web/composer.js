@@ -122,9 +122,31 @@ const OPTION_LABELS = { history: "Sent before", file: "Files", slash: "Slash com
 
 /** Float over the conversation when there is room. A short keyboard, a queue or a
  * waiting approval keeps its share of the pane: the list fits in the editor instead. */
-function Options({ kind, list, showPick, children }) {
+function Options({ kind, pick, count, children }) {
     const [shown, leaving] = usePresence(kind, 140);
     const rows = useRef(null);
+    const list = useRef(null);
+
+    // Scroll only the list. During rotation, scrollIntoView can also move the short pane and
+    // leave Send behind the rail after the keyboard settles.
+    const showPick = () => {
+        const menu = list.current;
+        const option = menu && !menu.inert && menu.querySelector(".command.on");
+
+        if (!option) {
+            return;
+        }
+
+        const row = option.getBoundingClientRect();
+        const top = menu.getBoundingClientRect().top + menu.clientTop;
+        const bottom = top + menu.clientHeight;
+
+        if (row.top < top) {
+            menu.scrollTop += row.top - top;
+        } else if (row.bottom > bottom) {
+            menu.scrollTop += row.bottom - bottom;
+        }
+    };
 
     if (!leaving) {
         rows.current = kind ? children : null;
@@ -162,26 +184,27 @@ function Options({ kind, list, showPick, children }) {
             menu.style.setProperty("--options-room", floating ? `${room}px` : "");
         };
 
+        // An approval, rotation or keyboard can shrink the list without resizing the input.
         const observer = new ResizeObserver(place);
+        const selection = new ResizeObserver(showPick);
 
         place();
+        selection.observe(menu);
         observer.observe(pane);
         observer.observe(chat);
         observer.observe(editor);
         observer.observe(dock);
-        // An approval can take a floating list down to one row without resizing the pane.
-        const approval = new MutationObserver(() => {
-            place();
-            showPick();
-        });
+        const approval = new MutationObserver(place);
 
         approval.observe(chat, { attributes: true, attributeFilter: ["data-approval"] });
 
         return () => {
             observer.disconnect();
             approval.disconnect();
+            selection.disconnect();
         };
     }, [kind]);
+    useLayoutEffect(showPick, [pick, count, kind]);
 
     return (
         shown &&
@@ -392,28 +415,6 @@ export function Composer({ focusOnOpen = true }) {
     const boxText = searchQuery ?? text;
     const [inlineFiles, setInlineFiles] = useState(() => localStorage.getItem(INLINE_KEY) === "1");
     const box = useRef(null);
-    const list = useRef(null);
-
-    // Scroll only the list. During rotation, scrollIntoView can also move the short pane and
-    // leave Send behind the rail after the keyboard settles.
-    const showPick = () => {
-        const menu = list.current;
-        const option = menu && !menu.inert && menu.querySelector(".command.on");
-
-        if (!option) {
-            return;
-        }
-
-        const row = option.getBoundingClientRect();
-        const top = menu.getBoundingClientRect().top + menu.clientTop;
-        const bottom = top + menu.clientHeight;
-
-        if (row.top < top) {
-            menu.scrollTop += row.top - top;
-        } else if (row.bottom > bottom) {
-            menu.scrollTop += row.bottom - bottom;
-        }
-    };
 
     // While the box makes an edit of its own (`rewrite`), its `beforeinput` is not checked again.
     const rewriting = useRef(false);
@@ -474,13 +475,7 @@ export function Composer({ focusOnOpen = true }) {
 
             if (element.clientWidth !== width) {
                 width = element.clientWidth;
-                requestAnimationFrame(() => {
-                    fitBox(box.current);
-
-                    if (coarse && document.activeElement === box.current) {
-                        showPick();
-                    }
-                });
+                requestAnimationFrame(() => fitBox(box.current));
             }
         });
 
@@ -491,8 +486,6 @@ export function Composer({ focusOnOpen = true }) {
         let paneHeight = 0;
         let editorWidth = 0;
         const room = new ResizeObserver((entries) => {
-            const previous = paneHeight;
-
             for (const { target, contentRect } of entries) {
                 if (target.matches(".pane")) {
                     paneHeight = contentRect.height;
@@ -507,11 +500,6 @@ export function Composer({ focusOnOpen = true }) {
             // On a short screen keep at least a column of 180px for files and the rest for the quote.
             edit?.toggleAttribute("data-tight", paneHeight < 380);
             edit?.toggleAttribute("data-side-extras", paneHeight < 380 && editorWidth >= 460);
-
-            // A shorter list can lose the active option even if the text field stays as wide.
-            if (paneHeight < previous && list.current && document.activeElement === box.current) {
-                requestAnimationFrame(showPick);
-            }
         });
 
         return (element) => {
@@ -1006,8 +994,6 @@ export function Composer({ focusOnOpen = true }) {
             setHiddenMention(null);
         }
     }, [typed === null]);
-    // Arrowing through a long list keeps the highlighted one in view.
-    useLayoutEffect(showPick, [pick, optionCount, optionKind]);
 
     const focusEnd = () =>
         requestAnimationFrame(() => {
@@ -2219,7 +2205,7 @@ export function Composer({ focusOnOpen = true }) {
                     class=${`composer-edit ${released ? "released" : ""}`}
                     style=${reserve ? { height: `${release.height}px` } : undefined}
                 >
-                <${Options} kind=${optionKind} list=${list} showPick=${showPick}>
+                <${Options} kind=${optionKind} pick=${pick} count=${optionCount}>
                     ${
                         optionKind === "history" &&
                         html`

@@ -595,39 +595,48 @@ function anchorOf(scroller, column, bottom) {
         return null;
     }
 
-    const offset = column.offsetTop - column.getBoundingClientRect().top - scroller.scrollTop;
-    const at = (y) => y + offset;
     const rows = column.children;
+    const top = scroller.scrollTop;
 
     if (bottom) {
-        const last = [...rows].findLast((row) => !passing(row));
+        const row = [...rows].findLast((each) => !passing(each) && each.offsetHeight);
 
-        // The rows there were, too: if the draw replaces the last one, what is new is what was not there.
-        return last
-            ? { row: last, bottom, at: at(last.getBoundingClientRect().bottom), had: new Set(rows) }
+        // If the draw replaces the last row, measure what was not there before.
+        return row
+            ? {
+                  row,
+                  bottom,
+                  at: layoutTop(row, scroller) + row.offsetHeight - top,
+                  had: new Set(rows),
+              }
             : null;
     }
 
-    // Earlier pages can leave hundreds of rows above the reader. Search their ordered edges
-    // instead of measuring every previous row on each scroll.
+    // Search layout edges, not painted ones: an opening step can overlap the next reply.
+    // A zero-height marker has a position, but a row hidden with display:none does not.
     let low = 0;
     let high = rows.length;
 
     while (low < high) {
         const mid = Math.floor((low + high) / 2);
+        let i = mid;
 
-        if (at(rows[mid].getBoundingClientRect().bottom) > 1) {
+        while (i < high && !rows[i].offsetParent) {
+            i++;
+        }
+
+        if (i === high || layoutTop(rows[i], scroller) + rows[i].offsetHeight > top + 1) {
             high = mid;
         } else {
-            low = mid + 1;
+            low = i + 1;
         }
     }
 
     for (let i = low; i < rows.length; i++) {
         const row = rows[i];
 
-        if (!passing(row)) {
-            return { row, bottom, at: at(row.getBoundingClientRect().top) };
+        if (row.offsetHeight && !passing(row)) {
+            return { row, bottom, at: layoutTop(row, scroller) - top };
         }
     }
 
@@ -652,20 +661,6 @@ function addedBelow(column, anchor) {
     }
 
     return height;
-}
-
-/** The same row's place now, as `anchorOf` measured it, or null when it is gone. */
-function placeOf(scroller, column, anchor) {
-    if (!anchor.row.isConnected) {
-        return null;
-    }
-
-    const box = column.getBoundingClientRect();
-    const row = anchor.row.getBoundingClientRect();
-
-    return (
-        column.offsetTop + ((anchor.bottom ? row.bottom : row.top) - box.top) - scroller.scrollTop
-    );
 }
 
 // A bar opening above the draft shortens the scroller by exactly the space it takes.
@@ -959,9 +954,7 @@ export function Transcript({ jumpSlot }) {
 
         if ((store.state.transcriptPlace?.keep ?? null) !== keepNow) {
             const top = keepNow === null ? null : anchorOf(element, column.current, false);
-            const row = top?.row.id
-                ? { id: top.row.id, at: layoutTop(top.row, element) - element.scrollTop }
-                : null;
+            const row = top?.row.id ? { id: top.row.id, at: top.at } : null;
 
             store.note({ transcriptPlace: keepNow === null ? null : { keep: keepNow, row } });
         }
@@ -1222,28 +1215,26 @@ export function Transcript({ jumpSlot }) {
             return;
         }
 
-        const placed = placeOf(element, column.current, before);
-
-        if (placed === null && !before.bottom) {
-            return;
-        }
-
-        // The row measured from was drawn again (or folded away): the glide goes by what came below, from where the end
-        // of the column was. It also goes by that when the row is still there and rows came after it, which a bottom
-        // anchor's own edge does not include. Without this a catch-up jumped there in one frame.
-        const now =
-            placed === null || (before.bottom && addedBelow(column.current, before) > 0)
-                ? before.at - addedBelow(column.current, before)
-                : placed;
+        const { row } = before;
 
         if (!before.bottom) {
-            // A browser that keeps the row in place by itself (scroll anchoring) has: then this moves nothing.
-            if (!stick.current && Math.abs(now - before.at) >= 1) {
-                element.scrollTop += now - before.at;
+            if (!stick.current && row.isConnected) {
+                const top = layoutTop(row, element) - before.at;
+
+                if (Math.abs(top - element.scrollTop) >= 1) {
+                    element.scrollTop = top;
+                }
             }
 
             return;
         }
+
+        // If the old row folded away or new rows followed it, glide by what was added below.
+        const added = addedBelow(column.current, before);
+        const now =
+            added || !row.isConnected
+                ? before.at - added
+                : layoutTop(row, element) + row.offsetHeight - element.scrollTop;
 
         // Up from where it was, by what came below it: the column starts that far down, and glides up into place. What
         // a glide still running had left to go goes on with this one.

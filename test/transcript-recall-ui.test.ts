@@ -1221,3 +1221,36 @@ test(
         assertNoPageErrors("recall chip jump past unloaded active rows");
     },
 );
+
+test("showing an earlier prompt keeps its reply in place with reduced motion", real, async () => {
+    const id = await newSession(app);
+
+    // An odd number of rows puts a reply first in the 60-row window.
+    const ids = await appendTurns(app, id, fillerTurns(181, "inspection"));
+    const first = `#entry-${String(ids.at(-60))}`;
+
+    await page.setViewport({ ...MOBILE_VIEWPORT, width: 320 });
+    await page.navigate(`${base}/s/${String(id)}`);
+    assert.ok(await page.waitFor({ selector: `.transcript > .divider + ${first}` }));
+    const before = await inPage<number>(`
+        (await import("/theme.js")).setPrefs({ motion: "reduced" });
+        const frame = () => new Promise(requestAnimationFrame);
+        const reply = document.querySelector(".transcript > .divider + .reply");
+        document.querySelector(".scroller").scrollTop = 0;
+        await document.fonts.ready;
+        await frame();
+        await frame();
+        const before = reply.getBoundingClientRect().top;
+        reply.previousElementSibling.querySelector("button").click();
+        return JSON.stringify(before);
+    `);
+
+    assert.ok(await page.waitFor({ selector: `.user-row + ${first}` }));
+    const after = await inPage<number>(`
+        await new Promise(requestAnimationFrame);
+        await new Promise(requestAnimationFrame);
+        return JSON.stringify(document.querySelector("${first}").getBoundingClientRect().top);
+    `);
+
+    assert.ok(Math.abs(after - before) <= 1, `the first reply moved ${after - before}px`);
+});

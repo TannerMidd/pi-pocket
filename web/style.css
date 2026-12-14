@@ -2094,6 +2094,12 @@ button.pop-menu-row.on[data-touch-press] {
     animation: rise-in 0.36s var(--ease-out);
 }
 
+/* Prepending a prompt can change the first reply's margin. Even the reduced 1ms transition
+ * would apply that spacing after the reader's place was restored. */
+:root[data-motion="reduced"] :is(.transcript, .history) > :is(.reply, .activity) {
+    transition-property: none;
+}
+
 /* Turns stand apart: 10px more before each message or report (less at a tighter density). */
 .transcript > .user-row:not(:first-child) {
     margin-top: calc(10px * var(--space-y));
