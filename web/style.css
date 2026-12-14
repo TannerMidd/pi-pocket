@@ -2313,8 +2313,8 @@ button.pop-menu-row.on[data-touch-press] {
 
 .prompt-author {
     overflow-wrap: anywhere;
-    font-size: 13px;
-    font-weight: 600;
+    font-size: 13.5px;
+    font-weight: 650;
     color: var(--text);
 }
 
@@ -2325,9 +2325,14 @@ button.pop-menu-row.on[data-touch-press] {
     font-variant-numeric: tabular-nums;
 }
 
-@container (width < 600px) {
-    .prompt-author + .prompt-time:last-child {
-        margin-inline-start: auto;
+.prompt-author + .prompt-time:last-child {
+    margin-inline-start: auto;
+}
+
+@container (min-width: 600px) {
+    /* A stable byline for short questions, wrapped questions and other people's messages. */
+    :root[data-theme="pocket"] .prompt.single-line > .prompt-head {
+        width: calc(100% + 30px);
     }
 }
 
@@ -2899,7 +2904,17 @@ button.pop-menu-row.on[data-touch-press] {
 .reply > .md {
     display: flex;
     flex-direction: column;
-    gap: calc(12px * var(--space-y));
+    gap: calc(14px * var(--space-y));
+    font-size: 1.067em;
+}
+
+.reply > .md:first-child > p:first-child,
+.reply > .md:first-child > .md-part:first-child > p:first-child {
+    color: var(--text);
+}
+
+.activity + .reply {
+    padding-block-start: calc(6px * var(--space-y));
 }
 
 .reply > .md > *,
@@ -2948,7 +2963,7 @@ button.pop-menu-row.on[data-touch-press] {
     text-wrap: pretty;
 }
 
-@media (min-width: 960px) and (pointer: fine) and (hover: hover) {
+@media (min-width: 960px) {
     :root[data-theme="pocket"][data-width="comfortable"]
         .transcript
         :is(.reply > .md, .reply > .md > .md-part, .acard-body > .md)
@@ -3327,8 +3342,17 @@ button.pop-menu-row.on[data-touch-press] {
     line-height: 1.6;
 }
 
-.answer-actions > .reaction + :not(.reaction) {
-    margin-inline-start: 6px;
+.answer-reactions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: inherit;
+    margin-inline-end: 6px;
+}
+
+@container (width < 480px) {
+    .answer-reactions {
+        flex-basis: 100%;
+    }
 }
 
 .reply > .answer-actions:not(:first-child) {
@@ -3336,7 +3360,7 @@ button.pop-menu-row.on[data-touch-press] {
 }
 
 .answer-actions > time {
-    margin-inline-end: 4px;
+    margin-inline-end: 8px;
 }
 
 .reaction {
@@ -3390,13 +3414,24 @@ button.pop-menu-row.on[data-touch-press] {
         background-color var(--t-hover) var(--ease-out);
 }
 
-.answer-actions > button.answer-pin[aria-pressed="true"] {
-    color: var(--body);
-    font-weight: 600;
+.answer-actions > .answer-pin[aria-pressed="true"],
+.answer-actions .reaction.add[aria-expanded="true"] {
+    color: var(--accent);
+}
+
+.answer-pin[aria-pressed="true"] .icon {
+    fill: currentColor;
 }
 
 .answer-actions button:focus-visible {
+    color: var(--text);
+    background: var(--hover);
     outline-offset: -2px;
+}
+
+.answer-actions > button.answer-tool.answer-copy {
+    min-width: 6.25em;
+    gap: 6px;
 }
 
 @media (hover: hover) {
@@ -3407,8 +3442,19 @@ button.pop-menu-row.on[data-touch-press] {
     }
 }
 
-.answer-actions .answer-mouse {
-    display: none;
+.answer-actions > button[data-copied] {
+    color: var(--ok);
+}
+
+@container (width < 380px) {
+    .answer-more > span {
+        display: none;
+    }
+}
+
+.answer-actions button:is(:disabled, [aria-disabled="true"]) {
+    opacity: 0.5;
+    background: none;
 }
 
 .reaction-host {
@@ -3488,13 +3534,13 @@ button.pop-menu-row.on[data-touch-press] {
         min-height: 44px;
     }
 
-    .answer-actions > .reaction {
+    .answer-reactions > .reaction {
         position: relative;
         min-width: 44px;
         margin-inline-end: 4px;
     }
 
-    .answer-actions > .reaction::after {
+    .answer-reactions > .reaction::after {
         content: "";
         position: absolute;
         inset: -10px 0;
@@ -3520,108 +3566,28 @@ button.pop-menu-row.on[data-touch-press] {
     }
 }
 
-/* Leave room for Pinned so that Copy and More stay put when the pin changes. */
-.answer-actions > button.answer-pin {
-    min-width: 6em;
-}
-
-/* Keep a 12-hour time and all five controls on one row at 320px, including Pinned. */
+/* Keep all five actions in reach, even beside a 12-hour clock on a 320px phone. */
 @container (width < 360px) {
     .answer-actions > time {
         margin-inline-end: 0;
     }
 
-    .answer-actions > button.answer-tool {
-        padding-inline: 3px;
+    .answer-actions > button.answer-tool.answer-copy {
+        min-width: 44px;
+        justify-content: center;
     }
 
-    .answer-actions > button.answer-pin {
-        min-width: 4em;
-    }
-
-    .answer-actions > .answer-pin .icon {
-        display: none;
+    .answer-copy > span {
+        position: absolute;
+        clip-path: inset(50%);
     }
 }
 
 @media (hover: hover) and (pointer: fine) and (not (any-pointer: coarse)) {
-    .answer-actions .answer-mouse {
-        display: inline;
-    }
-
-    .answer-actions .answer-caption {
-        display: none;
-    }
-
-    .answer-actions > button.answer-pin {
-        min-width: 30px;
-    }
-
-    .answer-actions > .answer-pin .icon {
-        display: block;
-        width: 18px;
-        height: 18px;
-    }
-
-    .answer-actions > button.answer-copy {
-        gap: 6px;
-    }
-
-    @container (min-width: 452px) {
-        .answer-actions > button.answer-tool > .answer-caption {
-            display: inline;
-        }
-
-        .answer-actions > button.answer-pin {
-            min-width: 6.5em;
-            justify-content: flex-start;
-        }
-    }
-
-    @container (452px <= width < 520px) {
-        .answer-actions > button.answer-tool > .answer-mouse.icon {
-            display: none;
-        }
-    }
-
-    @container (320px <= width < 400px) {
-        .answer-actions .answer-copy .icon {
-            display: none;
-        }
-    }
-
-    @container (width < 320px) {
-        .answer-actions .answer-copy > span {
-            display: none;
-        }
-
-        .answer-actions > button.answer-tool,
-        .answer-actions .reaction.add {
-            min-width: 24px;
-            padding-inline: 3px;
-        }
-    }
-
     .reply:not(:hover, :focus-within)
         > .answer-actions:not(.latest, .picking)
         :is(button.answer-tool, .reaction.add):not(.ext-reply-action, [aria-pressed="true"]) {
         color: var(--muted);
-    }
-
-    .answer-actions > button.answer-pin[aria-pressed="true"]:not(:hover),
-    .answer-actions .reaction.add[aria-expanded="true"]:not(:hover) {
-        background: var(--accent-soft);
-        color: var(--accent);
-    }
-
-    .answer-pin[aria-pressed="true"] .icon {
-        color: var(--accent);
-        fill: currentColor;
-    }
-
-    .answer-actions button:is(:disabled, [aria-disabled="true"]) {
-        opacity: 0.5;
-        background: none;
     }
 }
 
@@ -3697,7 +3663,7 @@ button.pop-menu-row.on[data-touch-press] {
 .activity-head {
     display: flex;
     align-items: center;
-    gap: 16px;
+    gap: 10px;
     width: 100%;
     /* 40px, 35px, and 30px; a thumb's 34px at least on a touch screen. */
     min-height: calc(22px + 18px * var(--space-y));
@@ -3750,6 +3716,54 @@ button.pop-menu-row.on[data-touch-press] {
     text-overflow: ellipsis;
 }
 
+.activity-summary.edit-summary {
+    display: flex;
+    gap: 8px;
+    align-items: baseline;
+}
+
+.edit-path {
+    text-align: left;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    color: var(--text);
+    font: 500 13px var(--mono);
+}
+
+.single-edit .timeline {
+    padding: 0;
+}
+
+.single-edit .timeline::before {
+    content: none;
+}
+
+.single-edit .step-body {
+    margin: 0 14px 10px;
+}
+
+.single-edit .step-toolbar {
+    min-height: 36px;
+    margin: 0;
+}
+
+.step-toolbar .tool-open {
+    align-self: center;
+}
+
+@media (any-pointer: coarse) {
+    .single-edit .activity-head,
+    .step-toolbar button.link.small {
+        min-height: 44px;
+    }
+}
+
+@container (width < 520px) {
+    .single-edit .step-body > .dv-block {
+        margin-inline: -10px;
+    }
+}
+
 .activity-failed {
     flex: none;
     padding: 1px 7px;
@@ -3782,8 +3796,17 @@ button.pop-menu-row.on[data-touch-press] {
     padding: calc(10px * var(--space-y)) calc(12px * var(--space-x)) calc(12px * var(--space-y));
 }
 
-:is(.timeline, .activity-thought, .step-body).unrolling:not([data-arrived]) {
-    animation: work-in var(--t-fade) var(--ease-out);
+/* Local feedback even when a large disclosure cannot move the rows below it. */
+:root:not([data-motion="reduced"])
+    :is(.timeline, .activity-thought, .step-body).unrolling:not([data-arrived]) {
+    animation: detail-in var(--t-fade) var(--ease-out);
+}
+
+@keyframes detail-in {
+    from {
+        opacity: 0.45;
+        translate: 0 -4px;
+    }
 }
 
 /* Above a long group's newest steps: it shows the rest, from the rule's left. */

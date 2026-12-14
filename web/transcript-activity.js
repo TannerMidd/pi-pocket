@@ -1,6 +1,6 @@
 // What Pi did: its thinking and tool calls, a line each on a timeline, folded into groups that open. It hears which
 // answer a jump asked to see (`pocket:reveal`).
-import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { activityOpen } from "./activity-fold.js";
 import { agyRunOfCall, agyViewer, openAgyRun } from "./agy-links.js";
 import { noteRevealed } from "./entry-presentation.js";
@@ -562,6 +562,7 @@ function ThoughtStep({ block, streaming, words, arriving }) {
 
 /** One tool call on the timeline: what it did and how it went, and tapped, its input and output. */
 function ToolStep({
+    compact,
     arriving,
     call,
     result,
@@ -573,14 +574,16 @@ function ToolStep({
     busy,
     conversationId,
 }) {
-    const [open, setOpen] = useState(
+    const [expanded, setOpen] = useState(
         () =>
-            revealingCall.callId === call.id &&
-            Date.now() - revealingCall.at < 2000 &&
-            (revealingCall.entryId === null ||
-                entryId === undefined ||
-                revealingCall.entryId === entryId),
+            compact ||
+            (revealingCall.callId === call.id &&
+                Date.now() - revealingCall.at < 2000 &&
+                (revealingCall.entryId === null ||
+                    entryId === undefined ||
+                    revealingCall.entryId === entryId)),
     );
+    const open = compact || expanded;
     const unrolled = useRef(-Infinity);
     const [full, setFull] = useState(null);
     const outputRef = useRef(null);
@@ -696,9 +699,11 @@ function ToolStep({
             toolbar.push(
                 html`<button
                     class="link small tool-open"
+                    aria-label=${compact ? `Open file ${args.path}` : undefined}
+                    title=${args.path}
                     onClick=${() => openFile(`${args.path}${at}`)}
                 >
-                    Open ${args.path.split("/").pop()} →
+                    Open ${compact ? "file" : args.path.split("/").pop()} →
                 </button>`,
             );
         }
@@ -965,13 +970,15 @@ function ToolStep({
     const target = call.name === "team" ? teamTarget(args, details) : undefined;
     const subject = target ? [target, words.subject].filter(Boolean).join(" · ") : words.subject;
     // Counted from everything once it is loaded: a long write's lines, a long edit's whole diff.
-    const said = outcome({
-        call: full?.call ?? call,
-        result: full?.result ?? result,
-        details,
-        status,
-        approval,
-    });
+    const said =
+        !compact &&
+        outcome({
+            call: full?.call ?? call,
+            result: full?.result ?? result,
+            details,
+            status,
+            approval,
+        });
     const watch = call.name === "browser" && browserAvailable() && !store.state.browserOpen;
     // What a call made shows under its line, as on today's cards: what it returned as images, an artifact, the browser.
     // A lesson Pi saved, changed, or forgot: its state, and approving it where it happened.
@@ -994,14 +1001,9 @@ function ToolStep({
             : undefined;
     const extras = imagesUnder || artifact || watch || lesson || answers || agyRun;
 
-    return html`<div
-        class=${`step ${open ? "open" : ""} ${motion.current}`}
-        data-part="tool-call"
-        data-state=${CALL_STATES[status]}
-        data-status=${status}
-        data-call-id=${call.id}
-    >
-        <div class="step-line">
+    const line =
+        !compact &&
+        html`<div class="step-line">
             <button
                 class="step-head"
                 data-part="step-head"
@@ -1021,11 +1023,7 @@ function ToolStep({
                 ${
                     said &&
                     html`<span key=${status} class=${`step-meta ${said.tone}`}>
-                        ${
-                            said.counts
-                                ? html`<span class="ok">+${said.counts.added}</span>${" "}<span class="err">−${said.counts.removed}</span>`
-                                : said.text
-                        }
+                        ${said.counts ? html`<${ChangeCounts} counts=${said.counts} />` : said.text}
                     </span>`
                 }
             </button>
@@ -1039,7 +1037,16 @@ function ToolStep({
                     Open →
                 </button>`
             }
-        </div>
+        </div>`;
+
+    return html`<div
+        class=${`step ${open ? "open" : ""} ${motion.current}`}
+        data-part="tool-call"
+        data-state=${CALL_STATES[status]}
+        data-status=${status}
+        data-call-id=${call.id}
+    >
+        ${line}
         ${
             decision &&
             html`<div
@@ -1218,11 +1225,39 @@ function GroupTime({ id, start, end, live }) {
     return html`<span class=${`activity-time ${live ? "live" : ""}`}>${formatDuration(until - start)}</span>`;
 }
 
+function ChangeCounts({ counts }) {
+    return html`<span class="ok">+${counts.added}</span>${" "}<span class="err">−${counts.removed}</span>`;
+}
+
+// Only a complete, successful edit can use its group line as the step. Keep decisions,
+// failures, partial results and calls still in progress on the regular timeline.
+function singleEdit(call, result, decisions) {
+    if (
+        call?.name !== "edit" ||
+        typeof call.args?.path !== "string" ||
+        !call.args.path ||
+        call.partial ||
+        call.clipped ||
+        !result ||
+        result.partial ||
+        result.clipped ||
+        result.isError ||
+        result.images ||
+        decisionOf(decisions, call, result)
+    ) {
+        return null;
+    }
+
+    const diff = result.details?.diff;
+
+    return typeof diff === "string" && diff && !DIFF_CLIPPED.test(diff) ? diffCounts(diff) : null;
+}
+
 /**
  * Pi's thinking and tool calls between two of its words, as one line: what they did, and how long they took. It opens
  * into a timeline, a line per call, each drawn again only when what it shows changes. Open while it is live or in the
- * newest turn, closed before, unless opened or closed by hand. A command repeated on its approval card starts folded,
- * as does every group with Appearance's Keep activity folded.
+ * newest turn, closed before, unless opened or closed by hand. A single finished edit and a command repeated on its
+ * approval card start folded, as does every group with Appearance's Keep activity folded.
  */
 export function ActivityGroup({
     item,
@@ -1254,6 +1289,19 @@ export function ActivityGroup({
     }
 
     const all = item.before.length === 0 ? item.steps : [...item.before, ...item.steps];
+    const call = all.length === 1 && all[0].block.type === "toolCall" ? all[0].block : null;
+    const result = call && results.get(call.id);
+    const decisions = store.state.view.decisions;
+    const counts = useMemo(() => singleEdit(call, result, decisions), [call, result, decisions]);
+    // A result must not replace a live step while someone is using it.
+    const usingTimeline = useRef(false);
+    const compact = Boolean(counts && !usingTimeline.current && !live);
+    const keepTimeline =
+        call?.name === "edit" && !compact
+            ? () => {
+                  usingTimeline.current = true;
+              }
+            : undefined;
     const duplicate =
         all.length === 1 &&
         all[0].canRun &&
@@ -1291,7 +1339,7 @@ export function ActivityGroup({
         live,
         newest,
         words,
-        fold: prefs().foldActivity === true || initialWait.current !== null,
+        fold: compact || prefs().foldActivity === true || initialWait.current !== null,
     });
 
     // Calls that failed, said on the line too: folded, "edited 1" alone would read as done. A call someone denied did
@@ -1307,6 +1355,7 @@ export function ActivityGroup({
     };
 
     const failed = all.filter(isFailedStep).length;
+    const failedEdit = failed > 0 && call?.name === "edit" && typeof call.args?.path === "string";
     // The lessons Pi saved, changed, or forgot in the steps it draws, by step: folded, those that still wait show on or
     // under its line, as opened they show at their steps. `item.before`'s are in rows not shown, as opened.
     const lessonAt =
@@ -1396,7 +1445,7 @@ export function ActivityGroup({
     }, [anchors, callIds, id]);
 
     return html`<div
-        class=${`activity ${open ? "open" : ""} ${fresh ? "enter" : ""}`}
+        class=${`activity ${compact ? "single-edit" : ""} ${open ? "open" : ""} ${fresh ? "enter" : ""}`}
         data-part="activity"
         data-state=${open ? "open" : undefined}
     >
@@ -1424,9 +1473,17 @@ export function ActivityGroup({
             }}
         >
             <${Icon} name="chevron" size=${14} class="chev" part="activity-chevron" />
-            <span class="activity-summary">
-                ${duplicate ? "Pending command" : activitySummary(all, thinking, slots, approvals)}
-            </span>
+            ${
+                compact || failedEdit
+                    ? html`<span class="activity-summary edit-summary" title=${call.args.path}>
+                          ${failedEdit ? "Edit" : "Edited"}
+                          <span class="edit-path" dir="rtl"><bdi dir="ltr">${call.args.path}</bdi></span>
+                      </span>`
+                    : html`<span class="activity-summary">
+                          ${duplicate ? "Pending command" : activitySummary(all, thinking, slots, approvals)}
+                      </span>`
+            }
+            ${compact && html`<span class="step-meta"><${ChangeCounts} counts=${counts} /></span>`}
             ${failed > 0 && html`<span class="activity-failed">${failed} failed</span>`}
             ${
                 lessons.length > 0 &&
@@ -1457,6 +1514,8 @@ export function ActivityGroup({
             html`<div
                 class=${`timeline ${unrolling(unrolled)}`}
                 data-part="timeline"
+                onFocusIn=${keepTimeline}
+                onClick=${keepTimeline}
             >
                 ${
                     hidden > 0 &&
@@ -1515,6 +1574,7 @@ export function ActivityGroup({
                         deps=${[
                             block,
                             entry,
+                            compact,
                             canRun,
                             busy,
                             conversationId,
@@ -1522,6 +1582,7 @@ export function ActivityGroup({
                         ]}
                     >
                         <${ToolStep}
+                            compact=${compact}
                             arriving=${arriving}
                             call=${block}
                             result=${results.get(block.id)}
