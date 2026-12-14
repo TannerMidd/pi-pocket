@@ -20515,8 +20515,50 @@ button.ft-row:active {
 .ft-empty {
     align-items: center;
     justify-content: center;
-    gap: 0.4rem;
-    color: var(--faint);
+    padding: 16px;
+}
+
+.panel-prompt {
+    display: flex;
+    align-items: center;
+    text-align: left;
+    gap: 14px;
+    padding: 14px 16px;
+    max-width: 100%;
+    border-radius: var(--r-card);
+    border: 1px solid var(--hair);
+    color: var(--muted);
+    background: var(--panel);
+    font-size: 13px;
+    line-height: 1.5;
+    transition:
+        background var(--t-hover),
+        border-color var(--t-hover);
+}
+
+.panel-prompt strong {
+    display: block;
+    color: var(--text);
+    font-size: 15px;
+    font-weight: 600;
+}
+
+.panel-prompt .icon:first-child {
+    color: var(--accent);
+}
+
+.panel-prompt .icon:last-child {
+    margin-left: auto;
+    transition: translate var(--t-fade) var(--ease-out);
+}
+
+.panel-prompt:is(:hover, :focus-visible) {
+    background: var(--hover);
+    border-color: var(--accent);
+}
+
+.panel-prompt:is(:hover, :focus-visible) .icon:last-child {
+    translate: 3px;
 }
 
 /* The file viewer, in the tile and the sheet: a bar of what the file is and what can be done with it, then the file. */
@@ -20972,9 +21014,9 @@ button.ft-row:active {
     display: flex;
     flex-direction: column;
     align-items: stretch;
-    justify-content: center;
-    gap: 14px;
-    padding: 24px;
+    justify-content: safe center;
+    gap: 18px;
+    padding: 20px;
     overflow-y: auto;
     text-align: left;
     color: var(--muted);

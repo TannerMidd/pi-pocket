@@ -265,6 +265,15 @@
     padding-top: calc(env(safe-area-inset-top) + 10px);
 }
 
+/* A short folded rail needs room for the numbered sessions as well as Account. */
+@media (max-height: 520px) {
+    .places-rail.desktop-rail:has(.rail-tiles) {
+        --rail-place-height: 44px;
+        gap: 2px;
+        padding-block: calc(4px + env(safe-area-inset-top)) calc(4px + env(safe-area-inset-bottom));
+    }
+}
+
 /* Keep one pin reachable when the whole rail needs to scroll. */
 .desktop-rail .rail-pins {
     min-height: calc(var(--rail-place-height) + 8px * var(--space-y) + 1px);

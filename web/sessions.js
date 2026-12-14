@@ -1985,7 +1985,7 @@ const ROW_KEYS = [
     "extensionsRev",
 ];
 
-function AllSessions({ compact = false, explorer = null, canFind = false }) {
+function AllSessions({ compact = false, explorer = null, canFind = false, inert = false }) {
     const { sessions, sessionsLoaded, server, pinned } = store.state;
     const team = teamOf(sessions);
     const canStart = canSteer() && !scoped();
@@ -3506,6 +3506,7 @@ function AllSessions({ compact = false, explorer = null, canFind = false }) {
     return html`<div
         class=${`sessions ${explorer ? "family-explorer" : ""} ${compact ? "compact" : ""} ${tapping ? "tap-selecting" : ""}`}
         data-part="session-list"
+        inert=${inert}
     >
         ${
             explorer
@@ -4042,9 +4043,22 @@ function RailTiles() {
         setHidden((was) => (was.up === up && was.down === down ? was : { up, down }));
     });
 
-    useEffect(() => {
+    useLayoutEffect(() => {
         const box = items.current;
-        const sizes = new ResizeObserver(count);
+        const sizes = new ResizeObserver(() => {
+            // The counters cover the edges. Keep the selected number between them on short rails.
+            const tile = box.querySelector(".ws.active");
+
+            if (tile && box.scrollHeight > box.clientHeight) {
+                const top = tile.offsetTop - box.scrollTop;
+
+                if (top < 21 || top + tile.offsetHeight > box.clientHeight - 21) {
+                    box.scrollTop = tile.offsetTop - (box.clientHeight - tile.offsetHeight) / 2;
+                }
+            }
+
+            count();
+        });
 
         sizes.observe(box);
         box.addEventListener("scroll", count, { passive: true });
@@ -4053,14 +4067,9 @@ function RailTiles() {
             sizes.disconnect();
             box.removeEventListener("scroll", count);
         };
-    }, []);
+    }, [at]);
 
     useEffect(count, [order.length]);
-
-    useEffect(
-        () => items.current?.querySelector(".ws.active")?.scrollIntoView({ block: "nearest" }),
-        [at],
-    );
 
     const scroll = (dir) =>
         items.current?.scrollBy({

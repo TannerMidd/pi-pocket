@@ -706,6 +706,13 @@ function NotFound() {
     </main>`;
 }
 
+// Keep one list behind the folding edge. A reversal reveals the same rows and search field.
+function SidebarList({ folded, canFind }) {
+    const [shown, leaving] = usePresence(folded ? null : true, 240);
+
+    return shown && html`<${SessionList} inert=${leaving} canFind=${canFind} />`;
+}
+
 function App() {
     const state = store.state;
     const boardOver = useRef(null);
@@ -772,12 +779,12 @@ function App() {
                 html`<div class="sidebar-clip">
                         <${RailNav} folded=${rail} />
                         ${
-                            !rail &&
-                            (sidebarNav
+                            sidebarNav
                                 ? html`<${SidebarNavigation} />`
-                                : html`<${SessionList}
+                                : html`<${SidebarList}
+                                      folded=${rail}
                                       canFind=${!placed && !state.missing && Boolean(state.view.conversation)}
-                                  />`)
+                                  />`
                         }
                     </div>
                     ${!rail && html`<${ResizeHandle} />`}`
