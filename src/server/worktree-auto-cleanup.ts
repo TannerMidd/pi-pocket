@@ -1,5 +1,5 @@
 import { existsSync, lstatSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { basename, join, resolve } from "node:path";
+import { basename, join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { ConversationId } from "@earendil-works/pi-durable";
 import type { PocketApp } from "./app.ts";
@@ -965,18 +965,30 @@ export class WorktreeAutoCleanup {
     async #snapshotState(): Promise<{
         sessions: Record<string, SessionMeta>;
         deleted: Record<string, RemovedSession>;
-        pendingNames: Set<string>;
+        pendingPaths: Set<string>;
+        legacyPendingNames: Set<string>;
     }> {
         const [sessionsDoc, deletedDoc, pendingRecords] = await Promise.all([
             this.#app.harness.snapshot(SessionsDoc, context),
             this.#app.harness.snapshot(DeletedDoc, context),
             readPendingWorktreeRecords(this.#app.dataDir),
         ]);
+        const pendingPaths = new Set<string>();
+        const legacyPendingNames = new Set<string>();
+
+        for (const record of pendingRecords) {
+            if (record.canonicalPath !== undefined) {
+                pendingPaths.add(record.canonicalPath);
+            } else {
+                legacyPendingNames.add(record.name);
+            }
+        }
 
         return {
             sessions: sessionsDoc?.items ?? {},
             deleted: deletedDoc?.items ?? {},
-            pendingNames: new Set(pendingRecords.map((record) => record.name)),
+            pendingPaths,
+            legacyPendingNames,
         };
     }
 
@@ -1021,7 +1033,8 @@ export class WorktreeAutoCleanup {
         snapshot: {
             sessions: Record<string, SessionMeta>;
             deleted: Record<string, RemovedSession>;
-            pendingNames: Set<string>;
+            pendingPaths: Set<string>;
+            legacyPendingNames: Set<string>;
         },
         signal?: AbortSignal,
         options: {
@@ -1086,28 +1099,24 @@ export class WorktreeAutoCleanup {
         }
 
         const name = basename(worktree.path);
-        let root: string;
+        const rootState = app.managedStorage.worktreeRootState(worktree.path);
 
-        try {
-            root = app.managedStorage.root("worktrees");
-        } catch {
-            return { eligible: false, reason: "Managed worktrees root could not be verified." };
+        if (rootState === undefined) {
+            return { eligible: false, reason: "Worktree path is outside Pocket's managed folder." };
         }
 
-        if (
-            !name ||
-            name === "." ||
-            name === ".." ||
-            (resolve(app.dataDir, "worktrees", name) !== worktree.path &&
-                join(root, name) !== worktree.path)
-        ) {
-            return { eligible: false, reason: "Worktree path is outside Pocket's managed folder." };
+        if (rootState.state === "unavailable") {
+            return { eligible: false, reason: "Managed worktree root is currently unavailable." };
+        }
+
+        if (rootState.state !== "verified") {
+            return { eligible: false, reason: "Managed worktrees root could not be verified." };
         }
 
         let folder: string | undefined;
 
         try {
-            folder = app.managedStorage.folder("worktrees", name);
+            folder = app.managedStorage.worktreeFolder(worktree.path);
         } catch {
             return { eligible: false, reason: "Worktree folder identity could not be verified." };
         }
@@ -1117,6 +1126,7 @@ export class WorktreeAutoCleanup {
         }
 
         const canonicalFolder = canonicalOrResolved(folder);
+        const defaultRoot = join(app.managedStorage.canonicalDataDir, "worktrees");
 
         if (!Number.isFinite(meta.updatedAt) || meta.updatedAt <= 0) {
             return { eligible: false, reason: "Last activity time is unknown." };
@@ -1151,7 +1161,11 @@ export class WorktreeAutoCleanup {
             }
         }
 
-        if (snapshot.pendingNames.has(name) || hasPendingWorktreeFile(app.dataDir, name)) {
+        if (
+            snapshot.pendingPaths.has(canonicalFolder) ||
+            (rootState.kind === "data-dir" && snapshot.legacyPendingNames.has(name)) ||
+            hasPendingWorktreeFile(app.dataDir, folder, defaultRoot)
+        ) {
             return { eligible: false, reason: "Worktree creation record is still pending." };
         }
 
@@ -1427,9 +1441,9 @@ export class WorktreeAutoCleanup {
             throw new AutoCleanupSkipError("Session became active before removal.");
         }
 
-        const name = basename(expectedWorktree.path);
+        const defaultRoot = join(app.managedStorage.canonicalDataDir, "worktrees");
 
-        if (hasPendingWorktreeFile(app.dataDir, name)) {
+        if (hasPendingWorktreeFile(app.dataDir, expectedFolder, defaultRoot)) {
             throw new AutoCleanupSkipError("Worktree creation record appeared before removal.");
         }
 
@@ -1510,7 +1524,7 @@ export class WorktreeAutoCleanup {
             }
         }
 
-        const folder = app.managedStorage.folder("worktrees", name);
+        const folder = app.managedStorage.worktreeFolder(expectedWorktree.path);
 
         if (folder !== expectedFolder) {
             throw new AutoCleanupSkipError("Worktree folder changed before removal.");

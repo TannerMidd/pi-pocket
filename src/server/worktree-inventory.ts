@@ -1,6 +1,6 @@
 import { lstatSync, realpathSync } from "node:fs";
 import { lstat, opendir, stat } from "node:fs/promises";
-import { basename, dirname, join, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { ConversationId } from "@earendil-works/pi-durable";
 import type { PocketApp } from "./app.ts";
@@ -8,9 +8,11 @@ import { liveBackgroundTaskState } from "./background.ts";
 import { DeletedDoc, type RemovedSession, type SessionMeta, SessionsDoc } from "./docs.ts";
 import { describe } from "./errors.ts";
 import { git } from "./git.ts";
+import type { ManagedWorktreeRootStatus } from "./managed-storage.ts";
 import { openNoFollow } from "./no-follow.ts";
 import { workspaceScheme } from "./paths.ts";
 import { isEnvFile } from "./secrets.ts";
+import { pendingWorktreeStem, WORKTREE_ROOT_MARKER } from "./worktree-storage.ts";
 import { inWorktree, type Worktree } from "./worktrees.ts";
 
 const context = BACKGROUND_CONTEXT;
@@ -144,10 +146,15 @@ export type WorktreeInventorySummary = {
     liveBranchCount: number;
 };
 
+export type WorktreeInventoryRootSummary = ManagedWorktreeRootStatus & {
+    folderCount: number;
+};
+
 export type WorktreeInventory = {
     scannedAt: number;
     rootPath: string;
     rootError?: string;
+    roots?: WorktreeInventoryRootSummary[];
     folders: WorktreeFolderEntry[];
     staleRegistrations: StaleGitWorktreeEntry[];
     branches: RetainedBranchEntry[];
@@ -160,6 +167,7 @@ export type WorktreeInventory = {
 export type PendingWorktreeRecord = {
     fileName: string;
     name: string;
+    canonicalPath?: string;
     worktree?: Partial<Worktree>;
 };
 
@@ -620,16 +628,39 @@ export async function inspectWorktreeGitStatus(
     return { state, hasIgnored, hasIgnoredEnv, hasUntracked, hasTrackedChanges };
 }
 
-export function hasPendingWorktreeFile(dataDir: string, name: string): boolean {
-    if (name === "" || name === "." || name === ".." || basename(name) !== name) {
-        return true;
+export function hasPendingWorktreeFile(
+    dataDir: string,
+    worktreePathOrName: string,
+    defaultWorktreesRoot?: string,
+): boolean {
+    let stem: string;
+
+    if (isAbsolute(worktreePathOrName) && defaultWorktreesRoot !== undefined) {
+        const name = basename(worktreePathOrName);
+
+        if (name === "" || name === "." || name === "..") {
+            return true;
+        }
+
+        stem = pendingWorktreeStem(worktreePathOrName, defaultWorktreesRoot);
+    } else {
+        if (
+            worktreePathOrName === "" ||
+            worktreePathOrName === "." ||
+            worktreePathOrName === ".." ||
+            basename(worktreePathOrName) !== worktreePathOrName
+        ) {
+            return true;
+        }
+
+        stem = worktreePathOrName;
     }
 
     const folder = join(dataDir, "worktree-pending");
 
     return (
-        lstatSync(join(folder, `${name}.json`), { throwIfNoEntry: false }) !== undefined ||
-        lstatSync(join(folder, `.${name}.tmp`), { throwIfNoEntry: false }) !== undefined
+        lstatSync(join(folder, `${stem}.json`), { throwIfNoEntry: false }) !== undefined ||
+        lstatSync(join(folder, `.${stem}.tmp`), { throwIfNoEntry: false }) !== undefined
     );
 }
 
@@ -709,8 +740,17 @@ export async function readPendingWorktreeRecords(
                     sanitized.path !== undefined && basename(sanitized.path) !== ""
                         ? basename(sanitized.path)
                         : fallbackName;
+                const canonicalPath =
+                    sanitized.path !== undefined && isAbsolute(sanitized.path)
+                        ? canonicalOrResolved(sanitized.path)
+                        : undefined;
 
-                records.push({ fileName: entry.name, name, worktree: sanitized });
+                records.push({
+                    fileName: entry.name,
+                    name,
+                    ...(canonicalPath === undefined ? {} : { canonicalPath }),
+                    worktree: sanitized,
+                });
             } catch {
                 records.push({ fileName: entry.name, name: fallbackName });
             } finally {
@@ -950,15 +990,22 @@ export async function scanWorktreeInventory(
         timedOut: false,
     };
 
-    let rootPath = join(app.managedStorage.canonicalDataDir, "worktrees");
+    const managedRoots = app.managedStorage.worktreeRoots();
+    const defaultRoot = managedRoots[0]!;
+    const rootPath = defaultRoot.path;
     let rootError: string | undefined;
 
-    try {
-        rootPath = app.managedStorage.root("worktrees");
-    } catch (error) {
-        rootError = `Managed worktrees folder could not be verified: ${describe(error)}`;
+    if (defaultRoot.state !== "verified") {
+        rootError = `Managed worktrees folder could not be verified: ${defaultRoot.reason ?? "unavailable"}`;
         addError(rootError);
     }
+
+    const allRootPaths = app.managedStorage.worktreeRootPaths();
+    const unavailableRootPaths = managedRoots
+        .filter((r) => r.state === "unavailable")
+        .map((r) => r.path);
+    const isUnderAnyManagedRoot = (candidate: string) =>
+        allRootPaths.some((root) => candidate === root || isPathInside(root, candidate));
 
     const [sessionsDoc, deletedDoc, pendingRecords] = await Promise.all([
         app.harness.snapshot(SessionsDoc, context),
@@ -973,10 +1020,15 @@ export async function scanWorktreeInventory(
     const sessionsByBranch = new Map<string, { id: number; meta: SessionMeta }[]>();
     const deletedByCanonical = new Map<string, { id: number; record: RemovedSession }>();
     const deletedByBranch = new Map<string, { id: number; record: RemovedSession }[]>();
-    const pendingByName = new Map<string, PendingWorktreeRecord>();
+    const pendingByCanonical = new Map<string, PendingWorktreeRecord>();
+    const legacyPendingByName = new Map<string, PendingWorktreeRecord>();
 
     for (const record of pendingRecords) {
-        pendingByName.set(record.name, record);
+        if (record.canonicalPath !== undefined) {
+            pendingByCanonical.set(record.canonicalPath, record);
+        } else {
+            legacyPendingByName.set(record.name, record);
+        }
     }
 
     // Collect known local repository candidate paths strictly from Pocket's own records.
@@ -993,8 +1045,8 @@ export async function scanWorktreeInventory(
 
         const resolved = canonicalOrResolved(candidate);
 
-        // Never treat folders inside `<dataDir>/worktrees/` as known source repos to scan.
-        if (resolved === rootPath || isPathInside(rootPath, resolved)) {
+        // Never treat folders inside any managed worktrees root as known source repos to scan.
+        if (isUnderAnyManagedRoot(resolved)) {
             return;
         }
 
@@ -1072,10 +1124,8 @@ export async function scanWorktreeInventory(
         if (
             resolved === undefined ||
             seenCommonDirs.has(resolved.commonDir) ||
-            resolved.commonDir === rootPath ||
-            isPathInside(rootPath, resolved.commonDir) ||
-            resolved.repoPath === rootPath ||
-            isPathInside(rootPath, resolved.repoPath)
+            isUnderAnyManagedRoot(resolved.commonDir) ||
+            isUnderAnyManagedRoot(resolved.repoPath)
         ) {
             continue;
         }
@@ -1152,263 +1202,262 @@ export async function scanWorktreeInventory(
 
     const folders: WorktreeFolderEntry[] = [];
     const seenSessionWorktreePaths = new Set<string>();
+    const rootSummaries: WorktreeInventoryRootSummary[] = [];
+    let totalScannedEntries = 0;
 
-    if (rootError === undefined) {
+    for (const managedRoot of managedRoots) {
+        const beforeCount = folders.length;
+
+        if (managedRoot.state !== "verified") {
+            if (managedRoot.kind !== "data-dir") {
+                addError(
+                    `Managed worktree root ${managedRoot.path} is ${managedRoot.state}: ${managedRoot.reason ?? "not accessible"}`,
+                );
+            }
+
+            rootSummaries.push({ ...managedRoot, folderCount: 0 });
+            continue;
+        }
+
         let dir;
 
         try {
-            dir = await opendir(rootPath);
+            dir = await opendir(managedRoot.path);
         } catch (error) {
-            addError(`Could not list ${rootPath}: ${describe(error)}`);
+            addError(`Could not list ${managedRoot.path}: ${describe(error)}`);
+            rootSummaries.push({ ...managedRoot, folderCount: 0 });
+            continue;
         }
 
-        if (dir !== undefined) {
-            let entryCount = 0;
+        try {
+            for await (const dirent of dir) {
+                if (signal?.aborted || Date.now() > deadline) {
+                    limits.timedOut = true;
+                    break;
+                }
 
-            try {
-                for await (const dirent of dir) {
-                    if (signal?.aborted || Date.now() > deadline) {
-                        limits.timedOut = true;
-                        break;
-                    }
+                const name = dirent.name;
+                const fullPath = join(managedRoot.path, name);
+                const stat = await lstat(fullPath).catch(() => undefined);
 
-                    if (entryCount >= INVENTORY_LIMITS.maxEntries) {
-                        limits.truncatedEntries = true;
-                        break;
-                    }
+                if (stat === undefined) {
+                    addError(`Could not stat ${fullPath}.`);
+                    continue;
+                }
 
-                    entryCount++;
-                    const name = dirent.name;
-                    const fullPath = join(rootPath, name);
-                    const stat = await lstat(fullPath).catch(() => undefined);
+                // Pocket's own marker inside an external root is internal metadata, not an orphan folder.
+                if (
+                    managedRoot.kind !== "data-dir" &&
+                    name === WORKTREE_ROOT_MARKER &&
+                    !stat.isSymbolicLink() &&
+                    stat.isFile()
+                ) {
+                    continue;
+                }
 
-                    if (stat === undefined) {
-                        addError(`Could not stat ${fullPath}.`);
-                        continue;
-                    }
+                if (totalScannedEntries >= INVENTORY_LIMITS.maxEntries) {
+                    limits.truncatedEntries = true;
+                    break;
+                }
 
-                    if (stat.isSymbolicLink()) {
-                        folders.push({
-                            name,
-                            path: fullPath,
-                            kind: "ambiguous",
-                            ownership: { status: "unknown", hint: "Symbolic link" },
-                            lastActivitySource: "unknown",
-                            gitState: "not-checked",
-                            eligibleForRemoval: false,
-                            protectedReason: "Symlink in worktrees folder (not traversed).",
-                        });
-                        continue;
-                    }
+                totalScannedEntries++;
 
-                    if (!stat.isDirectory()) {
-                        folders.push({
-                            name,
-                            path: fullPath,
-                            kind: "ambiguous",
-                            ownership: {
-                                status: "unknown",
-                                hint: "Unexpected non-directory entry",
-                            },
-                            lastActivityAt: Math.round(stat.mtimeMs),
-                            lastActivitySource: "folder-mtime",
-                            bytes: stat.size,
-                            gitState: "not-checked",
-                            eligibleForRemoval: false,
-                            protectedReason: "Not a managed worktree directory.",
-                        });
-                        continue;
-                    }
+                if (stat.isSymbolicLink()) {
+                    folders.push({
+                        name,
+                        path: fullPath,
+                        kind: "ambiguous",
+                        ownership: { status: "unknown", hint: "Symbolic link" },
+                        lastActivitySource: "unknown",
+                        gitState: "not-checked",
+                        eligibleForRemoval: false,
+                        protectedReason: "Symlink in worktrees folder (not traversed).",
+                    });
+                    continue;
+                }
 
-                    let realPath: string;
+                if (!stat.isDirectory()) {
+                    folders.push({
+                        name,
+                        path: fullPath,
+                        kind: "ambiguous",
+                        ownership: {
+                            status: "unknown",
+                            hint: "Unexpected non-directory entry",
+                        },
+                        lastActivityAt: Math.round(stat.mtimeMs),
+                        lastActivitySource: "folder-mtime",
+                        bytes: stat.size,
+                        gitState: "not-checked",
+                        eligibleForRemoval: false,
+                        protectedReason: "Not a managed worktree directory.",
+                    });
+                    continue;
+                }
 
-                    try {
-                        realPath = realpathSync.native(fullPath);
-                    } catch {
-                        folders.push({
-                            name,
-                            path: fullPath,
-                            kind: "ambiguous",
-                            ownership: { status: "unknown" },
-                            lastActivitySource: "unknown",
-                            gitState: "not-checked",
-                            eligibleForRemoval: false,
-                            protectedReason: "Folder path could not be resolved safely.",
-                        });
-                        continue;
-                    }
+                let realPath: string;
 
-                    if (realPath !== fullPath) {
-                        folders.push({
-                            name,
-                            path: fullPath,
-                            kind: "ambiguous",
-                            ownership: { status: "unknown" },
-                            lastActivitySource: "unknown",
-                            gitState: "not-checked",
-                            eligibleForRemoval: false,
-                            protectedReason: "Folder resolves outside managed worktrees root.",
-                        });
-                        continue;
-                    }
+                try {
+                    realPath = realpathSync.native(fullPath);
+                } catch {
+                    folders.push({
+                        name,
+                        path: fullPath,
+                        kind: "ambiguous",
+                        ownership: { status: "unknown" },
+                        lastActivitySource: "unknown",
+                        gitState: "not-checked",
+                        eligibleForRemoval: false,
+                        protectedReason: "Folder path could not be resolved safely.",
+                    });
+                    continue;
+                }
 
-                    const matchingSessions = sessionsByCanonical.get(realPath) ?? [];
-                    const gitReg = gitWorktreeByCanonical.get(realPath);
+                if (realPath !== fullPath) {
+                    folders.push({
+                        name,
+                        path: fullPath,
+                        kind: "ambiguous",
+                        ownership: { status: "unknown" },
+                        lastActivitySource: "unknown",
+                        gitState: "not-checked",
+                        eligibleForRemoval: false,
+                        protectedReason: "Folder resolves outside managed worktrees root.",
+                    });
+                    continue;
+                }
 
-                    if (matchingSessions.length > 1) {
-                        seenSessionWorktreePaths.add(realPath);
-                        const sized = await boundedSizeOf(fullPath, sizeBudget);
+                const matchingSessions = sessionsByCanonical.get(realPath) ?? [];
+                const gitReg = gitWorktreeByCanonical.get(realPath);
 
-                        if (sized.truncated) {
-                            limits.truncatedSizes = true;
-                        }
-
-                        folders.push({
-                            name,
-                            path: fullPath,
-                            kind: "ambiguous",
-                            ownership: {
-                                status: "unknown",
-                                hint: `Claimed by ${matchingSessions.length} sessions`,
-                            },
-                            lastActivityAt: Math.round(stat.mtimeMs),
-                            lastActivitySource: "folder-mtime",
-                            bytes: sized.bytes,
-                            ...(sized.truncated ? { bytesTruncated: true } : {}),
-                            gitState: "not-checked",
-                            eligibleForRemoval: false,
-                            protectedReason:
-                                "Claimed by multiple sessions — inspect manually before removing.",
-                            gitRegistered: gitReg !== undefined,
-                            ...(gitReg?.entry.locked ? { gitLocked: true } : {}),
-                        });
-                        continue;
-                    }
-
-                    if (matchingSessions.length === 1) {
-                        const { id, meta } = matchingSessions[0]!;
-                        const worktree = meta.worktree!;
-
-                        seenSessionWorktreePaths.add(realPath);
-                        const entry = await inspectOwnedSessionFolder({
-                            app,
-                            id,
-                            meta,
-                            worktree,
-                            name,
-                            fullPath,
-                            gitReg,
-                            busyCwds,
-                            liveSessionCwds,
-                            sizeBudget,
-                            signal,
-                            deletedByCanonical,
-                            pendingByName,
-                        });
-
-                        if (entry.bytesTruncated) {
-                            limits.truncatedSizes = true;
-                        }
-
-                        folders.push(entry);
-                        continue;
-                    }
-
-                    // Not owned by any live/archived session: NEVER run git inside this folder.
-                    const deletedMatch = deletedByCanonical.get(realPath);
-                    const pendingMatch = pendingByName.get(name);
+                if (matchingSessions.length > 1) {
+                    seenSessionWorktreePaths.add(realPath);
                     const sized = await boundedSizeOf(fullPath, sizeBudget);
 
                     if (sized.truncated) {
                         limits.truncatedSizes = true;
                     }
 
-                    if (deletedMatch !== undefined) {
-                        const { id, record } = deletedMatch;
+                    folders.push({
+                        name,
+                        path: fullPath,
+                        kind: "ambiguous",
+                        ownership: {
+                            status: "unknown",
+                            hint: `Claimed by ${matchingSessions.length} sessions`,
+                        },
+                        lastActivityAt: Math.round(stat.mtimeMs),
+                        lastActivitySource: "folder-mtime",
+                        bytes: sized.bytes,
+                        ...(sized.truncated ? { bytesTruncated: true } : {}),
+                        gitState: "not-checked",
+                        eligibleForRemoval: false,
+                        protectedReason:
+                            "Claimed by multiple sessions — inspect manually before removing.",
+                        gitRegistered: gitReg !== undefined,
+                        ...(gitReg?.entry.locked ? { gitLocked: true } : {}),
+                    });
+                    continue;
+                }
 
-                        folders.push({
-                            name,
-                            path: fullPath,
-                            kind: "incomplete-removal",
-                            ownership: {
-                                status: "incomplete-removal",
-                                sessionId: id,
-                                ...(record.title === undefined ? {} : { title: record.title }),
-                            },
-                            ...(record.worktree?.branch === undefined
-                                ? {}
-                                : { branch: record.worktree.branch }),
-                            ...(record.worktree?.source === undefined
-                                ? {}
-                                : { source: record.worktree.source }),
-                            ...(gitReg === undefined ? {} : { repoPath: gitReg.repoPath }),
-                            lastActivityAt: record.at,
-                            lastActivitySource: "session",
-                            bytes: sized.bytes,
-                            ...(sized.truncated ? { bytesTruncated: true } : {}),
-                            gitState: "not-checked",
-                            eligibleForRemoval: false,
-                            protectedReason:
-                                record.done === undefined
-                                    ? "Incomplete session removal — recovers on next start."
-                                    : "Left behind by a previous removal — inspect manually.",
-                            gitRegistered: gitReg !== undefined,
-                            ...(gitReg?.entry.locked ? { gitLocked: true } : {}),
-                        });
-                        continue;
+                if (matchingSessions.length === 1) {
+                    const { id, meta } = matchingSessions[0]!;
+                    const worktree = meta.worktree!;
+
+                    seenSessionWorktreePaths.add(realPath);
+                    const entry = await inspectOwnedSessionFolder({
+                        app,
+                        id,
+                        meta,
+                        worktree,
+                        name,
+                        fullPath,
+                        defaultRootPath: rootPath,
+                        isDefaultRoot: managedRoot.kind === "data-dir",
+                        gitReg,
+                        busyCwds,
+                        liveSessionCwds,
+                        sizeBudget,
+                        signal,
+                        deletedByCanonical,
+                        pendingByCanonical,
+                        legacyPendingByName,
+                    });
+
+                    if (entry.bytesTruncated) {
+                        limits.truncatedSizes = true;
                     }
 
-                    if (pendingMatch !== undefined) {
-                        folders.push({
-                            name,
-                            path: fullPath,
-                            kind: "pending-creation",
-                            ownership: {
-                                status: "pending-creation",
-                                ...(pendingMatch.worktree?.branch === undefined
-                                    ? {}
-                                    : { branch: pendingMatch.worktree.branch }),
-                                ...(pendingMatch.worktree?.source === undefined
-                                    ? {}
-                                    : { source: pendingMatch.worktree.source }),
-                            },
+                    folders.push(entry);
+                    continue;
+                }
+
+                // Not owned by any live/archived session: NEVER run git inside this folder.
+                const deletedMatch = deletedByCanonical.get(realPath);
+                const pendingMatch =
+                    pendingByCanonical.get(realPath) ??
+                    (managedRoot.kind === "data-dir" ? legacyPendingByName.get(name) : undefined);
+                const sized = await boundedSizeOf(fullPath, sizeBudget);
+
+                if (sized.truncated) {
+                    limits.truncatedSizes = true;
+                }
+
+                if (deletedMatch !== undefined) {
+                    const { id, record } = deletedMatch;
+
+                    folders.push({
+                        name,
+                        path: fullPath,
+                        kind: "incomplete-removal",
+                        ownership: {
+                            status: "incomplete-removal",
+                            sessionId: id,
+                            ...(record.title === undefined ? {} : { title: record.title }),
+                        },
+                        ...(record.worktree?.branch === undefined
+                            ? {}
+                            : { branch: record.worktree.branch }),
+                        ...(record.worktree?.source === undefined
+                            ? {}
+                            : { source: record.worktree.source }),
+                        ...(gitReg === undefined ? {} : { repoPath: gitReg.repoPath }),
+                        lastActivityAt: record.at,
+                        lastActivitySource: "session",
+                        bytes: sized.bytes,
+                        ...(sized.truncated ? { bytesTruncated: true } : {}),
+                        gitState: "not-checked",
+                        eligibleForRemoval: false,
+                        protectedReason:
+                            record.done === undefined
+                                ? "Incomplete session removal — recovers on next start."
+                                : "Left behind by a previous removal — inspect manually.",
+                        gitRegistered: gitReg !== undefined,
+                        ...(gitReg?.entry.locked ? { gitLocked: true } : {}),
+                    });
+                    continue;
+                }
+
+                if (pendingMatch !== undefined) {
+                    folders.push({
+                        name,
+                        path: fullPath,
+                        kind: "pending-creation",
+                        ownership: {
+                            status: "pending-creation",
                             ...(pendingMatch.worktree?.branch === undefined
                                 ? {}
                                 : { branch: pendingMatch.worktree.branch }),
                             ...(pendingMatch.worktree?.source === undefined
                                 ? {}
                                 : { source: pendingMatch.worktree.source }),
-                            ...(gitReg === undefined ? {} : { repoPath: gitReg.repoPath }),
-                            lastActivityAt: Math.round(stat.mtimeMs),
-                            lastActivitySource: "folder-mtime",
-                            bytes: sized.bytes,
-                            ...(sized.truncated ? { bytesTruncated: true } : {}),
-                            gitState: "not-checked",
-                            eligibleForRemoval: false,
-                            protectedReason:
-                                "Worktree creation is in flight or was interrupted — recovers on restart.",
-                            gitRegistered: gitReg !== undefined,
-                            ...(gitReg?.entry.locked ? { gitLocked: true } : {}),
-                        });
-                        continue;
-                    }
-
-                    const pointer = await readDotGitPointerNoFollow(fullPath);
-                    const hint =
-                        gitReg !== undefined
-                            ? `Registered in ${gitReg.repoPath}, not owned by any Pocket session`
-                            : pointer !== undefined
-                              ? "Has .git worktree pointer, not linked to any Pocket session"
-                              : "No Pocket session record matches this folder";
-
-                    folders.push({
-                        name,
-                        path: fullPath,
-                        kind: "orphan",
-                        ownership: { status: "unknown", hint },
-                        ...(gitReg?.entry.branch === undefined
+                        },
+                        ...(pendingMatch.worktree?.branch === undefined
                             ? {}
-                            : { branch: gitReg.entry.branch }),
+                            : { branch: pendingMatch.worktree.branch }),
+                        ...(pendingMatch.worktree?.source === undefined
+                            ? {}
+                            : { source: pendingMatch.worktree.source }),
                         ...(gitReg === undefined ? {} : { repoPath: gitReg.repoPath }),
                         lastActivityAt: Math.round(stat.mtimeMs),
                         lastActivitySource: "folder-mtime",
@@ -1417,19 +1466,49 @@ export async function scanWorktreeInventory(
                         gitState: "not-checked",
                         eligibleForRemoval: false,
                         protectedReason:
-                            "Unowned folder — inspect manually. Pocket never deletes orphans automatically.",
+                            "Worktree creation is in flight or was interrupted — recovers on restart.",
                         gitRegistered: gitReg !== undefined,
                         ...(gitReg?.entry.locked ? { gitLocked: true } : {}),
                     });
+                    continue;
                 }
-            } catch (error) {
-                addError(`Stopped listing ${rootPath}: ${describe(error)}`);
+
+                const pointer = await readDotGitPointerNoFollow(fullPath);
+                const hint =
+                    gitReg !== undefined
+                        ? `Registered in ${gitReg.repoPath}, not owned by any Pocket session`
+                        : pointer !== undefined
+                          ? "Has .git worktree pointer, not linked to any Pocket session"
+                          : "No Pocket session record matches this folder";
+
+                folders.push({
+                    name,
+                    path: fullPath,
+                    kind: "orphan",
+                    ownership: { status: "unknown", hint },
+                    ...(gitReg?.entry.branch === undefined ? {} : { branch: gitReg.entry.branch }),
+                    ...(gitReg === undefined ? {} : { repoPath: gitReg.repoPath }),
+                    lastActivityAt: Math.round(stat.mtimeMs),
+                    lastActivitySource: "folder-mtime",
+                    bytes: sized.bytes,
+                    ...(sized.truncated ? { bytesTruncated: true } : {}),
+                    gitState: "not-checked",
+                    eligibleForRemoval: false,
+                    protectedReason:
+                        "Unowned folder — inspect manually. Pocket never deletes orphans automatically.",
+                    gitRegistered: gitReg !== undefined,
+                    ...(gitReg?.entry.locked ? { gitLocked: true } : {}),
+                });
             }
+        } catch (error) {
+            addError(`Stopped listing ${managedRoot.path}: ${describe(error)}`);
         }
+
+        rootSummaries.push({ ...managedRoot, folderCount: folders.length - beforeCount });
     }
 
-    // Reconcile session worktrees not seen under `rootPath` (only when the root scan itself completed cleanly).
-    if (rootError === undefined && !limits.truncatedEntries && !limits.timedOut) {
+    // Reconcile session worktrees not seen under verified roots (including sessions on unavailable external roots).
+    if (!limits.truncatedEntries && !limits.timedOut) {
         for (const [canonical, list] of sessionsByCanonical) {
             if (seenSessionWorktreePaths.has(canonical)) {
                 continue;
@@ -1439,13 +1518,23 @@ export async function scanWorktreeInventory(
 
             for (const { id, meta } of list) {
                 const worktree = meta.worktree!;
+                const ownerRoot = app.managedStorage.worktreeRootState(worktree.path);
+
+                // If the built-in root itself failed verification, preserve legacy behavior (do not fabricate missing rows).
+                if (ownerRoot?.kind === "data-dir" && rootError !== undefined) {
+                    continue;
+                }
+
                 const creator =
                     meta.createdBy === undefined ? undefined : app.config.userById(meta.createdBy);
+                const unavailableRoot = ownerRoot?.state === "unavailable";
+                const untrustedRoot = ownerRoot?.state === "untrusted";
 
                 folders.push({
                     name: basename(worktree.path),
                     path: worktree.path,
-                    kind: existsOnDisk ? "ambiguous" : "session",
+                    kind:
+                        unavailableRoot || untrustedRoot || existsOnDisk ? "ambiguous" : "session",
                     ownership: {
                         status: "session",
                         sessionId: id,
@@ -1461,12 +1550,19 @@ export async function scanWorktreeInventory(
                     source: worktree.source,
                     lastActivityAt: meta.updatedAt,
                     lastActivitySource: "session",
-                    ...(existsOnDisk ? {} : { bytes: 0 }),
-                    gitState: existsOnDisk ? "not-checked" : "missing",
+                    ...(unavailableRoot || untrustedRoot || existsOnDisk ? {} : { bytes: 0 }),
+                    gitState:
+                        unavailableRoot || untrustedRoot || existsOnDisk
+                            ? "not-checked"
+                            : "missing",
                     eligibleForRemoval: false,
-                    protectedReason: existsOnDisk
-                        ? "Worktree path is outside managed worktrees root."
-                        : "Worktree folder is missing on disk — restart recovers the session's folder.",
+                    protectedReason: unavailableRoot
+                        ? "Worktree root is currently unavailable (drive or folder offline) — restore access before managing."
+                        : untrustedRoot
+                          ? "Worktree root failed managed storage verification — inspect manually."
+                          : existsOnDisk
+                            ? "Worktree path is outside managed worktrees root."
+                            : "Worktree folder is missing on disk — restart recovers the session's folder.",
                     gitRegistered: gitWorktreeByCanonical.has(canonical),
                 });
             }
@@ -1478,7 +1574,10 @@ export async function scanWorktreeInventory(
     for (const snapshot of repoSnapshots.values()) {
         // Index 0 is the repository's main worktree; only inspect linked worktrees.
         for (const wt of snapshot.worktrees.slice(1)) {
-            const underRoot = isPathInside(rootPath, wt.canonicalPath);
+            const underRoot = isUnderAnyManagedRoot(wt.canonicalPath);
+            const underUnavailableRoot = unavailableRootPaths.some((root) =>
+                isPathInside(root, wt.canonicalPath),
+            );
             const sessionMatches = sessionsByCanonical.get(wt.canonicalPath) ?? [];
             const deletedMatch = deletedByCanonical.get(wt.canonicalPath);
             const pocketBranch = wt.branch?.startsWith("pocket/") === true;
@@ -1515,9 +1614,11 @@ export async function scanWorktreeInventory(
                     path: wt.path,
                     ...(wt.branch === undefined ? {} : { branch: wt.branch }),
                     status: "prunable",
-                    detail: wt.prunableReason
-                        ? `Missing folder (${wt.prunableReason}) — inspect or prune manually with git.`
-                        : "Worktree folder is missing on disk — inspect or prune manually with git.",
+                    detail: underUnavailableRoot
+                        ? "Managed worktree root is currently unavailable (drive or folder offline) — restore access instead of pruning."
+                        : wt.prunableReason
+                          ? `Missing folder (${wt.prunableReason}) — inspect or prune manually with git.`
+                          : "Worktree folder is missing on disk — inspect or prune manually with git.",
                     ownership,
                 });
             } else if (sessionMatches.length === 0 && deletedMatch === undefined) {
@@ -1678,6 +1779,7 @@ export async function scanWorktreeInventory(
         scannedAt,
         rootPath,
         ...(rootError === undefined ? {} : { rootError }),
+        roots: rootSummaries,
         folders,
         staleRegistrations,
         branches,
@@ -1708,13 +1810,16 @@ async function inspectOwnedSessionFolder(params: {
     worktree: Worktree;
     name: string;
     fullPath: string;
+    defaultRootPath: string;
+    isDefaultRoot: boolean;
     gitReg: { repoPath: string; commonDir: string; entry: PorcelainWorktree } | undefined;
     busyCwds: readonly string[];
     liveSessionCwds: readonly { id: number; cwd: string }[];
     sizeBudget: SizeBudget;
     signal?: AbortSignal;
     deletedByCanonical: ReadonlyMap<string, { id: number; record: RemovedSession }>;
-    pendingByName: ReadonlyMap<string, PendingWorktreeRecord>;
+    pendingByCanonical: ReadonlyMap<string, PendingWorktreeRecord>;
+    legacyPendingByName: ReadonlyMap<string, PendingWorktreeRecord>;
 }): Promise<WorktreeFolderEntry> {
     const {
         app,
@@ -1723,13 +1828,16 @@ async function inspectOwnedSessionFolder(params: {
         worktree,
         name,
         fullPath,
+        defaultRootPath,
+        isDefaultRoot,
         gitReg,
         busyCwds,
         liveSessionCwds,
         sizeBudget,
         signal,
         deletedByCanonical,
-        pendingByName,
+        pendingByCanonical,
+        legacyPendingByName,
     } = params;
     const convId = id as unknown as ConversationId;
     const creator = meta.createdBy === undefined ? undefined : app.config.userById(meta.createdBy);
@@ -1747,7 +1855,7 @@ async function inspectOwnedSessionFolder(params: {
     let verifiedFolder: string | undefined;
 
     try {
-        verifiedFolder = app.managedStorage.folder("worktrees", name);
+        verifiedFolder = app.managedStorage.worktreeFolder(worktree.path);
     } catch {
         verifiedFolder = undefined;
     }
@@ -1825,7 +1933,11 @@ async function inspectOwnedSessionFolder(params: {
 
     if (deletedByCanonical.has(fullPath)) {
         protectedReason = "Held by an incomplete removal record.";
-    } else if (pendingByName.has(name) || hasPendingWorktreeFile(app.dataDir, name)) {
+    } else if (
+        pendingByCanonical.has(fullPath) ||
+        (isDefaultRoot && legacyPendingByName.has(name)) ||
+        hasPendingWorktreeFile(app.dataDir, fullPath, defaultRootPath)
+    ) {
         protectedReason = "Worktree creation record is still pending.";
     } else if (meta.archived !== true) {
         protectedReason = "Session is active (archive it first).";

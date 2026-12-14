@@ -250,11 +250,7 @@ export class ManagedStorage {
                 continue;
             }
 
-            const verified = verifyExternalWorktreeRoot(
-                record.path,
-                this.canonicalDataDir,
-                record,
-            );
+            const verified = verifyExternalWorktreeRoot(record.path, this.canonicalDataDir, record);
 
             if (!verified.ok) {
                 this.#externalRoots.set(record.path, {
@@ -777,7 +773,8 @@ export class ManagedStorage {
         if (existing !== undefined) {
             if (existing.state !== "verified") {
                 throw new UnexpectedFolder(
-                    existing.reason ?? "Registered managed worktree root is unavailable or changed.",
+                    existing.reason ??
+                        "Registered managed worktree root is unavailable or changed.",
                 );
             }
 
@@ -794,7 +791,9 @@ export class ManagedStorage {
         }
 
         if (!allowCreate) {
-            throw new Error("Only the owner can initialize a new managed worktree folder on this drive.");
+            throw new Error(
+                "Only the owner can initialize a new managed worktree folder on this drive.",
+            );
         }
 
         if (this.#registryUnreadable) {
@@ -893,13 +892,13 @@ export class ManagedStorage {
             const nextRegistry: WorktreeRootRegistry = {
                 version: 1,
                 profileId,
-                roots: [
-                    ...[...this.#externalRoots.values()].map((entry) => entry.record),
-                    record,
-                ],
+                roots: [...[...this.#externalRoots.values()].map((entry) => entry.record), record],
             };
             const registryFile = join(this.canonicalDataDir, WORKTREE_ROOT_REGISTRY);
-            const tmp = join(this.canonicalDataDir, `.${WORKTREE_ROOT_REGISTRY}.${process.pid}.tmp`);
+            const tmp = join(
+                this.canonicalDataDir,
+                `.${WORKTREE_ROOT_REGISTRY}.${process.pid}.tmp`,
+            );
 
             writeFileSync(tmp, `${JSON.stringify(nextRegistry, null, "\t")}\n`, {
                 mode: 0o600,

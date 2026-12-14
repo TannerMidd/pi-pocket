@@ -8,7 +8,7 @@
 import { randomUUID } from "node:crypto";
 import { type BigIntStats, lstatSync } from "node:fs";
 import { lstat, opendir, rmdir, unlink } from "node:fs/promises";
-import { basename, join, resolve } from "node:path";
+import { basename, join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { ConversationId, TaskId } from "@earendil-works/pi-durable";
 import type { PocketApp } from "./app.ts";
@@ -572,23 +572,8 @@ export class SessionCleanup {
             .sort(([a, x], [b, y]) => x.createdAt - y.createdAt || Number(a) - Number(b));
     }
 
-    #worktreeName(worktree: Worktree): string {
-        const name = basename(worktree.path);
-
-        if (
-            !name ||
-            name === "." ||
-            name === ".." ||
-            resolve(this.#app.dataDir, "worktrees", name) !== worktree.path
-        ) {
-            throw new Error("Not a managed worktree folder.");
-        }
-
-        return name;
-    }
-
     #worktreeFolder(worktree: Worktree): string | undefined {
-        return this.#app.managedStorage.folder("worktrees", this.#worktreeName(worktree));
+        return this.#app.managedStorage.worktreeFolder(worktree.path);
     }
 
     async #worktree(
@@ -1271,10 +1256,7 @@ export class SessionCleanup {
             }
 
             if (worktree !== undefined) {
-                folders.worktree = app.managedStorage.capture(
-                    "worktrees",
-                    this.#worktreeName(worktree),
-                );
+                folders.worktree = app.managedStorage.captureWorktree(worktree.path);
             }
 
             delete sessions.items[String(id)];
@@ -1402,9 +1384,8 @@ export class SessionCleanup {
 
         if (tree !== undefined) {
             await step(`its worktree ${tree.path}`, async () => {
-                const name = this.#worktreeName(tree);
                 const checkedFolder = () =>
-                    app.managedStorage.verifiedFolder("worktrees", name, record.folders?.worktree);
+                    app.managedStorage.verifiedWorktreeFolder(tree.path, record.folders?.worktree);
                 const folder = checkedFolder();
 
                 if (folder === undefined) {

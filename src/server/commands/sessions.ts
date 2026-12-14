@@ -30,6 +30,8 @@ import { describe, HttpError, optionalText } from "../errors.ts";
 import { homePath } from "../paths.ts";
 import { writePiSession } from "../pi-sessions.ts";
 import { globalModelSettings, projectModelDefault, rememberedLevel } from "../project-model.ts";
+import { canonicalOrResolved } from "../worktree-inventory.ts";
+import { pendingWorktreeStem } from "../worktree-storage.ts";
 import {
     createWorktree,
     discardHalfMade,
@@ -213,18 +215,11 @@ export class SessionCommands {
     }
 
     #checkWorktree(worktree: Worktree): void {
-        const app = this.#app;
-        const name = basename(worktree.path);
-        const root = app.managedStorage.root("worktrees");
-
-        if (
-            worktree.path !== join(app.dataDir, "worktrees", name) &&
-            worktree.path !== join(root, name)
-        ) {
+        try {
+            this.#app.managedStorage.worktreeFolder(worktree.path);
+        } catch {
             throw new HttpError(409, "That worktree is outside the managed folder.");
         }
-
-        app.managedStorage.folder("worktrees", name);
     }
 
     /**
@@ -320,12 +315,22 @@ export class SessionCommands {
 
     /** Record a worktree about to be made, whole or not at all (written aside, then renamed). */
     #pending(worktree: Worktree): string {
-        const name = basename(worktree.path);
-        const file = join(this.#pendingFolder, `${name}.json`);
-        const aside = join(this.#pendingFolder, `.${name}.tmp`);
+        const resolved = this.#app.managedStorage.resolveWorktreePath(worktree.path);
+        const defaultRoot = join(this.#app.managedStorage.canonicalDataDir, "worktrees");
+        const stem =
+            resolved !== undefined && resolved.external
+                ? pendingWorktreeStem(join(resolved.rootPath, resolved.name), defaultRoot)
+                : basename(worktree.path);
+        const file = join(this.#pendingFolder, `${stem}.json`);
+        const aside = join(this.#pendingFolder, `.${stem}.tmp`);
 
         mkdirSync(this.#pendingFolder, { recursive: true, mode: 0o700 });
-        writeFileSync(aside, JSON.stringify(worktree), { mode: 0o600, flush: true });
+
+        if (existsSync(file)) {
+            throw new HttpError(409, "A worktree with that name is already being created.");
+        }
+
+        writeFileSync(aside, JSON.stringify(worktree), { mode: 0o600, flag: "wx", flush: true });
         renameSync(aside, file);
 
         return file;
@@ -346,10 +351,12 @@ export class SessionCommands {
     /** Why a recorded worktree is someone's: a session has it, a removal holds it, or a session works in it. */
     async #ownerOf(worktree: Worktree): Promise<string | undefined> {
         const app = this.#app;
-        const name = basename(worktree.path);
+        const canonicalTarget = canonicalOrResolved(worktree.path);
         const same = (other: Worktree | undefined) =>
             other !== undefined &&
-            (basename(other.path) === name || inWorktree(other, worktree.path));
+            (canonicalOrResolved(other.path) === canonicalTarget ||
+                inWorktree(other, worktree.path) ||
+                inWorktree(worktree, other.path));
 
         for (const session of app.sessions()) {
             const id = session.id as unknown as ConversationId;
@@ -396,6 +403,8 @@ export class SessionCommands {
             return;
         }
 
+        const defaultRoot = join(app.managedStorage.canonicalDataDir, "worktrees");
+
         for (const name of files) {
             const file = join(this.#pendingFolder, name);
 
@@ -408,9 +417,20 @@ export class SessionCommands {
                     typeof tree.source !== "string" ||
                     typeof tree.base !== "string" ||
                     !/^[0-9a-f]{40,64}$/i.test(tree.base) ||
-                    `${basename(tree.path)}.json` !== name ||
                     tree.branch !== `pocket/${basename(tree.path)}`
                 ) {
+                    throw new Error("The record is not one Pocket wrote.");
+                }
+
+                const resolved = app.managedStorage.resolveWorktreePath(tree.path);
+                const expectedFile =
+                    resolved === undefined
+                        ? undefined
+                        : resolved.external
+                          ? `${pendingWorktreeStem(join(resolved.rootPath, resolved.name), defaultRoot)}.json`
+                          : `${resolved.name}.json`;
+
+                if (expectedFile === undefined || expectedFile !== name) {
                     throw new Error("The record is not one Pocket wrote.");
                 }
 

@@ -7,6 +7,7 @@ import {
     type ReadableFile,
     type UploadContent,
 } from "./upload-content.ts";
+import { WORKTREE_ROOT_MARKER } from "./worktree-storage.ts";
 
 function real(path: string): string | undefined {
     try {
@@ -56,6 +57,7 @@ export function filePolicy(options: {
     managedStorage: {
         root(store: "uploads"): string;
         uploadFolder(id: number): string | undefined;
+        worktreeRootPaths?(): string[];
     };
     agentDir: string;
     cwd: string;
@@ -76,6 +78,26 @@ export function filePolicy(options: {
     const namedUploads = join(namedData, "uploads");
     const uploadNames = rootNames(namedUploads, uploads, actualUploads);
     const project = real(options.cwd);
+    const externalWorktreeRoots = (options.managedStorage.worktreeRootPaths?.() ?? [])
+        .map((root) => ({ named: resolve(root), resolved: real(root) }))
+        .filter(({ named, resolved }) => {
+            const pNamed = protectedName(named);
+            const pResolved = resolved === undefined ? undefined : protectedName(resolved);
+
+            return !dataNames.some(
+                (root) =>
+                    inside(root, pNamed) || (pResolved !== undefined && inside(root, pResolved)),
+            );
+        });
+    const externalRootNames = rootNames(
+        ...externalWorktreeRoots.flatMap(({ named, resolved }) => [named, resolved]),
+    );
+    const externalMarkerNames = rootNames(
+        ...externalWorktreeRoots.flatMap(({ named, resolved }) => [
+            join(named, WORKTREE_ROOT_MARKER),
+            resolved === undefined ? undefined : join(resolved, WORKTREE_ROOT_MARKER),
+        ]),
+    );
     const inherited = new Map<string, Map<string, UploadContent>>();
 
     for (const ref of Array.isArray(options.inherited) ? options.inherited : []) {
@@ -135,8 +157,23 @@ export function filePolicy(options: {
         const under = (roots: string[]) =>
             roots.some((root) => inside(root, named) || inside(root, resolved));
 
-        if (under(agentNames)) {
+        if (under(agentNames) || under(externalMarkerNames)) {
             return denied;
+        }
+
+        // Prevent non-owners inspecting a parent folder from seeing external managed worktree roots or adjacent checkouts.
+        for (const ext of externalWorktreeRoots) {
+            const extNames = rootNames(ext.named, ext.resolved);
+
+            if (under(extNames)) {
+                const projectInRoot =
+                    project !== undefined &&
+                    extNames.some((root) => inside(root, protectedName(project)));
+
+                if (!projectInRoot) {
+                    return denied;
+                }
+            }
         }
 
         if (under(uploadNames)) {
@@ -203,7 +240,7 @@ export function filePolicy(options: {
     const ordinaryTree =
         folder !== undefined &&
         project === resolve(options.cwd) &&
-        ![...agentNames, ...dataNames, ...uploadNames].some(
+        ![...agentNames, ...dataNames, ...uploadNames, ...externalRootNames].some(
             (root) => inside(root, folder) || inside(folder, root),
         );
 
