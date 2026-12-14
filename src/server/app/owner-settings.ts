@@ -28,6 +28,8 @@ const BROWSER_FILE = "browser.ts";
 const PIP_FILE = "pip.ts";
 /** The extension module with the subagent tool, rebuilt when the models subagents may use change. */
 const SUBAGENTS_FILE = "subagents.ts";
+/** The extension module that exposes Session cleanup and automatic worktree housekeeping controls. */
+const SESSION_CLEANUP_FILE = "session-cleanup.ts";
 /** The hours a run may wait for a provider's limit, as the owner may choose them (0: not at all). */
 const LIMIT_WAIT_CHOICES = [0, 1, 6, 12, 24];
 /** The most models the owner may allow subagents. */
@@ -118,6 +120,10 @@ export async function setExtensionEnabled(
         app.transcriptRecall.onDisabled();
     }
 
+    if (file === SESSION_CLEANUP_FILE && !enabled) {
+        app.sessionCleanup.autoWorktreeCleanup.onExtensionDisabled();
+    }
+
     try {
         await app.loader.apply(file);
     } catch (error) {
@@ -138,6 +144,10 @@ export async function setExtensionEnabled(
 
     if (file === PIP_FILE && !enabled) {
         await app.pip.stopAll();
+    }
+
+    if (file === SESSION_CLEANUP_FILE && enabled) {
+        app.sessionCleanup.autoWorktreeCleanup.onExtensionEnabled();
     }
 
     app.notice(

@@ -169,9 +169,22 @@ export class Commands {
         return this.#sessions.continuePiSession(user, path);
     }
 
+    /** Whether an in-flight removal, move, or session placement currently touches `worktree`. */
+    isWorktreeInFlight(
+        worktree: Worktree,
+        options?: { ignoreSelfRemoving?: string },
+    ): "removing" | "moving" | "placing" | undefined {
+        return this.#sessions.isWorktreeInFlight(worktree, options);
+    }
+
     /** Remove a session's worktree folder; its branch stays. One with uncommitted changes stays too, unless `force`. */
-    removeWorktree(id: ConversationId, user: User, force: unknown): Promise<void> {
-        return this.#sessions.removeWorktree(id, user, force);
+    removeWorktree(
+        id: ConversationId,
+        user: User,
+        force: unknown,
+        options?: Parameters<SessionCommands["removeWorktree"]>[3],
+    ): Promise<void> {
+        return this.#sessions.removeWorktree(id, user, force, options);
     }
 
     /** Run `remove` as the one removal of `worktree` (`SessionCommands.whileRemoving`). */

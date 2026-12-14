@@ -433,8 +433,59 @@ export class SessionCommands {
         }
     }
 
+    /** Whether an in-flight removal, session creation, or folder move currently touches `worktree` or its chain. */
+    isWorktreeInFlight(
+        worktree: Worktree,
+        options: { ignoreSelfRemoving?: string } = {},
+    ): "removing" | "moving" | "placing" | undefined {
+        const inside = (cwd: string) => inWorktree(worktree, cwd);
+        let ignoredSelf = false;
+
+        for (const tree of this.#removing) {
+            if (
+                !ignoredSelf &&
+                options.ignoreSelfRemoving !== undefined &&
+                tree.path === options.ignoreSelfRemoving
+            ) {
+                ignoredSelf = true;
+                continue;
+            }
+
+            if (
+                tree.path === worktree.path ||
+                inWorktree(tree, worktree.path) ||
+                inWorktree(tree, worktree.source) ||
+                inside(tree.source)
+            ) {
+                return "removing";
+            }
+        }
+
+        if (this.#moving.some(inside)) {
+            return "moving";
+        }
+
+        if (this.#placing.some(inside)) {
+            return "placing";
+        }
+
+        return undefined;
+    }
+
     /** Remove a session's worktree folder; its branch stays. One with uncommitted changes stays too, unless `force`. */
-    async removeWorktree(id: ConversationId, user: User, force: unknown): Promise<void> {
+    async removeWorktree(
+        id: ConversationId,
+        user: User,
+        force: unknown,
+        options?: {
+            /** Async revalidation run inside `whileRemoving`, after in-flight moves settle and before git runs. */
+            beforeRemove?: () => Promise<void>;
+            /** Sync revalidation run inside `removeWorktree`'s per-repo lock right before `git worktree remove`. */
+            check?: () => void;
+            /** Custom activity line; defaults to the standard manual removal note. */
+            activityNote?: (worktree: Worktree, cwd: string) => string;
+        },
+    ): Promise<void> {
         const app = this.#app;
 
         app.requireSee(user, id);
@@ -483,13 +534,17 @@ export class SessionCommands {
         }
 
         const cwd = await this.whileRemoving(worktree, async () => {
+            await options?.beforeRemove?.();
             const back = await sourceFolders(worktree);
             const moves = app
                 .conversationsOf(id)
                 .filter((each) => inside(app.cwdOf(each)))
                 .map((each) => ({ id: each, from: app.cwdOf(each), cwd: back(app.cwdOf(each)) }));
 
-            await removeWorktree(worktree, force === true, () => this.#checkWorktree(worktree));
+            await removeWorktree(worktree, force === true, () => {
+                this.#checkWorktree(worktree);
+                options?.check?.();
+            });
 
             return this.#forget(id, moves);
         });
@@ -497,7 +552,8 @@ export class SessionCommands {
         await app.collab.activity(
             id,
             user,
-            `removed the worktree; the branch ${worktree.branch} stays, and Pi works in ${homePath(cwd)} again`,
+            options?.activityNote?.(worktree, cwd) ??
+                `removed the worktree; the branch ${worktree.branch} stays, and Pi works in ${homePath(cwd)} again`,
         );
     }
 

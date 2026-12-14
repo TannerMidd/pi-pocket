@@ -40,6 +40,13 @@ import {
     writeLastPurge,
     writePendingPurge,
 } from "./sqlite-purge.ts";
+import {
+    type AutoCleanupOutcome,
+    type AutoCleanupPreview,
+    type AutoCleanupStatus,
+    WorktreeAutoCleanup,
+} from "./worktree-auto-cleanup.ts";
+import { scanWorktreeInventory, type WorktreeInventory } from "./worktree-inventory.ts";
 import { inWorktree, removeWorktree, type Worktree } from "./worktrees.ts";
 
 const context = BACKGROUND_CONTEXT;
@@ -354,9 +361,60 @@ export class SessionCleanup {
     readonly #app: PocketApp;
     #resuming: Promise<void> | undefined;
     #job: CleanupJob | undefined;
+    #manualOps = 0;
+    readonly autoWorktreeCleanup: WorktreeAutoCleanup;
 
     constructor(app: PocketApp) {
         this.#app = app;
+        this.autoWorktreeCleanup = new WorktreeAutoCleanup(
+            app,
+            () => this.#isJobRunning() || this.#manualOps > 0,
+        );
+    }
+
+    /** On-demand, read-only reconciliation of managed worktrees, stale Git registrations, and Pocket branches. */
+    async worktreeInventory(userId: string, signal?: AbortSignal): Promise<WorktreeInventory> {
+        this.#requireOwner(userId);
+        await this.#resuming?.catch(() => undefined);
+
+        return scanWorktreeInventory(this.#app, { signal });
+    }
+
+    /** Current opt-in automatic worktree cleanup settings and last run outcome. */
+    autoWorktreeCleanupStatus(userId: string): AutoCleanupStatus {
+        return this.autoWorktreeCleanup.status(userId);
+    }
+
+    /** Owner updates opt-in automatic worktree cleanup enabled flag and/or idle threshold (days). */
+    setAutoWorktreeCleanup(
+        userId: string,
+        patch: { enabled?: unknown; idleDays?: unknown },
+    ): AutoCleanupStatus {
+        return this.autoWorktreeCleanup.configure(userId, patch);
+    }
+
+    /** Read-only preview of archived worktrees qualifying for automatic cleanup right now. */
+    async previewAutoWorktreeCleanup(
+        userId: string,
+        idleDays?: unknown,
+        signal?: AbortSignal,
+    ): Promise<AutoCleanupPreview> {
+        await this.#resuming?.catch(() => undefined);
+
+        return this.autoWorktreeCleanup.preview(userId, idleDays, signal);
+    }
+
+    /** Run a single bounded automatic worktree cleanup sweep (respecting opt-in setting and lifecycle). */
+    runAutoWorktreeCleanup(
+        trigger: "scheduled" | "manual" = "scheduled",
+        options?: { now?: number },
+    ): Promise<AutoCleanupOutcome | null> {
+        return this.autoWorktreeCleanup.runSweep(trigger, options);
+    }
+
+    /** Stop background housekeeping timers and cancel any in-flight automatic sweep. */
+    close(): Promise<void> {
+        return this.autoWorktreeCleanup.close();
     }
 
     /** Current or most recent background cleanup/compaction job, for live progress polling. */
@@ -766,45 +824,51 @@ export class SessionCleanup {
         const user = this.#app.config.userById(userId)!;
         const outcomes: CleanupOutcome[] = [];
 
-        for (const id of this.#ids(ids)) {
-            const meta = this.#app.sessionMeta(id);
+        this.#manualOps++;
 
-            if (meta?.archived !== true || meta.pip !== undefined) {
-                outcomes.push({ id: Number(id), done: false, why: "It is not archived." });
-                continue;
-            }
+        try {
+            for (const id of this.#ids(ids)) {
+                const meta = this.#app.sessionMeta(id);
 
-            if (meta.worktree === undefined) {
-                outcomes.push({ id: Number(id), done: false, why: "It has no worktree." });
-                continue;
-            }
-
-            let folder;
-
-            try {
-                folder = this.#worktreeFolder(meta.worktree);
-            } catch (error) {
-                outcomes.push({ id: Number(id), done: false, why: describe(error) });
-                continue;
-            }
-
-            if (folder !== undefined && (await hasIgnoredEnv(folder).catch(() => true))) {
-                outcomes.push({ id: Number(id), done: false, why: ENV_STAYS });
-                continue;
-            }
-
-            const bytes = folder === undefined ? 0 : await sizeOf(folder);
-
-            try {
-                if (this.#worktreeFolder(meta.worktree) !== folder) {
-                    throw new Error("The worktree changed during cleanup.");
+                if (meta?.archived !== true || meta.pip !== undefined) {
+                    outcomes.push({ id: Number(id), done: false, why: "It is not archived." });
+                    continue;
                 }
 
-                await this.#app.commands.removeWorktree(id, user, false);
-                outcomes.push({ id: Number(id), done: true, bytes });
-            } catch (error) {
-                outcomes.push({ id: Number(id), done: false, why: describe(error) });
+                if (meta.worktree === undefined) {
+                    outcomes.push({ id: Number(id), done: false, why: "It has no worktree." });
+                    continue;
+                }
+
+                let folder;
+
+                try {
+                    folder = this.#worktreeFolder(meta.worktree);
+                } catch (error) {
+                    outcomes.push({ id: Number(id), done: false, why: describe(error) });
+                    continue;
+                }
+
+                if (folder !== undefined && (await hasIgnoredEnv(folder).catch(() => true))) {
+                    outcomes.push({ id: Number(id), done: false, why: ENV_STAYS });
+                    continue;
+                }
+
+                const bytes = folder === undefined ? 0 : await sizeOf(folder);
+
+                try {
+                    if (this.#worktreeFolder(meta.worktree) !== folder) {
+                        throw new Error("The worktree changed during cleanup.");
+                    }
+
+                    await this.#app.commands.removeWorktree(id, user, false);
+                    outcomes.push({ id: Number(id), done: true, bytes });
+                } catch (error) {
+                    outcomes.push({ id: Number(id), done: false, why: describe(error) });
+                }
             }
+        } finally {
+            this.#manualOps--;
         }
 
         return outcomes;
@@ -869,81 +933,87 @@ export class SessionCleanup {
         named: readonly ConversationId[],
         job?: CleanupJob,
     ): Promise<RemoveResult> {
-        await this.#resuming?.catch(() => undefined);
+        this.#manualOps++;
 
-        const depth = (id: ConversationId) => {
-            let count = 0;
+        try {
+            await this.#resuming?.catch(() => undefined);
 
-            for (let at = this.#app.forkedFrom(id); at !== undefined && count < 64; count++) {
-                at = this.#app.forkedFrom(at.id as unknown as ConversationId);
-            }
+            const depth = (id: ConversationId) => {
+                let count = 0;
 
-            return count;
-        };
+                for (let at = this.#app.forkedFrom(id); at !== undefined && count < 64; count++) {
+                    at = this.#app.forkedFrom(at.id as unknown as ConversationId);
+                }
 
-        // Forks before the sessions they came from: a parent's uploads go only once no fork that stays reads them.
-        const chosen = [...named].sort((a, b) => depth(b) - depth(a));
-        const removed = new Set<number>();
-        const outcomes = new Map<number, CleanupOutcome>();
-        const emptyDocs = { hooks: [], watches: [], shares: [], links: [], lessons: [] };
+                return count;
+            };
 
-        for (let index = 0; index < chosen.length; index++) {
-            const id = chosen[index]!;
-            let outcome: CleanupOutcome;
+            // Forks before the sessions they came from: a parent's uploads go only once no fork that stays reads them.
+            const chosen = [...named].sort((a, b) => depth(b) - depth(a));
+            const removed = new Set<number>();
+            const outcomes = new Map<number, CleanupOutcome>();
+            const emptyDocs = { hooks: [], watches: [], shares: [], links: [], lessons: [] };
 
-            try {
-                outcome = await this.#removeOne(
-                    userId,
-                    id,
-                    new Set([...removed, Number(id)]),
-                    emptyDocs,
-                );
-            } catch (error) {
-                outcome = { id: Number(id), done: false, why: describe(error) };
-            }
+            for (let index = 0; index < chosen.length; index++) {
+                const id = chosen[index]!;
+                let outcome: CleanupOutcome;
 
-            if (outcome.done) {
-                removed.add(Number(id));
-            }
-
-            outcomes.set(Number(id), outcome);
-
-            if (job !== undefined) {
-                job.completed = index + 1;
+                try {
+                    outcome = await this.#removeOne(
+                        userId,
+                        id,
+                        new Set([...removed, Number(id)]),
+                        emptyDocs,
+                    );
+                } catch (error) {
+                    outcome = { id: Number(id), done: false, why: describe(error) };
+                }
 
                 if (outcome.done) {
-                    job.removedCount++;
-                    job.fileBytesFreed += outcome.bytes ?? 0;
-                } else {
-                    job.failedCount++;
-                    job.firstError ??= outcome.why;
+                    removed.add(Number(id));
                 }
 
-                job.detail = `Removing ${job.completed} of ${job.total} ${job.total === 1 ? "session" : "sessions"}…`;
+                outcomes.set(Number(id), outcome);
 
-                // Yield periodically so job-status polls and WebSocket heartbeats stay responsive on big batches.
-                if ((index + 1) % 5 === 0) {
+                if (job !== undefined) {
+                    job.completed = index + 1;
+
+                    if (outcome.done) {
+                        job.removedCount++;
+                        job.fileBytesFreed += outcome.bytes ?? 0;
+                    } else {
+                        job.failedCount++;
+                        job.firstError ??= outcome.why;
+                    }
+
+                    job.detail = `Removing ${job.completed} of ${job.total} ${job.total === 1 ? "session" : "sessions"}…`;
+
+                    // Yield periodically so job-status polls and WebSocket heartbeats stay responsive on big batches.
+                    if ((index + 1) % 5 === 0) {
+                        await yieldTurn();
+                    }
+                }
+            }
+
+            if (removed.size > 0) {
+                if (job !== undefined) {
+                    job.phase = "releasing";
+                    job.detail = "Cleaning up retained uploads and artifact assets…";
                     await yieldTurn();
                 }
-            }
-        }
 
-        if (removed.size > 0) {
-            if (job !== undefined) {
-                job.phase = "releasing";
-                job.detail = "Cleaning up retained uploads and artifact assets…";
-                await yieldTurn();
+                startAssetSweep(this.#app);
+                await this.#releaseUploads().catch((error: unknown) =>
+                    this.#app.log(`Kept uploads could not be checked: ${describe(error)}`),
+                );
             }
 
-            startAssetSweep(this.#app);
-            await this.#releaseUploads().catch((error: unknown) =>
-                this.#app.log(`Kept uploads could not be checked: ${describe(error)}`),
-            );
+            return {
+                outcomes: named.map((id) => outcomes.get(Number(id))!),
+            };
+        } finally {
+            this.#manualOps--;
         }
-
-        return {
-            outcomes: named.map((id) => outcomes.get(Number(id))!),
-        };
     }
 
     async #eligibleForPurge(): Promise<{
