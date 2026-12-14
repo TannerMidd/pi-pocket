@@ -78,16 +78,20 @@ test("phone tabs own their edges and searches and sidebar folds keep the list's 
             button.click();
             await frame();
             const opening = moving();
+            setPrefs({ motion: 'reduced' });
+            await frame();
+            const afterOptOut = moving();
             button.click();
             await frame();
-            result.push([opening, button.getAttribute('aria-expanded'), document.activeElement === button]);
+            result.push([opening, afterOptOut, button.getAttribute('aria-expanded'),
+                document.activeElement === button]);
         }
         return JSON.stringify(result);
     `);
 
     assert.deepEqual(JSON.parse(folds), [
-        [true, "false", true],
-        [false, "false", true],
+        [true, false, "false", true],
+        [false, false, "false", true],
     ]);
     await page.evaluate(`document.querySelector('.home-list [data-tab=recent]').focus()`);
     await page.press("ArrowRight");

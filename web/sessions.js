@@ -2047,7 +2047,7 @@ function AllSessions({ compact = false, explorer = null, canFind = false, inert 
     }
 
     const foldAnchor = useRef(null);
-    const foldMotion = useRef(new Set()).current;
+    const stopFold = useRef(null);
     const [asking, setAsking] = useState(null);
     const [answered, setAnswered] = useState(() => new Set());
     const [moved, setMoved] = useState(null);
@@ -3059,11 +3059,7 @@ function AllSessions({ compact = false, explorer = null, canFind = false, inert 
         if (button) {
             const before = motionLevel() !== "reduced" && foldPositions(button, list.current);
 
-            for (const animation of foldMotion) {
-                animation.cancel();
-            }
-
-            foldMotion.clear();
+            stopFold.current?.();
             foldAnchor.current = { button, id, top: button.getBoundingClientRect().top, before };
         }
 
@@ -3102,9 +3098,27 @@ function AllSessions({ compact = false, explorer = null, canFind = false, inert 
 
         box.scrollTop += button.getBoundingClientRect().top - anchor.top;
 
-        if (anchor.before) {
+        if (anchor.before && motionLevel() !== "reduced") {
             const after = foldPositions(button, box);
             const easing = getComputedStyle(box).getPropertyValue("--ease-out");
+            const animations = new Set();
+            // data-motion includes system changes under Auto. Watch only while rows move.
+            const motion = new MutationObserver(() => {
+                if (motionLevel() === "reduced") {
+                    stop();
+                }
+            });
+
+            const stop = () => {
+                motion.disconnect();
+                stopFold.current = null;
+
+                for (const animation of animations) {
+                    animation.cancel();
+                }
+
+                animations.clear();
+            };
 
             for (const [row, top] of after) {
                 const from = anchor.before.get(row);
@@ -3123,11 +3137,23 @@ function AllSessions({ compact = false, explorer = null, canFind = false, inert 
                               { duration: 240, easing },
                           );
 
-                foldMotion.add(animation);
-                animation.onfinish = () => foldMotion.delete(animation);
+                animations.add(animation);
+
+                animation.onfinish = animation.oncancel = () => {
+                    if (animations.delete(animation) && !animations.size) {
+                        stop();
+                    }
+                };
+            }
+
+            if (animations.size) {
+                motion.observe(document.documentElement, { attributeFilter: ["data-motion"] });
+                stopFold.current = stop;
+
+                return stop;
             }
         }
-    }, [expandedFamilies]);
+    }, [expandedFamilies, tab, query]);
 
     const toggleGroup = (key) => {
         const next = new Set(closed);
