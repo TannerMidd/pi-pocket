@@ -162,6 +162,9 @@ export function ago(at) {
 /** The newest jump: an earlier one still loading gives way to it. */
 let jumps = 0;
 
+/** The last element given `.flash`, so repeated jumps clear it immediately without leaving stale classes behind. */
+let flashed = null;
+
 /**
  * Close the sheet and scroll the transcript to a message, briefly highlighted. The docked People panel stays. Resolves
  * true once it shows, false when it cannot: not in the session's transcript, the session changed, or a newer jump came.
@@ -226,16 +229,49 @@ function show(entryId, jump, quiet) {
                 : found;
 
             // A long one from its top, where it starts: centered, its middle would show, and what was found may be above.
-            const tall = element.getBoundingClientRect().height > innerHeight / 2;
+            const scroller = element.closest(".scroller");
             const still = document.documentElement.dataset.motion === "reduced";
 
-            element.scrollIntoView({
-                block: tall ? "start" : "center",
-                behavior: still ? "auto" : "smooth",
-            });
+            if (scroller) {
+                const rect = element.getBoundingClientRect();
+                const box = scroller.getBoundingClientRect();
+                const tall = rect.height > box.height / 2;
+                const offset = tall ? 16 : Math.max(16, (box.height - rect.height) / 2);
+                const max = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+                const target = Math.max(
+                    0,
+                    Math.min(max, scroller.scrollTop + (rect.top - box.top) - offset),
+                );
+                const distance = target - scroller.scrollTop;
+
+                if (still) {
+                    scroller.scrollTop = target;
+                } else if (Math.abs(distance) > box.height * 1.5) {
+                    // Long-distance jump: reposition beside the target first, then glide locally so the cue lands in view.
+                    const local = Math.min(180, Math.round(box.height * 0.25));
+
+                    scroller.scrollTop = Math.max(
+                        0,
+                        Math.min(max, target - Math.sign(distance) * local),
+                    );
+                    scroller.scrollTo({ top: target, behavior: "smooth" });
+                } else {
+                    scroller.scrollTo({ top: target, behavior: "smooth" });
+                }
+            } else {
+                const tall = element.getBoundingClientRect().height > innerHeight / 2;
+
+                element.scrollIntoView({
+                    block: tall ? "start" : "center",
+                    behavior: still ? "auto" : "smooth",
+                });
+            }
+
+            flashed?.classList.remove("flash");
             element.classList.remove("flash");
             void element.offsetWidth;
             element.classList.add("flash");
+            flashed = element;
             resolve(true);
         }),
     );
