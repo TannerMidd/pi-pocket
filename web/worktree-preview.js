@@ -28,16 +28,30 @@ export function formatStorageBytes(bytes) {
     return `${negative ? "-" : ""}${formatted} ${units[unit]}`;
 }
 
-const IDLE_STATE = { phase: "idle", preview: null, error: null };
+const IDLE_STATE = { key: null, phase: "idle", preview: null, error: null };
+const DISABLED_STATE = { key: null, phase: "disabled", preview: null, error: null };
+const LOADING_STATE = { key: null, phase: "loading", preview: null, error: null };
 
 /**
  * Fetch the read-only worktree placement preview only while a worktree is requested.
- * Aborts in-flight requests on target change, toggle off, live disable, or unmount, and ignores stale answers.
+ * Invalidates displayed state synchronously on input identity changes, aborts in-flight requests,
+ * and ignores stale answers.
  */
-export function useWorktreePreview({ enabled, endpoint, worktreesEnabled = true, debounceMs = 0 }) {
+export function useWorktreePreview({
+    enabled,
+    endpoint,
+    key = "",
+    worktreesEnabled = true,
+    debounceMs = 0,
+}) {
     const [state, setState] = useState(IDLE_STATE);
     const [nonce, setNonce] = useState(0);
     const requestRef = useRef(0);
+    const targetKey =
+        enabled && endpoint && worktreesEnabled ? `${endpoint}\0${key ?? ""}\0${nonce}` : null;
+    const activeKeyRef = useRef(targetKey);
+
+    activeKeyRef.current = targetKey;
 
     useEffect(() => {
         const request = ++requestRef.current;
@@ -49,24 +63,29 @@ export function useWorktreePreview({ enabled, endpoint, worktreesEnabled = true,
         }
 
         if (!worktreesEnabled) {
-            setState({ phase: "disabled", preview: null, error: null });
+            setState(DISABLED_STATE);
 
             return undefined;
         }
 
         const controller = new AbortController();
 
-        setState({ phase: "loading", preview: null, error: null });
+        setState({ key: targetKey, phase: "loading", preview: null, error: null });
 
         const run = () => {
             api(endpoint, undefined, { signal: controller.signal }).then(
                 (data) => {
-                    if (request !== requestRef.current || controller.signal.aborted) {
+                    if (
+                        request !== requestRef.current ||
+                        activeKeyRef.current !== targetKey ||
+                        controller.signal.aborted
+                    ) {
                         return;
                     }
 
                     if (!data || typeof data.ok !== "boolean" || typeof data.status !== "string") {
                         setState({
+                            key: targetKey,
                             phase: "error",
                             preview: null,
                             error: "Could not read the worktree placement preview.",
@@ -75,11 +94,12 @@ export function useWorktreePreview({ enabled, endpoint, worktreesEnabled = true,
                         return;
                     }
 
-                    setState({ phase: "done", preview: data, error: null });
+                    setState({ key: targetKey, phase: "done", preview: data, error: null });
                 },
                 (failure) => {
                     if (
                         request !== requestRef.current ||
+                        activeKeyRef.current !== targetKey ||
                         controller.signal.aborted ||
                         failure?.name === "AbortError"
                     ) {
@@ -87,6 +107,7 @@ export function useWorktreePreview({ enabled, endpoint, worktreesEnabled = true,
                     }
 
                     setState({
+                        key: targetKey,
                         phase: "error",
                         preview: null,
                         error: failure?.message || "Could not check worktree placement.",
@@ -110,18 +131,28 @@ export function useWorktreePreview({ enabled, endpoint, worktreesEnabled = true,
 
             controller.abort();
         };
-    }, [enabled, endpoint, worktreesEnabled, debounceMs, nonce]);
+    }, [enabled, endpoint, targetKey, worktreesEnabled, debounceMs]);
 
+    const current =
+        !enabled || !endpoint
+            ? IDLE_STATE
+            : !worktreesEnabled
+              ? DISABLED_STATE
+              : state.key === targetKey
+                ? state
+                : LOADING_STATE;
     const ready = Boolean(
         enabled &&
         worktreesEnabled &&
-        state.phase === "done" &&
-        state.preview?.ok === true &&
-        state.preview.status === "ready",
+        current.phase === "done" &&
+        current.preview?.ok === true &&
+        current.preview.status === "ready",
     );
 
     return {
-        ...state,
+        phase: current.phase,
+        preview: current.preview,
+        error: current.error,
         ready,
         retry: () => setNonce((count) => count + 1),
     };

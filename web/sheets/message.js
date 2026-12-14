@@ -216,9 +216,16 @@ export function MessageSheet({ entryId }) {
     const clipped = entry?.kind === "user" && entry.presentation?.clipped !== undefined;
     // Forks are new sessions: who may start one may fork.
     const canBranch = canSteer() && !scoped() && view.conversation?.kind === "session";
+    const sourceCwd =
+        view.conversation?.id === conversationId
+            ? (view.agent?.cwd ?? view.conversation?.cwd ?? null)
+            : null;
+    const previewKey =
+        sourceCwd !== null ? `${sourceCwd}\0${view.conversation?.inRepository ? "1" : "0"}` : null;
     const worktreePreview = useWorktreePreview({
-        enabled: canBranch && worktree,
+        enabled: canBranch && worktree && view.conversation?.id === conversationId,
         endpoint: conversationId !== null ? `c/${conversationId}/worktree-preview` : null,
+        key: previewKey,
         worktreesEnabled,
     });
     const worktreeBlocked = worktree && !worktreePreview.ready;
