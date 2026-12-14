@@ -5,6 +5,7 @@
  * done part of its work, so its entry says it was cut off. The entry goes in as a write submission, which Pi Durable
  * queues while Pi works and places where a message can go.
  */
+import { realpathSync } from "node:fs";
 import type { Context } from "@earendil-works/chord/context";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { Message } from "@earendil-works/pi-ai";
@@ -25,6 +26,7 @@ import type { User } from "./config.ts";
 import { ShellRequestsDoc } from "./docs.ts";
 import { SHELL_ENTRY, type ShellData } from "./entry-format.ts";
 import { describe, HttpError } from "./errors.ts";
+import { workspaceScheme } from "./paths.ts";
 import { ownRequest } from "./requests.ts";
 
 const TASK = "pocket.shell";
@@ -77,6 +79,25 @@ const LIVE_SHELL_STATUSES = ["pending", "running", "waiting", "sleeping", "compl
 
 export type LiveShellTaskState = "none" | "live" | "uncertain" | "interrupted";
 
+/** Capture a local folder's real path alongside the given path so symlink switches cannot hide an active checkout. */
+function trackedCwds(cwd: string): string[] {
+    if (cwd === "") {
+        return [];
+    }
+
+    if (workspaceScheme(cwd) !== undefined) {
+        return [cwd];
+    }
+
+    try {
+        const real = realpathSync.native(cwd);
+
+        return real === cwd ? [cwd] : [cwd, real];
+    } catch {
+        return [cwd];
+    }
+}
+
 export class Shell {
     readonly #app: PocketApp;
     readonly task: Task<ShellInput, { phase: "run" }, null, object>;
@@ -85,13 +106,13 @@ export class Shell {
     /** In-flight `start()` admissions between authorization and durable commit. */
     readonly #starting = new Map<ConversationId, number>();
     /** Starting working directories for in-flight `start()` admissions. */
-    readonly #startingCwds = new Map<symbol, string>();
+    readonly #startingCwds = new Map<symbol, string[]>();
     /** Non-terminal durable `pocket.shell` task ids per conversation, seeded on recovery and kept in sync by commits. */
     readonly #live = new Map<ConversationId, Set<number>>();
     /** Currently executing `pocket.shell` `run` phase task ids per conversation. */
     readonly #executing = new Map<ConversationId, Set<number>>();
-    /** Actual execution working directory per running `pocket.shell` task id, kept until `finally`. */
-    readonly #executingCwds = new Map<number, string>();
+    /** Actual execution working directories per running `pocket.shell` task id, kept until `finally`. */
+    readonly #executingCwds = new Map<number, string[]>();
 
     constructor(app: PocketApp) {
         this.#app = app;
@@ -104,7 +125,7 @@ export class Shell {
                     const taskId = Number(task.id);
 
                     this.#track(this.#executing, runtime.conversationId, taskId);
-                    this.#executingCwds.set(taskId, app.cwdOf(runtime.conversationId));
+                    this.#executingCwds.set(taskId, trackedCwds(app.cwdOf(runtime.conversationId)));
 
                     try {
                         const permitted = () =>
@@ -130,7 +151,7 @@ export class Shell {
                             );
 
                             if ("found" in env && env.found !== undefined) {
-                                this.#executingCwds.set(taskId, env.found.cwd);
+                                this.#executingCwds.set(taskId, trackedCwds(env.found.cwd));
                             }
 
                             if (!permitted()) {
@@ -313,7 +334,7 @@ export class Shell {
         const startToken = Symbol("shell-start");
 
         this.#starting.set(id, (this.#starting.get(id) ?? 0) + 1);
-        this.#startingCwds.set(startToken, app.cwdOf(id));
+        this.#startingCwds.set(startToken, trackedCwds(app.cwdOf(id)));
 
         try {
             if (user.role !== "owner" && app.guardOn()) {
@@ -483,12 +504,21 @@ export class Shell {
         ];
     }
 
-    /** Working directories of starting, pending, or running Pocket shell commands (including original execution folders after session moves). */
+    /** Working directories of starting, pending, or running Pocket shell commands (including original and resolved local execution folders after session moves or symlink switches). */
     activeCwds(): string[] {
-        const cwds = new Set<string>([
-            ...this.#startingCwds.values(),
-            ...this.#executingCwds.values(),
-        ]);
+        const cwds = new Set<string>();
+
+        for (const list of this.#startingCwds.values()) {
+            for (const cwd of list) {
+                cwds.add(cwd);
+            }
+        }
+
+        for (const list of this.#executingCwds.values()) {
+            for (const cwd of list) {
+                cwds.add(cwd);
+            }
+        }
 
         for (const each of this.activeConversations()) {
             cwds.add(this.#app.cwdOf(each));

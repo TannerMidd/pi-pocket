@@ -8,6 +8,7 @@ import {
     readFileSync,
     renameSync,
     rmSync,
+    symlinkSync,
     writeFileSync,
 } from "node:fs";
 import { basename, dirname, join } from "node:path";
@@ -502,8 +503,14 @@ test("skips dirty, ignored, shared, and final-barrier unarchived/disabled worktr
 
     const movedShellWorker = await startFinishedWorker(app, lead.id, "Moved Shell", "shell-move-1");
     const movedShellPath = app.sessionMeta(movedShellWorker.session)!.worktree!.path;
+    const movedAlias = join(base, "current");
+
+    try {
+        symlinkSync(movedShellPath, movedAlias, "junction");
+    } catch {}
+
     const mover = await app.commands.createSession(owner(app), {
-        cwd: movedShellPath,
+        cwd: existsSync(movedAlias) ? movedAlias : movedShellPath,
         title: "Shell Mover",
     });
     const [m2, g2, o2] = ["m2", "g2", "o2"].map((f) => join(base, f)) as [string, string, string];
@@ -513,6 +520,12 @@ test("skips dirty, ignored, shared, and final-barrier unarchived/disabled worktr
 
     await until(() => existsSync(m2), "other session Pocket shell entered");
     await app.commands.configure(mover.id, owner(app), { cwd: repo });
+
+    if (existsSync(movedAlias)) {
+        renameSync(movedAlias, join(base, "previous"));
+        symlinkSync(repo, movedAlias, "junction");
+    }
+
     await archiveWorker(app, lead.id, movedShellWorker, "arch-shell-move-1");
     await until(
         () => !app.sessionMeta(movedShellWorker.session)?.worktreeReleaseHandoff,
