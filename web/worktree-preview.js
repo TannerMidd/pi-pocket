@@ -1,9 +1,7 @@
-// Shared read-only placement and capacity preview for requested git worktrees.
 import { useEffect, useRef, useState } from "preact/hooks";
 import { api } from "./api-client.js";
 import { html, Spinner } from "./ui.js";
 
-/** Format a byte count for storage and capacity summaries (B through TB). */
 export function formatStorageBytes(bytes) {
     if (typeof bytes !== "number" || !Number.isFinite(bytes)) {
         return "unknown";
@@ -129,7 +127,6 @@ export function useWorktreePreview({ enabled, endpoint, worktreesEnabled = true,
     };
 }
 
-/** Concise read-only worktree placement, override, capacity, warning, and recovery panel. */
 export function WorktreePreview({ active, state, owner = false, compact = false }) {
     if (!active || state.phase === "idle") {
         return null;

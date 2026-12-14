@@ -98,11 +98,9 @@ export const actions = {
     configure: (change) => api(`c/${current()}/configure`, change),
     /** The owner's model and thinking level for new sessions, `{ provider, modelId, thinkingLevel }`; null clears it. */
     setDefaultModel: (choice) => api("settings", { defaultModel: choice }),
-    /** Owner worktree settings (`POST /api/settings`, one setting per request). */
     setWorktreesEnabled: (worktreesEnabled) => api("settings", { worktreesEnabled }),
     setWorktreeCleanupOnComplete: (worktreeCleanupOnComplete) =>
         api("settings", { worktreeCleanupOnComplete }),
-    /** Strictly read-only worktree placement and capacity previews. */
     worktreePreview: (cwd, options) =>
         api(`worktree-preview?cwd=${encodeURIComponent(cwd)}`, undefined, options),
     conversationWorktreePreview: (id = current(), options) =>

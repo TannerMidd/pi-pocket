@@ -168,7 +168,6 @@ function SendAgain({ prompt, worktree, branching, blocked = false, onBranch }) {
     }`;
 }
 
-/** Shared worktree opt-in row and placement preview for fork, send-again, and edit-and-send-again. */
 function MessageWorktreeChoice({
     worktree,
     worktreesEnabled,

@@ -166,12 +166,10 @@ export class Commands {
         return this.#sessions.inPlace(cwd, isolated, label, create, options);
     }
 
-    /** Strictly read-only worktree placement and capacity preview for a new session folder. */
     previewWorktree(user: User, cwd?: string, signal?: AbortSignal): Promise<WorktreePreviewView> {
         return this.#sessions.previewWorktree(user, cwd, signal);
     }
 
-    /** Strictly read-only worktree placement and capacity preview for forking or resending a session. */
     previewConversationWorktree(
         id: ConversationId,
         user: User,
@@ -202,7 +200,6 @@ export class Commands {
         return this.#sessions.removeWorktree(id, user, force, options);
     }
 
-    /** Release a completed linked worker's verified worktree without switching `cwd` back to `worktree.source`. */
     releaseCompletedWorktree(
         id: ConversationId,
         worktree: Worktree,

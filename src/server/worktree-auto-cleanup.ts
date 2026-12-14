@@ -50,9 +50,7 @@ const MAX_AUTO_EVALUATIONS_PER_RUN = INVENTORY_LIMITS.maxEntries;
 const MAX_AUTO_RUN_MS = INVENTORY_LIMITS.maxScanMs;
 const MAX_STORED_SKIPPED = 50;
 const AUTO_CLEANUP_STATE_FILE = "worktree-auto-cleanup.json";
-/** Short grace window after explicit worker archival before releasing a stamped completed linked worker's worktree. */
 const COMPLETION_GRACE_MS = 30_000;
-/** Upper bound on stamped archived linked workers queued for bounded startup recovery (never a mass sweep). */
 const MAX_STARTUP_COMPLETION_RECOVERY = 16;
 
 const yieldTurn = (): Promise<void> => new Promise((resolveTurn) => setImmediate(resolveTurn));
@@ -296,7 +294,6 @@ export class WorktreeAutoCleanup {
     /** Test-only hook invoked inside `withRepoLock` immediately before final async revalidation. */
     #beforeRevalidateForTest:
         ((sessionId: number, worktree: Worktree) => Promise<void> | void) | undefined;
-    /** Test-only hook invoked inside `withRepoLock` right after same-volume isolation before post-isolation checks. */
     #afterIsolateForTest:
         ((sessionId: number, isolatedPath: string) => Promise<void> | void) | undefined;
     #budget: AutoCleanupBudgetOptions = {
@@ -480,7 +477,6 @@ export class WorktreeAutoCleanup {
         ]);
     }
 
-    /** Latest durable conversation entry id for binding a completion-release archive handoff to reviewed work. */
     async latestEntryIdForHandoff(id: ConversationId): Promise<number | undefined> {
         if (this.#closed || !this.#app.config.worktreeCleanupOnComplete) {
             return undefined;
@@ -569,7 +565,6 @@ export class WorktreeAutoCleanup {
         return handoff.token;
     }
 
-    /** Schedule a short-grace completion release for one explicit, still-current archive handoff. */
     scheduleCompletionRelease(id: ConversationId, expectedToken: string): void {
         const policyGen = this.#app.config.worktreeCleanupOnCompleteGeneration;
 
@@ -658,7 +653,6 @@ export class WorktreeAutoCleanup {
         this.#completionTimers.set(numId, { token: expectedToken, timer });
     }
 
-    /** Cancel any pending or in-flight completion release (on unarchive, new message/activity, or disqualification). */
     cancelCompletionRelease(id: ConversationId, options: { unarchived?: boolean } = {}): void {
         const numId = Number(this.#app.rootOf(id));
         const pending = this.#completionTimers.get(numId);
@@ -679,7 +673,6 @@ export class WorktreeAutoCleanup {
         }
     }
 
-    /** Cancel all pending and in-flight completion releases (when the owner turns the setting off or on shutdown). */
     cancelAllCompletionReleases(): void {
         for (const pending of this.#completionTimers.values()) {
             clearTimeout(pending.timer);
@@ -736,7 +729,6 @@ export class WorktreeAutoCleanup {
         }
     }
 
-    /** Consume a specific handoff token so a skipped/rejected attempt never re-arms on a later restart. */
     async #consumeCompletionHandoff(id: number, expectedToken: string): Promise<void> {
         try {
             await this.#app.harness.commit(async (tx) => {
@@ -746,9 +738,7 @@ export class WorktreeAutoCleanup {
                     delete meta.worktreeReleaseHandoff;
                 }
             }, context);
-        } catch {
-            // Best-effort consumption; shutdown or missing session leaves nothing armed.
-        }
+        } catch {}
     }
 
     #cancelPendingAndRunning(): void {
@@ -1948,12 +1938,10 @@ export class WorktreeAutoCleanup {
         }
     }
 
-    /** Synchronous no-symlink check that `<wtAdmin>/HEAD` still points directly at `refs/heads/<branch>`. */
     #wtAdminHeadMatchesBranch(wtAdmin: string, branch: string): boolean {
         return readSmallRegularFileSync(join(wtAdmin, "HEAD")) === `ref: refs/heads/${branch}`;
     }
 
-    /** Synchronous no-symlink check that `<wtAdmin>/gitdir` resolves to `<folder>/.git`. */
     #wtAdminGitdirMatchesFolder(wtAdmin: string, folder: string): boolean {
         const raw = readSmallRegularFileSync(join(wtAdmin, "gitdir"));
 
@@ -2219,12 +2207,6 @@ export class WorktreeAutoCleanup {
         }
     }
 
-    /**
-     * Post-isolation verification directly against `isolatedPath` AFTER `git worktree move`:
-     * confirms still-valid authorization/cancellation, folder identity proof, original path absence,
-     * zero live dependencies or newer transcript entries, valid Git metadata/locks, exact attached branch
-     * and commit OID (`expectedHead`), and strict clean Git status (including ignored/untracked files).
-     */
     async #verifyIsolatedCompletionWorktree(
         id: number,
         expectedWorktree: Worktree,

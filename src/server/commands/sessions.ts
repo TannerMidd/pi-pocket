@@ -303,7 +303,6 @@ export class SessionCommands {
         );
     }
 
-    /** Strictly read-only worktree placement and capacity preview for a new session folder. */
     async previewWorktree(
         user: User,
         cwd?: string,
@@ -374,7 +373,6 @@ export class SessionCommands {
         return this.#previewFolder(folder, isOwner, signal);
     }
 
-    /** Strictly read-only worktree placement and capacity preview for forking or resending a session. */
     async previewConversationWorktree(
         id: ConversationId,
         user: User,
@@ -560,7 +558,6 @@ export class SessionCommands {
             }
         }
 
-        // Central server-side policy check before any git snapshot, folder creation, or pending record.
         this.#requireWorktreeCreationAllowed();
 
         const app = this.#app;
@@ -1355,7 +1352,7 @@ export class SessionCommands {
                             );
                         }
 
-                        // Phase 1: durably record intent, sibling isolation path, and folder identity proof BEFORE moving.
+                        // Persist intent + identity proof before moving so crashes recover fail-closed.
                         await app.harness.commit(async (tx) => {
                             const sessions = await tx.doc(SessionsDoc);
                             const meta = sessions.items[String(id)];
@@ -1524,19 +1521,11 @@ export class SessionCommands {
                 );
             }
 
-            // Phase 2: folder is removed; clear `meta.worktree` and finalize `state: "released"`.
-            // Deliberately keep `cwd` off `worktree.source` so resumed execution fails closed.
+            // Keep `cwd` off `worktree.source` so resumed execution fails closed.
             await finalizeReleased();
         });
     }
 
-    /**
-     * Recover a completed linked-worker release record across all crash boundaries:
-     * - offline / untrusted root or changed marker -> keep fail-closed, never mark released;
-     * - verified isolated folder present & original absent -> restore via `git worktree move`, pin, clear `releasing`;
-     * - original path reoccupied while isolated or replaced with a different folder -> keep fail-closed, never overwrite;
-     * - verified root with both paths absent -> finalize `state: "released"` without falling back to `worktree.source`.
-     */
     async #recoverCompletedWorktreeRelease(
         id: ConversationId,
         worktree: Worktree,
@@ -1710,7 +1699,6 @@ export class SessionCommands {
                 continue;
             }
 
-            // Crash during two-phase completed-worker release: never fall back to `worktree.source`.
             if (meta?.worktreeReleased !== undefined) {
                 try {
                     await this.#recoverCompletedWorktreeRelease(

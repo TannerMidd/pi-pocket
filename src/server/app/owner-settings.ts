@@ -254,7 +254,6 @@ export async function setApprovalRule(
     );
 }
 
-/** The owner enables or disables creating new Pocket-managed git worktrees across all tabs without a restart. */
 export async function setWorktreesEnabled(
     app: PocketApp,
     internal: OwnerSettingsAccess,
@@ -283,7 +282,6 @@ export async function setWorktreesEnabled(
     );
 }
 
-/** The owner enables or disables automatic release of completed linked-worker worktrees without a restart. */
 export async function setWorktreeCleanupOnComplete(
     app: PocketApp,
     internal: OwnerSettingsAccess,

@@ -633,7 +633,6 @@ function startServer(first: boolean): void {
             PI_POCKET_NPM_ROLLBACK: "1",
             // The socket goes as `--socket` when it is used; `--desktop` drops the variable, so the server must too.
             PI_POCKET_SOCKET: undefined,
-            // The worktrees override goes as `--worktrees` when set.
             PI_POCKET_WORKTREES_DIR: undefined,
         },
     });

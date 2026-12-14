@@ -1149,7 +1149,6 @@ export class LinkedSessions implements LinkedSessionsApi {
         }
     }
 
-    /** Whether `id` still has an undelivered run-end report owed to its lead. */
     hasPendingReport(id: ConversationId): boolean {
         for (const owed of this.#owed.values()) {
             if (owed.id === id) {

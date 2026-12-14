@@ -1,9 +1,7 @@
-// This session's git worktree (inspect/remove) and the owner's built-in Worktrees settings.
 import { useState } from "preact/hooks";
 import { actions, attempt, closeSheet, notify, store } from "../store.js";
 import { html, Sheet, shortPath, Spinner, Switch } from "../ui.js";
 
-/** Owner-only switches for Pocket-managed worktree creation and linked-worker completion release. */
 function OwnerWorktreeSettings({ grouped }) {
     const { server } = store.state;
     const worktreesEnabled = server?.worktreesEnabled !== false;
@@ -88,7 +86,6 @@ function OwnerWorktreeSettings({ grouped }) {
     </section>`;
 }
 
-/** A session's own git worktree and (for the owner) built-in Worktrees settings. */
 export function WorktreeSheet() {
     const { view, server, me } = store.state;
     const owner = me?.role === "owner";

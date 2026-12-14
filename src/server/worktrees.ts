@@ -772,7 +772,6 @@ export async function createWorktree(
     label: string,
     guard?: {
         root?(): void;
-        /** Synchronous recheck inside the per-repo lock right before creating folders or running `git worktree add`. */
         beforeAdd?(tree: Worktree): void;
         /**
          * Gate inside the per-repo lock before root creation, pending record, or `git worktree add`.
@@ -1099,7 +1098,6 @@ export async function removeWorktree(
     });
 }
 
-/** Whether `folder/.git` points to a real worktree admin dir whose `gitdir` file points at `expectedPath/.git`. */
 function wtAdminPointsAtPath(folder: string, expectedPath: string): boolean {
     try {
         const dotGitPath = join(folder, ".git");

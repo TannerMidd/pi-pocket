@@ -497,7 +497,6 @@ export function WatchBar() {
     </div>`;
 }
 
-/** Shown on a linked worker whose worktree was released after completion. */
 export function ReleasedWorktreeBar() {
     const released = store.state.view.conversation?.worktreeReleased;
 

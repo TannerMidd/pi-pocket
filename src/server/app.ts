@@ -453,7 +453,6 @@ function failedSubagents(
 export interface OpenOptions {
     dataDir: string;
     defaultCwd: string;
-    /** Optional launch-time parent override for managed worktrees (`--worktrees` / `PI_POCKET_WORKTREES_DIR`). */
     worktreesDir?: string;
     supervised: boolean;
     log?: (line: string) => void;
@@ -464,9 +463,7 @@ export interface OpenOptions {
     limits?: Partial<LimitTuning>;
     /** Tests inject a fetch for on-demand subscription usage refreshes (`usage.ts`). */
     usageFetch?: typeof fetch;
-    /** Tests inject filesystem/space probes for drive-aware worktree placement and preview. */
     worktreeFsOps?: WorktreeStorageFsOps;
-    /** Tests shorten the linked-worker completion worktree release grace window (ms). */
     worktreeCompletionGraceMs?: number;
     /** The clock durable work runs by, such as scheduled messages. Tests move it ahead. */
     now?: () => number;
@@ -3784,9 +3781,7 @@ export class PocketApp {
                 collab: 2,
                 reactions: REACTIONS,
                 approvalRule: this.config.approvalRule,
-                // Whether new Pocket-managed git worktrees may be created (`POST /api/settings`).
                 worktreesEnabled: this.config.worktreesEnabled,
-                // Whether completed owner-controlled linked-worker worktrees release automatically after archival.
                 worktreeCleanupOnComplete: this.config.worktreeCleanupOnComplete,
                 // The model and thinking level new sessions start with, or null for the last one picked.
                 defaultModel: this.config.defaultModel ?? null,
@@ -4874,14 +4869,12 @@ export class PocketApp {
         return setWorktreeCleanupOnComplete(this, this.#owner, user, enabled);
     }
 
-    /** Refuse new Pocket-managed worktree creation when the owner turned it off. */
     requireWorktreesEnabled(): void {
         if (!this.config.worktreesEnabled) {
             throw new HttpError(403, WORKTREES_DISABLED_MESSAGE);
         }
     }
 
-    /** Clear actionable message when a linked worker's worktree was released after completion, or undefined. */
     releasedWorktreeMessage(id: ConversationId): string | undefined {
         const root = this.rootOf(id);
         const released = this.sessionMeta(root)?.worktreeReleased;
@@ -4893,7 +4886,6 @@ export class PocketApp {
         return `This worker's worktree was released after completion (branch ${released.branch} stays in the repository). Start a new session or worker to continue.`;
     }
 
-    /** Central fail-closed guard refusing execution in a worker whose worktree was released after completion. */
     requireWorktreeNotReleased(id: ConversationId): void {
         const message = this.releasedWorktreeMessage(id);
 

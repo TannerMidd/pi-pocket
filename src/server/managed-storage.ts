@@ -168,9 +168,7 @@ export class ManagedStorage {
     /** What each pin without a birth time saw as one when it was taken. */
     readonly #raw = new Map<string, string>();
     readonly #externalRoots = new Map<string, ExternalRootEntry>();
-    /** External roots already pinned once in this process (at startup, on creation, or on first verified mount). */
     readonly #pinnedExternalRoots = new Set<string>();
-    /** True once `worktree-roots.json` has been observed at startup or published by this instance. */
     #registrySeenOnDisk = false;
     #registryUnreadable = false;
 
@@ -727,7 +725,6 @@ export class ManagedStorage {
             : { path, kind: entry.record.kind, state: check.state, reason: check.reason };
     }
 
-    /** Current status of the built-in worktrees root plus every registered external worktree root. */
     worktreeRoots(): ManagedWorktreeRootStatus[] {
         const list: ManagedWorktreeRootStatus[] = [this.#defaultWorktreeRootStatus()];
         const cachedRegistryCheck =
@@ -740,7 +737,6 @@ export class ManagedStorage {
         return list;
     }
 
-    /** All known managed worktree root paths (built-in plus registered external roots). */
     worktreeRootPaths(): string[] {
         return [join(this.canonicalDataDir, "worktrees"), ...this.#externalRoots.keys()];
     }
@@ -772,7 +768,6 @@ export class ManagedStorage {
         return null;
     }
 
-    /** Status of the managed root owning `worktreePath`, or `undefined` if outside all known roots. */
     worktreeRootState(worktreePath: string): ManagedWorktreeRootStatus | undefined {
         const resolved = this.resolveWorktreePath(worktreePath);
 
@@ -793,7 +788,6 @@ export class ManagedStorage {
         return this.#externalRootStatus(resolved.rootPath, entry);
     }
 
-    /** Resolve `worktreePath` to its managed root (`<dataDir>/worktrees` or registered external root). */
     resolveWorktreePath(
         worktreePath: string,
     ): { rootPath: string; name: string; external: boolean } | undefined {
@@ -853,7 +847,6 @@ export class ManagedStorage {
         return path;
     }
 
-    /** Called only after git creates a new Pocket worktree (accepts full path or legacy bare name). */
     recordWorktree(worktreePathOrName: string): void {
         if (isAbsolute(worktreePathOrName)) {
             const resolved = this.resolveWorktreePath(worktreePathOrName);
@@ -881,7 +874,6 @@ export class ManagedStorage {
         this.#pin(join(this.root("worktrees"), worktreePathOrName));
     }
 
-    /** Capture a persistent proof for a worktree path (`version: 1` for built-in root, `version: 2` for external). */
     captureWorktree(worktreePath: string): ManagedFolderProof {
         const resolved = this.resolveWorktreePath(worktreePath);
 
@@ -929,7 +921,6 @@ export class ManagedStorage {
         }
     }
 
-    /** Verify a worktree path against its durable removal proof (`v1` for built-in, `v2` for external only). */
     verifiedWorktreeFolder(
         worktreePath: string,
         proof: ManagedFolderProof | undefined,
@@ -1297,24 +1288,18 @@ export class ManagedStorage {
             if (tmpWritten) {
                 try {
                     unlinkSync(tmp);
-                } catch {
-                    // Best-effort rollback of this call's own temporary file only.
-                }
+                } catch {}
             }
 
             if (markerWritten) {
                 try {
                     unlinkSync(markerPath);
-                } catch {
-                    // Best-effort rollback of freshly created marker only.
-                }
+                } catch {}
             }
 
             try {
                 rmdirSync(rootPath);
-            } catch {
-                // Best-effort non-recursive rollback of freshly created empty dir.
-            }
+            } catch {}
 
             throw error;
         }

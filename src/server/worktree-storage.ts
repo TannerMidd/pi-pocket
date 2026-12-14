@@ -1,9 +1,3 @@
-/**
- * Drive-aware managed worktree storage foundations: canonical project resolution, safe destination
- * root selection (project volume or explicit launch-time override, never silent system-drive
- * fallback), two-sided external root verification, bounded checkout capacity estimation, concurrent
- * add space accounting, and read-only preflight/preview.
- */
 import { spawn } from "node:child_process";
 import { createHash, timingSafeEqual } from "node:crypto";
 import {
@@ -32,7 +26,6 @@ export const WORKTREE_ROOT_MARKER = ".pi-pocket-worktrees.json";
 export const WORKTREE_ROOT_REGISTRY = "worktree-roots.json";
 
 export const MAX_MANAGED_WORKTREE_ROOTS = 64;
-/** Consistent owner-policy error message when new Pocket-managed worktree creation is turned off. */
 export const WORKTREES_DISABLED_MESSAGE = "Creating new worktrees is disabled by the owner.";
 const MAX_REGISTRY_BYTES = 64 * 1024;
 const MAX_MARKER_BYTES = 4 * 1024;
@@ -85,7 +78,6 @@ export type VolumeInfo = {
     totalBytes?: number;
 };
 
-/** Injectable filesystem primitives for deterministic cross-device, permission, and low-space tests. */
 export type WorktreeStorageFsOps = {
     lstatSync?: (target: string) => BigIntStats | undefined;
     realpathSync?: (target: string) => string;
@@ -194,7 +186,6 @@ export type WorktreePlacementPreview = {
     guidance?: string[];
 };
 
-/** Safe client-facing placement display summary (no device IDs, markers, registry, or tokens). */
 export type WorktreePreviewPlacementView = {
     mode: WorktreeRootMode;
     isOverride: boolean;
@@ -205,7 +196,6 @@ export type WorktreePreviewPlacementView = {
     destinationPath?: string;
 };
 
-/** Safe client-facing capacity summary (plain finite numbers, no bigints or internal objects). */
 export type WorktreePreviewSpaceView = {
     availableBytes: number;
     effectiveAvailableBytes: number;
@@ -219,7 +209,6 @@ export type WorktreePreviewSpaceView = {
     caveats: string[];
 };
 
-/** Safe client-facing display contract returned by read-only worktree preview endpoints. */
 export type WorktreePreviewView = {
     ok: boolean;
     status: WorktreePlacementPreview["status"];
@@ -251,14 +240,12 @@ export type EstimateWorktreeOptions = {
     maxModifiedFiles?: number;
     timeoutMs?: number;
     signal?: AbortSignal;
-    /** Optional injectable `lstat` for deterministic I/O failure testing. */
     lstat?: (target: string) => Promise<Stats>;
 };
 
 export type PreviewWorktreeInput = {
     cwd: string;
     dataDir: string;
-    /** False when the owner disabled new Pocket-managed worktrees: returns `disabled` immediately without inspection. */
     worktreesEnabled?: boolean;
     overrideDir?: string;
     registry?: WorktreeRootRegistry | null;
@@ -355,12 +342,10 @@ function resolveFsOps(fsOps?: WorktreeStorageFsOps) {
     };
 }
 
-/** Deterministic 12-hex profile identifier derived from `canonicalDataDir` (read-only safe). */
 export function profileTagForDataDir(canonicalDataDir: string): string {
     return createHash("sha256").update(canonicalDataDir, "utf8").digest("hex").slice(0, 12);
 }
 
-/** Dedicated profile-isolated external root directory name. */
 export function externalWorktreeRootName(canonicalDataDir: string): string {
     return `${WORKTREE_ROOT_PREFIX}${profileTagForDataDir(canonicalDataDir)}`;
 }
@@ -784,7 +769,6 @@ function parseMarkerJson(raw: string): WorktreeRootMarker | undefined {
     };
 }
 
-/** Verify an existing external worktree root against its registry record, marker, UID/mode, and dev:ino:birth. */
 export function verifyExternalWorktreeRoot(
     rootPath: string,
     canonicalDataDir: string,
@@ -934,7 +918,6 @@ function parseFirstMainWorktree(porcelain: string): { path: string; bare: boolea
     return path === undefined ? undefined : { path, bare };
 }
 
-/** Resolve `cwd` (subfolders, symlinks, linked worktrees, repeated forks) to its canonical git project. */
 export async function resolveWorktreeProject(
     cwd: string,
     options: { signal?: AbortSignal; timeoutMs?: number } = {},
@@ -1122,9 +1105,7 @@ export async function resolveWorktreeProject(
                 if (configured !== "") {
                     resolvedMain = await validateMainCandidate(resolve(commonDir, configured));
                 }
-            } catch {
-                // Fail closed below.
-            }
+            } catch {}
         }
 
         if (resolvedMain === undefined) {
@@ -1362,7 +1343,6 @@ function checkCandidateRoot(params: {
     };
 }
 
-/** Select the safe managed worktree root for `project` strictly read-only (never mutates disk or config). */
 export function selectWorktreeRoot(input: SelectWorktreeRootInput): RootSelection {
     const ops = resolveFsOps(input.fsOps);
     const { project } = input;
@@ -1401,7 +1381,6 @@ export function selectWorktreeRoot(input: SelectWorktreeRootInput): RootSelectio
 
     const allowCreate = input.allowCreateExternalRoot ?? true;
 
-    // 1. Explicit owner-configured launch-time override (always owner-authorized to initialize).
     if (input.overrideDir !== undefined && input.overrideDir.trim() !== "") {
         const rawOverride = input.overrideDir.trim();
 
@@ -1534,7 +1513,6 @@ export function selectWorktreeRoot(input: SelectWorktreeRootInput): RootSelectio
         });
     }
 
-    // 2. Same-volume reuse of `<canonicalDataDir>/worktrees`.
     if (!rootOverlapsProject(defaultRoot, project, ops.platform)) {
         const defaultStatRes = safeLstat(ops.lstatSync, defaultRoot);
 
@@ -1575,7 +1553,6 @@ export function selectWorktreeRoot(input: SelectWorktreeRootInput): RootSelectio
         }
     }
 
-    // 3. Project-volume sibling selection: walk ancestors strictly while on `projectVolume.volumeKey`.
     const rootFolderName = externalWorktreeRootName(canonicalDataDir);
     let current = dirname(project.mainCheckout);
     let lastRejection: RootSelection | undefined;
@@ -1665,7 +1642,6 @@ export function inFlightReservationBytes(estimatedBytes: number): number {
     return safe + Math.ceil(safe * HEADROOM_RATIO);
 }
 
-/** Per-volume in-memory reservation accounting for concurrent `git worktree add` operations. */
 export class WorktreeSpaceLedger {
     readonly #active = new Map<string, Map<symbol, number>>();
 
@@ -2231,7 +2207,6 @@ export async function estimateWorktreeBytes(
     };
 }
 
-/** Unified, strictly read-only worktree placement and capacity preview (never mutates disk or config). */
 export async function previewWorktreePlacement(
     input: PreviewWorktreeInput,
 ): Promise<WorktreePlacementPreview> {
@@ -2355,7 +2330,6 @@ function finiteNumber(value: number): number {
     return Number.isFinite(value) ? value : 0;
 }
 
-/** Human-readable destination label safe for both owner and non-owner UI surfaces. */
 export function worktreeDestinationLabel(mode: WorktreeRootMode): string {
     if (mode === "override") {
         return "Configured worktree override";
@@ -2368,7 +2342,6 @@ export function worktreeDestinationLabel(mode: WorktreeRootMode): string {
     return "Pi Pocket data folder (same drive)";
 }
 
-/** HTTP status code for a refused worktree placement or creation block code. */
 export function worktreeErrorStatus(code: PlacementBlockCode): number {
     if (code === "worktrees-disabled" || code === "owner-required-for-new-root") {
         return 403;
@@ -2451,7 +2424,6 @@ export function safeWorktreeReason(
     }
 }
 
-/** Role-safe actionable recovery guidance for a worktree block code. */
 export function safeWorktreeGuidance(
     code: PlacementBlockCode,
     options: { isOwner: boolean },
@@ -2499,7 +2471,6 @@ export function safeWorktreeGuidance(
           ];
 }
 
-/** Project an internal `WorktreePlacementPreview` into the small, role-safe client display contract. */
 export function formatWorktreePreviewForClient(
     preview: WorktreePlacementPreview,
     options: { isOwner: boolean; formatOwnerPath?: (path: string) => string },

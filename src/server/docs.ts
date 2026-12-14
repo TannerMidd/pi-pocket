@@ -41,13 +41,10 @@ const rebasedOnDelete = {
 };
 
 export type WorktreeReleaseHandoff = {
-    /** Unique per-archive authorization token: each archive authorizes at most one specific release handoff. */
     token: string;
-    /** `config.worktreeCleanupOnCompleteGeneration` when this archive handoff was issued. */
     policyGen: number;
-    /** Timestamp when this archive handoff was issued. */
     at: number;
-    /** Latest durable conversation entry id at archive time, binding authorization to reviewed work. */
+    /** Binds archive authorization to reviewed work; newer entries invalidate the handoff. */
     lastEntryId: number;
 };
 
@@ -56,11 +53,9 @@ export type WorktreeReleaseRecord = {
     source: string;
     at: number;
     state: "releasing" | "released";
-    /** Private sibling isolation path inside the same verified managed root while `state === "releasing"`. */
     isolatedPath?: string;
     /** Persistent folder identity proof captured before isolation (`state === "verified"`), used for safe recovery. */
     proof?: ManagedFolderProof;
-    /** Exact handoff token authorizing this release transaction. */
     handoffToken?: string;
     /** Expected HEAD commit OID captured before isolation; any HEAD change aborts and restores. */
     expectedHead?: string;
