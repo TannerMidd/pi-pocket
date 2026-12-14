@@ -12,6 +12,7 @@ import {
 } from "./helpers.ts";
 import { clickNavigation } from "./navigation-click.ts";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { join } from "node:path";
@@ -308,6 +309,46 @@ test("Escape from a short file search returns to the same part of the tree", rea
     assert.equal(await page.evaluate(offset), "420");
     await back();
     await reach({ files: false, layers: 0 }, "back to the survey");
+});
+
+test("clearing a Changes filter restores the file and its reading offset", real, async () => {
+    const cwd = mkdtempSync(join(work, "review-"));
+
+    execFileSync("git", ["init", "-q"], { cwd });
+
+    for (const name of ["first", "second", "third"]) {
+        writeFileSync(join(cwd, `${name}.txt`), "Station notes\n".repeat(42));
+    }
+
+    const id = await newSession(app, cwd);
+    const second = '.dr-file[data-path="second.txt"]';
+    const read = `
+        const file = document.querySelector('${second}');
+        const box = file.closest('.files-body');
+    `;
+    const offset = `return Math.round(file.getBoundingClientRect().top - box.getBoundingClientRect().top)`;
+
+    await fresh();
+    await tap(row(id));
+    await reach({ path: `/s/${id}` }, "the review session");
+    await page.evaluate(`(await import("/files-panel.js")).setFilesOpen(true, "changes")`);
+    assert.ok(await page.waitFor({ selector: `${second} .dv-row` }));
+    const before = await page.evaluate(`
+        ${read}
+        file.scrollIntoView({ block: 'start', behavior: 'instant' });
+        box.scrollBy(0, 140);
+        await new Promise(requestAnimationFrame);
+        ${offset}
+    `);
+
+    assert.ok(Number(before) < 0, `start ${before}`);
+    await page.type({ selector: ".dr-filter" }, "absent");
+    assert.ok(await page.waitFor({ selector: ".dr [role=status]" }));
+    await page.press("Escape");
+    assert.ok(await page.waitFor({ selector: second }));
+    assert.equal(await page.evaluate(read + offset), before);
+    await back();
+    await reach({ files: false, layers: 0 }, "back to the session");
 });
 
 test("Alt+E sends typing to Go to file and returns to the selected draft", real, async () => {
