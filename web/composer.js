@@ -126,7 +126,8 @@ function Options({ kind, pick, count, onCancel, children }) {
     const list = useRef(null);
 
     // Scroll only the list. During rotation, scrollIntoView can also move the short pane and
-    // leave Send behind the rail after the keyboard settles.
+    // leave Send behind the rail after the keyboard settles. Divide out any ancestor transform
+    // scale (such as desktop window popin) because rects are visual while scrollTop is layout px.
     const showPick = () => {
         const menu = list.current;
         const option = menu && !menu.inert && menu.querySelector(".command.on");
@@ -135,14 +136,21 @@ function Options({ kind, pick, count, onCancel, children }) {
             return;
         }
 
+        const box = menu.getBoundingClientRect();
+        const scale = menu.offsetHeight > 0 ? box.height / menu.offsetHeight : 0;
+
+        if (!(scale > 0)) {
+            return;
+        }
+
         const row = option.getBoundingClientRect();
-        const top = menu.getBoundingClientRect().top + menu.clientTop;
-        const bottom = top + menu.clientHeight;
+        const top = box.top + menu.clientTop * scale;
+        const bottom = top + menu.clientHeight * scale;
 
         if (row.top < top) {
-            menu.scrollTop += row.top - top;
+            menu.scrollTop += (row.top - top) / scale;
         } else if (row.bottom > bottom) {
-            menu.scrollTop += row.bottom - bottom;
+            menu.scrollTop += (row.bottom - bottom) / scale;
         }
     };
 
