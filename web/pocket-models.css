@@ -617,6 +617,7 @@
     background: var(--warn-soft);
     color: var(--body);
     font-size: 12.5px;
+    animation: pop 0.18s var(--ease-out);
 }
 
 .models-confirm strong {

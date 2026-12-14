@@ -3,7 +3,7 @@ import { pipAvailable, quotePip } from "./pip.js";
 import { rangeText } from "./quote-text.js";
 import { quoteReply, showsPip, store } from "./store.js";
 import { prefs } from "./theme.js";
-import { html, Icon } from "./ui.js";
+import { html, Icon, usePresence } from "./ui.js";
 
 /** Which of the pill's buttons show: each has its own switch in Appearance, and PiP's orb needs PiP on. */
 const buttons = () => ({
@@ -97,11 +97,12 @@ function selected() {
     const width = (shown.reply ? REPLY_WIDTH : 0) + (shown.pip ? PIP_WIDTH : 0);
     const left = Math.max(8, Math.min(anchor - (below ? width : 0), innerWidth - width - 8));
 
-    return { text, top, left, shown };
+    return { text, top, left, below, shown };
 }
 
 export function QuoteReplyButton() {
     const [at, setAt] = useState(null);
+    const [shownAt, leaving] = usePresence(at, 150);
 
     useEffect(() => {
         let timer = 0;
@@ -136,7 +137,7 @@ export function QuoteReplyButton() {
         };
     }, []);
 
-    if (!at) {
+    if (!shownAt) {
         return null;
     }
 
@@ -150,7 +151,7 @@ export function QuoteReplyButton() {
             return done();
         }
 
-        quoteReply(at.text);
+        quoteReply(shownAt.text);
         done();
 
         if (!coarse) {
@@ -166,7 +167,7 @@ export function QuoteReplyButton() {
             return done();
         }
 
-        const text = at.text;
+        const text = shownAt.text;
         const { conversationId, sessions } = store.state;
         // Only a session of the list (never a subagent's conversation, nor PiP's own) is named: PiP can read it.
         const session = sessions.some((each) => each.id === conversationId)
@@ -181,21 +182,24 @@ export function QuoteReplyButton() {
     const keep = (event) => event.preventDefault();
 
     return html`<div
-        class="quote-reply-button"
+        class=${`quote-reply-button ${leaving ? "leaving" : ""}`}
         data-part="quote-reply-button"
-        style=${`top:${at.top}px;left:${at.left}px`}
+        data-placement=${shownAt.below ? "below" : "above"}
+        data-state=${leaving ? "closing" : undefined}
+        inert=${leaving}
+        style=${`top:${shownAt.top}px;left:${shownAt.left}px`}
         onPointerDown=${keep}
         onMouseDown=${keep}
     >
         ${
-            at.shown.reply &&
+            shownAt.shown.reply &&
             html`<button type="button" class="quote-reply-action" onClick=${reply}>
                 <${Icon} name="reply" size=${14} stroke=${2} />
                 <span>Reply</span>
             </button>`
         }
         ${
-            at.shown.pip &&
+            shownAt.shown.pip &&
             html`<button
                 type="button"
                 class="quote-reply-action quote-reply-pip"

@@ -5889,6 +5889,7 @@ pre.diff .del {
     z-index: 2;
     min-width: 220px;
     max-height: max(80px, calc(var(--compose-height) - 152px - env(safe-area-inset-bottom)));
+    transform-origin: 85% 100%;
 }
 
 /* The mode button can sit too far left to anchor the menu and its tips inside the composer. */
@@ -6530,6 +6531,10 @@ pre.diff .del {
     min-height: 0;
 }
 
+.pop-menu.usage-pop:not(.free) {
+    transform-origin: 50% 100%;
+}
+
 .pop-menu.usage-pop.free {
     width: min(440px, calc(100vw - 16px));
 }
@@ -6567,7 +6572,7 @@ pre.diff .del {
 }
 
 @media (prefers-reduced-motion: reduce) {
-    .usage-refresh.spinning svg {
+    :root:not([data-motion="full"], [data-motion="fluid"]) .usage-refresh.spinning svg {
         animation: none;
     }
 }
@@ -9991,25 +9996,29 @@ div.group-head {
     }
 }
 
-/* Closing: Hyprland's windowsOut, short and linear. */
+/* Closing: short, decisive exit that accelerates away without lingering. */
 .leaving {
     pointer-events: none;
 }
 
 .leaving .overlay {
-    animation: fade-out var(--t-out) linear forwards;
+    animation: fade-out var(--t-out) var(--ease-exit) forwards;
 }
 
 .leaving .sheet {
-    animation: sheet-down 0.2s var(--ease-in-out) forwards;
+    animation: sheet-down 190ms var(--ease-exit) forwards;
 }
 
 @media (min-width: 700px) {
     .overlay {
         align-items: flex-start;
-        /* A sheet keeps 16px from the sides, and clear of a notch. */
-        padding: max(7vh, env(safe-area-inset-top)) max(16px, var(--inset-r)) 16px
-            max(16px, var(--inset-l));
+        /* A sheet keeps 16px from the sides, and clear of a notch; short viewports tighten the top margin. */
+        padding: max(clamp(16px, 6.5vh, 72px), env(safe-area-inset-top)) max(16px, var(--inset-r))
+            16px max(16px, var(--inset-l));
+    }
+    /* Small fixed dialogs balance cleanly in the viewport instead of hugging the top bar on tall screens. */
+    .overlay[data-for="sheet"] > .sheet.dialog[data-size="small"] {
+        margin-block: auto;
     }
     /* The drawer keeps its place, and its rail clears the notch itself (below). It fills the room inside the margins,
        not the whole screen's height, which would put its foot below the screen (a phone on its side). */
@@ -10035,7 +10044,7 @@ div.group-head {
         min-height: min(86dvh, 100%);
     }
     .leaving .sheet {
-        animation: pop-out var(--t-out) linear forwards;
+        animation: pop-out var(--t-out) var(--ease-exit) forwards;
     }
 }
 
@@ -10161,9 +10170,65 @@ div.group-head {
     }
 }
 
-.sheet-host[data-swapped]:not(.leaving) .overlay[data-for="sheet"],
-.sheet-host[data-swapped]:not(.leaving) .overlay[data-for="sheet"] > .sheet {
+@keyframes sheet-handoff-forward {
+    from {
+        opacity: 0;
+        transform: translateX(12px);
+    }
+}
+
+@keyframes sheet-handoff-back {
+    from {
+        opacity: 0;
+        transform: translateX(-12px);
+    }
+}
+
+@keyframes sheet-handoff-replace {
+    from {
+        opacity: 0;
+        transform: translateY(6px);
+    }
+}
+
+/* Scrim and outer sheet frame stay grounded when swapping between two modal surfaces; fresh scrims still fade in. */
+.sheet-host[data-scrim="keep"]:not(.leaving) .overlay[data-for="sheet"],
+.sheet-host[data-scrim="keep"]:not(.leaving) .overlay[data-for="sheet"] > .sheet {
     animation: none;
+}
+
+/* Content inside the grounded frame settles directionally on forward, back, and replace handoffs. */
+.sheet-host[data-scrim="keep"][data-transition="forward"]:not(
+        .leaving,
+        [data-navigation="sidebar"],
+        [data-navigation="beside"]
+    )
+    .overlay[data-for="sheet"]
+    > .sheet
+    > .sheet-body {
+    animation: sheet-handoff-forward 180ms var(--ease-out);
+}
+
+.sheet-host[data-scrim="keep"][data-transition="back"]:not(
+        .leaving,
+        [data-navigation="sidebar"],
+        [data-navigation="beside"]
+    )
+    .overlay[data-for="sheet"]
+    > .sheet
+    > .sheet-body {
+    animation: sheet-handoff-back 180ms var(--ease-out);
+}
+
+.sheet-host[data-scrim="keep"][data-transition="replace"]:not(
+        .leaving,
+        [data-navigation="sidebar"],
+        [data-navigation="beside"]
+    )
+    .overlay[data-for="sheet"]
+    > .sheet
+    > .sheet-body {
+    animation: sheet-handoff-replace 180ms var(--ease-out);
 }
 
 /* The drawer: the session list sliding in from the left on narrow screens. Over `.overlay`'s place for sheets. */
@@ -10232,7 +10297,8 @@ div.group-head {
     box-shadow: var(--pop);
     overflow: hidden;
     outline: none;
-    animation: pop 0.25s var(--ease-out);
+    transform-origin: 24% 100%;
+    animation: pop 0.22s var(--ease-out);
 }
 
 .session-menu {
@@ -10243,7 +10309,7 @@ div.group-head {
     overflow-y: auto;
     padding: 4px;
     border-radius: var(--r-card);
-    animation-duration: 0.15s;
+    animation-duration: 0.16s;
 }
 
 .draft-preview:empty {
@@ -10316,32 +10382,42 @@ div.group-head {
     width: min(420px, calc(100vw - 16px));
     max-height: min(80dvh, 100%);
     margin: auto;
+    transform-origin: center;
 }
 
-.leaving .pop-menu {
-    animation: pop-out var(--t-out) linear forwards;
+.leaving .pop-menu,
+.pop-menu.leaving {
+    pointer-events: none;
+    animation: pop-out var(--t-out) var(--ease-exit) forwards;
+}
+
+.leaving .session-menu,
+.session-menu.leaving {
+    animation-duration: 120ms;
 }
 
 /* A menu down from a control near the top (the branch in the top bar): it comes and goes from above. */
 .pop-menu.down {
+    transform-origin: 24% 0;
     animation-name: pop-menu-down;
 }
 
-.leaving .pop-menu.down {
-    animation: pop-menu-up var(--t-out) linear forwards;
+.leaving .pop-menu.down,
+.pop-menu.down.leaving {
+    animation: pop-menu-up var(--t-out) var(--ease-exit) forwards;
 }
 
 @keyframes pop-menu-down {
     from {
         opacity: 0;
-        transform: translateY(-8px);
+        transform: translateY(-6px) scale(0.98);
     }
 }
 
 @keyframes pop-menu-up {
     to {
         opacity: 0;
-        transform: translateY(-8px);
+        transform: translateY(-6px) scale(0.98);
     }
 }
 
@@ -12041,9 +12117,9 @@ div.group-head {
 }
 
 @media (prefers-reduced-motion: reduce) {
-    .provider,
-    .provider-panel,
-    .provider-panel.closing {
+    :root:not([data-motion="full"], [data-motion="fluid"]) .provider,
+    :root:not([data-motion="full"], [data-motion="fluid"]) .provider-panel,
+    :root:not([data-motion="full"], [data-motion="fluid"]) .provider-panel.closing {
         transition: none;
         animation: none;
     }
@@ -12214,7 +12290,9 @@ div.group-head {
 }
 
 @media (prefers-reduced-motion: reduce) {
-    .model-refresh-button[aria-busy="true"] svg {
+    :root:not([data-motion="full"], [data-motion="fluid"])
+        .model-refresh-button[aria-busy="true"]
+        svg {
         animation: none;
     }
 }
@@ -12913,7 +12991,7 @@ div.group-head {
 }
 
 .lightbox > img {
-    animation: pop var(--t-in) var(--ease-out);
+    animation: pop 0.28s var(--ease-out);
 }
 
 .lightbox img {
@@ -12936,6 +13014,7 @@ div.group-head {
         0.4rem calc(0.9rem + env(safe-area-inset-left));
     background: linear-gradient(color-mix(in srgb, var(--desk) 80%, transparent), transparent);
     cursor: default;
+    animation: toast-in 0.22s var(--ease-out);
 }
 
 .lightbox-title {
@@ -13138,9 +13217,33 @@ div.group-head {
     }
 }
 
+@keyframes toast-in-below {
+    from {
+        opacity: 0;
+        translate: 0 8px;
+        scale: 0.97;
+    }
+}
+
+@keyframes toast-out-below {
+    to {
+        opacity: 0;
+        translate: 0 8px;
+        scale: 0.97;
+    }
+}
+
+.notices[data-below] .notice {
+    animation: toast-in-below 0.28s var(--ease-out);
+}
+
 .notice.leaving {
     pointer-events: none;
-    animation: toast-out var(--t-out) linear forwards;
+    animation: toast-out var(--t-out) var(--ease-exit) forwards;
+}
+
+.notices[data-below] .notice.leaving {
+    animation: toast-out-below var(--t-out) var(--ease-exit) forwards;
 }
 
 :root[data-account-check] body > :not(.account-cover) {
@@ -16680,12 +16783,12 @@ textarea.notes {
 }
 
 .leaving.launcher-overlay {
-    animation: fade-out var(--t-out) linear forwards;
+    animation: fade-out var(--t-out) var(--ease-exit) forwards;
     pointer-events: none;
 }
 
 .leaving .launcher {
-    animation: pop-out var(--t-out) linear forwards;
+    animation: pop-out var(--t-out) var(--ease-exit) forwards;
 }
 
 .launcher kbd {
@@ -17134,7 +17237,7 @@ textarea.notes {
         animation: sheet-up var(--t-in) var(--ease-out);
     }
     .leaving .launcher {
-        animation: sheet-down var(--t-out) var(--ease-in-out) forwards;
+        animation: sheet-down var(--t-out) var(--ease-exit) forwards;
     }
     .launcher-input {
         height: 68px;
@@ -17744,9 +17847,20 @@ textarea.notes {
     display: contents;
 }
 
-.leaving .viewer,
+.leaving .viewer {
+    animation: pop-out var(--t-out) var(--ease-exit) forwards;
+}
+
 .leaving .lightbox {
-    animation: fade-out var(--t-out) linear forwards;
+    animation: fade-out var(--t-out) var(--ease-exit) forwards;
+}
+
+.leaving .lightbox > img {
+    animation: pop-out var(--t-out) var(--ease-exit) forwards;
+}
+
+.leaving .lightbox-bar {
+    animation: toast-out var(--t-out) var(--ease-exit) forwards;
 }
 
 .viewer {
@@ -26117,6 +26231,11 @@ button.ft-row:active {
     animation: fade var(--t-fade) var(--ease-almost);
 }
 
+.ext-dialog-scrim.leaving {
+    pointer-events: none;
+    animation: fade-out var(--t-out) var(--ease-exit) forwards;
+}
+
 .ext-dialog {
     display: flex;
     flex-direction: column;
@@ -26129,6 +26248,11 @@ button.ft-row:active {
     border-radius: var(--r-window);
     background: var(--card);
     box-shadow: var(--pop);
+    animation: pop 0.22s var(--ease-out);
+}
+
+.ext-dialog-scrim.leaving > .ext-dialog {
+    animation: pop-out var(--t-out) var(--ease-exit) forwards;
 }
 
 .ext-dialog h3 {
@@ -26404,7 +26528,8 @@ button.ft-row:active {
 }
 
 @media (prefers-reduced-motion: reduce) {
-    .ext-dialog-scrim {
+    :root:not([data-motion="full"], [data-motion="fluid"]) .ext-dialog-scrim,
+    :root:not([data-motion="full"], [data-motion="fluid"]) .ext-dialog {
         animation: none;
     }
 }
@@ -27167,31 +27292,58 @@ pre.gallery-code {
 }
 
 /* The scrim: a soft frost over the app as it dims. Its blur stays still; only its opacity moves, quickly, since what
- * it holds fades with it. */
-:root[data-motion="fluid"] .overlay:not(.pop-overlay),
-:root[data-motion="fluid"] .launcher-overlay {
+ * it holds fades with it. Docked navigation panels keep no floating scrim or blur. */
+:root[data-motion="fluid"]
+    .sheet-host:not([data-navigation="sidebar"], [data-navigation="beside"])
+    .overlay:not(.pop-overlay),
+:root[data-motion="fluid"] .overlay:not(.pop-overlay):not(.sheet-host *),
+:root[data-motion="fluid"] .launcher-overlay,
+:root[data-motion="fluid"] .ext-dialog-scrim {
     -webkit-backdrop-filter: blur(3px);
     backdrop-filter: blur(3px);
     animation: fluid-fade var(--t-fade) var(--ease-glide);
 }
 
-:root[data-motion="fluid"] .leaving .overlay:not(.pop-overlay),
-:root[data-motion="fluid"] .leaving.launcher-overlay {
+:root[data-motion="fluid"] .sheet-host[data-scrim="keep"]:not(.leaving) .overlay[data-for="sheet"] {
+    animation: none;
+}
+
+:root[data-motion="fluid"]
+    .sheet-host.leaving:not([data-navigation="sidebar"], [data-navigation="beside"])
+    .overlay:not(.pop-overlay),
+:root[data-motion="fluid"] .leaving .overlay:not(.pop-overlay):not(.sheet-host *),
+:root[data-motion="fluid"] .leaving.launcher-overlay,
+:root[data-motion="fluid"] .ext-dialog-scrim.leaving {
     animation: fluid-fade-out var(--t-exit) var(--ease-exit) forwards;
 }
 
 /* Phones: a sheet glides up from the bottom edge. A spring would lift it off the edge, so it slows to rest. */
-:root[data-motion="fluid"] .sheet {
+:root[data-motion="fluid"]
+    .sheet-host:not([data-navigation="sidebar"], [data-navigation="beside"])
+    .sheet {
     animation: sheet-up var(--t-glide) var(--ease-glide);
 }
 
-:root[data-motion="fluid"] .leaving .sheet {
+:root[data-motion="fluid"]
+    .sheet-host.leaving:not([data-navigation="sidebar"], [data-navigation="beside"])
+    .sheet {
     animation: sheet-down 190ms var(--ease-exit) forwards;
 }
 
 /* What a sheet holds rises behind it, the first eight parts a step apart. */
-:root[data-motion="fluid"] .sheet-body:not(.sheet-host[data-swapped] *) > :nth-child(-n + 8),
-:root[data-motion="fluid"] .nav-menu .places:not(.sheet-host[data-swapped] *) > :nth-child(-n + 9) {
+:root[data-motion="fluid"]
+    .sheet-body:not(.sheet-host[data-scrim="keep"] *):not(
+        .sheet-host[data-navigation="sidebar"] *,
+        .sheet-host[data-navigation="beside"] *
+    )
+    > :nth-child(-n + 8),
+:root[data-motion="fluid"]
+    .nav-menu
+    .places:not(.sheet-host[data-scrim="keep"] *):not(
+        .sheet-host[data-navigation="sidebar"] *,
+        .sheet-host[data-navigation="beside"] *
+    )
+    > :nth-child(-n + 9) {
     animation: fluid-rise var(--t-glide) var(--ease-glide) backwards;
     animation-delay: calc(50ms + var(--fluid-i, 0) * var(--stagger));
 }
@@ -27230,17 +27382,65 @@ pre.gallery-code {
 
 /* Wide screens: a sheet floats in on the spring, and the menu grows from its corner by the button. */
 @media (min-width: 700px) {
-    :root[data-motion="fluid"] .sheet {
+    :root[data-motion="fluid"]
+        .sheet-host:not([data-navigation="sidebar"], [data-navigation="beside"])
+        .sheet {
         animation:
             fluid-fade var(--t-fade) var(--ease-glide),
             fluid-float-in var(--t-spring) var(--ease-spring);
     }
-    :root[data-motion="fluid"] .leaving .sheet {
+    :root[data-motion="fluid"]
+        .sheet-host.leaving:not([data-navigation="sidebar"], [data-navigation="beside"])
+        .sheet {
         animation: fluid-float-out var(--t-exit) var(--ease-exit) forwards;
     }
     :root[data-motion="fluid"] .nav-menu {
         transform-origin: 85% 0;
     }
+}
+
+/* Fluid sheet-to-sheet handoff over a kept scrim: outer shell stays grounded while content glides cleanly. */
+:root[data-motion="fluid"]
+    .sheet-host[data-scrim="keep"]:not(.leaving)
+    .overlay[data-for="sheet"]
+    > .sheet {
+    animation: none;
+}
+
+:root[data-motion="fluid"]
+    .sheet-host[data-scrim="keep"][data-transition="forward"]:not(
+        .leaving,
+        [data-navigation="sidebar"],
+        [data-navigation="beside"]
+    )
+    .overlay[data-for="sheet"]
+    > .sheet
+    > .sheet-body {
+    animation: sheet-handoff-forward 220ms var(--ease-glide);
+}
+
+:root[data-motion="fluid"]
+    .sheet-host[data-scrim="keep"][data-transition="back"]:not(
+        .leaving,
+        [data-navigation="sidebar"],
+        [data-navigation="beside"]
+    )
+    .overlay[data-for="sheet"]
+    > .sheet
+    > .sheet-body {
+    animation: sheet-handoff-back 220ms var(--ease-glide);
+}
+
+:root[data-motion="fluid"]
+    .sheet-host[data-scrim="keep"][data-transition="replace"]:not(
+        .leaving,
+        [data-navigation="sidebar"],
+        [data-navigation="beside"]
+    )
+    .overlay[data-for="sheet"]
+    > .sheet
+    > .sheet-body {
+    animation: sheet-handoff-replace 220ms var(--ease-glide);
 }
 
 /* The launcher: from just above, as if it dropped into place; its results follow. */
@@ -27269,24 +27469,90 @@ pre.gallery-code {
     }
 }
 
-/* Menus up from a control (the model, the branch): from the control's side. */
-:root[data-motion="fluid"] .pop-menu {
-    transform-origin: 30% 100%;
+/* Menus up from a control (the model, the branch, context, usage): from the control's side. */
+@keyframes fluid-pop-down-out {
+    to {
+        opacity: 0;
+        transform: translateY(-6px) scale(0.97);
+    }
+}
+
+:root[data-motion="fluid"] .pop-menu:not(.session-menu) {
     animation:
         fluid-fade var(--t-fade) var(--ease-glide),
         fluid-float-in var(--t-spring) var(--ease-spring);
 }
 
-:root[data-motion="fluid"] .pop-menu.down {
-    transform-origin: 30% 0;
+:root[data-motion="fluid"] .pop-menu.down:not(.session-menu) {
     animation:
         fluid-fade var(--t-fade) var(--ease-glide),
         pop-menu-down var(--t-spring) var(--ease-spring);
 }
 
+/* Context and send-mode menus stay crisp rather than bouncy. */
+:root[data-motion="fluid"] .pop-menu.session-menu {
+    animation:
+        fluid-fade 120ms var(--ease-glide),
+        pop 200ms var(--ease-glide);
+}
+
 :root[data-motion="fluid"] .leaving .pop-menu,
-:root[data-motion="fluid"] .leaving .pop-menu.down {
+:root[data-motion="fluid"] .pop-menu.leaving {
     animation: fluid-float-out var(--t-exit) var(--ease-exit) forwards;
+}
+
+:root[data-motion="fluid"] .leaving .pop-menu.down,
+:root[data-motion="fluid"] .pop-menu.down.leaving {
+    animation: fluid-pop-down-out var(--t-exit) var(--ease-exit) forwards;
+}
+
+:root[data-motion="fluid"] .leaving .session-menu,
+:root[data-motion="fluid"] .session-menu.leaving {
+    animation: fluid-float-out 120ms var(--ease-exit) forwards;
+}
+
+:root[data-motion="fluid"] .viewer,
+:root[data-motion="fluid"] .lightbox > img,
+:root[data-motion="fluid"] .ext-dialog {
+    animation:
+        fluid-fade var(--t-fade) var(--ease-glide),
+        fluid-float-in var(--t-spring) var(--ease-spring);
+}
+
+:root[data-motion="fluid"] .leaving .viewer,
+:root[data-motion="fluid"] .leaving .lightbox > img,
+:root[data-motion="fluid"] .ext-dialog-scrim.leaving > .ext-dialog {
+    animation: fluid-float-out var(--t-exit) var(--ease-exit) forwards;
+}
+
+:root[data-motion="fluid"] .quote-reply-button {
+    animation:
+        fluid-fade 130ms var(--ease-glide),
+        fluid-float-in 320ms var(--ease-spring);
+}
+
+:root[data-motion="fluid"] .quote-reply-button[data-placement="below"] {
+    animation:
+        fluid-fade 130ms var(--ease-glide),
+        pop-menu-down 320ms var(--ease-spring);
+}
+
+:root[data-motion="fluid"] .quote-reply-button.leaving {
+    animation: fluid-float-out 130ms var(--ease-exit) forwards;
+}
+
+:root[data-motion="fluid"] .quote-reply-button[data-placement="below"].leaving {
+    animation: fluid-pop-down-out 130ms var(--ease-exit) forwards;
+}
+
+/* Hand off immediately when a touch drag grabs an entering surface so inline transform leads on frame 1. */
+:root
+    .sheet-host:not(.leaving)
+    .overlay
+    > :is(.sheet, .pop-menu)[data-dragged]:not([data-state="closing"]),
+:root .launcher-overlay:not(.leaving) > .launcher[data-dragged]:not([data-state="closing"]),
+:root .notice[data-dragged]:not(.leaving) {
+    animation: none;
 }
 
 /* The drawer glides in; the list in it follows a little behind, as if pulled. */
@@ -27315,8 +27581,18 @@ pre.gallery-code {
         fluid-toast-in var(--t-spring) var(--ease-spring);
 }
 
+:root[data-motion="fluid"] .notices[data-below] .notice {
+    animation:
+        fluid-fade var(--t-fade) var(--ease-glide),
+        fluid-toast-in-below var(--t-spring) var(--ease-spring);
+}
+
 :root[data-motion="fluid"] .notice.leaving {
     animation: fluid-toast-out var(--t-exit) var(--ease-exit) forwards;
+}
+
+:root[data-motion="fluid"] .notices[data-below] .notice.leaving {
+    animation: fluid-toast-out-below var(--t-exit) var(--ease-exit) forwards;
 }
 
 @keyframes fluid-toast-in {
@@ -27330,6 +27606,21 @@ pre.gallery-code {
     to {
         opacity: 0;
         translate: 0 -8px;
+        scale: 0.98;
+    }
+}
+
+@keyframes fluid-toast-in-below {
+    from {
+        translate: 0 10px;
+        scale: 0.98;
+    }
+}
+
+@keyframes fluid-toast-out-below {
+    to {
+        opacity: 0;
+        translate: 0 8px;
         scale: 0.98;
     }
 }
@@ -27554,7 +27845,22 @@ pre.gallery-code {
     box-shadow: var(--pop);
     -webkit-user-select: none;
     user-select: none;
-    animation: pop 0.2s var(--ease-out);
+    transform-origin: 50% 100%;
+    animation: pop 0.18s var(--ease-out);
+}
+
+.quote-reply-button[data-placement="below"] {
+    transform-origin: 50% 0;
+    animation: pop-menu-down 0.18s var(--ease-out);
+}
+
+.quote-reply-button.leaving {
+    pointer-events: none;
+    animation: pop-out 130ms var(--ease-exit) forwards;
+}
+
+.quote-reply-button[data-placement="below"].leaving {
+    animation: pop-menu-up 130ms var(--ease-exit) forwards;
 }
 
 /* Reply, and PiP's orb beside it while PiP is on. */
@@ -28694,6 +29000,14 @@ textarea.surf-input {
 .context-menu {
     position: fixed;
     z-index: 60;
+}
+
+.context-menu.free {
+    position: fixed;
+    inset: 0;
+    margin: auto;
+    height: fit-content;
+    max-width: min(300px, calc(100vw - 16px));
 }
 
 .context-pop-body {

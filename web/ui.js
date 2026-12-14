@@ -1694,6 +1694,23 @@ export function useScrollMore() {
     return ref;
 }
 
+const reduceMotionQuery =
+    typeof matchMedia === "function" ? matchMedia("(prefers-reduced-motion: reduce)") : null;
+
+function isMotionReduced() {
+    const motion = document.documentElement.dataset.motion;
+
+    if (motion === "reduced") {
+        return true;
+    }
+
+    if (motion === "full" || motion === "fluid") {
+        return false;
+    }
+
+    return Boolean(reduceMotionQuery?.matches);
+}
+
 /**
  * Keep showing a value for `ms` after it goes away (null or undefined), so what it shows can animate out. Returns the
  * value to show and whether it is leaving.
@@ -1702,32 +1719,44 @@ export function usePresence(value, ms = 200) {
     const [kept, setKept] = useState(value ?? null);
     const [leaving, setLeaving] = useState(false);
     const timer = useRef(0);
+    const present = value !== null && value !== undefined;
+    const instant =
+        ms <= 0 || isMotionReduced() || document.documentElement.dataset.backShown === "on";
 
     useEffect(() => {
         clearTimeout(timer.current);
+        timer.current = 0;
 
-        if (value !== null && value !== undefined) {
+        if (present) {
             setKept(value);
             setLeaving(false);
         } else if (kept !== null) {
-            if (document.documentElement.dataset.motion === "reduced") {
+            if (instant) {
                 setKept(null);
+                setLeaving(false);
 
                 return;
             }
 
             setLeaving(true);
             timer.current = setTimeout(() => {
+                timer.current = 0;
                 setKept(null);
                 setLeaving(false);
             }, ms);
         }
-    }, [value]);
+    }, [value, ms, instant]);
     useEffect(() => () => clearTimeout(timer.current), []);
 
-    return value !== null && value !== undefined
-        ? [value, false]
-        : [kept, leaving || kept !== null];
+    if (present) {
+        return [value, false];
+    }
+
+    if (instant || kept === null) {
+        return [null, false];
+    }
+
+    return [kept, leaving || kept !== null];
 }
 
 /**
@@ -2180,7 +2209,7 @@ export function Sheet({
     const info = useContext(SheetInfo);
 
     const beside = info?.navigation === "beside" || info?.navigation === "sidebar";
-    const hosted = info !== null;
+    const hosted = info !== null && !info.standalone;
     const tier = size && (["small", "form", "list", "wide"].includes(size) ? size : "form");
 
     useLayerViewport(ref);
@@ -2215,7 +2244,7 @@ export function Sheet({
     useEffect(() => {
         const sheet = ref.current;
 
-        if (sheet && !sheet.contains(document.activeElement)) {
+        if (!info?.closing && sheet && !sheet.contains(document.activeElement)) {
             const field = matchMedia("(pointer: coarse)").matches
                 ? null
                 : sheet.querySelector("[autofocus]");
@@ -2234,7 +2263,7 @@ export function Sheet({
                 };
             }
         }
-    }, [beside, hosted]);
+    }, [beside, hosted, info?.closing]);
 
     return html`<div
         class="overlay"
@@ -2351,7 +2380,7 @@ addEventListener("keydown", (event) => {
  * a menu's height. Null, for the middle of the screen, when the control is gone or scrolled away, or has too little
  * room on either side.
  */
-export function popAnchor(selector) {
+export function popAnchor(selector, maxWidth = 420) {
     const rect = document.querySelector(selector)?.getBoundingClientRect();
 
     if (!rect || rect.width === 0) {
@@ -2366,7 +2395,7 @@ export function popAnchor(selector) {
         return null;
     }
 
-    const width = Math.min(420, innerWidth - 16);
+    const width = Math.min(maxWidth, innerWidth - 16);
     const left = Math.max(8, Math.min(rect.left, innerWidth - width - 8));
     const at = Math.min(rect.top, bottom - 8);
     const above = at - top - 14;

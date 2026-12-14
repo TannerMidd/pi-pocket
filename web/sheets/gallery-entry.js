@@ -17,7 +17,7 @@ import {
     uid,
 } from "../store.js";
 import { BASE_LOOK, chooseLook, prefs, setPrefs } from "../theme.js";
-import { formatBytes, html, Icon, Loader, Sheet, timeAgo } from "../ui.js";
+import { formatBytes, html, Icon, Loader, Sheet, timeAgo, usePresence } from "../ui.js";
 import {
     ACCESS_WORDS,
     declared,
@@ -316,21 +316,34 @@ function AddsSection({ declares: d }) {
     </section>`;
 }
 
-function TurnOnDialog({ title, declares, found, installed, busy, onCancel, onOff, onOn }) {
+function TurnOnDialog({ title, declares, found, installed, busy, leaving, onCancel, onOff, onOn }) {
     const box = useRef(null);
     const rows = reachRows(declares, found);
     // While it installs or turns on, the question stays: closing it would hide code about to run.
-    const cancel = () => !busy && onCancel();
+    const cancel = () => !busy && !leaving && onCancel();
 
     useEffect(() => {
+        if (leaving) {
+            return undefined;
+        }
+
         const opener = document.activeElement;
 
         // On a short screen Cancel sits below the question: keep the question in sight.
         box.current?.querySelector("[data-cancel]")?.focus({ preventScroll: true });
         box.current?.scrollTo(0, 0);
 
-        return () => opener?.isConnected && opener.focus({ preventScroll: true });
-    }, []);
+        return () => {
+            const active = document.activeElement;
+
+            if (
+                opener?.isConnected &&
+                (active === document.body || active === null || box.current?.contains(active))
+            ) {
+                opener.focus({ preventScroll: true });
+            }
+        };
+    }, [leaving]);
 
     const onKeyDown = (event) => {
         if (event.key === "Escape" && !event.isComposing && event.keyCode !== 229) {
@@ -359,11 +372,13 @@ function TurnOnDialog({ title, declares, found, installed, busy, onCancel, onOff
     };
 
     return html`<div
-        class="ext-dialog-scrim"
+        class=${`ext-dialog-scrim ${leaving ? "leaving" : ""}`}
+        inert=${leaving}
         onMouseDown=${(event) => event.target === event.currentTarget && cancel()}
     >
         <div
             class="ext-dialog"
+            data-state=${leaving ? "closing" : undefined}
             role="dialog"
             aria-modal="true"
             aria-labelledby="ext-dialog-title"
@@ -453,6 +468,7 @@ export function GalleryEntrySheet({
     // Set at once, not at the next render: a second tap in the same moment must not run it twice.
     const going = useRef(false);
     const [asking, setAsking] = useState(false);
+    const [askingShown, askingLeaving] = usePresence(asking ? true : null, 150);
     const entry = data?.entries.find((each) => each.name === name) ?? null;
     const installed =
         entry?.installed ?? data?.installed.find((each) => each.name === name) ?? null;
@@ -665,13 +681,14 @@ export function GalleryEntrySheet({
         </details>
         ${installed && html`<${Remove} label="Uninstall" busy=${busy} onClick=${uninstall} />`}
         ${
-            asking &&
+            askingShown &&
             html`<${TurnOnDialog}
                 title=${title}
                 declares=${declares}
                 found=${found}
                 installed=${installed}
                 busy=${busy}
+                leaving=${askingLeaving}
                 onCancel=${() => setAsking(false)}
                 onOff=${() => install(false)}
                 onOn=${() => (installed ? toggle(true) : install(true))}

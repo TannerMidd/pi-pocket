@@ -92,6 +92,25 @@ export function useDragToClose(ref, { dir, onClose, enabled = true, scrim: scrim
         let start = null;
         let dragging = false;
         let samples = [];
+        let springTimer = 0;
+        let fallbackTimer = 0;
+        let width = innerWidth;
+
+        const clearTimers = () => {
+            clearTimeout(springTimer);
+            clearTimeout(fallbackTimer);
+            springTimer = 0;
+            fallbackTimer = 0;
+        };
+
+        const motionReduced = () => {
+            const motion = document.documentElement.dataset.motion;
+
+            return (
+                motion === "reduced" ||
+                (!motion && matchMedia("(prefers-reduced-motion: reduce)").matches)
+            );
+        };
 
         const size = () => (vertical ? element.offsetHeight : element.offsetWidth) || 1;
 
@@ -117,6 +136,18 @@ export function useDragToClose(ref, { dir, onClose, enabled = true, scrim: scrim
         };
 
         const springBack = () => {
+            clearTimers();
+
+            if (motionReduced()) {
+                element.style.transition = "";
+                scrim.style.transition = "";
+                element.style.transform = "";
+                scrim.style.opacity = "";
+                scrim.style.backgroundColor = "";
+
+                return;
+            }
+
             const spring = `${SPRING_MS}ms var(--ease-out)`;
 
             // What fades as it goes may be the element itself (a notice): one transition for both.
@@ -128,10 +159,28 @@ export function useDragToClose(ref, { dir, onClose, enabled = true, scrim: scrim
             element.style.transform = "";
             scrim.style.opacity = "";
             scrim.style.backgroundColor = "";
-            setTimeout(() => {
+            springTimer = setTimeout(() => {
+                springTimer = 0;
                 element.style.transition = "";
                 scrim.style.transition = "";
             }, SPRING_MS);
+        };
+
+        const cancelDrag = () => {
+            if (dragging) {
+                springBack();
+            }
+
+            start = null;
+            dragging = false;
+            samples = [];
+        };
+
+        const onResize = () => {
+            if (width !== innerWidth) {
+                width = innerWidth;
+                cancelDrag();
+            }
         };
 
         const onStart = (event) => {
@@ -142,10 +191,12 @@ export function useDragToClose(ref, { dir, onClose, enabled = true, scrim: scrim
                 springBack();
             }
 
+            clearTimers();
             ground = null;
 
             start =
                 event.touches.length === 1 &&
+                !element.closest(".leaving, [inert]") &&
                 !ownDrag(target) &&
                 !(vertical && scrollsFirst(target, element, dir))
                     ? {
@@ -187,7 +238,10 @@ export function useDragToClose(ref, { dir, onClose, enabled = true, scrim: scrim
                     return;
                 }
 
+                clearTimers();
                 dragging = true;
+                // Hand off immediately from any running entrance animation so the first frame tracks the finger.
+                element.dataset.dragged = "true";
                 element.style.transition = "none";
                 scrim.style.transition = "none";
             }
@@ -217,10 +271,20 @@ export function useDragToClose(ref, { dir, onClose, enabled = true, scrim: scrim
             start = null;
             dragging = false;
 
-            if (at > size() * CLOSE_SHARE || (speed > CLOSE_SPEED && at > SLOP)) {
+            if (
+                speed >= -0.25 &&
+                (at > size() * CLOSE_SHARE || (speed > CLOSE_SPEED && at > SLOP))
+            ) {
                 close.current();
                 // Still here after its closing animation would have ended: it did not close after all.
-                setTimeout(() => element.isConnected && springBack(), 600);
+                clearTimers();
+                fallbackTimer = setTimeout(() => {
+                    fallbackTimer = 0;
+
+                    if (element.isConnected && !element.closest(".leaving, [inert]")) {
+                        springBack();
+                    }
+                }, 600);
             } else {
                 springBack();
             }
@@ -231,24 +295,26 @@ export function useDragToClose(ref, { dir, onClose, enabled = true, scrim: scrim
                 return;
             }
 
-            if (dragging) {
-                springBack();
-            }
-
-            start = null;
-            dragging = false;
+            cancelDrag();
         };
 
         element.addEventListener("touchstart", onStart, { passive: true });
         element.addEventListener("touchmove", onMove, { passive: false });
         element.addEventListener("touchend", onEnd);
         element.addEventListener("touchcancel", onCancel);
+        addEventListener("blur", cancelDrag);
+        addEventListener("popstate", cancelDrag);
+        addEventListener("resize", onResize);
 
         return () => {
+            clearTimers();
             element.removeEventListener("touchstart", onStart);
             element.removeEventListener("touchmove", onMove);
             element.removeEventListener("touchend", onEnd);
             element.removeEventListener("touchcancel", onCancel);
+            removeEventListener("blur", cancelDrag);
+            removeEventListener("popstate", cancelDrag);
+            removeEventListener("resize", onResize);
 
             // Let go mid-drag (the element swapped, the drag turned off): it does not stay where the finger left it.
             if (dragging) {

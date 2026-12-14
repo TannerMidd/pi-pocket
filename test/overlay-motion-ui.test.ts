@@ -1,0 +1,511 @@
+import { cleanUp, newSession, openApp, root, say, scriptedModel, until } from "./helpers.ts";
+import assert from "node:assert/strict";
+import { mkdtempSync } from "node:fs";
+import { createServer, type Server } from "node:http";
+import { join } from "node:path";
+import { after, before, test } from "node:test";
+import type { ConversationId } from "@earendil-works/pi-durable";
+import { Browsers } from "../src/server/browser.ts";
+import { findBrowser } from "../src/server/browser/discovery.ts";
+import type { BrowserPage } from "../src/server/browser/page.ts";
+import { createHandler } from "../src/server/http.ts";
+
+const real = {
+    skip: findBrowser() === undefined ? "no Chromium-based browser on this machine" : false,
+} as const;
+
+let app: Awaited<ReturnType<typeof openApp>>;
+let server: Server;
+let browsers: Browsers;
+let page: BrowserPage;
+let base = "";
+let sessionId: ConversationId;
+
+const ready = (condition: string) =>
+    until(async () => (await page.evaluate(`return String(${condition})`)) === "true", condition);
+
+async function inPage<T>(script: string): Promise<T> {
+    return JSON.parse(await page.evaluate(script)) as T;
+}
+
+before(async () => {
+    if (real.skip) {
+        return;
+    }
+
+    app = await openApp(scriptedModel());
+    server = createServer(
+        createHandler({ app, listen: { host: "127.0.0.1", port: 0 }, restart: () => {} }),
+    );
+    browsers = new Browsers({
+        dataDir: mkdtempSync(join(root, "overlay-motion-")),
+        load: async () => undefined,
+        save: () => {},
+    });
+    sessionId = await newSession(app);
+    await say(app, sessionId, "Overlay motion lifecycle verification prompt");
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    page = await browsers.open(1);
+    await page.setViewport({ width: 1920, height: 1080, scale: 1, mobile: false });
+    await page.navigate(`${base}/login?token=${encodeURIComponent(app.config.ownerToken)}`);
+    await page.navigate(`${base}/s/${sessionId}`);
+    await ready(
+        `!!document.querySelector(".model-chip") && document.body.textContent.includes("echo:")`,
+    );
+});
+
+after(async () => {
+    if (!real.skip) {
+        await browsers.closeAll({ final: true });
+        server.closeAllConnections();
+        server.close();
+        await app.close();
+    }
+
+    cleanUp();
+});
+
+test(
+    "desktop dialog positioning, sheet handoff, scrim continuity, and rapid reopen",
+    real,
+    async () => {
+        await page.setViewport({ width: 1920, height: 1080, scale: 1, mobile: false });
+        await page.evaluate(`(await import("/theme.js")).setPrefs({ motion: "full" })`);
+
+        // 1. Small dialog optically centers on a tall desktop viewport instead of clinging to 7vh.
+        await page.evaluate(`(await import("/store.js")).openSheet({ type: "rename" })`);
+        await ready(`document.querySelector(".sheet")?.dataset.sheet === "rename"`);
+        const opened = await inPage<{
+            top: number;
+            height: number;
+            transition: string | null;
+            scrim: string | null;
+            sheetAnim: string;
+            overlayAnim: string;
+        }>(`
+        const host = document.querySelector(".sheet-host");
+        const sheet = host.querySelector(".sheet");
+        const overlay = host.querySelector(".overlay");
+        const rect = sheet.getBoundingClientRect();
+
+        return JSON.stringify({
+            top: Math.round(rect.top),
+            height: Math.round(rect.height),
+            transition: host.dataset.transition ?? null,
+            scrim: host.dataset.scrim ?? null,
+            sheetAnim: getComputedStyle(sheet).animationName,
+            overlayAnim: getComputedStyle(overlay).animationName,
+        });
+    `);
+
+        assert.equal(opened.transition, "open");
+        assert.equal(opened.scrim, "fresh");
+        assert.notEqual(opened.sheetAnim, "none");
+        assert.notEqual(opened.overlayAnim, "none");
+        assert.ok(
+            opened.top > 250 && opened.top + opened.height < 830,
+            `expected centered small dialog, got top=${opened.top}`,
+        );
+
+        // 2. Modal -> modal swap keeps scrim and shell calm while body plays forward handoff.
+        await page.evaluate(`(await import("/store.js")).openSheet({ type: "appearance" })`);
+        await ready(`document.querySelector(".sheet")?.dataset.sheet === "appearance"`);
+        const forward = await inPage<{
+            transition: string | null;
+            scrim: string | null;
+            overlayAnim: string;
+            sheetAnim: string;
+            bodyAnim: string;
+        }>(`
+        const host = document.querySelector(".sheet-host");
+        const sheet = host.querySelector(".sheet");
+        const overlay = host.querySelector(".overlay");
+        const body = sheet.querySelector(".sheet-body");
+
+        return JSON.stringify({
+            transition: host.dataset.transition ?? null,
+            scrim: host.dataset.scrim ?? null,
+            overlayAnim: getComputedStyle(overlay).animationName,
+            sheetAnim: getComputedStyle(sheet).animationName,
+            bodyAnim: getComputedStyle(body).animationName,
+        });
+    `);
+
+        assert.equal(forward.transition, "forward");
+        assert.equal(forward.scrim, "keep");
+        assert.equal(forward.overlayAnim, "none");
+        assert.equal(forward.sheetAnim, "none");
+        assert.equal(forward.bodyAnim, "sheet-handoff-forward");
+
+        // 3. Back to previous sheet plays back handoff.
+        await page.evaluate(`(await import("/store.js")).openSheet({ type: "rename" })`);
+        await ready(`document.querySelector(".sheet")?.dataset.sheet === "rename"`);
+        const backSwap = await inPage<{ transition: string | null; bodyAnim: string }>(`
+        const host = document.querySelector(".sheet-host");
+        const body = host.querySelector(".sheet-body");
+
+        return JSON.stringify({
+            transition: host.dataset.transition ?? null,
+            bodyAnim: getComputedStyle(body).animationName,
+        });
+    `);
+
+        assert.equal(backSwap.transition, "back");
+        assert.equal(backSwap.bodyAnim, "sheet-handoff-back");
+
+        // 4. Close enters inert leaving state, and rapid reopen immediately cancels leaving.
+        const closingState = await inPage<{
+            leaving: boolean;
+            inert: boolean;
+            closingAttr: string | null;
+        }>(`
+        const { closeSheet } = await import("/store.js");
+
+        closeSheet();
+        await Promise.resolve();
+        await new Promise((resolve) => requestAnimationFrame(resolve));
+        const host = document.querySelector(".sheet-host");
+        const sheet = host?.querySelector(".sheet");
+
+        return JSON.stringify({
+            leaving: Boolean(host?.classList.contains("leaving")),
+            inert: Boolean(host?.inert),
+            closingAttr: sheet?.dataset.state ?? null,
+        });
+    `);
+
+        assert.equal(closingState.leaving, true);
+        assert.equal(closingState.inert, true);
+        assert.equal(closingState.closingAttr, "closing");
+
+        await page.evaluate(`(await import("/store.js")).openSheet({ type: "rename" })`);
+        await ready(
+            `document.querySelector(".sheet-host:not(.leaving) .sheet")?.dataset.sheet === "rename"`,
+        );
+        await ready(
+            `document.activeElement === document.querySelector(".sheet-host:not(.leaving) input")`,
+        );
+        const reopened = await inPage<{ inert: boolean; focused: boolean }>(`
+        const host = document.querySelector(".sheet-host");
+        const input = host.querySelector("input");
+
+        return JSON.stringify({
+            inert: Boolean(host.inert),
+            focused: document.activeElement === input,
+        });
+    `);
+
+        assert.equal(reopened.inert, false);
+        assert.equal(reopened.focused, true);
+
+        await page.evaluate(`(await import("/store.js")).closeSheet()`);
+        await ready(`!document.querySelector(".sheet-host")`);
+
+        // 5. Scrim-less pop-menu -> modal dialog uses a fresh scrim fade and modal entrance (no snap-in).
+        await page.evaluate(`(await import("/store.js")).openSheet({ type: "model" })`);
+        await ready(`!!document.querySelector(".pop-menu.model-menu")`);
+        await page.evaluate(`(await import("/store.js")).openSheet({ type: "providers" })`);
+        await ready(`document.querySelector(".sheet")?.dataset.sheet === "providers"`);
+        const popToModal = await inPage<{
+            scrim: string | null;
+            overlayAnim: string;
+            sheetAnim: string;
+        }>(`
+        const host = document.querySelector(".sheet-host");
+        const overlay = host.querySelector(".overlay");
+        const sheet = host.querySelector(".sheet");
+
+        return JSON.stringify({
+            scrim: host.dataset.scrim ?? null,
+            overlayAnim: getComputedStyle(overlay).animationName,
+            sheetAnim: getComputedStyle(sheet).animationName,
+        });
+    `);
+
+        assert.equal(popToModal.scrim, "fresh");
+        assert.notEqual(popToModal.overlayAnim, "none");
+        assert.notEqual(popToModal.sheetAnim, "none");
+
+        await page.evaluate(`(await import("/store.js")).closeSheet()`);
+        await ready(`!document.querySelector(".sheet-host")`);
+    },
+);
+
+test(
+    "popovers and menus animate out cleanly, keep viewport bounds, and respect layering",
+    real,
+    async () => {
+        await page.setViewport({ width: 1280, height: 560, scale: 1, mobile: false });
+        await page.evaluate(`(await import("/theme.js")).setPrefs({ motion: "full" })`);
+
+        // Context popover opens, closes into leaving state, and returns focus on Escape.
+        await page.evaluate(`document.querySelector(".status-line button.context").click()`);
+        await ready(`!!document.querySelector(".context-menu:not(.leaving)")`);
+        await page.evaluate(`document.querySelector(".context-menu button")?.focus()`);
+        const contextLeaving = await inPage<{
+            leaving: boolean;
+            inert: boolean;
+            state: string | null;
+            anim: string;
+            focusReturned: boolean;
+        }>(`
+        dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+        await new Promise((resolve) => requestAnimationFrame(resolve));
+        const pop = document.querySelector(".context-menu");
+
+        return JSON.stringify({
+            leaving: Boolean(pop?.classList.contains("leaving")),
+            inert: Boolean(pop?.inert),
+            state: pop?.dataset.state ?? null,
+            anim: pop ? getComputedStyle(pop).animationName : "none",
+            focusReturned: document.activeElement?.matches(".status-line button.context") ?? false,
+        });
+    `);
+
+        assert.equal(contextLeaving.leaving, true);
+        assert.equal(contextLeaving.inert, true);
+        assert.equal(contextLeaving.state, "closing");
+        assert.equal(contextLeaving.anim, "pop-out");
+        assert.equal(contextLeaving.focusReturned, true);
+        await ready(`!document.querySelector(".context-menu")`);
+
+        // Ultra-short viewport fallback (.context-menu.free) stays inside viewport bounds.
+        await page.setViewport({ width: 844, height: 260, scale: 1, mobile: false });
+        await page.evaluate(`document.querySelector(".status-line button.context").click()`);
+        await ready(`!!document.querySelector(".context-menu.free")`);
+        const shortBounds = await inPage<{ inside: boolean; top: number; bottom: number }>(`
+        const rect = document.querySelector(".context-menu.free").getBoundingClientRect();
+
+        return JSON.stringify({
+            inside: rect.top >= 0 && rect.bottom <= innerHeight && rect.left >= 0 && rect.right <= innerWidth,
+            top: Math.round(rect.top),
+            bottom: Math.round(rect.bottom),
+        });
+    `);
+
+        assert.equal(
+            shortBounds.inside,
+            true,
+            `expected free context menu inside viewport, got ${JSON.stringify(shortBounds)}`,
+        );
+        await page.press("Escape");
+        await ready(`!document.querySelector(".context-menu")`);
+
+        // Session context menu computes click-quadrant transform-origin and ignores Escape under Launcher.
+        await page.setViewport({ width: 1280, height: 720, scale: 1, mobile: false });
+        await page.evaluate(`
+        (await import("/store.js")).openSheet({ type: "session", id: ${sessionId}, at: { x: 1240, y: 690 } });
+    `);
+        await ready(`!!document.querySelector(".session-menu")`);
+        const origin = await page.evaluate(
+            `return document.querySelector(".session-menu").style.transformOrigin`,
+        );
+
+        assert.equal(origin, "right bottom");
+
+        // Opening Launcher over SessionMenu: Escape closes Launcher first, leaving SessionMenu open.
+        await page.evaluate(`(await import("/store.js")).store.set({ launcher: true })`);
+        await ready(`!!document.querySelector(".launcher-overlay:not(.leaving)")`);
+        await page.press("Escape");
+        await ready(`!document.querySelector(".launcher-overlay")`);
+        assert.equal(
+            await page.evaluate(`return String(Boolean(document.querySelector(".session-menu")))`),
+            "true",
+        );
+        await page.press("Escape");
+        await ready(`!document.querySelector(".session-menu")`);
+    },
+);
+
+test(
+    "reduced motion skips leaving holds immediately while forced motion overrides OS reduce",
+    real,
+    async () => {
+        await page.setViewport({ width: 1280, height: 720, scale: 1, mobile: false });
+
+        // Reduced motion: closing unmounts immediately with no leaving frame.
+        await page.evaluate(`(await import("/theme.js")).setPrefs({ motion: "reduced" })`);
+        await page.evaluate(`(await import("/store.js")).openSheet({ type: "rename" })`);
+        await ready(`document.querySelector(".sheet")?.dataset.sheet === "rename"`);
+        const reducedGone = await page.evaluate(`
+        const { closeSheet } = await import("/store.js");
+
+        closeSheet();
+        await Promise.resolve();
+        await new Promise((resolve) => requestAnimationFrame(resolve));
+
+        return String(!document.querySelector(".sheet-host"));
+    `);
+
+        assert.equal(reducedGone, "true");
+
+        // Fluid motion on docked sidebar navigation does NOT apply floating blur or leave a floating ghost.
+        await page.setViewport({ width: 1440, height: 900, scale: 1, mobile: false });
+        await page.evaluate(`(await import("/theme.js")).setPrefs({ motion: "fluid" })`);
+        await page.evaluate(
+            `(await import("/store.js")).openSheet({ type: "activity", navigationRoot: true })`,
+        );
+        await ready(`!!document.querySelector('.sheet-host[data-navigation="sidebar"]')`);
+        const dockedCheck = await inPage<{ blur: string; floatingGhost: boolean }>(`
+        const dockedOverlay = document.querySelector('.sheet-host[data-navigation="sidebar"] .overlay');
+        const floatingHost = document.querySelector('.sheet-host:not([data-navigation="sidebar"])');
+
+        return JSON.stringify({
+            blur: getComputedStyle(dockedOverlay).backdropFilter,
+            floatingGhost: Boolean(floatingHost),
+        });
+    `);
+
+        assert.equal(dockedCheck.blur, "none");
+        assert.equal(dockedCheck.floatingGhost, false);
+        await page.evaluate(`(await import("/store.js")).closeSheet()`);
+        await ready(`!document.querySelector(".sheet-host")`);
+    },
+);
+
+test(
+    "mobile drag-to-close hands off immediately during entrance and handles cancel/close",
+    real,
+    async () => {
+        await page.setViewport({ width: 390, height: 844, scale: 2, mobile: true });
+        await page.evaluate(`(await import("/theme.js")).setPrefs({ motion: "fluid" })`);
+        await page.evaluate(`(await import("/store.js")).openSheet({ type: "appearance" })`);
+        await ready(`document.querySelector(".sheet")?.dataset.sheet === "appearance"`);
+
+        // Dispatch synthetic touch drag right away during entrance, then cancel (small drag).
+        const dragResult = await inPage<{
+            draggedAttr: string | null;
+            animDuringDrag: string;
+            movedPx: number;
+            stillOpenAfterCancel: boolean;
+        }>(`
+        const sheet = document.querySelector(".sheet");
+        const head = sheet.querySelector(".sheet-head");
+        const touch = (y) => new Touch({ identifier: 1, target: head, clientX: 195, clientY: y });
+
+        head.dispatchEvent(new TouchEvent("touchstart", { touches: [touch(200)], changedTouches: [touch(200)], bubbles: true }));
+        head.dispatchEvent(new TouchEvent("touchmove", { touches: [touch(260)], changedTouches: [touch(260)], bubbles: true, cancelable: true }));
+        const draggedAttr = sheet.dataset.dragged ?? null;
+        const animDuringDrag = getComputedStyle(sheet).animationName;
+        const transform = sheet.style.transform;
+        const match = /translateY\\((\\d+(?:\\.\\d+)?)px\\)/.exec(transform);
+        const movedPx = match ? Number(match[1]) : 0;
+
+        head.dispatchEvent(new TouchEvent("touchend", { touches: [], changedTouches: [touch(260)], bubbles: true }));
+        await new Promise((resolve) => setTimeout(resolve, 40));
+
+        return JSON.stringify({
+            draggedAttr,
+            animDuringDrag,
+            movedPx,
+            stillOpenAfterCancel: Boolean(document.querySelector(".sheet-host:not(.leaving) .sheet")),
+        });
+    `);
+
+        assert.equal(dragResult.draggedAttr, "true");
+        assert.equal(dragResult.animDuringDrag, "none");
+        assert.ok(
+            dragResult.movedPx >= 45,
+            `expected immediate drag transform, got ${dragResult.movedPx}`,
+        );
+        assert.equal(dragResult.stillOpenAfterCancel, true);
+
+        // Drag past threshold -> closes cleanly.
+        await page.evaluate(`
+        const sheet = document.querySelector(".sheet");
+        const head = sheet.querySelector(".sheet-head");
+        const touch = (y) => new Touch({ identifier: 2, target: head, clientX: 195, clientY: y });
+
+        head.dispatchEvent(new TouchEvent("touchstart", { touches: [touch(180)], changedTouches: [touch(180)], bubbles: true }));
+        head.dispatchEvent(new TouchEvent("touchmove", { touches: [touch(520)], changedTouches: [touch(520)], bubbles: true, cancelable: true }));
+        head.dispatchEvent(new TouchEvent("touchend", { touches: [], changedTouches: [touch(520)], bubbles: true }));
+    `);
+        await ready(`!document.querySelector(".sheet-host")`);
+    },
+);
+
+test(
+    "stateful sheet contents do not remount, QuoteReplyButton exits smoothly, and fluid .pop-menu.down exits upward",
+    real,
+    async () => {
+        await page.setViewport({ width: 1280, height: 720, scale: 1, mobile: false });
+        await page.evaluate(`(await import("/theme.js")).setPrefs({ motion: "fluid" })`);
+
+        // 1. Store updates while a sheet is open do NOT remount stateful contents.
+        await page.evaluate(`(await import("/store.js")).openSheet({ type: "rename" })`);
+        await ready(`document.querySelector(".sheet")?.dataset.sheet === "rename"`);
+        const keptNode = await page.evaluate(`
+        const { store } = await import("/store.js");
+        const input = document.querySelector(".sheet input");
+
+        input.value = "unsaved-edit";
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+        store.set({});
+        await Promise.resolve();
+        await new Promise((resolve) => requestAnimationFrame(resolve));
+
+        return String(document.querySelector(".sheet input") === input && input.value === "unsaved-edit");
+    `);
+
+        assert.equal(keptNode, "true");
+        await page.evaluate(`(await import("/store.js")).closeSheet()`);
+        await ready(`!document.querySelector(".sheet-host")`);
+
+        // 2. QuoteReplyButton sets directional placement and animates out with .leaving + inert.
+        await page.evaluate(`
+        const reply = document.querySelector(".reply");
+        const range = document.createRange();
+
+        range.selectNodeContents(reply);
+        const sel = getSelection();
+
+        sel.removeAllRanges();
+        sel.addRange(range);
+        document.dispatchEvent(new Event("selectionchange"));
+    `);
+        await ready(`!!document.querySelector(".quote-reply-button:not(.leaving)")`);
+        const quoteState = await inPage<{
+            placement: string | null;
+            leaving: boolean;
+            inert: boolean;
+            exitAnim: string;
+        }>(`
+        const pill = document.querySelector(".quote-reply-button");
+        const placement = pill.dataset.placement ?? null;
+
+        getSelection().removeAllRanges();
+        document.dispatchEvent(new Event("selectionchange"));
+        await new Promise((resolve) => setTimeout(resolve, 190));
+        const exiting = document.querySelector(".quote-reply-button");
+
+        return JSON.stringify({
+            placement,
+            leaving: Boolean(exiting?.classList.contains("leaving")),
+            inert: Boolean(exiting?.inert),
+            exitAnim: exiting ? getComputedStyle(exiting).animationName : "none",
+        });
+    `);
+
+        assert.ok(quoteState.placement === "above" || quoteState.placement === "below");
+        assert.equal(quoteState.leaving, true);
+        assert.equal(quoteState.inert, true);
+        assert.notEqual(quoteState.exitAnim, "none");
+        await ready(`!document.querySelector(".quote-reply-button")`);
+
+        // 3. Fluid downward popover exits upward (fluid-pop-down-out), not downward.
+        const downExitAnim = await page.evaluate(`
+        const el = document.createElement("div");
+
+        el.className = "pop-menu down leaving";
+        document.body.append(el);
+        const anim = getComputedStyle(el).animationName;
+
+        el.remove();
+
+        return anim;
+    `);
+
+        assert.equal(downExitAnim, "fluid-pop-down-out");
+    },
+);

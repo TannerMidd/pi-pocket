@@ -47,7 +47,16 @@ import { WorktreeSheet } from "./sheets/worktree.js";
 import { TrustSheet } from "./trust.js";
 import { addLayer, goBack, removeLayer } from "./back.js";
 import { actions, api, openSheet, signOut, store } from "./store.js";
-import { Boundary, html, Icon, NAV_BESIDE, SheetBack, SheetInfo, usePresence } from "./ui.js";
+import {
+    BOTTOM_SHEETS,
+    Boundary,
+    html,
+    Icon,
+    NAV_BESIDE,
+    SheetBack,
+    SheetInfo,
+    usePresence,
+} from "./ui.js";
 
 // ─── Back ─────────────────────────────────────────────────────────────────────────
 
@@ -228,17 +237,71 @@ export function SidebarNavigation() {
     </div>`;
 }
 
+const sheetExitMs = () => (BOTTOM_SHEETS.matches ? 200 : 160);
+
+const surfaceKind = (sheet, navigation) => {
+    if (navigation === "beside") {
+        return "nav-beside";
+    }
+
+    if (navigation === "over") {
+        return "nav-over";
+    }
+
+    if (sheet.type === "viewer" || sheet.type === "image") {
+        return "viewer";
+    }
+
+    if (
+        sheet.type === "model" ||
+        sheet.type === "branch" ||
+        (sheet.type === "session" && Boolean(sheet.at)) ||
+        (sheet.type === "usage" && !BOTTOM_SHEETS.matches)
+    ) {
+        return "pop";
+    }
+
+    return "modal";
+};
+
+const hasScrim = (kind) => kind === "modal" || kind === "nav-over";
+
+function AuthDialogHost({ shown }) {
+    const [auth, leaving] = usePresence(shown ? store.state.auth : null, sheetExitMs());
+
+    if (!auth) {
+        return null;
+    }
+
+    return html`<div
+        class=${`sheet-host ${leaving ? "leaving" : ""}`}
+        data-transition="open"
+        data-scrim="fresh"
+        inert=${leaving}
+    >
+        <${SheetInfo.Provider}
+            value=${{
+                type: "auth",
+                standalone: true,
+                closing: Boolean(leaving),
+            }}
+        >
+            <${AuthDialog} auth=${auth} />
+        <//>
+    </div>`;
+}
+
 /**
  * The open sheet, if any. A sheet that closes stays a moment longer, marked as leaving, so it can animate out; one sheet
- * replacing another swaps at once.
+ * replacing another hands off cleanly while keeping the scrim calm when both share one.
  */
 export function Sheets({ sideOccupied, sidebarOpen = false }) {
-    const activeSheet =
-        sidebarOpen && isRailNavigation(store.state.sheet) ? null : store.state.sheet;
-    const [sheet, leaving] = usePresence(activeSheet, 200);
+    const docked = sidebarOpen && isRailNavigation(store.state.sheet);
+    const activeSheet = docked ? null : store.state.sheet;
+    const [sheet, leaving] = usePresence(activeSheet, docked ? 0 : sheetExitMs());
     const shown = useRef(null);
     const lastNavSide = useRef(undefined);
-    const auth = store.state.auth && sheet?.type !== "providers" ? html`<${AuthDialog} />` : null;
+    const auth = html`<${AuthDialogHost} shown=${Boolean(store.state.auth) && sheet?.type !== "providers"} />`;
 
     if (!sheet) {
         shown.current = null;
@@ -263,10 +326,23 @@ export function Sheets({ sideOccupied, sidebarOpen = false }) {
               ? "left"
               : "right"
         : undefined;
+    const kind = surfaceKind(sheet, navigation);
+    const depth = trail.length;
 
-    // Keep the entrance decision for this mounted body. Back to the first step is a swap too.
+    // Keep the entrance and handoff decision for this mounted body. Back to the first step is a swap too.
     if (shown.current?.key !== key) {
-        shown.current = { key, opening, swapped: shown.current?.opening === opening };
+        const previous = shown.current;
+        const swapped = previous?.opening === opening;
+        const transition = !swapped
+            ? "open"
+            : depth > previous.depth
+              ? "forward"
+              : depth < previous.depth
+                ? "back"
+                : "replace";
+        const scrim = !swapped || (hasScrim(kind) && !hasScrim(previous.kind)) ? "fresh" : "keep";
+
+        shown.current = { key, opening, depth, kind, swapped, transition, scrim };
     }
 
     if (navigationSide !== undefined && !leaving) {
@@ -276,6 +352,8 @@ export function Sheets({ sideOccupied, sidebarOpen = false }) {
     return html`<div
         class=${`sheet-host ${leaving ? "leaving" : ""}`}
         data-swapped=${shown.current.swapped || undefined}
+        data-transition=${shown.current.transition}
+        data-scrim=${shown.current.scrim}
         data-navigation=${navigation}
         data-navigation-side=${navigationSide}
         data-navigation-trail=${navigationTrail || undefined}

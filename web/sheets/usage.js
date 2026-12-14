@@ -1,10 +1,20 @@
 // Usage: how much of each provider's limits remains, from its last response (the owner's `usage` events) or checked on
 // demand for subscription providers when opened. A popover above the status line on wide screens, a bottom sheet on
 // phones. The status line's item (`core:usage`, status-line.js) and the model sheet's row open it.
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useContext, useEffect, useRef, useState } from "preact/hooks";
 import { api, closeSheet, openSheet, serverClockOffset, store } from "../store.js";
 import { useDragToClose } from "../gestures.js";
-import { BOTTOM_SHEETS, formatWhen, html, Icon, scrimPress, useMinute, useSecond } from "../ui.js";
+import {
+    BOTTOM_SHEETS,
+    formatWhen,
+    html,
+    Icon,
+    scrimPress,
+    SheetInfo,
+    useLayerViewport,
+    useMinute,
+    useSecond,
+} from "../ui.js";
 import {
     agoWords,
     inWords,
@@ -518,21 +528,32 @@ function Panel({ onClose }) {
 /** The sheet: a popover above the status line, a bottom sheet on a phone. */
 export function UsageSheet() {
     const from = store.state.sheet?.from;
+    const info = useContext(SheetInfo);
     const box = useRef(null);
     const phone = BOTTOM_SHEETS.matches;
     const [anchor, setAnchor] = useState(() => (phone ? null : usageAnchor()));
 
     // Times are read as it draws: ages and countdowns move on each minute.
     useMinute();
+    useLayerViewport(box);
     useDragToClose(box, { dir: "down", onClose: closeSheet, enabled: phone });
     useEffect(() => {
         const place = () => setAnchor(BOTTOM_SHEETS.matches ? null : usageAnchor());
 
         const onKey = (event) => {
-            if (event.key !== "Escape" || event.isComposing || event.defaultPrevented) {
+            if (
+                event.key !== "Escape" ||
+                event.isComposing ||
+                event.keyCode === 229 ||
+                event.defaultPrevented ||
+                store.state.launcher ||
+                store.state.auth ||
+                info?.closing
+            ) {
                 return;
             }
 
+            event.preventDefault();
             closeSheet();
 
             // The item it came from takes the focus back, even where a click does not focus a button.
@@ -546,15 +567,18 @@ export function UsageSheet() {
         addEventListener("resize", place);
         visualViewport?.addEventListener("resize", place);
         addEventListener("keydown", onKey);
+
         // Keys go to the panel, not the message box behind it; a phone's keyboard stays down.
-        box.current?.focus({ preventScroll: true });
+        if (!info?.closing) {
+            box.current?.focus({ preventScroll: true });
+        }
 
         return () => {
             removeEventListener("resize", place);
             visualViewport?.removeEventListener("resize", place);
             removeEventListener("keydown", onKey);
         };
-    }, []);
+    }, [info?.closing, from]);
 
     const panel = html`<${Panel} onClose=${closeSheet} />`;
 
@@ -569,6 +593,7 @@ export function UsageSheet() {
                 class="sheet usage-sheet"
                 data-part="sheet usage-panel"
                 data-sheet="usage"
+                data-state=${info?.closing ? "closing" : undefined}
                 role="dialog"
                 aria-modal="true"
                 aria-labelledby="usage-title"
@@ -585,6 +610,7 @@ export function UsageSheet() {
             class=${`pop-menu usage-pop ${anchor ? "" : "free"}`}
             data-part="usage-panel"
             data-sheet="usage"
+            data-state=${info?.closing ? "closing" : undefined}
             style=${
                 anchor
                     ? `left:${anchor.left}px;bottom:${anchor.bottom}px;width:${anchor.width}px;max-height:${anchor.height}px`
