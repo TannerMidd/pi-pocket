@@ -1349,7 +1349,6 @@ kbd {
     color: var(--text);
 }
 
-/* Fill from the side nearest the previous session and retreat toward the new one. */
 .tabstrip-bar {
     position: relative;
     height: 3px;
@@ -3279,7 +3278,6 @@ button.pop-menu-row.on[data-touch-press] {
     font-size: calc(var(--text-size, 15px) * 5 / 6);
 }
 
-/* A block can start with a few words. Keep them legible from the first frame. */
 [data-reply-arrive] {
     animation: reply-arrive var(--t-fade) var(--ease-out);
 }
@@ -3446,7 +3444,6 @@ button.pop-menu-row.on[data-touch-press] {
     display: inline-flex;
 }
 
-/* The picker opens toward the available space, from the edge nearest React. */
 .reaction-picker {
     position: absolute;
     z-index: 5;
@@ -4056,7 +4053,6 @@ button.pop-menu-row.on[data-touch-press] {
     line-height: 1.6;
 }
 
-/* A diff has its own gutter. Give it the timeline's indentation on a narrow screen. */
 @container (width < 520px) {
     .step-body:has(> .dv-block) {
         gap: 2px;
@@ -4850,7 +4846,6 @@ pre.diff .del {
     }
 }
 
-/* Stay clear of actions in the transcript. The title flexes; Back and the other tools stay put. */
 .jump {
     position: relative;
     flex: none;
@@ -10393,7 +10388,6 @@ div.group-head {
     }
 }
 
-/* Closing: short, decisive exit that accelerates away without lingering. */
 .leaving {
     pointer-events: none;
 }
@@ -10409,11 +10403,9 @@ div.group-head {
 @media (min-width: 700px) {
     .overlay {
         align-items: flex-start;
-        /* A sheet keeps 16px from the sides, and clear of a notch; short viewports tighten the top margin. */
         padding: max(clamp(16px, 6.5vh, 72px), env(safe-area-inset-top)) max(16px, var(--inset-r))
             16px max(16px, var(--inset-l));
     }
-    /* Small fixed dialogs balance cleanly in the viewport instead of hugging the top bar on tall screens. */
     .overlay[data-for="sheet"] > .sheet.dialog[data-size="small"] {
         margin-block: auto;
     }
@@ -10581,7 +10573,6 @@ div.group-head {
     animation: none;
 }
 
-/* Smooth recession when the launcher opens over an existing floating sheet or picker. */
 .sheet-host:not(.leaving, [data-navigation="sidebar"], [data-navigation="beside"])
     .overlay
     > :is(.sheet, .pop-menu) {
@@ -10617,7 +10608,6 @@ div.group-head {
     }
 }
 
-/* Content inside the grounded frame settles directionally on forward, back, and replace handoffs. */
 .sheet-host[data-transition="forward"] {
     --handoff-from: translateX(12px);
 }
@@ -11432,7 +11422,6 @@ div.group-head {
     animation: fade 180ms var(--ease-out) 90ms backwards;
 }
 
-/* Shared inline collapse for confirmations and expandable panels inside sheets (0fr <-> 1fr). */
 .inline-collapse {
     display: grid;
     grid-template-rows: 1fr;
@@ -11476,7 +11465,6 @@ div.group-head {
     }
 }
 
-/* Native <details> disclosures inside sheets: smooth height + opacity where supported, graceful fade fallback elsewhere. */
 @supports (interpolate-size: allow-keywords) {
     .sheet details {
         interpolate-size: allow-keywords;
@@ -13633,7 +13621,6 @@ div.group-head {
     visibility: hidden;
 }
 
-/* Tactile back-card cue when additional notices are queued behind the front notice. */
 .notices[data-stacked]::before {
     content: "";
     position: absolute;
@@ -21142,7 +21129,6 @@ button.ft-row:active {
     }
 }
 
-/* Lose the parent path before the working folder on a narrow tile. */
 .files-root {
     display: flex;
     flex: 1;
@@ -25594,7 +25580,6 @@ button.ft-row:active {
     width: 96px;
 }
 
-/* A short landscape screen: tighten headers and body padding so both panes stay reachable. */
 @media (max-height: 500px) {
     .board[data-part="subagents-board"]:not(.phone) .board-head {
         min-height: 46px;
@@ -28811,7 +28796,6 @@ pre.gallery-code {
     }
 }
 
-/* Sheet contents settle quickly into full readability so the body never looks faint against a settled shell. */
 @keyframes fluid-sheet-rise {
     0% {
         opacity: 0.48;
@@ -28859,7 +28843,6 @@ pre.gallery-code {
     animation: sheet-down 190ms var(--ease-exit) forwards;
 }
 
-/* What a sheet holds settles right behind it, becoming readable immediately while gliding softly into place. */
 :root[data-motion="fluid"]
     .sheet-body:not(.sheet-host[data-swapped][data-scrim="keep"] *):not(
         .sheet-host[data-navigation="sidebar"] *,
@@ -28946,7 +28929,6 @@ pre.gallery-code {
     }
 }
 
-/* Fluid sheet-to-sheet handoff over a kept scrim: scrim and swapped shell stay grounded while content glides cleanly. */
 :root[data-motion="fluid"] .sheet-host[data-scrim="keep"]:not(.leaving) .overlay[data-for="sheet"],
 :root[data-motion="fluid"]
     .sheet-host[data-swapped][data-scrim="keep"]:not(.leaving)
@@ -28986,7 +28968,6 @@ pre.gallery-code {
     }
 }
 
-/* Menus up from a control (the model, the branch, context, usage): from the control's side. */
 @keyframes fluid-pop-down-out {
     to {
         opacity: 0;
@@ -29011,7 +28992,6 @@ pre.gallery-code {
         pop-menu-down var(--t-spring) var(--ease-spring);
 }
 
-/* Context and send-mode menus stay crisp rather than bouncy. */
 :root[data-motion="fluid"] .pop-menu.session-menu {
     animation:
         fluid-fade 120ms var(--ease-glide),
@@ -29057,7 +29037,6 @@ pre.gallery-code {
     animation: fluid-pop-down-out 130ms var(--ease-exit) forwards;
 }
 
-/* PiP panel exit and welcome chip stagger in Fluid; phones glide from the bottom edge. */
 :root[data-motion="fluid"] .pip-panel.leaving {
     animation: pip-out var(--t-exit) var(--ease-exit) forwards;
 }
@@ -30927,7 +30906,6 @@ button.live-why.open {
     pointer-events: none;
 }
 
-/* Reduced motion guards for People and Activity board surfaces (`theme.js` maps OS reduce to data-motion="reduced"). */
 :root[data-motion="reduced"]
     :is(
         .board,
@@ -31077,7 +31055,6 @@ button.live-why.open {
     color: var(--warn);
 }
 
-/* BackgroundSheet finished task exit code */
 .background-code {
     flex: none;
     font-family: var(--mono);

@@ -49,7 +49,6 @@
     --pressed: color-mix(in srgb, var(--body) 15%, transparent);
     --scrim: color-mix(in srgb, var(--desk) 64%, transparent);
 
-    /* Subtle tonal edges instead of a cage of hairline boxes. */
     --hair: color-mix(in srgb, var(--body) 7%, transparent);
     --hair-2: color-mix(in srgb, var(--body) 13%, transparent);
     --line: color-mix(in srgb, var(--body) 11%, var(--bg));
@@ -92,7 +91,6 @@
     --need-edge: var(--warn);
     --fail-edge: var(--err);
 
-    /* Deliberate curves: 12–16px on large surfaces, proportional steps on controls. */
     --r-mark: 3px;
     --r-tag: 6px;
     --r-seg: 7px;
@@ -114,7 +112,6 @@
     --timeline-x: 22px;
     --step-mark-size: 20px;
 
-    /* Depth: layered tone and ambient shadows rather than heavy outlines. */
     --sh: rgba(0, 0, 0, 0.72);
     --shadow: inset 0 1px 0 var(--lip), 0 10px 28px -18px var(--sh);
     --pop: 0 0 0 1px var(--hair-2), inset 0 1px 0 var(--lip), 0 24px 48px -18px var(--sh);
@@ -140,7 +137,6 @@
     }
 }
 
-/* Pocket neutral: deep graphite ink planes with crisp neutral contrast. */
 :root[data-colors="pocket-neutral"] {
     --step-rail: 48%;
     --step-list: 24%;
@@ -357,7 +353,6 @@
     transition: none;
 }
 
-/* The same measured surface travels between destinations on both axes. */
 .places-rail .rail-edge {
     background: color-mix(in oklab, var(--accent) 15%, var(--panel));
     border-radius: 13px;
@@ -446,7 +441,6 @@
     padding-inline: 1px;
 }
 
-/* In narrow cells, use the space beside the icon. */
 .mobile-rail .rail-count {
     left: calc(50% + 10px);
     width: max-content;
@@ -471,7 +465,6 @@
     color: var(--bg);
 }
 
-/* Align the rail brand and Sessions heading with the conversation title. */
 .sidebar .sessions {
     padding-top: calc(env(safe-area-inset-top) + 10px);
     padding-inline: 8px;
@@ -684,7 +677,6 @@
     line-height: 1;
 }
 
-/* The session index shortcuts share one line where they fit. Search keeps its full hint. */
 @container sessions (min-width: 240px) {
     .family-routes.index-shortcuts {
         display: flex;
@@ -745,7 +737,6 @@
     }
 }
 
-/* Give groups an axis of their own above the rows. */
 .group-head {
     padding: 12px 8px 6px;
     min-height: 44px;
@@ -788,7 +779,6 @@
     }
 }
 
-/* Narrow and dense lists keep a single line. */
 .session-row {
     padding-block: 0;
 }
@@ -939,7 +929,6 @@
     opacity: 1;
 }
 
-/* A hollow conversation mark, not a checkbox. Read failures still show the cross. */
 .session-mark .state-mark.seen:not(.failed) {
     width: 15px;
     height: 15px;
@@ -1248,7 +1237,6 @@
 
 /* ───────────────────────────── Chat top bar and file controls ───────────────────────────── */
 
-/* Elevated translucent header plane: separates by tone and soft edge rather than a heavy hairline box. */
 .topbar {
     background: color-mix(in oklab, var(--card) 64%, var(--bg));
     border-bottom-color: transparent;
@@ -1269,7 +1257,6 @@
     margin-right: 12px;
 }
 
-/* Title and workspace hierarchy: bold title paired with a cohesive workspace context badge. */
 .topbar .title {
     border-radius: var(--r-card);
     padding: calc(5px * var(--space-y)) 10px;
@@ -1290,7 +1277,6 @@
     color: var(--body);
 }
 
-/* File changes control: a conspicuous, borderless tonal capsule with a warm status dot. */
 .topbar .changes-button {
     gap: 7px;
     height: 32px;
@@ -1334,7 +1320,6 @@
     transform: scale(0.96);
 }
 
-/* Back control and mobile alignment: keep 44px touch targets and clear hierarchy. */
 @media (max-width: 959px) {
     .topbar {
         min-height: calc(52px + 8px * var(--space-y) + env(safe-area-inset-top));
@@ -1385,7 +1370,6 @@
     }
 }
 
-/* Navigation trigger: borderless tonal pill on desktop, circular tonal action on phones. */
 .topbar .navigation-trigger {
     border: 0;
     border-radius: var(--r-pill);
@@ -1452,7 +1436,6 @@
 }
 
 @container topbar (min-width: 700px) {
-    /* Cohesive grouped workspace toggles: uniform squircle pills in a crisp elevated tone. */
     .topbar .top-toggle {
         width: 34px;
         height: 34px;
@@ -1647,7 +1630,6 @@ a.list-item {
     letter-spacing: -0.008em;
 }
 
-/* One edge for all prose, including wrapped lines. Tables and code keep the full measure. */
 :is(.reply > .md, .reply > .md > .md-part) > :is(p, h1, h2, h3, h4, ul, ol, blockquote) {
     margin-inline-start: var(--byline);
 }
@@ -2226,7 +2208,6 @@ a.list-item {
 
 /* ───────────────────────────── The message box and the status line ───────────────────────────── */
 
-/* Floating writing surface: lifted off the canvas with 16px curves, top rim light, and ambient elevation. */
 .composer-edit > .composer {
     background: color-mix(in oklab, var(--card-2) 86%, var(--bg));
     border-radius: var(--r-float);
@@ -2288,7 +2269,6 @@ a.list-item {
         0 3px 8px -2px rgba(16, 20, 28, 0.1);
 }
 
-/* Attachments inside the floating deck: soft tonal pills with responsive opacity/elevation entry. */
 .composer .files {
     padding-inline: calc(16px * var(--space-x));
     gap: 6px;
@@ -2326,7 +2306,6 @@ a.list-item {
     transform: scale(0.96);
 }
 
-/* Dedicated lower control deck inside the floating surface: clear tonal separation without adding height. */
 .composer-edit .composer-row {
     gap: 6px;
     box-shadow: inset 0 1px 0 color-mix(in srgb, var(--body) 6%, transparent);
@@ -2356,7 +2335,6 @@ a.list-item {
     }
 }
 
-/* Purposeful borderless control pills instead of hairline boxes. */
 .composer-row :is(.attach-button, .places-button, .more-button, .composer-mic) {
     width: 34px;
     height: 34px;
@@ -2466,7 +2444,6 @@ a.list-item {
         0 1px 3px rgba(0, 0, 0, 0.22);
 }
 
-/* Conspicuous primary send: sculpted luminous coral capsule when ready, calm well when empty. */
 .stop-button,
 .send-button {
     width: 36px;
@@ -2555,7 +2532,6 @@ a.list-item {
     transform: scale(0.92);
 }
 
-/* Streamlined, legible status strip harmonized beneath the floating deck. */
 .composer-wrap > .status-line {
     padding-top: calc(5px + 4px * var(--space-y));
     color: color-mix(in oklab, var(--muted) 88%, var(--body));
@@ -2699,7 +2675,6 @@ a.list-item {
     }
 }
 
-/* Sheets, menus, PiP, floating detail bars, and the launcher are the highest plane. */
 .sheet,
 .pop-menu,
 .launcher,

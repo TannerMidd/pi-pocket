@@ -21,7 +21,6 @@
         serif;
 }
 
-/* Echo the inset frame of the app icon without shrinking Home's hit area. */
 .rail-brand > span {
     display: grid;
     place-items: center;

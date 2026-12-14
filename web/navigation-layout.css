@@ -141,7 +141,6 @@
     flex: 1;
 }
 
-/* A docked window already identifies the app. Align its root heading with Sessions. */
 .sheet-host:is([data-navigation="sidebar"], [data-navigation="beside"])
     .grouped-menu:not(:has(.sheet-back))
     .sheet-head {
