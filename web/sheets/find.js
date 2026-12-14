@@ -283,11 +283,27 @@ export function FindSheet({ initial }) {
             });
         }
 
+        const floating = "#composer-options[data-floating]";
+        const options = document.querySelector(floating);
+        const field = options?.parentElement.querySelector(".composer textarea");
+        const draft = field?.value;
+        const picked = options?.querySelector(".on");
+        const contents = options?.textContent;
+
         requestAnimationFrame(async () => {
-            if (await jumpToEntry(entry.id)) {
-                document
-                    .querySelector("#composer-options[data-floating]")
-                    ?.dispatchEvent(new Event("cancel"));
+            if (store.state.conversationId !== conversationId || !(await jumpToEntry(entry.id))) {
+                return;
+            }
+
+            if (
+                field &&
+                field.value === draft &&
+                store.state.conversationId === conversationId &&
+                options === document.querySelector(floating) &&
+                options.textContent === contents &&
+                options.querySelector(".on") === picked
+            ) {
+                options.dispatchEvent(new Event("cancel"));
             }
         });
     };
