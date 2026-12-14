@@ -503,8 +503,7 @@ function Notices() {
     const [, setSwapTick] = useState(0);
     const reduced = motionLevel() === "reduced";
 
-    // When a front notice departs with another queued behind it, keep its exact DOM node leaving
-    // in place for 160ms so tap, timeout, and touch-swipe exits stay continuous as the next promotes.
+    // A swipe must keep moving the same notice node while the next notice takes its place.
     const prev = prevFront.current;
 
     if (reduced) {
@@ -636,7 +635,6 @@ function Notices() {
     </div>`;
 }
 
-/** The launcher, kept on screen a moment after it closes so it can fade out or hand off its scrim to a sheet. */
 function LauncherHost({ sideOccupied, sidebarOpen }) {
     const [opening, setOpening] = useState({ n: 0, returnTo: document.activeElement });
     const wasOpen = useRef(Boolean(store.state.launcher));
@@ -675,7 +673,7 @@ function LauncherHost({ sideOccupied, sidebarOpen }) {
         lastOver.current = liveOver;
     }
 
-    // Handing the scrim straight to a newly opened modal sheet drops the launcher immediately so two cards never ghost over each other.
+    // Drop the launcher immediately on a scrim handoff so both cards never appear together.
     const handoffToSheet = !isOpen && surface === "modal" && lastOver.current !== "sheet";
     const [open, leaving] = usePresence(isOpen ? opening : null, handoffToSheet ? 0 : 150);
     const over = isOpen ? liveOver : lastOver.current;
@@ -709,7 +707,6 @@ function PeopleHost({ shown, replaced }) {
 const PANELS = { files: FilesPanel, browser: BrowserPanel, extension: ExtensionPanel };
 const activePanel = ".layout > :is(.files-tile, .browser, .ext-panel):not(.leaving)";
 
-/** One panel at a time. On close, keep only its inert surface during the exit. */
 function PanelHost({ shown }) {
     const [kept, leaving] = usePresence(shown, 240);
     const docked = panelsBeside() ? shown : null;

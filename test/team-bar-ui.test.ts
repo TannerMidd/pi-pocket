@@ -176,7 +176,6 @@ test(
             /^~[45]m left$/,
         );
 
-        // A late-arriving session animates once and must not replay after filter, search, or hide/restore.
         const lateSession = await newSession(app);
 
         await app.commands.submit(lateSession, owner(app), {

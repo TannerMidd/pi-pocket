@@ -986,8 +986,7 @@ export function Launcher({ leaving, returnTo, over = null }) {
                 preview(null);
             }
 
-            // Restore focus immediately as the launcher leaves (not after exit unmount) so the underlying
-            // sheet, picker, or composer responds on the very first keystroke.
+            // Waiting for unmount would lose the first keystroke in the underlying sheet, picker or composer.
             const active = document.activeElement;
             const lost =
                 active === null ||

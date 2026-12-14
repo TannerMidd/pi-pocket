@@ -209,8 +209,7 @@ export function useDragToClose(ref, { dir, onClose, enabled = true, scrim: scrim
                 springBack();
             }
 
-            // Do not cancel pending springBack/fallback timers on a mere touchstart: a plain tap must not
-            // strand inline transition or transform styles. Timers are cleared only when a real drag begins.
+            // Cancelling springBack on touchstart would strand inline styles on a tap.
             ground = null;
             element.style.removeProperty("--drag-carry");
 
@@ -348,7 +347,6 @@ export function useDragToClose(ref, { dir, onClose, enabled = true, scrim: scrim
             removeEventListener("popstate", cancelDrag);
             removeEventListener("resize", onResize);
 
-            // Let go mid-drag or mid-springBack (the element swapped, the drag turned off): never strand inline styles.
             if (dragging || pendingSpring) {
                 element.style.transform = "";
                 element.style.transition = "";

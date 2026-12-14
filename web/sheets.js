@@ -299,7 +299,6 @@ const navigationMode = (sheet, sideOccupied) =>
 
 const hasScrim = (kind) => kind === "modal" || kind === "nav-over";
 
-/** Whether a floating sheet or auth dialog currently presents a dimmed modal scrim ("modal"), a picker ("pop"), or none. */
 export function sheetScrimState(sheet, { sideOccupied = false, sidebarOpen = false } = {}) {
     if (store.state.auth && sheet?.type !== "providers") {
         return "modal";

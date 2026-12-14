@@ -1361,7 +1361,6 @@ function ReviewFile({
     </div>`;
 }
 
-/** The first line below the sticky file header, without walking the files or their rows. */
 function reviewLine(review, box) {
     const x = box.left + box.width * 0.75;
     const head = document.elementFromPoint(x, box.top + 8)?.closest(".dv-head");
@@ -1538,7 +1537,6 @@ export function DiffReview({ active = true, autoFocus = false, covering = false 
     const tree = useMemo(() => treeOf(files), [changes, filter, onlyPi]);
     const expanded = treeOpen && files.length > 0;
 
-    // Back folds the tree above the diffs away, but never consumes a step for a hidden tree.
     useBack(covering && active && expanded && width > 0 && !wide, () => setTreeOpen(false));
 
     const behavior = () =>

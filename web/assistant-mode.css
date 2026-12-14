@@ -1006,7 +1006,7 @@ canvas.assistant-line {
     }
 }
 
-/* ─── Reduced motion (Appearance data-motion="reduced", and OS preference unless full/fluid is forced) ─── */
+/* Explicit Full and Fluid override the system’s reduced-motion preference. */
 
 :root[data-motion="reduced"]:is([data-assistant="open"], [data-assistant="closing"])
     .layout
