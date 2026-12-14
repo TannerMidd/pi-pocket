@@ -173,7 +173,6 @@ test(
 
         await openCleanupSheet();
 
-        // 1. Trigger on-demand worktree inventory scan.
         await click('[data-action="scan-worktree-inventory"]');
         await waitForSelector(".cleanup-inv-list", "inventory list rendered");
 
@@ -214,14 +213,12 @@ test(
         );
         assert.equal(invCheck.branchHasButton, false, "retained branches are strictly read-only");
 
-        // 2. Preview scope before opt-in, then confirm enable, then disable cleanly.
         const autoInitial = await inPage<string>(
             `return JSON.stringify(document.querySelector('[data-auto-state]')?.dataset.autoState ?? "")`,
         );
 
         assert.equal(autoInitial, "off", "auto-cleanup starts disabled");
 
-        // Verify truncated preview renders an honest incomplete notice in the UI.
         app.sessionCleanup.autoWorktreeCleanup.setBudgetForTest({
             maxEvaluations: 1,
             maxRunMs: 60_000,
@@ -271,7 +268,6 @@ test(
         );
         assert.equal(app.config.worktreeAutoCleanup.enabled, false);
 
-        // 3. Check layout geometry (zero horizontal overflow) across desktop, phone, and short landscape!
         for (const [label, viewport] of [
             ["desktop 1280x800", { width: 1280, height: 800, scale: 1, mobile: false }],
             ["phone 390x844", { width: 390, height: 844, scale: 2, mobile: true }],
@@ -312,7 +308,6 @@ test(
             }
         }
 
-        // 4. Remove the eligible archived worktree through the UI safe flow and confirm branch & session stay.
         await click(`[data-action="remove-worktree"][data-session-id="${eligibleId}"]`);
         await until(
             () => !existsSync(eligibleTree.path),

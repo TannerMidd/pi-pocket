@@ -183,7 +183,6 @@ test("owner-only routes and core APIs reject guests; auto-cleanup is disabled by
     assert.equal(status.config.idleDays, 30);
     assert.equal(status.lastOutcome, null);
 
-    // Conservative idle threshold validation.
     assert.equal(
         (await call("/api/x/session-cleanup/auto-cleanup-config", { idleDays: 0 })).status,
         400,
@@ -226,13 +225,10 @@ test("worktree inventory reconciles folders, orphans without invoking untrusted 
     writeFileSync(join(dirtyTree.path, "untracked.txt"), "wip\n");
     gitIn(repo, "worktree", "lock", "--reason", "manual hold", lockedTree.path);
 
-    // Externally delete missingTree so Git marks it prunable.
     rmSync(missingTree.path, { recursive: true, force: true });
 
-    // Create an unmatched Pocket branch in the known repo.
     gitIn(repo, "branch", "pocket/unmatched-branch");
 
-    // Create an abandoned orphan folder inside `<dataDir>/worktrees/` with hostile git config/hook sentinel.
     const worktreesRoot = app.managedStorage.root("worktrees");
     const orphanDir = join(worktreesRoot, "abandoned-rogue-123456");
     const markerFile = join(root, "untrusted-git-ran.marker");
@@ -247,12 +243,10 @@ test("worktree inventory reconciles folders, orphans without invoking untrusted 
     );
     writeFileSync(join(orphanDir, "stray.txt"), "leftover data\n");
 
-    // Create a symlink inside `<dataDir>/worktrees/` pointing outside.
     const symlinkPath = join(worktreesRoot, "escape-symlink");
 
     symlinkSync(outsideDir, symlinkPath, "dir");
 
-    // Create a pending creation record for another folder.
     const pendingDir = join(worktreesRoot, "half-made-abcdef");
     const pendingMetaDir = join(dataDir, "worktree-pending");
 
@@ -317,7 +311,6 @@ test("worktree inventory reconciles folders, orphans without invoking untrusted 
     assert.equal(pendingEntry.kind, "pending-creation");
     assert.equal(pendingEntry.eligibleForRemoval, false);
 
-    // Stale Git registration detected for externally removed worktree.
     assert.ok(
         inv.staleRegistrations.some(
             (reg) => reg.branch === missingTree.branch && reg.status === "prunable",
@@ -325,14 +318,12 @@ test("worktree inventory reconciles folders, orphans without invoking untrusted 
         "stale prunable Git registration is reported",
     );
 
-    // Unmatched Pocket branch detected honestly as unknown ownership.
     const unmatched = inv.branches.find((b) => b.branch === "pocket/unmatched-branch");
 
     assert.ok(unmatched !== undefined);
     assert.equal(unmatched.state, "unknown");
     assert.equal(unmatched.ownership.status, "unknown");
 
-    // Clean up our synthetic artifacts before subsequent tests.
     rmSync(orphanDir, { recursive: true, force: true });
     rmSync(symlinkPath, { force: true });
     rmSync(pendingDir, { recursive: true, force: true });
@@ -348,7 +339,6 @@ test("worktree inventory reconciles folders, orphans without invoking untrusted 
 });
 
 test("automatic cleanup: positive removal preserves session, history, and branch; strict negative cases all stay untouched", async () => {
-    // 1. Positive candidate: clean, owner-owned, archived, idle 40 days.
     const cleanEligible = await createWorktreeSession("Clean idle archived");
 
     await say(app, cleanEligible, "keep my transcript history");
@@ -357,7 +347,6 @@ test("automatic cleanup: positive removal preserves session, history, and branch
     await archiveAndAge(cleanEligible, 40);
     const cleanTree = app.sessionMeta(cleanEligible)!.worktree!;
 
-    // 2. Negative: active (unarchived) session.
     const activeSess = await createWorktreeSession("Active session");
 
     await app.harness.commit(async (tx) => {
@@ -365,13 +354,11 @@ test("automatic cleanup: positive removal preserves session, history, and branch
     }, context);
     const activeTree = app.sessionMeta(activeSess)!.worktree!;
 
-    // 3. Negative: archived but only 10 days old (< 30d threshold).
     const recentArchived = await createWorktreeSession("Recent archived");
 
     await archiveAndAge(recentArchived, 10);
     const recentTree = app.sessionMeta(recentArchived)!.worktree!;
 
-    // 4. Negative: tracked modification.
     const dirtyTracked = await createWorktreeSession("Dirty tracked");
 
     await archiveAndAge(dirtyTracked, 45);
@@ -379,7 +366,6 @@ test("automatic cleanup: positive removal preserves session, history, and branch
 
     writeFileSync(join(dirtyTrackedTree.path, "main.ts"), "export const v = 2;\n");
 
-    // 5. Negative: untracked file.
     const untrackedSess = await createWorktreeSession("Has untracked");
 
     await archiveAndAge(untrackedSess, 45);
@@ -387,7 +373,6 @@ test("automatic cleanup: positive removal preserves session, history, and branch
 
     writeFileSync(join(untrackedTree.path, "notes.txt"), "untracked work\n");
 
-    // 6. Negative: ordinary gitignored file (auto-cleanup MUST NOT delete ignored data!).
     const ignoredFileSess = await createWorktreeSession("Has ignored file");
 
     await archiveAndAge(ignoredFileSess, 45);
@@ -395,7 +380,6 @@ test("automatic cleanup: positive removal preserves session, history, and branch
 
     writeFileSync(join(ignoredFileTree.path, "cache.ignored"), "keep ignored data\n");
 
-    // 7. Negative: gitignored .env file.
     const ignoredEnvSess = await createWorktreeSession("Has ignored env");
 
     await archiveAndAge(ignoredEnvSess, 45);
@@ -403,7 +387,6 @@ test("automatic cleanup: positive removal preserves session, history, and branch
 
     writeFileSync(join(ignoredEnvTree.path, ".env"), "SECRET=1\n");
 
-    // 8. Negative: Git-locked worktree.
     const lockedSess = await createWorktreeSession("Git locked");
 
     await archiveAndAge(lockedSess, 45);
@@ -411,7 +394,6 @@ test("automatic cleanup: positive removal preserves session, history, and branch
 
     gitIn(repo, "worktree", "lock", lockedTree.path);
 
-    // 9. Negative: detached HEAD.
     const detachedSess = await createWorktreeSession("Detached head");
 
     await archiveAndAge(detachedSess, 45);
@@ -419,34 +401,29 @@ test("automatic cleanup: positive removal preserves session, history, and branch
 
     gitIn(detachedTree.path, "checkout", "--detach", "-q");
 
-    // 10. Negative: unknown/missing ownership (`createdBy` absent).
     const unknownOwnerSess = await createWorktreeSession("Missing owner");
 
     await archiveAndAge(unknownOwnerSess, 45, { clearCreatedBy: true });
     const unknownOwnerTree = app.sessionMeta(unknownOwnerSess)!.worktree!;
 
-    // 11. Negative: other user's (guest's) session.
     const guestUser = app.config.userById(guestUserId)!;
     const guestSess = await createWorktreeSession("Guest work", guestUser);
 
     await archiveAndAge(guestSess, 45);
     const guestTree = app.sessionMeta(guestSess)!.worktree!;
 
-    // 12. Negative: shared worktree (another session working in it).
     const sharedSess = await createWorktreeSession("Shared worktree");
 
     await archiveAndAge(sharedSess, 45);
     const sharedTree = app.sessionMeta(sharedSess)!.worktree!;
     const sharerSess = await newSession(app, sharedTree.path);
 
-    // 13. Negative: active linked lead session.
     const activeLead = await newSession(app, repo);
     const linkedWorker = await createWorktreeSession("Linked worker");
 
     await archiveAndAge(linkedWorker, 45, { linkedFrom: Number(activeLead) });
     const linkedWorkerTree = app.sessionMeta(linkedWorker)!.worktree!;
 
-    // 14. Negative: fresh git commit on branch inside idle window even though session updatedAt is old.
     const freshCommitSess = await createWorktreeSession("Recent branch commit");
 
     await archiveAndAge(freshCommitSess, 45);
@@ -456,17 +433,14 @@ test("automatic cleanup: positive removal preserves session, history, and branch
     gitIn(freshCommitTree.path, "add", "committed.ts");
     gitIn(freshCommitTree.path, "commit", "-qm", "fresh terminal commit");
 
-    // 15. Negative: orphan folder in worktrees root and stale Git registration must stay untouched.
     const orphanPath = join(app.managedStorage.root("worktrees"), "manual-orphan-folder");
 
     mkdirSync(orphanPath, { recursive: true });
     writeFileSync(join(orphanPath, "keep.txt"), "orphan\n");
 
-    // Disabled by default: sweep does nothing.
     assert.equal(await app.sessionCleanup.runAutoWorktreeCleanup("scheduled"), null);
     assert.equal(existsSync(cleanTree.path), true);
 
-    // Preview before opt-in: shows ONLY cleanEligible as eligible and deletes nothing.
     const previewRes = await call("/api/x/session-cleanup/auto-cleanup-preview", { idleDays: 30 });
 
     assert.equal(previewRes.status, 200);
@@ -477,7 +451,6 @@ test("automatic cleanup: positive removal preserves session, history, and branch
     );
     assert.equal(existsSync(cleanTree.path), true, "preview never deletes anything");
 
-    // Opt in explicitly (30 days).
     const enableRes = await call("/api/x/session-cleanup/auto-cleanup-config", {
         enabled: true,
         idleDays: 30,
@@ -487,7 +460,6 @@ test("automatic cleanup: positive removal preserves session, history, and branch
     assert.equal(enableRes.data.autoCleanup.config.enabled, true);
     assert.equal(enableRes.data.autoCleanup.config.idleDays, 30);
 
-    // Run one bounded sweep (and test non-overlapping coalescing with a concurrent call).
     const [outcome, concurrent] = await Promise.all([
         app.sessionCleanup.runAutoWorktreeCleanup("scheduled"),
         app.sessionCleanup.runAutoWorktreeCleanup("scheduled"),
@@ -500,7 +472,6 @@ test("automatic cleanup: positive removal preserves session, history, and branch
         [Number(cleanEligible)],
     );
 
-    // Positive assertions: folder removed, session + transcript + branch preserved, cwd moved back.
     assert.equal(existsSync(cleanTree.path), false, "eligible clean idle worktree removed");
     assert.ok(app.sessionMeta(cleanEligible) !== undefined, "session record preserved");
     assert.equal(app.sessionMeta(cleanEligible)!.worktree, undefined, "worktree detached cleanly");
@@ -517,7 +488,6 @@ test("automatic cleanup: positive removal preserves session, history, and branch
         "Git branch preserved",
     );
 
-    // Negative assertions: EVERY protected worktree & orphan MUST still exist untouched!
     for (const [label, path] of [
         ["active session", activeTree.path],
         ["recent archived", recentTree.path],
@@ -548,7 +518,6 @@ test("automatic cleanup: positive removal preserves session, history, and branch
         "untracked file data preserved",
     );
 
-    // Check skip reasons are recorded honestly.
     const skippedById = new Map(outcome.skipped.map((item) => [item.sessionId, item.reason]));
 
     assert.match(skippedById.get(Number(recentArchived))!, /less than 30 days/i);
@@ -564,7 +533,6 @@ test("automatic cleanup: positive removal preserves session, history, and branch
     assert.match(skippedById.get(Number(linkedWorker))!, /Linked lead/i);
     assert.match(skippedById.get(Number(freshCommitSess))!, /commits newer than 30 days/i);
 
-    // Settings & last outcome persist across restart; disabling persists and stops sweeps.
     await stop();
     await start();
     const afterRestart = (await call("/api/x/session-cleanup/auto-cleanup")).data
@@ -579,7 +547,6 @@ test("automatic cleanup: positive removal preserves session, history, and branch
     assert.equal(app.config.worktreeAutoCleanup.enabled, false);
     assert.equal(await app.sessionCleanup.runAutoWorktreeCleanup("scheduled"), null);
 
-    // Cleanup synthetic sessions for the next test.
     rmSync(orphanPath, { recursive: true, force: true });
     gitIn(repo, "worktree", "unlock", lockedTree.path);
     await app.commands.updateSession(sharerSess, owner(app), { archived: true });
@@ -640,7 +607,6 @@ test("activity races: revalidation immediately before removal aborts on dirty wr
         [
             Number(raceShare),
             async () => {
-                // Simulate another session's metadata moving into this worktree right before removal.
                 const bystander = await newSession(app, repo);
 
                 await app.harness.commit(async (tx) => {
@@ -674,7 +640,6 @@ test("activity races: revalidation immediately before removal aborts on dirty wr
     assert.equal(existsSync(sharePath), true, "sharing race kept worktree");
     assert.equal(existsSync(disablePath), true, "disable race kept worktree");
 
-    // Incomplete removal (DeletedDoc holding a worktree) also never gets removed by auto-cleanup.
     const deletedHeld = await createWorktreeSession("Deleted held");
 
     await archiveAndAge(deletedHeld, 45);
@@ -700,7 +665,6 @@ test("activity races: revalidation immediately before removal aborts on dirty wr
     );
     await call("/api/x/session-cleanup/auto-cleanup-config", { enabled: false });
 
-    // Clean up race test worktrees so subsequent tests run against a clean set.
     for (const id of [raceDirty, raceUnarchive, raceShare, raceDisable, deletedHeld]) {
         if (app.sessionMeta(id)?.worktree !== undefined) {
             await app.commands.removeWorktree(id, owner(app), true).catch(() => undefined);
@@ -713,7 +677,6 @@ test("activity races: revalidation immediately before removal aborts on dirty wr
 });
 
 test("hardened edge cases: chained worktree, active linked child, foreign branch, index.lock, symlinked .git, mid-sweep threshold raise, extension disable, and rootError", async () => {
-    // 1. Chained worktree (child worktree made from parent worktree) blocks parent auto-cleanup.
     const parentId = await createWorktreeSession("Chained parent");
     const parentTree = app.sessionMeta(parentId)!.worktree!;
     const childId = await createWorktreeSession("Chained child", owner(app), parentTree.path);
@@ -721,7 +684,6 @@ test("hardened edge cases: chained worktree, active linked child, foreign branch
     await archiveAndAge(parentId, 45);
     await archiveAndAge(childId, 5);
 
-    // 2. Active linked child blocks archived lead auto-cleanup.
     const leadId = await createWorktreeSession("Archived lead");
     const activeWorker = await newSession(app, repo);
 
@@ -732,14 +694,12 @@ test("hardened edge cases: chained worktree, active linked child, foreign branch
         };
     }, context);
 
-    // 3. Foreign non-pocket branch checked out in worktree.
     const foreignBranchId = await createWorktreeSession("Foreign branch");
     const foreignTree = app.sessionMeta(foreignBranchId)!.worktree!;
 
     gitIn(foreignTree.path, "checkout", "-q", "-b", "feature/manual-branch");
     await archiveAndAge(foreignBranchId, 45);
 
-    // 4. Active git index.lock in worktree admin dir.
     const indexLockId = await createWorktreeSession("Index lock");
     const indexLockTree = app.sessionMeta(indexLockId)!.worktree!;
     const indexLockAdmin = gitIn(indexLockTree.path, "rev-parse", "--git-dir");
@@ -748,7 +708,6 @@ test("hardened edge cases: chained worktree, active linked child, foreign branch
     writeFileSync(indexLockFile, "locked\n");
     await archiveAndAge(indexLockId, 45);
 
-    // 5. Symlinked `.git` pointer inside worktree fails closed.
     const symlinkGitId = await createWorktreeSession("Symlink dotgit");
     const symlinkGitTree = app.sessionMeta(symlinkGitId)!.worktree!;
     const realDotGitBackup = join(root, "dotgit-backup");
@@ -762,7 +721,6 @@ test("hardened edge cases: chained worktree, active linked child, foreign branch
     symlinkSync(realDotGitBackup, dotGitFile);
     await archiveAndAge(symlinkGitId, 45);
 
-    // 6. Active background task blocks auto-cleanup.
     const bgId = await createWorktreeSession("Active bg task");
     const bgTask = await app.background.start(bgId, {
         command: "sleep 30",
@@ -771,20 +729,17 @@ test("hardened edge cases: chained worktree, active linked child, foreign branch
 
     await archiveAndAge(bgId, 45);
 
-    // 7. Detached HEAD in inventory is protected (NOT eligible).
     const invDetachedId = await createWorktreeSession("Inventory detached");
     const invDetachedTree = app.sessionMeta(invDetachedId)!.worktree!;
 
     gitIn(invDetachedTree.path, "checkout", "--detach", "-q");
     await archiveAndAge(invDetachedId, 45);
 
-    // 8. Candidate idle 20 days: eligible at 14 days, but raising threshold to 60 days mid-sweep aborts removal.
     const thresholdRaceId = await createWorktreeSession("Threshold race");
     const thresholdRaceTree = app.sessionMeta(thresholdRaceId)!.worktree!;
 
     await archiveAndAge(thresholdRaceId, 20);
 
-    // Check inventory detached HEAD and symlinked .git are both protected.
     const inv = await app.sessionCleanup.worktreeInventory(owner(app).id);
     const invByPath = new Map(inv.folders.map((entry) => [entry.path, entry]));
 
@@ -793,7 +748,6 @@ test("hardened edge cases: chained worktree, active linked child, foreign branch
     assert.equal(invByPath.get(symlinkGitTree.path)!.eligibleForRemoval, false);
     assert.equal(invByPath.get(symlinkGitTree.path)!.gitState, "unknown");
 
-    // Check rootError fails closed without falsely marking live sessions as `missing`.
     const origRoot = app.managedStorage.root.bind(app.managedStorage);
 
     app.managedStorage.root = ((store) => {
@@ -817,7 +771,6 @@ test("hardened edge cases: chained worktree, active linked child, foreign branch
         app.managedStorage.root = origRoot;
     }
 
-    // Enable auto-cleanup at 14 days, then raise threshold to 60 days inside beforeRevalidate hook.
     await call("/api/x/session-cleanup/auto-cleanup-config", { enabled: true, idleDays: 14 });
     app.sessionCleanup.autoWorktreeCleanup.setBeforeRevalidateHookForTest((sessionId) => {
         if (sessionId === Number(thresholdRaceId)) {
@@ -847,7 +800,6 @@ test("hardened edge cases: chained worktree, active linked child, foreign branch
     assert.match(skippedById.get(Number(bgId))!, /background tasks/i);
     assert.equal(existsSync(thresholdRaceTree.path), true, "threshold-raised worktree stays");
 
-    // Disabling session-cleanup extension immediately blocks sweeps; re-enabling restores them.
     await app.setExtensionEnabled(owner(app), "session-cleanup.ts", false);
     assert.equal(
         await app.sessionCleanup.runAutoWorktreeCleanup("scheduled"),
@@ -857,7 +809,6 @@ test("hardened edge cases: chained worktree, active linked child, foreign branch
     await app.setExtensionEnabled(owner(app), "session-cleanup.ts", true);
     await call("/api/x/session-cleanup/auto-cleanup-config", { enabled: false });
 
-    // Clean up background task and synthetic lock/symlink fixtures so later tests start clean.
     await app.background.stop(bgId, bgTask.id).catch(() => undefined);
     rmSync(indexLockFile, { force: true });
     rmSync(dotGitFile, { force: true });
@@ -886,7 +837,6 @@ test("ConfigStore.worktreeAutoCleanup fails closed on missing, invalid, or out-o
 
     assert.deepEqual(store.worktreeAutoCleanup, { enabled: false, idleDays: 30 });
 
-    // Valid custom disabled and enabled settings round-trip cleanly.
     store.worktreeAutoCleanup = { enabled: false, idleDays: 90 };
     assert.deepEqual(new ConfigStore(isolatedDir).worktreeAutoCleanup, {
         enabled: false,
@@ -899,7 +849,6 @@ test("ConfigStore.worktreeAutoCleanup fails closed on missing, invalid, or out-o
         idleDays: 45,
     });
 
-    // Setter rejects malformed or out-of-range values instead of silently clamping or shortening retention.
     for (const bad of [
         { enabled: true, idleDays: 0 },
         { enabled: true, idleDays: 6 },
@@ -919,7 +868,6 @@ test("ConfigStore.worktreeAutoCleanup fails closed on missing, invalid, or out-o
         );
     }
 
-    // Malformed on-disk config.json entries MUST disable auto-cleanup (never keep enabled: true with fallback 30d).
     const writeRawAutoCleanup = (value: unknown) => {
         const raw = JSON.parse(readFileSync(store.file, "utf8")) as Record<string, unknown>;
 
@@ -953,8 +901,6 @@ test("ConfigStore.worktreeAutoCleanup fails closed on missing, invalid, or out-o
         );
     }
 
-    // End-to-end: an app restarted with enabled: true and out-of-range idleDays (900) refuses to delete eligible worktrees
-    // and updating idleDays alone cannot accidentally opt in.
     const safeSession = await createWorktreeSession("Malformed config guard");
 
     await archiveAndAge(safeSession, 45);
@@ -1081,7 +1027,6 @@ test("queued removal: final async revalidation runs inside per-repo lock so late
                 `[${label}] beforeRemove must wait for per-repo lock rather than running before it`,
             );
 
-            // Mutate victim worktree AFTER initial evaluation & sourceFolders, WHILE queued on `withRepoLock`.
             mutateWhileQueued(victimTree.path);
 
             releaseBlocker();
@@ -1106,7 +1051,6 @@ test("queued removal: final async revalidation runs inside per-repo lock so late
         }
     }
 
-    // Case 1: Late gitignored file appears while queued on the per-repo lock (non-force git worktree remove would delete it!).
     const ignoredRun = await runQueuedRace("late-ignored", (worktreePath) => {
         writeFileSync(join(worktreePath, "late-queued.ignored"), "survive queued lock wait\n");
     });
@@ -1137,7 +1081,6 @@ test("queued removal: final async revalidation runs inside per-repo lock so late
 
     await app.commands.removeWorktree(ignoredRun.victimId, owner(app), true);
 
-    // Case 2: HEAD detaches while queued on the per-repo lock.
     const headRun = await runQueuedRace("late-head-detach", (worktreePath) => {
         gitIn(worktreePath, "checkout", "--detach", "-q");
     });
@@ -1201,7 +1144,6 @@ test("ended background task with live left processes blocks preview, sweep, and 
     }) as typeof app.background.list;
 
     try {
-        // Preview excludes endedLeftId (ended task with live left) while lateLeftRaceId initially qualifies.
         const preview = await app.sessionCleanup.previewAutoWorktreeCleanup(owner(app).id, 30);
 
         assert.equal(
@@ -1218,7 +1160,6 @@ test("ended background task with live left processes blocks preview, sweep, and 
             true,
         );
 
-        // Sweep rejects endedLeftId on initial check AND aborts lateLeftRaceId during final in-lock recheck.
         await call("/api/x/session-cleanup/auto-cleanup-config", { enabled: true, idleDays: 30 });
         app.sessionCleanup.autoWorktreeCleanup.setBeforeRevalidateHookForTest((sessionId) => {
             if (sessionId === Number(lateLeftRaceId)) {
@@ -1242,7 +1183,6 @@ test("ended background task with live left processes blocks preview, sweep, and 
         assert.match(skippedById.get(Number(endedLeftId))!, /background tasks/i);
         assert.match(skippedById.get(Number(lateLeftRaceId))!, /background tasks/i);
 
-        // Once left clears (no live processes remain), preview sees it as eligible again.
         endedLeftLive = false;
         const afterClear = await app.sessionCleanup.previewAutoWorktreeCleanup(owner(app).id, 30);
 
@@ -1258,7 +1198,6 @@ test("ended background task with live left processes blocks preview, sweep, and 
         await app.commands.removeWorktree(lateLeftRaceId, owner(app), true).catch(() => undefined);
     }
 
-    // Real /proc integration check on Linux with guaranteed daemon termination (zero leftover processes).
     if (existsSync("/proc/self/stat")) {
         const realLeftId = await createWorktreeSession("Real ended daemon left");
         const realLeftTree = app.sessionMeta(realLeftId)!.worktree!;
@@ -1371,7 +1310,6 @@ test("evaluation budget counts protected entries, reports truncated previews, an
     const e1 = await createWorktreeSession("Eligible tail 1");
     const e2 = await createWorktreeSession("Eligible tail 2");
 
-    // Strictly ordered ages (oldest first): P1, P2, P3 (protected) followed by E1, E2 (clean eligible).
     await archiveAndAge(p1, 60);
     await archiveAndAge(p2, 58);
     await archiveAndAge(p3, 56);
@@ -1394,7 +1332,6 @@ test("evaluation budget counts protected entries, reports truncated previews, an
     });
 
     try {
-        // Preview counts protected entries against the 2-candidate budget and reports truncation honestly.
         const previewRes = await call("/api/x/session-cleanup/auto-cleanup-preview", {
             idleDays: 30,
         });
@@ -1409,7 +1346,6 @@ test("evaluation budget counts protected entries, reports truncated previews, an
         assert.equal(preview.eligible.length, 0);
         assert.equal(preview.skippedTotal, 2);
 
-        // Enable auto-cleanup and run 3 recurring sweeps with cap=2: protected prefix never starves E1 or E2.
         await call("/api/x/session-cleanup/auto-cleanup-config", { enabled: true, idleDays: 30 });
 
         const run1 = await app.sessionCleanup.runAutoWorktreeCleanup("scheduled");
@@ -1456,7 +1392,6 @@ test("evaluation budget counts protected entries, reports truncated previews, an
             "sweep 3 reached and removed E2 behind protected prefix",
         );
 
-        // All 3 protected worktrees stay untouched.
         assert.equal(existsSync(p1Tree.path), true);
         assert.equal(existsSync(p2Tree.path), true);
         assert.equal(existsSync(p3Tree.path), true);
@@ -1475,7 +1410,6 @@ test("evaluation budget counts protected entries, reports truncated previews, an
 test("shared deadline budget prevents removal after expiry, lets started removals finish safely, and reports timedOut honestly", async () => {
     await clearArchivedWorktrees();
 
-    // 1. Budget expires right before final revalidation -> removal is prevented, worktree survives, timedOut reported.
     const preventId = await createWorktreeSession("Budget prevents removal");
 
     await archiveAndAge(preventId, 45);
@@ -1509,7 +1443,6 @@ test("shared deadline budget prevents removal after expiry, lets started removal
             "worktree must not be removed after budget expires",
         );
 
-        // 2. Preview with expired budget (maxRunMs: 0) stops immediately without evaluating any candidates.
         app.sessionCleanup.autoWorktreeCleanup.setBudgetForTest({
             maxEvaluations: 50,
             maxRunMs: 0,
@@ -1526,8 +1459,6 @@ test("shared deadline budget prevents removal after expiry, lets started removal
         assert.equal(timedOutPreview.timedOut, true);
         assert.equal(timedOutPreview.eligible.length, 0);
 
-        // 2b. Budget expiring mid-evaluation (via virtual clock, zero real wait) aborts read-only inspection promptly
-        // without recording a false skip or continuing to subsequent candidates.
         const origBgList = app.background.list.bind(app.background);
 
         virtualNow = Date.now();
@@ -1568,8 +1499,6 @@ test("shared deadline budget prevents removal after expiry, lets started removal
         await app.commands.removeWorktree(preventId, owner(app), true).catch(() => undefined);
     }
 
-    // 3. Budget expires AFTER git worktree remove has already started for candidate 1:
-    //    candidate 1 finishes cleanly and safely, candidate 2 is NOT removed.
     const startedId = await createWorktreeSession("Started before budget expiry");
     const afterExpiryId = await createWorktreeSession("Queued after budget expiry");
 
@@ -1631,7 +1560,6 @@ test("repeated sweeps advance past a timed-out candidate without starvation, pre
     const eligibleId = await createWorktreeSession("Eligible behind slow");
     const slowRecheckId = await createWorktreeSession("Slow recheck last");
 
-    // Strictly ordered ages (oldest first): slowInspectId -> eligibleId -> slowRecheckId.
     await archiveAndAge(slowInspectId, 70);
     await archiveAndAge(eligibleId, 65);
     await archiveAndAge(slowRecheckId, 60);
@@ -1660,8 +1588,6 @@ test("repeated sweeps advance past a timed-out candidate without starvation, pre
     });
 
     try {
-        // Sweep 1: slowInspectId consumes the full time budget during initial inspection.
-        // Its folder survives and nextCursor advances past it instead of retrying it first forever.
         app.sessionCleanup.autoWorktreeCleanup.setBudgetForTest({
             maxEvaluations: 50,
             maxRunMs: 1_000,
@@ -1682,7 +1608,6 @@ test("repeated sweeps advance past a timed-out candidate without starvation, pre
         assert.equal(existsSync(eligibleTree.path), true);
         assert.equal(existsSync(slowRecheckTree.path), true);
 
-        // Pre-candidate expiry (maxRunMs: 0) must NOT advance the cursor past unstarted eligibleId.
         app.sessionCleanup.autoWorktreeCleanup.setBudgetForTest({
             maxEvaluations: 50,
             maxRunMs: 0,
@@ -1697,8 +1622,6 @@ test("repeated sweeps advance past a timed-out candidate without starvation, pre
         assert.equal(preExpired.truncated, true);
         assert.equal(preExpired.nextCursor?.sessionId, Number(slowInspectId));
 
-        // Sweep 2: resumes at eligibleId (removing it), then slowRecheckId times out during in-lock recheck.
-        // slowRecheckId survives and nextCursor advances to it so wraparound retries slowInspectId next.
         slowInspectTimesOut = false;
         slowRecheckTimesOut = true;
         app.sessionCleanup.autoWorktreeCleanup.setBudgetForTest({
@@ -1725,7 +1648,6 @@ test("repeated sweeps advance past a timed-out candidate without starvation, pre
         assert.equal(existsSync(slowInspectTree.path), true);
         assert.equal(existsSync(slowRecheckTree.path), true);
 
-        // Sweep 3: wraps around past the newest cursor to retry slowInspectId, then retries slowRecheckId.
         slowRecheckTimesOut = false;
         app.sessionCleanup.autoWorktreeCleanup.setBudgetForTest({
             maxEvaluations: 50,

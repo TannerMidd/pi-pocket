@@ -169,7 +169,6 @@ export class Commands {
         return this.#sessions.continuePiSession(user, path);
     }
 
-    /** Whether an in-flight removal, move, or session placement currently touches `worktree`. */
     isWorktreeInFlight(
         worktree: Worktree,
         options?: { ignoreSelfRemoving?: string },
