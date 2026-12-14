@@ -124,16 +124,26 @@ const fileTexts = new Map();
 /** How many files' lines are kept: the oldest go first. */
 const FILE_TEXTS = 40;
 
+const fileTextId = (conversationId, path, key) => `${conversationId}\u0000${path}\u0000${key}`;
+
 /**
  * A file's lines in the folder now, for the lines a diff leaves out: read once per path while its diff stays the same.
  * null until read, and false when the file cannot give them (not text, or too big to read whole).
  */
-function useFileText(path, key, wanted) {
-    const id = `${store.state.conversationId}\u0000${path}\u0000${key}`;
+function useFileText(path, key, wanted, attempt = 0) {
+    const id = fileTextId(store.state.conversationId, path, key);
     const [, setRead] = useState(0);
+    const settled = useRef(null);
+    const token = `${id}\u0000${attempt}`;
 
     useEffect(() => {
-        if (!wanted || !path || fileTexts.has(id)) {
+        if (!wanted || !path) {
+            return;
+        }
+
+        if (fileTexts.has(id)) {
+            settled.current = token;
+
             return;
         }
 
@@ -147,6 +157,7 @@ function useFileText(path, key, wanted) {
             fileTexts.set(id, lines);
 
             if (live) {
+                settled.current = token;
                 setRead((count) => count + 1);
             }
         };
@@ -165,9 +176,14 @@ function useFileText(path, key, wanted) {
         return () => {
             live = false;
         };
-    }, [wanted, id]);
+    }, [wanted, token]);
 
-    return fileTexts.get(id) ?? null;
+    const lines = fileTexts.get(id) ?? null;
+
+    return {
+        lines,
+        reading: wanted && Boolean(path) && lines === null && settled.current !== token,
+    };
 }
 
 /** Hidden lines a gap has shown so far: `top` from the hunk above, `bottom` toward the hunk below. */
@@ -457,6 +473,7 @@ function DiffFile({
     const size = file.added + file.removed;
     const [force, setForce] = useState(false);
     const [localShown, setLocalShown] = useState(EMPTY_SHOWN);
+    const [attempt, setAttempt] = useState(0);
     const onShownRef = useRef(onShown);
     const anchor = useRef(null);
 
@@ -484,10 +501,11 @@ function DiffFile({
     const canExpand =
         expand && path !== "" && file.hunks.length > 0 && !wholeFile(file) && !file.truncated;
     const asked = Object.values(shown).some((each) => each.top + each.bottom > 0);
-    const fetched = useFileText(
+    const { lines: fetched, reading } = useFileText(
         path,
         version || `${file.added}:${file.removed}`,
         canExpand && asked,
+        attempt,
     );
     // The file as it is now must still read as the diff says, or its other lines would be shown in the wrong places.
     const matches = useMemo(
@@ -552,9 +570,16 @@ function DiffFile({
                 }
             }
 
+            const reset = text === null && !reading;
+
+            if (reset) {
+                setAttempt((count) => count + 1);
+            }
+
             setShown((all) => {
+                const base = reset ? EMPTY_SHOWN : all;
                 const gap = gaps[index];
-                const before = all[index] ?? { top: 0, bottom: 0 };
+                const before = base[index] ?? { top: 0, bottom: 0 };
 
                 const next =
                     how === "all"
@@ -563,7 +588,7 @@ function DiffFile({
                           ? { ...before, top: before.top + EXPAND_STEP }
                           : { ...before, bottom: before.bottom + EXPAND_STEP };
 
-                return { ...all, [index]: next };
+                return { ...base, [index]: next };
             });
         };
 
@@ -583,6 +608,8 @@ function DiffFile({
             />`;
         };
 
+        const shownGap = (index) => (text ? shown[index] : null);
+
         const gapRows = (index) => {
             const gap = gaps[index];
 
@@ -592,7 +619,7 @@ function DiffFile({
 
             const wanted = (shown[index]?.top ?? 0) + (shown[index]?.bottom ?? 0) > 0;
 
-            if (text === null && wanted) {
+            if (text === null && wanted && reading) {
                 return html`<tr class="dv-gap">
                     <td colspan=${columns}>
                         <div class="dv-gap-tools dv-reading">Reading the file…</div>
@@ -613,7 +640,7 @@ function DiffFile({
                 </tr>`;
             }
 
-            const { top, bottom, left } = gapLines(gap, shown[index], text);
+            const { top, bottom, left } = gapLines(gap, shownGap(index), text);
 
             return html`${contextRows(top)}
                 <${GapRow}
@@ -628,7 +655,7 @@ function DiffFile({
 
         /** Hidden lines still hidden before hunk `index`: none once a gap is shown whole, so its header goes too. */
         const hiddenBefore = (index) =>
-            gaps[index] ? gapLines(gaps[index], shown[index], text).left : 0;
+            gaps[index] ? gapLines(gaps[index], shownGap(index), text).left : 0;
 
         return html`<table class=${`dv-table ${split ? "split" : "unified"}`}>
             ${
@@ -668,7 +695,21 @@ function DiffFile({
             )}
             ${expandable && html`<tbody>${gapRows(gaps.length - 1)}</tbody>`}
         </table>`;
-    }, [drawn, split, file, colored, rowsByHunk, marks, gaps, shown, text, expandable, path, lang]);
+    }, [
+        drawn,
+        split,
+        file,
+        colored,
+        rowsByHunk,
+        marks,
+        gaps,
+        shown,
+        text,
+        reading,
+        expandable,
+        path,
+        lang,
+    ]);
 
     // Changing layout replaces the rows. Keep the focused line as the gutter's one tab stop.
     const active = onReflow && table ? document.activeElement : null;
@@ -1297,6 +1338,11 @@ function ReviewFile({
                 : { ...file, hunks: [], added: file.added ?? 0, removed: file.removed ?? 0 },
         [entry, key],
     );
+    const fullPath = `${root}/${file.path}`;
+    const textId = fileTextId(id, fullPath, file.version || `${shown.added}:${shown.removed}`);
+    // Restore prior gaps across a filter remount only while their cached text can still draw them
+    // synchronously; evicted files wait for an explicit tap instead of evicting mounted ones.
+    const restorable = useRef(expanded?.key === key && Array.isArray(fileTexts.get(textId)));
     const viewed = viewedAs !== undefined && (!entry || viewedAs === entry.print);
     const stale = viewedAs !== undefined && entry && viewedAs !== entry.print;
 
@@ -1362,10 +1408,17 @@ function ReviewFile({
     >
         <${DiffFile}
             file=${shown}
-            path=${`${root}/${file.path}`}
+            path=${fullPath}
             version=${file.version ?? ""}
-            shown=${expanded?.key === key ? expanded.shown : EMPTY_SHOWN}
-            onShown=${onExpand ? (update) => onExpand(file.path, key, update) : null}
+            shown=${restorable.current && expanded?.key === key ? expanded.shown : EMPTY_SHOWN}
+            onShown=${
+                onExpand
+                    ? (update) => {
+                          restorable.current = true;
+                          onExpand(file.path, key, update);
+                      }
+                    : null
+            }
             onReflow=${() => onReflow(file.path, ref.current)}
             loading=${!entry}
             error=${error}
