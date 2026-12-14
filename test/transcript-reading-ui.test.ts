@@ -226,6 +226,49 @@ test(
             remote: [expected, true],
             sent: [end, false],
         });
+
+        const controls = await page.evaluate(`
+            (await import("/theme.js")).setPrefs({ motion: "full" });
+            const frame = () => new Promise(requestAnimationFrame);
+            const chat = document.querySelector(".scroller");
+            const place = async (button) => {
+                chat.scrollTop += button.getBoundingClientRect().top - chat.getBoundingClientRect().top - 8;
+                button.focus({ preventScroll: true });
+                await frame();
+            };
+            const react = chat.querySelector(".reaction.add");
+            await place(react);
+            react.click();
+            await frame();
+            const menu = chat.querySelector(".reaction-picker");
+            const choices = [...menu.querySelectorAll("button")];
+            const visible = choices.every(button => {
+                const r = button.getBoundingClientRect();
+                return button.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+            });
+            choices[0].focus();
+            choices[0].dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "Escape" }));
+            await frame();
+            const restored = menu.inert && document.activeElement === react;
+            const head = chat.querySelector(".activity-head");
+            const column = chat.querySelector(".transcript");
+            await place(head);
+            const top = head.getBoundingClientRect().top;
+            head.click();
+            await frame();
+            const moving = column.hasAttribute("data-shifting");
+            chat.dispatchEvent(new WheelEvent("wheel", { deltaY: -20 }));
+            return JSON.stringify({ visible, restored, moving, stopped: !column.hasAttribute("data-shifting"),
+                drift: head.getBoundingClientRect().top - top });
+        `);
+
+        assert.deepEqual(JSON.parse(controls), {
+            visible: true,
+            restored: true,
+            moving: true,
+            stopped: true,
+            drift: 0,
+        });
     },
 );
 

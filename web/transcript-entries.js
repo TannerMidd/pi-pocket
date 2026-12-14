@@ -2,6 +2,7 @@
 // failed and how to recover, dividers, the cards of extensions' commands and of `!` commands (also those still running),
 // and `EntryView`, which draws a stored entry that is not Pi's answer.
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
+import { useBack } from "./back.js";
 import { jumpToHistoricalEntry } from "./chat.js";
 import { resendable } from "./entry-presentation.js";
 import { fromServer } from "./seen.js";
@@ -16,6 +17,7 @@ import {
     plainText,
     replyText,
     Spinner,
+    usePresence,
     writtenText,
 } from "./ui.js";
 import { clock, settledFor } from "./transcript-shared.js";
@@ -42,6 +44,115 @@ defineItem("reply", {
         </time>`;
     },
 });
+
+/** Keep the choices in the conversation, including for a reply just under the top bar. */
+function ReactionPicker({ open, trigger, dismiss, react }) {
+    const [shown, leaving] = usePresence(open || null, 140);
+    const picker = useRef(null);
+
+    useBack(open, () => {
+        if (picker.current?.contains(document.activeElement)) {
+            trigger.current.focus({ preventScroll: true });
+        }
+
+        dismiss(false);
+    });
+    useLayoutEffect(() => {
+        if (!open) {
+            return;
+        }
+
+        const menu = picker.current;
+        const button = trigger.current;
+        const chat = button.closest(".scroller");
+
+        const outside = (event) => {
+            if (!button.parentElement.contains(event.target)) {
+                dismiss(false);
+            }
+        };
+
+        const place = () => {
+            const parent = menu.offsetParent;
+
+            if (!parent) {
+                dismiss(false);
+
+                return;
+            }
+
+            const box = chat.getBoundingClientRect();
+            const host = parent.getBoundingClientRect();
+            const anchor = button.getBoundingClientRect();
+            const left = box.left + chat.clientLeft + 8;
+            const right = left + chat.clientWidth - 16;
+            const top = Math.max(0, box.top) + 4;
+            const bottom = Math.min(innerHeight, box.bottom) - 4;
+
+            if (anchor.bottom <= top || anchor.top >= bottom) {
+                dismiss(false);
+
+                return;
+            }
+
+            menu.style.maxWidth = `${right - left}px`;
+            const width = menu.offsetWidth;
+            const height = menu.offsetHeight;
+            const above = anchor.top - 6 - height;
+            const below = anchor.bottom + 6;
+            let x = anchor.left;
+            let y = above;
+            let side = "above";
+
+            if (above < top) {
+                if (below + height > bottom && anchor.right + 6 + width <= right) {
+                    x = anchor.right + 6;
+                    y = anchor.top + (anchor.height - height) / 2;
+                    side = "beside";
+                } else {
+                    y = below;
+                    side = "below";
+                }
+            }
+
+            menu.dataset.placement = side;
+            menu.style.left = `${Math.max(left, Math.min(x, right - width)) - host.left}px`;
+            menu.style.top = `${Math.max(top, Math.min(y, bottom - height)) - host.top}px`;
+        };
+
+        const observer = new ResizeObserver(place);
+
+        place();
+        observer.observe(chat);
+        observer.observe(menu);
+        observer.observe(button.closest(".answer-actions"));
+        chat.addEventListener("scroll", place, { passive: true });
+        document.addEventListener("pointerdown", outside, true);
+
+        return () => {
+            observer.disconnect();
+            chat.removeEventListener("scroll", place);
+            document.removeEventListener("pointerdown", outside, true);
+        };
+    }, [open]);
+
+    return (
+        shown &&
+        html`<span
+        class="reaction-picker"
+        ref=${picker}
+        role="group"
+        aria-label="Choose a reaction"
+        data-state=${leaving ? "closing" : undefined}
+        inert=${leaving}
+    >
+        ${(store.state.server?.reactions ?? []).map(
+            (emoji) => html`<button onClick=${(event) => react(emoji, event)}>${emoji}</button>`,
+        )}
+    </span>`
+    );
+}
+
 defineItem("reply", {
     id: "core:react",
     label: "React",
@@ -69,7 +180,7 @@ defineItem("reply", {
                 ref=${reactionButton}
                 class="reaction add"
                 aria-label="React"
-                aria-expanded=${picking}
+                aria-expanded=${Boolean(picking)}
                 title="React"
                 onClick=${() => setPicking(!picking)}
             >
@@ -80,16 +191,7 @@ defineItem("reply", {
                 />
                 <span class="answer-caption">☺+</span>
             </button>
-            ${
-                picking &&
-                html`<span class="reaction-picker">
-                    ${(store.state.server?.reactions ?? []).map(
-                        (emoji) => html`<button onClick=${(event) => react(emoji, event)}>
-                            ${emoji}
-                        </button>`,
-                    )}
-                </span>`
-            }
+            ${picking !== null && html`<${ReactionPicker} open=${picking} trigger=${reactionButton} dismiss=${setPicking} react=${react} />`}
         </span>`,
 });
 defineItem("reply", {
@@ -163,7 +265,8 @@ defineItem("reply", {
 /** Under Pi's answers: the message time, reactions, and ways to talk about it with the people here. */
 function AnswerActions({ entry, latest }) {
     const { view, me, users } = store.state;
-    const [picking, setPicking] = useState(false);
+    // Do not install a presence timer or Back layer on every old reply. Null means never opened.
+    const [picking, setPicking] = useState(null);
     const reactionButton = useRef(null);
     const reactions = view.reactions?.[entry.id] ?? {};
     const pinned = (view.pins ?? []).some((pin) => pin.entryId === entry.id);

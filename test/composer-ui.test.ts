@@ -67,6 +67,7 @@ test("send mode changes keep focus and tap targets in place", real, async () => 
             (await import("/theme.js")).setPrefs({ motion: "fluid" });
             const { store } = await import("/store.js");
             const { view } = store.state;
+            window.sendLeft = document.querySelector(".send-button").getBoundingClientRect().left;
             store.set({ view: { ...view, live: { ...view.live, busy: true } } });
         `);
         assert.ok(await page.waitFor({ selector: ".mode-switch .slide-x" }));
@@ -79,10 +80,11 @@ test("send mode changes keep focus and tap targets in place", real, async () => 
             const fallback = getComputedStyle(current).backgroundColor;
             group.prepend(thumb);
             current.focus();
-            return fill === fallback && fill !== "rgba(0, 0, 0, 0)";
+            return fill === fallback && fill !== "rgba(0, 0, 0, 0)" &&
+                document.querySelector(".send-button").getBoundingClientRect().left === window.sendLeft;
         `);
 
-        assert.equal(before, "true", "the same choice shows before measurement");
+        assert.equal(before, "true", "Send stays put and the same choice shows before measurement");
         await page.press("ArrowLeft");
         await page.press("ArrowRight");
         await page.press("ArrowRight");
@@ -186,6 +188,67 @@ test("a quote moves a following transcript, not a reader or the editor", real, a
             focused: true,
             text: "This draft stays put.",
         });
+    });
+});
+
+test("filtering commands holds the conversation and a dismissal can reverse", real, async () => {
+    await withComposer(async (page) => {
+        await page.setViewport({ ...landscape(844), width: 390 });
+        const result = await page.evaluate(`
+            (await import("/theme.js")).setPrefs({ motion: "full" });
+            const box = document.querySelector(".composer textarea");
+            const chat = document.querySelector(".pane > .scroller");
+            const frame = () => new Promise(requestAnimationFrame);
+            const type = async text => {
+                box.value = text;
+                box.dispatchEvent(new InputEvent("input", { bubbles: true }));
+                await frame();
+                return chat.clientHeight;
+            };
+            box.focus();
+            await frame();
+            await frame();
+            const initial = chat.clientHeight;
+            const all = await type("/");
+            const one = await type("/mo");
+            const list = document.getElementById(box.getAttribute("aria-controls"));
+            box.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+            await frame();
+            const closed = list.inert && !box.hasAttribute("aria-activedescendant");
+            await type("");
+            await type("/");
+            const active = document.getElementById(box.getAttribute("aria-activedescendant"));
+            return JSON.stringify({ stable: initial === all && one === all, closed,
+                open: !list.inert && list.contains(active) && document.activeElement === box });
+        `);
+
+        assert.deepEqual(JSON.parse(result), { stable: true, closed: true, open: true });
+    });
+});
+
+test("a file and a quote share the landscape row without covering Back or Send", real, async () => {
+    await withComposer(async (page) => {
+        await page.evaluate(`
+            (await import("/theme.js")).setPrefs({ quoteStyle: "separate" });
+            const files = new DataTransfer();
+            files.items.add(new File(["Times"], "timetable-for-the-long-journey.csv", { type: "text/csv" }));
+            document.querySelector(".composer").dispatchEvent(new DragEvent("drop", { dataTransfer: files, bubbles: true }));
+            (await import("/store.js")).quoteReply("The next stop is Central.");
+        `);
+        assert.ok(await page.waitFor({ selector: ".composer .files + .quote-strips" }));
+        assert.ok(await page.waitFor({ selector: ".send-button.ready" }));
+        await page.setViewport(landscape(320));
+        const hits = await page.evaluate(`
+            await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+            return [".topbar-back", ".files .chip button", ".quote-strip button", ".composer textarea", ".send-button"]
+                .every(selector => {
+                    const button = document.querySelector(selector);
+                    const r = button.getBoundingClientRect();
+                    return r.top >= 0 && button.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+                });
+        `);
+
+        assert.equal(hits, "true");
     });
 });
 
