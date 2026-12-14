@@ -104,7 +104,9 @@ import {
     Marked,
     modelLabel,
     shortModelName,
+    Slide,
     Spinner,
+    useSlide,
 } from "./ui.js";
 
 export { StatusLine };
@@ -2550,48 +2552,7 @@ export function Composer({ focusOnOpen = true }) {
                             }}
                         />
                         <span class="grow"></span>
-                        ${
-                            busy &&
-                            html`<div
-                                class="mode-switch"
-                                data-part="composer-button mode-switch"
-                                role="radiogroup"
-                                aria-label="Send as"
-                                onKeyDown=${(event) => {
-                                    // Arrows move between them, as in any group of radio buttons.
-                                    if (/^Arrow(Left|Right|Up|Down)$/.test(event.key)) {
-                                        const group = event.currentTarget;
-                                        const modes = SEND_MODES.map(([value]) => value);
-                                        const step = /^Arrow(Left|Up)$/.test(event.key) ? -1 : 1;
-
-                                        event.preventDefault();
-                                        setSendMode(
-                                            modes[
-                                                (modes.indexOf(sendMode) + step + modes.length) %
-                                                    modes.length
-                                            ],
-                                        );
-                                        requestAnimationFrame(() =>
-                                            group.querySelector('[aria-checked="true"]')?.focus(),
-                                        );
-                                    }
-                                }}
-                            >
-                                ${SEND_MODES.map(
-                                    ([value, label, tip]) => html`<button
-                                        role="radio"
-                                        aria-checked=${sendMode === value ? "true" : "false"}
-                                        tabindex=${sendMode === value ? "0" : "-1"}
-                                        class=${`${sendMode === value ? "on" : ""} ${value === "interrupt" ? "interrupt" : ""}`}
-                                        title=${tip}
-                                        onMouseDown=${(event) => event.preventDefault()}
-                                        onClick=${() => setSendMode(value)}
-                                    >
-                                        ${label}
-                                    </button>`,
-                                )}
-                            </div>`
-                        }
+                        ${busy && html`<${ModeSwitch} mode=${sendMode} onPick=${setSendMode} />`}
                         ${busy && html`<${ModePick} mode=${sendMode} onPick=${setSendMode} />`}
                         <${MicButton}
                             dictation=${dictation}
@@ -2608,13 +2569,13 @@ export function Composer({ focusOnOpen = true }) {
                             disabled=${!canSend}
                             onClick=${send}
                         >
-                            ${
-                                sending
-                                    ? html`<${Spinner} />`
-                                    : shell
-                                      ? html`<${Icon} name="terminal" size=${16} stroke=${2.2} />`
-                                      : html`<${Icon} name="send" size=${16} stroke=${2.4} />`
-                            }
+                            <${Icon}
+                                key=${shell ? "terminal" : "send"}
+                                name=${shell ? "terminal" : "send"}
+                                size=${16}
+                                stroke=${shell ? 2.2 : 2.4}
+                            />
+                            ${sending && html`<${Spinner} />`}
                         </button>
                         ${busy && html`<${StopButton} />`}
                     <//>
@@ -2727,6 +2688,50 @@ function fitBox(element) {
 
 /** A model's short name for the message box: "opus 4.5" for "Claude Opus 4.5". */
 export const shortModel = (agent) => shortModelName(modelLabel(agent));
+
+/** Keep the buttons and their focus rings still. Only the selected background slides. */
+function ModeSwitch({ mode, onPick }) {
+    const group = useRef(null);
+    const thumb = useSlide(group, "button.on", "x", mode);
+
+    const onKey = (event) => {
+        if (!/^Arrow(Left|Right|Up|Down)$/.test(event.key)) {
+            return;
+        }
+
+        const step = /^Arrow(Left|Up)$/.test(event.key) ? -1 : 1;
+        const index = SEND_MODES.findIndex(([value]) => value === mode);
+        const next = (index + step + SEND_MODES.length) % SEND_MODES.length;
+
+        event.preventDefault();
+        onPick(SEND_MODES[next][0]);
+        group.current.querySelectorAll("button")[next].focus({ preventScroll: true });
+    };
+
+    return html`<div
+        ref=${group}
+        class="mode-switch"
+        data-part="composer-button mode-switch"
+        role="radiogroup"
+        aria-label="Send as"
+        onKeyDown=${onKey}
+    >
+        ${thumb?.size > 0 && html`<${Slide} box=${thumb} axis="x" />`}
+        ${SEND_MODES.map(
+            ([value, label, tip]) => html`<button
+                role="radio"
+                aria-checked=${mode === value ? "true" : "false"}
+                tabindex=${mode === value ? "0" : "-1"}
+                class=${`${mode === value ? "on" : ""} ${value === "interrupt" ? "interrupt" : ""}`}
+                title=${tip}
+                onMouseDown=${(event) => event.preventDefault()}
+                onClick=${() => onPick(value)}
+            >
+                ${label}
+            </button>`,
+        )}
+    </div>`;
+}
 
 /** Stop the run: a square in the failure color. */
 function StopButton() {

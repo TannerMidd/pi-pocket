@@ -141,7 +141,7 @@ export function ModePick({ mode, onPick }) {
                 }
             }}
         >
-            ${label}
+            <span key=${mode} class="mode-pick-label">${label}</span>
             <${Icon} name="chevron" size=${12} stroke=${2.2} class="mode-pick-caret" />
         </button>
         ${
