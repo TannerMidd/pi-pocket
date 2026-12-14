@@ -600,13 +600,42 @@ function PeopleHost({ shown, replaced }) {
     return html`<${PeoplePanel} leaving=${leaving} />`;
 }
 
-/**
- * The Browser panel or the Files tile. Where it covers the conversation it is a screen pushed over it, kept a moment
- * after it closes so it can slide away; beside the conversation it goes at once.
- */
-function PanelHost({ shown, panel }) {
-    const [kept, leaving] = usePresence(shown || null, 240);
-    const covering = shown && !panelsBeside();
+const PANELS = { files: FilesPanel, browser: BrowserPanel, extension: ExtensionPanel };
+const activePanel = ".layout > :is(.files-tile, .browser, .ext-panel):not(.leaving)";
+
+/** One panel at a time. On close, keep only its inert surface during the exit. */
+function PanelHost({ shown }) {
+    const [kept, leaving] = usePresence(shown, 240);
+    const docked = panelsBeside() ? shown : null;
+    const covering = docked ? null : shown;
+
+    // The dock can be dragged, clamped by the conversation, or moved by a theme. Remember its actual
+    // edges, not its preferred width. An exit floats there, so the transcript reflows only once.
+    useLayoutEffect(() => {
+        const box = docked && document.querySelector(activePanel);
+
+        if (!box) {
+            return;
+        }
+
+        let inset;
+        const observer = new ResizeObserver(() => {
+            const { offsetLeft: x, offsetTop: y, offsetWidth: w, offsetHeight: h } = box;
+
+            inset = `${y}px ${innerWidth - x - w}px ${innerHeight - y - h}px ${x}px`;
+        });
+
+        observer.observe(box);
+        observer.observe(box.parentElement);
+
+        return () => {
+            observer.disconnect();
+
+            if (inset && box.classList.contains("leaving")) {
+                box.style.setProperty("--dock-inset", inset);
+            }
+        };
+    }, [docked]);
 
     // Over the conversation, keys go to the panel (a dialog then, with Tab kept in it), unless something in it already
     // took them; when it goes, they go back to what had them before, unless something else took them meanwhile.
@@ -616,9 +645,7 @@ function PanelHost({ shown, panel }) {
         }
 
         const opener = document.activeElement;
-        const box = document.querySelector(
-            ".layout > :is(.files-tile, .browser, .ext-panel):not(.leaving)",
-        );
+        const box = document.querySelector(activePanel);
 
         if (box && !box.contains(opener)) {
             box.focus({ preventScroll: true });
@@ -642,11 +669,11 @@ function PanelHost({ shown, panel }) {
         };
     }, [covering]);
 
-    if (kept === null || (leaving && panelsBeside())) {
+    if (kept === null || (leaving && document.documentElement.dataset.motion === "reduced")) {
         return null;
     }
 
-    return html`<${panel} leaving=${leaving} />`;
+    return html`<${PANELS[kept]} leaving=${leaving} />`;
 }
 
 // `/s/abc`: neither a session (`/s/12`) nor the index (`/s/index/…`).
@@ -715,6 +742,7 @@ function App() {
     // The column takes the place beside the conversation when Browser and People leave it free; otherwise a strip,
     // which only shows when there are tiles.
     const peekColumn = peeking && PEEK_WIDE.matches && !browsing && !filing && !paneling && !people;
+    const panel = browsing ? "browser" : filing ? "files" : paneling ? "extension" : null;
 
     return html`<div
         class=${`layout ${inConversation || placed ? "" : "home"} ${browsing ? "browsing" : ""} ${filing ? "filing" : ""} ${paneling ? "paneling" : ""}`}
@@ -794,23 +822,19 @@ function App() {
             html`<${PeekHost}
                 shown=${peekColumn}
                 tiles=${tiles}
-                replaced=${browsing || filing || paneling || people}
+                replaced=${panel || people || placed || !PEEK_WIDE.matches}
             />`
         }
-        <${PanelHost}
-            key=${`browser:${state.conversationId}`}
-            shown=${browsing}
-            panel=${BrowserPanel}
-        />
-        <${PanelHost} key=${`files:${state.conversationId}`} shown=${filing} panel=${FilesPanel} />
-        <${PanelHost}
-            key=${`ext:${state.conversationId}`}
-            shown=${paneling}
-            panel=${ExtensionPanel}
-        />
+        ${
+            !placed &&
+            !people &&
+            !peekColumn &&
+            !state.missing &&
+            html`<${PanelHost} key=${state.conversationId} shown=${panel} />`
+        }
         ${
             inConversation &&
-            html`<${PeopleHost} shown=${people} replaced=${browsing || filing || paneling} />`
+            html`<${PeopleHost} shown=${people} replaced=${panel || peekColumn || placed || !panelsBeside()} />`
         }
         ${!sidebar && html`<${RailNav} mobile=${true} />`}
         <${Drawer} />

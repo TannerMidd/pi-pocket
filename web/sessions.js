@@ -2166,6 +2166,12 @@ function AllSessions({ compact = false, explorer = null, canFind = false }) {
     const setTab = (next) => {
         if (next !== tab) {
             scroll.matches = 0;
+
+            if (list.current && motionLevel() !== "reduced") {
+                const index = (name) => TABS.findIndex(([key]) => key === name);
+
+                list.current.dataset.switch = index(next) < index(tab) ? "left" : "right";
+            }
         }
 
         setTabState(next);
@@ -3737,6 +3743,11 @@ function AllSessions({ compact = false, explorer = null, canFind = false }) {
             class="session-items"
             ref=${list}
             tabindex="-1"
+            onAnimationEnd=${(event) => {
+                if (event.currentTarget === event.target) {
+                    delete event.currentTarget.dataset.switch;
+                }
+            }}
             onKeyDown=${moveFocus}
             onScroll=${(event) => {
                 if (explorer) {
@@ -4115,6 +4126,21 @@ function RailTiles() {
     </div>`;
 }
 
+/** The edge follows the selected destination, not the pinned shortcuts in their own scroller. */
+function RailEdge({ rail, mobile, at }) {
+    const box = useSlide(rail, ":scope > [data-nav].on", mobile ? "x" : "y", at);
+
+    if (!box) {
+        return null;
+    }
+
+    return html`<span
+        class=${`rail-edge ${box.instant ? "instant" : ""}`}
+        aria-hidden="true"
+        style=${`--center:${box.at + box.size / 2}px`}
+    ></span>`;
+}
+
 /** The same four destinations stay in the desktop rail and the phone's bottom bar. */
 function Rail({ folded = false, mobile = false }) {
     const { sessions, board, me, sheet, page, extPanel, pip, pipOpen, unread, peekSeen, server } =
@@ -4128,6 +4154,14 @@ function Rail({ folded = false, mobile = false }) {
     const keys = APPLE ? "⌘B" : "Ctrl+B";
     const role = me?.role === "owner" ? "owner" : me?.role === "viewer" ? "view only" : "guest";
     const more = useScrollMore();
+    const rail = useRef(null);
+    const track = useMemo(
+        () => (element) => {
+            rail.current = element;
+            more(element);
+        },
+        [more],
+    );
     const root = useRef(null);
     const assistantHold = useTouchHoldToTalk({ onBeforeStart: closeSheet });
     const showAssistant = mobile && assistantEnabled();
@@ -4215,8 +4249,13 @@ function Rail({ folded = false, mobile = false }) {
         class=${`rail places-rail ${mobile ? "mobile-rail" : "desktop-rail"}`}
         data-part="rail"
         aria-label="Main navigation"
-        ref=${more}
+        ref=${track}
     >
+        <${RailEdge}
+            rail=${rail}
+            mobile=${mobile}
+            at=${`${active}:${folded}:${showAssistant}:${sessions.length}:${canStart}`}
+        />
         ${
             !mobile &&
             html`<button
@@ -4226,7 +4265,7 @@ function Rail({ folded = false, mobile = false }) {
                 aria-label="Home"
                 onClick=${toSessions}
             >
-                π
+                <span aria-hidden="true">π</span>
             </button>`
         }
         ${place("sessions", "Sessions", html`<${Icon} name="chat" size=${19} />`, {
@@ -4346,9 +4385,13 @@ export function ResizeHandle() {
         const sidebar = event.currentTarget.parentElement;
         const box = sidebar.getBoundingClientRect();
         // The rail and the borders, which keep their width.
-        const rest = sidebar.offsetWidth - (sidebar.querySelector(".sessions")?.offsetWidth ?? 0);
-        // No wider than the stylesheet lets it be: 40% of the screen.
-        const max = Math.min(LIST_MAX + rest, Math.max(SIDEBAR_WIDTH, innerWidth * 0.4));
+        const list = sidebar.querySelector(".sidebar-clip > :is(.sessions, .sheet-host)");
+        const rest = sidebar.offsetWidth - (list?.offsetWidth ?? 0);
+        const limit = getComputedStyle(sidebar).maxWidth;
+        const max = Math.min(
+            LIST_MAX + rest,
+            limit.endsWith("px") ? parseFloat(limit) : innerWidth * 0.4,
+        );
 
         // The sidebar's own width as it moves; then `--sidebar-w` on the page's root (theme.js), once.
         dragWidth(event, {

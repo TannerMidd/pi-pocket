@@ -309,6 +309,93 @@ test("Alt+E sends typing to Go to file and returns to the selected draft", real,
     assert.deepEqual(restored, [draft, 8, 13]);
 });
 
+test("a swipe reversed at lift leaves Files open", real, async () => {
+    await fresh();
+    await tap(row(first));
+    await reach({ path: `/s/${first}` }, "the session");
+    await openFiles();
+    await reach({ files: true, layers: 1 }, "the Files tile");
+    const state = await inPage(`
+        const target = document.querySelector(".files-tile");
+        const fire = (type, clientX) => {
+            const finger = new Touch({ target, identifier: 1, clientX, clientY: 310 });
+
+            target.dispatchEvent(new TouchEvent(type, {
+                bubbles: true,
+                changedTouches: [finger],
+                touches: type === "touchend" ? [] : [finger],
+            }));
+        };
+
+        fire("touchstart", 70);
+        fire("touchmove", 190);
+        const moved = target.style.translate !== "";
+
+        // The browser can send the last position only with touchend.
+        fire("touchend", 83);
+        await new Promise(requestAnimationFrame);
+
+        return JSON.stringify([moved, target.style.translate, target.isConnected && !target.inert]);
+    `);
+
+    assert.deepEqual(state, [true, "", true]);
+    await back();
+    await reach({ files: false, layers: 0 }, "the conversation");
+});
+
+test("the Files dock releases its space and reverses in place", real, async () => {
+    await fresh();
+    await tap(row(first));
+    await reach({ path: `/s/${first}` }, "the session");
+    await page.setViewport({ ...VIEWPORTS.desktop, width: 1100, height: 560 });
+    assert.ok(await page.waitFor({ selector: ".composer textarea" }));
+    const checks = await inPage(`
+        const { setFilesOpen } = await import("/files-panel.js");
+        const { setPrefs, prefs } = await import("/theme.js");
+        const { motion } = prefs();
+        const frame = () => new Promise(requestAnimationFrame);
+        const pane = document.querySelector(".pane");
+        const wide = pane.offsetWidth;
+
+        try {
+            setPrefs({ motion: "full" });
+            setFilesOpen(true, "files");
+            await frame();
+            await frame();
+            const dock = document.querySelector(".files-tile");
+            const tree = dock.querySelector(".ft-pane");
+            const width = dock.offsetWidth;
+            const fits = pane.offsetWidth >= 320 && dock.offsetLeft + width <= innerWidth;
+
+            setFilesOpen(false);
+            await frame();
+            const floats = dock.isConnected && dock.inert && dock.offsetWidth === width;
+            const released = pane.offsetWidth === wide;
+
+            setFilesOpen(true);
+            await frame();
+            const reversed = tree.isConnected && !dock.inert && pane.offsetWidth < wide;
+
+            setPrefs({ motion: "reduced" });
+            setFilesOpen(false);
+            await frame();
+
+            return JSON.stringify({ fits, floats, released, reversed, gone: !dock.isConnected });
+        } finally {
+            setFilesOpen(false);
+            setPrefs({ motion });
+        }
+    `);
+
+    assert.deepEqual(checks, {
+        fits: true,
+        floats: true,
+        released: true,
+        reversed: true,
+        gone: true,
+    });
+});
+
 test("Mention returns from the file and tree to the visible draft", real, async () => {
     const id = await newSession(app);
 
