@@ -2128,6 +2128,51 @@ button.pop-menu-row.on[data-touch-press] {
     opacity: 0.8;
 }
 
+/* Use the available pane, not the full window behind the keyboard. */
+.transcript:has(> .empty.hint:only-child) {
+    min-height: 100%;
+    justify-content: center;
+    padding-block: 8px;
+}
+.transcript > .empty.hint {
+    gap: 6px;
+    padding: 0 8px min(4vh, 36px);
+    line-height: 1.5;
+    & .pi {
+        position: relative;
+        font-size: 48px;
+        line-height: 1.2;
+        margin-bottom: 6px;
+        opacity: 1;
+    }
+    & .pi::before {
+        content: "";
+        position: absolute;
+        inset: -35px -65px;
+        background: radial-gradient(ellipse, var(--accent-soft), transparent 70%);
+        pointer-events: none;
+    }
+    & h2 {
+        margin: 0;
+        color: var(--text);
+        font-size: clamp(20px, 4.8cqi, 26px);
+        font-weight: 600;
+        letter-spacing: -0.025em;
+        line-height: 1.3;
+        text-wrap: balance;
+    }
+    & p {
+        margin: 0;
+        font-size: 14px;
+    }
+}
+.pane:has(> .composer-wrap > .composer-edit[data-tight]) .empty.hint {
+    padding-block: 0;
+    & .pi {
+        display: none;
+    }
+}
+
 .breadcrumb {
     align-self: flex-start;
     text-align: left;
@@ -2267,6 +2312,12 @@ button.pop-menu-row.on[data-touch-press] {
     color: var(--muted);
     font-size: 12px;
     font-variant-numeric: tabular-nums;
+}
+
+@container (width < 600px) {
+    .prompt-author + .prompt-time:last-child {
+        margin-inline-start: auto;
+    }
 }
 
 .prompt-body {
@@ -3635,7 +3686,7 @@ button.pop-menu-row.on[data-touch-press] {
 .activity-head {
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: 16px;
     width: 100%;
     /* 40px, 35px, and 30px; a thumb's 34px at least on a touch screen. */
     min-height: calc(22px + 18px * var(--space-y));
@@ -3864,6 +3915,10 @@ button.pop-menu-row.on[data-touch-press] {
     text-overflow: ellipsis;
 }
 
+.step[data-status="done"] .step-label:has(+ .step-subject:not(:empty)) {
+    color: var(--muted);
+}
+
 .step-meta {
     flex: none;
     max-width: 40%;
@@ -3974,6 +4029,23 @@ button.pop-menu-row.on[data-touch-press] {
     overflow: hidden;
     font-size: 0.76rem;
     line-height: 1.6;
+}
+
+/* A diff has its own gutter. Give it the timeline's indentation on a narrow screen. */
+@container (width < 520px) {
+    .step-body:has(> .dv-block) {
+        gap: 2px;
+    }
+    .step-body > .dv-block {
+        position: relative;
+        margin-inline: calc(
+                4px - var(--timeline-x) - var(--step-mark-size) / 2 - var(--step-gap)
+            ) -10px;
+        border-block: 1px solid var(--hair);
+    }
+    .step-body .dv-table.unified .dv-code {
+        padding-right: 4px;
+    }
 }
 
 pre.output,
@@ -4098,17 +4170,31 @@ pre.diff .del {
     max-width: 100%;
 }
 
-@media (orientation: landscape) and (max-height: 500px) {
-    .approval:not(.ask):has(> pre.cmd) {
-        display: grid;
-        grid-template-columns: minmax(0, 1fr) auto;
-        align-items: center;
-        gap: 8px 12px;
-        padding: 12px;
-    }
+/* A keyboard can leave only a few lines above the editor. Keep the command and answers together. */
+.pane:has(> .composer-wrap > .composer-edit[data-tight]) .transcript:has(> .approval > pre.cmd) {
+    padding-bottom: 3px;
 
-    .approval:not(.ask):has(> pre.cmd) > :not(pre.cmd, .approval-actions) {
-        grid-column: 1 / -1;
+    & .approval:has(> pre.cmd) {
+        gap: 6px;
+        padding: 6px 10px;
+
+        & + .live-line.waiting {
+            margin-top: calc(-8px * var(--space-y));
+        }
+
+        @container (width >= 370px) {
+            display: grid;
+            grid-template-columns: minmax(0, 1fr) auto;
+            align-items: center;
+
+            & > :not(pre.cmd, .approval-actions) {
+                grid-column: 1 / -1;
+            }
+            & .approval-actions .button {
+                padding-inline: 9px;
+                min-width: 54px;
+            }
+        }
     }
 }
 
@@ -4519,6 +4605,7 @@ pre.diff .del {
 
 .live-state {
     flex: none;
+    font-weight: 500;
     color: var(--accent);
     transition: color var(--t-fade) var(--ease-out);
 }
@@ -5132,6 +5219,30 @@ pre.diff .del {
         )
         > .scroller:not([data-approval]) {
         min-height: 2rem;
+    }
+
+    /* An approval needs room for the command and its buttons. Keep one full suggestion. */
+    .pane:has(> .scroller[data-approval])
+        > .composer-wrap:has(
+            > .composer-edit[data-tight]:not([data-side-options]) > .commands:not([inert])
+        ) {
+        --spare: 0px;
+        & .composer-edit {
+            --option-padding: 1px;
+            --option-gap: 3px;
+        }
+        & .commands {
+            max-height: 48px;
+        }
+        & .slash-options .command {
+            flex-wrap: nowrap;
+            align-items: center;
+        }
+        & .slash-options .command-description {
+            display: block;
+            flex: auto;
+            white-space: nowrap;
+        }
     }
 
     /* With the keyboard open, even one option may not fit above the field. */
@@ -18363,10 +18474,6 @@ textarea.notes {
     animation: popin var(--t-in) var(--ease-out);
 }
 
-.empty.hint .pi {
-    animation: boot-breathe 3s var(--ease-in-out) infinite;
-}
-
 /* ─── People panel ─────────────────────────────────────────── */
 
 /* Wide screens: the chat, pinned, and notes in a window beside the conversation, sliding in from the right. Narrower
@@ -29681,7 +29788,29 @@ textarea.surf-input {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 0.5rem;
+    padding-inline: 2px;
+    gap: 9px;
+}
+.stopped-end > .muted {
+    display: inline-flex;
+    align-items: center;
+    gap: 9px;
+    font-size: 13px;
+    line-height: 1.5;
+}
+.stopped-end > .muted::before {
+    content: "";
+    width: 8px;
+    height: 8px;
+    margin-inline: 4px;
+    border-radius: var(--r-mark);
+    background: currentColor;
+    box-shadow: 0 0 0 4px var(--hover);
+}
+.stopped-end .button {
+    color: var(--accent);
+    background: var(--accent-soft);
+    font-size: 13px;
 }
 
 .stopped-end .turn-recovery {
@@ -29712,6 +29841,10 @@ button.live-why.open {
     align-items: center;
     gap: 0.65rem;
     margin-bottom: 0.35rem;
+}
+
+.step-toolbar .tool-open + .step-copy {
+    margin-inline-start: auto;
 }
 
 @media (pointer: coarse) {

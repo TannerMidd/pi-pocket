@@ -122,7 +122,7 @@ const OPTION_LABELS = { history: "Sent before", file: "Files", slash: "Slash com
 
 /** Float over the conversation when there is room. A short keyboard, a queue or a
  * waiting approval keeps its share of the pane: the list fits in the editor instead. */
-function Options({ kind, list, children }) {
+function Options({ kind, list, showPick, children }) {
     const [shown, leaving] = usePresence(kind, 140);
     const rows = useRef(null);
 
@@ -169,7 +169,11 @@ function Options({ kind, list, children }) {
         observer.observe(chat);
         observer.observe(editor);
         observer.observe(dock);
-        const approval = new MutationObserver(place);
+        // An approval can take a floating list down to one row without resizing the pane.
+        const approval = new MutationObserver(() => {
+            place();
+            showPick();
+        });
 
         approval.observe(chat, { attributes: true, attributeFilter: ["data-approval"] });
 
@@ -2215,7 +2219,7 @@ export function Composer({ focusOnOpen = true }) {
                     class=${`composer-edit ${released ? "released" : ""}`}
                     style=${reserve ? { height: `${release.height}px` } : undefined}
                 >
-                <${Options} kind=${optionKind} list=${list}>
+                <${Options} kind=${optionKind} list=${list} showPick=${showPick}>
                     ${
                         optionKind === "history" &&
                         html`
