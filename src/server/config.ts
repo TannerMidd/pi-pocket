@@ -157,6 +157,11 @@ interface PocketConfig {
     worktreeAutoCleanup?: WorktreeAutoCleanupConfig;
     /** Whether Pocket may create new managed git worktrees. Absent (default): true. */
     worktreesEnabled?: boolean;
+    /**
+     * Whether new owner-controlled linked workers' own isolated worktrees are released automatically after explicit
+     * completion archival (`team archive` or manual archive). Separate from `worktreeAutoCleanup`. Absent (default): true.
+     */
+    worktreeCleanupOnComplete?: boolean;
 }
 
 /** The hours a run waits for a model's limit to clear, until the owner says otherwise. */
@@ -479,6 +484,23 @@ export class ConfigStore {
             delete this.#config.worktreesEnabled;
         } else {
             this.#config.worktreesEnabled = false;
+        }
+
+        this.save();
+    }
+
+    /** Whether new owner-controlled linked-worker worktrees release on completion archive (default true; non-boolean fails closed). */
+    get worktreeCleanupOnComplete(): boolean {
+        const raw = this.#config.worktreeCleanupOnComplete;
+
+        return raw === undefined ? true : raw === true;
+    }
+
+    set worktreeCleanupOnComplete(enabled: boolean) {
+        if (enabled) {
+            delete this.#config.worktreeCleanupOnComplete;
+        } else {
+            this.#config.worktreeCleanupOnComplete = false;
         }
 
         this.save();

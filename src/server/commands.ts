@@ -202,6 +202,15 @@ export class Commands {
         return this.#sessions.removeWorktree(id, user, force, options);
     }
 
+    /** Release a completed linked worker's verified worktree without switching `cwd` back to `worktree.source`. */
+    releaseCompletedWorktree(
+        id: ConversationId,
+        worktree: Worktree,
+        options: Parameters<SessionCommands["releaseCompletedWorktree"]>[2],
+    ): Promise<void> {
+        return this.#sessions.releaseCompletedWorktree(id, worktree, options);
+    }
+
     /** Run `remove` as the one removal of `worktree` (`SessionCommands.whileRemoving`). */
     whileRemoving<T>(
         worktree: Worktree,
@@ -267,6 +276,8 @@ export class Commands {
         app.requireSteer(user);
         user = this.#queue.requireRequester(id, user.id);
         await app.requireDriver(id, user);
+        app.requireWorktreeNotReleased(id);
+        app.sessionCleanup.autoWorktreeCleanup.cancelCompletionRelease(id);
 
         // PiP turned off takes nothing, from its person either: it would run without its rules, and be compacted without
         // its own summary (`pip-compact.ts`). What else goes to it (reports, schedules, watches) waits meanwhile.
@@ -509,6 +520,7 @@ export class Commands {
         const gated = async (tx: Tx) => {
             await this.#queue.gate(tx, conversation.id);
             await app.requireDriver(conversation.id, user, tx);
+            await app.requireWorktreeNotReleasedInTx(tx, conversation.id);
             await checkPolicy?.(tx);
         };
 
@@ -549,6 +561,7 @@ export class Commands {
                 if (!existed) {
                     await this.#queue.gate(tx, conversation.id);
                     await app.requireDriver(conversation.id, user, tx);
+                    await app.requireWorktreeNotReleasedInTx(tx, conversation.id);
                 }
 
                 const id = await conversation.admit(tx, draft);
@@ -750,6 +763,7 @@ export class Commands {
         }
 
         if (request.cwd !== undefined) {
+            app.requireWorktreeNotReleased(id);
             app.requireWorkspaceOwner(user, request.cwd);
         }
 

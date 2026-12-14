@@ -395,6 +395,8 @@ export class RunQueue {
         }
 
         app.spend.check(user, id);
+        app.requireWorktreeNotReleased(id);
+        app.sessionCleanup.autoWorktreeCleanup.cancelCompletionRelease(id);
         await this.stopped(id);
         const conversation = await app.conversation(id);
         const held = (await app.harness.snapshot(HeldDoc, id, context))?.items ?? [];
@@ -415,6 +417,7 @@ export class RunQueue {
                         await this.gate(tx, id);
                         // The wheel may have moved since the first check, or between two of these.
                         await app.requireDriver(id, user, tx);
+                        await app.requireWorktreeNotReleasedInTx(tx, id);
 
                         app.spend.check(this.requireRequester(id, user.id), id);
                         const allowed = canRequeue(id, item.requestId, this.#canSteer);
@@ -755,6 +758,7 @@ export class RunQueue {
 
                     if (live.run === undefined && "content" in input) {
                         check();
+                        await app.requireWorktreeNotReleasedInTx(tx, id);
 
                         return {
                             submissionId: await conversation.admit(tx, {

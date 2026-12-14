@@ -1223,17 +1223,158 @@ export class SessionCommands {
     }
 
     /**
+     * Release a completed linked worker's verified worktree without switching `cwd` back to `worktree.source`.
+     * Writes a durable two-phase `worktreeReleased` record BEFORE `git worktree remove` so crashes cannot
+     * trigger ordinary fallback recovery back into the parent/shared folder.
+     */
+    async releaseCompletedWorktree(
+        id: ConversationId,
+        worktree: Worktree,
+        options: {
+            beforeRemove: () => Promise<void>;
+            check: (phase: "pre" | "post-mark") => void;
+        },
+    ): Promise<void> {
+        const app = this.#app;
+
+        await this.whileRemoving(worktree, async () => {
+            let markedReleasing = false;
+            const releasedAt = app.now();
+
+            const beforeRemove = async (): Promise<void> => {
+                await options.beforeRemove();
+                options.check("pre");
+
+                // Phase 1: durably record `state: "releasing"` BEFORE `git worktree remove` runs.
+                await app.harness.commit(async (tx) => {
+                    const sessions = await tx.doc(SessionsDoc);
+                    const meta = sessions.items[String(id)];
+
+                    if (
+                        meta === undefined ||
+                        meta.archived !== true ||
+                        meta.linkedFrom === undefined ||
+                        meta.worktreeAutoRelease !== true ||
+                        meta.worktreeAutoReleaseDisqualified === true ||
+                        meta.worktreeReleased !== undefined ||
+                        meta.worktree === undefined ||
+                        meta.worktree.path !== worktree.path ||
+                        meta.worktree.branch !== worktree.branch ||
+                        meta.worktree.source !== worktree.source
+                    ) {
+                        throw new HttpError(409, "Worktree state changed before release.");
+                    }
+
+                    meta.worktreeReleased = {
+                        branch: worktree.branch,
+                        source: worktree.source,
+                        at: releasedAt,
+                        state: "releasing",
+                    };
+                }, context);
+                markedReleasing = true;
+            };
+
+            try {
+                await removeWorktree(
+                    worktree,
+                    false,
+                    () => {
+                        this.#checkWorktree(worktree);
+                        options.check(markedReleasing ? "post-mark" : "pre");
+                    },
+                    beforeRemove,
+                );
+            } catch (error) {
+                if (markedReleasing && existsSync(worktree.path)) {
+                    await app.harness
+                        .commit(async (tx) => {
+                            const meta = (await tx.doc(SessionsDoc)).items[String(id)];
+
+                            if (meta?.worktreeReleased?.state === "releasing") {
+                                delete meta.worktreeReleased;
+                            }
+                        }, context)
+                        .catch(() => {});
+                }
+
+                throw error;
+            }
+
+            // Phase 2: folder is removed; clear `meta.worktree` and finalize `state: "released"`.
+            // Deliberately keep `cwd` off `worktree.source` so resumed execution fails closed.
+            await app.harness.commit(async (tx) => {
+                const meta = (await tx.doc(SessionsDoc)).items[String(id)];
+
+                if (meta !== undefined) {
+                    delete meta.worktree;
+                    meta.worktreeReleased = {
+                        branch: worktree.branch,
+                        source: worktree.source,
+                        at: releasedAt,
+                        state: "released",
+                    };
+                }
+            }, context);
+        });
+    }
+
+    /**
      * At start: a Remove worktree that a stop cut off after git removed the folder goes on, so no session keeps a
-     * worktree that is gone or works in its folder.
+     * worktree that is gone or works in its folder. A completed linked-worker release cut off mid-flight never falls
+     * back to `worktree.source`.
      */
     async finishWorktreeRemovals(): Promise<void> {
         const app = this.#app;
 
         for (const session of app.sessions()) {
             const id = session.id as unknown as ConversationId;
-            const worktree = app.sessionMeta(id)?.worktree;
+            const meta = app.sessionMeta(id);
+            const worktree = meta?.worktree;
 
-            if (worktree === undefined || existsSync(worktree.path)) {
+            if (worktree === undefined) {
+                continue;
+            }
+
+            // Crash during two-phase completed-worker release: never fall back to `worktree.source`.
+            if (meta?.worktreeReleased !== undefined) {
+                try {
+                    if (!existsSync(worktree.path)) {
+                        await app.harness.commit(async (tx) => {
+                            const current = (await tx.doc(SessionsDoc)).items[String(id)];
+
+                            if (current !== undefined) {
+                                delete current.worktree;
+                                current.worktreeReleased = {
+                                    branch: current.worktreeReleased?.branch ?? worktree.branch,
+                                    source: current.worktreeReleased?.source ?? worktree.source,
+                                    at: current.worktreeReleased?.at ?? app.now(),
+                                    state: "released",
+                                };
+                            }
+                        }, context);
+                        app.log(
+                            `session ${String(id)}: finalized completed worker worktree release for ${worktree.path} without falling back to source`,
+                        );
+                    } else if (meta.worktreeReleased.state === "releasing") {
+                        await app.harness.commit(async (tx) => {
+                            const current = (await tx.doc(SessionsDoc)).items[String(id)];
+
+                            if (current?.worktreeReleased?.state === "releasing") {
+                                delete current.worktreeReleased;
+                            }
+                        }, context);
+                    }
+                } catch (error) {
+                    app.log(
+                        `session ${String(id)}: completed worker worktree release recovery failed: ${describe(error)}`,
+                    );
+                }
+
+                continue;
+            }
+
+            if (existsSync(worktree.path)) {
                 continue;
             }
 
@@ -1396,6 +1537,14 @@ export class SessionCommands {
                     ? "archived the session"
                     : "brought the session back from the archive",
             );
+        }
+
+        if (patch.archived === true) {
+            app.sessionCleanup.autoWorktreeCleanup.scheduleCompletionRelease(id);
+        } else if (patch.archived === false) {
+            app.sessionCleanup.autoWorktreeCleanup.cancelCompletionRelease(id, {
+                unarchived: true,
+            });
         }
 
         // Archiving leaves its repeating schedules running: the person is told how many.

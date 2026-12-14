@@ -49,7 +49,7 @@ import { snippet } from "./projection.ts";
 import { requestFor, requestPerson } from "./requests.ts";
 import { afterStops } from "./resend.ts";
 import { callTimeoutMs, progressOf, recentWork, waitingOn } from "./stall-facts.ts";
-import { worktreeReportFacts } from "./worktrees.ts";
+import { inWorktree, worktreeReportFacts } from "./worktrees.ts";
 
 const context = BACKGROUND_CONTEXT;
 
@@ -1106,6 +1106,13 @@ export class LinkedSessions implements LinkedSessionsApi {
                     worktreeNote = `${worktreeNote} ${facts.mergeNote}`;
                 }
             }
+
+            if (
+                app.config.worktreeCleanupOnComplete &&
+                app.sessionMeta(id)?.worktreeAutoRelease === true
+            ) {
+                worktreeNote = `${worktreeNote} Once you have reviewed or integrated this work and need no follow-up, call team archive on this worker to release its temporary worktree folder (its branch and transcript stay).`;
+            }
         }
 
         if (stranded > 0) {
@@ -1140,6 +1147,17 @@ export class LinkedSessions implements LinkedSessionsApi {
         if (this.#owed.delete(owed)) {
             app.scheduleRoom?.(lead);
         }
+    }
+
+    /** Whether `id` still has an undelivered run-end report owed to its lead. */
+    hasPendingReport(id: ConversationId): boolean {
+        for (const owed of this.#owed.values()) {
+            if (owed.id === id) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /** Why linked-session reports to `lead` are currently held back (spend limit), or undefined if none wait. */
@@ -1276,7 +1294,9 @@ export class LinkedSessions implements LinkedSessionsApi {
                         !items.some((item) => item.onAbort === "keep") ||
                         live.run !== undefined ||
                         (live.runFailure !== undefined && live.runFailure.reason !== "aborted") ||
-                        app.spend.heldBack(id) !== undefined
+                        app.spend.heldBack(id) !== undefined ||
+                        (await tx.doc(SessionsDoc)).items[String(id)]?.worktreeReleased !==
+                            undefined
                     ) {
                         return;
                     }
@@ -2371,6 +2391,29 @@ export class LinkedSessions implements LinkedSessionsApi {
                         }
 
                         const sessions = await tx.doc(SessionsDoc);
+                        const leadMeta = sessions.items[String(source)];
+
+                        // Any session that spawns a linked child is permanently disqualified from
+                        // automatic completion release, even if its children are later archived or deleted.
+                        if (leadMeta !== undefined) {
+                            leadMeta.worktreeAutoReleaseDisqualified = true;
+                            delete leadMeta.worktreeAutoRelease;
+                        }
+
+                        const leadCwd = leadMeta?.cwd ?? inherited.cwd ?? app.cwdOf(source);
+                        const leadWorktree = leadMeta?.worktree;
+                        const stampAutoRelease =
+                            worktree !== undefined &&
+                            user.role === "owner" &&
+                            app.config.worktreeCleanupOnComplete &&
+                            worktree.branch.startsWith("pocket/") &&
+                            app.managedStorage.worktreeRootState(worktree.path)?.state ===
+                                "verified" &&
+                            (app.workspaceScheme(leadCwd) !== undefined ||
+                                !inWorktree(worktree, leadCwd)) &&
+                            (leadWorktree === undefined ||
+                                (!inWorktree(worktree, leadWorktree.path) &&
+                                    !inWorktree(leadWorktree, worktree.path)));
                         const child = await tx.createConversation({
                             ownership: { kind: "ownerless" },
                         });
@@ -2388,6 +2431,7 @@ export class LinkedSessions implements LinkedSessionsApi {
                             createdBy: user.id,
                             linkedFrom: { id: Number(source) },
                             ...(worktree === undefined ? {} : { worktree }),
+                            ...(stampAutoRelease ? { worktreeAutoRelease: true as const } : {}),
                         };
                         receipt.conversationId = Number(child.id);
                         receipt.by = user.id;
@@ -2474,6 +2518,9 @@ export class LinkedSessions implements LinkedSessionsApi {
         }
 
         const id = target as unknown as ConversationId;
+
+        app.requireWorktreeNotReleased(id);
+        app.sessionCleanup.autoWorktreeCleanup.cancelCompletionRelease(id);
 
         if (app.isIsolatedConversation(source) && !app.isIsolatedConversation(id)) {
             throw new HttpError(
@@ -2889,6 +2936,14 @@ export class LinkedSessions implements LinkedSessionsApi {
                 user,
                 archived ? "archived the session" : "brought the session back from the archive",
             );
+        }
+
+        if (archived) {
+            app.sessionCleanup.autoWorktreeCleanup.scheduleCompletionRelease(id);
+        } else {
+            app.sessionCleanup.autoWorktreeCleanup.cancelCompletionRelease(id, {
+                unarchived: true,
+            });
         }
 
         return result;

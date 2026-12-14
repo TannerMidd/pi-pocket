@@ -223,6 +223,7 @@ import {
     setPipCompactAt,
     setSubagentModels,
     setThemeDefault,
+    setWorktreeCleanupOnComplete,
     setWorktreesEnabled,
     setupGuardModel,
     setupLocalClassifier,
@@ -465,6 +466,8 @@ export interface OpenOptions {
     usageFetch?: typeof fetch;
     /** Tests inject filesystem/space probes for drive-aware worktree placement and preview. */
     worktreeFsOps?: WorktreeStorageFsOps;
+    /** Tests shorten the linked-worker completion worktree release grace window (ms). */
+    worktreeCompletionGraceMs?: number;
     /** The clock durable work runs by, such as scheduled messages. Tests move it ahead. */
     now?: () => number;
     /** How often to look whether the clock jumped ahead, in milliseconds (`watchClock`). Tests make it short. */
@@ -497,6 +500,7 @@ export class PocketApp {
     readonly worktreesDir: string | undefined;
     readonly worktreeSpaceLedger = new WorktreeSpaceLedger();
     readonly worktreeFsOps: WorktreeStorageFsOps | undefined;
+    readonly worktreeCompletionGraceMs: number | undefined;
     readonly supervised: boolean;
     readonly startedAt = Date.now();
     readonly #code = serverBuild();
@@ -731,6 +735,7 @@ export class PocketApp {
                   ? rawWorktreesDir
                   : resolve(rawWorktreesDir);
         this.worktreeFsOps = options.worktreeFsOps;
+        this.worktreeCompletionGraceMs = options.worktreeCompletionGraceMs;
         this.supervised = options.supervised;
         this.updates = new Updates({
             appRoot: this.#appRoot,
@@ -2296,6 +2301,8 @@ export class PocketApp {
 
     /** Where a conversation's commands run: its folder here, or its workspace provider's env. */
     envFor(id: ConversationId): ExecutionEnv {
+        this.requireWorktreeNotReleased(id);
+
         return this.#wrapped(id, this.cwdOf(id));
     }
 
@@ -3779,6 +3786,8 @@ export class PocketApp {
                 approvalRule: this.config.approvalRule,
                 // Whether new Pocket-managed git worktrees may be created (`POST /api/settings`).
                 worktreesEnabled: this.config.worktreesEnabled,
+                // Whether completed owner-controlled linked-worker worktrees release automatically after archival.
+                worktreeCleanupOnComplete: this.config.worktreeCleanupOnComplete,
                 // The model and thinking level new sessions start with, or null for the last one picked.
                 defaultModel: this.config.defaultModel ?? null,
                 // The theme and colors of browsers that have not chosen their own, or null for the app's own.
@@ -4852,10 +4861,48 @@ export class PocketApp {
         return setWorktreesEnabled(this, this.#owner, user, enabled);
     }
 
+    setWorktreeCleanupOnComplete(user: User, enabled: unknown): Promise<void> {
+        return setWorktreeCleanupOnComplete(this, this.#owner, user, enabled);
+    }
+
     /** Refuse new Pocket-managed worktree creation when the owner turned it off. */
     requireWorktreesEnabled(): void {
         if (!this.config.worktreesEnabled) {
             throw new HttpError(403, WORKTREES_DISABLED_MESSAGE);
+        }
+    }
+
+    /** Clear actionable message when a linked worker's worktree was released after completion, or undefined. */
+    releasedWorktreeMessage(id: ConversationId): string | undefined {
+        const root = this.rootOf(id);
+        const released = this.sessionMeta(root)?.worktreeReleased;
+
+        if (released === undefined) {
+            return undefined;
+        }
+
+        return `This worker's worktree was released after completion (branch ${released.branch} stays in the repository). Start a new session or worker to continue.`;
+    }
+
+    /** Central fail-closed guard refusing execution in a worker whose worktree was released after completion. */
+    requireWorktreeNotReleased(id: ConversationId): void {
+        const message = this.releasedWorktreeMessage(id);
+
+        if (message !== undefined) {
+            throw new HttpError(409, message);
+        }
+    }
+
+    /** Transaction-scoped fail-closed guard against races between execution admission and completion release. */
+    async requireWorktreeNotReleasedInTx(tx: Tx, id: ConversationId): Promise<void> {
+        const root = this.rootOf(id);
+        const released = (await tx.doc(SessionsDoc)).items[String(root)]?.worktreeReleased;
+
+        if (released !== undefined) {
+            throw new HttpError(
+                409,
+                `This worker's worktree was released after completion (branch ${released.branch} stays in the repository). Start a new session or worker to continue.`,
+            );
         }
     }
 

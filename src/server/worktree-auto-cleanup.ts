@@ -1,7 +1,7 @@
 import { existsSync, lstatSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import type { ConversationId } from "@earendil-works/pi-durable";
+import { type ConversationId, InboxDoc, LiveDoc } from "@earendil-works/pi-durable";
 import type { PocketApp } from "./app.ts";
 import { liveBackgroundTaskState } from "./background.ts";
 import {
@@ -10,7 +10,7 @@ import {
     MIN_WORKTREE_AUTO_CLEANUP_DAYS,
     type WorktreeAutoCleanupConfig,
 } from "./config.ts";
-import { DeletedDoc, type RemovedSession, type SessionMeta, SessionsDoc } from "./docs.ts";
+import { DeletedDoc, HeldDoc, type RemovedSession, type SessionMeta, SessionsDoc } from "./docs.ts";
 import { describe, HttpError } from "./errors.ts";
 import { git } from "./git.ts";
 import { homePath, workspaceScheme } from "./paths.ts";
@@ -39,6 +39,10 @@ const MAX_AUTO_EVALUATIONS_PER_RUN = INVENTORY_LIMITS.maxEntries;
 const MAX_AUTO_RUN_MS = INVENTORY_LIMITS.maxScanMs;
 const MAX_STORED_SKIPPED = 50;
 const AUTO_CLEANUP_STATE_FILE = "worktree-auto-cleanup.json";
+/** Short grace window after explicit worker archival before releasing a stamped completed linked worker's worktree. */
+const COMPLETION_GRACE_MS = 30_000;
+/** Upper bound on stamped archived linked workers queued for bounded startup recovery (never a mass sweep). */
+const MAX_STARTUP_COMPLETION_RECOVERY = 16;
 
 const yieldTurn = (): Promise<void> => new Promise((resolveTurn) => setImmediate(resolveTurn));
 
@@ -217,6 +221,9 @@ export class WorktreeAutoCleanup {
     #started = false;
     #extensionDisabled = false;
     #lastOutcome: AutoCleanupOutcome | null | undefined;
+    readonly #completionTimers = new Map<number, NodeJS.Timeout>();
+    readonly #completionInFlight = new Map<number, Promise<void>>();
+    readonly #completionSkipNoted = new Set<number>();
     /** Test-only hook invoked inside `withRepoLock` immediately before final async revalidation. */
     #beforeRevalidateForTest:
         ((sessionId: number, worktree: Worktree) => Promise<void> | void) | undefined;
@@ -368,6 +375,8 @@ export class WorktreeAutoCleanup {
         if (this.#app.config.worktreeAutoCleanup.enabled && !this.#extensionOff()) {
             this.#scheduleNext(INITIAL_DELAY_MS);
         }
+
+        this.#recoverCompletionReleases();
     }
 
     onExtensionDisabled(): void {
@@ -386,7 +395,111 @@ export class WorktreeAutoCleanup {
     async close(): Promise<void> {
         this.#closed = true;
         this.#cancelPendingAndRunning();
-        await this.#running?.catch(() => undefined);
+        this.cancelAllCompletionReleases();
+        await Promise.allSettled([
+            ...(this.#running === undefined ? [] : [this.#running]),
+            ...this.#completionInFlight.values(),
+        ]);
+    }
+
+    /** Schedule a short-grace completion release for a stamped, archived, owner-controlled linked worker. */
+    scheduleCompletionRelease(id: ConversationId): void {
+        if (this.#closed || !this.#app.config.worktreeCleanupOnComplete) {
+            return;
+        }
+
+        const numId = Number(id);
+        const meta = this.#app.sessionMeta(id);
+
+        if (
+            meta === undefined ||
+            meta.archived !== true ||
+            meta.linkedFrom === undefined ||
+            meta.worktreeAutoRelease !== true ||
+            meta.worktreeAutoReleaseDisqualified === true ||
+            meta.worktree === undefined ||
+            meta.worktreeReleased !== undefined
+        ) {
+            return;
+        }
+
+        if (this.#completionTimers.has(numId) || this.#completionInFlight.has(numId)) {
+            return;
+        }
+
+        const delayMs = Math.max(0, this.#app.worktreeCompletionGraceMs ?? COMPLETION_GRACE_MS);
+        const timer = setTimeout(() => {
+            this.#completionTimers.delete(numId);
+
+            if (this.#closed || !this.#app.config.worktreeCleanupOnComplete) {
+                return;
+            }
+
+            const work = this.#runCompletionRelease(numId).finally(() => {
+                if (this.#completionInFlight.get(numId) === work) {
+                    this.#completionInFlight.delete(numId);
+                }
+            });
+
+            this.#completionInFlight.set(numId, work);
+        }, delayMs);
+
+        timer.unref();
+        this.#completionTimers.set(numId, timer);
+    }
+
+    /** Cancel a pending completion release (on unarchive, new message/activity, or owner disable). */
+    cancelCompletionRelease(id: ConversationId, options: { unarchived?: boolean } = {}): void {
+        const numId = Number(id);
+        const timer = this.#completionTimers.get(numId);
+
+        if (timer !== undefined) {
+            clearTimeout(timer);
+            this.#completionTimers.delete(numId);
+        }
+
+        if (options.unarchived === true) {
+            this.#completionSkipNoted.delete(numId);
+        }
+    }
+
+    /** Cancel all pending completion-release grace timers (when the owner turns the setting off or on shutdown). */
+    cancelAllCompletionReleases(): void {
+        for (const timer of this.#completionTimers.values()) {
+            clearTimeout(timer);
+        }
+
+        this.#completionTimers.clear();
+    }
+
+    /** Bounded startup recovery for stamped eligible linked workers whose grace window was cut off by a restart. */
+    #recoverCompletionReleases(): void {
+        if (this.#closed || !this.#app.config.worktreeCleanupOnComplete) {
+            return;
+        }
+
+        let scheduled = 0;
+
+        for (const session of this.#app.sessions()) {
+            if (scheduled >= MAX_STARTUP_COMPLETION_RECOVERY) {
+                break;
+            }
+
+            const id = session.id as unknown as ConversationId;
+            const meta = this.#app.sessionMeta(id);
+
+            if (
+                meta?.archived === true &&
+                meta.linkedFrom !== undefined &&
+                meta.worktreeAutoRelease === true &&
+                meta.worktreeAutoReleaseDisqualified !== true &&
+                meta.worktree !== undefined &&
+                meta.worktreeReleased === undefined
+            ) {
+                this.scheduleCompletionRelease(id);
+                scheduled++;
+            }
+        }
     }
 
     #cancelPendingAndRunning(): void {
@@ -1041,25 +1154,41 @@ export class WorktreeAutoCleanup {
             ignoreSelfRemoving?: string;
             remainingMs?: () => number;
             isExpired?: () => boolean;
+            mode?: "idle" | "completion";
         } = {},
     ): Promise<
         | { eligible: true; worktree: Worktree; folder: string; wtAdmin: string; commonDir: string }
-        | { eligible: false; reason: string }
+        | { eligible: false; reason: string; notify?: boolean }
     > {
         const app = this.#app;
+        const completion = options.mode === "completion";
         const convId = id as unknown as ConversationId;
         const worktree = meta.worktree;
 
         if (meta.pip !== undefined) {
-            return { eligible: false, reason: "PiP sessions are excluded." };
+            return { eligible: false, reason: "PiP sessions are excluded.", notify: false };
         }
 
         if (meta.archived !== true) {
-            return { eligible: false, reason: "Session is not archived." };
+            return { eligible: false, reason: "Session is not archived.", notify: false };
         }
 
         if (worktree === undefined) {
-            return { eligible: false, reason: "Session has no worktree." };
+            return { eligible: false, reason: "Session has no worktree.", notify: false };
+        }
+
+        if (
+            completion &&
+            (meta.linkedFrom === undefined ||
+                meta.worktreeAutoRelease !== true ||
+                meta.worktreeAutoReleaseDisqualified === true ||
+                meta.worktreeReleased !== undefined)
+        ) {
+            return {
+                eligible: false,
+                reason: "Session is not eligible for completion worktree release.",
+                notify: false,
+            };
         }
 
         if (
@@ -1122,21 +1251,27 @@ export class WorktreeAutoCleanup {
         }
 
         if (folder === undefined) {
-            return { eligible: false, reason: "Worktree folder is already missing on disk." };
+            return {
+                eligible: false,
+                reason: "Worktree folder is already missing on disk.",
+                notify: false,
+            };
         }
 
         const canonicalFolder = canonicalOrResolved(folder);
         const defaultRoot = join(app.managedStorage.canonicalDataDir, "worktrees");
 
-        if (!Number.isFinite(meta.updatedAt) || meta.updatedAt <= 0) {
-            return { eligible: false, reason: "Last activity time is unknown." };
-        }
+        if (!completion) {
+            if (!Number.isFinite(meta.updatedAt) || meta.updatedAt <= 0) {
+                return { eligible: false, reason: "Last activity time is unknown." };
+            }
 
-        if (now - meta.updatedAt < idleDays * DAY_MS) {
-            return {
-                eligible: false,
-                reason: `Idle for less than ${idleDays} days.`,
-            };
+            if (now - meta.updatedAt < idleDays * DAY_MS) {
+                return {
+                    eligible: false,
+                    reason: `Idle for less than ${idleDays} days.`,
+                };
+            }
         }
 
         for (const [otherKey, other] of Object.entries(snapshot.sessions)) {
@@ -1258,7 +1393,27 @@ export class WorktreeAutoCleanup {
             const lead = snapshot.sessions[leadKey];
             const leadId = meta.linkedFrom.id as unknown as ConversationId;
 
-            if (lead !== undefined && (lead.archived !== true || app.isBusy(leadId))) {
+            if (completion) {
+                if (lead !== undefined) {
+                    if (workspaceScheme(lead.cwd) === undefined && inside(lead.cwd)) {
+                        return {
+                            eligible: false,
+                            reason: "Worktree overlaps its lead session's folder.",
+                        };
+                    }
+
+                    if (
+                        lead.worktree !== undefined &&
+                        workspaceScheme(lead.worktree.path) === undefined &&
+                        (inside(lead.worktree.path) || inWorktree(lead.worktree, worktree.path))
+                    ) {
+                        return {
+                            eligible: false,
+                            reason: "Worktree overlaps its lead session's worktree.",
+                        };
+                    }
+                }
+            } else if (lead !== undefined && (lead.archived !== true || app.isBusy(leadId))) {
                 return { eligible: false, reason: "Linked lead session is still active." };
             }
         }
@@ -1270,11 +1425,92 @@ export class WorktreeAutoCleanup {
                 continue;
             }
 
+            if (completion && other.linkedFrom?.id === id) {
+                return {
+                    eligible: false,
+                    reason: "Session has a linked child and acts as a parent.",
+                };
+            }
+
             if (
                 other.linkedFrom?.id === id &&
                 (other.archived !== true || app.isBusy(otherId as unknown as ConversationId))
             ) {
                 return { eligible: false, reason: "Has an active linked session." };
+            }
+        }
+
+        if (completion) {
+            if (app.runFailure(convId) !== undefined || app.runStop(convId) !== undefined) {
+                return {
+                    eligible: false,
+                    reason: "Last run failed or was stopped instead of completing cleanly.",
+                };
+            }
+
+            if (app.inboxCount(convId) > 0) {
+                return { eligible: false, reason: "Session has queued follow-up messages." };
+            }
+
+            if (app.linkedSessions.hasPendingReport(convId)) {
+                return {
+                    eligible: false,
+                    reason: "Worker still has a pending report for its lead.",
+                };
+            }
+
+            if (app.waitingForPerson(convId)) {
+                return {
+                    eligible: false,
+                    reason: "Session is waiting for a person's approval or answer.",
+                };
+            }
+
+            const [live, inbox, held, schedules] = await Promise.all([
+                app.harness.snapshot(LiveDoc, convId, context),
+                app.harness.snapshot(InboxDoc, convId, context),
+                app.harness.snapshot(HeldDoc, convId, context),
+                app.schedules.list(convId),
+            ]);
+
+            if (
+                live?.run !== undefined ||
+                live?.runFailure !== undefined ||
+                (live?.compactions?.length ?? 0) > 0
+            ) {
+                return {
+                    eligible: false,
+                    reason: "Last run did not complete cleanly or is still active.",
+                };
+            }
+
+            if ((inbox?.items.filter((item) => item.mode !== "write").length ?? 0) > 0) {
+                return { eligible: false, reason: "Session has queued follow-up messages." };
+            }
+
+            if ((held?.items.length ?? 0) > 0) {
+                return { eligible: false, reason: "Session has held messages waiting to be sent." };
+            }
+
+            if (schedules.some((item) => item.paused === undefined)) {
+                return { eligible: false, reason: "Session has active scheduled messages." };
+            }
+
+            // Verify durable evidence of at least one finished assistant reply (not mid-tool-use).
+            const recent = await (
+                await app.conversation(convId)
+            ).entries({}, 32, undefined, context);
+            const hasCompletedReply = recent.items.some((entry) => {
+                const reply = entry.model?.[0];
+
+                return (
+                    entry.kind === "pi.assistant" &&
+                    !(reply?.role === "assistant" && reply.stopReason === "toolUse")
+                );
+            });
+
+            if (!hasCompletedReply) {
+                return { eligible: false, reason: "Worker has no completed reply yet." };
             }
         }
 
@@ -1323,33 +1559,35 @@ export class WorktreeAutoCleanup {
             return { eligible: false, reason: "Evaluation interrupted." };
         }
 
-        // Verify HEAD commit timestamp: for legacy worktrees (`base === undefined`) or branches with new commits,
-        // ensure HEAD is also older than the idle window, failing closed if unreadable.
-        const headInfo = await git(folder, ["show", "-s", "--format=%H%n%ct", "HEAD"], {
-            safeReadOnly: true,
-            timeoutMs: gitTimeoutMs(),
-            signal,
-        }).catch(() => undefined);
+        if (!completion) {
+            // Verify HEAD commit timestamp: for legacy worktrees (`base === undefined`) or branches with new commits,
+            // ensure HEAD is also older than the idle window, failing closed if unreadable.
+            const headInfo = await git(folder, ["show", "-s", "--format=%H%n%ct", "HEAD"], {
+                safeReadOnly: true,
+                timeoutMs: gitTimeoutMs(),
+                signal,
+            }).catch(() => undefined);
 
-        if (headInfo === undefined) {
-            return { eligible: false, reason: "Could not verify worktree commit history." };
-        }
+            if (headInfo === undefined) {
+                return { eligible: false, reason: "Could not verify worktree commit history." };
+            }
 
-        const [headSha = "", commitUnix = ""] = headInfo.replace(/\r\n/g, "\n").split("\n");
-        const commitMs = Number(commitUnix.trim()) * 1000;
+            const [headSha = "", commitUnix = ""] = headInfo.replace(/\r\n/g, "\n").split("\n");
+            const commitMs = Number(commitUnix.trim()) * 1000;
 
-        if (!Number.isFinite(commitMs) || commitMs <= 0) {
-            return { eligible: false, reason: "Could not verify worktree commit timestamp." };
-        }
+            if (!Number.isFinite(commitMs) || commitMs <= 0) {
+                return { eligible: false, reason: "Could not verify worktree commit timestamp." };
+            }
 
-        if (
-            (worktree.base === undefined || headSha.trim() !== worktree.base) &&
-            now - commitMs < idleDays * DAY_MS
-        ) {
-            return {
-                eligible: false,
-                reason: `Worktree branch has commits newer than ${idleDays} days.`,
-            };
+            if (
+                (worktree.base === undefined || headSha.trim() !== worktree.base) &&
+                now - commitMs < idleDays * DAY_MS
+            ) {
+                return {
+                    eligible: false,
+                    reason: `Worktree branch has commits newer than ${idleDays} days.`,
+                };
+            }
         }
 
         if (interrupted()) {
@@ -1404,7 +1642,10 @@ export class WorktreeAutoCleanup {
         commonDir: string | undefined,
         isCancelled: () => boolean,
         isBudgetExpired: () => boolean,
+        completionPhase?: "pre" | "post-mark",
     ): void {
+        const completion = completionPhase !== undefined;
+
         if (isCancelled()) {
             throw new AutoCleanupSkipError("Automatic cleanup was disabled, changed, or stopped.");
         }
@@ -1433,11 +1674,32 @@ export class WorktreeAutoCleanup {
             throw new AutoCleanupSkipError("Session or worktree state changed before removal.");
         }
 
+        if (completion) {
+            if (
+                meta.linkedFrom === undefined ||
+                meta.worktreeAutoRelease !== true ||
+                meta.worktreeAutoReleaseDisqualified === true
+            ) {
+                throw new AutoCleanupSkipError("Session eligibility changed before release.");
+            }
+
+            if (
+                completionPhase === "pre"
+                    ? meta.worktreeReleased !== undefined
+                    : meta.worktreeReleased?.state !== "releasing"
+            ) {
+                throw new AutoCleanupSkipError("Worktree release state changed before removal.");
+            }
+        }
+
         if (meta.createdBy === undefined || app.config.userById(meta.createdBy)?.role !== "owner") {
             throw new AutoCleanupSkipError("Session ownership changed before removal.");
         }
 
-        if (!Number.isFinite(meta.updatedAt) || now - meta.updatedAt < idleDays * DAY_MS) {
+        if (
+            !completion &&
+            (!Number.isFinite(meta.updatedAt) || now - meta.updatedAt < idleDays * DAY_MS)
+        ) {
             throw new AutoCleanupSkipError("Session became active before removal.");
         }
 
@@ -1469,6 +1731,17 @@ export class WorktreeAutoCleanup {
             throw new AutoCleanupSkipError("Pi started working in the worktree.");
         }
 
+        if (
+            completion &&
+            (app.inboxCount(convId) > 0 ||
+                app.linkedSessions.hasPendingReport(convId) ||
+                app.waitingForPerson(convId) ||
+                app.runFailure(convId) !== undefined ||
+                app.runStop(convId) !== undefined)
+        ) {
+            throw new AutoCleanupSkipError("Session became active or gained dependencies.");
+        }
+
         const inFlight = app.commands.isWorktreeInFlight(expectedWorktree, {
             ignoreSelfRemoving: expectedWorktree.path,
         });
@@ -1483,7 +1756,26 @@ export class WorktreeAutoCleanup {
             const leadId = meta.linkedFrom.id as unknown as ConversationId;
             const lead = app.sessionMeta(leadId);
 
-            if (lead !== undefined && (lead.archived !== true || app.isBusy(leadId))) {
+            if (completion) {
+                if (lead !== undefined) {
+                    if (workspaceScheme(lead.cwd) === undefined && inside(lead.cwd)) {
+                        throw new AutoCleanupSkipError(
+                            "Worktree overlaps its lead session's folder.",
+                        );
+                    }
+
+                    if (
+                        lead.worktree !== undefined &&
+                        workspaceScheme(lead.worktree.path) === undefined &&
+                        (inside(lead.worktree.path) ||
+                            inWorktree(lead.worktree, expectedWorktree.path))
+                    ) {
+                        throw new AutoCleanupSkipError(
+                            "Worktree overlaps its lead session's worktree.",
+                        );
+                    }
+                }
+            } else if (lead !== undefined && (lead.archived !== true || app.isBusy(leadId))) {
                 throw new AutoCleanupSkipError("Linked lead session is still active.");
             }
         }
@@ -1495,6 +1787,10 @@ export class WorktreeAutoCleanup {
 
             const otherId = session.id as unknown as ConversationId;
             const otherMeta = app.sessionMeta(otherId);
+
+            if (completion && otherMeta?.linkedFrom?.id === id) {
+                throw new AutoCleanupSkipError("Session has a linked child and acts as a parent.");
+            }
 
             if (
                 otherMeta?.linkedFrom?.id === id &&
@@ -1559,5 +1855,168 @@ export class WorktreeAutoCleanup {
                 throw new AutoCleanupSkipError(`Git lock appeared (${lockName}).`);
             }
         }
+    }
+
+    async #noteCompletionSkip(id: number, reason: string): Promise<void> {
+        if (this.#completionSkipNoted.has(id)) {
+            return;
+        }
+
+        const app = this.#app;
+        const convId = id as unknown as ConversationId;
+        const meta = app.sessionMeta(convId);
+        const ownerUser =
+            meta?.createdBy === undefined ? undefined : app.config.userById(meta.createdBy);
+
+        if (ownerUser === undefined || ownerUser.role !== "owner") {
+            return;
+        }
+
+        this.#completionSkipNoted.add(id);
+        await app.collab
+            .activity(
+                convId,
+                ownerUser,
+                `kept the worker worktree after archiving: ${reason}`,
+                false,
+            )
+            .catch(() => {});
+    }
+
+    async #runCompletionRelease(id: number): Promise<void> {
+        const app = this.#app;
+
+        if (this.#closed || !app.config.worktreeCleanupOnComplete || this.#isManualCleanupBusy()) {
+            return;
+        }
+
+        const convId = id as unknown as ConversationId;
+        const snapshot = await this.#snapshotState();
+        const meta = snapshot.sessions[String(id)];
+
+        if (meta === undefined) {
+            return;
+        }
+
+        const now = app.now();
+        const evaluation = await this.#evaluateCandidate(id, meta, 0, now, snapshot, undefined, {
+            mode: "completion",
+        });
+
+        if (!evaluation.eligible) {
+            if (evaluation.notify !== false) {
+                await this.#noteCompletionSkip(id, evaluation.reason);
+            }
+
+            return;
+        }
+
+        let currentWtAdmin = evaluation.wtAdmin;
+        let currentCommonDir = evaluation.commonDir;
+        const ownerId = meta.createdBy;
+        const isCancelled = () => this.#closed || !app.config.worktreeCleanupOnComplete;
+
+        try {
+            await app.commands.releaseCompletedWorktree(convId, evaluation.worktree, {
+                beforeRemove: async () => {
+                    if (this.#beforeRevalidateForTest !== undefined) {
+                        await this.#beforeRevalidateForTest(id, evaluation.worktree);
+                    }
+
+                    if (isCancelled()) {
+                        throw new AutoCleanupSkipError(
+                            "Completed worker worktree cleanup was disabled or stopped.",
+                        );
+                    }
+
+                    const fresh = await this.#snapshotState();
+                    const freshMeta = fresh.sessions[String(id)];
+
+                    if (freshMeta === undefined) {
+                        throw new AutoCleanupSkipError("Session disappeared before release.");
+                    }
+
+                    const recheck = await this.#evaluateCandidate(
+                        id,
+                        freshMeta,
+                        0,
+                        app.now(),
+                        fresh,
+                        undefined,
+                        {
+                            mode: "completion",
+                            ignoreSelfRemoving: evaluation.worktree.path,
+                        },
+                    );
+
+                    if (!recheck.eligible) {
+                        throw new AutoCleanupSkipError(recheck.reason);
+                    }
+
+                    if (
+                        recheck.worktree.path !== evaluation.worktree.path ||
+                        recheck.worktree.branch !== evaluation.worktree.branch ||
+                        recheck.worktree.source !== evaluation.worktree.source ||
+                        recheck.folder !== evaluation.folder
+                    ) {
+                        throw new AutoCleanupSkipError(
+                            "Worktree identity changed during final verification.",
+                        );
+                    }
+
+                    currentWtAdmin = recheck.wtAdmin;
+                    currentCommonDir = recheck.commonDir;
+                },
+                check: (phase) =>
+                    this.#syncRevalidateBeforeGit(
+                        id,
+                        evaluation.worktree,
+                        evaluation.folder,
+                        0,
+                        app.now(),
+                        currentWtAdmin,
+                        currentCommonDir,
+                        isCancelled,
+                        () => false,
+                        phase,
+                    ),
+            });
+        } catch (error) {
+            if (error instanceof AutoCleanupSkipError) {
+                if (
+                    app.config.worktreeCleanupOnComplete &&
+                    app.sessionMeta(convId)?.archived === true &&
+                    !this.#closed
+                ) {
+                    await this.#noteCompletionSkip(id, error.message);
+                }
+
+                return;
+            }
+
+            app.log(
+                `Completed linked-worker worktree release skipped for session ${String(id)}: ${describe(error)}`,
+            );
+
+            return;
+        }
+
+        this.#completionSkipNoted.delete(id);
+        const ownerUser = ownerId === undefined ? undefined : app.config.userById(ownerId);
+
+        if (ownerUser !== undefined) {
+            await app.collab
+                .activity(
+                    convId,
+                    ownerUser,
+                    `released the completed worker worktree; the branch ${evaluation.worktree.branch} stays in the repository`,
+                    false,
+                )
+                .catch(() => {});
+        }
+
+        app.log(
+            `Released completed linked-worker worktree ${evaluation.worktree.path} for session ${String(id)} (branch ${evaluation.worktree.branch} retained).`,
+        );
     }
 }

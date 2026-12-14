@@ -1524,7 +1524,10 @@ export class BackgroundTasks {
                 await afterStops(
                     () =>
                         runtime.commit(async (tx) => {
-                            if (sent.every((item) => this.#askable(conversationId, item))) {
+                            if (
+                                app.releasedWorktreeMessage(conversationId) === undefined &&
+                                sent.every((item) => this.#askable(conversationId, item))
+                            ) {
                                 await app.commands.gate(tx, conversationId);
                                 await conversation.admit(tx, {
                                     type: "input",

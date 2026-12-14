@@ -283,6 +283,40 @@ export async function setWorktreesEnabled(
     );
 }
 
+/** The owner enables or disables automatic release of completed linked-worker worktrees without a restart. */
+export async function setWorktreeCleanupOnComplete(
+    app: PocketApp,
+    internal: OwnerSettingsAccess,
+    user: User,
+    enabled: unknown,
+): Promise<void> {
+    if (user.role !== "owner") {
+        throw new HttpError(403, "Only the owner can do that");
+    }
+
+    if (typeof enabled !== "boolean") {
+        throw new HttpError(400, "worktreeCleanupOnComplete must be true or false");
+    }
+
+    if (enabled === app.config.worktreeCleanupOnComplete) {
+        return;
+    }
+
+    app.config.worktreeCleanupOnComplete = enabled;
+
+    if (!enabled) {
+        app.sessionCleanup.autoWorktreeCleanup.cancelAllCompletionReleases();
+    }
+
+    await internal.refreshClients();
+    app.notice(
+        "info",
+        enabled
+            ? `${user.name} enabled automatic cleanup of completed linked-worker worktrees.`
+            : `${user.name} disabled automatic cleanup of completed linked-worker worktrees.`,
+    );
+}
+
 /**
  * The owner chooses how many hours a run waits for a provider's limit to clear, at most; 0 turns waiting off, and
  * runs that wait now go on at once.

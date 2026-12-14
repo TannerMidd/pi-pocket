@@ -86,7 +86,8 @@ export class Shell {
                 run: async (task, runtime, context) => {
                     const taskId = Number(task.id);
                     const permitted = () =>
-                        app.steeringUser(runtime.conversationId, task.input.by) !== undefined;
+                        app.steeringUser(runtime.conversationId, task.input.by) !== undefined &&
+                        app.releasedWorktreeMessage(runtime.conversationId) === undefined;
 
                     if (!permitted()) {
                         return runtime.commit(() => finished, context);
@@ -257,6 +258,8 @@ export class Shell {
 
         app.requireSee(user, id);
         await app.requireDriver(id, user);
+        app.requireWorktreeNotReleased(id);
+        app.sessionCleanup.autoWorktreeCleanup.cancelCompletionRelease(id);
         await app.conversation(id);
         const command = typeof request.command === "string" ? request.command.trim() : "";
 
@@ -300,6 +303,7 @@ export class Shell {
                 ? `${user.id}:${request.requestId.slice(0, 64)}`
                 : undefined;
         const taskId = await app.harness.commit(async (tx) => {
+            await app.requireWorktreeNotReleasedInTx(tx, id);
             const requests = await tx.doc(ShellRequestsDoc, id);
             const known = key === undefined ? undefined : requests.items[key];
 

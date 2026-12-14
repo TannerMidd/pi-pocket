@@ -682,6 +682,13 @@ export class Schedules {
             };
         }
 
+        if (app.releasedWorktreeMessage(conversationId) !== undefined) {
+            return {
+                who,
+                why: "the worker's worktree was released after completion",
+            };
+        }
+
         const why = app.spend.heldBack(conversationId, userId);
 
         return why === undefined ? undefined : { who, why, transient: true };
@@ -714,6 +721,8 @@ export class Schedules {
         if (app.sessionMeta(conversationId) === undefined) {
             throw new HttpError(400, "Only sessions can have scheduled messages.");
         }
+
+        app.requireWorktreeNotReleased(conversationId);
 
         const limits = this.limits;
         const zone = request.zone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
