@@ -16,7 +16,6 @@ const real = {
 const DESKTOP = { width: 1920, height: 1080, scale: 1, mobile: false };
 const PHONE = { width: 390, height: 844, scale: 2, mobile: true };
 
-// Small in-page primitives prepended to `inPage` scripts so probes stay direct and avoid magic sleeps.
 const PAGE_HELPERS = `
     const $ = (sel, node = document) => node.querySelector(sel);
     const css = (el, pseudo) => getComputedStyle(el, pseudo);
@@ -196,7 +195,6 @@ test(
                 };
             `);
 
-        // Small dialog centers optically with fresh scrim and dialog animation.
         await openSheet({ type: "rename" }, '.sheet[data-sheet="rename"]');
         assert.deepEqual(await sheetState(), {
             centered: true,
@@ -207,7 +205,6 @@ test(
             bodyAnim: false,
         });
 
-        // Store updates while open do not remount stateful inputs.
         assert.equal(
             await inPage(`
                 const { store } = await import("/store.js");
@@ -221,7 +218,6 @@ test(
             true,
         );
 
-        // Modal -> modal swaps keep scrim & shell calm while body plays forward/back handoff.
         await openSheet({ type: "appearance" }, '.sheet[data-sheet="appearance"]');
         assert.deepEqual(await sheetState(), {
             centered: false,
@@ -240,7 +236,6 @@ test(
             { transition: "back", bodyAnim: true },
         );
 
-        // Closing enters inert leaving state; rapid mid-exit reopen cancels leaving and focuses input.
         assert.equal(
             await inPage(`
                 (await import("/store.js")).closeSheet();
@@ -257,7 +252,6 @@ test(
         assert.equal(await inPage(`return $(".sheet-host").inert`), false);
         await closeSheet();
 
-        // Scrim-less picker -> modal dialog animates in a fresh scrim and dialog.
         await openSheet({ type: "model" }, ".pop-menu.model-menu");
         await openSheet({ type: "providers" }, '.sheet[data-sheet="providers"]');
         const { scrim, overlayAnim, sheetAnim } = await sheetState();
@@ -276,7 +270,6 @@ test(
         await page.setViewport({ width: 1280, height: 560, scale: 1, mobile: false });
         await setMotion("full");
 
-        // Context popover closes into inert leaving state and returns focus on Escape.
         await page.evaluate(`document.querySelector(".status-line button.context").click()`);
         await waitFor(".context-menu:not(.leaving)");
         assert.deepEqual(
@@ -295,7 +288,6 @@ test(
         );
         await waitGone(".context-menu");
 
-        // Ultra-short viewport fallback (.context-menu.free) stays inside viewport bounds.
         await page.setViewport({ width: 844, height: 260, scale: 1, mobile: false });
         await page.evaluate(`document.querySelector(".status-line button.context").click()`);
         await waitFor(".context-menu.free");
@@ -309,7 +301,6 @@ test(
         await page.press("Escape");
         await waitGone(".context-menu");
 
-        // Filtered-empty Model picker retains a visible keyboard outline on .pop-menu-list.
         await page.setViewport({ width: 1280, height: 720, scale: 1, mobile: false });
         await openSheet({ type: "model", query: "zzz-no-match" }, ".model-menu .pop-menu-list");
         assert.deepEqual(
@@ -325,7 +316,6 @@ test(
         );
         await closeSheet();
 
-        // Session context menu uses quadrant transform-origin and yields Escape to Launcher above it.
         await openSheet(
             { type: "session", id: sessionId, at: { x: 1240, y: 690 } },
             ".session-menu",
@@ -341,7 +331,6 @@ test(
         await page.press("Escape");
         await waitGone(".session-menu");
 
-        // QuoteReplyButton marks placement and exits via inert leaving state before unmounting.
         await setMotion("fluid");
         await page.evaluate(`
             const range = document.createRange();
@@ -466,7 +455,6 @@ test(
             await osReducedBrowsers.closeAll({ final: true });
         }
 
-        // Docked sidebar navigation under Fluid applies zero floating blur and leaves no floating ghost.
         await page.setViewport({ width: 1440, height: 900, scale: 1, mobile: false });
         await setMotion("fluid");
         await openSheet(
@@ -492,7 +480,6 @@ test(
         await page.setViewport(DESKTOP);
         await setMotion("fluid");
 
-        // Launcher -> Appearance keeps scrim steady with zero ghost launcher and unison readability at t=60ms.
         await openLauncher();
         const { midOpacities, ...handoffFlags } = await inPage<
             { midOpacities: [number, number] } & Record<string, unknown>
@@ -534,7 +521,6 @@ test(
             `expected both Appearance panes readable in unison at 60ms, got [${midOpacities.join(", ")}]`,
         );
 
-        // Launcher OVER modal sheet avoids double blur, recedes sheet, and Escape restores focus on Frame 0.
         await openLauncher();
         assert.deepEqual(
             await inPage(`
@@ -564,7 +550,6 @@ test(
             },
         );
 
-        // Rapid mid-exit reopen focuses launcher input; after close, Tab stays inside sheet; Back unwinds in order.
         await page.evaluate(`(await import("/store.js")).store.set({ launcher: true })`);
         await ready(`document.activeElement?.matches(".launcher input")`);
         await page.press("Escape");
@@ -593,7 +578,6 @@ test(
         await setMotion("fluid");
         await openSheet({ type: "appearance" }, '.sheet[data-sheet="appearance"]');
 
-        // Mid-entrance grab cancels entrance animation, tracks finger, and tap during springBack leaves no stranded styles.
         const { movedPx, ...dragFlags } = await inPage<
             { movedPx: number } & Record<string, unknown>
         >(`
@@ -628,11 +612,9 @@ test(
         });
         assert.ok(movedPx >= 45, `expected immediate drag transform, got ${movedPx}`);
 
-        // Drag past threshold closes cleanly.
         await inPage(`swipe($(".sheet .sheet-head"), 3, 195, 180, 520); return true;`);
         await waitGone(".sheet-host");
 
-        // Notice stack preserves departing DOM node & drag carry across swipe swap, and skips hold under reduced.
         await page.setViewport(DESKTOP);
         await page.evaluate(`
             const { notify } = await import("/notices.js");
@@ -683,7 +665,6 @@ test(
         await page.setViewport(DESKTOP);
         await setMotion("fluid");
 
-        // 1. Isolated Confirm & lazy Collapse: zero idle renders, closed Collapse allocates nothing, leaves inert.
         assert.deepEqual(
             await inPage(`
                 const { render } = await import("/vendor/preact.mjs");
@@ -726,7 +707,6 @@ test(
             },
         );
 
-        // 2. Real Schedules Confirm (independent fixture): no idle loop + Frame-0 focus & quick reopen across modes.
         await page.evaluate(
             `await (await import("/store.js")).actions.schedule("in 2h verify confirm")`,
         );
@@ -778,7 +758,6 @@ test(
             );
         }
 
-        // 3. Extensions Hub: detail settles without remounting, redraws keep scroll/focus, Lancet Guard Collapse reopens.
         const ownerUser = app.config.users.find((u) => u.role === "owner")!;
 
         await app.setExtensionEnabled(ownerUser, "guard.ts", true);
@@ -860,7 +839,6 @@ test(
         await page.setViewport(DESKTOP);
         await setMotion("fluid");
 
-        // 1. Desktop PiP: Fluid entrance, pip-out exit with inert, rapid reopen focus, and code-safe linkPipSessions.
         assert.deepEqual(
             await inPage(`
                 const { openPip, closePip, linkPipSessions } = await import("/pip.js");
@@ -897,7 +875,6 @@ test(
         );
         await waitGone(".pip-panel");
 
-        // 2. Mobile PiP sheet: no focus outline on dialog shell, frosted Fluid scrim, and drag animation handoff.
         await page.setViewport(PHONE);
         await page.evaluate(`(await import("/pip.js")).openPip()`);
         await waitFor(".pip-panel .pip-welcome");
@@ -917,7 +894,6 @@ test(
         );
         await waitGone(".pip-panel");
 
-        // 3. Assistant mode: pointer hold clears ready focus ring, leaving overlay is inert, rapid reopen clears closing timer.
         await page.setViewport(DESKTOP);
         assert.deepEqual(
             await inPage(`
@@ -957,8 +933,6 @@ test(
         );
         await waitGone(".assistant-overlay");
 
-        // 4. Mobile inline viewer Escape (real trusted click) restores focus to Open without scrolling,
-        //    never resurrects the composer keyboard, handles stale openers, and keeps user-chosen targets.
         await page.setViewport(PHONE);
         const scrollBefore = await inPage<number>(`
             const { openSheet } = await import("/store.js");
@@ -1001,7 +975,6 @@ test(
                 };
             `);
 
-            // Trusted click while composer textarea had focus restores to Open (no keyboard resurrection).
             await page.evaluate(`document.querySelector(".composer textarea")?.focus()`);
             await openViewer();
             await closeViewer();
@@ -1009,7 +982,6 @@ test(
                 `return document.activeElement === $("#test-open-viewer")`,
             );
 
-            // User-chosen target outside sheet-host is preserved on close.
             await openViewer();
             await closeViewer(
                 `document.getElementById("test-other-target").focus({ preventScroll: true }); (await import("/store.js")).closeSheet();`,
@@ -1018,7 +990,6 @@ test(
                 `return document.activeElement === $("#test-other-target")`,
             );
 
-            // Stale/disconnected opener does not throw or resurrect composer keyboard.
             await openViewer();
             await page.evaluate(`document.getElementById("test-open-viewer")?.remove()`);
             await closeViewer();

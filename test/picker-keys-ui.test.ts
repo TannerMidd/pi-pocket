@@ -69,7 +69,6 @@ test("Find and Model expose the visible arrow choice without moving focus", real
             `return document.querySelector(".find-result.on")?.id ?? ""`,
         );
 
-        // Jumping preserves the active match across reopen, and the single Clear control keeps focus.
         await page.press("Enter");
         await ready(`!document.querySelector(".find-input")`);
         await page.evaluate(`(await import("/store.js")).openSheet({ type: "find" })`);
@@ -101,7 +100,6 @@ test("Find and Model expose the visible arrow choice without moving focus", real
         await page.press("Escape");
         await ready(`!document.querySelector(".find-input")`);
 
-        // Reduced-motion jumps show a static temporary target cue, clean up on repeated jumps, and leave no residue.
         await page.evaluate(`(await import("/theme.js")).setPrefs({ motion: "reduced" })`);
         await page.evaluate(
             `(await import("/store.js")).openSheet({ type: "find", query: "match" })`,
@@ -129,7 +127,6 @@ test("Find and Model expose the visible arrow choice without moving focus", real
         assert.equal(reducedCue.outline, "solid");
         assert.ok(reducedCue.timing.startsWith("steps(1"));
 
-        // A repeated jump to a different match moves the single .flash cue to the new target.
         await page.evaluate(
             `(await import("/store.js")).openSheet({ type: "find", query: "match" })`,
         );
