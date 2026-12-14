@@ -1,6 +1,13 @@
 // Pi Pocket web app. No build step: edit a file under web/ and every open browser reloads.
 import { render } from "preact";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
+import {
+    useEffect,
+    useImperativeHandle,
+    useLayoutEffect,
+    useMemo,
+    useRef,
+    useState,
+} from "preact/hooks";
 import {
     AssistantHost,
     assistantEnabled,
@@ -250,7 +257,11 @@ defineItem("topbar", {
         </button>`,
 });
 
-function Topbar() {
+function Topbar({ jumpSlot }) {
+    const [jump, setJump] = useState(null);
+
+    useImperativeHandle(jumpSlot, () => setJump, []);
+
     const { view, server, me, sessions, conversationId, fromIndex } = store.state;
     const conversation = view.conversation;
     const cwd = view.agent?.cwd ?? conversation?.cwd;
@@ -376,6 +387,7 @@ function Topbar() {
                 }
             </span>
         </div>
+        ${jump}
         ${slotItems("topbar").map(({ node }) => node)}
     </header>`;
 }
@@ -791,6 +803,7 @@ function SidebarList({ folded, canFind }) {
 function App() {
     const state = store.state;
     const boardOver = useRef(null);
+    const jumpSlot = useRef(null);
     const openingAsk = useOpeningAsk();
     const ready = state.view.conversation != null;
 
@@ -880,7 +893,7 @@ function App() {
                             />`
                           : inConversation
                             ? html`${prefs().sessionTabs && html`<${SessionTabs} />`}
-                    <${Topbar} />
+                    <${Topbar} jumpSlot=${jumpSlot} />
                     <${Notices} />
                     <${LinkedSessions} />
                     ${
@@ -889,7 +902,7 @@ function App() {
                         !peekColumn &&
                         html`<${PeekStrip} tiles=${tiles} />`
                     }
-                    <${Transcript} key=${state.conversationId} />
+                    <${Transcript} key=${state.conversationId} jumpSlot=${jumpSlot} />
                     ${
                         state.view.conversation &&
                         !state.missing &&

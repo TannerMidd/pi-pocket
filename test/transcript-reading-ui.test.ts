@@ -93,8 +93,9 @@ test(
             const toolbar = scroller.querySelector(".step-toolbar");
             const held = step.getBoundingClientRect().top;
             const open = bottom();
-            const jump = scroller.querySelector(".jump");
+            const jump = document.querySelector(".topbar .jump");
 
+            jump?.focus();
             jump?.click();
             await frame();
             await frame();
@@ -102,6 +103,7 @@ test(
                 drift: held - before,
                 clipped: toolbar.scrollWidth > toolbar.clientWidth,
                 offered: !!jump,
+                focused: document.activeElement === scroller,
                 movedBottom: bottom() - open,
                 remaining: bottom() - scroller.scrollTop,
             });
@@ -111,6 +113,7 @@ test(
             drift: 0,
             clipped: false,
             offered: true,
+            focused: true,
             movedBottom: 0,
             remaining: 0,
         });
@@ -192,7 +195,7 @@ test(
         const positions = await page.evaluate(`
             const { store } = await import("/store.js");
             const scroller = document.querySelector(".scroller");
-            const position = () => [scroller.scrollTop, !!scroller.querySelector(".jump")];
+            const position = () => [scroller.scrollTop, !!document.querySelector(".topbar .jump")];
             const frame = () => new Promise(requestAnimationFrame);
             await document.fonts.ready;
             await frame();
