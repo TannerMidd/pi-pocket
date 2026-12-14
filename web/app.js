@@ -761,7 +761,7 @@ function PanelHost({ shown }) {
         };
     }, [covering]);
 
-    if (kept === null || (leaving && document.documentElement.dataset.motion === "reduced")) {
+    if (kept === null) {
         return null;
     }
 
@@ -778,6 +778,13 @@ function NotFound() {
             <button class="button" onClick=${() => navigate(null)}>Home</button>
         </div>
     </main>`;
+}
+
+// Keep one list behind the folding edge. A reversal reveals the same rows and search field.
+function SidebarList({ folded, canFind }) {
+    const [shown, leaving] = usePresence(folded ? null : true, 240);
+
+    return shown && html`<${SessionList} inert=${leaving} canFind=${canFind} />`;
 }
 
 function App() {
@@ -846,12 +853,12 @@ function App() {
                 html`<div class="sidebar-clip">
                         <${RailNav} folded=${rail} />
                         ${
-                            !rail &&
-                            (sidebarNav
+                            sidebarNav
                                 ? html`<${SidebarNavigation} />`
-                                : html`<${SessionList}
+                                : html`<${SidebarList}
+                                      folded=${rail}
                                       canFind=${!placed && !state.missing && Boolean(state.view.conversation)}
-                                  />`)
+                                  />`
                         }
                     </div>
                     ${!rail && html`<${ResizeHandle} />`}`

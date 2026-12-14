@@ -150,7 +150,8 @@
 
     .sidebar {
         --folded-width: calc(var(--place-rail-width) + 1px + env(safe-area-inset-left));
-        width: var(--sidebar-w, 432px);
+        --open-width: min(var(--sidebar-w, 432px), var(--sidebar-limit));
+        width: var(--open-width);
         max-width: var(--sidebar-limit);
     }
 
@@ -159,13 +160,29 @@
         --folded-width: calc(var(--place-rail-width) + 2 * var(--border));
     }
 
-    .sidebar-clip > .sessions {
-        min-width: min(204px, calc(var(--sidebar-w, 432px) - var(--folded-width)));
+    /* Match SidebarList's hold. Do not squeeze the rows (or switch their container
+     * queries) as the edge crosses them. A drag still lays out at the live width. */
+    :root:not(.layout-vt) .sidebar.window:not(.resizing) {
+        transition:
+            width 240ms var(--ease-out),
+            border-color var(--t-border) var(--ease-out),
+            box-shadow var(--t-border) var(--ease-out);
+    }
+
+    .sidebar:not(.resizing) .sidebar-clip > .sessions {
+        min-width: calc(var(--open-width) - var(--folded-width));
     }
 
     :root[data-rail="on"] .sidebar,
     :root[data-tiling="on"][data-rail="on"] .sidebar {
         width: var(--folded-width);
+    }
+}
+
+/* Keep Account in reach on a short folded rail. The numbered sessions can scroll on their own. */
+@media (min-width: 960px) and (max-height: 520px) {
+    .desktop-rail .rail-tiles {
+        min-height: 86px;
     }
 }
 
