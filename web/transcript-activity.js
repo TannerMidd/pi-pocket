@@ -39,25 +39,29 @@ const isArtifactCall = (name) => name === "artifact" || name === "artifact_inlin
 
 /** Measure the visible end before Preact draws. After follow places it, uncover the new work
  * and move its neighbors from their old screen positions, without changing layout or scroll.
- * A composer resize alone moves every row by the same amount, known after follow (`offset`). */
-export function activityShift(column, previous, { offset = 0, sent = false } = {}) {
+ * A composer resize alone moves every row by the same amount, known after follow (`offset`).
+ * An old group opened by hand can be far from the end. Walk down from it instead. */
+export function activityShift(column, previous, { offset = 0, sent = false, group = null } = {}) {
     if (!column) {
         return null;
     }
 
-    const edge = column.parentElement.getBoundingClientRect().top - Math.max(0, offset);
+    const viewport = column.parentElement.getBoundingClientRect();
+    const outside = (top, bottom) =>
+        group ? top >= viewport.bottom : bottom < viewport.top - Math.max(0, offset);
+    const next = (row) => (group ? row.nextElementSibling : row.previousElementSibling);
     const before = new Map();
     const topBefore = sent && column.getBoundingClientRect().top;
     let start;
 
-    for (let row = column.lastElementChild; row; row = row.previousElementSibling) {
+    for (let row = group ?? column.lastElementChild; row; row = next(row)) {
         const { top, bottom, height } = row.getBoundingClientRect();
 
-        if (bottom < edge) {
+        if (outside(top, bottom)) {
             break;
         }
 
-        if (row.matches(".live-line, .live-thought, .approval")) {
+        if (!group && row.matches(".live-line, .live-thought, .approval")) {
             start = top;
         }
 
@@ -75,6 +79,22 @@ export function activityShift(column, previous, { offset = 0, sent = false } = {
             return null;
         }
 
+        // Do not move the tapped header, or sweep a screenful of content across the reader.
+        if (group) {
+            const old = before.get(group);
+            const now = group.getBoundingClientRect();
+
+            if (
+                !old ||
+                Math.abs(now.top - old.top) > 1 ||
+                Math.abs(now.height - old.height) > Math.min(240, viewport.height / 2)
+            ) {
+                return null;
+            }
+
+            above = old.height - now.height;
+        }
+
         const cancel = () => {
             for (const { animation } of moving.values()) {
                 animation.onfinish = null;
@@ -85,21 +105,23 @@ export function activityShift(column, previous, { offset = 0, sent = false } = {
             column.removeAttribute("data-shifting");
         };
 
-        for (let row = column.lastElementChild; row; row = row.previousElementSibling) {
+        for (let row = group ?? column.lastElementChild; row; row = next(row)) {
             const old = before.get(row);
             const card = row.matches(".activity");
             const { top, bottom, height } = row.getBoundingClientRect();
 
-            if (bottom < edge && !old) {
+            if (outside(top, bottom) && !old) {
                 break;
             }
 
-            const fresh = card && !old && row.matches(".enter:not([data-arrived])");
+            const fresh = !group && card && !old && row.matches(".enter:not([data-arrived])");
             const from = old?.top ?? (fresh ? start : undefined);
             const distance = from === undefined ? (above ?? 0) : from - top;
             const cut = card && (old || fresh) ? Math.max(0, height - (old?.height ?? 0)) : 0;
 
-            above = old ? distance : above;
+            if (!group && old) {
+                above = distance;
+            }
 
             if (Math.abs(distance) < 1 && cut < 1) {
                 continue;
@@ -115,7 +137,7 @@ export function activityShift(column, previous, { offset = 0, sent = false } = {
             }
 
             const animation = row.animate(frames, {
-                duration: offset || sent ? 190 : 290,
+                duration: group || offset || sent ? 190 : 290,
                 easing: "cubic-bezier(0.24, 0.66, 0.25, 1)",
             });
 

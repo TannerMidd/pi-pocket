@@ -1311,9 +1311,22 @@ export function Transcript() {
                     ".activity-head, .step-head, .timeline-earlier, .code [data-more]",
                 )
             ) {
+                const group = event.target.closest(".activity");
+                const shift =
+                    group?.parentElement === column.current && motionLevel() !== "reduced"
+                        ? activityShift(column.current, shifting.current, { group })
+                        : null;
+
                 stick.current = false;
                 cancelAnimationFrame(frame);
-                frame = requestAnimationFrame(() => readPosition(element));
+                frame = requestAnimationFrame(() => {
+                    readPosition(element);
+
+                    if (shift && group.isConnected && !touching.current && !document.hidden) {
+                        stopShift();
+                        shifting.current = shift();
+                    }
+                });
             }
         };
 

@@ -3354,11 +3354,9 @@ button.pop-menu-row.on[data-touch-press] {
     display: inline-flex;
 }
 
-/* The six emoji, in a popover over the button. */
+/* The picker opens toward the available space, from the edge nearest React. */
 .reaction-picker {
     position: absolute;
-    bottom: calc(100% + 6px);
-    left: 0;
     z-index: 5;
     display: flex;
     gap: 2px;
@@ -3366,7 +3364,29 @@ button.pop-menu-row.on[data-touch-press] {
     border-radius: var(--r-card);
     background: var(--panel);
     box-shadow: var(--pop);
-    animation: pop 0.2s var(--ease-out);
+    transform-origin: 18% bottom;
+    transition:
+        opacity var(--t-fade) var(--ease-out),
+        scale var(--t-fade) var(--ease-out);
+
+    @starting-style {
+        opacity: 0.25;
+        scale: 0.96;
+    }
+}
+
+.reaction-picker[data-placement="below"] {
+    transform-origin: 18% top;
+}
+
+.reaction-picker[data-placement="beside"] {
+    transform-origin: left center;
+}
+
+.reaction-picker[inert] {
+    opacity: 0;
+    scale: 0.96;
+    transition-duration: var(--t-hover);
 }
 
 .reaction-picker button {
@@ -3416,10 +3436,6 @@ button.pop-menu-row.on[data-touch-press] {
         content: "";
         position: absolute;
         inset: -10px 0;
-    }
-
-    .reaction-picker {
-        bottom: calc(100% + 12px);
     }
 
     .reaction-picker button {
@@ -3559,26 +3575,6 @@ button.pop-menu-row.on[data-touch-press] {
         line-height: 1.25;
         text-wrap: balance;
     }
-
-    .reaction-host {
-        position: static;
-    }
-
-    .reaction-picker {
-        max-width: 100%;
-    }
-}
-
-/* On a short phone use the space beside React, unless a key took focus to another action. */
-@media (max-height: 420px) and (any-pointer: coarse) {
-    @container (460px <= width <= 760px) {
-        .answer-actions:not(:has(> button:focus-visible))
-            > .reaction-host:is(:first-child, time:first-child + *)
-            .reaction-picker {
-            inset: 50% 0 auto auto;
-            translate: 0 -50%;
-        }
-    }
 }
 
 /* ─── Tool cards ───────────────────────────────────────────── */
@@ -3618,6 +3614,12 @@ button.pop-menu-row.on[data-touch-press] {
     border: 1px solid var(--hair);
     border-radius: var(--r-card);
     overflow: hidden;
+}
+
+.activity:has(> .activity-head:is(:focus, :active)) {
+    transition:
+        background-color var(--t-fade) var(--ease-out),
+        border-color var(--t-fade) var(--ease-out);
 }
 
 .entry-anchor {
@@ -3718,7 +3720,7 @@ button.pop-menu-row.on[data-touch-press] {
     padding: calc(10px * var(--space-y)) calc(12px * var(--space-x)) calc(12px * var(--space-y));
 }
 
-:is(.timeline, .activity-thought, .step-body).unrolling {
+:is(.timeline, .activity-thought, .step-body).unrolling:not([data-arrived]) {
     animation: work-in var(--t-fade) var(--ease-out);
 }
 
@@ -5017,6 +5019,7 @@ pre.diff .del {
 
 /* Leave room for the top bar, status and chat, but keep one line of text and one row per list. */
 .composer-edit {
+    position: relative;
     /* As the field top and both toolbar edges regain padding, reserve it here too.
      * Otherwise the buttons can stick out below the box, under the status line. */
     --minimum-box: calc(
@@ -5041,7 +5044,7 @@ pre.diff .del {
     }
 }
 
-.composer-edit:has(> .commands) {
+.composer-edit:has(> .commands:not([data-floating], [inert])) {
     --option-padding: clamp(0px, var(--compose-height) - 235px, 4px);
     --option-gap: clamp(2px, var(--compose-height) - 235px, 6px);
     --option-row: calc(44px + 2 * var(--option-padding) + var(--option-gap));
@@ -5059,7 +5062,7 @@ pre.diff .del {
     --quote-row: 48px;
 }
 
-.commands ~ .composer {
+.commands:not([data-floating], [inert]) ~ .composer {
     min-height: var(--minimum-box);
 }
 
@@ -5075,23 +5078,74 @@ pre.diff .del {
         padding-top: min(4px, var(--spare));
     }
 
-    .composer-wrap:has(> .composer-edit > .commands) {
+    .composer-wrap:has(> .composer-edit > .commands:not([data-floating], [inert])) {
         --spare: max(0px, var(--compose-height) - 295px);
     }
 
-    .composer-edit:has(> .commands):has(.files) {
+    .composer-edit:has(> .commands:not([data-floating], [inert])):has(.files) {
         --file-row: clamp(36px, var(--compose-height) - 199px, 50px);
     }
 
+    /* A short pane can keep Back and Send together. Use the same space for both
+     * previews in landscape, without shortening their touch targets. */
+    .composer-wrap:has(> .composer-edit[data-tight] .files + .quote-strips) {
+        --spare: 0px;
+    }
+
+    .composer-wrap:has(> .composer-edit[data-side-extras] .files + .quote-strips) {
+        --spare: max(0px, var(--compose-height) - 340px);
+    }
+
+    .composer-edit[data-side-extras]:has(.files + .quote-strips) {
+        --quote-row: 0px;
+    }
+
+    .composer-edit[data-side-extras] .composer:has(> .files + .quote-strips) {
+        display: grid;
+        grid-template-columns: fit-content(40%) minmax(0, 1fr);
+        grid-template-rows: var(--file-row) minmax(0, 1fr) auto;
+
+        & .files {
+            min-width: 0;
+            padding-right: 0;
+        }
+
+        & .quote-strips {
+            min-height: 0;
+        }
+
+        & .quote-strip-text {
+            -webkit-line-clamp: 1;
+        }
+
+        & :is(textarea, .composer-row) {
+            grid-column: 1 / -1;
+        }
+
+        & textarea {
+            max-height: min(100%, var(--compose-height) * 0.4);
+        }
+    }
+
+    .pane[data-short-dock]:has(
+            > .composer-wrap > .dock:empty + .composer-edit[data-side-extras] .files + .quote-strips
+        )
+        > .scroller:not([data-approval]) {
+        min-height: 2rem;
+    }
+
     /* With the keyboard open, even one option may not fit above the field. */
-    .composer-edit[data-side-options]:focus-within:has(> .commands:first-child + .composer) {
+    .composer-edit[data-side-options]:focus-within:has(
+            > .commands:first-child:not([inert]) + .composer
+        ) {
         display: grid;
         grid-template-columns: minmax(112px, 1fr) minmax(0, max(310px, 60%));
         grid-template-rows: var(--minimum-box);
         gap: 6px;
     }
 
-    .composer-edit[data-side-options]:focus-within > .commands:first-child:has(+ .composer) {
+    .composer-edit[data-side-options]:focus-within
+        > .commands:first-child:not([inert]):has(+ .composer) {
         margin-bottom: 0;
         max-height: none;
     }
@@ -5129,7 +5183,7 @@ pre.diff .del {
 @media (pointer: coarse) and (300px <= height <= 360px) {
     .layout:has(> .mobile-rail)
         .pane:has(> .composer-wrap > .dock:empty + .composer-edit):not(
-            :has(.composer-edit :is(.commands, .files, .quote-strips, .quote-count))
+            :has(.composer-edit :is(.commands:not([inert]), .files, .quote-strips, .quote-count))
         ) {
         & > .composer-wrap {
             --spare: 0px;
@@ -5217,9 +5271,38 @@ pre.diff .del {
     border: 1px solid var(--hair);
     border-radius: var(--r-card);
     min-height: calc(44px + 2 * var(--option-padding));
-    max-height: calc(var(--compose-height) * 0.4);
+    max-height: min(calc(var(--compose-height) * 0.4), var(--options-room, 100dvh));
     overflow-y: auto;
-    animation: rise-in 0.3s var(--ease-out);
+    overscroll-behavior: contain;
+    transition:
+        opacity var(--t-fade) var(--ease-out),
+        translate var(--t-fade) var(--ease-out);
+
+    @starting-style {
+        opacity: 0.35;
+    }
+}
+
+.commands[data-floating] {
+    --option-padding: 4px;
+    --option-gap: 6px;
+    position: absolute;
+    bottom: 100%;
+    inset-inline: 0;
+    z-index: 8;
+    background: var(--panel);
+    border-color: var(--hair-2);
+    box-shadow: var(--pop);
+}
+
+.commands[data-floating][inert] {
+    opacity: 0;
+    translate: 0 5px;
+    transition-duration: var(--t-hover);
+}
+
+.commands:not([data-floating])[inert] {
+    display: none;
 }
 
 .command {
