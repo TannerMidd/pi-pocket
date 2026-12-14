@@ -2,7 +2,13 @@
 
 Pi Pocket ships a stable release every Friday. Between two Fridays, the next release comes out as betas that people can choose to run.
 
-**[0.35.0](https://github.com/TannerMidd/pi-pocket/pull/603) · Desktop dialogs, phone editing and worktree cleanup.** Dialogs fit their contents on desktop. On a phone, you can keep reading an earlier reply as new text arrives. Owners can inspect worktrees and remove eligible ones by hand. Automatic cleanup is off by default. It removes only clean worktrees from their own archived sessions after a period of inactivity.
+**0.35.1 · Pocket workspace and motion.** The Pocket theme puts your messages on the right and Pi's replies on the left, above a floating message box. The Sessions sidebar starts at 376 px instead of 432 px. You can interrupt a panel transition by opening another panel. In **Appearance → Motion**, **Auto** follows your system setting. Choose **Reduced** to limit motion in this browser.
+
+When Files docks beside the conversation, typing stays in **Go to file** instead of changing your draft. In Changes, rotating your phone keeps the line you were reading in view. Clearing a temporary filter restores your place if the diff has not changed.
+
+Updating from 0.35.0 does not change stored sessions. See [Updates and backups](running.md#updates-and-backups) for installation steps.
+
+**[0.35.0](https://github.com/TannerMidd/pi-pocket/releases/tag/v0.35.0) · Desktop dialogs, phone editing and worktree cleanup.** Dialogs fit their contents on desktop. On a phone, you can keep reading an earlier reply as new text arrives. Owners can inspect worktrees and remove eligible ones by hand. Automatic cleanup is off by default. It removes only clean worktrees from their own archived sessions after a period of inactivity.
 
 **[0.34.0](https://github.com/TannerMidd/pi-pocket/releases/tag/v0.34.0) · Total Recall and Pi 1.10.** Pi can reread earlier messages after a long chat is summarized. This release also fixes cases where a stop, restart, or crash could lose a message, report, or notice.
 
