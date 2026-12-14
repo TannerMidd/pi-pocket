@@ -1,5 +1,31 @@
-import { lstatSync, mkdirSync, opendirSync, realpathSync } from "node:fs";
-import { basename, join } from "node:path";
+import { randomBytes } from "node:crypto";
+import {
+    closeSync,
+    constants,
+    lstatSync,
+    mkdirSync,
+    opendirSync,
+    openSync,
+    realpathSync,
+    renameSync,
+    rmdirSync,
+    unlinkSync,
+    writeFileSync,
+} from "node:fs";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import {
+    externalWorktreeRootName,
+    isSameOrInside,
+    MAX_MANAGED_WORKTREE_ROOTS,
+    type ManagedWorktreeRootRecord,
+    profileTagForDataDir,
+    readWorktreeRootRegistry,
+    verifyExternalWorktreeRoot,
+    WORKTREE_ROOT_MARKER,
+    WORKTREE_ROOT_REGISTRY,
+    type WorktreeRootMarker,
+    type WorktreeRootRegistry,
+} from "./worktree-storage.ts";
 
 export type ManagedStore = "uploads" | "background" | "worktrees";
 type FolderScope = {
@@ -11,9 +37,33 @@ type FolderScope = {
     name: string;
 };
 
+type ExternalWorktreeScope = {
+    version: 2;
+    dataPath: string;
+    dataId: string;
+    store: "worktrees";
+    rootPath: string;
+    rootId: string;
+    name: string;
+};
+
 export type ManagedFolderProof =
     | { state: "unknown" | "changed" }
-    | (FolderScope & ({ state: "absent" } | { state: "verified"; childId: string }));
+    | (FolderScope & ({ state: "absent" } | { state: "verified"; childId: string }))
+    | (ExternalWorktreeScope & ({ state: "absent" } | { state: "verified"; childId: string }));
+
+export type ManagedWorktreeRootStatus = {
+    path: string;
+    kind: "data-dir" | "project-volume" | "override";
+    state: "verified" | "unavailable" | "untrusted";
+    reason?: string;
+};
+
+type ExternalRootEntry = {
+    record: ManagedWorktreeRootRecord;
+    state: "verified" | "unavailable" | "untrusted";
+    reason?: string;
+};
 
 const stores: ManagedStore[] = ["uploads", "background", "worktrees"];
 /** Unknown existing folders past this startup budget cannot be collected or issued from. */
@@ -71,8 +121,8 @@ function persistent(id: unknown): id is string {
     return typeof id === "string" && /^[1-9]\d*:[1-9]\d*:[1-9]\d*$/.test(id);
 }
 
-function observeChild(
-    scope: FolderScope,
+function observeChild<T extends FolderScope | ExternalWorktreeScope>(
+    scope: T,
     path: string,
     pin: string | undefined,
     births: Set<bigint>,
@@ -110,6 +160,8 @@ export class ManagedStorage {
     readonly #births = new Set<bigint>();
     /** What each pin without a birth time saw as one when it was taken. */
     readonly #raw = new Map<string, string>();
+    readonly #externalRoots = new Map<string, ExternalRootEntry>();
+    #registryUnreadable = false;
 
     constructor(dataDir: string) {
         this.#dataDir = dataDir;
@@ -134,30 +186,97 @@ export class ManagedStorage {
                 }
 
                 this.#pin(path);
-                const dir = opendirSync(this.root(store));
-
-                try {
-                    for (let i = 0; i < STARTUP_ENTRIES; i++) {
-                        const entry = dir.readSync();
-
-                        if (entry === null) {
-                            break;
-                        }
-
-                        if (entry.isDirectory() && validName(store, entry.name)) {
-                            try {
-                                this.#pin(join(path, entry.name));
-                            } catch {
-                                // An unverified child stays out of the trusted set.
-                            }
-                        }
-                    }
-                } finally {
-                    dir.closeSync();
-                }
+                this.#pinChildren(this.root(store), store);
             } catch {
                 // An inaccessible store must not prevent startup or be adopted on first use.
                 this.#ids.delete(path);
+            }
+        }
+
+        this.#loadExternalWorktreeRoots();
+    }
+
+    #pinChildren(rootPath: string, store: ManagedStore, skipName?: string): void {
+        const dir = opendirSync(rootPath);
+
+        try {
+            for (let i = 0; i < STARTUP_ENTRIES; i++) {
+                const entry = dir.readSync();
+
+                if (entry === null) {
+                    break;
+                }
+
+                if (entry.name === skipName) {
+                    continue;
+                }
+
+                if (entry.isDirectory() && validName(store, entry.name)) {
+                    try {
+                        this.#pin(join(rootPath, entry.name));
+                    } catch {
+                        // An unverified child stays out of the trusted set.
+                    }
+                }
+            }
+        } finally {
+            dir.closeSync();
+        }
+    }
+
+    #loadExternalWorktreeRoots(): void {
+        const registryPath = join(this.canonicalDataDir, WORKTREE_ROOT_REGISTRY);
+        const present = lstatSync(registryPath, { throwIfNoEntry: false });
+
+        if (present === undefined) {
+            return;
+        }
+
+        const registry = readWorktreeRootRegistry(this.canonicalDataDir);
+
+        if (registry === undefined) {
+            this.#registryUnreadable = true;
+
+            return;
+        }
+
+        for (const record of registry.roots) {
+            if (isSameOrInside(this.canonicalDataDir, record.path)) {
+                this.#externalRoots.set(record.path, {
+                    record,
+                    state: "untrusted",
+                    reason: "Registered external root overlaps Pocket's data folder.",
+                });
+                continue;
+            }
+
+            const verified = verifyExternalWorktreeRoot(
+                record.path,
+                this.canonicalDataDir,
+                record,
+            );
+
+            if (!verified.ok) {
+                this.#externalRoots.set(record.path, {
+                    record,
+                    state: verified.code === "missing" ? "unavailable" : "untrusted",
+                    reason: verified.reason,
+                });
+                continue;
+            }
+
+            try {
+                this.#verifyData();
+                this.#pin(record.path);
+                this.#externalRoots.set(record.path, { record, state: "verified" });
+                this.#pinChildren(record.path, "worktrees", WORKTREE_ROOT_MARKER);
+            } catch {
+                this.#ids.delete(record.path);
+                this.#externalRoots.set(record.path, {
+                    record,
+                    state: "untrusted",
+                    reason: "External worktree root could not be pinned safely.",
+                });
             }
         }
     }
@@ -353,12 +472,461 @@ export class ManagedStorage {
         return this.folder("uploads", String(id), create);
     }
 
-    /** Called only after git creates a new Pocket worktree. */
-    recordWorktree(name: string): void {
-        if (!validName("worktrees", name)) {
+    #verifyExternalRoot(rootPath: string, requirePersistent = false): void {
+        this.#verifyData(requirePersistent);
+        const entry = this.#externalRoots.get(rootPath);
+
+        if (entry === undefined || entry.state !== "verified") {
             throw refused();
         }
 
-        this.#pin(join(this.root("worktrees"), name));
+        if (!this.#matches(rootPath, identity(rootPath, this.#births, requirePersistent))) {
+            throw refused();
+        }
+    }
+
+    /** Current status of the built-in worktrees root plus every registered external worktree root. */
+    worktreeRoots(): ManagedWorktreeRootStatus[] {
+        const list: ManagedWorktreeRootStatus[] = [];
+        const defaultPath = join(this.canonicalDataDir, "worktrees");
+
+        try {
+            list.push({ path: this.root("worktrees"), kind: "data-dir", state: "verified" });
+        } catch {
+            list.push({
+                path: defaultPath,
+                kind: "data-dir",
+                state: "untrusted",
+                reason: "Managed worktrees folder could not be verified.",
+            });
+        }
+
+        for (const [path, entry] of this.#externalRoots) {
+            if (entry.state !== "verified") {
+                list.push({
+                    path,
+                    kind: entry.record.kind,
+                    state: entry.state,
+                    ...(entry.reason === undefined ? {} : { reason: entry.reason }),
+                });
+                continue;
+            }
+
+            try {
+                this.#verifyExternalRoot(path);
+                list.push({ path, kind: entry.record.kind, state: "verified" });
+            } catch {
+                const missing = lstatSync(path, { throwIfNoEntry: false }) === undefined;
+
+                list.push({
+                    path,
+                    kind: entry.record.kind,
+                    state: missing ? "unavailable" : "untrusted",
+                    reason: missing
+                        ? "Registered worktree root is currently unavailable (drive or folder offline)."
+                        : "Managed worktree root identity changed since startup.",
+                });
+            }
+        }
+
+        return list;
+    }
+
+    /** All known managed worktree root paths (built-in plus registered external roots). */
+    worktreeRootPaths(): string[] {
+        return [join(this.canonicalDataDir, "worktrees"), ...this.#externalRoots.keys()];
+    }
+
+    /** Read-only snapshot of registered external roots for placement/preview helpers. */
+    worktreeRootRegistry(): WorktreeRootRegistry {
+        return {
+            version: 1,
+            profileId: profileTagForDataDir(this.canonicalDataDir),
+            roots: [...this.#externalRoots.values()].map((entry) => ({ ...entry.record })),
+        };
+    }
+
+    /** Status of the managed root owning `worktreePath`, or `undefined` if outside all known roots. */
+    worktreeRootState(worktreePath: string): ManagedWorktreeRootStatus | undefined {
+        const resolved = this.resolveWorktreePath(worktreePath);
+
+        if (resolved === undefined) {
+            return undefined;
+        }
+
+        return this.worktreeRoots().find((root) => root.path === resolved.rootPath);
+    }
+
+    /** Resolve `worktreePath` to its managed root (`<dataDir>/worktrees` or registered external root). */
+    resolveWorktreePath(
+        worktreePath: string,
+    ): { rootPath: string; name: string; external: boolean } | undefined {
+        const name = basename(worktreePath);
+
+        if (!validName("worktrees", name)) {
+            return undefined;
+        }
+
+        const defaultPath = join(this.canonicalDataDir, "worktrees");
+
+        if (
+            worktreePath === join(this.#dataDir, "worktrees", name) ||
+            worktreePath === resolve(this.#dataDir, "worktrees", name) ||
+            worktreePath === join(defaultPath, name)
+        ) {
+            return { rootPath: defaultPath, name, external: false };
+        }
+
+        const parent = dirname(worktreePath);
+
+        if (this.#externalRoots.has(parent) && join(parent, name) === worktreePath) {
+            return { rootPath: parent, name, external: true };
+        }
+
+        return undefined;
+    }
+
+    /**
+     * Verify `worktreePath` under its managed root (built-in or registered external).
+     * Throws when outside all managed roots, when the root is unavailable/changed, or when an existing
+     * child does not match its pin. Returns `undefined` only when the root is verified and the child is absent.
+     */
+    worktreeFolder(worktreePath: string): string | undefined {
+        const resolved = this.resolveWorktreePath(worktreePath);
+
+        if (resolved === undefined) {
+            throw refused();
+        }
+
+        if (!resolved.external) {
+            return this.folder("worktrees", resolved.name);
+        }
+
+        this.#verifyExternalRoot(resolved.rootPath);
+        const path = join(resolved.rootPath, resolved.name);
+        const id = identity(path, this.#births);
+
+        if (id === undefined) {
+            return undefined;
+        }
+
+        if (!this.#matches(path, id)) {
+            throw refused();
+        }
+
+        return path;
+    }
+
+    /** Called only after git creates a new Pocket worktree (accepts full path or legacy bare name). */
+    recordWorktree(worktreePathOrName: string): void {
+        if (isAbsolute(worktreePathOrName)) {
+            const resolved = this.resolveWorktreePath(worktreePathOrName);
+
+            if (resolved === undefined) {
+                throw refused();
+            }
+
+            if (resolved.external) {
+                this.#verifyExternalRoot(resolved.rootPath);
+                this.#pin(join(resolved.rootPath, resolved.name));
+
+                return;
+            }
+
+            this.#pin(join(this.root("worktrees"), resolved.name));
+
+            return;
+        }
+
+        if (!validName("worktrees", worktreePathOrName)) {
+            throw refused();
+        }
+
+        this.#pin(join(this.root("worktrees"), worktreePathOrName));
+    }
+
+    /** Capture a persistent proof for a worktree path (`version: 1` for built-in root, `version: 2` for external). */
+    captureWorktree(worktreePath: string): ManagedFolderProof {
+        const resolved = this.resolveWorktreePath(worktreePath);
+
+        if (resolved === undefined) {
+            return { state: "unknown" };
+        }
+
+        if (!resolved.external) {
+            return this.capture("worktrees", resolved.name);
+        }
+
+        try {
+            const dataPath = this.canonicalDataDir;
+            const path = join(resolved.rootPath, resolved.name);
+
+            this.#refresh(dataPath, resolved.rootPath, path);
+            const dataId = this.#ids.get(dataPath);
+            const rootId = this.#ids.get(resolved.rootPath);
+
+            if (!persistent(dataId) || !persistent(rootId)) {
+                return { state: "unknown" };
+            }
+
+            this.#verifyExternalRoot(resolved.rootPath, true);
+            const scope: ExternalWorktreeScope = {
+                version: 2,
+                dataPath,
+                dataId,
+                store: "worktrees",
+                rootPath: resolved.rootPath,
+                rootId,
+                name: resolved.name,
+            };
+            const proof = observeChild(scope, path, this.#ids.get(path), this.#births);
+
+            this.#verifyExternalRoot(resolved.rootPath, true);
+
+            return proof;
+        } catch (error) {
+            const changed =
+                error instanceof UnexpectedFolder ||
+                (error as NodeJS.ErrnoException)?.code === "ENOENT";
+
+            return { state: changed ? "changed" : "unknown" };
+        }
+    }
+
+    /** Verify a worktree path against its durable removal proof (`v1` for built-in, `v2` for external only). */
+    verifiedWorktreeFolder(
+        worktreePath: string,
+        proof: ManagedFolderProof | undefined,
+    ): string | undefined {
+        const resolved = this.resolveWorktreePath(worktreePath);
+
+        if (resolved === undefined) {
+            throw refused();
+        }
+
+        if (!resolved.external) {
+            return this.verifiedFolder("worktrees", resolved.name, proof);
+        }
+
+        if (
+            (proof?.state !== "verified" && proof?.state !== "absent") ||
+            proof.version !== 2 ||
+            proof.dataPath !== this.canonicalDataDir ||
+            proof.store !== "worktrees" ||
+            proof.rootPath !== resolved.rootPath ||
+            proof.name !== resolved.name ||
+            !persistent(proof.dataId) ||
+            !persistent(proof.rootId) ||
+            (proof.state === "verified" ? !persistent(proof.childId) : "childId" in proof)
+        ) {
+            throw refused();
+        }
+
+        const path = join(resolved.rootPath, resolved.name);
+
+        this.#refresh(this.canonicalDataDir, resolved.rootPath, path);
+        const pin = this.#ids.get(path);
+
+        if (
+            this.#ids.get(this.canonicalDataDir) !== proof.dataId ||
+            this.#ids.get(resolved.rootPath) !== proof.rootId ||
+            (proof.state === "verified" && pin !== undefined && pin !== proof.childId)
+        ) {
+            throw refused();
+        }
+
+        let folder: string | undefined;
+
+        try {
+            folder = this.worktreeFolder(worktreePath);
+
+            if (folder === undefined) {
+                this.#verifyExternalRoot(resolved.rootPath);
+            }
+        } catch {
+            throw refused();
+        }
+
+        if (folder !== undefined && proof.state !== "verified") {
+            throw refused();
+        }
+
+        return folder;
+    }
+
+    /**
+     * Create and register a new profile-owned external managed worktree root (or verify an already
+     * registered one). Never adopts unknown existing folders, never recreates a missing registered
+     * root, and never overwrites an unreadable registry.
+     */
+    ensureExternalWorktreeRoot(options: {
+        rootPath: string;
+        kind: "project-volume" | "override";
+        expectedDev?: bigint;
+        allowCreate?: boolean;
+    }): string {
+        this.#verifyData();
+        const { rootPath, kind, expectedDev, allowCreate = true } = options;
+
+        if (!isAbsolute(rootPath) || isSameOrInside(this.canonicalDataDir, rootPath)) {
+            throw refused();
+        }
+
+        const existing = this.#externalRoots.get(rootPath);
+
+        if (existing !== undefined) {
+            if (existing.state !== "verified") {
+                throw new UnexpectedFolder(
+                    existing.reason ?? "Registered managed worktree root is unavailable or changed.",
+                );
+            }
+
+            this.#verifyExternalRoot(rootPath);
+
+            if (
+                expectedDev !== undefined &&
+                lstatSync(rootPath, { bigint: true, throwIfNoEntry: false })?.dev !== expectedDev
+            ) {
+                throw refused();
+            }
+
+            return rootPath;
+        }
+
+        if (!allowCreate) {
+            throw new Error("Only the owner can initialize a new managed worktree folder on this drive.");
+        }
+
+        if (this.#registryUnreadable) {
+            throw new Error(
+                "Managed worktree root registry could not be read; refusing to overwrite it.",
+            );
+        }
+
+        if (this.#externalRoots.size >= MAX_MANAGED_WORKTREE_ROOTS) {
+            throw new Error(
+                `Maximum number of managed worktree roots (${MAX_MANAGED_WORKTREE_ROOTS}) reached.`,
+            );
+        }
+
+        if (basename(rootPath) !== externalWorktreeRootName(this.canonicalDataDir)) {
+            throw refused();
+        }
+
+        const parent = dirname(rootPath);
+        const parentStat = lstatSync(parent, { bigint: true, throwIfNoEntry: false });
+
+        if (
+            parentStat === undefined ||
+            parentStat.isSymbolicLink() ||
+            !parentStat.isDirectory() ||
+            realpathSync.native(parent) !== parent ||
+            (expectedDev !== undefined && parentStat.dev !== expectedDev)
+        ) {
+            throw refused();
+        }
+
+        if (lstatSync(rootPath, { throwIfNoEntry: false }) !== undefined) {
+            throw new UnexpectedFolder(
+                `An unmanaged entry already exists at ${rootPath}; refusing to adopt it.`,
+            );
+        }
+
+        mkdirSync(rootPath, { mode: 0o700 });
+        const markerPath = join(rootPath, WORKTREE_ROOT_MARKER);
+        let markerWritten = false;
+
+        try {
+            if (realpathSync.native(rootPath) !== rootPath) {
+                throw refused();
+            }
+
+            const dirStat = lstatSync(rootPath, { bigint: true, throwIfNoEntry: false });
+
+            if (
+                dirStat === undefined ||
+                dirStat.isSymbolicLink() ||
+                !dirStat.isDirectory() ||
+                (expectedDev !== undefined && dirStat.dev !== expectedDev)
+            ) {
+                throw refused();
+            }
+
+            const token = randomBytes(32).toString("hex");
+            const createdAt = Date.now();
+            const profileId = profileTagForDataDir(this.canonicalDataDir);
+            const marker: WorktreeRootMarker = {
+                version: 1,
+                profileId,
+                dataPath: this.canonicalDataDir,
+                token,
+                kind,
+                createdAt,
+            };
+            const flags =
+                constants.O_CREAT |
+                constants.O_EXCL |
+                constants.O_WRONLY |
+                (constants.O_NOFOLLOW ?? 0);
+            const fd = openSync(markerPath, flags, 0o600);
+
+            try {
+                writeFileSync(fd, `${JSON.stringify(marker, null, "\t")}\n`);
+            } finally {
+                closeSync(fd);
+            }
+
+            markerWritten = true;
+            const observed = observe(rootPath, this.#births);
+
+            if (observed === undefined) {
+                throw refused();
+            }
+
+            const record: ManagedWorktreeRootRecord = {
+                path: rootPath,
+                rootId: observed.id,
+                token,
+                kind,
+                createdAt,
+            };
+            const nextRegistry: WorktreeRootRegistry = {
+                version: 1,
+                profileId,
+                roots: [
+                    ...[...this.#externalRoots.values()].map((entry) => entry.record),
+                    record,
+                ],
+            };
+            const registryFile = join(this.canonicalDataDir, WORKTREE_ROOT_REGISTRY);
+            const tmp = join(this.canonicalDataDir, `.${WORKTREE_ROOT_REGISTRY}.${process.pid}.tmp`);
+
+            writeFileSync(tmp, `${JSON.stringify(nextRegistry, null, "\t")}\n`, {
+                mode: 0o600,
+                flush: true,
+            });
+            renameSync(tmp, registryFile);
+
+            this.#pin(rootPath);
+            this.#externalRoots.set(rootPath, { record, state: "verified" });
+
+            return rootPath;
+        } catch (error) {
+            if (markerWritten) {
+                try {
+                    unlinkSync(markerPath);
+                } catch {
+                    // Best-effort rollback of freshly created marker only.
+                }
+            }
+
+            try {
+                rmdirSync(rootPath);
+            } catch {
+                // Best-effort non-recursive rollback of freshly created empty dir.
+            }
+
+            throw error;
+        }
     }
 }
