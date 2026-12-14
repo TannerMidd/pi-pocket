@@ -74,12 +74,17 @@ export default defineConfig({
             ],
             components: {
                 Footer: "./src/components/Footer.astro",
+                PageTitle: "./src/components/PageTitle.astro",
                 SocialIcons: "./src/components/SocialIcons.astro",
             },
             customCss: ["./src/styles/pocket.css"],
             markdown: { processedDirs: [REPO] },
-            expressiveCode: { defaultProps: { wrap: true } },
+            expressiveCode: {
+                themes: ["tokyo-night", "github-light"],
+                defaultProps: { wrap: true, preserveIndent: false },
+            },
             sidebar,
+            tableOfContents: { maxHeadingLevel: 4 },
             lastUpdated: false,
             pagination: true,
             credits: false,

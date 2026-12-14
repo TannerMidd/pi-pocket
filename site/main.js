@@ -1,103 +1,109 @@
-// Pi Pocket site: copy buttons, the install tabs, and sections that rise into view. The page works without this
-// script: the `js` class is what hides a section until it arrives.
+const menu = document.querySelector(".menu");
 
-const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-
-if (!still && "IntersectionObserver" in window) {
-    document.documentElement.classList.add("js");
-    const observer = new IntersectionObserver(
-        (entries) => {
-            for (const entry of entries) {
-                if (entry.isIntersecting) {
-                    entry.target.classList.add("shown");
-                    observer.unobserve(entry.target);
-                }
-            }
-        },
-        { rootMargin: "0px 0px -8% 0px", threshold: 0.08 },
-    );
-
-    for (const element of document.querySelectorAll(".reveal")) {
-        // Siblings in a grid arrive one after another.
-        const siblings = [...element.parentElement.children].filter((each) =>
-            each.classList.contains("reveal"),
-        );
-
-        element.style.transitionDelay = `${Math.min(siblings.indexOf(element), 6) * 50}ms`;
-        observer.observe(element);
-    }
-}
-
-function commandText(element) {
-    // Copy commands only: drop prompts and comments, and keep one command per line.
-    const clone = element.cloneNode(true);
-
-    for (const node of clone.querySelectorAll(".p, .c")) {
-        node.remove();
-    }
-
-    return clone.textContent
-        .split("\n")
-        .map((line) => line.trim())
-        .filter(Boolean)
-        .join("\n");
-}
-
-async function copy(button, text) {
-    try {
-        await navigator.clipboard.writeText(text);
-        button.textContent = "Copied";
-        button.classList.add("done");
-    } catch {
-        button.textContent = "Press Ctrl+C";
-    }
-
-    setTimeout(() => {
-        button.textContent = "Copy";
-        button.classList.remove("done");
-    }, 1600);
-}
-
-for (const button of document.querySelectorAll("[data-copy]")) {
-    button.addEventListener("click", () =>
-        copy(button, commandText(document.querySelector(button.dataset.copy))),
-    );
-}
-
-const tabs = [...document.querySelectorAll('[role="tab"]')];
-
-function select(tab) {
-    for (const other of tabs) {
-        const on = other === tab;
-
-        other.setAttribute("aria-selected", String(on));
-        other.tabIndex = on ? 0 : -1;
-        document.getElementById(other.getAttribute("aria-controls")).hidden = !on;
-    }
-}
-
-for (const [index, tab] of tabs.entries()) {
-    tab.addEventListener("click", () => select(tab));
-    tab.addEventListener("keydown", (event) => {
-        const step = event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0;
-
-        if (!step) {
-            return;
+if (menu) {
+    document.addEventListener("click", (event) => {
+        if (!menu.contains(event.target) || event.target.closest("a")) {
+            menu.open = false;
         }
-
-        const next = tabs[(index + step + tabs.length) % tabs.length];
-
-        select(next);
-        next.focus();
+    });
+    document.addEventListener("keydown", (event) => {
+        if (menu.open && event.key === "Escape") {
+            menu.open = false;
+            menu.querySelector("summary").focus();
+        }
     });
 }
 
-const activeCopy = document.querySelector("[data-copy-active]");
+for (const button of document.querySelectorAll("[data-copy]")) {
+    const command = document.getElementById(button.dataset.copy);
+    const status = button.nextElementSibling;
+    let timeout;
 
-activeCopy?.addEventListener("click", () => {
-    const panel = document.querySelector('[role="tabpanel"]:not([hidden])');
+    button.hidden = false;
+    button.addEventListener("click", async () => {
+        try {
+            await navigator.clipboard.writeText(command.textContent.trim());
+            status.textContent = "Copied";
+        } catch {
+            const range = document.createRange();
+            const selection = window.getSelection();
 
-    if (panel) {
-        copy(activeCopy, commandText(panel));
+            range.selectNodeContents(command);
+            selection.removeAllRanges();
+            selection.addRange(range);
+            status.textContent = "Selected — copy manually";
+        }
+
+        clearTimeout(timeout);
+        timeout = setTimeout(() => {
+            status.textContent = "";
+        }, 2500);
+    });
+}
+
+const search = document.getElementById("search");
+
+if (search) {
+    const entries = document.querySelectorAll(".entries li");
+    const results = document.getElementById("results");
+    const query = document.getElementById("query");
+
+    search.hidden = false;
+    results.textContent = "Try ‘shipping’, ‘cents’ or ‘test’. Clear the search to show all turns.";
+
+    for (const entry of entries) {
+        entry.hidden = true;
     }
-});
+
+    function lookup() {
+        const words = query.value.toLowerCase().trim().split(/\s+/);
+        let hits = 0;
+
+        for (const entry of entries) {
+            const text = entry.querySelector("p").textContent.toLowerCase();
+
+            entry.hidden = !words.every((word) => text.includes(word));
+
+            if (!entry.hidden) {
+                hits++;
+            }
+        }
+
+        results.textContent = hits
+            ? `${hits} ${hits === 1 ? "match" : "matches"} in this example`
+            : "No matches. Try ‘shipping’, ‘cents’ or ‘test’.";
+    }
+
+    search.addEventListener("submit", (event) => {
+        event.preventDefault();
+        lookup();
+    });
+    query.addEventListener("input", lookup);
+}
+
+const viewer = document.querySelector("dialog");
+
+if (viewer?.showModal) {
+    const image = viewer.querySelector("img");
+
+    for (const link of document.querySelectorAll("[data-zoom]")) {
+        link.setAttribute("aria-haspopup", "dialog");
+        link.addEventListener("click", (event) => {
+            if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) {
+                return;
+            }
+
+            event.preventDefault();
+            image.alt = link.dataset.zoom || link.querySelector("img").alt;
+            image.src = link.href;
+            viewer.querySelector("a").href = link.href;
+            viewer.showModal();
+        });
+    }
+
+    viewer.addEventListener("click", (event) => {
+        if (event.target === viewer) {
+            viewer.close();
+        }
+    });
+}
