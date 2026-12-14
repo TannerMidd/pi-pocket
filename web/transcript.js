@@ -863,7 +863,7 @@ export function Transcript() {
     }
 
     // Opening a step can leave the bottom without a scroll event. Treat that the same as scrolling up.
-    function readPosition(element) {
+    function readPosition(element, scrolled = false) {
         if (!element.clientHeight) {
             return;
         }
@@ -877,6 +877,9 @@ export function Transcript() {
         previewTop.current = null;
         element.style.removeProperty("overflow-anchor");
 
+        // The scroll from toEnd can arrive after a row or bar grew but before ResizeObserver
+        // caught up. A larger gap alone is not a reader scrolling back.
+        const following = scrolled && stick.current && element.scrollTop >= lastTop.current;
         // A scroll up ends the follow, also a small one near the end; not the end that came down to a taller view.
         const up =
             element.scrollTop < lastTop.current - 0.5 &&
@@ -885,9 +888,11 @@ export function Transcript() {
         lastTop.current = element.scrollTop;
         // Not what a catch-up's glide has still to go: the reader is at the bottom it glides to.
         const atBottom =
-            !up &&
-            endOf(element, column.current, glide.current, glideBase.current) - element.scrollTop <
-                FOLLOW_DISTANCE;
+            following ||
+            (!up &&
+                endOf(element, column.current, glide.current, glideBase.current) -
+                    element.scrollTop <
+                    FOLLOW_DISTANCE);
 
         stick.current = atBottom && !jumping.current;
 
@@ -1508,7 +1513,7 @@ export function Transcript() {
         }
     }, [shells]);
 
-    const onScroll = () => readPosition(scroller.current);
+    const onScroll = () => readPosition(scroller.current, true);
 
     if (missing) {
         return html`<main class="scroller">
