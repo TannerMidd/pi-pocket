@@ -1030,5 +1030,49 @@ test(
                 stillOpenAfterTimer: "open",
             },
         );
+        await ready(`!document.querySelector(".assistant-overlay")`);
+
+        // 4. Mobile inline viewer Escape restores focus to its Open button without scrolling or overriding chosen targets.
+        await page.setViewport(PHONE);
+        assert.deepEqual(
+            await inPage<{
+                restoredToOpen: boolean;
+                scrollKept: boolean;
+                keptUserTarget: boolean;
+            }>(`
+                const { openSheet, closeSheet } = await import("/store.js");
+                const scroller = document.querySelector(".transcript");
+                const openBtn = document.createElement("button");
+                openBtn.type = "button";
+                openBtn.textContent = "Open";
+                openBtn.addEventListener("click", () => openSheet({ type: "viewer", id: "missing", version: 1 }));
+                const otherBtn = document.createElement("button");
+                otherBtn.type = "button";
+                otherBtn.textContent = "Other";
+                document.querySelector(".topbar")?.append(openBtn);
+                document.body.append(otherBtn);
+                document.body.focus();
+                const scrollBefore = scroller?.scrollTop ?? 0;
+                openBtn.click();
+                await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+                dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+                await new Promise((r) => requestAnimationFrame(r));
+                const restoredToOpen = document.activeElement === openBtn;
+                const scrollKept = (scroller?.scrollTop ?? 0) === scrollBefore;
+                await new Promise((r) => setTimeout(r, 220));
+                document.body.focus();
+                openBtn.click();
+                await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+                otherBtn.focus({ preventScroll: true });
+                closeSheet();
+                await new Promise((r) => requestAnimationFrame(r));
+                const keptUserTarget = document.activeElement === otherBtn;
+                await new Promise((r) => setTimeout(r, 220));
+                openBtn.remove();
+                otherBtn.remove();
+                return JSON.stringify({ restoredToOpen, scrollKept, keptUserTarget });
+            `),
+            { restoredToOpen: true, scrollKept: true, keptUserTarget: true },
+        );
     },
 );

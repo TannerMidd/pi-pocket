@@ -37,6 +37,7 @@ const LISTED = 24;
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
+const NO_IDS = new Set();
 
 /** The timeline's ranges: how much it shows, the step between its ticks, and how wide an hour is at the least. */
 const RANGES = {
@@ -681,14 +682,55 @@ export function RunningBoard() {
     const schedules = board?.schedules ?? [];
     const chosen = schedules.find((each) => scheduleKey(each) === selected) ?? null;
     const [barChosen, barLeaving] = usePresence(phone ? chosen : null, 180);
-    // Rows present on first board load stay settled; only genuine live arrivals glide in once.
-    const initialRows = useRef(null);
+    // Track every row id seen since the first loaded board. Only ids arriving live on a new
+    // unfiltered, visible snapshot animate once; filter/search/visibility changes clear active
+    // arrivals immediately so returning rows never replay.
+    const seenRows = useRef(null);
+    const arrival = useRef(null);
 
-    if (board !== null && initialRows.current === null) {
-        initialRows.current = new Set(rows.map((each) => each.id));
+    if (board !== null) {
+        if (seenRows.current === null) {
+            seenRows.current = new Set(rows.map((each) => each.id));
+            arrival.current = { rows, filter, needle, ids: NO_IDS };
+        } else if (arrival.current.filter !== filter || arrival.current.needle !== needle) {
+            for (const each of rows) {
+                seenRows.current.add(each.id);
+            }
+
+            arrival.current = { rows, filter, needle, ids: NO_IDS };
+        } else if (arrival.current.rows !== rows) {
+            let ids = NO_IDS;
+            const announce = filter === "all" && needle === "" && !document.hidden;
+
+            for (const each of rows) {
+                if (!seenRows.current.has(each.id)) {
+                    seenRows.current.add(each.id);
+
+                    if (announce) {
+                        if (ids === NO_IDS) {
+                            ids = new Set();
+                        }
+
+                        ids.add(each.id);
+                    }
+                }
+            }
+
+            arrival.current = { rows, filter, needle, ids };
+        }
     }
 
-    const canAnnounceArrival = filter === "all" && needle === "";
+    useEffect(() => {
+        const onVisibility = () => {
+            if (document.hidden && arrival.current && arrival.current.ids.size > 0) {
+                arrival.current = { ...arrival.current, ids: NO_IDS };
+            }
+        };
+
+        document.addEventListener("visibilitychange", onVisibility);
+
+        return () => document.removeEventListener("visibilitychange", onVisibility);
+    }, []);
 
     useBack(chosen !== null, () => setSelected(null));
     const colorOf = (id) =>
@@ -987,7 +1029,7 @@ export function RunningBoard() {
                                                           row=${each}
                                                           depth=${each.depth}
                                                           team=${each.team}
-                                                          fresh=${canAnnounceArrival && initialRows.current !== null && !initialRows.current.has(each.id)}
+                                                          fresh=${Boolean(arrival.current?.ids.has(each.id))}
                                                           now=${now}
                                                           steer=${steer}
                                                           phone=${phone}
@@ -1314,11 +1356,11 @@ function Timeline({
         ${
             gridMounted &&
             html`<div
-                class=${`rb-tl-fold ${gridLeaving ? "leaving" : ""}`}
+                class=${`inline-collapse ${gridLeaving ? "leaving" : ""}`}
                 inert=${gridLeaving || undefined}
                 aria-hidden=${gridLeaving ? "true" : undefined}
             >
-                <div class="rb-tl-fold-clip">
+                <div class="inline-collapse-clip">
                     <div class="rb-tl-grid">
                         <div class="rb-tl-labels">
                             <div class="rb-axis"></div>

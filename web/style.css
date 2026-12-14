@@ -14254,14 +14254,7 @@ body.plain-page {
 
 .chat-msg.chat-fresh,
 .chat-event.chat-fresh {
-    animation: chat-arrive 200ms var(--ease-out);
-}
-
-@keyframes chat-arrive {
-    from {
-        opacity: 0;
-        transform: translateY(6px);
-    }
+    animation: rise-in 200ms var(--ease-out);
 }
 
 .chat-actions-wrap {
@@ -14280,26 +14273,6 @@ body.plain-page {
 }
 
 @media (pointer: coarse) {
-    .chat-msg.chat-fresh,
-    .chat-event.chat-fresh {
-        animation: chat-arrive 200ms var(--ease-out);
-    }
-
-    @keyframes chat-arrive {
-        from {
-            opacity: 0;
-            transform: translateY(6px);
-        }
-    }
-
-    .chat-actions-wrap {
-        align-self: stretch;
-    }
-
-    .chat-msg.mine .chat-actions {
-        justify-content: flex-end;
-    }
-
     .chat-actions {
         gap: 4px;
         padding-inline: 0;
@@ -15899,24 +15872,6 @@ textarea.notes {
     flex-wrap: wrap;
     gap: 6px 12px;
     padding-inline: 14px 10px;
-}
-
-.rb-tl-fold {
-    display: grid;
-    grid-template-rows: 1fr;
-    animation: inline-collapse-open var(--t-collapse, 200ms) var(--ease-out);
-}
-
-.rb-tl-fold.leaving {
-    grid-template-rows: 0fr;
-    opacity: 0;
-    pointer-events: none;
-    animation: inline-collapse-close 150ms var(--ease-exit) forwards;
-}
-
-.rb-tl-fold-clip {
-    min-height: 0;
-    overflow: hidden;
 }
 
 .rb-disclosure {
@@ -18714,27 +18669,17 @@ textarea.notes {
     overflow-y: auto;
 }
 
-.people-content > :not(.chat-log, .pin-list, .notes, .people-tab-stage) {
+.people-content > :not(.chat-log, .pin-list, .notes, .people-tab-stage),
+.people-tab-stage > :not(.chat-log, .pin-list, .notes) {
     flex-shrink: 0;
 }
 
 .people-tab-stage {
-    flex: 1;
-    min-height: 0;
-    display: flex;
-    flex-direction: column;
-    gap: inherit;
+    display: contents;
 }
 
-.people-tab-stage.switched {
-    animation: people-tab-in 170ms var(--ease-out);
-}
-
-@keyframes people-tab-in {
-    from {
-        opacity: 0;
-        transform: translateY(4px);
-    }
+.people-tab-stage.switched > * {
+    animation: rise-in 170ms var(--ease-out);
 }
 
 .people-empty {
@@ -18941,34 +18886,11 @@ textarea.notes {
     .sheet.people-sheet {
         width: min(796px, calc(100vw - 24px));
         max-width: none;
-    }
-    .people-sheet .sheet-body {
-        position: relative;
-        padding-left: 264px;
-    }
-    .people-sheet .people-summary {
-        display: none;
+        container: dialog / inline-size;
     }
     .people-sheet .people-fold {
-        display: flex;
-        flex-direction: column;
         gap: 6px;
-        position: absolute;
-        inset: 0 auto 0 0;
-        width: 264px;
         padding: 8px 10px;
-        border-right: 1px solid var(--hair-2);
-        overflow-y: auto;
-    }
-    .people-sheet .people-fold-slot,
-    .people-sheet .people-fold:not(.open) > .people-fold-roster,
-    .people-sheet .people-fold:not(.open) > .people-fold-turns:not(.on) {
-        grid-template-rows: 1fr;
-        opacity: 1;
-        pointer-events: auto;
-    }
-    .people-sheet .people-roster {
-        max-height: none;
     }
     .people-sheet .people-content {
         overflow: hidden;
@@ -28897,18 +28819,14 @@ pre.gallery-code {
     animation: board-bar-out 170ms var(--ease-exit) forwards;
 }
 
-:root[data-motion="fluid"] .people-tab-stage.switched {
-    animation: people-tab-in 210ms var(--ease-glide);
+:root[data-motion="fluid"] .people-tab-stage.switched > * {
+    animation: rise-in 210ms var(--ease-glide);
 }
 
 :root[data-motion="fluid"] .people-fold-slot {
     transition:
         grid-template-rows 250ms var(--ease-glide),
         opacity 180ms var(--ease-glide);
-}
-
-:root[data-motion="fluid"] .rb-tl-fold {
-    animation: inline-collapse-open var(--t-collapse) var(--ease-glide);
 }
 
 :root[data-motion="fluid"] .slide-x {
@@ -30516,10 +30434,8 @@ button.live-why.open {
         .rb-detail,
         .rb-row.rb-row-enter,
         .rb-stale,
-        .rb-tl-fold,
-        .rb-tl-fold.leaving,
         .invite-appear,
-        .people-tab-stage.switched,
+        .people-tab-stage.switched > *,
         .chat-msg.chat-fresh,
         .chat-event.chat-fresh,
         .typing-line,
@@ -30545,10 +30461,8 @@ button.live-why.open {
             .rb-detail,
             .rb-row.rb-row-enter,
             .rb-stale,
-            .rb-tl-fold,
-            .rb-tl-fold.leaving,
             .invite-appear,
-            .people-tab-stage.switched,
+            .people-tab-stage.switched > *,
             .chat-msg.chat-fresh,
             .chat-event.chat-fresh,
             .typing-line,
