@@ -1565,10 +1565,12 @@ a.list-item {
     background: var(--accent);
 }
 
-/* Sheets, menus, and the launcher are the highest plane. */
+/* Sheets, menus, PiP, and the launcher are the highest plane. */
 .sheet,
 .pop-menu,
-.launcher {
+.launcher,
+.pip-panel,
+.pip-bubble {
     background: var(--sheet);
 }
 
@@ -1583,7 +1585,8 @@ a.list-item {
 /* A lighter plane needs stronger quiet text for the same 4.5:1. */
 .sheet,
 .pop-menu,
-.launcher {
+.launcher,
+.pip-panel {
     --muted: color-mix(in oklab, var(--body) min(100%, var(--mute) + 12%), var(--sheet));
     --faint: color-mix(in oklab, var(--body) min(100%, var(--mute) + 7%), var(--sheet));
 }

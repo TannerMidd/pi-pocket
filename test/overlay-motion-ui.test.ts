@@ -86,13 +86,17 @@ beforeEach(async () => {
     await page.evaluate(`
         const { closeSheet, store } = await import("/store.js");
         const { dismiss } = await import("/notices.js");
+        const { closePip } = await import("/pip.js");
+        const { closeAssistant } = await import("/assistant-mode.js");
         store.set({ launcher: false });
         closeSheet();
+        closePip();
+        closeAssistant();
         for (const notice of [...store.state.notices]) dismiss(notice.id);
         getSelection()?.removeAllRanges();
     `);
     await ready(
-        `!document.querySelector(".sheet-host, .launcher-overlay, .notices, .context-menu, .quote-reply-button")`,
+        `!document.querySelector(".sheet-host, .launcher-overlay, .notices, .context-menu, .quote-reply-button, .pip-panel, .assistant-overlay")`,
     );
 });
 
@@ -356,6 +360,8 @@ test(
                     detailsTransitions: boolean;
                     leavingInert: boolean;
                     instantUnmount: boolean;
+                    assistantTransitions: boolean;
+                    pipFluidAnim: boolean;
                 }>(
                     `const sheetAnim = getComputedStyle(document.querySelector(".sheet")).animationName !== "none";
                     const detailsTransitions =
@@ -363,13 +369,32 @@ test(
                             .transitionDuration !== "0s";
                     (await import("/store.js")).closeSheet();
                     await new Promise((r) => requestAnimationFrame(r));
+                    const leavingInert = Boolean(document.querySelector(".sheet-host.leaving[inert]"));
+                    const instantUnmount = !document.querySelector(".sheet-host");
+                    const { openAssistant, closeAssistant } = await import("/assistant-mode.js");
+                    const { openPip, closePip } = await import("/pip.js");
+                    openAssistant();
+                    await new Promise((r) => requestAnimationFrame(r));
+                    const assistantTransitions =
+                        parseFloat(getComputedStyle(document.querySelector(".assistant-overlay")).transitionDuration) >= 0.3 &&
+                        getComputedStyle(document.querySelector(".layout > .pane")).transform !== "none";
+                    closeAssistant();
+                    await new Promise((r) => setTimeout(r, 260));
+                    openPip();
+                    await new Promise((r) => requestAnimationFrame(r));
+                    const pipFluidAnim =
+                        getComputedStyle(document.querySelector(".pip-panel")).animationName.includes("fluid-float-in");
+                    closePip();
+                    await new Promise((r) => setTimeout(r, 220));
                     return JSON.stringify({
                         osReduce: matchMedia("(prefers-reduced-motion: reduce)").matches,
                         motion: document.documentElement.dataset.motion ?? null,
                         sheetAnim,
                         detailsTransitions,
-                        leavingInert: Boolean(document.querySelector(".sheet-host.leaving[inert]")),
-                        instantUnmount: !document.querySelector(".sheet-host"),
+                        leavingInert,
+                        instantUnmount,
+                        assistantTransitions,
+                        pipFluidAnim,
                     });`,
                     reducedPage,
                 );
@@ -382,6 +407,8 @@ test(
                 detailsTransitions: false,
                 leavingInert: false,
                 instantUnmount: true,
+                assistantTransitions: false,
+                pipFluidAnim: false,
             });
             assert.deepEqual(await probe("fluid"), {
                 osReduce: true,
@@ -390,6 +417,8 @@ test(
                 detailsTransitions: true,
                 leavingInert: true,
                 instantUnmount: false,
+                assistantTransitions: true,
+                pipFluidAnim: true,
             });
         } finally {
             await osReducedBrowsers.closeAll({ final: true });
@@ -871,6 +900,124 @@ test(
                 guardFocusBack: true,
                 guardReopened: true,
                 reducedAnimated: false,
+            },
+        );
+    },
+);
+
+test(
+    "PiP and Assistant mode: Fluid/mobile polish, code-safe links, focus, and rapid reversals",
+    real,
+    async () => {
+        await page.setViewport(DESKTOP);
+        await setMotion("fluid");
+
+        // 1. Desktop PiP: Fluid entrance, pip-out exit with inert, rapid reopen focus, and code-safe linkPipSessions.
+        assert.deepEqual(
+            await inPage<{
+                inAnim: string;
+                outAnim: string;
+                leavingInert: boolean;
+                reopenedFocused: boolean;
+                codePreserved: boolean;
+                proseLinked: boolean;
+            }>(`
+                const { openPip, closePip, linkPipSessions } = await import("/pip.js");
+                openPip();
+                await new Promise((r) => requestAnimationFrame(r));
+                const panel = document.querySelector(".pip-panel");
+                const inAnim = getComputedStyle(panel).animationName;
+                closePip();
+                await new Promise((r) => requestAnimationFrame(r));
+                const leaving = document.querySelector(".pip-panel.leaving");
+                const outAnim = leaving ? getComputedStyle(leaving).animationName : "";
+                const leavingInert = Boolean(leaving?.hasAttribute("inert"));
+                openPip();
+                await new Promise((r) => requestAnimationFrame(r));
+                const reopenedFocused = document.activeElement?.matches?.(".pip-composer textarea") ?? false;
+                const linked = linkPipSessions("Check \`/s/1\` and bare /s/1");
+                closePip();
+                return JSON.stringify({
+                    inAnim,
+                    outAnim,
+                    leavingInert,
+                    reopenedFocused,
+                    codePreserved: linked.includes("\`/s/1\`"),
+                    proseLinked: linked.includes("](/s/1)"),
+                });
+            `),
+            {
+                inAnim: "fluid-fade, fluid-float-in",
+                outAnim: "pip-out",
+                leavingInert: true,
+                reopenedFocused: true,
+                codePreserved: true,
+                proseLinked: true,
+            },
+        );
+        await ready(`!document.querySelector(".pip-panel")`);
+
+        // 2. Mobile PiP sheet: no focus outline on dialog shell, frosted Fluid scrim, and drag animation handoff.
+        await page.setViewport(PHONE);
+        await page.evaluate(`(await import("/pip.js")).openPip()`);
+        await ready(`!!document.querySelector(".pip-panel .pip-welcome")`);
+        assert.deepEqual(
+            await inPage<{
+                shellOutline: string;
+                scrimBlur: string;
+                dragCancelsAnim: boolean;
+            }>(`
+                const panel = document.querySelector(".pip-panel");
+                panel.focus();
+                const shellOutline = getComputedStyle(panel).outlineStyle;
+                const scrimBlur = getComputedStyle(document.querySelector(".pip-scrim")).backdropFilter;
+                panel.dataset.dragged = "";
+                const dragCancelsAnim = getComputedStyle(panel).animationName === "none";
+                delete panel.dataset.dragged;
+                return JSON.stringify({ shellOutline, scrimBlur, dragCancelsAnim });
+            `),
+            { shellOutline: "none", scrimBlur: "blur(3px)", dragCancelsAnim: true },
+        );
+        await page.evaluate(`(await import("/pip.js")).closePip()`);
+        await ready(`!document.querySelector(".pip-panel")`);
+
+        // 3. Assistant mode: pointer hold clears ready focus ring, leaving overlay is inert, rapid reopen clears closing timer.
+        await page.setViewport(DESKTOP);
+        assert.deepEqual(
+            await inPage<{
+                pointerClearsRing: boolean;
+                leavingInert: boolean;
+                reopenedState: string | null;
+                stillOpenAfterTimer: string | null;
+            }>(`
+                const { setDictations } = await import("/voice.js");
+                const { openAssistant, closeAssistant } = await import("/assistant-mode.js");
+                setDictations(() => [{
+                    label: "Synth",
+                    recognition: () => ({ start() {}, stop() {}, abort() {} }),
+                }]);
+                openAssistant();
+                await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+                const hold = document.querySelector(".assistant-hold");
+                hold.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, button: 0, pointerId: 1 }));
+                const pointerClearsRing = document.activeElement !== hold;
+                closeAssistant();
+                await new Promise((r) => requestAnimationFrame(r));
+                const leavingInert = Boolean(document.querySelector(".assistant-overlay.leaving[inert]"));
+                openAssistant();
+                await new Promise((r) => requestAnimationFrame(r));
+                const reopenedState = document.documentElement.dataset.assistant ?? null;
+                await new Promise((r) => setTimeout(r, 480));
+                const stillOpenAfterTimer = document.documentElement.dataset.assistant ?? null;
+                closeAssistant();
+                setDictations(() => []);
+                return JSON.stringify({ pointerClearsRing, leavingInert, reopenedState, stillOpenAfterTimer });
+            `),
+            {
+                pointerClearsRing: true,
+                leavingInert: true,
+                reopenedState: "open",
+                stillOpenAfterTimer: "open",
             },
         );
     },

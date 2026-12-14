@@ -851,7 +851,10 @@ kbd {
     :root:not([data-motion="full"], [data-motion="fluid"]) .agents-dot.working,
     :root:not([data-motion="full"], [data-motion="fluid"]) .agents-dot.waiting,
     :root:not([data-motion="full"], [data-motion="fluid"]) .jump-dot.pulse,
-    :root:not([data-motion="full"], [data-motion="fluid"]) .session-placeholder span {
+    :root:not([data-motion="full"], [data-motion="fluid"]) .session-placeholder span,
+    :root:not([data-motion="full"], [data-motion="fluid"]) .pip-mark.working .icon,
+    :root:not([data-motion="full"], [data-motion="fluid"]) .pip-bubble.busy .icon,
+    :root:not([data-motion="full"], [data-motion="fluid"]) .rail-pip.lit .icon {
         animation: none !important;
     }
 }
@@ -24687,22 +24690,31 @@ button.ft-row:active {
     box-shadow: var(--pop);
     font: 14.5px/1.6 var(--sans);
     transform-origin: bottom right;
-    animation: pip-in 0.32s var(--ease-out);
+    transition: border-color var(--t-hover) var(--ease-out);
+    animation: pip-in 260ms var(--ease-out);
 }
 
 @keyframes pip-in {
     from {
         opacity: 0;
-        transform: scale(0.92);
+        transform: translateY(8px) scale(0.95);
     }
 }
 
+@keyframes pip-out {
+    to {
+        opacity: 0;
+        transform: translateY(6px) scale(0.96);
+    }
+}
+
+.pip-panel:focus,
 .pip-panel:focus-visible {
-    outline-offset: -3px;
+    outline: none;
 }
 
 .pip-panel.leaving {
-    animation: pop-out var(--t-out) linear forwards;
+    animation: pip-out var(--t-out) var(--ease-exit) forwards;
 }
 
 .pip-resize {
@@ -24762,6 +24774,9 @@ button.ft-row:active {
         border-width: 2px 0 0 2px;
         border-radius: var(--r-float) 0 0;
         opacity: 0;
+        transition:
+            opacity var(--t-hover) var(--ease-out),
+            border-color var(--t-hover) var(--ease-out);
     }
 }
 
@@ -24808,7 +24823,13 @@ button.ft-row:active {
 
 .pip-fresh-ask {
     flex: none;
-    padding: 8px 12px;
+}
+
+.pip-fresh-ask .models-confirm {
+    margin: 8px 12px;
+}
+
+.pip-fresh-ask:has(.inline-collapse:not(.leaving)) {
     border-bottom: 1px solid var(--hair);
 }
 
@@ -24850,11 +24871,14 @@ button.ft-row:active {
 
 .pip-head .pip-model {
     display: flex;
+    align-items: center;
     gap: 4px;
-    width: 100%;
+    width: fit-content;
+    max-width: 100%;
     min-width: 0;
     height: 22px;
-    padding: 0;
+    padding: 0 5px;
+    margin-inline: -5px;
     position: relative;
     border: 0;
     border-radius: var(--r-tag);
@@ -24863,6 +24887,9 @@ button.ft-row:active {
     color: var(--body);
     text-align: left;
     white-space: nowrap;
+    transition:
+        color var(--t-hover) var(--ease-out),
+        background-color var(--t-hover) var(--ease-out);
 }
 
 .pip-head .pip-model:disabled {
@@ -24877,6 +24904,7 @@ button.ft-row:active {
 @media (hover: hover) {
     .pip-head .pip-model:not(:disabled):hover:where(:not([data-touch-hover])) {
         color: var(--accent);
+        background: var(--hover);
     }
 }
 
@@ -24940,6 +24968,15 @@ button.ft-row:active {
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+    transition: color var(--t-fade) var(--ease-out);
+}
+
+.pip-status[data-tone="busy"] {
+    color: var(--accent);
+}
+
+.pip-status[data-tone="warn"] {
+    color: var(--warn);
 }
 
 /* How full PiP's context is, as a session's status line shows it. */
@@ -24965,6 +25002,7 @@ button.ft-row:active {
     height: 30px;
     border-radius: 50%;
     background: var(--accent-soft);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 24%, transparent);
     color: var(--accent);
 }
 
@@ -25081,19 +25119,24 @@ button.ft-row:active {
     border: 1px solid var(--hair);
     border-radius: var(--r-window);
     color: var(--body);
+    transition:
+        border-color var(--t-hover) var(--ease-out),
+        background-color var(--t-hover) var(--ease-out);
 }
 
 .pip-report-head {
     display: flex;
     align-items: center;
     gap: 7px;
-    width: 100%;
+    width: calc(100% + 12px);
     min-height: 28px;
-    margin-bottom: 6px;
+    padding: 4px 6px;
+    margin: -4px -6px 6px;
     border-radius: var(--r-row);
     color: var(--accent);
     font-size: 13px;
     font-weight: 500;
+    transition: background-color var(--t-hover) var(--ease-out);
 }
 
 .pip-report-head span {
@@ -25170,14 +25213,6 @@ button.ft-row:active {
     color: var(--warn);
 }
 
-.pip-report:not(.open) .pip-report-outcome {
-    display: none;
-}
-
-.pip-report:not(.open) .pip-report-data {
-    display: none;
-}
-
 .pip-report:not(.open) .pip-report-text {
     display: -webkit-box;
     -webkit-line-clamp: 3;
@@ -25197,6 +25232,7 @@ button.ft-row:active {
     margin: 0;
     font-size: 17px;
     font-weight: 600;
+    letter-spacing: -0.015em;
     color: var(--text);
 }
 
@@ -25224,9 +25260,14 @@ button.ft-row:active {
     padding: 8px 12px;
     border: 1px solid var(--hair-2);
     border-radius: var(--r-card);
+    background: var(--card);
     color: var(--text);
     font-size: 13px;
     text-align: left;
+    transition:
+        border-color var(--t-hover) var(--ease-out),
+        background-color var(--t-hover) var(--ease-out),
+        transform var(--t-hover) var(--ease-out);
 }
 
 .pip-chip:disabled {
@@ -25502,6 +25543,9 @@ button.ft-row:active {
     border: 1px solid var(--hair-2);
     border-radius: calc(var(--r-float) + 4px);
     background: var(--card);
+    transition:
+        border-color var(--t-hover) var(--ease-out),
+        box-shadow var(--t-hover) var(--ease-out);
 }
 
 .pip-composer:focus-within {
@@ -25535,6 +25579,10 @@ button.ft-row:active {
 .pip-composer .pip-send {
     background-color: var(--card-2);
     color: var(--faint);
+    transition:
+        background-color var(--t-hover) var(--ease-out),
+        color var(--t-hover) var(--ease-out),
+        opacity var(--t-hover) var(--ease-out);
 }
 
 /* iOS zooms into a text field smaller than 16px as it takes focus: PiP's box keeps the app's touch size. */
@@ -25593,8 +25641,9 @@ button.ft-row:active {
     user-select: none;
     -webkit-user-select: none;
     -webkit-touch-callout: none;
-    animation: pip-in 0.32s var(--ease-out);
+    animation: pip-in 260ms var(--ease-out);
     transition:
+        bottom var(--t-fade) var(--ease-out),
         transform var(--t-hover) var(--ease-out),
         background-color var(--t-hover) var(--ease-out),
         border-color var(--t-hover) var(--ease-out);
@@ -25607,7 +25656,7 @@ button.ft-row:active {
 }
 
 .pip-bubble.leaving {
-    animation: popout var(--t-out) linear forwards;
+    animation: popout var(--t-out) var(--ease-exit) forwards;
 }
 
 .pip-dot {
@@ -27788,6 +27837,7 @@ pre.gallery-code {
     .overlay:not(.pop-overlay),
 :root[data-motion="fluid"] .overlay:not(.pop-overlay):not(.sheet-host *),
 :root[data-motion="fluid"] .launcher-overlay,
+:root[data-motion="fluid"] .pip-scrim,
 :root[data-motion="fluid"] .ext-dialog-scrim {
     -webkit-backdrop-filter: blur(3px);
     backdrop-filter: blur(3px);
@@ -27803,6 +27853,7 @@ pre.gallery-code {
     .overlay:not(.pop-overlay),
 :root[data-motion="fluid"] .leaving .overlay:not(.pop-overlay):not(.sheet-host *),
 :root[data-motion="fluid"] .leaving.launcher-overlay,
+:root[data-motion="fluid"] .pip-scrim.leaving,
 :root[data-motion="fluid"] .ext-dialog-scrim.leaving {
     animation: fluid-fade-out var(--t-exit) var(--ease-exit) forwards;
 }
@@ -28022,12 +28073,64 @@ pre.gallery-code {
     animation: fluid-pop-down-out 130ms var(--ease-exit) forwards;
 }
 
+/* PiP floating panel and bubble in Fluid: corner spring on desktop, edge glide on phones, crisp exits. */
+:root[data-motion="fluid"] .pip-panel {
+    animation:
+        fluid-fade var(--t-fade) var(--ease-glide),
+        fluid-float-in var(--t-spring) var(--ease-spring);
+}
+
+:root[data-motion="fluid"] .pip-panel.leaving {
+    animation: pip-out var(--t-exit) var(--ease-exit) forwards;
+}
+
+:root[data-motion="fluid"] .pip-bubble {
+    animation:
+        fluid-fade var(--t-fade) var(--ease-glide),
+        fluid-float-in var(--t-spring) var(--ease-spring);
+}
+
+:root[data-motion="fluid"] .pip-bubble.leaving {
+    animation: fluid-float-out var(--t-exit) var(--ease-exit) forwards;
+}
+
+:root[data-motion="fluid"] .pip-welcome .pip-chip {
+    animation: fluid-sheet-rise 240ms var(--ease-glide) backwards;
+}
+
+:root[data-motion="fluid"] .pip-welcome .pip-chip:nth-child(2) {
+    animation-delay: 16ms;
+}
+
+:root[data-motion="fluid"] .pip-welcome .pip-chip:nth-child(3) {
+    animation-delay: 32ms;
+}
+
+:root[data-motion="fluid"] .pip-welcome .pip-chip:nth-child(4) {
+    animation-delay: 48ms;
+}
+
+:root[data-motion="fluid"] .pip-welcome .pip-chip:nth-child(5) {
+    animation-delay: 64ms;
+}
+
+@media (max-width: 699px) {
+    :root[data-motion="fluid"] .pip-panel {
+        animation: sheet-up var(--t-glide) var(--ease-glide);
+    }
+
+    :root[data-motion="fluid"] .pip-panel.leaving {
+        animation: sheet-down 190ms var(--ease-exit) forwards;
+    }
+}
+
 /* Hand off immediately when a touch drag grabs an entering surface so inline transform leads on frame 1. */
 :root
     .sheet-host:not(.leaving)
     .overlay
     > :is(.sheet, .pop-menu)[data-dragged]:not([data-state="closing"]),
 :root .launcher-overlay:not(.leaving) > .launcher[data-dragged]:not([data-state="closing"]),
+:root .pip-panel[data-dragged]:not([data-state="closing"]),
 :root .notice[data-dragged]:not(.leaving) {
     animation: none;
 }
@@ -28122,7 +28225,7 @@ pre.gallery-code {
 }
 
 /* Send lights up: its arrow pops in on the spring. */
-:root[data-motion="fluid"] .send-button.ready .icon {
+:root[data-motion="fluid"] :is(.send-button, .pip-send).ready .icon {
     transition:
         transform var(--t-in) var(--ease-out),
         scale var(--t-spring) var(--ease-spring);
@@ -28137,7 +28240,7 @@ pre.gallery-code {
 }
 
 /* The message box: a soft ring of the accent grows around it while it has the focus. */
-:root[data-motion="fluid"] .composer {
+:root[data-motion="fluid"] :is(.composer, .pip-composer) {
     transition:
         border-color var(--t-border) var(--ease-glide),
         box-shadow var(--t-border) var(--ease-glide);
@@ -28147,6 +28250,10 @@ pre.gallery-code {
     box-shadow:
         var(--shadow),
         0 0 0 4px color-mix(in srgb, var(--accent) 9%, transparent);
+}
+
+:root[data-motion="fluid"] .pip-composer:focus-within {
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 12%, transparent);
 }
 
 @media (max-width: 959px) {
