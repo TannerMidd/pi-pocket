@@ -8444,7 +8444,7 @@ pre.diff .del {
     margin-top: 4px;
     padding: 0 3px;
     margin-right: -3px;
-    border-radius: var(--r-tag);
+    border-radius: var(--r-mark);
 }
 
 /* The room for the count, in the row's side where the age would be. */
