@@ -572,4 +572,29 @@ test("ManagedStorage rejects changed, malformed, missing, or unreadable live reg
     );
     assert.equal(existsSync(freshRoot), false);
     assert.equal(readFileSync(externalReg, "utf8"), unexpectedRaw);
+
+    const { base: capBase, dataDir: capData, storage: capStorage } = makeStorageDir(t, "pp-ms-c-");
+    const longPrefix = join(capBase, ...Array.from({ length: 12 }, () => "é".repeat(100)));
+    const tag = externalWorktreeRootName(capStorage.canonicalDataDir);
+    let added = 0;
+    let blockedRoot = "";
+
+    for (let i = 0; i < 35 && blockedRoot === ""; i++) {
+        const parent = join(longPrefix, `r${i}`);
+        const rootPath = join(parent, tag);
+
+        mkdirSync(parent, { recursive: true });
+
+        try {
+            capStorage.ensureExternalWorktreeRoot({ rootPath, kind: "override" });
+            added++;
+        } catch {
+            blockedRoot = rootPath;
+        }
+    }
+
+    assert.ok(blockedRoot !== "" && added > 0);
+    assert.equal(existsSync(blockedRoot), false);
+    assert.equal(capStorage.worktreeRootRegistry()?.roots.length, added);
+    assert.equal(new ManagedStorage(capData).worktreeRootRegistry()?.roots.length, added);
 });

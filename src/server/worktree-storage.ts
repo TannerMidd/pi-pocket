@@ -27,7 +27,7 @@ export const WORKTREE_ROOT_REGISTRY = "worktree-roots.json";
 
 export const MAX_MANAGED_WORKTREE_ROOTS = 64;
 export const WORKTREES_DISABLED_MESSAGE = "Creating new worktrees is disabled by the owner.";
-const MAX_REGISTRY_BYTES = 64 * 1024;
+export const MAX_REGISTRY_BYTES = 64 * 1024;
 const MAX_MARKER_BYTES = 4 * 1024;
 const MAX_INCLUDE_LINES = 2_000;
 
