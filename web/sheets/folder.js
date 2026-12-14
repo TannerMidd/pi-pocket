@@ -126,6 +126,8 @@ export function CwdSheet({ mode, fromList = false }) {
     const asked = useRef(0);
     // Letters typed in the list jump to the folder they start; they add up for a moment.
     const typed = useRef({ text: "", at: 0 });
+    // Event-time snapshot so keyboard shortcuts and Open never read stale opt-in or target state.
+    const live = useRef(null);
     const home = listing?.home ?? server?.home;
     const folder = listing?.path ?? null;
     const dirs = listing?.dirs ?? [];
@@ -153,9 +155,17 @@ export function CwdSheet({ mode, fromList = false }) {
                     return;
                 }
 
+                const nextSelected = touch ? null : select;
+                const nextTarget = nextSelected ?? result.path;
+
+                if (live.current && nextTarget !== live.current.target) {
+                    live.current.target = nextTarget;
+                    live.current.ready = false;
+                }
+
                 setListing(result);
                 setFailed(null);
-                setSelected(touch ? null : select);
+                setSelected(nextSelected);
                 setMissing(null);
                 setEditing(null);
                 setNaming(false);
@@ -226,13 +236,39 @@ export function CwdSheet({ mode, fromList = false }) {
         }
     };
 
+    const selectFolder = (next) => {
+        const nextTarget = next ?? folder;
+
+        if (live.current && nextTarget !== live.current.target) {
+            live.current.target = nextTarget;
+            live.current.ready = false;
+        }
+
+        setSelected(next);
+    };
+
+    const toggleWorktree = (checked) => {
+        if (live.current) {
+            live.current.worktree = checked;
+
+            if (checked) {
+                live.current.ready = false;
+            }
+        }
+
+        setWorktree(checked);
+    };
+
     /** Start the session in the folder Open names (or a favorite's), or move this one there. */
-    const use = async (path = target) => {
+    const use = async (path) => {
+        const current = live.current;
+        const chosen = path === undefined ? current.target : path;
+
         if (
-            path === null ||
+            chosen === null ||
             starting.current ||
-            (changing && path === view.agent?.cwd) ||
-            (!changing && worktree && (!worktreePreview.ready || path !== target))
+            (changing && chosen === store.state.view.agent?.cwd) ||
+            (!changing && current.worktree && (!current.ready || chosen !== current.target))
         ) {
             return;
         }
@@ -242,10 +278,12 @@ export function CwdSheet({ mode, fromList = false }) {
 
         try {
             if (changing) {
-                await actions.configure({ cwd: path });
+                await actions.configure({ cwd: chosen });
                 closeSheet();
             } else {
-                const created = await actions.createSession(path, { worktree });
+                const created = await actions.createSession(chosen, {
+                    worktree: current.worktree,
+                });
 
                 navigate(created.id);
 
@@ -260,6 +298,15 @@ export function CwdSheet({ mode, fromList = false }) {
             starting.current = false;
             setBusy(false);
         }
+    };
+
+    live.current = {
+        favorites,
+        worktree,
+        target,
+        ready: worktreePreview.ready,
+        load,
+        use,
     };
 
     const mayStar = canSteer() && !scoped();
@@ -287,16 +334,17 @@ export function CwdSheet({ mode, fromList = false }) {
 
     // Ctrl/⌘+1…9 starts a session in a favorite, while this is the New session picker on top. Caught before the
     // app's own keys; Alt+1…9 (sessions) has Alt, so it never gets here.
-    useEffect(() => {
+    useLayoutEffect(() => {
         if (changing) {
             return;
         }
 
         const shortcut = (event) => {
+            const current = live.current;
             const sheet = store.state.sheet;
             const mod = APPLE ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
             const digit = /^Digit([1-9])$/.exec(event.code);
-            const favorite = digit && favorites[Number(digit[1]) - 1];
+            const favorite = digit && current.favorites[Number(digit[1]) - 1];
 
             if (
                 !mod ||
@@ -315,10 +363,14 @@ export function CwdSheet({ mode, fromList = false }) {
             event.stopImmediatePropagation();
 
             if (!event.repeat) {
-                if (worktree && (favorite !== target || !worktreePreview.ready)) {
-                    load(favorite);
+                if (current.worktree) {
+                    if (favorite !== current.target) {
+                        current.load(favorite);
+                    } else if (current.ready) {
+                        current.use(favorite);
+                    }
                 } else {
-                    use(favorite);
+                    current.use(favorite);
                 }
             }
         };
@@ -326,7 +378,7 @@ export function CwdSheet({ mode, fromList = false }) {
         addEventListener("keydown", shortcut, true);
 
         return () => removeEventListener("keydown", shortcut, true);
-    }, [changing, favorites, worktree, target, worktreePreview.ready]);
+    }, [changing]);
 
     const toggleHidden = () => {
         const next = !hidden;
@@ -377,10 +429,10 @@ export function CwdSheet({ mode, fromList = false }) {
                           Math.min(dirs.length - 1, at + (event.key === "ArrowDown" ? 1 : -1)),
                       );
 
-            setSelected(dirs[next]?.path ?? null);
+            selectFolder(dirs[next]?.path ?? null);
         } else if (event.key === "Home" || event.key === "End") {
             event.preventDefault();
-            setSelected(dirs[event.key === "Home" ? 0 : dirs.length - 1]?.path ?? null);
+            selectFolder(dirs[event.key === "Home" ? 0 : dirs.length - 1]?.path ?? null);
         } else if (event.key === "Enter") {
             event.preventDefault();
 
@@ -407,7 +459,7 @@ export function CwdSheet({ mode, fromList = false }) {
             typed.current = { text, at: now };
 
             if (found) {
-                setSelected(found.path);
+                selectFolder(found.path);
             }
         }
     };
@@ -657,7 +709,7 @@ export function CwdSheet({ mode, fromList = false }) {
                             }
 
                             // The list keeps the keys: a click gives the row the focus, which the list's keys ignore.
-                            setSelected(dir.path);
+                            selectFolder(dir.path);
                             list.current?.focus({ preventScroll: true });
                         }}
                         onDblClick=${() => !touch && load(dir.path)}
@@ -714,7 +766,7 @@ export function CwdSheet({ mode, fromList = false }) {
                             type="checkbox"
                             checked=${worktree}
                             disabled=${!worktreesEnabled && !worktree}
-                            onChange=${(event) => setWorktree(event.currentTarget.checked)}
+                            onChange=${(event) => toggleWorktree(event.currentTarget.checked)}
                         />
                         Own git worktree${
                             !worktreesEnabled && !worktree
