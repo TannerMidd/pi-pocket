@@ -512,6 +512,7 @@ export class SessionCommands {
 
             if (meta !== undefined) {
                 delete meta.worktree;
+                delete meta.worktreeAutoRelease;
                 delete meta.worktreeReleaseHandoff;
                 meta.worktreeReleased = {
                     branch: meta.worktreeReleased?.branch ?? worktree.branch,
@@ -1226,6 +1227,7 @@ export class SessionCommands {
 
             if (meta !== undefined) {
                 delete meta.worktree;
+                delete meta.worktreeAutoRelease;
                 delete meta.worktreeReleaseHandoff;
                 meta.cwd = cwd;
             }

@@ -1235,6 +1235,8 @@ export class SessionCleanup {
 
             if (heir !== undefined && own !== undefined) {
                 heir[1].worktree = { ...own };
+                delete heir[1].worktreeAutoRelease;
+                delete heir[1].worktreeReleaseHandoff;
                 heirs.push({ id: Number(heir[0]), worktree: { ...own } });
             }
 
@@ -1318,6 +1320,8 @@ export class SessionCleanup {
         const by = app.config.userById(userId);
 
         for (const heir of heirs) {
+            this.autoWorktreeCleanup.cancelCompletionRelease(heir.id as unknown as ConversationId);
+
             if (by !== undefined) {
                 await app.collab
                     .activity(
@@ -1518,6 +1522,8 @@ export class SessionCleanup {
             }
 
             next[1].worktree = { ...tree };
+            delete next[1].worktreeAutoRelease;
+            delete next[1].worktreeReleaseHandoff;
             heir = Number(next[0]);
             const item = (await tx.doc(DeletedDoc)).items[String(id)];
 
@@ -1531,6 +1537,7 @@ export class SessionCleanup {
             return false;
         }
 
+        this.autoWorktreeCleanup.cancelCompletionRelease(heir as unknown as ConversationId);
         app.log(
             `Session ${String(id)} was removed; session ${String(heir)} works in its worktree and has it now`,
         );

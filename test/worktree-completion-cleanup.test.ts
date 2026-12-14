@@ -336,6 +336,15 @@ test("protects parent, ordinary, legacy, shared-folder, non-owner, disabled-at-c
     });
     await setArchived(app, disqualified.session, true);
 
+    const inheritedSrc = await createStandaloneWt("InheritedSrc");
+    const inheritedWorker = await startFinishedWorker(app, lead.id, "InheritedWorker", "inh-w-1");
+
+    await app.commands.removeWorktree(inheritedWorker.session, owner(app), false);
+    await app.commands.configure(inheritedWorker.session, owner(app), { cwd: inheritedSrc.path });
+    await setArchived(app, inheritedSrc.id, true);
+    await app.sessionCleanup.remove(owner(app).id, [Number(inheritedSrc.id)]);
+    await setArchived(app, inheritedWorker.session, true);
+
     await sleep(120);
 
     for (const keptPath of [
@@ -347,9 +356,14 @@ test("protects parent, ordinary, legacy, shared-folder, non-owner, disabled-at-c
         guestWorkerPath,
         createdWhileOffPath,
         disqPath,
+        inheritedSrc.path,
     ]) {
         assert.equal(existsSync(keptPath), true, `expected protected path to remain: ${keptPath}`);
     }
+
+    assert.equal(app.sessionMeta(inheritedWorker.session)?.worktree?.path, inheritedSrc.path);
+    assert.equal(app.sessionMeta(inheritedWorker.session)?.worktreeAutoRelease, undefined);
+    assert.equal(app.sessionMeta(inheritedWorker.session)?.worktreeReleased, undefined);
 });
 
 test("skips dirty, ignored, shared, and final-barrier unarchived/disabled worktrees without removing them", async (t) => {
