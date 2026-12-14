@@ -650,7 +650,7 @@ export function CwdSheet({ mode, fromList = false }) {
         <div class="fp-foot">
             <div class="fp-target" title=${target ? shortPath(target, home) : ""}>
                 <span class="muted">Folder:</span>
-                <span class="mono">${target ? shortPath(target, home) : "…"}</span>
+                <span class="mono"><bdi>${target ? shortPath(target, home) : "…"}</bdi></span>
                 ${
                     mayStar &&
                     target !== null &&

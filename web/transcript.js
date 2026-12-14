@@ -5,11 +5,13 @@ import { agyViewer } from "./agy-links.js";
 import { isAssistantOpen } from "./assistant-state.js";
 import { routeSliding } from "./back.js";
 import { markdownRevision } from "./markdown-ext.js";
+import { nameOf } from "./sheets/paths.js";
 import { slotKey } from "./slots.js";
 import { cardWaiting } from "./surfaces-model.js";
 import {
     actions,
     attempt,
+    canSteer,
     collab,
     isRow,
     loadEarlier,
@@ -21,7 +23,7 @@ import {
 } from "./store.js";
 import { motionLevel, prefs } from "./theme.js";
 import { itemsOf, rowsBefore, says, STOPPED } from "./turns.js";
-import { Boot, html, Icon, Spinner, usePresence } from "./ui.js";
+import { Boot, html, Icon, shortPath, Spinner, usePresence } from "./ui.js";
 import { agentsKey, COARSE, Memo, settle } from "./transcript-shared.js";
 import { ApprovalCard, pendingLabel } from "./transcript-approvals.js";
 import {
@@ -35,6 +37,25 @@ import {
 import { EntryView, PENDING_MS, PendingShells, Reply, TurnRecovery } from "./transcript-entries.js";
 import { LiveLine, runStart } from "./transcript-live.js";
 export { LESSON_CARDS } from "./transcript-activity.js";
+
+function EmptyHint({ view }) {
+    const { conversation, agent } = view;
+    const path = shortPath(agent?.cwd ?? conversation.cwd, store.state.server?.home);
+
+    return html`<div class="empty hint">
+        <div class="pi" aria-hidden="true">π</div>
+        ${
+            conversation.kind !== "session" || !path
+                ? html`<p>No messages yet.</p>`
+                : html`<h2>Session in <bdi>${nameOf(path)}</bdi></h2>
+                    ${
+                        store.state.me &&
+                        canSteer() &&
+                        html`<p class="file-hint">Type <strong>@</strong> to mention a file or folder.</p>`
+                    }`
+        }
+    </div>`;
+}
 
 const HISTORY_PAGE = 400;
 
@@ -1889,21 +1910,7 @@ export function Transcript({ jumpSlot }) {
                           conversationId=${conversation.id}
                       />`
             }
-            ${
-                entries.length === 0 &&
-                !view.live.busy &&
-                html`<div class="empty hint">
-                    <div class="pi" aria-hidden="true">π</div>
-                    ${
-                        conversation.kind === "subagent"
-                            ? html`<p>No messages yet.</p>`
-                            : html`
-                        <h2>What should we work on?</h2>
-                        <p>Pi works in this session’s folder.</p>
-                    `
-                    }
-                </div>`
-            }
+            ${entries.length === 0 && !view.live.busy && html`<${EmptyHint} view=${view} />`}
             <${Items}
                 items=${items}
                 results=${results}
