@@ -1362,26 +1362,30 @@ function ReviewFile({
 }
 
 /** The first line below the sticky file header, without walking the files or their rows. */
-function reviewLine(box) {
+function reviewLine(review, box) {
     const x = box.left + box.width * 0.75;
-    const head = document.elementFromPoint(x, box.top + 8)?.closest(".dr-file .dv-head");
+    const head = document.elementFromPoint(x, box.top + 8)?.closest(".dv-head");
+    const section = head?.closest(".dr-file");
 
-    if (!head) {
+    if (!section || !review.contains(section)) {
         return null;
     }
 
     const edge = head.getBoundingClientRect().bottom;
-    const row = document.elementFromPoint(x, edge + 6)?.closest(".dv-row");
-    const section = head.closest(".dr-file");
+    const row = document.elementFromPoint(x, edge + 6)?.closest("tr.dv-row");
 
     if (!row || !section.contains(row)) {
         return null;
     }
 
     // Split pairs become two rows. Prefer the new line, or the old one for a deletion.
-    const current = row.querySelector(".dv-n:not(:first-child)").dataset.n;
+    const current = row.querySelector(":scope > .dv-n:not(:first-child)")?.dataset.n;
     const side = current ? ":not(:first-child)" : ":first-child";
-    const number = current || row.firstElementChild.dataset.n;
+    const number = current || row.firstElementChild?.dataset.n;
+
+    if (!number) {
+        return null;
+    }
 
     return {
         path: section.dataset.path,
@@ -1390,14 +1394,14 @@ function reviewLine(box) {
     };
 }
 
-function restoreLine(box, section, line) {
+function restoreLine(box, top, section, line) {
     const row = section.querySelector(line.selector)?.closest("tr");
 
     if (!row) {
         return false;
     }
 
-    const edge = box.getBoundingClientRect().top + section.querySelector(".dv-head").offsetHeight;
+    const edge = top + section.querySelector(".dv-head").offsetHeight;
     const offset = line.offset + row.offsetHeight > 6 ? line.offset : 0;
 
     box.scrollTop += row.getBoundingClientRect().top - edge - offset;
@@ -1601,7 +1605,7 @@ export function DiffReview({ active = true, autoFocus = false, covering = false 
             (each) => each.getBoundingClientRect().bottom > top + 48,
         );
 
-    const pastTools = (bounds) => tools.current?.getBoundingClientRect().bottom <= bounds.top;
+    const pastTools = (top) => tools.current?.getBoundingClientRect().bottom <= top;
 
     // Focusing Filter can scroll it into view before even the focus event. Keep the last
     // reading position. A resize can itself scroll the pane before useWidth catches up.
@@ -1617,8 +1621,8 @@ export function DiffReview({ active = true, autoFocus = false, covering = false 
 
             const bounds = box.getBoundingClientRect();
 
-            if (pastTools(bounds)) {
-                last.current = { top, row: reviewLine(bounds) };
+            if (pastTools(bounds.top)) {
+                last.current = { top, row: reviewLine(ref.current, bounds) };
             }
         };
 
@@ -1635,12 +1639,9 @@ export function DiffReview({ active = true, autoFocus = false, covering = false 
         }
 
         const box = pane();
+        const top = box.getBoundingClientRect().top;
 
-        if (
-            box.scrollTop &&
-            pastTools(box.getBoundingClientRect()) &&
-            restoreLine(box, section, row)
-        ) {
+        if (box.scrollTop && pastTools(top) && restoreLine(box, top, section, row)) {
             // Do not sample our own scroll through the resize veil.
             last.current.top = box.scrollTop;
         }
@@ -1681,19 +1682,26 @@ export function DiffReview({ active = true, autoFocus = false, covering = false 
         }
 
         const box = pane();
+        const top = box.getBoundingClientRect().top;
         const section = sectionFor(path);
 
-        if (row && restoreLine(box, section, row)) {
+        if (row && restoreLine(box, top, section, row)) {
             last.current = { top: box.scrollTop, row };
         } else {
-            box.scrollTop +=
-                section.getBoundingClientRect().top - box.getBoundingClientRect().top - offset;
+            box.scrollTop += section.getBoundingClientRect().top - top - offset;
         }
 
         if (box.scrollTop > 0 && tools.current?.contains(document.activeElement)) {
             ref.current.focus({ preventScroll: true });
         }
     }, [filter, onlyPi]);
+
+    // During smooth scrolling a second press must advance from the chosen file once visible.
+    const currentPath = () => {
+        const box = current && sectionFor(current)?.getBoundingClientRect();
+
+        return box && box.bottom > 0 && box.top < innerHeight ? current : atTop()?.dataset.path;
+    };
 
     const onKey = (event) => {
         if (
@@ -1706,13 +1714,6 @@ export function DiffReview({ active = true, autoFocus = false, covering = false 
             return;
         }
 
-        const sections = [...(ref.current?.querySelectorAll(".dr-file") ?? [])];
-        // The file last gone to, while it is on screen; otherwise the one at the top. A smooth scroll still on its
-        // way would otherwise make a second press go to the same file.
-        const chosen = sections.find((each) => each.dataset.path === current);
-        const box = chosen?.getBoundingClientRect();
-        const here = box && box.bottom > 0 && box.top < innerHeight ? chosen : atTop();
-        const index = sections.indexOf(here);
         const key = event.key;
 
         if (event.target.matches(".dv-go") && (key === "ArrowUp" || key === "ArrowDown")) {
@@ -1730,13 +1731,13 @@ export function DiffReview({ active = true, autoFocus = false, covering = false 
                 next.focus();
             }
         } else if (key === "j" || key === "k") {
+            const path = currentPath();
+            const index = files.findIndex((file) => file.path === path);
             const next =
-                sections[
-                    Math.max(0, Math.min(sections.length - 1, index + (key === "j" ? 1 : -1)))
-                ];
+                files[Math.max(0, Math.min(files.length - 1, index + (key === "j" ? 1 : -1)))];
 
             if (next) {
-                scrollTo(next.dataset.path);
+                scrollTo(next.path);
             }
         } else if (key === "n" || key === "p") {
             // Land just below each file's sticky header, even when the controls wrap onto another row.
@@ -1760,8 +1761,12 @@ export function DiffReview({ active = true, autoFocus = false, covering = false 
                 choose(target.closest(".dr-file").dataset.path);
                 scroller.scrollBy({ top: distance(target), behavior: behavior() });
             }
-        } else if (key === "v" && here) {
-            const path = here.dataset.path;
+        } else if (key === "v") {
+            const path = currentPath();
+
+            if (!path) {
+                return;
+            }
 
             setViewed(path, isViewed({ path }) ? undefined : (prints.current[path] ?? "?"));
         } else if (key === "s") {
