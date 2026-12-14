@@ -285,9 +285,9 @@
 
 .places-rail.desktop-rail {
     --rail-gutter: 4px;
-    --rail-place-height: 56px;
-    gap: calc(12px * var(--space-y));
-    padding-top: calc(env(safe-area-inset-top) + 10px);
+    --rail-place-height: 48px;
+    gap: calc(6px * var(--space-y));
+    padding-top: calc(env(safe-area-inset-top) + 5px);
 }
 
 /* A short folded rail needs room for the numbered sessions as well as Account. */
@@ -309,13 +309,13 @@
     height: 44px;
     margin-bottom: 0;
     color: var(--brand);
-    font-size: 26px;
+    font-size: 22px;
 }
 
 .rail-brand > span {
-    width: 38px;
-    height: 38px;
-    border-radius: 13px;
+    width: 31px;
+    height: 31px;
+    border-radius: 8px;
     background: var(--accent-fill);
     color: var(--accent-ink);
     box-shadow: inset 0 1px 0 var(--lip);
@@ -329,7 +329,13 @@
 .places-rail.desktop-rail .rail-place {
     min-height: var(--rail-place-height);
     font-size: 11px;
-    gap: 4px;
+    gap: 2px;
+    border-radius: 7px;
+}
+
+.places-rail.desktop-rail .rail-place > .icon {
+    width: 19px;
+    height: 19px;
 }
 
 .places-rail .rail-place > .icon {
@@ -361,6 +367,7 @@
     left: var(--rail-gutter);
     width: calc(100% - 2 * var(--rail-gutter));
     height: var(--place-length);
+    border-radius: 7px;
 }
 
 .places-rail > .rail-place.on {
@@ -466,11 +473,12 @@
 
 /* Align the rail brand and Sessions heading with the conversation title. */
 .sidebar .sessions {
-    padding-top: calc(env(safe-area-inset-top) + 14px);
+    padding-top: calc(env(safe-area-inset-top) + 10px);
+    padding-inline: 8px;
 }
 
 .sessions-head {
-    height: 38px;
+    height: 34px;
     gap: 8px;
     padding-left: 4px;
 }
@@ -480,7 +488,7 @@
 }
 
 .sessions-name {
-    font-size: var(--text-3xl, 21px);
+    font-size: var(--text-3xl, 19px);
     font-weight: 700;
     letter-spacing: -0.035em;
     line-height: 1.2;
@@ -494,11 +502,11 @@
 
 @container sessions (min-width: 260px) {
     .sessions-count:not(.offline):not(:empty) {
-        min-width: 23px;
-        padding: 3px 7px;
+        min-width: 19px;
+        padding: 1px 5px;
         text-align: center;
         background: var(--hover);
-        border-radius: 20px;
+        border-radius: 5px;
     }
 
     .sessions-summary {
@@ -531,10 +539,10 @@
 }
 
 .new-button {
-    height: 36px;
-    padding: 0 14px 0 11px;
-    border-radius: 12px;
-    font-size: 13.5px;
+    height: 32px;
+    padding: 0 10px 0 8px;
+    border-radius: 7px;
+    font-size: 13px;
     font-weight: 650;
     box-shadow: inset 0 1px 0 var(--lip);
 }
@@ -554,9 +562,9 @@
 }
 
 .sessions .search {
-    margin-top: 12px;
+    margin-top: 9px;
     background: color-mix(in oklab, var(--card-2) 72%, var(--panel));
-    border-radius: 12px;
+    border-radius: 7px;
     box-shadow: inset 0 1px var(--lip);
 }
 
@@ -565,18 +573,8 @@
     box-shadow: inset 0 0 0 1px var(--hair-2);
 }
 
-@container sessions (min-width: 278px) {
-    .sidebar .search {
-        min-height: 40px;
-        margin-top: 16px;
-        padding-left: 12px;
-    }
-
-    .sidebar .search > .icon,
-    .sidebar .new-button .icon {
-        width: 16px;
-        height: 16px;
-    }
+.sidebar .sessions .search {
+    padding-left: 9px;
 }
 
 @media (hover: hover) {
@@ -606,14 +604,14 @@
 }
 
 .session-tabs {
-    margin-top: 9px;
-    padding: 3px;
-    border-radius: 13px;
+    margin-top: 6px;
+    padding: 2px;
+    border-radius: 7px;
     background: var(--field);
 }
 
 .session-tabs .slide-x {
-    border-radius: 10px;
+    border-radius: 5px;
     background: var(--raised);
     box-shadow:
         inset 0 1px 0 var(--lip),
@@ -629,7 +627,7 @@
 }
 
 .session-tabs button {
-    border-radius: 10px;
+    border-radius: 5px;
     font-size: 13px;
     font-weight: 500;
 }
@@ -645,10 +643,11 @@
         height: 40px;
     }
     .home-list .sessions-name {
-        font-size: 29px;
+        font-size: 26px;
     }
     .home-list .new-button {
         height: 44px;
+        padding-inline: 12px;
         font-size: 14px;
     }
     .home-list .sessions .search {
@@ -686,7 +685,7 @@
 }
 
 /* The session index shortcuts share one line where they fit. Search keeps its full hint. */
-@container sessions (min-width: 278px) {
+@container sessions (min-width: 240px) {
     .family-routes.index-shortcuts {
         display: flex;
         flex-wrap: wrap;
@@ -707,7 +706,7 @@
     }
 }
 
-@container sessions (min-width: 278px) and (max-width: 329px) {
+@container sessions (min-width: 240px) and (max-width: 329px) {
     .index-shortcuts .family-index-link .icon:first-child {
         display: none;
     }
@@ -734,6 +733,15 @@
 @media (pointer: fine) {
     .family-index-link {
         min-height: 36px;
+    }
+
+    .sidebar .index-shortcuts .family-index-link {
+        min-height: 30px;
+    }
+
+    .sidebar .group-head {
+        min-height: 32px;
+        padding: 8px 6px 4px;
     }
 }
 
@@ -793,17 +801,15 @@
 
 .session {
     grid-template-columns: 14px minmax(0, 1fr) auto;
-    gap: 0 9px;
-    padding-left: 9px;
-    border-radius: 11px;
+    gap: 0 7px;
+    padding-left: 7px;
+    border-radius: 6px;
     transition-property: background-color, border-color;
 }
 
 .session-mark {
     width: 14px;
     height: 14px;
-    border-radius: 11px;
-    transition: background-color var(--t-fade) var(--ease-out);
 }
 
 .session-title {
@@ -844,42 +850,22 @@
         :root[data-density="comfortable"]
             .sessions:not(.family-explorer)
             .session-row:not(.with-chips, .needs-you, .lead-row) {
-            --row-line: 56px;
+            --row-line: 42px;
             contain-intrinsic-size: auto var(--row-line);
+
+            @media (pointer: coarse) {
+                --row-line: 48px;
+            }
 
             & > .session {
                 height: var(--row-line);
-                grid-template-columns: 32px minmax(0, 1fr) auto;
-                column-gap: 10px;
-                padding-left: 8px;
-                border-radius: 13px;
-            }
-
-            & .session-mark {
-                width: 32px;
-                height: 32px;
-                background: var(--hover);
-            }
-
-            &.active[data-state="idle"]:not(.selected) .session-mark {
-                background: var(--accent-fill);
-                --mark-ink: var(--accent-ink);
-            }
-
-            & .session-mark .state-mark.seen:not(.failed) {
-                width: 16px;
-                height: 14px;
-                border: 1.75px solid currentColor;
-                border-radius: 8px 8px 8px 2px;
-                color: var(--mark-ink, var(--muted));
             }
 
             & .session-title[data-project] {
                 display: grid;
                 grid-template-columns: auto minmax(0, 1fr);
-                row-gap: 3px;
-                font-size: 14.5px;
-                letter-spacing: -0.012em;
+                row-gap: 1px;
+                letter-spacing: -0.01em;
                 white-space: nowrap;
                 line-height: 1.25;
             }
@@ -914,8 +900,8 @@
 
 .session-row.active .session {
     --muted: color-mix(in oklab, var(--body) min(100%, var(--mute) + 12%), var(--panel));
-    background: color-mix(in oklab, var(--accent) 17%, var(--panel));
-    box-shadow: inset 0 1px var(--lip);
+    background: color-mix(in oklab, var(--accent) 11%, var(--panel));
+    box-shadow: inset 2px 0 var(--accent);
 }
 
 .session-row.active .session-draft:not(:empty) {
@@ -964,7 +950,7 @@
 }
 
 .session-row.active .session-mark .state-mark.seen:not(.failed) {
-    color: var(--mark-ink, var(--accent));
+    color: var(--accent);
 }
 
 .state-mark.working {
@@ -1040,6 +1026,14 @@
 }
 
 @media (pointer: coarse) {
+    .sessions:not(.family-explorer) .session-row {
+        --row-line: 44px;
+    }
+
+    .sessions .search {
+        min-height: 44px;
+    }
+
     :root[data-density="comfortable"] .session-row:not(.lead-row) .session-title {
         font-size: 14.5px;
         letter-spacing: -0.01em;
@@ -1186,7 +1180,8 @@
 }
 
 .sidebar .session-tabs button {
-    min-height: 35px;
+    min-height: 29px;
+    font-size: 12.5px;
 }
 
 .sidebar .session-time {
@@ -1195,10 +1190,6 @@
 }
 
 @container sessions (min-width: 336px) {
-    .sidebar .sessions-name {
-        font-size: 24px;
-    }
-
     .sidebar .session-title {
         font-size: 14px;
     }
@@ -1215,9 +1206,12 @@
         font-size: 10px;
     }
 
-    .desktop-rail .rail-place.on:hover,
-    .sidebar .session-row.active > .session:hover {
+    .desktop-rail .rail-place.on:hover {
         box-shadow: inset 0 0 0 1px var(--accent-line);
+    }
+
+    .sidebar .session-row.active > .session:hover {
+        background: color-mix(in oklab, var(--accent) 15%, var(--panel));
     }
 
     .sidebar .session-tabs button:hover {

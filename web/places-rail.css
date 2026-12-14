@@ -150,7 +150,7 @@
 
     .sidebar {
         --folded-width: calc(var(--place-rail-width) + 1px + env(safe-area-inset-left));
-        --open-width: min(var(--sidebar-w, 432px), var(--sidebar-limit));
+        --open-width: min(var(--sidebar-w, 344px), var(--sidebar-limit));
         width: var(--open-width);
         max-width: var(--sidebar-limit);
     }

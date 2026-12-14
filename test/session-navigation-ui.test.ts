@@ -159,4 +159,29 @@ test("phone tabs own their edges and searches and sidebar folds keep the list's 
     `);
 
     assert.deepEqual(JSON.parse(reversal), [true, true, false, 480]);
+
+    // Old profiles saved even the untouched default. A later drag to that width must stick.
+    const reloadWidth = async () => {
+        await page.navigate(`${base}/`);
+        assert.ok(await page.waitFor({ selector: ".sidebar .session-items" }));
+
+        return Number(
+            await page.evaluate(`return String(document.querySelector('.sidebar').offsetWidth)`),
+        );
+    };
+
+    for (const width of [390, 432]) {
+        await page.evaluate(`
+            localStorage.setItem('pocket.softTiles', '1');
+            localStorage.setItem('pocket.appearance', JSON.stringify({sidebarWidth: ${width}, motion: 'reduced'}));
+        `);
+        assert.equal(await reloadWidth(), width === 432 ? 344 : width);
+    }
+
+    await page.evaluate(`(await import('/theme.js')).setPrefs({sidebarWidth: 432})`);
+    assert.equal(await reloadWidth(), 432);
+    await page.evaluate(
+        `document.querySelector('.sidebar > .resize-handle').dispatchEvent(new MouseEvent('dblclick'))`,
+    );
+    assert.equal(await reloadWidth(), 344);
 });
