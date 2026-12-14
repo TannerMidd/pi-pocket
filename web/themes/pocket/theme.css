@@ -1478,7 +1478,8 @@ a.list-item {
     border-radius: var(--r-seg);
 }
 
-.mode-switch button.on {
+.mode-switch:not(:has(.slide-x)) button.on,
+.mode-switch .slide-x {
     background: var(--raised);
     box-shadow: var(--press-shadow, inset 0 0 0 var(--border) var(--edge));
 }

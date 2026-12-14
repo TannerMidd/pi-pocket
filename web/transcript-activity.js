@@ -38,14 +38,16 @@ import { AskAnswers, decided, pendingLabel } from "./transcript-approvals.js";
 const isArtifactCall = (name) => name === "artifact" || name === "artifact_inline";
 
 /** Measure the visible end before Preact draws. After follow places it, uncover the new work
- * and move its neighbors from their old screen positions, without changing layout or scroll. */
-export function activityShift(column, previous) {
+ * and move its neighbors from their old screen positions, without changing layout or scroll.
+ * A composer resize alone moves every row by the same amount, known after follow (`offset`). */
+export function activityShift(column, previous, { offset = 0, sent = false } = {}) {
     if (!column) {
         return null;
     }
 
-    const edge = column.parentElement.getBoundingClientRect().top;
+    const edge = column.parentElement.getBoundingClientRect().top - Math.max(0, offset);
     const before = new Map();
+    const topBefore = sent && column.getBoundingClientRect().top;
     let start;
 
     for (let row = column.lastElementChild; row; row = row.previousElementSibling) {
@@ -59,13 +61,19 @@ export function activityShift(column, previous) {
             start = top;
         }
 
-        before.set(row, { top, height: height - (previous?.hidden(row) ?? 0) });
+        before.set(row, { top: top + offset, height: height - (previous?.hidden(row) ?? 0) });
     }
 
     return () => {
         const moving = new Map();
         let first;
-        let above;
+        // The sent row and the first live line move with the previous turn. Do not slide
+        // a whole screen of text into place for a long message.
+        let above = sent ? topBefore - column.getBoundingClientRect().top : undefined;
+
+        if (sent && Math.abs(above) > Math.min(260, column.parentElement.clientHeight / 2)) {
+            return null;
+        }
 
         const cancel = () => {
             for (const { animation } of moving.values()) {
@@ -107,7 +115,7 @@ export function activityShift(column, previous) {
             }
 
             const animation = row.animate(frames, {
-                duration: 290,
+                duration: offset || sent ? 190 : 290,
                 easing: "cubic-bezier(0.24, 0.66, 0.25, 1)",
             });
 

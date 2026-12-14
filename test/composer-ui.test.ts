@@ -53,6 +53,142 @@ async function withComposer(check: (page: BrowserPage) => Promise<void>) {
     }
 }
 
+test("send mode changes keep focus and tap targets in place", real, async () => {
+    await withComposer(async (page) => {
+        await until(
+            async () =>
+                (await page.evaluate(`
+                const { store, viewSynced } = await import("/store.js");
+                return viewSynced(store.state.conversationId);
+            `)) === "true",
+            "the live conversation",
+        );
+        await page.evaluate(`
+            (await import("/theme.js")).setPrefs({ motion: "fluid" });
+            const { store } = await import("/store.js");
+            const { view } = store.state;
+            store.set({ view: { ...view, live: { ...view.live, busy: true } } });
+        `);
+        assert.ok(await page.waitFor({ selector: ".mode-switch .slide-x" }));
+        const before = await page.evaluate(`
+            const group = document.querySelector(".mode-switch");
+            const current = group.querySelector("button.on");
+            const thumb = group.querySelector(".slide-x");
+            const fill = getComputedStyle(thumb).backgroundColor;
+            thumb.remove();
+            const fallback = getComputedStyle(current).backgroundColor;
+            group.prepend(thumb);
+            current.focus();
+            return fill === fallback && fill !== "rgba(0, 0, 0, 0)";
+        `);
+
+        assert.equal(before, "true", "the same choice shows before measurement");
+        await page.press("ArrowLeft");
+        await page.press("ArrowRight");
+        await page.press("ArrowRight");
+        const aligned = () =>
+            page.evaluate(`
+            const group = document.querySelector(".mode-switch");
+            const current = group.querySelector('button.on[aria-checked="true"][tabindex="0"]');
+            const thumb = group.querySelector(".slide-x");
+            const r = current.getBoundingClientRect();
+            const t = thumb.getBoundingClientRect();
+            return document.activeElement === current &&
+                document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2) === current &&
+                Math.abs(t.x - r.x) < 1 && Math.abs(t.width - r.width) < 1 &&
+                getComputedStyle(thumb).backgroundColor !== "rgba(0, 0, 0, 0)";
+        `);
+
+        assert.ok(await page.waitFor({ selector: ".mode-switch button:nth-of-type(2).on:focus" }));
+        await until(async () => (await aligned()) === "true", "Queue after reversing the slide");
+        await page.evaluate(`(await import("/theme.js")).setPrefs({ motion: "reduced" });`);
+        await page.press("ArrowRight");
+        assert.ok(await page.waitFor({ selector: ".mode-switch button.interrupt.on:focus" }));
+        await until(async () => (await aligned()) === "true", "Interrupt without motion");
+        await page.setViewport({ ...landscape(844), width: 390 });
+        await page.evaluate(`document.querySelector(".mode-pick-button").focus()`);
+        await page.press("ArrowDown");
+        assert.ok(
+            await page.waitFor({
+                selector: '.mode-menu [aria-checked="true"].interrupt:focus',
+            }),
+        );
+        await page.press("Escape");
+        assert.ok(
+            await page.waitFor({ selector: '.mode-pick-button[aria-expanded="false"]:focus' }),
+        );
+        assert.ok(await page.waitFor({ selector: ".mode-pick:not(:has(.mode-menu))" }));
+    });
+});
+
+test("a quote moves a following transcript, not a reader or the editor", real, async () => {
+    await withComposer(async (page) => {
+        await page.setViewport({ ...landscape(844), width: 390 });
+        await page.evaluate(`
+            (await import("/theme.js")).setPrefs({ motion: "full", quoteStyle: "separate" });
+            const box = document.querySelector(".composer textarea");
+            box.value = "Show me the walking route and the next stop. ".repeat(38);
+            box.dispatchEvent(new InputEvent("input", { bubbles: true }));
+        `);
+        assert.ok(await page.waitFor({ selector: ".send-button.ready" }));
+        await page.evaluate(`document.querySelector(".send-button").click()`);
+        assert.ok(await page.waitFor({ selector: ".reply .md" }));
+        assert.ok(await page.waitFor({ selector: ".composer:not(.busy)" }));
+        await page.type({ selector: ".composer textarea" }, "This draft stays put.");
+        const result = await page.evaluate(`
+            const frame = () => new Promise(requestAnimationFrame);
+            const { quoteReply } = await import("/store.js");
+            const scroller = document.querySelector(".pane > .scroller");
+            const column = scroller.querySelector(".transcript");
+            const box = document.querySelector(".composer textarea");
+            await document.fonts.ready;
+            scroller.scrollTop = scroller.scrollHeight;
+            await frame();
+            await frame();
+            const editor = box.getBoundingClientRect().top;
+            const gap = () => scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
+            // A scroll from following the answer arrives after a resize, before the observer.
+            const answer = column.querySelector(".reply");
+            answer.style.marginBottom = "160px";
+            scroller.dispatchEvent(new Event("scroll"));
+            await frame();
+            await frame();
+            const delayed = gap();
+            answer.style.removeProperty("margin-bottom");
+            await frame();
+            await frame();
+            quoteReply("The next stop.");
+            for (let i = 0; i < 10 && !column.hasAttribute("data-shifting"); i++) await frame();
+            const moving = column.hasAttribute("data-shifting");
+            const follow = gap();
+            const drift = box.getBoundingClientRect().top - editor;
+            scroller.dispatchEvent(new WheelEvent("wheel", { deltaY: -80 }));
+            const interrupted = !column.hasAttribute("data-shifting");
+            scroller.scrollTop -= 220;
+            await frame();
+            await frame();
+            const top = scroller.scrollTop;
+            document.querySelector(".quote-strip button").click();
+            await frame();
+            await frame();
+            return JSON.stringify({ moving, delayed, follow, drift, interrupted,
+                still: top > 0 && scroller.scrollTop === top && !column.hasAttribute("data-shifting"),
+                focused: box === document.activeElement, text: box.value });
+        `);
+
+        assert.deepEqual(JSON.parse(result), {
+            moving: true,
+            delayed: 0,
+            follow: 0,
+            drift: 0,
+            interrupted: true,
+            still: true,
+            focused: true,
+            text: "This draft stays put.",
+        });
+    });
+});
+
 test("the landscape keyboard leaves commands and Send reachable", real, async () => {
     await withComposer(async (page) => {
         await page.setViewport(landscape(290));
