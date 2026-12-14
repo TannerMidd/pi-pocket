@@ -742,36 +742,43 @@ function PanelHost({ shown }) {
         };
     }, [docked]);
 
-    // Over the conversation, keys go to the panel (a dialog then, with Tab kept in it), unless something in it already
-    // took them; when it goes, they go back to what had them before, unless something else took them meanwhile.
-    useLayoutEffect(() => {
-        if (!covering) {
-            return undefined;
+    // Docking is not dismissal. Keep the keys in a focused panel control until the panel closes.
+    const returnTo = useRef(null);
+
+    const restore = () => {
+        if (!returnTo.current) {
+            return;
         }
 
+        const { box, opener } = returnTo.current;
+        const active = document.activeElement;
+
+        returnTo.current = null;
+
+        if (
+            (!active || active === document.body || box.contains(active)) &&
+            opener?.isConnected &&
+            !(
+                matchMedia("(pointer: coarse)").matches &&
+                opener.matches("input, textarea, [contenteditable]")
+            )
+        ) {
+            opener.focus({ preventScroll: true });
+        }
+    };
+
+    useLayoutEffect(() => restore, [shown]);
+    useLayoutEffect(() => {
         const opener = document.activeElement;
-        const box = document.querySelector(activePanel);
+        const box = covering && document.querySelector(activePanel);
 
         if (box && !box.contains(opener)) {
+            returnTo.current = { box, opener };
             box.focus({ preventScroll: true });
+        } else if (!covering && returnTo.current?.box === opener) {
+            // Only the dialog itself took focus, not a control in it.
+            restore();
         }
-
-        return () => {
-            const active = document.activeElement;
-
-            // Not into a text field on touch screens, where its keyboard would pop up.
-            if (
-                (active === null || active === document.body || box?.contains(active)) &&
-                opener?.isConnected &&
-                !box?.contains(opener) &&
-                !(
-                    matchMedia("(pointer: coarse)").matches &&
-                    opener.matches("input, textarea, [contenteditable]")
-                )
-            ) {
-                opener.focus({ preventScroll: true });
-            }
-        };
     }, [covering]);
 
     if (kept === null) {

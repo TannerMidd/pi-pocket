@@ -430,6 +430,14 @@ test("Changes keeps the reading line on wrap, split and rotation", real, async (
     await reach({ files: false, layers: 0 }, "back to the session");
 });
 
+function focusedField() {
+    return inPage(`
+        const box = document.activeElement;
+
+        return JSON.stringify([box.value, box.selectionStart, box.selectionEnd]);
+    `);
+}
+
 test("Alt+E sends typing to Go to file and returns to the selected draft", real, async () => {
     const id = await newSession(app);
     const draft = "Compare these steps";
@@ -448,14 +456,39 @@ test("Alt+E sends typing to Go to file and returns to the selected draft", real,
     assert.ok(await page.waitFor({ selector: '.ft-row.match[title="README.md"]' }));
     await page.press("Alt+E");
     await reach({ files: false }, "back to the draft");
-    const restored = await inPage(`
-        const box = document.activeElement;
-
-        return JSON.stringify([box.value, box.selectionStart, box.selectionEnd]);
-    `);
-
-    assert.deepEqual(restored, [draft, 8, 13]);
+    assert.deepEqual(await focusedField(), [draft, 8, 13]);
 });
+
+test(
+    "resizing Files keeps typing in its filter until Alt+E returns to the draft",
+    real,
+    async () => {
+        const id = await newSession(app);
+        const resize = (width: number) => page.setViewport({ ...VIEWPORTS.desktop, width });
+
+        await fresh();
+        await tap(row(id));
+        await resize(1099);
+        assert.ok(await page.waitFor({ selector: ".composer textarea" }));
+        await page.type({ selector: ".composer textarea" }, "Keep this draft");
+        await page.evaluate(`document.activeElement.setSelectionRange(5, 9)`);
+        await page.press("Alt+E");
+        await reach({ files: true, layers: 1 }, "Files over the draft");
+        await page.type(undefined, "fe", { append: true });
+        await page.press("ArrowLeft");
+        await resize(1100);
+        await reach({ files: true, layers: 0 }, "Files beside the draft");
+        await page.type(undefined, "i", { append: true });
+        assert.deepEqual(await focusedField(), ["fie", 2, 2]);
+        await resize(1099);
+        await reach({ files: true, layers: 1 }, "Files over the draft again");
+        await page.type(undefined, "l", { append: true });
+        assert.deepEqual(await focusedField(), ["file", 3, 3]);
+        await page.press("Alt+E");
+        await reach({ files: false, layers: 0 }, "the selected draft");
+        assert.deepEqual(await focusedField(), ["Keep this draft", 5, 9]);
+    },
+);
 
 test("a docked menu does not become a closing modal when Files replaces it", real, async () => {
     await fresh();
