@@ -195,7 +195,7 @@ test(
         assert.equal(await hasSettingsButton(guestPage, "Worktrees"), false);
 
         await ownerPage.evaluate(
-            `window.__f = window.fetch.bind(window); window.fetch = async (u, o) => { const r = await window.__f(u, o); if (String(u).endsWith("/api/settings") && o?.method === "POST") { await new Promise((go) => { window.__rel = go; }); } return r; };`,
+            `window.__st = (await import("/store.js")).store; window.__on = () => window.__st.state.server?.worktreesEnabled; window.__f = window.fetch.bind(window); window.fetch = async (u, o) => { if (window.__drop && String(u).endsWith("/api/settings") && o?.method === "POST") { window.__drop = false; window.__s = window.__st.state.streamId; dispatchEvent(new Event("pagehide")); } const r = await window.__f(u, o); if (String(u).endsWith("/api/settings") && o?.method === "POST") { await new Promise((go) => { window.__rel = go; }); } return r; };`,
         );
         await click(ownerPage, '[aria-label="Allow new worktrees"]');
         await until(() => app.config.worktreesEnabled === true, "worktreesEnabled restored");
@@ -204,7 +204,7 @@ test(
         await waitStore(ownerPage, "store.state.server?.worktreesEnabled === false", "live off");
         const acked = await inPage<boolean>(
             ownerPage,
-            `const { api, store } = await import("/store.js"); window.__rel(); await new Promise((r) => setTimeout(r, 80)); window.fetch = window.__f; await api("folder-favorites", { path: ${JSON.stringify(realpathSync.native(repoB))}, starred: true }); return JSON.stringify(store.state.server?.worktreesEnabled);`,
+            `const { api } = await import("/store.js"); window.__rel(); await new Promise((r) => setTimeout(r, 80)); await api("folder-favorites", { path: ${JSON.stringify(realpathSync.native(repoB))}, starred: true }); return JSON.stringify(window.__on());`,
         );
 
         assert.equal(acked, false);
@@ -214,6 +214,15 @@ test(
             "store.state.server?.worktreesEnabled && store.state.folderFavorites.length === 1",
             "live on and favorite",
         );
+        await ownerPage.evaluate(`window.__rel = null; window.__drop = true;`);
+        await click(ownerPage, '[aria-label="Allow new worktrees"]');
+        await waitStore(ownerPage, "!!window.__rel", "held off ack");
+        await app.setWorktreesEnabled(owner(app), true);
+        await ownerPage.evaluate(`window.__st.reconnectNow();`);
+        await waitStore(ownerPage, "store.state.streamId !== window.__s", "reconnected hello");
+        await ownerPage.evaluate(`window.fetch = window.__f; window.__rel();`);
+        await waitStore(ownerPage, "!document.querySelector('.wt-saving')", "ack settled");
+        assert.equal(await inPage(ownerPage, "return JSON.stringify(window.__on())"), true);
 
         await openSheetIn(ownerPage, { type: "cwd", mode: "new" });
         await waitForSelector(ownerPage, ".folder-sheet", "owner folder picker");

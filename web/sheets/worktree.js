@@ -33,9 +33,10 @@ function OwnerWorktreeSettings({ grouped }) {
         }
 
         const before = readWorktreeSetting(store.state.server, key);
+        const streamId = store.state.streamId;
         let liveUpdated = false;
         const stop = store.subscribe((state) => {
-            if (readWorktreeSetting(state.server, key) !== before) {
+            if (state.streamId !== streamId || readWorktreeSetting(state.server, key) !== before) {
                 liveUpdated = true;
             }
         });
@@ -51,8 +52,8 @@ function OwnerWorktreeSettings({ grouped }) {
                 await actions.setWorktreeCleanupOnComplete(next);
             }
 
-            // Keep live broadcasts authoritative; only fall back to the ack when it arrives before its broadcast.
-            if (!liveUpdated) {
+            // Keep live broadcasts and fresh stream hellos authoritative; only fall back on the same stream.
+            if (!liveUpdated && store.state.streamId === streamId) {
                 store.set((state) => ({
                     server: state.server ? { ...state.server, [key]: next } : state.server,
                 }));
