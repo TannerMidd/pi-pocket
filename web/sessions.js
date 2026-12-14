@@ -97,7 +97,7 @@ import {
 export const toSessions = () => goHome(() => navigate(null, { replace: true }));
 
 /** Warn about stale rows without redrawing the list on each reconnect. */
-function SessionCount({ count }) {
+function SessionCount({ count, firstSession }) {
     const [connection, setConnection] = useState(store.state.connection);
 
     useLayoutEffect(() => store.subscribe((state) => setConnection(state.connection)), []);
@@ -110,7 +110,7 @@ function SessionCount({ count }) {
         >${connection === "closed" ? "Offline" : "Connecting…"}</span>`;
     }
 
-    return html`<span class="sessions-count">${count}</span>`;
+    return firstSession ? null : html`<span class="sessions-count">${count}</span>`;
 }
 
 /** The session list on its way: rows shaped like sessions, lit in turn. */
@@ -1238,6 +1238,7 @@ export function sessionStatus(
             ? null
             : {
                   text: "Working",
+                  indicated: true,
                   label:
                       mark.shape === "working" ? mark.label : "Running commands in the background",
               };
@@ -1306,7 +1307,7 @@ function SessionRow({
 }) {
     // Where it rises in, in turn, when it is new to this page; null when it shows as it was.
     const [arrival] = useState(() => {
-        const fresh = !shownRows.has(session.id) && index < RISING_ROWS;
+        const fresh = !shownRows.has(session.id) && index < RISING_ROWS && !depth;
 
         shownRows.add(session.id);
 
@@ -1485,7 +1486,7 @@ function SessionRow({
                 ${
                     status &&
                     html`<span
-                        class=${`session-status ${status.alert ? "failed" : ""}`}
+                        class=${`session-status ${status.alert ? "failed" : status.indicated ? "indicated" : ""}`}
                         title=${timestamp}
                         aria-hidden="true"
                     >${status.text}</span>`
@@ -1946,6 +1947,34 @@ const ROW_FLOOR = 28;
 const ROWS_PER_FRAME = 40;
 const firstRows = () => Math.ceil(innerHeight / ROW_FLOOR);
 
+/** A linked shortcut can disappear above the parent as its children appear below. Walk out
+ * from the button to the visible edges only; neighboring groups move as a unit. */
+function foldPositions(button, box) {
+    const positions = new Map();
+    const bounds = box.getBoundingClientRect();
+    const row = button.closest(".session-row");
+    const group = row.closest(".session-group");
+
+    for (const node of [row, group]) {
+        for (const direction of ["previousElementSibling", "nextElementSibling"]) {
+            for (let each = node[direction]; each; each = each[direction]) {
+                const { top, bottom } = each.getBoundingClientRect();
+
+                if (top >= bounds.bottom || bottom <= bounds.top) {
+                    break;
+                }
+
+                positions.set(each, top);
+            }
+        }
+    }
+
+    positions.set(row, row.getBoundingClientRect().top);
+    positions.set(group.firstElementChild, group.firstElementChild.getBoundingClientRect().top);
+
+    return positions;
+}
+
 /**
  * How long the search's matches past the first screenful wait after a key: each key then changes the screenful only,
  * and the rest come once the typing pauses.
@@ -2018,6 +2047,7 @@ function AllSessions({ compact = false, explorer = null, canFind = false, inert 
     }
 
     const foldAnchor = useRef(null);
+    const foldMotion = useRef(new Set()).current;
     const [asking, setAsking] = useState(null);
     const [answered, setAnswered] = useState(() => new Set());
     const [moved, setMoved] = useState(null);
@@ -2163,15 +2193,18 @@ function AllSessions({ compact = false, explorer = null, canFind = false, inert 
         setSelected(new Set());
     };
 
+    const switchList = (direction) => {
+        if (list.current && motionLevel() !== "reduced") {
+            list.current.dataset.switch = direction;
+        }
+    };
+
     const setTab = (next) => {
         if (next !== tab) {
+            const index = (name) => TABS.findIndex(([key]) => key === name);
+
             scroll.matches = 0;
-
-            if (list.current && motionLevel() !== "reduced") {
-                const index = (name) => TABS.findIndex(([key]) => key === name);
-
-                list.current.dataset.switch = index(next) < index(tab) ? "left" : "right";
-            }
+            switchList(index(next) < index(tab) ? "left" : "right");
         }
 
         setTabState(next);
@@ -3024,7 +3057,14 @@ function AllSessions({ compact = false, explorer = null, canFind = false, inert 
 
     const toggleFamily = (id, button = null) => {
         if (button) {
-            foldAnchor.current = { button, id, top: button.getBoundingClientRect().top };
+            const before = motionLevel() !== "reduced" && foldPositions(button, list.current);
+
+            for (const animation of foldMotion) {
+                animation.cancel();
+            }
+
+            foldMotion.clear();
+            foldAnchor.current = { button, id, top: button.getBoundingClientRect().top, before };
         }
 
         setExpandedFamilies((prev) => {
@@ -3056,8 +3096,36 @@ function AllSessions({ compact = false, explorer = null, canFind = false, inert 
                   (each) => !each.closest('[data-key="linked-shortcuts"]'),
               );
 
-        if (button) {
-            box.scrollTop += button.getBoundingClientRect().top - anchor.top;
+        if (!button) {
+            return;
+        }
+
+        box.scrollTop += button.getBoundingClientRect().top - anchor.top;
+
+        if (anchor.before) {
+            const after = foldPositions(button, box);
+            const easing = getComputedStyle(box).getPropertyValue("--ease-out");
+
+            for (const [row, top] of after) {
+                const from = anchor.before.get(row);
+                const distance = (from ?? top) - top;
+
+                if (from !== undefined && (Math.abs(distance) < 1 || Math.abs(distance) > 220)) {
+                    continue;
+                }
+
+                // Leave room for the neighboring text to clear first.
+                const animation =
+                    from === undefined
+                        ? row.animate({ opacity: [0, 1] }, { duration: 190, easing: "ease-in-out" })
+                        : row.animate(
+                              { translate: [`0 ${distance}px`, "0 0"] },
+                              { duration: 240, easing },
+                          );
+
+                foldMotion.add(animation);
+                animation.onfinish = () => foldMotion.delete(animation);
+            }
         }
     }, [expandedFamilies]);
 
@@ -3481,6 +3549,7 @@ function AllSessions({ compact = false, explorer = null, canFind = false, inert 
             return;
         }
 
+        switchList(next === page ? "filter" : next < page ? "left" : "right");
         explorer.page = next;
         explorer.focus = null;
         explorer.scroll = 0;
@@ -3488,11 +3557,22 @@ function AllSessions({ compact = false, explorer = null, canFind = false, inert 
         setPage(next);
     };
 
+    const firstSession =
+        sessionsLoaded &&
+        !sessions.length &&
+        !explorer &&
+        !searching &&
+        !archived &&
+        kept === null &&
+        canStart;
+    const startSession = () => openSheet({ type: "cwd", mode: "new", fromList: true });
+    // Key the search hint separately. Even a 1ms transition from its wider type can wrap
+    // the shortcuts for a frame and move the scroll anchor as the list comes back.
     const indexLabel = searching
         ? html`Filter sessions by these words <small class="muted">
               Titles, folders and more · Not messages
           </small>`
-        : "Find any session";
+        : "All sessions";
     const routeButton = (scope, label, icon, query = "") => html`<button
         class="family-index-link"
         data-family-open=${scope}
@@ -3524,15 +3604,19 @@ function AllSessions({ compact = false, explorer = null, canFind = false, inert 
                 : html`<div class="sessions-head">
             <span class="sessions-summary">
                 <span class="sessions-name" data-part="session-list-title">Sessions</span>
-                <${SessionCount} count=${sessionsLoaded ? count : undefined} />
+                <${SessionCount}
+                    count=${sessionsLoaded ? count : undefined}
+                    firstSession=${firstSession}
+                />
             </span>
             ${
                 canStart &&
+                !firstSession &&
                 html`<button
                     class="new-button"
                     aria-label="New session"
                     title="New session (Alt+N)"
-                    onClick=${() => openSheet({ type: "cwd", mode: "new", fromList: true })}
+                    onClick=${startSession}
                 >
                     <${Icon} name="plus" size=${14} />
                     <span>New</span>
@@ -3544,7 +3628,7 @@ function AllSessions({ compact = false, explorer = null, canFind = false, inert 
             <${Icon} name="search" size=${14} />
             <input
                 data-family-open="search"
-                placeholder=${explorer && Number(explorer.scope) ? "Search this family" : "Session title or folder…"}
+                placeholder=${explorer && Number(explorer.scope) ? "Search this family" : "Search titles or folders"}
                 title="Search titles, folders, models and other session details, not messages"
                 aria-label=${explorer && Number(explorer.scope) ? "Search this family" : "Search sessions"}
                 value=${query}
@@ -3618,7 +3702,11 @@ function AllSessions({ compact = false, explorer = null, canFind = false, inert 
                                 store.set({ launcher: true, drawer: false });
                             }}
                         >
-                            <${Icon} name="command" size=${14} />
+                            <${Icon}
+                                path="M5 5h.01M12 5h.01M19 5h.01M5 12h.01M12 12h.01M19 12h.01M5 19h.01M12 19h.01M19 19h.01"
+                                size=${18}
+                                stroke=${3.5}
+                            />
                         </button>`
             }
             ${filters.map(
@@ -3768,16 +3856,20 @@ function AllSessions({ compact = false, explorer = null, canFind = false, inert 
                 sessionsLoaded &&
                 !explorer &&
                 (searching || (tab === "recent" && tree.roots.length < sessions.length)) &&
-                html`<div class="family-routes">
+                html`<div
+                    key=${searching ? "filter" : "shortcuts"}
+                    class=${`family-routes ${searching ? "" : "index-shortcuts"}`}
+                >
                 ${routeButton("all", indexLabel, "search", query)}
-                ${!searching && base.needs > 0 && routeButton("attention", "Needs attention · " + base.needs, "shield")}
-                ${!searching && base.work > 0 && routeButton("work", "Pinned & working · View all " + base.work, "pin")}
+                ${!searching && base.needs > 0 && routeButton("attention", "Needs you · " + base.needs, "shield")}
+                ${!searching && base.work > 0 && routeButton("work", "Pinned & working · " + base.work, "pin")}
             </div>`
             }
             ${
                 sessionsLoaded &&
                 shown.length === 0 &&
-                html`<div class="sessions-empty">
+                html`<div class=${`sessions-empty ${firstSession ? "first-session" : ""}`}>
+                    ${firstSession && html`<strong>No sessions yet</strong>`}
                     <p>
                         ${
                             explorer
@@ -3788,7 +3880,9 @@ function AllSessions({ compact = false, explorer = null, canFind = false, inert 
                                     ? "No sessions match the filters."
                                     : archived
                                       ? "No archived sessions."
-                                      : "No sessions yet."
+                                      : firstSession
+                                        ? "Choose a folder, then tell Pi what you want to do."
+                                        : "No sessions yet."
                         }${explorer && searching && " Message text isn’t searched."}
                     </p>
                     ${
@@ -3816,7 +3910,7 @@ function AllSessions({ compact = false, explorer = null, canFind = false, inert 
                         html`<button
                             type="button"
                             class="button primary"
-                            onClick=${() => openSheet({ type: "cwd", mode: "new", fromList: true })}
+                            onClick=${startSession}
                         >
                             <${Icon} name="plus" size=${15} /> New session
                         </button>`

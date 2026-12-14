@@ -42,6 +42,7 @@ test("phone tabs own their edges and searches and sidebar folds keep the list's 
                 createdAt: i,
                 updatedAt: i,
                 archived: false,
+                ...(i === 59 ? { linkedFrom: { id: 1060 } } : {}),
             };
         }
     }, context);
@@ -63,6 +64,31 @@ test("phone tabs own their edges and searches and sidebar folds keep the list's 
     `);
 
     assert.deepEqual(JSON.parse(edges), ["priority", "recent", "folders", "archived"]);
+    const folds = await page.evaluate(`
+        const { setPrefs } = await import('/theme.js');
+        const frame = () => new Promise(requestAnimationFrame);
+        const button = document.querySelector('.home-list [data-family-toggle="1060"]');
+        const next = document.querySelector('.home-list .session-row[data-id="1058"]');
+        const moving = () => next.getAnimations().some(a => a.effect.getKeyframes().some(k => k.translate));
+        const result = [];
+        button.focus();
+        for (const motion of ['full', 'reduced']) {
+            setPrefs({ motion });
+            await frame();
+            button.click();
+            await frame();
+            const opening = moving();
+            button.click();
+            await frame();
+            result.push([opening, button.getAttribute('aria-expanded'), document.activeElement === button]);
+        }
+        return JSON.stringify(result);
+    `);
+
+    assert.deepEqual(JSON.parse(folds), [
+        [true, "false", true],
+        [false, "false", true],
+    ]);
     await page.evaluate(`document.querySelector('.home-list [data-tab=recent]').focus()`);
     await page.press("ArrowRight");
     assert.equal(await page.evaluate(`return document.activeElement.dataset.tab`), "folders");
@@ -76,7 +102,14 @@ test("phone tabs own their edges and searches and sidebar folds keep the list's 
         `),
         "true",
     );
+    // At this width the three shortcuts fit on one line. Reusing the filter hint's measurements
+    // for even one frame can wrap that line and move the scroll anchor after restoration.
+    await page.setViewport({ ...VIEWPORTS.mobile, width: 360 });
     const positions = await page.evaluate(`
+        const { store } = await import('/store.js');
+        store.set({ sessions: store.state.sessions.map(s =>
+            s.id === 1057 ? { ...s, waiting: true } : s.id === 1056 ? { ...s, busy: true } : s
+        ) });
         const list = document.querySelector('.home-list .session-items');
         const input = document.querySelector('.home-list .search input');
         const frame = () => new Promise(requestAnimationFrame);
@@ -84,21 +117,24 @@ test("phone tabs own their edges and searches and sidebar folds keep the list's 
             input.value = value;
             input.dispatchEvent(new Event('input', { bubbles: true }));
             await frame();
+            await frame();
         };
+        await frame();
         list.scrollTop = 600;
         await frame();
         await search('Print 54');
         const matches = list.scrollTop;
         await search('');
         const restored = list.scrollTop;
+        const shortcuts = list.querySelectorAll('.family-index-link').length;
         document.querySelector('[data-tab=archived]').click();
         await frame();
         document.querySelector('[data-tab=recent]').click();
         await frame();
-        return JSON.stringify([matches, restored, list.scrollTop]);
+        return JSON.stringify([matches, restored, list.scrollTop, shortcuts]);
     `);
 
-    assert.deepEqual(JSON.parse(positions), [0, 600, 600]);
+    assert.deepEqual(JSON.parse(positions), [0, 600, 600, 3]);
 
     await page.setViewport(VIEWPORTS.desktop);
     assert.ok(await page.waitFor({ selector: ".sidebar .session-items" }));
