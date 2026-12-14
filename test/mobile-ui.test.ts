@@ -282,6 +282,34 @@ test("back closes the open file, then the Files tile, then leaves the session", 
     await reach({ path: "/" }, "back to the list");
 });
 
+test("Escape from a short file search returns to the same part of the tree", real, async () => {
+    const dir = mkdtempSync(join(work, "survey-"));
+
+    for (let i = 0; i < 48; i++) {
+        writeFileSync(join(dir, `station-${i}.ts`), "");
+    }
+
+    const id = await newSession(app, dir);
+    const last = '.ft-row[data-path$="/station-47.ts"]';
+    const offset = `return document.querySelector(".ft-tree").scrollTop`;
+
+    await fresh();
+    await tap(row(id));
+    await reach({ path: `/s/${id}` }, "the survey");
+    await openFiles();
+    assert.ok(await page.waitFor({ selector: last }));
+    await page.evaluate('document.querySelector(".ft-tree").scrollTop = 420');
+    assert.equal(await page.evaluate(offset), "420");
+    await page.type({ selector: ".ft-filter" }, "station-23");
+    assert.ok(await page.waitFor({ selector: ".ft-row.match" }));
+    assert.equal(await page.evaluate(offset), "0");
+    await page.press("Escape");
+    assert.ok(await page.waitFor({ selector: last }));
+    assert.equal(await page.evaluate(offset), "420");
+    await back();
+    await reach({ files: false, layers: 0 }, "back to the survey");
+});
+
 test("Alt+E sends typing to Go to file and returns to the selected draft", real, async () => {
     const id = await newSession(app);
     const draft = "Compare these steps";

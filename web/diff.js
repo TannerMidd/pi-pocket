@@ -47,9 +47,12 @@ export function useWidth(ref) {
         }
 
         setWidth(element.clientWidth);
-        const observer = new ResizeObserver(([entry]) =>
-            setWidth(Math.round(entry.contentRect.width)),
-        );
+        const observer = new ResizeObserver(([entry]) => {
+            // A hidden tab has no width. Keep its tree, diff layout and scroll position intact.
+            if (entry.contentRect.width > 0) {
+                setWidth(Math.round(entry.contentRect.width));
+            }
+        });
 
         observer.observe(element);
 
@@ -716,7 +719,7 @@ function PathLabel({ path }) {
 
     return html`<span class="dv-path" title=${path}>
         ${at >= 0 && html`<span class="dv-dir"><bdi dir="ltr">${path.slice(0, at + 1)}</bdi></span>`}
-        <span class="dv-name">${path.slice(at + 1)}</span>
+        <span class="dv-name">${treeLabel(path.slice(at + 1))}</span>
     </span>`;
 }
 
@@ -1183,6 +1186,7 @@ function ReviewFile({
     root,
     base,
     open,
+    current,
     viewedAs,
     onToggle,
     onViewed,
@@ -1215,6 +1219,8 @@ function ReviewFile({
 
     useEffect(() => {
         const cached = diffCache.get(key);
+
+        setError(null);
 
         if (cached) {
             setEntry(cached);
@@ -1315,7 +1321,12 @@ function ReviewFile({
         </button>`
     }`;
 
-    return html`<div class="dr-file" ref=${ref} data-path=${file.path}>
+    return html`<div
+        class="dr-file"
+        ref=${ref}
+        data-path=${file.path}
+        aria-current=${current ? "true" : undefined}
+    >
         <${DiffFile}
             file=${shown}
             path=${`${root}/${file.path}`}
@@ -1363,10 +1374,6 @@ export function DiffReview({ active = true, autoFocus = false, covering = false 
     const width = useWidth(ref);
     const wide = width >= 720;
 
-    // The tree of changed files over the diffs, where they do not fit side by side, in a tile that covers the screen:
-    // back folds it away.
-    useBack(covering && active && treeOpen && width > 0 && !wide, () => setTreeOpen(false));
-
     const wasActive = useRef(active);
     const origin = useRef(null);
 
@@ -1382,7 +1389,12 @@ export function DiffReview({ active = true, autoFocus = false, covering = false 
     useEffect(() => {
         if (active && !wasActive.current) {
             // Back from a file opened with the keyboard: return to the same line or header control.
-            if (origin.current?.isConnected && document.activeElement === document.body) {
+            const left = document.activeElement;
+
+            if (
+                origin.current?.isConnected &&
+                (left === document.body || left?.closest(".files-body[hidden]"))
+            ) {
                 origin.current.focus({ preventScroll: true });
             } else {
                 focus();
@@ -1456,6 +1468,10 @@ export function DiffReview({ active = true, autoFocus = false, covering = false 
     const added = files.reduce((sum, file) => sum + (file.added ?? 0), 0);
     const removed = files.reduce((sum, file) => sum + (file.removed ?? 0), 0);
     const tree = useMemo(() => treeOf(files), [changes, filter, onlyPi]);
+    const expanded = treeOpen && files.length > 0;
+
+    // Back folds the tree above the diffs away, but never consumes a step for a hidden tree.
+    useBack(covering && active && expanded && width > 0 && !wide, () => setTreeOpen(false));
 
     const behavior = () =>
         document.documentElement.dataset.motion === "reduced" ? "instant" : "smooth";
@@ -1463,6 +1479,7 @@ export function DiffReview({ active = true, autoFocus = false, covering = false 
     const scrollTo = (path) => {
         const element = ref.current?.querySelector(`.dr-file[data-path="${CSS.escape(path)}"]`);
         const fromTree = !wide && document.activeElement?.matches(".dr-row:focus-visible");
+        const scroller = element?.closest(".files-body, .sheet-body");
 
         setCurrent(path);
         setFolded((all) => ({ ...all, [path]: false }));
@@ -1472,11 +1489,23 @@ export function DiffReview({ active = true, autoFocus = false, covering = false 
         }
 
         requestAnimationFrame(() => {
-            if (fromTree && document.activeElement === document.body) {
-                element?.querySelector(".dv-fold")?.focus({ preventScroll: true });
+            if (!scroller?.clientHeight || !element.isConnected) {
+                return;
             }
 
-            element?.scrollIntoView({ block: "start", behavior: behavior() });
+            if (fromTree && document.activeElement === document.body) {
+                element.querySelector(".dv-fold")?.focus({ preventScroll: true });
+            }
+
+            // Long smooth scrolls aim at placeholders. As intervening diffs load, the intended
+            // file can move by several screens. Land there directly and let scroll anchoring follow.
+            const distance =
+                element.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+
+            element.scrollIntoView({
+                block: "start",
+                behavior: Math.abs(distance) > scroller.clientHeight ? "instant" : behavior(),
+            });
         });
     };
 
@@ -1626,9 +1655,9 @@ export function DiffReview({ active = true, autoFocus = false, covering = false 
             ${
                 all.length > 0 &&
                 html`<span class="dr-stats">
-                    <strong>${files.length} ${files.length === 1 ? "file" : "files"}</strong>
+                    <strong>${files.length !== all.length && `${files.length} of `}${all.length} ${all.length === 1 ? "file" : "files"}</strong>
                     <${ChangeCounts} added=${added} removed=${removed} />
-                    <span class="dr-viewed">${seen} of ${files.length} viewed</span>
+                    ${files.length > 0 && html`<span class="dr-viewed">${seen} of ${files.length} viewed</span>`}
                 </span>`
             }
             <span class="dr-actions">
@@ -1654,6 +1683,12 @@ export function DiffReview({ active = true, autoFocus = false, covering = false 
                     placeholder="Filter files"
                     value=${filter}
                     onInput=${(event) => setFilter(event.currentTarget.value)}
+                    onKeyDown=${(event) => {
+                        if (event.key === "Escape" && filter) {
+                            event.preventDefault();
+                            setFilter("");
+                        }
+                    }}
                     autocapitalize="off"
                     autocomplete="off"
                     spellcheck="false"
@@ -1675,8 +1710,9 @@ export function DiffReview({ active = true, autoFocus = false, covering = false 
                     !wide &&
                     html`<button
                         type="button"
-                        class=${`chip toggle ${treeOpen ? "on" : ""}`}
-                        aria-expanded=${treeOpen ? "true" : "false"}
+                        class=${`chip toggle ${expanded ? "on" : ""}`}
+                        disabled=${files.length === 0}
+                        aria-expanded=${expanded ? "true" : "false"}
                         onClick=${() => setTreeOpen(!treeOpen)}
                     >
                         Files
@@ -1694,9 +1730,14 @@ export function DiffReview({ active = true, autoFocus = false, covering = false 
         }
         ${
             all.length > 0 &&
+            files.length === 0 &&
+            html`<p class="muted small ft-note" role="status">No matching changes.</p>`
+        }
+        ${
+            files.length > 0 &&
             html`<div class="dr-main">
                 ${
-                    (wide || treeOpen) &&
+                    (wide || expanded) &&
                     html`<nav class="dr-tree" aria-label="Changed files">
                         <${TreeNode}
                             node=${tree}
@@ -1705,7 +1746,6 @@ export function DiffReview({ active = true, autoFocus = false, covering = false 
                             viewed=${isViewed}
                             onPick=${scrollTo}
                         />
-                        ${files.length === 0 && html`<p class="muted small">No file matches.</p>`}
                     </nav>`
                 }
                 <div class="dr-files">
@@ -1717,6 +1757,7 @@ export function DiffReview({ active = true, autoFocus = false, covering = false 
                             root=${changes.repo.root}
                             base=${changes.repo.head}
                             open=${!folded[file.path]}
+                            current=${current === file.path}
                             viewedAs=${viewed[file.path]}
                             onToggle=${() => {
                                 if (isViewed(file)) {

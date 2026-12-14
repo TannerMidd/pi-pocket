@@ -20221,6 +20221,12 @@ textarea.notes {
     background: var(--card);
     max-height: 40vh;
     overflow: auto;
+    overscroll-behavior: contain;
+}
+
+.dr.wide .dr-row {
+    font: 13.5px/1.35 var(--sans);
+    gap: 5px;
 }
 
 .dr.wide .dr-tree {
@@ -20259,7 +20265,8 @@ textarea.notes {
 .dr-row.on,
 .ft-row.on {
     background: var(--accent-soft);
-    color: var(--accent);
+    box-shadow: inset 3px 0 var(--accent);
+    color: var(--text);
 }
 
 .dr-row.dir,
@@ -20341,6 +20348,14 @@ button.ft-row:active {
 
 .dr-file {
     scroll-margin-top: 0.3rem;
+}
+
+.dr-file .dv-head {
+    transition: box-shadow var(--t-fade) var(--ease-out);
+}
+
+.dr-file[aria-current] .dv-head {
+    box-shadow: inset 3px 0 var(--accent);
 }
 
 /* Leave room for the sticky header when moving through the line numbers and expansion buttons. */
@@ -20815,9 +20830,11 @@ button.ft-row:active {
 
 .ft-note {
     padding: 0.5rem 0.8rem;
+    overflow-wrap: anywhere;
 }
 
 .ft-view {
+    container-type: inline-size;
     flex: 1;
     display: flex;
     flex-direction: column;
@@ -20832,10 +20849,11 @@ button.ft-row:active {
     z-index: 3;
     display: flex;
     align-items: center;
-    gap: 8px;
+    flex-wrap: wrap;
+    gap: 4px 8px;
     flex: none;
     min-height: 42px;
-    padding: 0 10px 0 14px;
+    padding: 6px 10px 6px 14px;
     background: var(--bg);
     border-bottom: 1px solid var(--hair);
 }
@@ -20871,8 +20889,51 @@ button.ft-row:active {
     margin: 10px 14px;
 }
 
-.ft-view .file-tools {
-    padding: 6px 10px 6px 14px;
+.ft-view-name:has(span) {
+    display: flex;
+}
+
+.ft-view-name span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.ft-view-name span + span {
+    flex: none;
+    max-width: 50%;
+}
+
+.ft-info {
+    display: flex;
+    overflow: hidden;
+    color: var(--muted);
+    font: 12px/1.5 var(--mono);
+    white-space: pre;
+}
+
+.ft-folder {
+    direction: rtl;
+    text-align: left;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.ft-view-head .file-tools {
+    padding: 0;
+    gap: 4px;
+    justify-content: flex-end;
+}
+
+@container (min-width: 540px) {
+    .ft-close {
+        order: 1;
+    }
+}
+
+@container (width < 540px) {
+    .ft-view-head .file-tools {
+        flex-basis: 100%;
+    }
 }
 
 .ft-view .file-view {
@@ -21023,10 +21084,6 @@ button.ft-row:active {
         height: 14px;
         color: var(--muted);
     }
-    .ft-row.on {
-        color: var(--text);
-        box-shadow: inset 3px 0 var(--accent);
-    }
     .ft-kind {
         padding-left: 0;
         font-size: 11px;
@@ -21035,56 +21092,13 @@ button.ft-row:active {
         font-size: 12px;
         color: var(--muted);
     }
-    .ft-view {
-        container-type: inline-size;
-    }
-    .ft-view-head.docked {
+    .ft-view-head {
         min-height: 60px;
         padding: 8px 10px 8px 16px;
-        flex-wrap: wrap;
-        gap: 4px 8px;
     }
     .ft-view-name {
         font-size: 14px;
         line-height: 1.5;
-    }
-    .ft-view-name:has(span) {
-        display: flex;
-    }
-    .ft-view-name span {
-        overflow: hidden;
-        text-overflow: ellipsis;
-    }
-    .ft-view-name span + span {
-        flex: none;
-        max-width: 50%;
-    }
-    .ft-info {
-        display: flex;
-        color: var(--muted);
-        font: 12px/1.5 var(--mono);
-        white-space: pre;
-    }
-    .ft-folder {
-        direction: rtl;
-        text-align: left;
-        overflow: hidden;
-        text-overflow: ellipsis;
-    }
-    .ft-view-head .file-tools {
-        padding: 0;
-        gap: 4px;
-        justify-content: flex-end;
-    }
-    @container (min-width: 540px) {
-        .ft-close {
-            order: 1;
-        }
-    }
-    @container (width < 540px) {
-        .ft-view-head .file-tools {
-            flex-basis: 100%;
-        }
     }
     .ft-view .file-view {
         font-size: 13.5px;
@@ -21476,24 +21490,39 @@ button.ft-row:active {
 }
 
 /* Typing on touch screens: a field of the app's own, whose keyboard sends text to the page. */
+.browser-keys {
+    display: grid;
+    grid-template-rows: 1fr;
+    transition: grid-template-rows 220ms var(--ease-out);
+}
+
+.browser-keys:has(.hidden) {
+    grid-template-rows: 0fr;
+}
+
 .browser-type {
     display: flex;
+    min-height: 0;
     align-items: center;
     gap: 0.3rem;
     padding: 0.4rem 0.4rem calc(env(safe-area-inset-bottom) + 0.4rem);
-    border-top: 1px solid var(--line);
+    box-shadow: inset 0 1px var(--line);
     background: var(--panel);
+    overflow: clip;
+    transition:
+        padding-block 220ms var(--ease-out),
+        opacity var(--t-fade);
 }
 
 /* Hidden, it stays focusable (not display: none), so the tap that shows it can open the phone's keyboard. */
 .browser-type.hidden {
-    position: absolute;
-    left: 0;
-    right: 0;
-    bottom: 0;
+    padding-block: 0;
     opacity: 0;
     pointer-events: none;
-    transform: translateY(100%);
+}
+
+.browser-type.hidden button {
+    visibility: hidden;
 }
 
 .browser-type input {
@@ -21520,9 +21549,20 @@ button.ft-row:active {
     height: min(42%, 320px);
     display: flex;
     flex-direction: column;
-    border-top: 1px solid var(--line);
+    overflow: clip;
+    box-shadow: inset 0 1px var(--line);
     background: var(--panel);
-    animation: fade var(--t-fade) var(--ease-almost);
+    transition: height 220ms var(--ease-out);
+}
+
+.browser-console.closing {
+    height: 0;
+}
+
+@starting-style {
+    .browser .browser-console {
+        height: 0;
+    }
 }
 
 .browser-console header {
@@ -21548,16 +21588,21 @@ button.ft-row:active {
     min-height: 0;
     overflow: auto;
     padding: 6px 0;
-    font-size: 11.5px;
-    line-height: 1.7;
+    font-size: 12px;
+    line-height: 1.55;
+    overscroll-behavior: contain;
+}
+
+.browser-console-lines > .muted {
+    padding: 4px 12px;
 }
 
 .console-line {
     display: flex;
     gap: 0.6rem;
-    padding: 0 12px;
+    padding: 3px 12px;
     white-space: pre-wrap;
-    word-break: break-word;
+    overflow-wrap: anywhere;
 }
 
 .console-text {
@@ -21567,7 +21612,10 @@ button.ft-row:active {
 
 .console-source {
     flex: none;
-    max-width: 40%;
+    max-width: 30%;
+    direction: rtl;
+    text-align: right;
+    font-size: 11px;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -21593,10 +21641,11 @@ button.ft-row:active {
 }
 
 .console-nav {
-    margin-top: 4px;
-    padding: 2px 12px;
+    padding: 4px 12px 6px;
+    margin-bottom: 4px;
+    overflow-wrap: anywhere;
     border-bottom: 1px solid var(--hair);
-    color: var(--faint);
+    color: var(--muted);
     font-size: 11px;
 }
 
@@ -21649,6 +21698,9 @@ button.ft-row:active {
     }
     .browser-console {
         height: min(45%, 320px);
+    }
+    .browser:has(.browser-type:not(.hidden)) .browser-console:not(.closing) {
+        height: min(32%, 240px);
     }
 }
 
@@ -22652,7 +22704,7 @@ button.ft-row:active {
         padding-bottom: env(safe-area-inset-bottom);
     }
     .ft:not(.side) > .ft-view > .ft-view-head {
-        padding-top: env(safe-area-inset-top);
+        padding-top: calc(6px + env(safe-area-inset-top));
     }
 }
 
@@ -22681,6 +22733,13 @@ button.ft-row:active {
     }
     .ft-view-name {
         font-size: 14px;
+    }
+    .ft-view-head .ft-view-name {
+        display: -webkit-box;
+        -webkit-box-orient: vertical;
+        -webkit-line-clamp: 2;
+        white-space: normal;
+        overflow-wrap: anywhere;
     }
     .ft-filter {
         min-height: 42px;
@@ -23084,8 +23143,8 @@ button.ft-row:active {
 }
 
 /*
- * A narrow diff (phone or dock) gives the name its own line. The first line is the fold, the kind,
- * the name, and Viewed; the counts and the file's tools take the second, which a break between the two keeps.
+ * A narrow diff (phone or dock) gives the name its own line. The break keeps the counts,
+ * Viewed and the file's tools together below it.
  */
 @container (max-width: 520px) {
     .dv-head {
@@ -23107,8 +23166,11 @@ button.ft-row:active {
         order: 1;
         flex: 0 0 100%;
     }
-    .dv-head > :is(.dv-chip, .dv-counts, .dv-tool) {
+    .dv-head > :is(.dv-chip, .dv-counts) {
         order: 2;
+    }
+    .dv-head > :is(.dv-viewed, .dv-tool) {
+        order: 3;
     }
     /* Under the name: the first of them starts where the kind's tile does. */
     .dv-head > :is(.dv-chip, .dv-counts) {
