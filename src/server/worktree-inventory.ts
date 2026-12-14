@@ -230,7 +230,7 @@ export function canonicalOrResolved(target: string): string {
     }
 }
 
-export function isPathInside(root: string, candidate: string): boolean {
+function isPathInside(root: string, candidate: string): boolean {
     const prefix = root.endsWith(sep) ? root : root + sep;
 
     return candidate.startsWith(prefix);
@@ -317,7 +317,7 @@ export async function boundedSizeOf(
     return { bytes, truncated };
 }
 
-export async function readDotGitPointerNoFollow(folder: string): Promise<string | undefined> {
+async function readDotGitPointerNoFollow(folder: string): Promise<string | undefined> {
     const dotGit = join(folder, ".git");
     let handle;
 
@@ -723,7 +723,7 @@ export async function readPendingWorktreeRecords(
     return records;
 }
 
-export function parseWorktreeListPorcelain(output: string): PorcelainWorktree[] {
+function parseWorktreeListPorcelain(output: string): PorcelainWorktree[] {
     const entries: PorcelainWorktree[] = [];
     let current: PorcelainWorktree | undefined;
 

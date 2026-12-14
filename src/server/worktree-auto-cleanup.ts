@@ -33,10 +33,10 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const INITIAL_DELAY_MS = 5 * 60 * 1000;
 const SWEEP_INTERVAL_MS = 6 * 60 * 60 * 1000;
 
-export const MAX_AUTO_REMOVALS_PER_SWEEP = 20;
+const MAX_AUTO_REMOVALS_PER_SWEEP = 20;
 /** Maximum archived worktree candidates evaluated in a single preview or sweep (including protected entries). */
-export const MAX_AUTO_EVALUATIONS_PER_RUN = INVENTORY_LIMITS.maxEntries;
-export const MAX_AUTO_RUN_MS = INVENTORY_LIMITS.maxScanMs;
+const MAX_AUTO_EVALUATIONS_PER_RUN = INVENTORY_LIMITS.maxEntries;
+const MAX_AUTO_RUN_MS = INVENTORY_LIMITS.maxScanMs;
 const MAX_STORED_SKIPPED = 50;
 const AUTO_CLEANUP_STATE_FILE = "worktree-auto-cleanup.json";
 
