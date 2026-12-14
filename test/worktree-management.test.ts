@@ -1,0 +1,845 @@
+import {
+    cleanUp,
+    context,
+    modelTexts,
+    newSession,
+    openApp,
+    owner,
+    root,
+    say,
+    scriptedModel,
+} from "./helpers.ts";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { createServer, type Server } from "node:http";
+import { join } from "node:path";
+import { after, before, test } from "node:test";
+import type { ConversationId } from "@earendil-works/pi-durable";
+import { DeletedDoc, SessionsDoc } from "../src/server/docs.ts";
+import { createHandler } from "../src/server/http.ts";
+import type { AutoCleanupStatus } from "../src/server/worktree-auto-cleanup.ts";
+import type { WorktreeInventory } from "../src/server/worktree-inventory.ts";
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+const dataDir = join(root, "data");
+const repo = join(root, "repo");
+const outsideDir = join(root, "outside-secret");
+
+let app: Awaited<ReturnType<typeof openApp>>;
+let server: Server;
+let base = "";
+let guestToken = "";
+let guestUserId = "";
+
+const gitIn = (cwd: string, ...args: string[]) =>
+    execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
+
+async function start(): Promise<void> {
+    app = await openApp(scriptedModel(), dataDir);
+    server = createServer(
+        createHandler({ app, listen: { host: "127.0.0.1", port: 0 }, restart: () => {} }),
+    );
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+}
+
+async function stop(): Promise<void> {
+    server.closeAllConnections();
+    server.close();
+    await app.close();
+}
+
+async function call(path: string, body?: unknown, token = app.config.ownerToken) {
+    const response = await fetch(`${base}${path}`, {
+        method: body === undefined ? "GET" : "POST",
+        headers: {
+            authorization: `Bearer ${token}`,
+            "x-pocket": "1",
+            ...(body === undefined ? {} : { "content-type": "application/json" }),
+        },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+
+    return { status: response.status, data: (await response.json()) as Record<string, any> };
+}
+
+async function createWorktreeSession(
+    title: string,
+    asUser = owner(app),
+    cwd = repo,
+): Promise<ConversationId> {
+    const { id } = await app.commands.createSession(asUser, {
+        cwd,
+        title,
+        worktree: true,
+    });
+
+    await app.commands.configure(id, asUser, {
+        model: { provider: "faux", modelId: "faux-1" },
+        thinkingLevel: "off",
+    });
+
+    return id;
+}
+
+async function archiveAndAge(
+    id: ConversationId,
+    ageDays: number,
+    options: { clearCreatedBy?: boolean; linkedFrom?: number } = {},
+): Promise<void> {
+    await app.commands.updateSession(id, owner(app), { archived: true });
+    await app.harness.commit(async (tx) => {
+        const meta = (await tx.doc(SessionsDoc)).items[String(id)]!;
+
+        meta.updatedAt = Date.now() - ageDays * DAY_MS;
+
+        if (options.clearCreatedBy) {
+            delete meta.createdBy;
+        }
+
+        if (options.linkedFrom !== undefined) {
+            meta.linkedFrom = { id: options.linkedFrom };
+        }
+    }, context);
+}
+
+before(async () => {
+    mkdirSync(repo, { recursive: true });
+    mkdirSync(outsideDir, { recursive: true });
+    writeFileSync(join(outsideDir, "secret.txt"), "do-not-traverse\n");
+
+    gitIn(repo, "init", "-q");
+    gitIn(repo, "config", "core.autocrlf", "false");
+    gitIn(repo, "config", "user.email", "t@example.com");
+    gitIn(repo, "config", "user.name", "T");
+    writeFileSync(join(repo, ".gitignore"), "*.ignored\nignored-dir/\n.env\n");
+    writeFileSync(join(repo, "main.ts"), "export const v = 1;\n");
+    gitIn(repo, "add", "-A");
+    gitIn(repo, "commit", "-qm", "init");
+
+    await start();
+    const added = app.config.addUser("Gale", "guest");
+
+    guestToken = added.token;
+    guestUserId = added.user.id;
+});
+
+after(async () => {
+    app?.sessionCleanup.autoWorktreeCleanup.setBeforeRevalidateHookForTest();
+    await stop();
+    cleanUp();
+});
+
+test("owner-only routes and core APIs reject guests; auto-cleanup is disabled by default", async () => {
+    assert.equal(
+        (await call("/api/x/session-cleanup/worktree-inventory", {}, guestToken)).status,
+        404,
+    );
+    assert.equal(
+        (await call("/api/x/session-cleanup/auto-cleanup", undefined, guestToken)).status,
+        404,
+    );
+    assert.equal(
+        (await call("/api/x/session-cleanup/auto-cleanup-preview", {}, guestToken)).status,
+        404,
+    );
+    assert.equal(
+        (await call("/api/x/session-cleanup/auto-cleanup-config", { enabled: true }, guestToken))
+            .status,
+        404,
+    );
+
+    await assert.rejects(app.sessionCleanup.worktreeInventory(guestUserId), { status: 403 });
+    assert.throws(() => app.sessionCleanup.autoWorktreeCleanupStatus(guestUserId), { status: 403 });
+    assert.throws(() => app.sessionCleanup.setAutoWorktreeCleanup(guestUserId, { enabled: true }), {
+        status: 403,
+    });
+    await assert.rejects(app.sessionCleanup.previewAutoWorktreeCleanup(guestUserId), {
+        status: 403,
+    });
+
+    const initial = await call("/api/x/session-cleanup/auto-cleanup");
+
+    assert.equal(initial.status, 200);
+    const status = initial.data.autoCleanup as AutoCleanupStatus;
+
+    assert.equal(status.config.enabled, false);
+    assert.equal(status.config.idleDays, 30);
+    assert.equal(status.lastOutcome, null);
+
+    // Conservative idle threshold validation.
+    assert.equal(
+        (await call("/api/x/session-cleanup/auto-cleanup-config", { idleDays: 0 })).status,
+        400,
+    );
+    assert.equal(
+        (await call("/api/x/session-cleanup/auto-cleanup-config", { idleDays: 6 })).status,
+        400,
+    );
+    assert.equal(
+        (await call("/api/x/session-cleanup/auto-cleanup-config", { idleDays: 366 })).status,
+        400,
+    );
+    assert.equal(
+        (await call("/api/x/session-cleanup/auto-cleanup-config", { idleDays: 14.5 })).status,
+        400,
+    );
+    assert.equal(
+        (await call("/api/x/session-cleanup/auto-cleanup-config", { enabled: "yes" })).status,
+        400,
+    );
+});
+
+test("worktree inventory reconciles folders, orphans without invoking untrusted git, symlinks, stale Git records, and Pocket branches", async () => {
+    const activeId = await createWorktreeSession("Active work");
+    const eligibleId = await createWorktreeSession("Archived clean");
+    const dirtyId = await createWorktreeSession("Archived dirty");
+    const lockedId = await createWorktreeSession("Archived locked");
+    const missingId = await createWorktreeSession("Missing folder");
+
+    await archiveAndAge(eligibleId, 40);
+    await archiveAndAge(dirtyId, 40);
+    await archiveAndAge(lockedId, 40);
+    await archiveAndAge(missingId, 40);
+
+    const eligibleTree = app.sessionMeta(eligibleId)!.worktree!;
+    const dirtyTree = app.sessionMeta(dirtyId)!.worktree!;
+    const lockedTree = app.sessionMeta(lockedId)!.worktree!;
+    const missingTree = app.sessionMeta(missingId)!.worktree!;
+
+    writeFileSync(join(dirtyTree.path, "untracked.txt"), "wip\n");
+    gitIn(repo, "worktree", "lock", "--reason", "manual hold", lockedTree.path);
+
+    // Externally delete missingTree so Git marks it prunable.
+    rmSync(missingTree.path, { recursive: true, force: true });
+
+    // Create an unmatched Pocket branch in the known repo.
+    gitIn(repo, "branch", "pocket/unmatched-branch");
+
+    // Create an abandoned orphan folder inside `<dataDir>/worktrees/` with hostile git config/hook sentinel.
+    const worktreesRoot = app.managedStorage.root("worktrees");
+    const orphanDir = join(worktreesRoot, "abandoned-rogue-123456");
+    const markerFile = join(root, "untrusted-git-ran.marker");
+    const evilScript = join(root, "evil-fsmonitor.sh");
+
+    writeFileSync(evilScript, `#!/bin/sh\necho pwned > "${markerFile}"\n`);
+    chmodSync(evilScript, 0o755);
+    mkdirSync(join(orphanDir, ".git"), { recursive: true });
+    writeFileSync(
+        join(orphanDir, ".git", "config"),
+        `[core]\n\tfsmonitor = ${evilScript}\n\thooksPath = ${root}\n`,
+    );
+    writeFileSync(join(orphanDir, "stray.txt"), "leftover data\n");
+
+    // Create a symlink inside `<dataDir>/worktrees/` pointing outside.
+    const symlinkPath = join(worktreesRoot, "escape-symlink");
+
+    symlinkSync(outsideDir, symlinkPath, "dir");
+
+    // Create a pending creation record for another folder.
+    const pendingDir = join(worktreesRoot, "half-made-abcdef");
+    const pendingMetaDir = join(dataDir, "worktree-pending");
+
+    mkdirSync(pendingDir, { recursive: true });
+    mkdirSync(pendingMetaDir, { recursive: true });
+    writeFileSync(
+        join(pendingMetaDir, "half-made-abcdef.json"),
+        JSON.stringify({
+            path: pendingDir,
+            branch: "pocket/half-made-abcdef",
+            source: repo,
+            base: gitIn(repo, "rev-parse", "HEAD"),
+        }),
+    );
+
+    const response = await call("/api/x/session-cleanup/worktree-inventory", {});
+
+    assert.equal(response.status, 200);
+    const inv = response.data.inventory as WorktreeInventory;
+
+    assert.equal(inv.rootError, undefined);
+    assert.equal(existsSync(markerFile), false, "abandoned folder git config/hooks must NEVER run");
+
+    const byPath = new Map(inv.folders.map((entry) => [entry.path, entry]));
+    const activeEntry = byPath.get(app.sessionMeta(activeId)!.worktree!.path)!;
+    const eligibleEntry = byPath.get(eligibleTree.path)!;
+    const dirtyEntry = byPath.get(dirtyTree.path)!;
+    const lockedEntry = byPath.get(lockedTree.path)!;
+    const missingEntry = byPath.get(missingTree.path)!;
+    const orphanEntry = byPath.get(orphanDir)!;
+    const linkEntry = byPath.get(symlinkPath)!;
+    const pendingEntry = byPath.get(pendingDir)!;
+
+    assert.equal(activeEntry.eligibleForRemoval, false);
+    assert.match(activeEntry.protectedReason!, /active/i);
+
+    assert.equal(eligibleEntry.eligibleForRemoval, true);
+    assert.equal(eligibleEntry.gitState, "clean");
+    assert.ok((eligibleEntry.bytes ?? 0) > 0);
+
+    assert.equal(dirtyEntry.eligibleForRemoval, false);
+    assert.equal(dirtyEntry.gitState, "untracked");
+
+    assert.equal(lockedEntry.eligibleForRemoval, false);
+    assert.equal(lockedEntry.gitState, "locked");
+    assert.match(lockedEntry.protectedReason!, /manual hold/i);
+
+    assert.equal(missingEntry.eligibleForRemoval, false);
+    assert.equal(missingEntry.gitState, "missing");
+
+    assert.equal(orphanEntry.kind, "orphan");
+    assert.equal(orphanEntry.ownership.status, "unknown");
+    assert.equal(orphanEntry.eligibleForRemoval, false);
+    assert.equal(orphanEntry.gitState, "not-checked");
+
+    assert.equal(linkEntry.kind, "ambiguous");
+    assert.equal(linkEntry.ownership.status, "unknown");
+    assert.equal(linkEntry.eligibleForRemoval, false);
+    assert.equal(linkEntry.bytes, undefined, "symlink target is never traversed");
+    assert.match(linkEntry.protectedReason!, /symlink/i);
+
+    assert.equal(pendingEntry.kind, "pending-creation");
+    assert.equal(pendingEntry.eligibleForRemoval, false);
+
+    // Stale Git registration detected for externally removed worktree.
+    assert.ok(
+        inv.staleRegistrations.some(
+            (reg) => reg.branch === missingTree.branch && reg.status === "prunable",
+        ),
+        "stale prunable Git registration is reported",
+    );
+
+    // Unmatched Pocket branch detected honestly as unknown ownership.
+    const unmatched = inv.branches.find((b) => b.branch === "pocket/unmatched-branch");
+
+    assert.ok(unmatched !== undefined);
+    assert.equal(unmatched.state, "unknown");
+    assert.equal(unmatched.ownership.status, "unknown");
+
+    // Clean up our synthetic artifacts before subsequent tests.
+    rmSync(orphanDir, { recursive: true, force: true });
+    rmSync(symlinkPath, { force: true });
+    rmSync(pendingDir, { recursive: true, force: true });
+    rmSync(join(pendingMetaDir, "half-made-abcdef.json"), { force: true });
+    gitIn(repo, "worktree", "unlock", lockedTree.path);
+    await app.commands.removeWorktree(activeId, owner(app), true);
+    await app.commands.removeWorktree(eligibleId, owner(app), true);
+    await app.commands.removeWorktree(dirtyId, owner(app), true);
+    await app.commands.removeWorktree(lockedId, owner(app), true);
+    await app.commands.finishWorktreeRemovals();
+    gitIn(repo, "worktree", "prune");
+    gitIn(repo, "branch", "-D", "pocket/unmatched-branch");
+});
+
+test("automatic cleanup: positive removal preserves session, history, and branch; strict negative cases all stay untouched", async () => {
+    // 1. Positive candidate: clean, owner-owned, archived, idle 40 days.
+    const cleanEligible = await createWorktreeSession("Clean idle archived");
+
+    await say(app, cleanEligible, "keep my transcript history");
+    // Wait past PocketApp's debounced moveUp timer before backdating updatedAt in the test fixture.
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    await archiveAndAge(cleanEligible, 40);
+    const cleanTree = app.sessionMeta(cleanEligible)!.worktree!;
+
+    // 2. Negative: active (unarchived) session.
+    const activeSess = await createWorktreeSession("Active session");
+
+    await app.harness.commit(async (tx) => {
+        (await tx.doc(SessionsDoc)).items[String(activeSess)]!.updatedAt = Date.now() - 45 * DAY_MS;
+    }, context);
+    const activeTree = app.sessionMeta(activeSess)!.worktree!;
+
+    // 3. Negative: archived but only 10 days old (< 30d threshold).
+    const recentArchived = await createWorktreeSession("Recent archived");
+
+    await archiveAndAge(recentArchived, 10);
+    const recentTree = app.sessionMeta(recentArchived)!.worktree!;
+
+    // 4. Negative: tracked modification.
+    const dirtyTracked = await createWorktreeSession("Dirty tracked");
+
+    await archiveAndAge(dirtyTracked, 45);
+    const dirtyTrackedTree = app.sessionMeta(dirtyTracked)!.worktree!;
+
+    writeFileSync(join(dirtyTrackedTree.path, "main.ts"), "export const v = 2;\n");
+
+    // 5. Negative: untracked file.
+    const untrackedSess = await createWorktreeSession("Has untracked");
+
+    await archiveAndAge(untrackedSess, 45);
+    const untrackedTree = app.sessionMeta(untrackedSess)!.worktree!;
+
+    writeFileSync(join(untrackedTree.path, "notes.txt"), "untracked work\n");
+
+    // 6. Negative: ordinary gitignored file (auto-cleanup MUST NOT delete ignored data!).
+    const ignoredFileSess = await createWorktreeSession("Has ignored file");
+
+    await archiveAndAge(ignoredFileSess, 45);
+    const ignoredFileTree = app.sessionMeta(ignoredFileSess)!.worktree!;
+
+    writeFileSync(join(ignoredFileTree.path, "cache.ignored"), "keep ignored data\n");
+
+    // 7. Negative: gitignored .env file.
+    const ignoredEnvSess = await createWorktreeSession("Has ignored env");
+
+    await archiveAndAge(ignoredEnvSess, 45);
+    const ignoredEnvTree = app.sessionMeta(ignoredEnvSess)!.worktree!;
+
+    writeFileSync(join(ignoredEnvTree.path, ".env"), "SECRET=1\n");
+
+    // 8. Negative: Git-locked worktree.
+    const lockedSess = await createWorktreeSession("Git locked");
+
+    await archiveAndAge(lockedSess, 45);
+    const lockedTree = app.sessionMeta(lockedSess)!.worktree!;
+
+    gitIn(repo, "worktree", "lock", lockedTree.path);
+
+    // 9. Negative: detached HEAD.
+    const detachedSess = await createWorktreeSession("Detached head");
+
+    await archiveAndAge(detachedSess, 45);
+    const detachedTree = app.sessionMeta(detachedSess)!.worktree!;
+
+    gitIn(detachedTree.path, "checkout", "--detach", "-q");
+
+    // 10. Negative: unknown/missing ownership (`createdBy` absent).
+    const unknownOwnerSess = await createWorktreeSession("Missing owner");
+
+    await archiveAndAge(unknownOwnerSess, 45, { clearCreatedBy: true });
+    const unknownOwnerTree = app.sessionMeta(unknownOwnerSess)!.worktree!;
+
+    // 11. Negative: other user's (guest's) session.
+    const guestUser = app.config.userById(guestUserId)!;
+    const guestSess = await createWorktreeSession("Guest work", guestUser);
+
+    await archiveAndAge(guestSess, 45);
+    const guestTree = app.sessionMeta(guestSess)!.worktree!;
+
+    // 12. Negative: shared worktree (another session working in it).
+    const sharedSess = await createWorktreeSession("Shared worktree");
+
+    await archiveAndAge(sharedSess, 45);
+    const sharedTree = app.sessionMeta(sharedSess)!.worktree!;
+    const sharerSess = await newSession(app, sharedTree.path);
+
+    // 13. Negative: active linked lead session.
+    const activeLead = await newSession(app, repo);
+    const linkedWorker = await createWorktreeSession("Linked worker");
+
+    await archiveAndAge(linkedWorker, 45, { linkedFrom: Number(activeLead) });
+    const linkedWorkerTree = app.sessionMeta(linkedWorker)!.worktree!;
+
+    // 14. Negative: fresh git commit on branch inside idle window even though session updatedAt is old.
+    const freshCommitSess = await createWorktreeSession("Recent branch commit");
+
+    await archiveAndAge(freshCommitSess, 45);
+    const freshCommitTree = app.sessionMeta(freshCommitSess)!.worktree!;
+
+    writeFileSync(join(freshCommitTree.path, "committed.ts"), "export const fresh = true;\n");
+    gitIn(freshCommitTree.path, "add", "committed.ts");
+    gitIn(freshCommitTree.path, "commit", "-qm", "fresh terminal commit");
+
+    // 15. Negative: orphan folder in worktrees root and stale Git registration must stay untouched.
+    const orphanPath = join(app.managedStorage.root("worktrees"), "manual-orphan-folder");
+
+    mkdirSync(orphanPath, { recursive: true });
+    writeFileSync(join(orphanPath, "keep.txt"), "orphan\n");
+
+    // Disabled by default: sweep does nothing.
+    assert.equal(await app.sessionCleanup.runAutoWorktreeCleanup("scheduled"), null);
+    assert.equal(existsSync(cleanTree.path), true);
+
+    // Preview before opt-in: shows ONLY cleanEligible as eligible and deletes nothing.
+    const previewRes = await call("/api/x/session-cleanup/auto-cleanup-preview", { idleDays: 30 });
+
+    assert.equal(previewRes.status, 200);
+    assert.deepEqual(
+        previewRes.data.preview.eligible.map((item: { sessionId: number }) => item.sessionId),
+        [Number(cleanEligible)],
+        `preview: ${JSON.stringify(previewRes.data.preview)}`,
+    );
+    assert.equal(existsSync(cleanTree.path), true, "preview never deletes anything");
+
+    // Opt in explicitly (30 days).
+    const enableRes = await call("/api/x/session-cleanup/auto-cleanup-config", {
+        enabled: true,
+        idleDays: 30,
+    });
+
+    assert.equal(enableRes.status, 200);
+    assert.equal(enableRes.data.autoCleanup.config.enabled, true);
+    assert.equal(enableRes.data.autoCleanup.config.idleDays, 30);
+
+    // Run one bounded sweep (and test non-overlapping coalescing with a concurrent call).
+    const [outcome, concurrent] = await Promise.all([
+        app.sessionCleanup.runAutoWorktreeCleanup("scheduled"),
+        app.sessionCleanup.runAutoWorktreeCleanup("scheduled"),
+    ]);
+
+    assert.ok(outcome !== null);
+    assert.deepEqual(concurrent, outcome, "concurrent sweeps coalesce instead of overlapping");
+    assert.deepEqual(
+        outcome.removed.map((item) => item.sessionId),
+        [Number(cleanEligible)],
+    );
+
+    // Positive assertions: folder removed, session + transcript + branch preserved, cwd moved back.
+    assert.equal(existsSync(cleanTree.path), false, "eligible clean idle worktree removed");
+    assert.ok(app.sessionMeta(cleanEligible) !== undefined, "session record preserved");
+    assert.equal(app.sessionMeta(cleanEligible)!.worktree, undefined, "worktree detached cleanly");
+    assert.equal(app.cwdOf(cleanEligible), repo, "session moved back to source repo");
+    assert.ok(
+        (await modelTexts(app, cleanEligible)).some((text) =>
+            text.includes("keep my transcript history"),
+        ),
+        "transcript history preserved",
+    );
+    assert.equal(
+        gitIn(repo, "branch", "--list", cleanTree.branch),
+        cleanTree.branch,
+        "Git branch preserved",
+    );
+
+    // Negative assertions: EVERY protected worktree & orphan MUST still exist untouched!
+    for (const [label, path] of [
+        ["active session", activeTree.path],
+        ["recent archived", recentTree.path],
+        ["dirty tracked", dirtyTrackedTree.path],
+        ["untracked file", untrackedTree.path],
+        ["ignored file", ignoredFileTree.path],
+        ["ignored .env", ignoredEnvTree.path],
+        ["git locked", lockedTree.path],
+        ["detached HEAD", detachedTree.path],
+        ["unknown owner", unknownOwnerTree.path],
+        ["guest session", guestTree.path],
+        ["shared worktree", sharedTree.path],
+        ["linked worker", linkedWorkerTree.path],
+        ["fresh commit", freshCommitTree.path],
+        ["orphan folder", orphanPath],
+    ] as const) {
+        assert.equal(existsSync(path), true, `protected case must stay: ${label}`);
+    }
+
+    assert.equal(
+        existsSync(join(ignoredFileTree.path, "cache.ignored")),
+        true,
+        "ignored file data preserved",
+    );
+    assert.equal(
+        existsSync(join(untrackedTree.path, "notes.txt")),
+        true,
+        "untracked file data preserved",
+    );
+
+    // Check skip reasons are recorded honestly.
+    const skippedById = new Map(outcome.skipped.map((item) => [item.sessionId, item.reason]));
+
+    assert.match(skippedById.get(Number(recentArchived))!, /less than 30 days/i);
+    assert.match(skippedById.get(Number(dirtyTracked))!, /uncommitted changes/i);
+    assert.match(skippedById.get(Number(untrackedSess))!, /untracked/i);
+    assert.match(skippedById.get(Number(ignoredFileSess))!, /ignored files/i);
+    assert.match(skippedById.get(Number(ignoredEnvSess))!, /\.env/i);
+    assert.match(skippedById.get(Number(lockedSess))!, /locked/i);
+    assert.match(skippedById.get(Number(detachedSess))!, /Pocket branch/i);
+    assert.match(skippedById.get(Number(unknownOwnerSess))!, /ownership is unknown/i);
+    assert.match(skippedById.get(Number(guestSess))!, /another user/i);
+    assert.match(skippedById.get(Number(sharedSess))!, /Another session works/i);
+    assert.match(skippedById.get(Number(linkedWorker))!, /Linked lead/i);
+    assert.match(skippedById.get(Number(freshCommitSess))!, /commits newer than 30 days/i);
+
+    // Settings & last outcome persist across restart; disabling persists and stops sweeps.
+    await stop();
+    await start();
+    const afterRestart = (await call("/api/x/session-cleanup/auto-cleanup")).data
+        .autoCleanup as AutoCleanupStatus;
+
+    assert.equal(afterRestart.config.enabled, true);
+    assert.equal(afterRestart.config.idleDays, 30);
+    assert.ok(afterRestart.lastOutcome !== null);
+    assert.equal(afterRestart.lastOutcome.removed.length, 1);
+
+    await call("/api/x/session-cleanup/auto-cleanup-config", { enabled: false });
+    assert.equal(app.config.worktreeAutoCleanup.enabled, false);
+    assert.equal(await app.sessionCleanup.runAutoWorktreeCleanup("scheduled"), null);
+
+    // Cleanup synthetic sessions for the next test.
+    rmSync(orphanPath, { recursive: true, force: true });
+    gitIn(repo, "worktree", "unlock", lockedTree.path);
+    await app.commands.updateSession(sharerSess, owner(app), { archived: true });
+    await app.sessionCleanup.remove(owner(app).id, [sharerSess]);
+
+    for (const id of [
+        activeSess,
+        recentArchived,
+        dirtyTracked,
+        untrackedSess,
+        ignoredFileSess,
+        ignoredEnvSess,
+        lockedSess,
+        detachedSess,
+        unknownOwnerSess,
+        guestSess,
+        sharedSess,
+        linkedWorker,
+        freshCommitSess,
+    ]) {
+        if (app.sessionMeta(id)?.worktree !== undefined) {
+            await app.commands.removeWorktree(id, owner(app), true);
+        }
+    }
+});
+
+test("activity races: revalidation immediately before removal aborts on dirty write, unarchive, sharing, or disable", async () => {
+    const raceDirty = await createWorktreeSession("Race dirty");
+    const raceUnarchive = await createWorktreeSession("Race unarchive");
+    const raceShare = await createWorktreeSession("Race share");
+    const raceDisable = await createWorktreeSession("Race disable");
+
+    await archiveAndAge(raceDirty, 45);
+    await archiveAndAge(raceUnarchive, 45);
+    await archiveAndAge(raceShare, 45);
+    await archiveAndAge(raceDisable, 45);
+
+    const dirtyPath = app.sessionMeta(raceDirty)!.worktree!.path;
+    const unarchivePath = app.sessionMeta(raceUnarchive)!.worktree!.path;
+    const sharePath = app.sessionMeta(raceShare)!.worktree!.path;
+    const disablePath = app.sessionMeta(raceDisable)!.worktree!.path;
+
+    await call("/api/x/session-cleanup/auto-cleanup-config", { enabled: true, idleDays: 30 });
+
+    const races = new Map<number, () => Promise<void> | void>([
+        [
+            Number(raceDirty),
+            () => {
+                writeFileSync(join(dirtyPath, "last-second.ignored"), "race data\n");
+            },
+        ],
+        [
+            Number(raceUnarchive),
+            async () => {
+                await app.commands.updateSession(raceUnarchive, owner(app), { archived: false });
+            },
+        ],
+        [
+            Number(raceShare),
+            async () => {
+                // Simulate another session's metadata moving into this worktree right before removal.
+                const bystander = await newSession(app, repo);
+
+                await app.harness.commit(async (tx) => {
+                    (await tx.doc(SessionsDoc)).items[String(bystander)]!.cwd = sharePath;
+                }, context);
+            },
+        ],
+        [
+            Number(raceDisable),
+            () => {
+                app.sessionCleanup.setAutoWorktreeCleanup(owner(app).id, { enabled: false });
+            },
+        ],
+    ]);
+
+    app.sessionCleanup.autoWorktreeCleanup.setBeforeRevalidateHookForTest(async (sessionId) => {
+        await races.get(sessionId)?.();
+    });
+
+    try {
+        const outcome = await app.sessionCleanup.runAutoWorktreeCleanup("scheduled");
+
+        assert.ok(outcome !== null);
+        assert.equal(outcome.removed.length, 0, "all four racing candidates must be skipped");
+    } finally {
+        app.sessionCleanup.autoWorktreeCleanup.setBeforeRevalidateHookForTest();
+    }
+
+    assert.equal(existsSync(dirtyPath), true, "dirty race kept worktree");
+    assert.equal(existsSync(unarchivePath), true, "unarchive race kept worktree");
+    assert.equal(existsSync(sharePath), true, "sharing race kept worktree");
+    assert.equal(existsSync(disablePath), true, "disable race kept worktree");
+
+    // Incomplete removal (DeletedDoc holding a worktree) also never gets removed by auto-cleanup.
+    const deletedHeld = await createWorktreeSession("Deleted held");
+
+    await archiveAndAge(deletedHeld, 45);
+    const heldTree = app.sessionMeta(deletedHeld)!.worktree!;
+
+    await app.harness.commit(async (tx) => {
+        (await tx.doc(DeletedDoc)).items["99999"] = {
+            cwd: heldTree.path,
+            conversations: [99999],
+            worktree: heldTree,
+            by: owner(app).id,
+            at: Date.now() - 45 * DAY_MS,
+        };
+    }, context);
+
+    await call("/api/x/session-cleanup/auto-cleanup-config", { enabled: true, idleDays: 30 });
+    const heldPreview = await app.sessionCleanup.previewAutoWorktreeCleanup(owner(app).id, 30);
+
+    assert.equal(
+        heldPreview.eligible.some((item) => item.sessionId === Number(deletedHeld)),
+        false,
+        "incomplete removal record blocks auto-cleanup",
+    );
+    await call("/api/x/session-cleanup/auto-cleanup-config", { enabled: false });
+
+    // Clean up race test worktrees so subsequent tests run against a clean set.
+    for (const id of [raceDirty, raceUnarchive, raceShare, raceDisable, deletedHeld]) {
+        if (app.sessionMeta(id)?.worktree !== undefined) {
+            await app.commands.removeWorktree(id, owner(app), true).catch(() => undefined);
+        }
+    }
+});
+
+test("hardened edge cases: chained worktree, active linked child, foreign branch, index.lock, symlinked .git, mid-sweep threshold raise, extension disable, and rootError", async () => {
+    // 1. Chained worktree (child worktree made from parent worktree) blocks parent auto-cleanup.
+    const parentId = await createWorktreeSession("Chained parent");
+    const parentTree = app.sessionMeta(parentId)!.worktree!;
+    const childId = await createWorktreeSession("Chained child", owner(app), parentTree.path);
+
+    await archiveAndAge(parentId, 45);
+    await archiveAndAge(childId, 5);
+
+    // 2. Active linked child blocks archived lead auto-cleanup.
+    const leadId = await createWorktreeSession("Archived lead");
+    const activeWorker = await newSession(app, repo);
+
+    await archiveAndAge(leadId, 45);
+    await app.harness.commit(async (tx) => {
+        (await tx.doc(SessionsDoc)).items[String(activeWorker)]!.linkedFrom = {
+            id: Number(leadId),
+        };
+    }, context);
+
+    // 3. Foreign non-pocket branch checked out in worktree.
+    const foreignBranchId = await createWorktreeSession("Foreign branch");
+    const foreignTree = app.sessionMeta(foreignBranchId)!.worktree!;
+
+    gitIn(foreignTree.path, "checkout", "-q", "-b", "feature/manual-branch");
+    await archiveAndAge(foreignBranchId, 45);
+
+    // 4. Active git index.lock in worktree admin dir.
+    const indexLockId = await createWorktreeSession("Index lock");
+    const indexLockTree = app.sessionMeta(indexLockId)!.worktree!;
+    const indexLockAdmin = gitIn(indexLockTree.path, "rev-parse", "--git-dir");
+    const indexLockFile = join(indexLockAdmin, "index.lock");
+
+    writeFileSync(indexLockFile, "locked\n");
+    await archiveAndAge(indexLockId, 45);
+
+    // 5. Symlinked `.git` pointer inside worktree fails closed.
+    const symlinkGitId = await createWorktreeSession("Symlink dotgit");
+    const symlinkGitTree = app.sessionMeta(symlinkGitId)!.worktree!;
+    const realDotGitBackup = join(root, "dotgit-backup");
+    const dotGitFile = join(symlinkGitTree.path, ".git");
+
+    writeFileSync(
+        realDotGitBackup,
+        `gitdir: ${gitIn(symlinkGitTree.path, "rev-parse", "--git-dir")}\n`,
+    );
+    rmSync(dotGitFile, { force: true });
+    symlinkSync(realDotGitBackup, dotGitFile);
+    await archiveAndAge(symlinkGitId, 45);
+
+    // 6. Active background task blocks auto-cleanup.
+    const bgId = await createWorktreeSession("Active bg task");
+    const bgTask = await app.background.start(bgId, {
+        command: "sleep 30",
+        requestedBy: owner(app).id,
+    });
+
+    await archiveAndAge(bgId, 45);
+
+    // 7. Detached HEAD in inventory is protected (NOT eligible).
+    const invDetachedId = await createWorktreeSession("Inventory detached");
+    const invDetachedTree = app.sessionMeta(invDetachedId)!.worktree!;
+
+    gitIn(invDetachedTree.path, "checkout", "--detach", "-q");
+    await archiveAndAge(invDetachedId, 45);
+
+    // 8. Candidate idle 20 days: eligible at 14 days, but raising threshold to 60 days mid-sweep aborts removal.
+    const thresholdRaceId = await createWorktreeSession("Threshold race");
+    const thresholdRaceTree = app.sessionMeta(thresholdRaceId)!.worktree!;
+
+    await archiveAndAge(thresholdRaceId, 20);
+
+    // Check inventory detached HEAD and symlinked .git are both protected.
+    const inv = await app.sessionCleanup.worktreeInventory(owner(app).id);
+    const invByPath = new Map(inv.folders.map((entry) => [entry.path, entry]));
+
+    assert.equal(invByPath.get(invDetachedTree.path)!.eligibleForRemoval, false);
+    assert.equal(invByPath.get(invDetachedTree.path)!.gitState, "detached");
+    assert.equal(invByPath.get(symlinkGitTree.path)!.eligibleForRemoval, false);
+    assert.equal(invByPath.get(symlinkGitTree.path)!.gitState, "unknown");
+
+    // Check rootError fails closed without falsely marking live sessions as `missing`.
+    const origRoot = app.managedStorage.root.bind(app.managedStorage);
+
+    app.managedStorage.root = ((store) => {
+        if (store === "worktrees") {
+            throw new Error("Simulated unverified root");
+        }
+
+        return origRoot(store);
+    }) as typeof app.managedStorage.root;
+
+    try {
+        const brokenInv = await app.sessionCleanup.worktreeInventory(owner(app).id);
+
+        assert.ok(brokenInv.rootError !== undefined);
+        assert.equal(
+            brokenInv.folders.some((entry) => entry.gitState === "missing"),
+            false,
+            "rootError must not falsely classify existing sessions as missing",
+        );
+    } finally {
+        app.managedStorage.root = origRoot;
+    }
+
+    // Enable auto-cleanup at 14 days, then raise threshold to 60 days inside beforeRevalidate hook.
+    await call("/api/x/session-cleanup/auto-cleanup-config", { enabled: true, idleDays: 14 });
+    app.sessionCleanup.autoWorktreeCleanup.setBeforeRevalidateHookForTest((sessionId) => {
+        if (sessionId === Number(thresholdRaceId)) {
+            app.sessionCleanup.setAutoWorktreeCleanup(owner(app).id, { idleDays: 60 });
+        }
+    });
+
+    let outcome;
+
+    try {
+        outcome = await app.sessionCleanup.runAutoWorktreeCleanup("scheduled");
+    } finally {
+        app.sessionCleanup.autoWorktreeCleanup.setBeforeRevalidateHookForTest();
+    }
+
+    assert.ok(outcome !== null);
+    assert.equal(outcome.removed.length, 0, "all protected and threshold-raised worktrees stay");
+    assert.equal(outcome.cancelled, true, "raising idleDays mid-sweep marks sweep cancelled");
+
+    const skippedById = new Map(outcome.skipped.map((item) => [item.sessionId, item.reason]));
+
+    assert.match(skippedById.get(Number(parentId))!, /created from this worktree/i);
+    assert.match(skippedById.get(Number(leadId))!, /active linked session/i);
+    assert.match(skippedById.get(Number(foreignBranchId))!, /Pocket branch/i);
+    assert.match(skippedById.get(Number(indexLockId))!, /index\.lock/i);
+    assert.match(skippedById.get(Number(symlinkGitId))!, /\.git metadata/i);
+    assert.match(skippedById.get(Number(bgId))!, /background tasks/i);
+    assert.equal(existsSync(thresholdRaceTree.path), true, "threshold-raised worktree stays");
+
+    // Disabling session-cleanup extension immediately blocks sweeps; re-enabling restores them.
+    await app.setExtensionEnabled(owner(app), "session-cleanup.ts", false);
+    assert.equal(
+        await app.sessionCleanup.runAutoWorktreeCleanup("scheduled"),
+        null,
+        "sweep refuses to run while session-cleanup extension is disabled",
+    );
+    await app.setExtensionEnabled(owner(app), "session-cleanup.ts", true);
+    await call("/api/x/session-cleanup/auto-cleanup-config", { enabled: false });
+
+    // Clean up background task and synthetic lock/symlink fixtures.
+    await app.background.stop(bgId, bgTask.id).catch(() => undefined);
+    rmSync(indexLockFile, { force: true });
+    rmSync(dotGitFile, { force: true });
+});
