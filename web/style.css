@@ -12217,7 +12217,7 @@ div.group-head {
 /* Places beside the folders, as in a file dialog's sidebar. */
 .fp-main {
     flex: 1;
-    min-height: 0;
+    min-height: 128px;
     display: flex;
     gap: 12px;
     overflow: hidden;
@@ -12516,6 +12516,18 @@ div.group-head {
     .fp-row,
     .fp-place {
         min-height: 40px;
+    }
+}
+
+/* Short landscape screens: keep folder choices usable when the worktree preview expands. */
+@media (max-height: 540px) {
+    .sheet.folder-sheet {
+        height: min(94dvh, 100%);
+        max-height: min(94dvh, 100%);
+    }
+    .folder-sheet .fp-places,
+    .folder-sheet .fp-list {
+        overscroll-behavior: auto;
     }
 }
 
