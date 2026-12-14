@@ -758,7 +758,7 @@ function resultDetail(item, hits) {
 
 const optionId = (item) => `launcher-option-${encodeURIComponent(item.key)}`;
 
-export function Launcher({ leaving, returnTo }) {
+export function Launcher({ leaving, returnTo, over = null }) {
     const [query, setQuery] = useState("");
     const [pick, setPick] = useState(0);
     const [announcement, setAnnouncement] = useState("");
@@ -981,22 +981,22 @@ export function Launcher({ leaving, returnTo }) {
             for (const [child, owner] of blocked) {
                 restore(child, owner);
             }
-        };
-    }, [leaving]);
-    useEffect(
-        () => () => {
+
             if (!chosen.current) {
                 preview(null);
             }
 
+            // Restore focus immediately as the launcher leaves (not after exit unmount) so the underlying
+            // sheet, picker, or composer responds on the very first keystroke.
             const active = document.activeElement;
             const lost =
                 active === null ||
                 active === document.body ||
                 active === input.current ||
-                active === dialog.current;
+                active === dialog.current ||
+                Boolean(overlay?.contains(active));
             const sheet = document.querySelector(
-                ".sheet-host:not(.leaving) :is(.sheet, .pop-menu)",
+                '.sheet-host:not(.leaving, [data-navigation="sidebar"], [data-navigation="beside"]) :is(.sheet, .pop-menu)',
             );
             const opener = sheet?.contains(returnTo) ? returnTo : (sheet ?? returnTo);
             const back =
@@ -1017,9 +1017,8 @@ export function Launcher({ leaving, returnTo }) {
             ) {
                 back.focus({ preventScroll: true });
             }
-        },
-        [],
-    );
+        };
+    }, [leaving]);
     useEffect(() => {
         if (leaving) {
             if (!chosen.current) {
@@ -1190,6 +1189,7 @@ export function Launcher({ leaving, returnTo }) {
         class=${`launcher-overlay ${leaving ? "leaving" : ""}`}
         data-part="scrim"
         data-for="launcher"
+        data-over=${over ?? undefined}
         inert=${leaving}
         onMouseDown=${scrimPress(close)}
     >

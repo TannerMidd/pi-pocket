@@ -509,3 +509,131 @@ test(
         assert.equal(downExitAnim, "fluid-pop-down-out");
     },
 );
+
+test(
+    "launcher handoff, over-sheet recession, frame-0 focus return, rapid reopen, back, and tap-after-springBack",
+    real,
+    async () => {
+        await page.setViewport({ width: 1920, height: 1080, scale: 1, mobile: false });
+        await page.evaluate(`(await import("/theme.js")).setPrefs({ motion: "fluid" })`);
+
+        // 1. Launcher -> modal sheet keeps scrim steady with zero ghost launcher card.
+        await page.evaluate(`(await import("/store.js")).store.set({ launcher: true })`);
+        await ready(`!!document.querySelector(".launcher-overlay:not(.leaving)")`);
+        const handoff = await inPage<{
+            launcherGone: boolean;
+            scrim: string | null;
+            overlayAnim: string;
+            sheetAnim: string;
+        }>(`
+            const { store, openSheet } = await import("/store.js");
+
+            store.set({ launcher: false });
+            openSheet({ type: "appearance" });
+            await Promise.resolve();
+            await new Promise((resolve) => requestAnimationFrame(resolve));
+            const host = document.querySelector(".sheet-host");
+
+            return JSON.stringify({
+                launcherGone: !document.querySelector(".launcher-overlay"),
+                scrim: host?.dataset.scrim ?? null,
+                overlayAnim: getComputedStyle(host.querySelector(".overlay")).animationName,
+                sheetAnim: getComputedStyle(host.querySelector(".sheet")).animationName,
+            });
+        `);
+
+        assert.equal(handoff.launcherGone, true);
+        assert.equal(handoff.scrim, "keep");
+        assert.equal(handoff.overlayAnim, "none");
+        assert.notEqual(handoff.sheetAnim, "none");
+
+        // 2. Launcher OVER modal sheet avoids double blur, recedes sheet, and Esc restores focus on Frame 0.
+        await page.evaluate(`(await import("/store.js")).store.set({ launcher: true })`);
+        await ready(`!!document.querySelector(".launcher-overlay:not(.leaving)")`);
+        const overSheet = await inPage<{ over: string | null; blur: string; under: boolean }>(`
+            const lo = document.querySelector(".launcher-overlay");
+            const host = document.querySelector(".sheet-host");
+
+            return JSON.stringify({
+                over: lo.dataset.over ?? null,
+                blur: getComputedStyle(lo).backdropFilter,
+                under: host.hasAttribute("data-under-launcher"),
+            });
+        `);
+
+        assert.equal(overSheet.over, "sheet");
+        assert.equal(overSheet.blur, "none");
+        assert.equal(overSheet.under, true);
+
+        const frame0 = await inPage<{ leaving: boolean; inSheet: boolean; sheetOpen: boolean }>(`
+            document.querySelector(".launcher input").dispatchEvent(
+                new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+            );
+            await Promise.resolve();
+            await new Promise((resolve) => requestAnimationFrame(resolve));
+            const host = document.querySelector(".sheet-host");
+
+            return JSON.stringify({
+                leaving: Boolean(document.querySelector(".launcher-overlay.leaving")),
+                inSheet: Boolean(host?.contains(document.activeElement)),
+                sheetOpen: Boolean(host && !host.classList.contains("leaving")),
+            });
+        `);
+
+        assert.equal(frame0.leaving, true);
+        assert.equal(frame0.inSheet, true);
+        assert.equal(frame0.sheetOpen, true);
+
+        // 3. Rapid reopen mid-exit focuses fresh launcher cleanly, then Tab stays trapped in sheet after close.
+        await page.evaluate(`(await import("/store.js")).store.set({ launcher: true })`);
+        await ready(`document.activeElement?.matches(".launcher input")`);
+        await page.press("Escape");
+        await ready(`!document.querySelector(".launcher-overlay")`);
+        await page.press("Tab");
+        assert.equal(
+            await page.evaluate(
+                `return String(Boolean(document.querySelector(".sheet-host")?.contains(document.activeElement)))`,
+            ),
+            "true",
+        );
+
+        // 4. Back closes Launcher over Sheet first, then Sheet on second Back.
+        await page.evaluate(`(await import("/store.js")).store.set({ launcher: true })`);
+        await ready(`!!document.querySelector(".launcher-overlay:not(.leaving)")`);
+        await new Promise((resolve) => setTimeout(resolve, 60));
+        await page.evaluate(`history.back()`);
+        await ready(`!document.querySelector(".launcher-overlay")`);
+        assert.equal(
+            await page.evaluate(
+                `return String(Boolean(document.querySelector(".sheet-host:not(.leaving) .sheet")))`,
+            ),
+            "true",
+        );
+        await page.evaluate(`history.back()`);
+        await ready(`!document.querySelector(".sheet-host")`);
+
+        // 5. Plain tap during springBack must not clear springTimer and strand inline transition on mobile.
+        await page.setViewport({ width: 390, height: 844, scale: 2, mobile: true });
+        await page.evaluate(`(await import("/store.js")).openSheet({ type: "appearance" })`);
+        await ready(`document.querySelector(".sheet")?.dataset.sheet === "appearance"`);
+        const tapCleared = await page.evaluate(`
+            const sheet = document.querySelector(".sheet");
+            const head = sheet.querySelector(".sheet-head");
+            const touch = (id, y) => new Touch({ identifier: id, target: head, clientX: 195, clientY: y });
+
+            head.dispatchEvent(new TouchEvent("touchstart", { touches: [touch(10, 200)], changedTouches: [touch(10, 200)], bubbles: true }));
+            head.dispatchEvent(new TouchEvent("touchmove", { touches: [touch(10, 245)], changedTouches: [touch(10, 245)], bubbles: true, cancelable: true }));
+            head.dispatchEvent(new TouchEvent("touchend", { touches: [], changedTouches: [touch(10, 245)], bubbles: true }));
+            await new Promise((resolve) => setTimeout(resolve, 60));
+            head.dispatchEvent(new TouchEvent("touchstart", { touches: [touch(11, 200)], changedTouches: [touch(11, 200)], bubbles: true }));
+            head.dispatchEvent(new TouchEvent("touchend", { touches: [], changedTouches: [touch(11, 200)], bubbles: true }));
+            await new Promise((resolve) => setTimeout(resolve, 260));
+
+            return String(sheet.style.transition === "" && sheet.style.transform === "");
+        `);
+
+        assert.equal(tapCleared, "true");
+        await page.evaluate(`(await import("/store.js")).closeSheet()`);
+        await ready(`!document.querySelector(".sheet-host")`);
+    },
+);

@@ -10,6 +10,7 @@ import { highlight, langOf } from "./highlight.js";
 import { blockMath, inlineMath } from "./math.js";
 import { fenceFor, markdownRevision, mathOn, mountMath } from "./markdown-ext.js";
 import { actions, closeSheet, filesShown, notify, openSheet, store } from "./store.js";
+import { motionLevel } from "./theme.js";
 
 // `this[0] = 3` stops htm from keeping the elements a template makes: a kept element keeps the app's tree it was first
 // drawn in, and through the rows of the session list, every tree after it. Templates stay parsed once.
@@ -1694,34 +1695,18 @@ export function useScrollMore() {
     return ref;
 }
 
-const reduceMotionQuery =
-    typeof matchMedia === "function" ? matchMedia("(prefers-reduced-motion: reduce)") : null;
-
-function isMotionReduced() {
-    const motion = document.documentElement.dataset.motion;
-
-    if (motion === "reduced") {
-        return true;
-    }
-
-    if (motion === "full" || motion === "fluid") {
-        return false;
-    }
-
-    return Boolean(reduceMotionQuery?.matches);
-}
-
 /**
  * Keep showing a value for `ms` after it goes away (null or undefined), so what it shows can animate out. Returns the
  * value to show and whether it is leaving.
  */
 export function usePresence(value, ms = 200) {
     const [kept, setKept] = useState(value ?? null);
-    const [leaving, setLeaving] = useState(false);
     const timer = useRef(0);
     const present = value !== null && value !== undefined;
     const instant =
-        ms <= 0 || isMotionReduced() || document.documentElement.dataset.backShown === "on";
+        ms <= 0 ||
+        motionLevel() === "reduced" ||
+        document.documentElement.dataset.backShown === "on";
 
     useEffect(() => {
         clearTimeout(timer.current);
@@ -1729,20 +1714,16 @@ export function usePresence(value, ms = 200) {
 
         if (present) {
             setKept(value);
-            setLeaving(false);
         } else if (kept !== null) {
             if (instant) {
                 setKept(null);
-                setLeaving(false);
 
                 return;
             }
 
-            setLeaving(true);
             timer.current = setTimeout(() => {
                 timer.current = 0;
                 setKept(null);
-                setLeaving(false);
             }, ms);
         }
     }, [value, ms, instant]);
@@ -1752,11 +1733,7 @@ export function usePresence(value, ms = 200) {
         return [value, false];
     }
 
-    if (instant || kept === null) {
-        return [null, false];
-    }
-
-    return [kept, leaving || kept !== null];
+    return instant || kept === null ? [null, false] : [kept, true];
 }
 
 /**

@@ -5,6 +5,7 @@
 
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { canGoBack, goBack } from "./back.js";
+import { motionLevel } from "./theme.js";
 
 /** How far a finger moves before a drag takes it, or leaves it to scrolling. */
 const SLOP = 8;
@@ -91,6 +92,8 @@ export function useDragToClose(ref, { dir, onClose, enabled = true, scrim: scrim
         let ground = null;
         let start = null;
         let dragging = false;
+        let baseOffset = 0;
+        let fromSpring = false;
         let samples = [];
         let springTimer = 0;
         let fallbackTimer = 0;
@@ -103,13 +106,25 @@ export function useDragToClose(ref, { dir, onClose, enabled = true, scrim: scrim
             fallbackTimer = 0;
         };
 
-        const motionReduced = () => {
-            const motion = document.documentElement.dataset.motion;
+        /** Live visual offset along `dir` (px >= 0), so grabbing mid-entrance or mid-springBack never snaps. */
+        const currentOffset = () => {
+            const raw = getComputedStyle(element).transform;
 
-            return (
-                motion === "reduced" ||
-                (!motion && matchMedia("(prefers-reduced-motion: reduce)").matches)
-            );
+            if (!raw || raw === "none" || typeof DOMMatrixReadOnly !== "function") {
+                return 0;
+            }
+
+            const matrix = new DOMMatrixReadOnly(raw);
+            const value =
+                dir === "down"
+                    ? matrix.m42
+                    : dir === "up"
+                      ? -matrix.m42
+                      : dir === "right"
+                        ? matrix.m41
+                        : -matrix.m41;
+
+            return Math.max(0, value);
         };
 
         const size = () => (vertical ? element.offsetHeight : element.offsetWidth) || 1;
@@ -138,7 +153,7 @@ export function useDragToClose(ref, { dir, onClose, enabled = true, scrim: scrim
         const springBack = () => {
             clearTimers();
 
-            if (motionReduced()) {
+            if (motionLevel() === "reduced") {
                 element.style.transition = "";
                 scrim.style.transition = "";
                 element.style.transform = "";
@@ -173,6 +188,8 @@ export function useDragToClose(ref, { dir, onClose, enabled = true, scrim: scrim
 
             start = null;
             dragging = false;
+            baseOffset = 0;
+            fromSpring = false;
             samples = [];
         };
 
@@ -191,7 +208,8 @@ export function useDragToClose(ref, { dir, onClose, enabled = true, scrim: scrim
                 springBack();
             }
 
-            clearTimers();
+            // Do not cancel pending springBack/fallback timers on a mere touchstart: a plain tap must not
+            // strand inline transition or transform styles. Timers are cleared only when a real drag begins.
             ground = null;
 
             start =
@@ -206,6 +224,8 @@ export function useDragToClose(ref, { dir, onClose, enabled = true, scrim: scrim
                       }
                     : null;
             dragging = false;
+            baseOffset = 0;
+            fromSpring = false;
             samples = [];
         };
 
@@ -238,18 +258,21 @@ export function useDragToClose(ref, { dir, onClose, enabled = true, scrim: scrim
                     return;
                 }
 
+                // Sample live position before cancelling any running entrance or springBack animation.
+                baseOffset = currentOffset();
+                fromSpring = springTimer !== 0;
                 clearTimers();
                 dragging = true;
-                // Hand off immediately from any running entrance animation so the first frame tracks the finger.
                 element.dataset.dragged = "true";
                 element.style.transition = "none";
                 scrim.style.transition = "none";
             }
 
             event.preventDefault();
-            const at = Math.max(0, offset - SLOP);
+            const delta = Math.max(0, offset - SLOP);
+            const at = baseOffset + delta;
 
-            samples.push({ offset: at, time: event.timeStamp });
+            samples.push({ offset: fromSpring ? at : delta, time: event.timeStamp });
             samples = samples.slice(-6);
             place(at);
         };
@@ -270,6 +293,8 @@ export function useDragToClose(ref, { dir, onClose, enabled = true, scrim: scrim
 
             start = null;
             dragging = false;
+            baseOffset = 0;
+            fromSpring = false;
 
             if (
                 speed >= -0.25 &&
@@ -307,6 +332,8 @@ export function useDragToClose(ref, { dir, onClose, enabled = true, scrim: scrim
         addEventListener("resize", onResize);
 
         return () => {
+            const pendingSpring = springTimer !== 0;
+
             clearTimers();
             element.removeEventListener("touchstart", onStart);
             element.removeEventListener("touchmove", onMove);
@@ -316,8 +343,8 @@ export function useDragToClose(ref, { dir, onClose, enabled = true, scrim: scrim
             removeEventListener("popstate", cancelDrag);
             removeEventListener("resize", onResize);
 
-            // Let go mid-drag (the element swapped, the drag turned off): it does not stay where the finger left it.
-            if (dragging) {
+            // Let go mid-drag or mid-springBack (the element swapped, the drag turned off): never strand inline styles.
+            if (dragging || pendingSpring) {
                 element.style.transform = "";
                 element.style.transition = "";
             }

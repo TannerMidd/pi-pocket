@@ -59,7 +59,7 @@ import "./rich.js";
 import { takeShare } from "./share.js";
 import { QuoteReplyButton } from "./quote-reply.js";
 import { PinnedRailShortcuts } from "./rail-pins.js";
-import { isRailNavigation, Sheets, SidebarNavigation } from "./sheets.js";
+import { isRailNavigation, sheetScrimState, Sheets, SidebarNavigation } from "./sheets.js";
 import { defineItem, slotItems } from "./slots.js";
 import { branchAvailable, headLabel } from "./sheets/branch.js";
 import { nameOf } from "./sheets/paths.js";
@@ -548,10 +548,11 @@ function Notices() {
     </div>`;
 }
 
-/** The launcher, kept on screen a moment after it closes so it can fade out. */
-function LauncherHost() {
+/** The launcher, kept on screen a moment after it closes so it can fade out or hand off its scrim to a sheet. */
+function LauncherHost({ sideOccupied, sidebarOpen }) {
     const [opening, setOpening] = useState({ n: 0, returnTo: document.activeElement });
     const wasOpen = useRef(Boolean(store.state.launcher));
+    const lastOver = useRef(null);
 
     // Observe logical openings before batched renders: even a close/reopen in one task gets a fresh launcher.
     // Issue #62, reported by @arunsathiya: a retained, inert launcher must not reopen without its input focused.
@@ -565,10 +566,11 @@ function LauncherHost() {
 
                     setOpening((previous) => ({
                         n: previous.n + 1,
-                        returnTo:
-                            target === document.body || target?.closest(".launcher-overlay")
-                                ? previous.returnTo
-                                : target,
+                        returnTo: target?.closest(".launcher-overlay")
+                            ? previous.returnTo
+                            : target && target !== document.body
+                              ? target
+                              : null,
                     }));
                 }
 
@@ -577,12 +579,28 @@ function LauncherHost() {
         [],
     );
 
-    const [open, leaving] = usePresence(store.state.launcher ? opening : null, 150);
+    const isOpen = Boolean(store.state.launcher);
+    const surface = sheetScrimState(store.state.sheet, { sideOccupied, sidebarOpen });
+    const liveOver = surface === "modal" ? "sheet" : surface === "pop" ? "pop" : null;
 
-    useBack(Boolean(store.state.launcher), () => store.set({ launcher: false }));
+    if (isOpen) {
+        lastOver.current = liveOver;
+    }
+
+    // Handing the scrim straight to a newly opened modal sheet drops the launcher immediately so two cards never ghost over each other.
+    const handoffToSheet = !isOpen && surface === "modal" && lastOver.current !== "sheet";
+    const [open, leaving] = usePresence(isOpen ? opening : null, handoffToSheet ? 0 : 150);
+    const over = isOpen ? liveOver : lastOver.current;
+
+    useBack(isOpen, () => store.set({ launcher: false }));
 
     return open
-        ? html`<${Launcher} key=${open.n} leaving=${leaving} returnTo=${open.returnTo} />`
+        ? html`<${Launcher}
+              key=${open.n}
+              leaving=${leaving}
+              returnTo=${open.returnTo}
+              over=${over}
+          />`
         : null;
 }
 
@@ -820,7 +838,10 @@ function App() {
             sidebarOpen=${sidebar && !rail}
         />
         <${QuoteReplyButton} />
-        <${LauncherHost} />
+        <${LauncherHost}
+            sideOccupied=${browsing || filing || paneling || people || peekColumn || state.pipOpen}
+            sidebarOpen=${sidebar && !rail}
+        />
     </div>
     <${AssistantHost} />`;
 }

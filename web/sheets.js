@@ -93,8 +93,23 @@ const trail = [];
 let trailIn = store.state.conversationId;
 // Opening again during the exit must mount a fresh sheet, even when both changes render together.
 let opening = 0;
+// Track synchronous Launcher -> Sheet handoffs (close launcher, then openSheet in the same turn) so the scrim stays steady.
+let launcherWasOpen = Boolean(store.state.launcher);
+let launcherJustClosed = false;
+let openedFromLauncher = 0;
 
-store.subscribe(({ sheet, conversationId }) => {
+store.subscribe(({ sheet, conversationId, launcher }) => {
+    const nextLauncher = Boolean(launcher);
+
+    if (launcherWasOpen && !nextLauncher) {
+        launcherJustClosed = true;
+        queueMicrotask(() => {
+            launcherJustClosed = false;
+        });
+    }
+
+    launcherWasOpen = nextLauncher;
+
     if (
         !sheet ||
         conversationId !== trailIn ||
@@ -127,6 +142,10 @@ store.subscribe(({ sheet, conversationId }) => {
 
     if (trail.length === 0) {
         opening++;
+
+        if (launcherJustClosed) {
+            openedFromLauncher = opening;
+        }
     }
 
     const step = { key, sheet, layer: null };
@@ -266,6 +285,26 @@ const surfaceKind = (sheet, navigation) => {
 
 const hasScrim = (kind) => kind === "modal" || kind === "nav-over";
 
+/** Whether a floating sheet or auth dialog currently presents a dimmed modal scrim ("modal"), a picker ("pop"), or none. */
+export function sheetScrimState(sheet, { sideOccupied = false, sidebarOpen = false } = {}) {
+    if (store.state.auth && sheet?.type !== "providers") {
+        return "modal";
+    }
+
+    if (!sheet || (sidebarOpen && isRailNavigation(sheet))) {
+        return null;
+    }
+
+    const navigation = isNavigation(sheet)
+        ? NAV_BESIDE.matches && !sideOccupied
+            ? "beside"
+            : "over"
+        : undefined;
+    const kind = surfaceKind(sheet, navigation);
+
+    return hasScrim(kind) ? "modal" : kind === "pop" || kind === "viewer" ? kind : null;
+}
+
 function AuthDialogHost({ shown }) {
     const [auth, leaving] = usePresence(shown ? store.state.auth : null, sheetExitMs());
 
@@ -277,6 +316,7 @@ function AuthDialogHost({ shown }) {
         class=${`sheet-host ${leaving ? "leaving" : ""}`}
         data-transition="open"
         data-scrim="fresh"
+        data-under-launcher=${(Boolean(store.state.launcher) && !leaving) || undefined}
         inert=${leaving}
     >
         <${SheetInfo.Provider}
@@ -340,7 +380,13 @@ export function Sheets({ sideOccupied, sidebarOpen = false }) {
               : depth < previous.depth
                 ? "back"
                 : "replace";
-        const scrim = !swapped || (hasScrim(kind) && !hasScrim(previous.kind)) ? "fresh" : "keep";
+        const scrim = !swapped
+            ? openedFromLauncher === opening && hasScrim(kind)
+                ? "keep"
+                : "fresh"
+            : hasScrim(kind) && !hasScrim(previous.kind)
+              ? "fresh"
+              : "keep";
 
         shown.current = { key, opening, depth, kind, swapped, transition, scrim };
     }
@@ -357,6 +403,7 @@ export function Sheets({ sideOccupied, sidebarOpen = false }) {
         data-navigation=${navigation}
         data-navigation-side=${navigationSide}
         data-navigation-trail=${navigationTrail || undefined}
+        data-under-launcher=${(Boolean(store.state.launcher) && !leaving) || undefined}
         inert=${leaving}
     >
         <${SheetBack.Provider} value=${trail.length > 1 ? goBack : null}>

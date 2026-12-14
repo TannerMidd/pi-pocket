@@ -10191,10 +10191,48 @@ div.group-head {
     }
 }
 
-/* Scrim and outer sheet frame stay grounded when swapping between two modal surfaces; fresh scrims still fade in. */
+/* Scrim stays calm whenever a modal scrim is already on screen (sheet->sheet or launcher->sheet).
+ * The outer sheet shell stays grounded only on sheet->sheet swaps; launcher->sheet lets the new sheet enter cleanly. */
 .sheet-host[data-scrim="keep"]:not(.leaving) .overlay[data-for="sheet"],
-.sheet-host[data-scrim="keep"]:not(.leaving) .overlay[data-for="sheet"] > .sheet {
+.sheet-host[data-swapped][data-scrim="keep"]:not(.leaving) .overlay[data-for="sheet"] > .sheet {
     animation: none;
+}
+
+/* Smooth recession when the launcher opens over an existing floating sheet or picker. */
+.sheet-host:not(.leaving, [data-navigation="sidebar"], [data-navigation="beside"])
+    .overlay
+    > :is(.sheet, .pop-menu) {
+    transition:
+        transform 200ms var(--ease-out),
+        opacity 180ms var(--ease-out);
+}
+
+.sheet-host[data-under-launcher]:not(
+        .leaving,
+        [data-navigation="sidebar"],
+        [data-navigation="beside"]
+    )
+    .overlay
+    > .sheet {
+    transform: scale(0.985);
+    opacity: 0.62;
+}
+
+@media (max-width: 699px) {
+    .sheet-host[data-under-launcher]:not(.leaving) .overlay > .sheet {
+        transform-origin: 50% 100%;
+    }
+}
+
+.sheet-host[data-under-launcher]:not(
+        .leaving,
+        [data-navigation="sidebar"],
+        [data-navigation="beside"]
+    )
+    .overlay
+    > .pop-menu {
+    transform: scale(0.985);
+    opacity: 0.45;
 }
 
 /* Content inside the grounded frame settles directionally on forward, back, and replace handoffs. */
@@ -16763,10 +16801,15 @@ textarea.notes {
     display: flex;
     justify-content: center;
     align-items: flex-start;
-    padding: calc(env(safe-area-inset-top) + 11vh) max(10px, var(--inset-r)) 10px
-        max(10px, var(--inset-l));
+    padding: calc(env(safe-area-inset-top) + clamp(16px, 9.5vh, 108px)) max(10px, var(--inset-r))
+        10px max(10px, var(--inset-l));
     background: var(--scrim);
     animation: fade var(--t-fade) var(--ease-almost);
+}
+
+/* Over an existing modal sheet, avoid double-darkening the viewport; the sheet below recedes instead. */
+.launcher-overlay[data-over="sheet"] {
+    background: color-mix(in srgb, var(--scrim) 36%, transparent);
 }
 
 .launcher {
@@ -27332,14 +27375,14 @@ pre.gallery-code {
 
 /* What a sheet holds rises behind it, the first eight parts a step apart. */
 :root[data-motion="fluid"]
-    .sheet-body:not(.sheet-host[data-scrim="keep"] *):not(
+    .sheet-body:not(.sheet-host[data-swapped][data-scrim="keep"] *):not(
         .sheet-host[data-navigation="sidebar"] *,
         .sheet-host[data-navigation="beside"] *
     )
     > :nth-child(-n + 8),
 :root[data-motion="fluid"]
     .nav-menu
-    .places:not(.sheet-host[data-scrim="keep"] *):not(
+    .places:not(.sheet-host[data-swapped][data-scrim="keep"] *):not(
         .sheet-host[data-navigation="sidebar"] *,
         .sheet-host[data-navigation="beside"] *
     )
@@ -27401,7 +27444,7 @@ pre.gallery-code {
 
 /* Fluid sheet-to-sheet handoff over a kept scrim: outer shell stays grounded while content glides cleanly. */
 :root[data-motion="fluid"]
-    .sheet-host[data-scrim="keep"]:not(.leaving)
+    .sheet-host[data-swapped][data-scrim="keep"]:not(.leaving)
     .overlay[data-for="sheet"]
     > .sheet {
     animation: none;
@@ -27457,6 +27500,11 @@ pre.gallery-code {
 
 :root[data-motion="fluid"] .leaving .launcher {
     animation: fluid-float-out 140ms var(--ease-exit) forwards;
+}
+
+:root[data-motion="fluid"] .launcher-overlay[data-over="sheet"] {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
 }
 
 /* Phones: the launcher is a sheet from the bottom edge, so it glides up as sheets do. */
@@ -27830,10 +27878,10 @@ pre.gallery-code {
     }
 }
 
-/* Over a selection in Pi's answer: a small popover, like the reaction picker. */
+/* Over a selection in Pi's answer: a small popover, below modal sheets and the launcher. */
 .quote-reply-button {
     position: fixed;
-    z-index: 70;
+    z-index: 19;
     display: inline-flex;
     align-items: stretch;
     height: 32px;
@@ -28999,7 +29047,7 @@ textarea.surf-input {
 
 .context-menu {
     position: fixed;
-    z-index: 60;
+    z-index: 25;
 }
 
 .context-menu.free {
