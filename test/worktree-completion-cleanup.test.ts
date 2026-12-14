@@ -353,7 +353,7 @@ test("protects parent, ordinary, legacy, shared-folder, non-owner, disabled-at-c
 });
 
 test("skips dirty, ignored, shared, and final-barrier unarchived/disabled worktrees without removing them", async (t) => {
-    const { app, lead } = await setupSuite(t, "pp-4a-safe-", { graceMs: 20 });
+    const { base, app, lead } = await setupSuite(t, "pp-4a-safe-", { graceMs: 20 });
 
     const dirty = await startFinishedWorker(app, lead.id, "Dirty", "dirty-1");
     const dirtyPath = app.sessionMeta(dirty.session)!.worktree!.path;
@@ -430,9 +430,51 @@ test("skips dirty, ignored, shared, and final-barrier unarchived/disabled worktr
         assert.equal(app.sessionMeta(worker.session)?.worktreeReleased, undefined);
     };
 
+    const shellWorker = await startFinishedWorker(app, lead.id, "Active Shell", "shell-1");
+    const shellPath = app.sessionMeta(shellWorker.session)!.worktree!.path;
+    const [script, marker, go, out] = ["hold.mjs", "started", "go", "out"].map((f) =>
+        join(base, f),
+    ) as [string, string, string, string];
+
+    writeFileSync(
+        script,
+        "import fs from 'node:fs';const [m,g,o]=process.argv.slice(2);fs.writeFileSync(m,fs.readFileSync('app.ts'));const t=setInterval(()=>{if(!fs.existsSync(g))return;clearInterval(t);try{fs.writeFileSync(o,fs.readFileSync('app.ts'))}catch(e){fs.writeFileSync(o,e.code)}},15);setTimeout(()=>clearInterval(t),8000).unref();",
+    );
+    const { taskId: shellTaskId } = await app.shell.start(shellWorker.session, owner(app), {
+        command: `node ${script} ${marker} ${go} ${out}`,
+    });
+
+    await until(() => existsSync(marker), "Pocket shell entered");
+    await archiveWorker(app, lead.id, shellWorker, "arch-shell-1");
+    await until(
+        () => !app.sessionMeta(shellWorker.session)?.worktreeReleaseHandoff,
+        "shell worker handoff settled",
+    );
+    const shellPathKept = existsSync(shellPath);
+
+    writeFileSync(go, "1");
+    await until(() => existsSync(out), "Pocket shell finished");
+    await until(
+        async () =>
+            (await app.harness.getTask(shellTaskId as never, context))?.state.status === "terminal",
+        "Pocket shell task settled",
+    );
+    assert.equal(shellPathKept, true, "active Pocket shell checkout must stay");
+    assert.equal(app.sessionMeta(shellWorker.session)?.worktreeReleased, undefined);
+    assert.equal(readFileSync(out, "utf8"), REPO_FILES["app.ts"]);
+
     await runBarrierRace("Race Unarch", "race-unarch-1", (s) =>
         setArchived(app, s, false).then(() => {}),
     );
+    await runBarrierRace("Race Shell", "race-shell-1", async (s) => {
+        const { taskId } = await app.shell.start(s, owner(app), { command: "pwd" });
+
+        await until(
+            async () =>
+                (await app.harness.getTask(taskId as never, context))?.state.status === "terminal",
+            "late Pocket shell settled",
+        );
+    });
     await runBarrierRace("Race Disable", "race-dis-1", () =>
         app.setWorktreeCleanupOnComplete(owner(app), false),
     );

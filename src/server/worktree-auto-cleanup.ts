@@ -1778,6 +1778,26 @@ export class WorktreeAutoCleanup {
             return { eligible: false, reason: "Session has active background tasks." };
         }
 
+        if (
+            app.shell.activeConversations().some((active) => {
+                const cwd = app.cwdOf(active);
+
+                return workspaceScheme(cwd) === undefined && inside(cwd);
+            })
+        ) {
+            return { eligible: false, reason: "Pocket shell command is running in this worktree." };
+        }
+
+        const shellState = await app.shell.liveState(convId, { interrupted });
+
+        if (shellState === "interrupted") {
+            return { eligible: false, reason: "Evaluation interrupted." };
+        }
+
+        if (shellState !== "none") {
+            return { eligible: false, reason: "Session has active Pocket shell commands." };
+        }
+
         // In-flight operations (skipping at most our own `whileRemoving` entry during revalidation).
         const inFlight = app.commands.isWorktreeInFlight(worktree, options);
 
@@ -2249,6 +2269,17 @@ export class WorktreeAutoCleanup {
         }
 
         if (
+            app.shell.hasActive(convId) ||
+            app.shell.activeConversations().some((active) => {
+                const cwd = app.cwdOf(active);
+
+                return workspaceScheme(cwd) === undefined && inside(cwd);
+            })
+        ) {
+            throw new AutoCleanupSkipError("Session has active Pocket shell commands.");
+        }
+
+        if (
             completion &&
             (app.inboxCount(convId) > 0 ||
                 app.linkedSessions.hasPendingReport(convId) ||
@@ -2465,6 +2496,18 @@ export class WorktreeAutoCleanup {
                 bgState === "interrupted"
                     ? "Verification interrupted."
                     : "Session has active background tasks.",
+            );
+        }
+
+        const shellState = await app.shell.liveState(convId, {
+            interrupted: () => isCancelled(),
+        });
+
+        if (shellState !== "none") {
+            throw new AutoCleanupSkipError(
+                shellState === "interrupted"
+                    ? "Verification interrupted."
+                    : "Session has active Pocket shell commands.",
             );
         }
 

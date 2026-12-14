@@ -1518,6 +1518,7 @@ export class PocketApp {
         } while (cursor !== undefined);
 
         await this.attribution.repair(unrecorded);
+        await this.shell.recover(storage);
 
         return conversations;
     }
@@ -1654,6 +1655,7 @@ export class PocketApp {
 
         // Keep the in-memory recall control index synchronized with committed entries (zero DB reads/writes).
         this.transcriptRecall.observeCommit(publication);
+        this.shell.observeCommit(publication);
 
         // After `#endedBy` is set above: a turn that wakes for its run's end reads when PiP became idle.
         for (const id of touched) {

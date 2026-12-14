@@ -1376,6 +1376,13 @@ export class SessionCommands {
                                 throw new HttpError(409, "Worktree state changed before release.");
                             }
 
+                            if (await app.shell.hasLiveTaskInTx(tx, id)) {
+                                throw new HttpError(
+                                    409,
+                                    "Session has active Pocket shell commands.",
+                                );
+                            }
+
                             meta.worktreeReleased = {
                                 branch: worktree.branch,
                                 source: worktree.source,
