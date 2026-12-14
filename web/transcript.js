@@ -1406,7 +1406,13 @@ export function Transcript({ jumpSlot }) {
                 frame = requestAnimationFrame(() => {
                     readPosition(element);
 
-                    if (shift && group.isConnected && !touching.current && !document.hidden) {
+                    if (
+                        shift &&
+                        group.isConnected &&
+                        !touching.current &&
+                        !document.hidden &&
+                        motionLevel() !== "reduced"
+                    ) {
                         stopShift();
                         shifting.current = shift();
                     }
@@ -1499,6 +1505,15 @@ export function Transcript({ jumpSlot }) {
             }
         });
 
+        // Web Animations do not follow CSS when the app or system motion setting changes.
+        const motion = new MutationObserver(() => {
+            if (motionLevel() === "reduced") {
+                stopShift();
+                glide.current?.finish();
+            }
+        });
+
+        motion.observe(document.documentElement, { attributeFilter: ["data-motion"] });
         document.addEventListener("visibilitychange", stopShift);
         element.addEventListener("click", disclose, true);
         element.addEventListener("touchstart", down, { passive: true });
@@ -1516,6 +1531,7 @@ export function Transcript({ jumpSlot }) {
 
         return () => {
             stopShift();
+            motion.disconnect();
             document.removeEventListener("visibilitychange", stopShift);
             observer.disconnect();
             cancelAnimationFrame(frame);

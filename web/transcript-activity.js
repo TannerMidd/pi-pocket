@@ -70,7 +70,6 @@ export function activityShift(column, previous, { offset = 0, sent = false, grou
 
     return () => {
         const moving = new Map();
-        let first;
         // The sent row and the first live line move with the previous turn. Do not slide
         // a whole screen of text into place for a long message.
         let above = sent ? topBefore - column.getBoundingClientRect().top : undefined;
@@ -136,13 +135,19 @@ export function activityShift(column, previous, { offset = 0, sent = false, grou
                 ];
             }
 
-            const animation = row.animate(frames, {
+            moving.set(row, { frames, cut });
+        }
+
+        // Read all row positions first. Starting a transform invalidates the next measurement.
+        let first;
+
+        for (const [row, step] of moving) {
+            step.animation = row.animate(step.frames, {
                 duration: group || offset || sent ? 190 : 290,
                 easing: "cubic-bezier(0.24, 0.66, 0.25, 1)",
             });
 
-            first ??= animation;
-            moving.set(row, { animation, cut });
+            first ??= step.animation;
         }
 
         if (!first) {

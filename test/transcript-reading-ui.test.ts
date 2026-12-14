@@ -231,7 +231,8 @@ test(
         });
 
         const controls = await page.evaluate(`
-            (await import("/theme.js")).setPrefs({ motion: "full" });
+            const { setPrefs } = await import("/theme.js");
+            setPrefs({ motion: "full" });
             const frame = () => new Promise(requestAnimationFrame);
             const chat = document.querySelector(".scroller");
             const place = async (button) => {
@@ -261,8 +262,19 @@ test(
             await frame();
             const moving = column.hasAttribute("data-shifting");
             chat.dispatchEvent(new WheelEvent("wheel", { deltaY: -20 }));
-            return JSON.stringify({ visible, restored, moving, stopped: !column.hasAttribute("data-shifting"),
-                drift: head.getBoundingClientRect().top - top });
+            const stopped = !column.hasAttribute("data-shifting");
+            head.click();
+            await frame();
+            const closing = column.hasAttribute("data-shifting");
+            setPrefs({ motion: "reduced" });
+            await frame();
+            const interrupted = !column.hasAttribute("data-shifting");
+            setPrefs({ motion: "full" });
+            head.click();
+            setPrefs({ motion: "reduced" });
+            await frame();
+            return JSON.stringify({ visible, restored, moving, stopped, closing, interrupted,
+                skipped: !column.hasAttribute("data-shifting"), drift: head.getBoundingClientRect().top - top });
         `);
 
         assert.deepEqual(JSON.parse(controls), {
@@ -270,6 +282,9 @@ test(
             restored: true,
             moving: true,
             stopped: true,
+            closing: true,
+            interrupted: true,
+            skipped: true,
             drift: 0,
         });
     },
