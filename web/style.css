@@ -22188,7 +22188,12 @@ button.ft-row:active {
             translate var(--panel-time) var(--panel-curve),
             opacity var(--panel-time) var(--ease-in-out);
     }
+    /* These docks float over the expanding transcript. Slide the edge away instead of
+     * cross-fading the file tree (or a web page) through the reader's text. */
     :root .layout > :is(.files-tile, .browser, .ext-panel).window.leaving {
+        --panel-travel: 100%;
+        --panel-curve: var(--ease-in-out);
+        opacity: 1;
         inset: var(--dock-inset, 0 0 0 100%);
         padding-inline: 0 var(--inset-r);
         border-left: 1px solid var(--hair);

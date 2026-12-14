@@ -422,6 +422,48 @@ test("the Files dock releases its space and reverses in place", real, async () =
     });
 });
 
+test("Files keeps the reading line in a paragraph taller than the screen", real, async () => {
+    const id = await newSession(app);
+
+    await say(app, id, "Describe the coast.");
+    await fresh();
+    await page.setViewport({ ...VIEWPORTS.desktop, width: 1460, height: 760 });
+    await goTo(id);
+    assert.ok(await page.waitFor({ selector: ".reply .md p" }));
+    const positions = await inPage<number[]>(`
+        const { setFilesOpen } = await import("/files-panel.js");
+        const frame = () => new Promise(requestAnimationFrame);
+        const pane = document.querySelector(".scroller");
+        const paragraph = pane.querySelector(".reply .md p");
+        const text = "A headland of pale sandstone separates the beaches. ".repeat(120);
+        paragraph.textContent = text + text;
+        const word = document.createRange();
+        word.setStart(paragraph.firstChild, text.length);
+        word.collapse(true);
+        const line = () => Math.round(word.getBoundingClientRect().top - pane.getBoundingClientRect().top);
+        await document.fonts.ready;
+        await frame();
+        await frame();
+        pane.scrollTop += line() - 4;
+        await frame();
+        await frame();
+        const before = line();
+        setFilesOpen(true, "files");
+        await frame();
+        await frame();
+        const during = line();
+        setFilesOpen(false);
+        await frame();
+        await frame();
+        return JSON.stringify([before, during, line()]);
+    `);
+
+    assert.ok(
+        positions.every((y) => Math.abs(y - 4) <= 25),
+        positions.join(", "),
+    );
+});
+
 test("Mention returns from the file and tree to the visible draft", real, async () => {
     const id = await newSession(app);
 

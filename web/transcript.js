@@ -686,6 +686,31 @@ function composerMovement(element) {
     };
 }
 
+// A row (even a single paragraph) can span several screens. Keep the same words in view
+// when a dock changes the line breaks, without changing the selection or the saved session.
+function readingLine(element, column) {
+    const box = column.getBoundingClientRect();
+    const x = box.left + box.width / 3;
+    const y = element.getBoundingClientRect().top + 12;
+    const caret = document.caretPositionFromPoint?.(x, y);
+    const range = caret ? null : document.caretRangeFromPoint?.(x, y);
+    const node = caret?.offsetNode ?? range?.startContainer;
+
+    if (node?.nodeType !== Node.TEXT_NODE || !column.contains(node)) {
+        return null;
+    }
+
+    const top = () => {
+        const rect = caret ? caret.getClientRect() : range.getBoundingClientRect();
+
+        return rect?.height ? rect.top - element.getBoundingClientRect().top : null;
+    };
+
+    const at = top();
+
+    return at === null ? null : () => (node.isConnected ? (top() ?? at) - at : 0);
+}
+
 const FOLLOW_DISTANCE = 60;
 const DESKTOP = matchMedia("(min-width: 960px) and (pointer: fine) and (hover: hover)");
 const STEP_ROOM = 144;
@@ -1295,8 +1320,26 @@ export function Transcript() {
             }
         };
 
+        let width = element.clientWidth;
+        let line = null;
+        let adjusted;
+
+        const remember = () => {
+            line =
+                !stick.current && element.scrollTop > 0 && column.current
+                    ? readingLine(element, column.current)
+                    : null;
+        };
+
         const scrolled = () => {
             moved = performance.now();
+
+            // Keep the original word across successive resize frames, including browser anchoring.
+            if (element.scrollTop !== adjusted && width === element.clientWidth) {
+                remember();
+            }
+
+            adjusted = undefined;
         };
 
         const gliding = () =>
@@ -1343,6 +1386,22 @@ export function Transcript() {
             const bars = pane && column.current && barShift(column.current);
 
             if (pane) {
+                const next = element.clientWidth;
+
+                if (
+                    next &&
+                    next !== width &&
+                    !stick.current &&
+                    keep.current === null &&
+                    !gliding() &&
+                    getSelection()?.isCollapsed &&
+                    line
+                ) {
+                    element.scrollTop += line();
+                    adjusted = element.scrollTop;
+                }
+
+                width = next || width;
                 hiddenPane.current = pane.contentRect.height === 0;
 
                 if (hiddenPane.current) {
@@ -1375,6 +1434,10 @@ export function Transcript() {
                     shifting.current = shift();
                 }
             } else if (!stick.current) {
+                if (pane && !line) {
+                    remember();
+                }
+
                 // What grew below the reader: they are that much further from the bottom (`transcriptPlace`).
                 place(element);
             }
