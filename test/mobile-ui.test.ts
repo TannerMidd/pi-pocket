@@ -185,6 +185,26 @@ test("the served SVG icon decodes as an image", real, async () => {
     assert.ok(width > 0 && height > 0, "the icon has image dimensions");
 });
 
+test("Home keeps New in place while sessions arrive", real, async () => {
+    await fresh();
+    await page.setViewport(VIEWPORTS.desktop);
+    assert.ok(await page.waitFor({ selector: ".splash-recent" }));
+    const positions = await inPage<number[][]>(`
+        const { store } = await import("/store.js");
+        const { sessions } = store.state;
+        const at = async (rows, loaded) => {
+            store.set({ sessions: rows, sessionsLoaded: loaded });
+            await new Promise(requestAnimationFrame);
+            const bar = document.querySelector(".splash-actions");
+            return [bar.offsetLeft, bar.offsetTop];
+        };
+        return JSON.stringify([await at([], false), await at([], true), await at(sessions, true)]);
+    `);
+
+    assert.deepEqual(positions[0], positions[1]);
+    assert.deepEqual(positions[1], positions[2]);
+});
+
 test("a sheet enters once per opening, not on a new level or Back", real, async () => {
     // Read the CSS names even if a slow browser has already finished the animations.
     const entrance = () =>

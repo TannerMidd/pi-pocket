@@ -2139,15 +2139,30 @@ button.pop-menu-row.on[data-touch-press] {
     opacity: 0.8;
 }
 
+.scroller > .empty:only-child {
+    min-height: 100%;
+    align-content: center;
+    gap: 16px;
+    padding-block: 16px;
+    & p {
+        margin: 0;
+        color: var(--text);
+        font-size: 18px;
+        font-weight: 600;
+        text-wrap: balance;
+        overflow-wrap: anywhere;
+    }
+}
+
 /* Use the available pane, not the full window behind the keyboard. */
 .transcript:has(> .empty.hint:only-child) {
     min-height: 100%;
-    justify-content: center;
+    justify-content: flex-end;
     padding-block: 8px;
 }
 .transcript > .empty.hint {
     gap: 6px;
-    padding: 0 8px min(4vh, 36px);
+    padding: 0 8px min(10vh, 108px);
     line-height: 1.5;
     & .pi {
         position: relative;
@@ -2166,19 +2181,28 @@ button.pop-menu-row.on[data-touch-press] {
     & h2 {
         margin: 0;
         color: var(--text);
-        font-size: clamp(20px, 4.8cqi, 26px);
+        font-size: clamp(20px, 4.8cqi, 24px);
         font-weight: 600;
         letter-spacing: -0.025em;
         line-height: 1.3;
-        text-wrap: balance;
+        max-width: 100%;
+        overflow: hidden;
+        white-space: nowrap;
+        text-overflow: ellipsis;
     }
     & p {
         margin: 0;
         font-size: 14px;
     }
+    & strong {
+        color: var(--accent);
+    }
+}
+.pane:not(:has(> .composer-wrap > .composer-edit)) .file-hint {
+    display: none;
 }
 .pane:has(> .composer-wrap > .composer-edit[data-tight]) .empty.hint {
-    padding-block: 0;
+    padding-block: 8px;
     & .pi {
         display: none;
     }
@@ -9866,17 +9890,17 @@ div.group-head {
 
 /* ─── The home screen on wide screens: a fastfetch for Pi Pocket ─── */
 
-/* Leave the top right clear for the menu, even with the column scrolled to its start. */
+/* Keep the actions where a full list puts them, even while the sessions are on their way. */
 .splash {
     container: splash / inline-size;
     flex: 1;
     min-height: 0;
     overflow-y: auto;
+    scrollbar-gutter: stable both-edges;
     align-items: center;
-    justify-content: safe center;
     flex-direction: column;
     gap: clamp(8px, 8vh - 50px, 12px + 12px * var(--space-y));
-    padding: calc(64px + env(safe-area-inset-top)) 24px clamp(8px, 20vh - 136px, 64px);
+    padding: max(64px + env(safe-area-inset-top), 50vh - 380px) 24px clamp(8px, 20vh - 136px, 64px);
     position: relative;
 }
 
@@ -9885,8 +9909,13 @@ div.group-head {
     flex: none;
 }
 
-.splash:not(:has(.splash-recent)) > * {
-    max-width: 840px;
+/* Home already offers New. Keep the list's button everywhere else, including on a phone. */
+.layout:has(> .pane > .splash) .sidebar .first-session .button {
+    display: none;
+}
+
+:root:not([data-motion="reduced"]) .splash > :is(.splash-actions, .splash-recent, .fetch) {
+    animation: rise-in 0.36s var(--ease-out);
 }
 
 /* The menu (App items only, with no session open), where a session's top bar keeps it. */
@@ -9909,7 +9938,8 @@ div.group-head {
 }
 
 .splash-actions + .fetch {
-    order: -1;
+    max-width: 840px;
+    margin-block: auto;
 }
 
 .fetch-logo {
@@ -12198,6 +12228,7 @@ div.group-head {
 
 .fp-target .mono {
     min-width: 0;
+    direction: rtl;
     overflow: hidden;
     text-overflow: ellipsis;
     color: var(--text);
@@ -12263,6 +12294,9 @@ div.group-head {
     .fp-places {
         width: 8.5rem;
     }
+}
+
+@media (max-width: 699px), (pointer: coarse) {
     .fp-row,
     .fp-place {
         min-height: 40px;
