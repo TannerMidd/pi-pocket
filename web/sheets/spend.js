@@ -158,7 +158,7 @@ function TeamSpend({ team, budget, budgets, max, owner, save }) {
             />
         </div>
         <${Collapse} open=${open} ms=${160} animateOnMount=${false}>
-            <div id=${id} class="spend-team-members">
+            ${() => html`<div id=${id} class="spend-team-members">
                 ${team.members.map(
                     (member) => html`<${SessionRow}
                         key=${member.id}
@@ -170,7 +170,7 @@ function TeamSpend({ team, budget, budgets, max, owner, save }) {
                         save=${save}
                     />`,
                 )}
-            </div>
+            </div>`}
         <//>
     </section>`;
 }

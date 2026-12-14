@@ -237,7 +237,7 @@ function Row({ view, now, open, onToggle, refreshing = false }) {
             <${Icon} name="chevron" size=${12} class="usage-chevron" />
         </button>
         <${Collapse} open=${open} ms=${150} animateOnMount=${false}>
-            <div
+            ${() => html`<div
                 class="usage-row-body"
                 id=${body}
                 role="group"
@@ -250,7 +250,7 @@ function Row({ view, now, open, onToggle, refreshing = false }) {
                     </div>`
                 }
                 <${Windows} view=${view} now=${now} refreshing=${refreshing} />
-            </div>
+            </div>`}
         <//>
     </div>`;
 }
@@ -484,7 +484,7 @@ function Panel({ onClose }) {
                                     <${Icon} name="chevron" size=${12} class="usage-chevron" />
                                 </button>
                                 <${Collapse} open=${groupOpen} ms=${160} animateOnMount=${false}>
-                                    <div class="usage-fold-list" id="usage-fold-list">
+                                    ${() => html`<div class="usage-fold-list" id="usage-fold-list">
                                         ${none.map(
                                             (view) => html`<${Row}
                                                 key=${view.provider.id}
@@ -495,7 +495,7 @@ function Panel({ onClose }) {
                                                 refreshing=${refreshing}
                                             />`,
                                         )}
-                                    </div>
+                                    </div>`}
                                 <//>
                             </div>`
                         }

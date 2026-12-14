@@ -626,7 +626,7 @@ function Inspector({ module, data, onChanged, installed, galleryManaged = false 
             html`<p class="error-box small">The gallery revoked this version: ${installed.revoked}</p>`
         }
         <${Collapse} open=${showConfirm} ms=${130} className="ext-confirm-wrap">
-            <div
+            ${() => html`<div
                 class=${guardOff ? "guard-confirm" : "ext-confirm"}
                 role="alertdialog"
                 aria-label=${`Turn ${guardOff ? "off" : "on"} ${module.title}?`}
@@ -659,7 +659,7 @@ function Inspector({ module, data, onChanged, installed, galleryManaged = false 
                         ${guardOff ? "Turn off" : "Turn on"}
                     </button>
                 </div>
-            </div>
+            </div>`}
         <//>
         ${module.error && html`<div class="error-box small">${module.error}</div>`}
         ${module.enabled && here?.status === "failed" && html`<div class="error-box small">In this browser: ${here.error}. Edit the module or reload the page to try again.</div>`}

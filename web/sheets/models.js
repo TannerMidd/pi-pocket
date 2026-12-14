@@ -426,10 +426,14 @@ function ExtensionCard({ id, owner, confirm, setConfirm }) {
         confirm=${html`<${Confirm}
             open=${asking}
             title=${`Remove ${name}'s model?`}
-            text=${removeWords(
-                sizeMb,
-                (status?.tiers?.filter((each) => each.installed).length ?? 0) > 1,
-            )}
+            text=${
+                asking
+                    ? removeWords(
+                          sizeMb,
+                          (status?.tiers?.filter((each) => each.installed).length ?? 0) > 1,
+                      )
+                    : ""
+            }
             yes="Remove"
             onYes=${() => {
                 setConfirm(null);

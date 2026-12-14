@@ -814,3 +814,291 @@ test(
         await ready(`!document.querySelector(".sheet-host")`);
     },
 );
+
+test(
+    "usePresence/Confirm zero idle loop, lazy Collapse, quick reopen focus, empty picker focus, and Extensions settle",
+    real,
+    async () => {
+        await page.setViewport({ width: 1920, height: 1080, scale: 1, mobile: false });
+        await page.evaluate(`(await import("/theme.js")).setPrefs({ motion: "fluid" })`);
+
+        // 1. Confirm does not self-loop while settled open (isolated = 0 renders; Schedules <= 2 for 1s countdown tick).
+        const isolatedConfirmIdle = await inPage<number>(`
+            const { render, options } = await import("/vendor/preact.mjs");
+            const { Confirm } = await import("/model-confirm.js");
+            const { html } = await import("/ui.js");
+            const host = document.createElement("div");
+
+            document.body.appendChild(host);
+            render(
+                html\`<\${Confirm}
+                    open=\${true}
+                    title="Idle check"
+                    text="Should not re-render while open"
+                    yes="Delete"
+                    onYes=\${() => {}}
+                    onNo=\${() => {}}
+                />\`,
+                host,
+            );
+            await new Promise((resolve) => requestAnimationFrame(resolve));
+            const prev = options.diffed;
+            let count = 0;
+
+            options.diffed = (vnode) => {
+                if (typeof vnode.type === "function" && vnode.type.name === "Confirm") {
+                    count++;
+                }
+
+                prev?.(vnode);
+            };
+            await new Promise((resolve) => setTimeout(resolve, 400));
+            options.diffed = prev;
+            render(null, host);
+            host.remove();
+
+            return JSON.stringify(count);
+        `);
+
+        assert.equal(isolatedConfirmIdle, 0);
+
+        // Quick mid-close reopen keeps Confirm open cleanly and restores opener focus across full/fluid/reduced.
+        await page.evaluate(`(await import("/store.js")).openSheet({ type: "schedules" })`);
+        await ready(`!!document.querySelector(".sched-card")`);
+        await page.evaluate(`document.querySelector(".sched-card").click()`);
+        await ready(`document.activeElement?.closest(".sched-editor") !== null`);
+        await page.evaluate(`
+            const del = document.querySelector(".sched-actions .button.danger");
+
+            del.focus();
+            del.click();
+        `);
+        await ready(`!!document.querySelector(".models-confirm")`);
+        await new Promise((resolve) => setTimeout(resolve, 150));
+
+        const schedulesConfirmIdle = await inPage<number>(`
+            const { options } = await import("/vendor/preact.mjs");
+            const prev = options.diffed;
+            let count = 0;
+
+            options.diffed = (vnode) => {
+                if (typeof vnode.type === "function" && vnode.type.name === "Confirm") {
+                    count++;
+                }
+
+                prev?.(vnode);
+            };
+            await new Promise((resolve) => setTimeout(resolve, 400));
+            options.diffed = prev;
+
+            return JSON.stringify(count);
+        `);
+
+        // SchedulesSheet ticks at most once per second for countdown; Confirm must never self-loop (vs 30+ before fix).
+        assert.ok(
+            schedulesConfirmIdle <= 2,
+            `expected no Confirm idle render loop in Schedules, got ${schedulesConfirmIdle}`,
+        );
+
+        for (const mode of ["full", "fluid", "reduced"]) {
+            await page.evaluate(`(await import("/theme.js")).setPrefs({ motion: "${mode}" })`);
+            const reopen = await inPage<{
+                frame0BackToDelete: boolean;
+                reopenedOpen: boolean;
+                stillOpenAfterExitWindow: boolean;
+                finalBackToDelete: boolean;
+            }>(`
+                const del = document.querySelector(".sched-actions .button.danger");
+
+                if (!document.querySelector('.models-confirm-wrap[data-state="open"]')) {
+                    del.focus();
+                    del.click();
+                    await new Promise((resolve) => requestAnimationFrame(resolve));
+                }
+
+                document.querySelector(".models-confirm .button:not(.danger)").click();
+                await new Promise((resolve) => requestAnimationFrame(resolve));
+                const frame0BackToDelete = document.activeElement === del;
+
+                // Quick mid-close reopen before 120ms exit completes.
+                del.click();
+                await new Promise((resolve) => requestAnimationFrame(resolve));
+                const reopenedOpen = Boolean(document.querySelector('.models-confirm-wrap[data-state="open"]'));
+
+                await new Promise((resolve) => setTimeout(resolve, 160));
+                const stillOpenAfterExitWindow = Boolean(
+                    document.querySelector('.models-confirm-wrap[data-state="open"]') &&
+                    document.activeElement?.closest(".models-confirm"),
+                );
+
+                document.querySelector(".models-confirm .button:not(.danger)").click();
+                await new Promise((resolve) => setTimeout(resolve, 160));
+                const finalBackToDelete = document.activeElement === del;
+
+                return JSON.stringify({
+                    frame0BackToDelete,
+                    reopenedOpen,
+                    stillOpenAfterExitWindow,
+                    finalBackToDelete,
+                });
+            `);
+
+            assert.deepEqual(reopen, {
+                frame0BackToDelete: true,
+                reopenedOpen: true,
+                stillOpenAfterExitWindow: true,
+                finalBackToDelete: true,
+            });
+        }
+
+        // 2. Lazy Collapse evaluates closed render function 0 times, has 0 idle renders when open, and folds cleanly on close.
+        await page.evaluate(`(await import("/theme.js")).setPrefs({ motion: "fluid" })`);
+        const lazyCheck = await inPage<{
+            closedCalls: number;
+            openCalls: number;
+            idleRenders: number;
+            leavingInert: boolean;
+            unmounted: boolean;
+        }>(`
+            const { render, options } = await import("/vendor/preact.mjs");
+            const { Collapse, html } = await import("/ui.js");
+            const host = document.createElement("div");
+
+            document.body.appendChild(host);
+            let calls = 0;
+            const draw = (open) =>
+                render(
+                    html\`<\${Collapse} open=\${open} ms=\${120}>\${() => {
+                        calls++;
+
+                        return html\`<div class="probe-child">Lazy content</div>\`;
+                    }}<//>\`,
+                    host,
+                );
+
+            draw(false);
+            draw(false);
+            const closedCalls = calls;
+
+            draw(true);
+            const openCalls = calls;
+            let idleRenders = 0;
+            const prev = options.diffed;
+
+            options.diffed = (vnode) => {
+                if (typeof vnode.type === "function" && vnode.type.name === "Collapse") {
+                    idleRenders++;
+                }
+
+                prev?.(vnode);
+            };
+            await new Promise((resolve) => setTimeout(resolve, 350));
+            options.diffed = prev;
+
+            draw(false);
+            const leavingInert = Boolean(host.querySelector(".inline-collapse.leaving[inert]"));
+
+            await new Promise((resolve) => setTimeout(resolve, 160));
+            const unmounted = !host.querySelector(".inline-collapse");
+            render(null, host);
+            host.remove();
+
+            return JSON.stringify({ closedCalls, openCalls, idleRenders, leavingInert, unmounted });
+        `);
+
+        assert.deepEqual(lazyCheck, {
+            closedCalls: 0,
+            openCalls: 1,
+            idleRenders: 0,
+            leavingInert: true,
+            unmounted: true,
+        });
+
+        // 3. Picker keyboard focus stays visible when empty or when no .pop-menu-row.on is highlighted.
+        await page.evaluate(`
+            (await import("/store.js")).closeSheet();
+        `);
+        await ready(`!document.querySelector(".sheet-host")`);
+        await page.evaluate(`
+            document.querySelector(".model-chip").focus();
+            (await import("/store.js")).openSheet({ type: "model", query: "zzz-no-match" });
+        `);
+        await ready(`!!document.querySelector(".model-menu .pop-menu-list")`);
+        const emptyFocus = await inPage<{
+            hasActiveRow: boolean;
+            emptyListOutline: string;
+        }>(`
+            const list = document.querySelector(".model-menu .pop-menu-list");
+
+            list.focus();
+            const hasActiveRow = Boolean(list.querySelector(".pop-menu-row.on"));
+            const emptyListOutline = getComputedStyle(list).outlineStyle;
+
+            return JSON.stringify({ hasActiveRow, emptyListOutline });
+        `);
+
+        assert.equal(emptyFocus.hasActiveRow, false);
+        assert.notEqual(emptyFocus.emptyListOutline, "none");
+
+        // 4. Extensions Hub right-pane settles subtly on selection change without remounting or losing focus/scroll.
+        await page.evaluate(`(await import("/store.js")).openSheet({ type: "extensions" })`);
+        await ready(`document.querySelectorAll(".library-row").length >= 2`);
+        const extSettle = await inPage<{
+            sameDetailNode: boolean;
+            focusMovedToDetail: boolean;
+            fluidAnimCount: number;
+            scrollPreservedOnEdit: boolean;
+            reducedAnimCount: number;
+        }>(`
+            const detail = document.querySelector(".library-detail");
+            const rows = [...document.querySelectorAll(".library-row")];
+
+            rows[1].focus();
+            rows[1].click();
+            await new Promise((resolve) => requestAnimationFrame(resolve));
+            const sameDetailNode = document.querySelector(".library-detail") === detail;
+            const focusMovedToDetail = document.activeElement === detail;
+            const fluidAnimCount = detail.getAnimations().length;
+
+            await new Promise((resolve) => setTimeout(resolve, 180));
+            detail.scrollTop = 24;
+            const input = detail.querySelector("input");
+
+            input?.focus();
+            const beforeScroll = detail.scrollTop;
+            const scrollPreservedOnEdit =
+                detail.scrollTop === beforeScroll &&
+                (!input || document.activeElement === input) &&
+                detail.getAnimations().length === 0;
+
+            const { setPrefs } = await import("/theme.js");
+
+            setPrefs({ motion: "reduced" });
+            await new Promise((resolve) => setTimeout(resolve, 20));
+            rows[0].focus();
+            rows[0].click();
+            await new Promise((resolve) => requestAnimationFrame(resolve));
+            const reducedAnimCount = detail
+                .getAnimations()
+                .filter((anim) => Number(anim.effect?.getComputedTiming().duration ?? 0) > 1).length;
+            setPrefs({ motion: "fluid" });
+
+            return JSON.stringify({
+                sameDetailNode,
+                focusMovedToDetail,
+                fluidAnimCount,
+                scrollPreservedOnEdit,
+                reducedAnimCount,
+            });
+        `);
+
+        assert.equal(extSettle.sameDetailNode, true);
+        assert.equal(extSettle.focusMovedToDetail, true);
+        assert.ok(extSettle.fluidAnimCount >= 1);
+        assert.equal(extSettle.scrollPreservedOnEdit, true);
+        assert.equal(extSettle.reducedAnimCount, 0);
+
+        await page.evaluate(`(await import("/store.js")).closeSheet()`);
+        await ready(`!document.querySelector(".sheet-host")`);
+    },
+);

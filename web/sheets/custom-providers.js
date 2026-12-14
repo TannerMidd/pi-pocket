@@ -618,18 +618,18 @@ export function EndpointForm({ editing, onDone, onCancel }) {
                                     }
                                 </div>
                                 <${Collapse} open=${on && open === thinkingPanel} ms=${150}>
-                                    <${ThinkingLevels}
+                                    ${() => html`<${ThinkingLevels}
                                         id=${id}
                                         thinking=${thinking}
                                         onChange=${(next) => setCap(id, { thinking: next })}
-                                    />
+                                    />`}
                                 <//>
                                 <${Collapse} open=${on && open === limitsPanel} ms=${150}>
-                                    <${ModelLimits}
+                                    ${() => html`<${ModelLimits}
                                         id=${id}
                                         limits=${model}
                                         onChange=${(patch) => setCap(id, patch)}
-                                    />
+                                    />`}
                                 <//>
                             </div>`;
                         })}

@@ -4,11 +4,25 @@ import { focusLost, html, usePresence } from "./ui.js";
 
 export function Confirm({ open = true, text, title, yes, onYes, onNo }) {
     const ref = useRef(null);
+    const wrapRef = useRef(null);
     const triggerRef = useRef(null);
     const sheetRef = useRef(null);
+    const prevOpen = useRef(false);
+    const restoreFrame = useRef(0);
     const description = useId();
     const pending = useRef(false);
     const [shown, leaving] = usePresence(open ? { text, title, yes } : null, 120);
+
+    // Capture the opener during render, before Preact commits DOM changes that may hide the trigger (e.g. sched-actions).
+    if (open && !prevOpen.current) {
+        const active = document.activeElement;
+
+        if (active && active !== document.body && !wrapRef.current?.contains(active)) {
+            triggerRef.current = active;
+        }
+    }
+
+    prevOpen.current = open;
 
     useBack(open, onNo);
 
@@ -17,31 +31,42 @@ export function Confirm({ open = true, text, title, yes, onYes, onNo }) {
             return undefined;
         }
 
-        triggerRef.current = document.activeElement;
+        cancelAnimationFrame(restoreFrame.current);
+        restoreFrame.current = 0;
         sheetRef.current = ref.current?.closest(".sheet") ?? null;
         ref.current?.focus();
 
         return () => {
             const trigger = triggerRef.current;
             const sheet = sheetRef.current;
+            const wrap = wrapRef.current;
+            const needsFocus = () => focusLost() || Boolean(wrap?.contains(document.activeElement));
 
-            requestAnimationFrame(() => {
-                if (focusLost()) {
-                    trigger?.focus();
+            const restore = () => {
+                if (needsFocus() && trigger?.isConnected && !trigger.closest("[inert], [hidden]")) {
+                    trigger.focus({ preventScroll: true });
                 }
 
-                if (focusLost()) {
-                    sheet?.focus();
+                if (needsFocus() && sheet?.isConnected && !sheet.closest("[inert]")) {
+                    sheet.focus({ preventScroll: true });
                 }
+            };
+
+            restore();
+            restoreFrame.current = requestAnimationFrame(() => {
+                restoreFrame.current = 0;
+                restore();
             });
         };
     }, [open]);
+    useLayoutEffect(() => () => cancelAnimationFrame(restoreFrame.current), []);
 
     if (!shown) {
         return null;
     }
 
     return html`<div
+        ref=${wrapRef}
         class=${`inline-collapse models-confirm-wrap ${leaving ? "leaving" : ""}`}
         data-state=${leaving ? "closing" : "open"}
         inert=${leaving || undefined}
