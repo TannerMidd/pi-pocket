@@ -220,7 +220,6 @@ function span(ms) {
 
 const relative = (at, now) => (at >= now ? `in ${span(at - now)}` : `${span(now - at)} ago`);
 
-/** Remaining time for a linked worker's reported step, on the board's clock. */
 function stepEta(eta, now) {
     if (eta === undefined) {
         return null;
@@ -682,9 +681,7 @@ export function RunningBoard() {
     const schedules = board?.schedules ?? [];
     const chosen = schedules.find((each) => scheduleKey(each) === selected) ?? null;
     const [barChosen, barLeaving] = usePresence(phone ? chosen : null, 180);
-    // Track every row id seen since the first loaded board. Only ids arriving live on a new
-    // unfiltered, visible snapshot animate once; filter/search/visibility changes clear active
-    // arrivals immediately so returning rows never replay.
+    // Remember hidden and filtered rows too, or their arrival replays when they return.
     const seenRows = useRef(null);
     const arrival = useRef(null);
 

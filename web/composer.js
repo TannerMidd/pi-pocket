@@ -120,8 +120,6 @@ export const openingByAlt = (id) => (openedByAlt = APPLE ? id : null);
 
 const OPTION_LABELS = { history: "Sent before", file: "Files", slash: "Slash commands" };
 
-/** Float over the conversation when there is room. A short keyboard, a queue or a
- * waiting approval keeps its share of the pane: the list fits in the editor instead. */
 function Options({ kind, pick, count, children }) {
     const [shown, leaving] = usePresence(kind, 140);
     const rows = useRef(null);
@@ -2790,7 +2788,6 @@ function fitBox(element) {
 /** A model's short name for the message box: "opus 4.5" for "Claude Opus 4.5". */
 export const shortModel = (agent) => shortModelName(modelLabel(agent));
 
-/** Keep the buttons and their focus rings still. Only the selected background slides. */
 function ModeSwitch({ mode, onPick }) {
     const group = useRef(null);
     const thumb = useSlide(group, "button.on", "x", mode);

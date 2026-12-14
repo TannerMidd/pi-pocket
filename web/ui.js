@@ -1766,11 +1766,6 @@ export function usePresence(value, ms = 200) {
     return kept.current === null ? [null, false] : [kept.current, true];
 }
 
-/**
- * Smoothly reveals and collapses inline panels, disclosures, and confirmations with CSS Grid 0fr <-> 1fr.
- * Keeps departing content inert for `ms` so height and opacity fold smoothly; instant under reduced motion.
- * Accepts a render function (`() => html\`...\``) so closed panels allocate nothing.
- */
 export function Collapse({ open, ms = 140, className = "", id, animateOnMount = true, children }) {
     const initial = useRef(open);
     const settled = initial.current && !animateOnMount;

@@ -47,7 +47,6 @@ function snippetAround(text, at, length, first = 0) {
     };
 }
 
-/** Last search query and chosen entry per session so reopening Find resumes where the reader left off. */
 const lastQueries = new Map();
 
 const clock = (at) => clockTime(new Date(fromServer(at)));

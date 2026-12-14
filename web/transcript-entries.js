@@ -45,7 +45,6 @@ defineItem("reply", {
     },
 });
 
-/** Keep the choices in the conversation, including for a reply just under the top bar. */
 function ReactionPicker({ open, trigger, dismiss, react }) {
     const [shown, leaving] = usePresence(open || null, 140);
     const picker = useRef(null);

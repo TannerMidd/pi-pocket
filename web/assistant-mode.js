@@ -180,8 +180,7 @@ function AssistantOverlay({ snap, leaving }) {
         return () => cancelAnimationFrame(frame);
     }, [entered]);
 
-    // Focus moves into the overlay on open, and back on close. Touch screens keep focus on the stage so the circular
-    // mic button does not wear a keyboard focus ring before anyone tabs.
+    // Focus the stage on touch screens so the mic has no keyboard ring before the first Tab.
     useLayoutEffect(() => {
         const target =
             phase === "no-hush"

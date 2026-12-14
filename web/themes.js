@@ -1,6 +1,6 @@
 // Omarchy's themes as palettes: each theme's colors.toml, keys as Omarchy names them. Generated from
 // /usr/share/omarchy/themes; "Follow desktop" reads the theme in use from the server instead. The first two are
-// Pocket's own (not Omarchy's): deep graphite ink planes, crisp neutral ink, and refined status hues.
+// Pocket's own, not Omarchy's.
 export const THEMES = {
     "pocket-neutral": {
         name: "Pocket neutral",

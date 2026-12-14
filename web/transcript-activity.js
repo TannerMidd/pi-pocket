@@ -1234,8 +1234,6 @@ function ChangeCounts({ counts }) {
     return html`<span class="ok">+${counts.added}</span>${" "}<span class="err">−${counts.removed}</span>`;
 }
 
-// Only a complete, successful edit can use its group line as the step. Keep decisions,
-// failures, partial results and calls still in progress on the regular timeline.
 function singleEdit(call, result, decisions) {
     if (
         call?.name !== "edit" ||

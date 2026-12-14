@@ -25,7 +25,6 @@ function Tabs() {
     const strip = useRef(null);
     const previous = useRef(conversationId);
 
-    // Load at the right position. Only a deliberate switch moves the strip.
     useEffect(() => {
         const smooth = previous.current !== conversationId && motionLevel() !== "reduced";
 
