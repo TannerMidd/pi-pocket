@@ -309,6 +309,32 @@ test("Alt+E sends typing to Go to file and returns to the selected draft", real,
     assert.deepEqual(restored, [draft, 8, 13]);
 });
 
+test("a docked menu does not become a closing modal when Files replaces it", real, async () => {
+    await fresh();
+    await tap(row(first));
+    await reach({ path: `/s/${first}` }, "the session");
+    await page.setViewport({ ...VIEWPORTS.desktop, width: 1199 });
+    await tap('.topbar [aria-label="Menu"]');
+    const menu = '.sheet-host[data-navigation="beside"] .sheet[role="region"]';
+
+    assert.ok(
+        await page.waitFor({
+            selector: '.sheet-host[data-navigation="over"] .sheet[role="dialog"]',
+        }),
+    );
+    await page.setViewport({ ...VIEWPORTS.desktop, width: 1200 });
+    assert.ok(await page.waitFor({ selector: menu }));
+    const replaced = await inPage(`
+        document.querySelector('.sheet-host [data-place="files"]').click();
+        await new Promise(requestAnimationFrame);
+
+        return JSON.stringify(!!document.querySelector('.files-tile') && !document.querySelector('.sheet-host'));
+    `);
+
+    assert.equal(replaced, true);
+    await page.evaluate(`(await import("/files-panel.js")).setFilesOpen(false)`);
+});
+
 test("a swipe reversed at lift leaves Files open", real, async () => {
     await fresh();
     await tap(row(first));

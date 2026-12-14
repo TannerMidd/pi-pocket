@@ -687,7 +687,7 @@ function PanelHost({ shown }) {
         };
     }, [covering]);
 
-    if (kept === null || (leaving && document.documentElement.dataset.motion === "reduced")) {
+    if (kept === null) {
         return null;
     }
 

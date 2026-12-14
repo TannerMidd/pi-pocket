@@ -4175,21 +4175,23 @@ function Rail({ folded = false, mobile = false }) {
     }
 
     const boardPinned = !mobile && Boolean(board) && isRailPinned(`core:${board}`);
-    const extPinnedOpen =
-        !mobile &&
-        Boolean(page || extPanel) &&
-        resolvedRailPins().some((item) => item.id.startsWith("ext:") && item.open);
-    const active = ["activity", "tools", "account"].includes(root.current)
-        ? root.current
-        : board
-          ? boardPinned
-              ? null
-              : "activity"
-          : page || extPanel
-            ? extPinnedOpen
+    const openPins = !mobile && (sheet || page || extPanel) ? resolvedRailPins() : [];
+    const extPinnedOpen = openPins.some((item) => item.id.startsWith("ext:") && item.open);
+    const sheetPinned =
+        sheet && openPins.some((item) => item.id === `core:${sheet.type}` && item.open);
+    const active = sheetPinned
+        ? null
+        : ["activity", "tools", "account"].includes(root.current)
+          ? root.current
+          : board
+            ? boardPinned
                 ? null
-                : "tools"
-            : "sessions";
+                : "activity"
+            : page || extPanel
+              ? extPinnedOpen
+                  ? null
+                  : "tools"
+              : "sessions";
 
     const select = (id) => {
         if (id === "sessions") {
