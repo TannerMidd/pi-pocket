@@ -6,6 +6,7 @@ import {
     lstatSync,
     mkdirSync,
     mkdtempSync,
+    readFileSync,
     realpathSync,
     renameSync,
     rmSync,
@@ -541,4 +542,154 @@ test("ManagedStorage revalidates marker removal live, reconciles returning offli
             chmodSync(extParentA, 0o700);
         }
     }
+});
+
+test("ManagedStorage rejects changed, malformed, missing, or unreadable live registry without stale preview or overwriting on new root creation", async (t) => {
+    const profileBase = makeTempDir(t, tmpdir(), "pp-ms-reg-");
+    const extParentA = makeTempDir(t, separateDeviceParent(), "pp-ms-reg-a-");
+    const extParentB = makeTempDir(t, separateDeviceParent(), "pp-ms-reg-b-");
+    const dataDir = join(profileBase, "data");
+
+    mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+    const extRepo = initRepo(join(extParentA, "repo"));
+    const sameVolRepo = initRepo(join(profileBase, "local-repo"));
+    const storage = new ManagedStorage(dataDir);
+    const rootA = join(extParentA, externalWorktreeRootName(storage.canonicalDataDir));
+    const rootB = join(extParentB, externalWorktreeRootName(storage.canonicalDataDir));
+    const registryFile = join(storage.canonicalDataDir, WORKTREE_ROOT_REGISTRY);
+
+    // Never-initialized profile reports an empty live registry and allows first creation.
+    assert.deepEqual(storage.worktreeRootRegistry()?.roots, []);
+    storage.ensureExternalWorktreeRoot({ rootPath: rootA, kind: "project-volume" });
+    const wtA = join(rootA, "wt-a");
+
+    mkdirSync(wtA, { mode: 0o700 });
+    storage.recordWorktree(wtA);
+    const oldProof = storage.captureWorktree(wtA);
+
+    assert.equal(oldProof.state, "verified");
+    const goodRegistryRaw = readFileSync(registryFile, "utf8");
+    const parsedGood = JSON.parse(goodRegistryRaw) as {
+        version: number;
+        profileId: string;
+        roots: Record<string, unknown>[];
+    };
+
+    const assertRefusedCleanly = async (label: string, corruptedRaw: string | null) => {
+        if (corruptedRaw === null) {
+            rmSync(registryFile, { force: true });
+        } else {
+            writeFileSync(registryFile, corruptedRaw, { mode: 0o600 });
+        }
+
+        // Live registry getter must not return stale cached records; preview blocks external root.
+        assert.equal(storage.worktreeRootRegistry(), null, `${label}: worktreeRootRegistry`);
+        const extPreview = await previewWorktreePlacement({
+            cwd: extRepo,
+            dataDir,
+            registry: storage.worktreeRootRegistry(),
+        });
+
+        assert.equal(extPreview.ok, false, `${label}: preview must block`);
+        assert.equal(extPreview.code, "untrusted-existing-root");
+
+        // Unrelated built-in <dataDir>/worktrees root remains healthy and usable.
+        assert.equal(
+            storage.worktreeRoots().find((r) => r.kind === "data-dir")?.state,
+            "verified",
+            `${label}: built-in root stays verified`,
+        );
+        const localPreview = await previewWorktreePlacement({
+            cwd: sameVolRepo,
+            dataDir,
+            registry: storage.worktreeRootRegistry(),
+        });
+
+        assert.equal(localPreview.status, "ready", `${label}: built-in root preview stays ready`);
+
+        // Ensuring a brand-new second root must fail before mkdir, leave registry untouched, and never restore oldProof.
+        assert.throws(() =>
+            storage.ensureExternalWorktreeRoot({ rootPath: rootB, kind: "override" }),
+        );
+        assert.equal(existsSync(rootB), false, `${label}: no new root folder created`);
+
+        if (corruptedRaw === null) {
+            assert.equal(
+                existsSync(registryFile),
+                false,
+                `${label}: missing registry not recreated`,
+            );
+        } else {
+            assert.equal(
+                readFileSync(registryFile, "utf8"),
+                corruptedRaw,
+                `${label}: registry file unchanged`,
+            );
+        }
+
+        assert.throws(
+            () => storage.verifiedWorktreeFolder(wtA, oldProof),
+            `${label}: prior proof stays refused`,
+        );
+    };
+
+    // 1. Kind changed after open
+    await assertRefusedCleanly(
+        "kind-changed",
+        JSON.stringify({
+            ...parsedGood,
+            roots: [{ ...parsedGood.roots[0], kind: "override" }],
+        }),
+    );
+    // 2. Corrupted / unreadable JSON after open
+    await assertRefusedCleanly("corrupt-json", "{not-json");
+    // 3. Unexpected extra record injected after open (no silent adoption)
+    await assertRefusedCleanly(
+        "extra-record",
+        JSON.stringify({
+            ...parsedGood,
+            roots: [
+                ...parsedGood.roots,
+                {
+                    path: rootB,
+                    rootId: "99:99:99",
+                    token: "a".repeat(64),
+                    kind: "override",
+                    createdAt: Date.now(),
+                },
+            ],
+        }),
+    );
+    // 4. Malformed entry appended alongside valid record
+    await assertRefusedCleanly(
+        "malformed-entry",
+        JSON.stringify({ ...parsedGood, roots: [...parsedGood.roots, { path: "relative" }] }),
+    );
+    // 5. Registry deleted after initialization
+    await assertRefusedCleanly("deleted-registry", null);
+
+    // 6. Never-initialized instance refuses when an unexpected registry file appears externally.
+    const freshBase = makeTempDir(t, tmpdir(), "pp-ms-fresh-");
+    const freshData = join(freshBase, "data");
+
+    mkdirSync(freshData, { recursive: true, mode: 0o700 });
+    const freshStorage = new ManagedStorage(freshData);
+
+    assert.deepEqual(freshStorage.worktreeRootRegistry()?.roots, []);
+    const externalReg = join(freshStorage.canonicalDataDir, WORKTREE_ROOT_REGISTRY);
+    const unexpectedRaw = JSON.stringify({
+        version: 1,
+        profileId: parsedGood.profileId,
+        roots: [],
+    });
+
+    writeFileSync(externalReg, unexpectedRaw, { mode: 0o600 });
+    assert.equal(freshStorage.worktreeRootRegistry(), null);
+    const freshRoot = join(extParentB, externalWorktreeRootName(freshStorage.canonicalDataDir));
+
+    assert.throws(() =>
+        freshStorage.ensureExternalWorktreeRoot({ rootPath: freshRoot, kind: "override" }),
+    );
+    assert.equal(existsSync(freshRoot), false);
+    assert.equal(readFileSync(externalReg, "utf8"), unexpectedRaw);
 });

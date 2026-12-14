@@ -2,6 +2,8 @@ import { randomBytes } from "node:crypto";
 import {
     closeSync,
     constants,
+    fsyncSync,
+    linkSync,
     lstatSync,
     mkdirSync,
     opendirSync,
@@ -15,11 +17,11 @@ import {
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import {
     externalWorktreeRootName,
+    inspectWorktreeRootRegistry,
     isSameOrInside,
     MAX_MANAGED_WORKTREE_ROOTS,
     type ManagedWorktreeRootRecord,
     profileTagForDataDir,
-    readWorktreeRootRegistry,
     verifyExternalWorktreeRoot,
     WORKTREE_ROOT_MARKER,
     WORKTREE_ROOT_REGISTRY,
@@ -64,6 +66,11 @@ type ExternalRootEntry = {
     state: "verified" | "unavailable" | "untrusted";
     reason?: string;
 };
+
+type LiveRegistryCheck =
+    | { status: "never-initialized" }
+    | { status: "intact"; registry: WorktreeRootRegistry; fingerprint: string }
+    | { status: "invalid"; reason: string; ioError?: boolean };
 
 const stores: ManagedStore[] = ["uploads", "background", "worktrees"];
 /** Unknown existing folders past this startup budget cannot be collected or issued from. */
@@ -163,6 +170,8 @@ export class ManagedStorage {
     readonly #externalRoots = new Map<string, ExternalRootEntry>();
     /** External roots already pinned once in this process (at startup, on creation, or on first verified mount). */
     readonly #pinnedExternalRoots = new Set<string>();
+    /** True once `worktree-roots.json` has been observed at startup or published by this instance. */
+    #registrySeenOnDisk = false;
     #registryUnreadable = false;
 
     constructor(dataDir: string) {
@@ -227,30 +236,21 @@ export class ManagedStorage {
     }
 
     #loadExternalWorktreeRoots(): void {
-        const registryPath = join(this.canonicalDataDir, WORKTREE_ROOT_REGISTRY);
-        let present;
+        const disk = inspectWorktreeRootRegistry(this.canonicalDataDir);
 
-        try {
-            present = lstatSync(registryPath, { throwIfNoEntry: false });
-        } catch {
+        if (disk.status === "absent") {
+            return;
+        }
+
+        this.#registrySeenOnDisk = true;
+
+        if (disk.status === "invalid") {
             this.#registryUnreadable = true;
 
             return;
         }
 
-        if (present === undefined) {
-            return;
-        }
-
-        const registry = readWorktreeRootRegistry(this.canonicalDataDir);
-
-        if (registry === undefined) {
-            this.#registryUnreadable = true;
-
-            return;
-        }
-
-        for (const record of registry.roots) {
+        for (const record of disk.registry.roots) {
             if (isSameOrInside(this.canonicalDataDir, record.path)) {
                 this.#externalRoots.set(record.path, {
                     record,
@@ -481,8 +481,75 @@ export class ManagedStorage {
     }
 
     /**
-     * Point-of-use revalidation of a registered external root: verifies dataDir, intact registry record,
-     * live marker/UID/mode/dev:ino:birth via `verifyExternalWorktreeRoot`, and process pin.
+     * Common live registry verification distinguishing never-initialized from missing, unreadable,
+     * malformed, or changed (unexpected extra, missing, or altered records). Never adopts unknown records.
+     */
+    #checkLiveRegistry(): LiveRegistryCheck {
+        if (this.#registryUnreadable) {
+            return {
+                status: "invalid",
+                reason: "Managed worktree root registry could not be read at startup.",
+            };
+        }
+
+        const disk = inspectWorktreeRootRegistry(this.canonicalDataDir);
+
+        if (disk.status === "invalid") {
+            return {
+                status: "invalid",
+                reason: disk.reason,
+                ...(disk.ioError ? { ioError: true } : {}),
+            };
+        }
+
+        if (disk.status === "absent") {
+            if (!this.#registrySeenOnDisk && this.#externalRoots.size === 0) {
+                return { status: "never-initialized" };
+            }
+
+            return {
+                status: "invalid",
+                reason: "Managed worktree root registry is missing.",
+            };
+        }
+
+        if (!this.#registrySeenOnDisk && this.#externalRoots.size === 0) {
+            return {
+                status: "invalid",
+                reason: "Unexpected managed worktree root registry appeared after startup.",
+            };
+        }
+
+        if (disk.registry.roots.length !== this.#externalRoots.size) {
+            return {
+                status: "invalid",
+                reason: "Managed worktree root registry changed since startup.",
+            };
+        }
+
+        for (const rec of disk.registry.roots) {
+            const known = this.#externalRoots.get(rec.path);
+
+            if (
+                known === undefined ||
+                known.record.rootId !== rec.rootId ||
+                known.record.token !== rec.token ||
+                known.record.kind !== rec.kind ||
+                known.record.createdAt !== rec.createdAt
+            ) {
+                return {
+                    status: "invalid",
+                    reason: "Managed worktree root registry changed since startup.",
+                };
+            }
+        }
+
+        return { status: "intact", registry: disk.registry, fingerprint: disk.fingerprint };
+    }
+
+    /**
+     * Point-of-use revalidation of a registered external root: verifies dataDir, full live registry
+     * consistency, live marker/UID/mode/dev:ino:birth via `verifyExternalWorktreeRoot`, and process pin.
      * Never throws; isolates I/O errors per root. Promotes a startup-`unavailable` root at most once when
      * the exact registered volume returns intact.
      */
@@ -490,7 +557,7 @@ export class ManagedStorage {
         rootPath: string,
         entry: ExternalRootEntry,
         requirePersistent = false,
-        cachedRegistry?: WorktreeRootRegistry | null,
+        cachedRegistryCheck?: LiveRegistryCheck,
     ):
         | { ok: true }
         | { ok: false; state: "unavailable" | "untrusted"; reason: string; ioError?: boolean } {
@@ -517,31 +584,19 @@ export class ManagedStorage {
             };
         }
 
-        const registry =
-            cachedRegistry !== undefined
-                ? cachedRegistry
-                : (readWorktreeRootRegistry(this.canonicalDataDir) ?? null);
+        const registryCheck = cachedRegistryCheck ?? this.#checkLiveRegistry();
 
-        if (registry === null) {
+        if (registryCheck.status !== "intact") {
             return {
                 ok: false,
                 state: "untrusted",
-                reason: "Managed worktree root registry is missing or unreadable.",
-            };
-        }
-
-        const liveRecord = registry.roots.find((rec) => rec.path === rootPath);
-
-        if (
-            liveRecord === undefined ||
-            liveRecord.rootId !== entry.record.rootId ||
-            liveRecord.kind !== entry.record.kind ||
-            liveRecord.token !== entry.record.token
-        ) {
-            return {
-                ok: false,
-                state: "untrusted",
-                reason: "Managed worktree root registry no longer matches this root.",
+                reason:
+                    registryCheck.status === "invalid"
+                        ? registryCheck.reason
+                        : "Managed worktree root registry is missing.",
+                ...(registryCheck.status === "invalid" && registryCheck.ioError
+                    ? { ioError: true }
+                    : {}),
             };
         }
 
@@ -621,7 +676,7 @@ export class ManagedStorage {
     #verifyExternalRoot(
         rootPath: string,
         requirePersistent = false,
-        cachedRegistry?: WorktreeRootRegistry | null,
+        cachedRegistryCheck?: LiveRegistryCheck,
     ): void {
         const entry = this.#externalRoots.get(rootPath);
 
@@ -629,7 +684,12 @@ export class ManagedStorage {
             throw refused();
         }
 
-        const check = this.#inspectExternalRoot(rootPath, entry, requirePersistent, cachedRegistry);
+        const check = this.#inspectExternalRoot(
+            rootPath,
+            entry,
+            requirePersistent,
+            cachedRegistryCheck,
+        );
 
         if (!check.ok) {
             if (check.ioError) {
@@ -658,13 +718,11 @@ export class ManagedStorage {
     /** Current status of the built-in worktrees root plus every registered external worktree root. */
     worktreeRoots(): ManagedWorktreeRootStatus[] {
         const list: ManagedWorktreeRootStatus[] = [this.#defaultWorktreeRootStatus()];
-        const cachedRegistry =
-            this.#externalRoots.size === 0
-                ? null
-                : (readWorktreeRootRegistry(this.canonicalDataDir) ?? null);
+        const cachedRegistryCheck =
+            this.#externalRoots.size === 0 ? undefined : this.#checkLiveRegistry();
 
         for (const [path, entry] of this.#externalRoots) {
-            const check = this.#inspectExternalRoot(path, entry, false, cachedRegistry);
+            const check = this.#inspectExternalRoot(path, entry, false, cachedRegistryCheck);
 
             list.push(
                 check.ok
@@ -686,13 +744,31 @@ export class ManagedStorage {
         return [join(this.canonicalDataDir, "worktrees"), ...this.#externalRoots.keys()];
     }
 
-    /** Read-only snapshot of registered external roots for placement/preview helpers. */
-    worktreeRootRegistry(): WorktreeRootRegistry {
-        return {
-            version: 1,
-            profileId: profileTagForDataDir(this.canonicalDataDir),
-            roots: [...this.#externalRoots.values()].map((entry) => ({ ...entry.record })),
-        };
+    /**
+     * Live-verified snapshot of registered external roots for placement/preview helpers.
+     * Returns `null` when the on-disk registry is unreadable, missing after initialization, malformed,
+     * or differs from this process's known roots so preview can never rely on stale cached records.
+     */
+    worktreeRootRegistry(): WorktreeRootRegistry | null {
+        const check = this.#checkLiveRegistry();
+
+        if (check.status === "never-initialized") {
+            return {
+                version: 1,
+                profileId: profileTagForDataDir(this.canonicalDataDir),
+                roots: [],
+            };
+        }
+
+        if (check.status === "intact") {
+            return {
+                version: 1,
+                profileId: check.registry.profileId,
+                roots: check.registry.roots.map((rec) => ({ ...rec })),
+            };
+        }
+
+        return null;
     }
 
     /** Status of the managed root owning `worktreePath`, or `undefined` if outside all known roots. */
@@ -972,9 +1048,11 @@ export class ManagedStorage {
             );
         }
 
-        if (this.#registryUnreadable) {
-            throw new Error(
-                "Managed worktree root registry could not be read; refusing to overwrite it.",
+        const preCheck = this.#checkLiveRegistry();
+
+        if (preCheck.status === "invalid") {
+            throw new UnexpectedFolder(
+                `${preCheck.reason} Refusing to overwrite the registry or create a new managed root.`,
             );
         }
 
@@ -1009,7 +1087,13 @@ export class ManagedStorage {
 
         mkdirSync(rootPath, { mode: 0o700 });
         const markerPath = join(rootPath, WORKTREE_ROOT_MARKER);
+        const registryFile = join(this.canonicalDataDir, WORKTREE_ROOT_REGISTRY);
+        const tmp = join(
+            this.canonicalDataDir,
+            `.${WORKTREE_ROOT_REGISTRY}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`,
+        );
         let markerWritten = false;
+        let tmpWritten = false;
 
         try {
             if (realpathSync.native(rootPath) !== rootPath) {
@@ -1038,12 +1122,12 @@ export class ManagedStorage {
                 kind,
                 createdAt,
             };
-            const flags =
+            const createFlags =
                 constants.O_CREAT |
                 constants.O_EXCL |
                 constants.O_WRONLY |
                 (constants.O_NOFOLLOW ?? 0);
-            const fd = openSync(markerPath, flags, 0o600);
+            const fd = openSync(markerPath, createFlags, 0o600);
 
             try {
                 writeFileSync(fd, `${JSON.stringify(marker, null, "\t")}\n`);
@@ -1065,29 +1149,81 @@ export class ManagedStorage {
                 kind,
                 createdAt,
             };
+            const baseRoots = preCheck.status === "intact" ? preCheck.registry.roots : [];
             const nextRegistry: WorktreeRootRegistry = {
                 version: 1,
                 profileId,
-                roots: [...[...this.#externalRoots.values()].map((entry) => entry.record), record],
+                roots: [...baseRoots, record],
             };
-            const registryFile = join(this.canonicalDataDir, WORKTREE_ROOT_REGISTRY);
-            const tmp = join(
-                this.canonicalDataDir,
-                `.${WORKTREE_ROOT_REGISTRY}.${process.pid}.tmp`,
-            );
+            const tmpFd = openSync(tmp, createFlags, 0o600);
 
-            writeFileSync(tmp, `${JSON.stringify(nextRegistry, null, "\t")}\n`, {
-                mode: 0o600,
-                flush: true,
-            });
-            renameSync(tmp, registryFile);
+            try {
+                writeFileSync(tmpFd, `${JSON.stringify(nextRegistry, null, "\t")}\n`);
+                fsyncSync(tmpFd);
+            } finally {
+                closeSync(tmpFd);
+            }
 
+            tmpWritten = true;
+            this.#verifyData();
+            const postCheck = this.#checkLiveRegistry();
+
+            if (
+                postCheck.status !== preCheck.status ||
+                (preCheck.status === "intact" &&
+                    postCheck.status === "intact" &&
+                    postCheck.fingerprint !== preCheck.fingerprint)
+            ) {
+                throw new UnexpectedFolder(
+                    "Managed worktree root registry changed while initializing a new root; refusing to overwrite it.",
+                );
+            }
+
+            if (preCheck.status === "never-initialized") {
+                try {
+                    // Atomic create-only publish: refuses to clobber a concurrently created registry.
+                    linkSync(tmp, registryFile);
+                    unlinkSync(tmp);
+                    tmpWritten = false;
+                } catch (error) {
+                    const code = (error as NodeJS.ErrnoException | undefined)?.code;
+
+                    if (code === "EEXIST") {
+                        throw new UnexpectedFolder(
+                            "Managed worktree root registry was created concurrently; refusing to overwrite it.",
+                        );
+                    }
+
+                    if (
+                        (code === "EPERM" || code === "EXDEV" || code === "ENOTSUP") &&
+                        lstatSync(registryFile, { throwIfNoEntry: false }) === undefined
+                    ) {
+                        renameSync(tmp, registryFile);
+                        tmpWritten = false;
+                    } else {
+                        throw error;
+                    }
+                }
+            } else {
+                renameSync(tmp, registryFile);
+                tmpWritten = false;
+            }
+
+            this.#registrySeenOnDisk = true;
             this.#pin(rootPath);
             this.#pinnedExternalRoots.add(rootPath);
             this.#externalRoots.set(rootPath, { record, state: "verified" });
 
             return rootPath;
         } catch (error) {
+            if (tmpWritten) {
+                try {
+                    unlinkSync(tmp);
+                } catch {
+                    // Best-effort rollback of this call's own temporary file only.
+                }
+            }
+
             if (markerWritten) {
                 try {
                     unlinkSync(markerPath);

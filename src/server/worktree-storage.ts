@@ -523,17 +523,105 @@ function timingSafeHexEqual(a: string, b: string): boolean {
     return a.length === b.length && timingSafeEqual(Buffer.from(a, "utf8"), Buffer.from(b, "utf8"));
 }
 
-/** Read-only load of `<canonicalDataDir>/worktree-roots.json`, bounded and fail-closed. */
-export function readWorktreeRootRegistry(
-    canonicalDataDir: string,
-): WorktreeRootRegistry | undefined {
-    const raw = readSmallSyncNoFollow(
-        join(canonicalDataDir, WORKTREE_ROOT_REGISTRY),
-        MAX_REGISTRY_BYTES,
-    );
+export type WorktreeRootRegistryState =
+    | { status: "absent" }
+    | { status: "ok"; registry: WorktreeRootRegistry; fingerprint: string }
+    | { status: "invalid"; reason: string; ioError?: boolean };
 
-    if (raw === undefined) {
-        return undefined;
+/**
+ * Strict, bounded live inspection of `<canonicalDataDir>/worktree-roots.json`.
+ * Distinguishes never-present (`absent`) from unreadable, symlinked, over-cap, malformed, or duplicate (`invalid`).
+ */
+export function inspectWorktreeRootRegistry(canonicalDataDir: string): WorktreeRootRegistryState {
+    const registryPath = join(canonicalDataDir, WORKTREE_ROOT_REGISTRY);
+    let stat: BigIntStats | undefined;
+
+    try {
+        stat = lstatSync(registryPath, { bigint: true, throwIfNoEntry: false });
+    } catch (error) {
+        return {
+            status: "invalid",
+            reason: `Managed worktree root registry could not be inspected: ${describe(error)}`,
+            ioError: true,
+        };
+    }
+
+    if (stat === undefined) {
+        return { status: "absent" };
+    }
+
+    if (stat.isSymbolicLink() || !stat.isFile()) {
+        return {
+            status: "invalid",
+            reason: "Managed worktree root registry is not a regular file.",
+        };
+    }
+
+    if (stat.size > BigInt(MAX_REGISTRY_BYTES)) {
+        return {
+            status: "invalid",
+            reason: "Managed worktree root registry exceeds the maximum supported size.",
+        };
+    }
+
+    let fd: number | undefined;
+    let raw: string;
+    let fstat: BigIntStats;
+
+    try {
+        if (realpathSync.native(registryPath) !== registryPath) {
+            return {
+                status: "invalid",
+                reason: "Managed worktree root registry resolves through a symlink.",
+            };
+        }
+
+        fd = openNoFollowSync(registryPath);
+        fstat = fstatSync(fd, { bigint: true });
+
+        if (!fstat.isFile() || fstat.dev !== stat.dev || fstat.ino !== stat.ino) {
+            return {
+                status: "invalid",
+                reason: "Managed worktree root registry changed while being read.",
+            };
+        }
+
+        const byteLength = Number(fstat.size);
+
+        if (!Number.isSafeInteger(byteLength) || byteLength > MAX_REGISTRY_BYTES) {
+            return {
+                status: "invalid",
+                reason: "Managed worktree root registry exceeds the maximum supported size.",
+            };
+        }
+
+        const buf = Buffer.alloc(byteLength);
+        const bytesRead = readSync(fd, buf, 0, byteLength, 0);
+
+        raw = buf.subarray(0, bytesRead).toString("utf8");
+    } catch (error) {
+        const code = (error as NodeJS.ErrnoException | undefined)?.code;
+
+        if (code === "ENOENT") {
+            return { status: "absent" };
+        }
+
+        if (code === "ELOOP") {
+            return {
+                status: "invalid",
+                reason: "Managed worktree root registry is a symlink.",
+            };
+        }
+
+        return {
+            status: "invalid",
+            reason: `Managed worktree root registry could not be read: ${describe(error)}`,
+            ioError: true,
+        };
+    } finally {
+        if (fd !== undefined) {
+            closeSync(fd);
+        }
     }
 
     let parsed: unknown;
@@ -541,31 +629,40 @@ export function readWorktreeRootRegistry(
     try {
         parsed = JSON.parse(raw);
     } catch {
-        return undefined;
+        return { status: "invalid", reason: "Managed worktree root registry is not valid JSON." };
     }
 
     const expectedProfileId = profileTagForDataDir(canonicalDataDir);
 
     if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
-        return undefined;
+        return { status: "invalid", reason: "Managed worktree root registry has invalid format." };
     }
 
     const obj = parsed as Record<string, unknown>;
 
     if (obj.version !== 1 || obj.profileId !== expectedProfileId || !Array.isArray(obj.roots)) {
-        return undefined;
+        return {
+            status: "invalid",
+            reason: "Managed worktree root registry header does not match this profile.",
+        };
+    }
+
+    if (obj.roots.length > MAX_MANAGED_WORKTREE_ROOTS) {
+        return {
+            status: "invalid",
+            reason: `Managed worktree root registry exceeds ${MAX_MANAGED_WORKTREE_ROOTS} roots.`,
+        };
     }
 
     const roots: ManagedWorktreeRootRecord[] = [];
     const seen = new Set<string>();
 
     for (const entry of obj.roots) {
-        if (roots.length >= MAX_MANAGED_WORKTREE_ROOTS) {
-            break;
-        }
-
         if (entry === null || typeof entry !== "object" || Array.isArray(entry)) {
-            continue;
+            return {
+                status: "invalid",
+                reason: "Managed worktree root registry contains a malformed entry.",
+            };
         }
 
         const rec = entry as Record<string, unknown>;
@@ -581,7 +678,10 @@ export function readWorktreeRootRegistry(
             !Number.isFinite(rec.createdAt) ||
             seen.has(rec.path)
         ) {
-            continue;
+            return {
+                status: "invalid",
+                reason: "Managed worktree root registry contains an invalid or duplicate entry.",
+            };
         }
 
         seen.add(rec.path);
@@ -594,7 +694,23 @@ export function readWorktreeRootRegistry(
         });
     }
 
-    return { version: 1, profileId: expectedProfileId, roots };
+    const digest = createHash("sha256").update(raw, "utf8").digest("hex");
+    const fingerprint = `${fstat.dev}:${fstat.ino}:${fstat.size}:${fstat.mtimeNs}:${digest}`;
+
+    return {
+        status: "ok",
+        registry: { version: 1, profileId: expectedProfileId, roots },
+        fingerprint,
+    };
+}
+
+/** Read-only load of `<canonicalDataDir>/worktree-roots.json`, bounded and fail-closed. */
+export function readWorktreeRootRegistry(
+    canonicalDataDir: string,
+): WorktreeRootRegistry | undefined {
+    const state = inspectWorktreeRootRegistry(canonicalDataDir);
+
+    return state.status === "ok" ? state.registry : undefined;
 }
 
 function parseMarkerJson(raw: string): WorktreeRootMarker | undefined {
@@ -1073,6 +1189,7 @@ function checkCandidateRoot(params: {
     expectedVolumeKey: string;
     projectVolumeKey: string;
     registry: WorktreeRootRegistry | undefined;
+    registryError?: string;
     allowCreate: boolean;
     ops: ReturnType<typeof resolveFsOps>;
 }): RootSelection {
@@ -1085,9 +1202,18 @@ function checkCandidateRoot(params: {
         expectedVolumeKey,
         projectVolumeKey,
         registry,
+        registryError,
         allowCreate,
         ops,
     } = params;
+
+    if (registryError !== undefined) {
+        return blockRoot(
+            "untrusted-existing-root",
+            registryError,
+            "Inspect worktree-roots.json in Pocket's data folder; Pocket will not adopt or overwrite an unreadable or changed registry.",
+        );
+    }
 
     if (
         rootOverlapsProject(candidateRoot, project, ops.platform) ||
@@ -1228,10 +1354,23 @@ export function selectWorktreeRoot(input: SelectWorktreeRootInput): RootSelectio
     }
 
     const defaultRoot = join(canonicalDataDir, "worktrees");
-    const registry =
-        input.registry === undefined
-            ? readWorktreeRootRegistry(canonicalDataDir)
-            : (input.registry ?? undefined);
+    let registry: WorktreeRootRegistry | undefined;
+    let registryError: string | undefined;
+
+    if (input.registry === null) {
+        registryError = "Managed worktree root registry is unavailable or changed.";
+    } else if (input.registry !== undefined) {
+        registry = input.registry;
+    } else {
+        const inspected = inspectWorktreeRootRegistry(canonicalDataDir);
+
+        if (inspected.status === "ok") {
+            registry = inspected.registry;
+        } else if (inspected.status === "invalid") {
+            registryError = inspected.reason;
+        }
+    }
+
     const allowCreate = input.allowCreateExternalRoot ?? true;
 
     // 1. Explicit owner-configured launch-time override (always owner-authorized to initialize).
@@ -1361,6 +1500,7 @@ export function selectWorktreeRoot(input: SelectWorktreeRootInput): RootSelectio
             expectedVolumeKey: overrideVolume.volumeKey,
             projectVolumeKey: projectVolume.volumeKey,
             registry,
+            ...(registryError === undefined ? {} : { registryError }),
             allowCreate: true,
             ops,
         });
@@ -1450,6 +1590,7 @@ export function selectWorktreeRoot(input: SelectWorktreeRootInput): RootSelectio
                 expectedVolumeKey: projectVolume.volumeKey,
                 projectVolumeKey: projectVolume.volumeKey,
                 registry,
+                ...(registryError === undefined ? {} : { registryError }),
                 allowCreate,
                 ops,
             });
