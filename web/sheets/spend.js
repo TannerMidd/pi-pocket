@@ -18,9 +18,9 @@ function SpendLimit({ budget, editable, save, label }) {
     // Into the field as it opens; back to Change as it closes, so the keyboard keeps its place.
     useEffect(() => {
         if (editing) {
-            field.current?.focus();
+            field.current?.focus({ preventScroll: true });
         } else if (edited.current) {
-            change.current?.focus();
+            change.current?.focus({ preventScroll: true });
         }
 
         edited.current = editing;
@@ -50,19 +50,33 @@ function SpendLimit({ budget, editable, save, label }) {
             setDraft(null);
         });
 
-    return html`<span class="limit-edit">
-        $<input type="number" inputmode="decimal" min="0.01" step="0.01" aria-label="Limit in dollars" ref=${field} value=${draft} onInput=${(event) => setDraft(event.currentTarget.value)} onKeyDown=${(
-            event,
-        ) => {
-            // Esc lets go of the limit, not the whole sheet.
-            if (event.key === "Escape") {
+    return html`<span
+        class="limit-edit"
+        onKeyDown=${(event) => {
+            // Esc lets go of the limit from any control inside it, not the whole sheet.
+            if (event.key === "Escape" && !event.isComposing && event.keyCode !== 229) {
+                event.preventDefault();
                 event.stopPropagation();
                 setDraft(null);
-            } else if (event.key === "Enter" && !event.isComposing && Number(draft) > 0) {
-                event.preventDefault();
-                done(Number(draft));
             }
-        }} />
+        }}
+    >
+        $<input
+            type="number"
+            inputmode="decimal"
+            min="0.01"
+            step="0.01"
+            aria-label="Limit in dollars"
+            ref=${field}
+            value=${draft}
+            onInput=${(event) => setDraft(event.currentTarget.value)}
+            onKeyDown=${(event) => {
+                if (event.key === "Enter" && !event.isComposing && Number(draft) > 0) {
+                    event.preventDefault();
+                    done(Number(draft));
+                }
+            }}
+        />
         <button
             class="button small primary"
             disabled=${!(Number(draft) > 0)}

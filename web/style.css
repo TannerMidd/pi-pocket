@@ -17583,8 +17583,15 @@ textarea.notes {
 }
 
 @media (max-width: 480px) {
+    .spend-row {
+        gap: 6px 10px;
+    }
     .spend-row > .grow {
-        flex-basis: calc(100% - 180px);
+        flex-basis: calc(100% - 160px);
+        min-width: 84px;
+    }
+    .spend-row > .mono {
+        width: auto;
     }
     .spend-row > .muted {
         width: auto;
