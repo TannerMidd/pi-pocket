@@ -37,6 +37,7 @@ import { memoryAvailable, PendingMemories } from "./sheets/memory.js";
 import { itemsOf, says, summarize } from "./turns.js";
 import {
     attachedPictureSrc,
+    Collapse,
     contextLevel,
     entryImageUrl,
     formatBytes,
@@ -671,22 +672,36 @@ function isPipPersonMessage(entry) {
     );
 }
 
+const CODE_SPAN = /(```[\s\S]*?```|`[^`\n]+`)/g;
+
 /**
  * PiP's words with bare session addresses (`/s/12`, as reports and tool results write them) made links named after
- * their sessions. Links already written stay as they are.
+ * their sessions. Links already written and code spans stay as they are.
  */
 export function linkPipSessions(text) {
     // What sessions said comes fenced for PiP (`pip.ts`); people read it as it is.
     text = text.replace(/\n?<\/?session-output>\n?/g, "\n");
-    // `“Title” (/s/12)`, as reports name a session: one link.
-    const named = text.replace(/“([^”\n[\]]{1,120})” \(\/s\/(\d+)\)/g, "[$1](/s/$2)");
 
-    return named.replace(/(?<!\]\()(?<![\w/.])\/s\/(\d+)\b(?![\w/])/g, (_, id) => {
-        const title = store.state.sessions.find((session) => session.id === Number(id))?.title;
-        const label = (title ?? `/s/${id}`).replace(/[[\]]/g, "");
+    return text
+        .split(CODE_SPAN)
+        .map((part, index) => {
+            if (index % 2 === 1) {
+                return part;
+            }
 
-        return `[${label}](/s/${id})`;
-    });
+            // `“Title” (/s/12)`, as reports name a session: one link.
+            const named = part.replace(/“([^”\n[\]]{1,120})” \(\/s\/(\d+)\)/g, "[$1](/s/$2)");
+
+            return named.replace(/(?<!\]\()(?<![\w/.])\/s\/(\d+)\b(?![\w/])/g, (_, id) => {
+                const title = store.state.sessions.find(
+                    (session) => session.id === Number(id),
+                )?.title;
+                const label = (title ?? `/s/${id}`).replace(/[[\]]/g, "");
+
+                return `[${label}](/s/${id})`;
+            });
+        })
+        .join("");
 }
 
 /** The session a link in PiP's words opens: `/s/12`, written whole or as an address of this app. */
@@ -721,13 +736,18 @@ function Report({ text, label = "Report", data = null, outcome, conversationId }
             class="pip-report-text"
             conversationId=${conversationId}
         />
-        ${data !== null && html`<pre class="pip-report-data">${data}</pre>`}
         ${
-            outcome &&
-            html`<div class="pip-report-outcome">
-                <b data-outcome=${outcome.key}>Outcome: ${outcome.label}</b>
-                ${OUTCOME_NOTE}
-            </div>`
+            (data !== null || Boolean(outcome)) &&
+            html`<${Collapse} open=${open} ms=${150} animateOnMount=${false}>
+                ${() =>
+                    html`${data !== null && html`<pre class="pip-report-data">${data}</pre>`}${
+                        outcome &&
+                        html`<div class="pip-report-outcome">
+                        <b data-outcome=${outcome.key}>Outcome: ${outcome.label}</b>
+                        ${OUTCOME_NOTE}
+                    </div>`
+                    }`}
+            <//>`
         }
     </div>`;
 }
@@ -1175,21 +1195,21 @@ function Composer({ id, busy, board = false, children }) {
                     )}
                 </div>`
             }
-            ${
-                quote &&
-                html`<div class="quote-strip pip-quote-strip" data-part="quote-strip">
-                    <${Icon} name="reply" size=${13} />
-                    <span class="quote-strip-text">${quote.text}</span>
-                    <button
-                        type="button"
-                        class="icon-button small"
-                        aria-label="Remove the quote"
-                        onClick=${() => dropQuote(quote)}
-                    >
-                        <${Icon} name="close" size=${12} />
-                    </button>
-                </div>`
-            }
+            <${Collapse} open=${Boolean(quote)} ms=${140}>
+                ${() =>
+                    html`<div class="quote-strip pip-quote-strip" data-part="quote-strip">
+                        <${Icon} name="reply" size=${13} />
+                        <span class="quote-strip-text">${quote.text}</span>
+                        <button
+                            type="button"
+                            class="icon-button small"
+                            aria-label="Remove the quote"
+                            onClick=${() => dropQuote(quote)}
+                        >
+                            <${Icon} name="close" size=${12} />
+                        </button>
+                    </div>`}
+            <//>
         </div>
         <form
             class="pip-composer"
@@ -1264,7 +1284,7 @@ function Composer({ id, busy, board = false, children }) {
                       </button>`
                     : html`<button
                           type="submit"
-                          class="icon-button pip-send"
+                          class=${`icon-button pip-send ${!sendDisabled ? "ready" : ""}`}
                           data-part=${board ? "send-button" : undefined}
                           aria-label="Send to PiP"
                           disabled=${sendDisabled}
@@ -1512,7 +1532,13 @@ function PipPanel({ leaving, scrim }) {
             <div class="pip-heading">
                 <div class="pip-title-line">
                     <h2>PiP</h2>
-                    <span class="pip-status" aria-live="polite">${status}</span>
+                    <span
+                        class="pip-status"
+                        data-tone=${waiting.length > 0 ? "warn" : busy || compacting ? "busy" : undefined}
+                        aria-live="polite"
+                    >
+                        ${status}
+                    </span>
                 </div>
                 <button
                     class="model-chip pip-model"
@@ -1564,23 +1590,23 @@ function PipPanel({ leaving, scrim }) {
                 <${Icon} name="close" size=${18} />
             </button>
         </header>
-        ${
-            asking &&
-            ready &&
-            html`<div class="pip-fresh-ask">
+        <div class="pip-fresh-ask">
             <${Confirm}
+                open=${asking && ready}
                 title="Start fresh?"
                 text="PiP forgets this conversation. You can still read it."
                 yes="Start fresh"
                 onNo=${() => setAsking(false)}
                 onYes=${() => {
-                    ref.current?.focus({ preventScroll: true });
+                    (NARROW.matches
+                        ? ref.current
+                        : ref.current?.querySelector(".pip-composer textarea")
+                    )?.focus({ preventScroll: true });
                     setAsking(false);
                     attempt(() => api(`c/${id}/reset`, {}));
                 }}
             />
-        </div>`
-        }
+        </div>
         <div
             class="pip-body"
             ref=${body}
@@ -1624,20 +1650,20 @@ function PipPanel({ leaving, scrim }) {
             ${ready && html`<${Waiting} id=${id} view=${view} busy=${busy} />`}
         </div>
         <${Composer} id=${id} busy=${busy}>
-            ${
-                waiting.length > 0 &&
-                html`<div class="pip-approval" role="status">
-                    <${Icon} name="shield" size=${14} />
-                    <span class="grow">PiP waits for your approval: ${waiting[0].tool}</span>
-                    <button
-                        type="button"
-                        class="button small"
-                        onClick=${() => openPipFullView(id)}
-                    >
-                        Review
-                    </button>
-                </div>`
-            }
+            <${Collapse} open=${waiting.length > 0} ms=${140}>
+                ${() =>
+                    html`<div class="pip-approval" role="status">
+                        <${Icon} name="shield" size=${14} />
+                        <span class="grow">PiP waits for your approval: ${waiting[0].tool}</span>
+                        <button
+                            type="button"
+                            class="button small"
+                            onClick=${() => openPipFullView(id)}
+                        >
+                            Review
+                        </button>
+                    </div>`}
+            <//>
         <//>
     </section>`;
 }
@@ -1739,7 +1765,7 @@ export function PipHost() {
     // Never in both places: while PiP's conversation is in the session's place (moving from there to the corner, say),
     // the panel waits.
     const open = store.state.pipOpen && pipAvailable() && !pipBoard();
-    const [kept, leaving] = usePresence(open || null, 180);
+    const [kept, leaving] = usePresence(open || null, 200);
     // What a drag on the sheet dims as it goes: the scrim, not the app behind it.
     const scrim = useRef(null);
 

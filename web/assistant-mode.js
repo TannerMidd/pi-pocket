@@ -41,7 +41,7 @@ export {
     openAssistant,
 };
 
-const touch = matchMedia("(pointer: coarse)").matches;
+const isTouch = () => matchMedia("(pointer: coarse)").matches;
 
 /** The person's shortcut as key chips, read at each draw so a new choice shows at once. */
 const ShortcutKeys = () =>
@@ -180,12 +180,13 @@ function AssistantOverlay({ snap, leaving }) {
         return () => cancelAnimationFrame(frame);
     }, [entered]);
 
-    // Focus moves into the overlay on open, and back on close.
+    // Focus moves into the overlay on open, and back on close. Touch screens keep focus on the stage so the circular
+    // mic button does not wear a keyboard focus ring before anyone tabs.
     useLayoutEffect(() => {
         const target =
             phase === "no-hush"
                 ? (extRef.current ?? stageRef.current)
-                : phase === "ready"
+                : phase === "ready" && !isTouch()
                   ? (holdRef.current ?? stageRef.current)
                   : stageRef.current;
 
@@ -201,7 +202,7 @@ function AssistantOverlay({ snap, leaving }) {
                 returnTo instanceof HTMLElement &&
                 returnTo.isConnected &&
                 (active === null || active === document.body || stage?.contains(active)) &&
-                !(touch && returnTo.matches("input, textarea, [contenteditable]"))
+                !(isTouch() && returnTo.matches("input, textarea, [contenteditable]"))
             ) {
                 returnTo.focus({ preventScroll: true });
             }
@@ -322,6 +323,11 @@ function AssistantOverlay({ snap, leaving }) {
 
         event.preventDefault();
 
+        // Moving pointer focus off the mic button clears any programmatic ready-state focus ring.
+        if (document.activeElement === holdRef.current) {
+            stageRef.current?.focus({ preventScroll: true });
+        }
+
         try {
             event.currentTarget.setPointerCapture?.(event.pointerId);
         } catch {
@@ -433,11 +439,14 @@ function AssistantOverlay({ snap, leaving }) {
             ? "Hold to follow up"
             : "Hold to talk";
 
+    const [showStop, stopLeaving] = usePresence(phase === "speaking" || null, 150);
+
     return html`<div
         class=${`assistant-overlay ${isOpen ? "is-open" : ""} ${leaving ? "leaving" : ""} ${isReading ? "is-reading" : ""} ${isListening ? "is-listening" : ""}`}
         data-part="assistant-overlay"
         data-state=${phase}
         data-visual-state=${visualState}
+        inert=${leaving || undefined}
     >
         <section
             class="assistant-stage"
@@ -583,11 +592,16 @@ function AssistantOverlay({ snap, leaving }) {
                                     >
                                         ${
                                             hasAnswer
-                                                ? html`<${Markdown}
-                                                      text=${linkPipSessions(answer)}
-                                                      cache=${!streaming}
-                                                      conversationId=${pipId}
-                                                  />`
+                                                ? html`<div
+                                                      class="assistant-answer-enter"
+                                                      key=${`ans-${turnId}`}
+                                                  >
+                                                      <${Markdown}
+                                                          text=${linkPipSessions(answer)}
+                                                          cache=${!streaming}
+                                                          conversationId=${pipId}
+                                                      />
+                                                  </div>`
                                                 : null
                                         }
                                         ${aborted && html`<p class="assistant-meta">Stopped</p>`}
@@ -643,15 +657,19 @@ function AssistantOverlay({ snap, leaving }) {
                             <${Icon} name="mic" size=${22} />
                         </button>
                         ${
-                            phase === "speaking" &&
+                            showStop &&
                             html`<button
                                 type="button"
-                                class="assistant-stop"
+                                class=${`assistant-stop ${stopLeaving ? "leaving" : ""}`}
                                 aria-label="Stop speaking"
+                                disabled=${stopLeaving}
+                                inert=${stopLeaving || undefined}
                                 onClick=${() => {
                                     stopSpeaking();
                                     // The button goes away with the speech.
-                                    holdRef.current?.focus({ preventScroll: true });
+                                    (isTouch() ? stageRef.current : holdRef.current)?.focus({
+                                        preventScroll: true,
+                                    });
                                 }}
                             >
                                 <${Icon} name="stop" size=${14} />
@@ -672,7 +690,7 @@ export function AssistantHost() {
     useEffect(() => subscribeAssistant(setSnap), []);
 
     const open = snap.phase !== "closed";
-    const leaveMs = motionLevel() === "reduced" ? 180 : 420;
+    const leaveMs = motionLevel() === "reduced" ? 0 : 240;
     const [kept, leaving] = usePresence(open ? snap : null, leaveMs);
     const active = open ? snap : kept;
 
@@ -695,14 +713,16 @@ export function AssistantHost() {
             }
 
             if (root.dataset.assistant === "open") {
-                root.dataset.assistant = "closing";
-                const restoreMs = motionLevel() === "reduced" ? 200 : 480;
-
-                restoreTimer = setTimeout(() => {
-                    if (root.dataset.assistant === "closing") {
-                        delete root.dataset.assistant;
-                    }
-                }, restoreMs);
+                if (motionLevel() === "reduced") {
+                    delete root.dataset.assistant;
+                } else {
+                    root.dataset.assistant = "closing";
+                    restoreTimer = setTimeout(() => {
+                        if (root.dataset.assistant === "closing") {
+                            delete root.dataset.assistant;
+                        }
+                    }, 460);
+                }
             }
         }
 
