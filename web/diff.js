@@ -1376,6 +1376,9 @@ export function DiffReview({ active = true, autoFocus = false, covering = false 
 
     const wasActive = useRef(active);
     const origin = useRef(null);
+    const tools = useRef(null);
+    const reading = useRef(null);
+    const lastTop = useRef(0);
 
     useEffect(() => {
         setViewedState(readViewed(id));
@@ -1476,12 +1479,32 @@ export function DiffReview({ active = true, autoFocus = false, covering = false 
     const behavior = () =>
         document.documentElement.dataset.motion === "reduced" ? "instant" : "smooth";
 
-    const scrollTo = (path) => {
-        const element = ref.current?.querySelector(`.dr-file[data-path="${CSS.escape(path)}"]`);
-        const fromTree = !wide && document.activeElement?.matches(".dr-row:focus-visible");
-        const scroller = element?.closest(".files-body, .sheet-body");
+    const pane = () => ref.current.closest(".files-body, .sheet-body");
+    const sectionFor = (path) =>
+        ref.current.querySelector(`.dr-file[data-path="${CSS.escape(path)}"]`);
 
+    const mark = (path, offset = 0) => {
+        const file = files.find((each) => each.path === path);
+
+        reading.current = { path, offset, key: diffKey(id, file, changes.repo.head) };
+    };
+
+    const choose = (path) => {
+        // Even a single result that cannot scroll replaces the old destination.
+        if (filter || onlyPi) {
+            mark(path);
+        }
+
+        lastTop.current = 0;
         setCurrent(path);
+    };
+
+    const scrollTo = (path) => {
+        const element = sectionFor(path);
+        const fromTree = !wide && document.activeElement?.matches(".dr-row:focus-visible");
+        const scroller = pane();
+
+        choose(path);
         setFolded((all) => ({ ...all, [path]: false }));
 
         if (!wide) {
@@ -1489,7 +1512,7 @@ export function DiffReview({ active = true, autoFocus = false, covering = false 
         }
 
         requestAnimationFrame(() => {
-            if (!scroller?.clientHeight || !element.isConnected) {
+            if (!scroller?.clientHeight || !element?.isConnected) {
                 return;
             }
 
@@ -1509,17 +1532,70 @@ export function DiffReview({ active = true, autoFocus = false, covering = false 
         });
     };
 
-    /** The file whose diff is at the top of the scroller now. */
-    const atTop = () => {
-        const scroller =
-            ref.current?.closest(".files-body, .sheet-body") ?? document.scrollingElement;
-        const top = scroller.getBoundingClientRect().top + 8;
-        const sections = [...(ref.current?.querySelectorAll(".dr-file") ?? [])];
-
-        return (
-            sections.find((each) => each.getBoundingClientRect().bottom > top + 40) ?? sections[0]
+    const atTop = (top = pane().getBoundingClientRect().top) =>
+        [...ref.current.querySelectorAll(".dr-file")].find(
+            (each) => each.getBoundingClientRect().bottom > top + 48,
         );
+
+    // Focusing Filter can scroll it into view before even the focus event. Keep the last
+    // reading position, but measure files only when the user actually changes the filter.
+    useLayoutEffect(() => {
+        const box = pane();
+
+        const remember = () => {
+            if (tools.current?.getBoundingClientRect().bottom <= box.getBoundingClientRect().top) {
+                lastTop.current = box.scrollTop;
+            }
+        };
+
+        box.addEventListener("scroll", remember);
+
+        return () => box.removeEventListener("scroll", remember);
+    }, [id]);
+
+    const filterFiles = (text, pi = onlyPi) => {
+        const box = pane();
+        const position = lastTop.current;
+
+        if (position > 0) {
+            const top = box.getBoundingClientRect().top + position - box.scrollTop;
+            const section = atTop(top);
+
+            // A short result may leave the toolbar above it. Do not anchor on that gap:
+            // an earlier diff could load there and push the chosen file off screen.
+            if (section) {
+                mark(section.dataset.path, Math.min(0, section.getBoundingClientRect().top - top));
+            }
+        }
+
+        lastTop.current = 0;
+        setFilter(text);
+        setOnlyPi(pi);
     };
+
+    useLayoutEffect(() => {
+        if (filter || onlyPi || !reading.current) {
+            return;
+        }
+
+        const { path, key, offset } = reading.current;
+        const file = files.find((each) => each.path === path);
+
+        reading.current = null;
+
+        if (!file || diffKey(id, file, changes.repo.head) !== key) {
+            return;
+        }
+
+        const box = pane();
+
+        box.scrollTop +=
+            sectionFor(path).getBoundingClientRect().top - box.getBoundingClientRect().top - offset;
+
+        if (box.scrollTop > 0 && tools.current?.contains(document.activeElement)) {
+            ref.current.focus({ preventScroll: true });
+        }
+    }, [filter, onlyPi]);
 
     const onKey = (event) => {
         if (
@@ -1570,7 +1646,7 @@ export function DiffReview({ active = true, autoFocus = false, covering = false 
             const starts = [...ref.current.querySelectorAll(changed)].filter(
                 (row) => !row.previousElementSibling?.matches(changed),
             );
-            const scroller = ref.current.closest(".files-body, .sheet-body");
+            const scroller = pane();
             const top = scroller.getBoundingClientRect().top;
             const distance = (row) =>
                 row.getBoundingClientRect().top -
@@ -1583,7 +1659,7 @@ export function DiffReview({ active = true, autoFocus = false, covering = false 
                     : starts.findLast((row) => distance(row) < -2);
 
             if (target) {
-                setCurrent(target.closest(".dr-file").dataset.path);
+                choose(target.closest(".dr-file").dataset.path);
                 scroller.scrollBy({ top: distance(target), behavior: behavior() });
             }
         } else if (key === "v" && here) {
@@ -1675,18 +1751,18 @@ export function DiffReview({ active = true, autoFocus = false, covering = false 
         </header>
         ${
             all.length > 0 &&
-            html`<div class="dr-tools">
+            html`<div class="dr-tools" ref=${tools}>
                 <input
                     class="dr-filter"
                     type="search"
                     aria-label="Filter files"
                     placeholder="Filter files"
                     value=${filter}
-                    onInput=${(event) => setFilter(event.currentTarget.value)}
+                    onInput=${(event) => filterFiles(event.currentTarget.value)}
                     onKeyDown=${(event) => {
                         if (event.key === "Escape" && filter) {
                             event.preventDefault();
-                            setFilter("");
+                            filterFiles("");
                         }
                     }}
                     autocapitalize="off"
@@ -1700,7 +1776,7 @@ export function DiffReview({ active = true, autoFocus = false, covering = false 
                         class=${`chip toggle ${onlyPi ? "on" : ""}`}
                         aria-pressed=${onlyPi ? "true" : "false"}
                         title="Only the files Pi edited"
-                        onClick=${() => setOnlyPi(!onlyPi)}
+                        onClick=${() => filterFiles(filter, !onlyPi)}
                     >
                         π only
                     </button>`
