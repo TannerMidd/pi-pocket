@@ -1,11 +1,8 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import {
     chmodSync,
     existsSync,
-    lstatSync,
     mkdirSync,
-    mkdtempSync,
     readFileSync,
     realpathSync,
     renameSync,
@@ -17,7 +14,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import type { ConversationId } from "@earendil-works/pi-durable";
-import { DeletedDoc, SessionsDoc } from "../src/server/docs.ts";
+import { DeletedDoc } from "../src/server/docs.ts";
 import { filePolicy } from "../src/server/file-policy.ts";
 import { ManagedStorage } from "../src/server/managed-storage.ts";
 import {
@@ -28,57 +25,47 @@ import {
     WORKTREE_ROOT_REGISTRY,
 } from "../src/server/worktree-storage.ts";
 import { context, openApp, owner, scriptedModel } from "./helpers.ts";
+import {
+    canEnforcePosixPermissions,
+    commitSessionMeta,
+    findSeparateDeviceParent,
+    gitIn,
+    initWorktreeRepo,
+    makeTempDir,
+} from "./worktree-helpers.ts";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-const gitIn = (cwd: string, ...args: string[]) =>
-    execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
+const separateParent = () => findSeparateDeviceParent() ?? tmpdir();
+const initRepo = (dir: string) =>
+    initWorktreeRepo(dir, {
+        "sub/app.ts": "export const v = 1;\n",
+        ".gitignore": "cache.ignored\n",
+    });
 
-function makeTempDir(t: TestContext, base: string, prefix: string): string {
-    const dir = realpathSync.native(mkdtempSync(join(base, prefix)));
+function makeStorageDir(t: TestContext, prefix: string) {
+    const base = makeTempDir(t, prefix);
+    const dataDir = join(base, "data");
 
-    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    mkdirSync(dataDir, { recursive: true, mode: 0o700 });
 
-    return dir;
+    return { base, dataDir, storage: new ManagedStorage(dataDir) };
 }
 
-function separateDeviceParent(): string {
-    const primary = realpathSync.native(tmpdir());
-    const primaryDev = lstatSync(primary, { bigint: true }).dev;
+function pinChild(storage: ManagedStorage, rootPath: string, name = "wt-a") {
+    const child = join(rootPath, name);
 
-    for (const candidate of ["/var/tmp", "/tmp"]) {
-        if (existsSync(candidate)) {
-            const real = realpathSync.native(candidate);
+    mkdirSync(child, { mode: 0o700 });
+    storage.recordWorktree(child);
+    const proof = storage.captureWorktree(child);
 
-            if (lstatSync(real, { bigint: true }).dev !== primaryDev) {
-                return real;
-            }
-        }
-    }
+    assert.equal(proof.state, "verified");
 
-    return primary;
-}
-
-function initRepo(dir: string): string {
-    mkdirSync(join(dir, "sub"), { recursive: true });
-    gitIn(dir, "init", "-q");
-    gitIn(dir, "config", "core.autocrlf", "false");
-    gitIn(dir, "config", "user.email", "test@example.com");
-    gitIn(dir, "config", "user.name", "Tester");
-    writeFileSync(join(dir, "sub", "app.ts"), "export const v = 1;\n");
-    writeFileSync(join(dir, ".gitignore"), "cache.ignored\n");
-    gitIn(dir, "add", "-A");
-    gitIn(dir, "commit", "-qm", "init");
-
-    return realpathSync.native(dir);
+    return { child, proof };
 }
 
 test("ManagedStorage registers external roots, isolates v1/v2 proofs, defers missing roots, and protects unreadable registry", (t) => {
-    const profileBase = makeTempDir(t, tmpdir(), "pp-ms-prof-");
-    const extParent = makeTempDir(t, separateDeviceParent(), "pp-ms-ext-");
-    const dataDir = join(profileBase, "data");
-
-    mkdirSync(dataDir, { recursive: true, mode: 0o700 });
-    const storage = new ManagedStorage(dataDir);
+    const { dataDir, storage } = makeStorageDir(t, "pp-ms-prof-");
+    const extParent = makeTempDir(t, "pp-ms-ext-", separateParent());
     const rootPath = join(extParent, externalWorktreeRootName(storage.canonicalDataDir));
 
     // Non-owner cannot initialize a new external root.
@@ -99,19 +86,14 @@ test("ManagedStorage registers external roots, isolates v1/v2 proofs, defers mis
         rootPath,
     );
     assert.equal(existsSync(join(rootPath, WORKTREE_ROOT_MARKER)), true);
-    const child = join(rootPath, "wt-a");
+    const { child, proof: v2Proof } = pinChild(storage, rootPath);
 
-    mkdirSync(child, { mode: 0o700 });
-    storage.recordWorktree(child);
     assert.equal(storage.worktreeFolder(child), child);
-
-    // v2 proof survives restart and cannot cross-authorize built-in root or vice versa.
-    const v2Proof = storage.captureWorktree(child);
-
-    assert.equal(v2Proof.state, "verified");
     assert.equal(v2Proof.version, 2);
 
-    const v1Proof = storage.captureWorktree(join(dataDir, "worktrees", "wt-a"));
+    // v2 proof survives restart and cannot cross-authorize built-in root or vice versa.
+    const builtInChild = join(dataDir, "worktrees", "wt-a");
+    const v1Proof = storage.captureWorktree(builtInChild);
 
     assert.equal(v1Proof.state, "absent");
     assert.equal(v1Proof.version, 1);
@@ -120,19 +102,15 @@ test("ManagedStorage registers external roots, isolates v1/v2 proofs, defers mis
 
     assert.equal(restarted.verifiedWorktreeFolder(child, v2Proof), child);
     assert.throws(() => restarted.verifiedWorktreeFolder(child, v1Proof), /expected/);
-    assert.throws(
-        () => restarted.verifiedWorktreeFolder(join(dataDir, "worktrees", "wt-a"), v2Proof),
-        /expected/,
-    );
+    assert.throws(() => restarted.verifiedWorktreeFolder(builtInChild, v2Proof), /expected/);
 
     // Offline / unavailable external root does not crash startup and is never recreated under old identity.
     const parked = `${rootPath}.offline`;
 
     renameSync(rootPath, parked);
     const offline = new ManagedStorage(dataDir);
-    const extStatus = offline.worktreeRoots().find((r) => r.path === rootPath);
 
-    assert.equal(extStatus?.state, "unavailable");
+    assert.equal(offline.worktreeRoots().find((r) => r.path === rootPath)?.state, "unavailable");
     assert.throws(() => offline.worktreeFolder(child), /unavailable|offline|expected/i);
     assert.throws(
         () => offline.ensureExternalWorktreeRoot({ rootPath, kind: "project-volume" }),
@@ -149,14 +127,12 @@ test("ManagedStorage registers external roots, isolates v1/v2 proofs, defers mis
 
     // Restoring original root restores verification cleanly.
     renameSync(parked, rootPath);
-    const restored = new ManagedStorage(dataDir);
-
-    assert.equal(restored.verifiedWorktreeFolder(child, v2Proof), child);
+    assert.equal(new ManagedStorage(dataDir).verifiedWorktreeFolder(child, v2Proof), child);
 
     // Unreadable registry is never overwritten when asked to create another root.
     writeFileSync(join(dataDir, WORKTREE_ROOT_REGISTRY), "{corrupt", { mode: 0o600 });
     const brokenReg = new ManagedStorage(dataDir);
-    const secondParent = makeTempDir(t, extParent, "pp-ms-ext2-");
+    const secondParent = makeTempDir(t, "pp-ms-ext2-", extParent);
 
     assert.throws(
         () =>
@@ -169,8 +145,8 @@ test("ManagedStorage registers external roots, isolates v1/v2 proofs, defers mis
 });
 
 test("multi-root lifecycle: inventory, duplicate-basename pending/recovery, offline deferral, and manual vs auto cleanup policies", async (t) => {
-    const profileBase = makeTempDir(t, tmpdir(), "pp-lc-prof-");
-    const projectBase = makeTempDir(t, separateDeviceParent(), "pp-lc-proj-");
+    const profileBase = makeTempDir(t, "pp-lc-prof-");
+    const projectBase = makeTempDir(t, "pp-lc-proj-", separateParent());
     const dataDir = join(profileBase, "data");
     const repo = initRepo(join(projectBase, "repo"));
     const head = gitIn(repo, "rev-parse", "HEAD");
@@ -187,6 +163,7 @@ test("multi-root lifecycle: inventory, duplicate-basename pending/recovery, offl
         kind: "project-volume",
     });
     const defaultRoot = app.managedStorage.root("worktrees");
+    const pendingDir = join(dataDir, "worktree-pending");
 
     const addManagedWorktree = (root: string, name: string) => {
         const wtPath = join(root, name);
@@ -196,6 +173,19 @@ test("multi-root lifecycle: inventory, duplicate-basename pending/recovery, offl
         app.managedStorage.recordWorktree(wtPath);
 
         return { path: wtPath, branch, source: join(repo, "sub"), base: head, gitDir: commonDir };
+    };
+
+    const writePendingWorktree = (wtPath: string, branch: string) => {
+        gitIn(repo, "worktree", "add", "-q", "-b", branch, wtPath, head);
+        mkdirSync(pendingDir, { recursive: true, mode: 0o700 });
+        const pendingFile = join(pendingDir, `${pendingWorktreeStem(wtPath, defaultRoot)}.json`);
+
+        writeFileSync(
+            pendingFile,
+            JSON.stringify({ path: wtPath, branch, source: repo, base: head, gitDir: commonDir }),
+        );
+
+        return pendingFile;
     };
 
     const attachSession = async (
@@ -208,9 +198,7 @@ test("multi-root lifecycle: inventory, duplicate-basename pending/recovery, offl
             title,
         });
 
-        await app.harness.commit(async (tx) => {
-            const meta = (await tx.doc(SessionsDoc)).items[String(id)]!;
-
+        await commitSessionMeta(app, context, id, (meta) => {
             meta.worktree = wt;
 
             if (options.archived) {
@@ -220,7 +208,7 @@ test("multi-root lifecycle: inventory, duplicate-basename pending/recovery, offl
             if (options.ageDays !== undefined) {
                 meta.updatedAt = Date.now() - options.ageDays * DAY_MS;
             }
-        }, context);
+        });
 
         return id;
     };
@@ -229,23 +217,7 @@ test("multi-root lifecycle: inventory, duplicate-basename pending/recovery, offl
     const dupDefault = addManagedWorktree(defaultRoot, "dup-111111");
     const dupDefaultId = await attachSession("Built-in dup", dupDefault, { archived: true });
     const dupExtPath = join(extRoot, "dup-111111");
-
-    gitIn(repo, "worktree", "add", "-q", "-b", "pocket/dup-ext-111111", dupExtPath, head);
-    const pendingDir = join(dataDir, "worktree-pending");
-
-    mkdirSync(pendingDir, { recursive: true, mode: 0o700 });
-    const extPendingStem = pendingWorktreeStem(dupExtPath, defaultRoot);
-
-    writeFileSync(
-        join(pendingDir, `${extPendingStem}.json`),
-        JSON.stringify({
-            path: dupExtPath,
-            branch: "pocket/dup-ext-111111",
-            source: repo,
-            base: head,
-            gitDir: commonDir,
-        }),
-    );
+    const extPendingFile = writePendingWorktree(dupExtPath, "pocket/dup-ext-111111");
 
     // 2. Manual vs auto cleanup policy on external root: ignored non-env file + switched clean branch.
     const policyWt = addManagedWorktree(extRoot, "policy-222222");
@@ -274,16 +246,12 @@ test("multi-root lifecycle: inventory, duplicate-basename pending/recovery, offl
         inv.folders.some((f) => f.name === WORKTREE_ROOT_MARKER),
         false,
     );
-
-    const dupDefaultRow = inv.folders.find((f) => f.path === dupDefault.path);
-    const dupExtRow = inv.folders.find((f) => f.path === dupExtPath);
-
     assert.equal(
-        dupDefaultRow?.eligibleForRemoval,
+        inv.folders.find((f) => f.path === dupDefault.path)?.eligibleForRemoval,
         true,
         "built-in dup must not be blocked by external pending",
     );
-    assert.equal(dupExtRow?.kind, "pending-creation");
+    assert.equal(inv.folders.find((f) => f.path === dupExtPath)?.kind, "pending-creation");
 
     // Auto-cleanup preserves strict policy: skips policyWt (switched branch + ignored file), removes idleWt.
     app.sessionCleanup.setAutoWorktreeCleanup(owner(app).id, { enabled: true, idleDays: 30 });
@@ -296,16 +264,18 @@ test("multi-root lifecycle: inventory, duplicate-basename pending/recovery, offl
     assert.equal(existsSync(policyWt.path), true);
 
     // Manual cleanup preserves its policy: removes policyWt (clean switched branch + ignored non-env).
-    const manualOutcomes = await app.sessionCleanup.cleanUp(owner(app).id, [Number(policyId)]);
-
-    assert.equal(manualOutcomes[0]?.done, true);
+    assert.equal(
+        (await app.sessionCleanup.cleanUp(owner(app).id, [Number(policyId)]))[0]?.done,
+        true,
+    );
     assert.equal(existsSync(policyWt.path), false);
     assert.equal(app.sessionMeta(policyId)?.worktree, undefined);
 
     // Full session removal captures v2 proof and removes external worktree cleanly.
-    const removed = await app.sessionCleanup.remove(owner(app).id, [Number(removeId)]);
-
-    assert.equal(removed[0]?.done, true);
+    assert.equal(
+        (await app.sessionCleanup.remove(owner(app).id, [Number(removeId)]))[0]?.done,
+        true,
+    );
     assert.equal(existsSync(removeWt.path), false);
     const deletedProof = (await app.harness.snapshot(DeletedDoc, context))?.items[String(removeId)]
         ?.folders?.worktree;
@@ -314,26 +284,12 @@ test("multi-root lifecycle: inventory, duplicate-basename pending/recovery, offl
     assert.equal(deletedProof.version, 2);
 
     // Remove the non-standard branch pending fixture and create a valid half-made external pending worktree.
-    rmSync(join(pendingDir, `${extPendingStem}.json`), { force: true });
+    rmSync(extPendingFile, { force: true });
     gitIn(repo, "worktree", "remove", "--force", dupExtPath);
     gitIn(repo, "branch", "-D", "pocket/dup-ext-111111");
 
     const halfPath = join(extRoot, "half-666666");
-
-    gitIn(repo, "worktree", "add", "-q", "-b", "pocket/half-666666", halfPath, head);
-    const halfStem = pendingWorktreeStem(halfPath, defaultRoot);
-    const halfPendingFile = join(pendingDir, `${halfStem}.json`);
-
-    writeFileSync(
-        halfPendingFile,
-        JSON.stringify({
-            path: halfPath,
-            branch: "pocket/half-666666",
-            source: repo,
-            base: head,
-            gitDir: commonDir,
-        }),
-    );
+    const halfPendingFile = writePendingWorktree(halfPath, "pocket/half-666666");
 
     // Simulate offline external drive across restart: startup succeeds, nothing is forgotten or pruned.
     await app.close();
@@ -353,9 +309,10 @@ test("multi-root lifecycle: inventory, duplicate-basename pending/recovery, offl
     const offlineInv = await app.sessionCleanup.worktreeInventory(owner(app).id);
 
     assert.equal(offlineInv.roots?.find((r) => r.path === extRoot)?.state, "unavailable");
-    const offlineActiveRow = offlineInv.folders.find((f) => f.path === activeWt.path);
-
-    assert.match(offlineActiveRow?.protectedReason ?? "", /unavailable|offline/i);
+    assert.match(
+        offlineInv.folders.find((f) => f.path === activeWt.path)?.protectedReason ?? "",
+        /unavailable|offline/i,
+    );
     assert.ok(
         offlineInv.staleRegistrations.some(
             (s) => s.path === activeWt.path && /restore access instead of pruning/i.test(s.detail),
@@ -380,19 +337,18 @@ test("multi-root lifecycle: inventory, duplicate-basename pending/recovery, offl
 });
 
 test("filePolicy hides external root markers, registry, and adjacent checkouts on parent and child inspection", (t) => {
-    const sandbox = makeTempDir(t, tmpdir(), "pp-fp-");
-    const dataDir = join(sandbox, "data");
+    const { base: sandbox, dataDir, storage } = makeStorageDir(t, "pp-fp-");
     const parentDir = join(sandbox, "projects");
 
-    mkdirSync(dataDir, { recursive: true, mode: 0o700 });
     mkdirSync(parentDir, { recursive: true });
-    const storage = new ManagedStorage(dataDir);
     const extRoot = storage.ensureExternalWorktreeRoot({
         rootPath: join(parentDir, externalWorktreeRootName(storage.canonicalDataDir)),
         kind: "project-volume",
     });
     const wtA = join(extRoot, "wt-a");
     const wtB = join(extRoot, "wt-b");
+    const markerPath = join(extRoot, WORKTREE_ROOT_MARKER);
+    const registryPath = join(dataDir, WORKTREE_ROOT_REGISTRY);
 
     mkdirSync(wtA, { recursive: true });
     mkdirSync(wtB, { recursive: true });
@@ -401,86 +357,58 @@ test("filePolicy hides external root markers, registry, and adjacent checkouts o
     writeFileSync(join(parentDir, "public.txt"), "ok\n");
     const linkToMarker = join(parentDir, "sneaky-marker");
 
-    symlinkSync(join(extRoot, WORKTREE_ROOT_MARKER), linkToMarker);
+    symlinkSync(markerPath, linkToMarker);
+
+    const makePolicy = (cwd: string, unrestrictedWorkspace: boolean, session: string) =>
+        filePolicy({
+            dataDir,
+            canonicalDataDir: storage.canonicalDataDir,
+            managedStorage: storage,
+            agentDir: join(sandbox, "agent"),
+            cwd,
+            unrestrictedWorkspace,
+            session,
+            ancestors: new Set(),
+            inherited: [],
+        });
 
     // Non-owner inspecting parent folder: hides external root, its marker, adjacent worktrees, and dataDir registry.
-    const parentPolicy = filePolicy({
-        dataDir,
-        canonicalDataDir: storage.canonicalDataDir,
-        managedStorage: storage,
-        agentDir: join(sandbox, "agent"),
-        cwd: parentDir,
-        unrestrictedWorkspace: false,
-        session: "1",
-        ancestors: new Set(),
-        inherited: [],
-    });
+    const parentPolicy = makePolicy(parentDir, false, "1");
 
     assert.equal(parentPolicy.ordinaryTree, false);
     assert.equal(parentPolicy.allow(join(parentDir, "public.txt")), true);
-    assert.equal(parentPolicy.allow(extRoot), false);
-    assert.equal(parentPolicy.allow(join(extRoot, WORKTREE_ROOT_MARKER)), false);
-    assert.equal(parentPolicy.allow(linkToMarker), false);
-    assert.equal(parentPolicy.allow(join(wtA, "a.txt")), false);
-    assert.equal(parentPolicy.allow(join(dataDir, WORKTREE_ROOT_REGISTRY)), false);
+
+    for (const denied of [extRoot, markerPath, linkToMarker, join(wtA, "a.txt"), registryPath]) {
+        assert.equal(parentPolicy.allow(denied), false);
+    }
 
     // Scoped non-owner working inside wt-a: sees wt-a, blocked from marker, wt-b, and registry.
-    const childPolicy = filePolicy({
-        dataDir,
-        canonicalDataDir: storage.canonicalDataDir,
-        managedStorage: storage,
-        agentDir: join(sandbox, "agent"),
-        cwd: wtA,
-        unrestrictedWorkspace: false,
-        session: "2",
-        ancestors: new Set(),
-        inherited: [],
-    });
+    const childPolicy = makePolicy(wtA, false, "2");
 
     assert.equal(childPolicy.allow(join(wtA, "a.txt")), true);
-    assert.equal(childPolicy.allow(join(wtB, "b.txt")), false);
-    assert.equal(childPolicy.allow(join(extRoot, WORKTREE_ROOT_MARKER)), false);
-    assert.equal(childPolicy.allow(join(dataDir, WORKTREE_ROOT_REGISTRY)), false);
+
+    for (const denied of [join(wtB, "b.txt"), markerPath, registryPath]) {
+        assert.equal(childPolicy.allow(denied), false);
+    }
 
     // Unrestricted guest working inside wt-a: still blocked from marker and registry.
-    const guestPolicy = filePolicy({
-        dataDir,
-        canonicalDataDir: storage.canonicalDataDir,
-        managedStorage: storage,
-        agentDir: join(sandbox, "agent"),
-        cwd: wtA,
-        unrestrictedWorkspace: true,
-        session: "2",
-        ancestors: new Set(),
-        inherited: [],
-    });
+    const guestPolicy = makePolicy(wtA, true, "2");
 
-    assert.equal(guestPolicy.allow(join(extRoot, WORKTREE_ROOT_MARKER)), false);
-    assert.equal(guestPolicy.allow(join(dataDir, WORKTREE_ROOT_REGISTRY)), false);
+    assert.equal(guestPolicy.allow(markerPath), false);
+    assert.equal(guestPolicy.allow(registryPath), false);
 });
 
 test("ManagedStorage revalidates marker removal live, reconciles returning offline roots with preview, and isolates live per-root I/O errors", async (t) => {
-    const profileBase = makeTempDir(t, tmpdir(), "pp-ms-reval-");
-    const extParentA = makeTempDir(t, separateDeviceParent(), "pp-ms-reval-a-");
-    const extParentB = makeTempDir(t, separateDeviceParent(), "pp-ms-reval-b-");
-    const dataDir = join(profileBase, "data");
-
-    mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+    const { dataDir, storage: storage1 } = makeStorageDir(t, "pp-ms-reval-");
+    const extParentA = makeTempDir(t, "pp-ms-reval-a-", separateParent());
+    const extParentB = makeTempDir(t, "pp-ms-reval-b-", separateParent());
     const repo = initRepo(join(extParentA, "repo"));
-    const storage1 = new ManagedStorage(dataDir);
     const rootA = join(extParentA, externalWorktreeRootName(storage1.canonicalDataDir));
     const rootB = join(extParentB, externalWorktreeRootName(storage1.canonicalDataDir));
 
     storage1.ensureExternalWorktreeRoot({ rootPath: rootA, kind: "project-volume" });
     storage1.ensureExternalWorktreeRoot({ rootPath: rootB, kind: "override" });
-
-    const wtA = join(rootA, "wt-a");
-
-    mkdirSync(wtA, { mode: 0o700 });
-    storage1.recordWorktree(wtA);
-    const oldProof = storage1.captureWorktree(wtA);
-
-    assert.equal(oldProof.state, "verified");
+    const { child: wtA, proof: oldProof } = pinChild(storage1, rootA);
 
     // 1. Missing-on-reopen -> restored-before-restart: preview and ManagedStorage agree once exact root returns.
     const aside = `${rootA}.offline`;
@@ -512,21 +440,21 @@ test("ManagedStorage revalidates marker removal live, reconciles returning offli
     renameSync(markerPath, `${markerPath}.bak`);
     assert.equal(storage2.worktreeRootState(wtA)?.state, "untrusted");
     assert.equal(storage2.worktreeRoots().find((r) => r.path === rootB)?.state, "verified");
-    assert.throws(() => storage2.worktreeFolder(wtA));
-    assert.throws(() => storage2.verifiedWorktreeFolder(wtA, oldProof));
-    assert.throws(() =>
-        storage2.ensureExternalWorktreeRoot({ rootPath: rootA, kind: "project-volume" }),
-    );
-    assert.throws(() => storage2.recordWorktree(join(rootA, "wt-new")));
+
+    for (const op of [
+        () => storage2.worktreeFolder(wtA),
+        () => storage2.verifiedWorktreeFolder(wtA, oldProof),
+        () => storage2.ensureExternalWorktreeRoot({ rootPath: rootA, kind: "project-volume" }),
+        () => storage2.recordWorktree(join(rootA, "wt-new")),
+    ]) {
+        assert.throws(op);
+    }
+
     assert.equal(storage2.captureWorktree(wtA).state, "changed");
     renameSync(`${markerPath}.bak`, markerPath);
 
     // 3. Live non-ENOENT inspection error (EACCES) on rootA is isolated in worktreeRoots()/worktreeRootState().
-    if (
-        process.platform !== "win32" &&
-        typeof process.getuid === "function" &&
-        process.getuid() !== 0
-    ) {
+    if (canEnforcePosixPermissions()) {
         chmodSync(extParentA, 0o000);
 
         try {
@@ -545,15 +473,11 @@ test("ManagedStorage revalidates marker removal live, reconciles returning offli
 });
 
 test("ManagedStorage rejects changed, malformed, missing, or unreadable live registry without stale preview or overwriting on new root creation", async (t) => {
-    const profileBase = makeTempDir(t, tmpdir(), "pp-ms-reg-");
-    const extParentA = makeTempDir(t, separateDeviceParent(), "pp-ms-reg-a-");
-    const extParentB = makeTempDir(t, separateDeviceParent(), "pp-ms-reg-b-");
-    const dataDir = join(profileBase, "data");
-
-    mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+    const { base: profileBase, dataDir, storage } = makeStorageDir(t, "pp-ms-reg-");
+    const extParentA = makeTempDir(t, "pp-ms-reg-a-", separateParent());
+    const extParentB = makeTempDir(t, "pp-ms-reg-b-", separateParent());
     const extRepo = initRepo(join(extParentA, "repo"));
     const sameVolRepo = initRepo(join(profileBase, "local-repo"));
-    const storage = new ManagedStorage(dataDir);
     const rootA = join(extParentA, externalWorktreeRootName(storage.canonicalDataDir));
     const rootB = join(extParentB, externalWorktreeRootName(storage.canonicalDataDir));
     const registryFile = join(storage.canonicalDataDir, WORKTREE_ROOT_REGISTRY);
@@ -561,15 +485,8 @@ test("ManagedStorage rejects changed, malformed, missing, or unreadable live reg
     // Never-initialized profile reports an empty live registry and allows first creation.
     assert.deepEqual(storage.worktreeRootRegistry()?.roots, []);
     storage.ensureExternalWorktreeRoot({ rootPath: rootA, kind: "project-volume" });
-    const wtA = join(rootA, "wt-a");
-
-    mkdirSync(wtA, { mode: 0o700 });
-    storage.recordWorktree(wtA);
-    const oldProof = storage.captureWorktree(wtA);
-
-    assert.equal(oldProof.state, "verified");
-    const goodRegistryRaw = readFileSync(registryFile, "utf8");
-    const parsedGood = JSON.parse(goodRegistryRaw) as {
+    const { child: wtA, proof: oldProof } = pinChild(storage, rootA);
+    const parsedGood = JSON.parse(readFileSync(registryFile, "utf8")) as {
         version: number;
         profileId: string;
         roots: Record<string, unknown>[];
@@ -620,11 +537,7 @@ test("ManagedStorage rejects changed, malformed, missing, or unreadable live reg
                 `${label}: missing registry not recreated`,
             );
         } else {
-            assert.equal(
-                readFileSync(registryFile, "utf8"),
-                corruptedRaw,
-                `${label}: registry file unchanged`,
-            );
+            assert.equal(readFileSync(registryFile, "utf8"), corruptedRaw, `${label}: unchanged`);
         }
 
         assert.throws(
@@ -633,47 +546,46 @@ test("ManagedStorage rejects changed, malformed, missing, or unreadable live reg
         );
     };
 
-    // 1. Kind changed after open
-    await assertRefusedCleanly(
-        "kind-changed",
-        JSON.stringify({
-            ...parsedGood,
-            roots: [{ ...parsedGood.roots[0], kind: "override" }],
-        }),
-    );
-    // 2. Corrupted / unreadable JSON after open
-    await assertRefusedCleanly("corrupt-json", "{not-json");
-    // 3. Unexpected extra record injected after open (no silent adoption)
-    await assertRefusedCleanly(
-        "extra-record",
-        JSON.stringify({
-            ...parsedGood,
-            roots: [
-                ...parsedGood.roots,
-                {
-                    path: rootB,
-                    rootId: "99:99:99",
-                    token: "a".repeat(64),
-                    kind: "override",
-                    createdAt: Date.now(),
-                },
-            ],
-        }),
-    );
-    // 4. Malformed entry appended alongside valid record
-    await assertRefusedCleanly(
-        "malformed-entry",
-        JSON.stringify({ ...parsedGood, roots: [...parsedGood.roots, { path: "relative" }] }),
-    );
-    // 5. Registry deleted after initialization
-    await assertRefusedCleanly("deleted-registry", null);
+    // 1-5: kind-changed, corrupt-json, extra-record, malformed-entry, deleted-registry
+    for (const [label, payload] of [
+        [
+            "kind-changed",
+            JSON.stringify({
+                ...parsedGood,
+                roots: [{ ...parsedGood.roots[0], kind: "override" }],
+            }),
+        ],
+        ["corrupt-json", "{not-json"],
+        [
+            "extra-record",
+            JSON.stringify({
+                ...parsedGood,
+                roots: [
+                    ...parsedGood.roots,
+                    {
+                        path: rootB,
+                        rootId: "99:99:99",
+                        token: "a".repeat(64),
+                        kind: "override",
+                        createdAt: Date.now(),
+                    },
+                ],
+            }),
+        ],
+        [
+            "malformed-entry",
+            JSON.stringify({
+                ...parsedGood,
+                roots: [...parsedGood.roots, { path: "relative" }],
+            }),
+        ],
+        ["deleted-registry", null],
+    ] as const) {
+        await assertRefusedCleanly(label, payload);
+    }
 
     // 6. Never-initialized instance refuses when an unexpected registry file appears externally.
-    const freshBase = makeTempDir(t, tmpdir(), "pp-ms-fresh-");
-    const freshData = join(freshBase, "data");
-
-    mkdirSync(freshData, { recursive: true, mode: 0o700 });
-    const freshStorage = new ManagedStorage(freshData);
+    const { storage: freshStorage } = makeStorageDir(t, "pp-ms-fresh-");
 
     assert.deepEqual(freshStorage.worktreeRootRegistry()?.roots, []);
     const externalReg = join(freshStorage.canonicalDataDir, WORKTREE_ROOT_REGISTRY);

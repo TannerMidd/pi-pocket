@@ -1,23 +1,8 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import {
-    existsSync,
-    lstatSync,
-    mkdirSync,
-    mkdtempSync,
-    readdirSync,
-    realpathSync,
-    rmSync,
-    symlinkSync,
-    writeFileSync,
-} from "node:fs";
-import { createServer } from "node:http";
-import { tmpdir } from "node:os";
+import { existsSync, lstatSync, mkdirSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import { test, type TestContext } from "node:test";
-import { PocketApp } from "../src/server/app.ts";
+import { test } from "node:test";
 import { git as runGit, GitError } from "../src/server/git.ts";
-import { createHandler } from "../src/server/http.ts";
 import {
     externalWorktreeRootName,
     MIN_HEADROOM_BYTES,
@@ -28,59 +13,20 @@ import {
 } from "../src/server/worktree-storage.ts";
 import { setWorktreeGitForTest } from "../src/server/worktrees.ts";
 import { context, owner, say, scriptedModel } from "./helpers.ts";
+import {
+    apiGet,
+    apiPost,
+    createGate,
+    expectHttpStatus,
+    gitIn,
+    initWorktreeRepo,
+    makeTempDir,
+    openWorktreeApp,
+    startPrivateHttp,
+} from "./worktree-helpers.ts";
 
-const gitIn = (cwd: string, ...args: string[]) =>
-    execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
-
-function makeTempDirIn(t: TestContext, parent: string, prefix: string): string {
-    const dir = realpathSync.native(mkdtempSync(join(parent, prefix)));
-
-    t.after(() => rmSync(dir, { recursive: true, force: true }));
-
-    return dir;
-}
-
-function initRepo(dir: string, extraFiles: Record<string, string | Buffer> = {}): string {
-    mkdirSync(join(dir, "packages", "app"), { recursive: true });
-    gitIn(dir, "init", "-q");
-    gitIn(dir, "config", "core.autocrlf", "false");
-    gitIn(dir, "config", "user.email", "test@example.com");
-    gitIn(dir, "config", "user.name", "Tester");
-    writeFileSync(join(dir, "packages", "app", "index.ts"), "export const v = 1;\n");
-
-    for (const [rel, content] of Object.entries(extraFiles)) {
-        const target = join(dir, rel);
-
-        mkdirSync(dirname(target), { recursive: true });
-        writeFileSync(target, content);
-    }
-
-    gitIn(dir, "add", "-A");
-    gitIn(dir, "commit", "-qm", "init");
-
-    return realpathSync.native(dir);
-}
-
-async function startPrivateHttp(t: TestContext, app: PocketApp): Promise<{ base: string }> {
-    const server = createServer(
-        createHandler({ app, listen: { host: "127.0.0.2", port: 0 }, restart: () => {} }),
-    );
-
-    await new Promise<void>((resolve) => server.listen(0, "127.0.0.2", resolve));
-    t.after(() => new Promise<void>((resolve) => server.close(() => resolve())));
-    const address = server.address();
-
-    assert.ok(address && typeof address === "object");
-
-    return { base: `http://127.0.0.2:${address.port}` };
-}
-
-function authHeaders(token: string, post = false): Record<string, string> {
-    return {
-        authorization: `Bearer ${token}`,
-        ...(post ? { "x-pocket": "1", "content-type": "application/json" } : {}),
-    };
-}
+const initRepo = (dir: string, extraFiles: Record<string, string | Buffer> = {}) =>
+    initWorktreeRepo(dir, { "packages/app/index.ts": "export const v = 1;\n", ...extraFiles });
 
 function assertNoInternalLeaks(rawJson: string, forbidden: readonly string[]): void {
     assert.ok(!rawJson.includes('"volumeKey"'), "must not expose internal volumeKey");
@@ -96,6 +42,22 @@ function assertNoInternalLeaks(rawJson: string, forbidden: readonly string[]): v
     }
 }
 
+async function fetchPreview(
+    base: string,
+    path: string,
+    token: string,
+    forbidden: readonly string[] = [],
+): Promise<WorktreePreviewView> {
+    const res = await apiGet(base, path, token);
+
+    assert.equal(res.status, 200);
+    const raw = await res.text();
+
+    assertNoInternalLeaks(raw, forbidden);
+
+    return JSON.parse(raw) as WorktreePreviewView;
+}
+
 test("real cross-device creation, owner-only first registration, subfolders, forks/resends/linked, reopen inventory/removal, and preview contract", async (t) => {
     const tmpDev = lstatSync("/tmp", { bigint: true, throwIfNoEntry: false })?.dev;
     const varTmpDev = lstatSync("/var/tmp", { bigint: true, throwIfNoEntry: false })?.dev;
@@ -106,24 +68,14 @@ test("real cross-device creation, owner-only first registration, subfolders, for
         return;
     }
 
-    const dataBase = makeTempDirIn(t, "/tmp", "pp-3b-data-");
-    const projBase = makeTempDirIn(t, "/var/tmp", "pp-3b-proj-");
+    const dataBase = makeTempDir(t, "pp-3b-data-", "/tmp");
+    const projBase = makeTempDir(t, "pp-3b-proj-", "/var/tmp");
     const dataDir = join(dataBase, "data");
     const projectsParent = join(projBase, "workspace");
     const repo = initRepo(join(projectsParent, "demo"));
     const subDir = join(repo, "packages", "app");
     const faux = scriptedModel();
-
-    const app = await PocketApp.open({
-        dataDir,
-        defaultCwd: repo,
-        supervised: false,
-        browser: null,
-        configureModels: (models) => models.registerNativeProvider(faux.provider),
-        log: () => {},
-    });
-
-    t.after(() => app.close());
+    const app = await openWorktreeApp(t, { dataDir, defaultCwd: repo, provider: faux.provider });
 
     const guest = app.config.addUser("Guest", "guest");
     const { base: url } = await startPrivateHttp(t, app);
@@ -131,16 +83,13 @@ test("real cross-device creation, owner-only first registration, subfolders, for
     const gitObjectsBefore = gitIn(repo, "rev-list", "--all", "--objects");
 
     // 1. Read-only owner preview before first root registration: creates nothing on disk or in Git.
-    const ownerPreRes = await fetch(
-        `${url}/api/worktree-preview?cwd=${encodeURIComponent(subDir)}&dest=${encodeURIComponent(join(dataBase, "evil"))}`,
-        { headers: authHeaders(app.config.ownerToken) },
+    const ownerPre = await fetchPreview(
+        url,
+        `/api/worktree-preview?cwd=${encodeURIComponent(subDir)}&dest=${encodeURIComponent(join(dataBase, "evil"))}`,
+        app.config.ownerToken,
+        [join(dataBase, "evil")],
     );
 
-    assert.equal(ownerPreRes.status, 200);
-    const ownerPreText = await ownerPreRes.text();
-    const ownerPre = JSON.parse(ownerPreText) as WorktreePreviewView;
-
-    assertNoInternalLeaks(ownerPreText, [join(dataBase, "evil")]);
     assert.equal(ownerPre.ok, true);
     assert.equal(ownerPre.status, "ready");
     assert.equal(ownerPre.placement?.mode, "project-volume");
@@ -160,29 +109,27 @@ test("real cross-device creation, owner-only first registration, subfolders, for
     assert.equal(gitIn(repo, "rev-list", "--all", "--objects"), gitObjectsBefore);
 
     // 2. Non-owner before first registration: preview blocked without leaking host paths; creation refused 403.
-    const guestPreRes = await fetch(
-        `${url}/api/worktree-preview?cwd=${encodeURIComponent(subDir)}`,
-        { headers: authHeaders(guest.token) },
-    );
-
-    assert.equal(guestPreRes.status, 200);
-    const guestPreText = await guestPreRes.text();
-    const guestPre = JSON.parse(guestPreText) as WorktreePreviewView;
-
-    assertNoInternalLeaks(guestPreText, [
+    const guestForbidden = [
         expectedExtRoot,
         app.canonicalDataDir,
         externalWorktreeRootName(app.canonicalDataDir),
-    ]);
+    ];
+    const guestPre = await fetchPreview(
+        url,
+        `/api/worktree-preview?cwd=${encodeURIComponent(subDir)}`,
+        guest.token,
+        guestForbidden,
+    );
+
     assert.equal(guestPre.ok, false);
     assert.equal(guestPre.status, "blocked");
     assert.equal(guestPre.code, "owner-required-for-new-root");
     assert.equal(guestPre.placement, undefined);
 
-    const guestCreateDenied = await fetch(`${url}/api/sessions`, {
-        method: "POST",
-        headers: authHeaders(guest.token, true),
-        body: JSON.stringify({ cwd: subDir, title: "Guest First", worktree: true }),
+    const guestCreateDenied = await apiPost(url, "/api/sessions", guest.token, {
+        cwd: subDir,
+        title: "Guest First",
+        worktree: true,
     });
 
     assert.equal(guestCreateDenied.status, 403);
@@ -192,11 +139,7 @@ test("real cross-device creation, owner-only first registration, subfolders, for
     // 3. Owner creates worktree from subfolder: lands on /var/tmp beside repo, preserves subfolder, dataDir/worktrees stays empty.
     const ownerSession = await app.commands.createSession(
         owner(app),
-        {
-            cwd: subDir,
-            title: "Owner Subfolder WT",
-            worktree: true,
-        },
+        { cwd: subDir, title: "Owner Subfolder WT", worktree: true },
         { model: { provider: "faux", modelId: "faux-1" } },
     );
     const wt1 = app.sessionMeta(ownerSession.id)!.worktree!;
@@ -210,27 +153,20 @@ test("real cross-device creation, owner-only first registration, subfolders, for
 
     await say(app, ownerSession.id, "hello from worktree");
     const conv = await app.conversation(ownerSession.id);
-    const entries = await conv.entries({}, 20, undefined, context);
-    const userEntry = entries.items.find((each) => each.kind === "pi.user");
+    const userEntry = (await conv.entries({}, 20, undefined, context)).items.find(
+        (each) => each.kind === "pi.user",
+    );
 
     assert.ok(userEntry !== undefined);
 
     // 4. Now that the owner registered the external root, non-owner preview succeeds (scrubbed) and fork/resend/linked all work!
-    const guestConvPreviewRes = await fetch(
-        `${url}/api/c/${String(ownerSession.id)}/worktree-preview?cwd=${encodeURIComponent(dataBase)}`,
-        { headers: authHeaders(guest.token) },
+    const guestConvPreview = await fetchPreview(
+        url,
+        `/api/c/${String(ownerSession.id)}/worktree-preview?cwd=${encodeURIComponent(dataBase)}`,
+        guest.token,
+        [...guestForbidden, wt1.path],
     );
 
-    assert.equal(guestConvPreviewRes.status, 200);
-    const guestConvText = await guestConvPreviewRes.text();
-    const guestConvPreview = JSON.parse(guestConvText) as WorktreePreviewView;
-
-    assertNoInternalLeaks(guestConvText, [
-        expectedExtRoot,
-        wt1.path,
-        app.canonicalDataDir,
-        externalWorktreeRootName(app.canonicalDataDir),
-    ]);
     assert.equal(guestConvPreview.ok, true);
     assert.equal(guestConvPreview.status, "ready");
     assert.equal(guestConvPreview.placement?.mode, "project-volume");
@@ -238,10 +174,8 @@ test("real cross-device creation, owner-only first registration, subfolders, for
     assert.equal(guestConvPreview.placement?.destinationPath, undefined);
 
     // Guest fork from worktree subfolder -> sibling in same external root, preserving subfolder.
-    const forkRes = await fetch(`${url}/api/c/${String(ownerSession.id)}/fork`, {
-        method: "POST",
-        headers: authHeaders(guest.token, true),
-        body: JSON.stringify({ worktree: true }),
+    const forkRes = await apiPost(url, `/api/c/${String(ownerSession.id)}/fork`, guest.token, {
+        worktree: true,
     });
 
     assert.equal(forkRes.status, 200);
@@ -253,10 +187,9 @@ test("real cross-device creation, owner-only first registration, subfolders, for
     assert.equal(app.cwdOf(forked.id as never), join(forkMeta.worktree.path, "packages", "app"));
 
     // Guest resend with worktree -> sibling in same external root.
-    const resendRes = await fetch(`${url}/api/c/${String(ownerSession.id)}/resend`, {
-        method: "POST",
-        headers: authHeaders(guest.token, true),
-        body: JSON.stringify({ entryId: userEntry.id, worktree: true }),
+    const resendRes = await apiPost(url, `/api/c/${String(ownerSession.id)}/resend`, guest.token, {
+        entryId: userEntry.id,
+        worktree: true,
     });
 
     assert.equal(resendRes.status, 200);
@@ -278,16 +211,11 @@ test("real cross-device creation, owner-only first registration, subfolders, for
 
     // 5. Reopen PocketApp: external root verified, inventory sees worktrees, removeWorktree cleanly removes them.
     await app.close();
-    const reopened = await PocketApp.open({
+    const reopened = await openWorktreeApp(t, {
         dataDir,
         defaultCwd: repo,
-        supervised: false,
-        browser: null,
-        configureModels: (models) => models.registerNativeProvider(faux.provider),
-        log: () => {},
+        provider: faux.provider,
     });
-
-    t.after(() => reopened.close());
     const inventory = await reopened.sessionCleanup.worktreeInventory(owner(reopened).id);
 
     assert.ok(
@@ -301,7 +229,7 @@ test("real cross-device creation, owner-only first registration, subfolders, for
 });
 
 test("atomic space ledger across repos, reservation held through copies, LOCK_RACE retry, HEAD change refusal, and cleanup on failure", async (t) => {
-    const base = makeTempDirIn(t, tmpdir(), "pp-3b-space-");
+    const base = makeTempDir(t, "pp-3b-space-");
     const dataDir = join(base, "data");
     // Give each repo a ~1 MiB file so `estimatedBytes` (~1 MiB) + headroom (256 MiB) = ~257 MiB,
     // and reservation = ~1.25 MiB.
@@ -310,15 +238,13 @@ test("atomic space ledger across repos, reservation held through copies, LOCK_RA
     const repoB = initRepo(join(base, "repo-b"), { "blob.bin": bigPayload });
 
     const bsize = 4096n;
-    const oneWorktreeNeeded = BigInt(MIN_HEADROOM_BYTES + 2 * 1024 * 1024);
-    let injectedAvailableBytes = oneWorktreeNeeded;
+    let injectedAvailableBytes = BigInt(MIN_HEADROOM_BYTES + 2 * 1024 * 1024);
 
-    const app = await PocketApp.open({
+    t.after(() => setWorktreeGitForTest(undefined));
+    const app = await openWorktreeApp(t, {
         dataDir,
         defaultCwd: repoA,
-        supervised: false,
-        browser: null,
-        configureModels: (models) => models.registerNativeProvider(scriptedModel().provider),
+        provider: scriptedModel().provider,
         worktreeFsOps: {
             statfsSync: () => ({
                 bsize,
@@ -326,12 +252,6 @@ test("atomic space ledger across repos, reservation held through copies, LOCK_RA
                 blocks: (injectedAvailableBytes * 4n) / bsize,
             }),
         },
-        log: () => {},
-    });
-
-    t.after(async () => {
-        setWorktreeGitForTest(undefined);
-        await app.close();
     });
 
     const volKey = `dev:${lstatSync(app.canonicalDataDir, { bigint: true }).dev.toString()}`;
@@ -340,7 +260,7 @@ test("atomic space ledger across repos, reservation held through copies, LOCK_RA
     injectedAvailableBytes = BigInt(MIN_HEADROOM_BYTES - 1024 * 1024);
     await assert.rejects(
         app.commands.createSession(owner(app), { cwd: repoA, title: "Too Small", worktree: true }),
-        (error: unknown) => (error as { status?: number }).status === 409,
+        expectHttpStatus(409),
     );
     assert.equal(app.worktreeSpaceLedger.reservedBytes(volKey), 0);
     assert.equal(gitIn(repoA, "branch", "--list", "pocket/*"), "");
@@ -353,19 +273,11 @@ test("atomic space ledger across repos, reservation held through copies, LOCK_RA
     // Add a modified file to repoA so `git stash apply` runs after `worktree add`.
     writeFileSync(join(repoA, "packages", "app", "index.ts"), "export const v = 2;\n");
 
-    let stashEntered!: () => void;
-    let releaseStash!: () => void;
-    const atStash = new Promise<void>((resolve) => {
-        stashEntered = resolve;
-    });
-    const allowStash = new Promise<void>((resolve) => {
-        releaseStash = resolve;
-    });
+    const stashGate = createGate();
 
     setWorktreeGitForTest(async (cwd, args, options) => {
         if (args[0] === "stash" && args[1] === "apply") {
-            stashEntered();
-            await allowStash;
+            await stashGate.hold();
         }
 
         return runGit(cwd, args, options);
@@ -377,7 +289,7 @@ test("atomic space ledger across repos, reservation held through copies, LOCK_RA
         worktree: true,
     });
 
-    await atStash;
+    await stashGate.entered;
     // Reservation MUST still be held while A is in `stash apply` / copies!
     const reservedDuringCopies = app.worktreeSpaceLedger.reservedBytes(volKey);
 
@@ -397,11 +309,11 @@ test("atomic space ledger across repos, reservation held through copies, LOCK_RA
             title: "Concurrent B",
             worktree: true,
         }),
-        (error: unknown) => (error as { status?: number }).status === 409,
+        expectHttpStatus(409),
     );
     assert.equal(gitIn(repoB, "branch", "--list", "pocket/*"), "");
 
-    releaseStash();
+    stashGate.release();
     const doneA = await startA;
 
     assert.ok(app.sessionMeta(doneA.id)?.worktree !== undefined);
@@ -441,14 +353,7 @@ test("atomic space ledger across repos, reservation held through copies, LOCK_RA
     assert.equal(app.worktreeSpaceLedger.reservedBytes(volKey), 0);
 
     // 4. HEAD change between `snapshotSource` and `prepareAdd` refuses stale snapshot with no leak or branch.
-    let afterStash!: () => void;
-    let resumeAfterStash!: () => void;
-    const stashDone = new Promise<void>((resolve) => {
-        afterStash = resolve;
-    });
-    const allowContinue = new Promise<void>((resolve) => {
-        resumeAfterStash = resolve;
-    });
+    const headGate = createGate();
     let headAdds = 0;
 
     setWorktreeGitForTest(async (cwd, args, options) => {
@@ -459,8 +364,7 @@ test("atomic space ledger across repos, reservation held through copies, LOCK_RA
         const out = await runGit(cwd, args, options);
 
         if (args[0] === "stash" && args[1] === "create") {
-            afterStash();
-            await allowContinue;
+            await headGate.hold();
         }
 
         return out;
@@ -472,18 +376,13 @@ test("atomic space ledger across repos, reservation held through copies, LOCK_RA
         worktree: true,
     });
 
-    await stashDone;
+    await headGate.entered;
     writeFileSync(join(repoB, "packages", "app", "index.ts"), "export const v = 99;\n");
     gitIn(repoB, "add", "-A");
     gitIn(repoB, "commit", "-qm", "advance head");
-    resumeAfterStash();
+    headGate.release();
 
-    await assert.rejects(
-        staleHeadAttempt,
-        (error: unknown) =>
-            (error as { status?: number; message?: string }).status === 409 &&
-            /changed while preparing/i.test((error as { message?: string }).message ?? ""),
-    );
+    await assert.rejects(staleHeadAttempt, expectHttpStatus(409, /changed while preparing/i));
     assert.equal(headAdds, 0, "stale HEAD must refuse before running git worktree add");
     assert.equal(app.worktreeSpaceLedger.reservedBytes(volKey), 0);
 
@@ -501,31 +400,25 @@ test("atomic space ledger across repos, reservation held through copies, LOCK_RA
 
     await assert.rejects(
         app.commands.createSession(owner(app), { cwd: repoA, title: "Stash Boom", worktree: true }),
-        (error: unknown) => (error as { status?: number }).status === 500,
+        expectHttpStatus(500),
     );
     assert.equal(app.worktreeSpaceLedger.reservedBytes(volKey), 0);
     assert.deepEqual(readdirSync(join(app.canonicalDataDir, "worktrees")), wtEntriesBeforeFail);
 });
 
 test("preview authorization, disabled no-lookup, remote/private guards, override visibility, and malformed registry fail-closed", async (t) => {
-    const base = makeTempDirIn(t, tmpdir(), "pp-3b-prev-");
+    const base = makeTempDir(t, "pp-3b-prev-");
     const dataDir = join(base, "data");
     const overrideDir = join(base, "override-parent");
     const repo = initRepo(join(base, "repo"));
 
     mkdirSync(overrideDir, { recursive: true, mode: 0o700 });
-
-    const app = await PocketApp.open({
+    const app = await openWorktreeApp(t, {
         dataDir,
         defaultCwd: repo,
         worktreesDir: overrideDir,
-        supervised: false,
-        browser: null,
-        configureModels: (models) => models.registerNativeProvider(scriptedModel().provider),
-        log: () => {},
+        provider: scriptedModel().provider,
     });
-
-    t.after(() => app.close());
 
     const ownerSession = await app.commands.createSession(owner(app), {
         cwd: repo,
@@ -535,80 +428,44 @@ test("preview authorization, disabled no-lookup, remote/private guards, override
     const guest = app.config.addUser("Guest", "guest");
     const singleSessionGuest = app.config.addUser("Invited", "guest", [String(ownerSession.id)]);
     const { base: url } = await startPrivateHttp(t, app);
+    const convPreview = `/api/c/${String(ownerSession.id)}/worktree-preview`;
 
     // 1. Unauthorized callers denied before any disclosure.
-    assert.equal((await fetch(`${url}/api/worktree-preview`)).status, 401);
-    assert.equal(
-        (await fetch(`${url}/api/worktree-preview`, { headers: authHeaders(viewer.token) })).status,
-        403,
-    );
-    assert.equal(
-        (
-            await fetch(`${url}/api/worktree-preview`, {
-                headers: authHeaders(singleSessionGuest.token),
-            })
-        ).status,
-        403,
-    );
-    assert.equal(
-        (
-            await fetch(`${url}/api/c/${String(ownerSession.id)}/worktree-preview`, {
-                headers: authHeaders(viewer.token),
-            })
-        ).status,
-        403,
-    );
-    assert.equal(
-        (
-            await fetch(`${url}/api/c/${String(ownerSession.id)}/worktree-preview`, {
-                headers: authHeaders(singleSessionGuest.token),
-            })
-        ).status,
-        403,
-    );
+    assert.equal((await apiGet(url, "/api/worktree-preview")).status, 401);
+
+    for (const [path, token] of [
+        ["/api/worktree-preview", viewer.token],
+        ["/api/worktree-preview", singleSessionGuest.token],
+        [convPreview, viewer.token],
+        [convPreview, singleSessionGuest.token],
+    ] as const) {
+        assert.equal((await apiGet(url, path, token)).status, 403);
+    }
 
     // 2. Non-owner remote workspace & private managed worktree path (including symlink) denied 403.
-    assert.equal(
-        (
-            await fetch(
-                `${url}/api/worktree-preview?cwd=${encodeURIComponent("ssh://host/repo")}`,
-                {
-                    headers: authHeaders(guest.token),
-                },
-            )
-        ).status,
-        403,
-    );
+    const remotePath = `/api/worktree-preview?cwd=${encodeURIComponent("ssh://host/repo")}`;
 
-    const ownerRemoteRes = await fetch(
-        `${url}/api/worktree-preview?cwd=${encodeURIComponent("ssh://host/repo")}`,
-        { headers: authHeaders(app.config.ownerToken) },
-    );
-
-    assert.equal(ownerRemoteRes.status, 200);
-    assert.equal(((await ownerRemoteRes.json()) as WorktreePreviewView).status, "remote");
+    assert.equal((await apiGet(url, remotePath, guest.token)).status, 403);
+    assert.equal((await fetchPreview(url, remotePath, app.config.ownerToken)).status, "remote");
 
     const privateLink = join(base, "sneaky-link");
 
     symlinkSync(join(app.canonicalDataDir, "worktrees"), privateLink);
     assert.equal(
         (
-            await fetch(`${url}/api/worktree-preview?cwd=${encodeURIComponent(privateLink)}`, {
-                headers: authHeaders(guest.token),
-            })
+            await apiGet(
+                url,
+                `/api/worktree-preview?cwd=${encodeURIComponent(privateLink)}`,
+                guest.token,
+            )
         ).status,
         403,
     );
 
     // 3. Explicit override preview: owner sees destinationPath & isOverride=true; guest sees isOverride=true without path!
-    const ownerOverrideText = await (
-        await fetch(`${url}/api/worktree-preview?cwd=${encodeURIComponent(repo)}`, {
-            headers: authHeaders(app.config.ownerToken),
-        })
-    ).text();
-    const ownerOverride = JSON.parse(ownerOverrideText) as WorktreePreviewView;
+    const repoQuery = `/api/worktree-preview?cwd=${encodeURIComponent(repo)}`;
+    const ownerOverride = await fetchPreview(url, repoQuery, app.config.ownerToken);
 
-    assertNoInternalLeaks(ownerOverrideText, []);
     assert.equal(ownerOverride.ok, true);
     assert.equal(ownerOverride.placement?.mode, "override");
     assert.equal(ownerOverride.placement?.isOverride, true);
@@ -617,18 +474,12 @@ test("preview authorization, disabled no-lookup, remote/private guards, override
         join(overrideDir, externalWorktreeRootName(app.canonicalDataDir)),
     );
 
-    const guestOverrideText = await (
-        await fetch(`${url}/api/worktree-preview?cwd=${encodeURIComponent(repo)}`, {
-            headers: authHeaders(guest.token),
-        })
-    ).text();
-    const guestOverride = JSON.parse(guestOverrideText) as WorktreePreviewView;
-
-    assertNoInternalLeaks(guestOverrideText, [
+    const guestOverride = await fetchPreview(url, repoQuery, guest.token, [
         overrideDir,
         app.canonicalDataDir,
         externalWorktreeRootName(app.canonicalDataDir),
     ]);
+
     assert.equal(guestOverride.ok, true);
     assert.equal(guestOverride.placement?.mode, "override");
     assert.equal(guestOverride.placement?.isOverride, true);
@@ -636,13 +487,11 @@ test("preview authorization, disabled no-lookup, remote/private guards, override
 
     // 4. Disabled switch: zero filesystem lookup (even nonexistent cwd returns 200 disabled, no placement/space).
     await app.setWorktreesEnabled(owner(app), false);
-    const disabledRes = await fetch(
-        `${url}/api/worktree-preview?cwd=${encodeURIComponent(join(base, "does-not-exist"))}`,
-        { headers: authHeaders(guest.token) },
+    const disabled = await fetchPreview(
+        url,
+        `/api/worktree-preview?cwd=${encodeURIComponent(join(base, "does-not-exist"))}`,
+        guest.token,
     );
-
-    assert.equal(disabledRes.status, 200);
-    const disabled = (await disabledRes.json()) as WorktreePreviewView;
 
     assert.equal(disabled.ok, false);
     assert.equal(disabled.status, "disabled");
@@ -659,21 +508,19 @@ test("preview authorization, disabled no-lookup, remote/private guards, override
 
     // 5. Malformed registry is NOT coerced into 'absent': blocks external override preview & creation without leaks.
     writeFileSync(join(app.canonicalDataDir, WORKTREE_ROOT_REGISTRY), "{corrupt-json");
-    const guestBrokenText = await (
-        await fetch(`${url}/api/worktree-preview?cwd=${encodeURIComponent(repo)}`, {
-            headers: authHeaders(guest.token),
-        })
-    ).text();
-    const guestBroken = JSON.parse(guestBrokenText) as WorktreePreviewView;
+    const guestBroken = await fetchPreview(url, repoQuery, guest.token, [
+        overrideDir,
+        app.canonicalDataDir,
+        "corrupt-json",
+    ]);
 
-    assertNoInternalLeaks(guestBrokenText, [overrideDir, app.canonicalDataDir, "corrupt-json"]);
     assert.equal(guestBroken.ok, false);
     assert.equal(guestBroken.status, "blocked");
     assert.equal(guestBroken.code, "untrusted-existing-root");
 
     await assert.rejects(
         app.commands.createSession(owner(app), { cwd: repo, title: "Blocked Reg", worktree: true }),
-        (error: unknown) => (error as { status?: number }).status === 409,
+        expectHttpStatus(409),
     );
     assert.equal(
         existsSync(join(overrideDir, externalWorktreeRootName(app.canonicalDataDir))),
