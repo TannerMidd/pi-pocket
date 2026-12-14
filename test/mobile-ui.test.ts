@@ -877,6 +877,46 @@ test("a session no longer shared is not kept, whatever the tab hears first", rea
     }
 });
 
+test("finishing streamed Markdown keeps a selection across unchanged blocks", real, async () => {
+    await fresh();
+    await goTo(first);
+    const kept = await inPage<boolean[]>(`
+        const { h, render } = await import("preact");
+        const { Markdown } = await import("/ui.js");
+        const box = document.body.appendChild(document.createElement("div"));
+        const selection = getSelection();
+        const draw = (text, cache, conversationId = 1) =>
+            render(h(Markdown, { text, cache, conversationId }), box);
+        const text = "Take the **ridge**.\\n\\nUse the *boardwalk*.\\n\\nReturn by";
+        const results = [];
+        for (const backwards of [false, true]) {
+            draw(text, false);
+            const start = box.querySelector("strong").firstChild;
+            const end = box.querySelector("em").firstChild;
+            const [anchor, focus] = backwards ? [end, start] : [start, end];
+            selection.setBaseAndExtent(anchor, 1, focus, 3);
+            const selected = selection.toString();
+            draw(text + " noon.", true);
+            results.push(selected.length > 0 && selection.toString() === selected &&
+                selection.anchorNode === anchor && selection.focusNode === focus &&
+                box.textContent.includes("noon."));
+        }
+        draw("See [map][link].", false);
+        selection.selectAllChildren(box.querySelector("p"));
+        draw("See [map][link].\\n\\n[link]: https://example.org/", true);
+        results.push(box.querySelector("a")?.textContent === "map");
+        draw(text, false);
+        selection.selectAllChildren(box.querySelector("strong"));
+        draw(text, true, 2);
+        results.push(selection.isCollapsed && !box.querySelector(".md-part"));
+        render(null, box);
+        box.remove();
+        return JSON.stringify(results);
+    `);
+
+    assert.deepEqual(kept, [true, true, true, true]);
+});
+
 test("the sanitizer still takes out what is unsafe, every time", real, async () => {
     await fresh();
     await goTo(first);

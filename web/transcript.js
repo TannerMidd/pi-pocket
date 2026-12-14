@@ -989,6 +989,10 @@ export function Transcript({ jumpSlot }) {
             element.scrollTop < lastTop.current - 0.5 &&
             element.scrollHeight - element.clientHeight - element.scrollTop > 1;
 
+        // Only scrolling toward the end gets the near-bottom tolerance. Opening a
+        // live step can add less than one line of controls before the diff arrives.
+        const distance = scrolled && element.scrollTop > lastTop.current ? FOLLOW_DISTANCE : 1;
+
         lastTop.current = element.scrollTop;
         // Not what a catch-up's glide has still to go: the reader is at the bottom it glides to.
         const atBottom =
@@ -996,7 +1000,7 @@ export function Transcript({ jumpSlot }) {
             (!up &&
                 endOf(element, column.current, glide.current, glideBase.current) -
                     element.scrollTop <
-                    FOLLOW_DISTANCE);
+                    distance);
 
         stick.current = atBottom && !jumping.current;
 

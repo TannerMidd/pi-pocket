@@ -3253,62 +3253,20 @@ button.pop-menu-row.on[data-touch-press] {
     font-size: calc(var(--text-size, 15px) * 5 / 6);
 }
 
-/* A reply can arrive whole. Its controls can also arrive later, as the stream ends. */
+/* A block can start with a few words. Keep them legible from the first frame. */
 [data-reply-arrive] {
     animation: reply-arrive var(--t-fade) var(--ease-out);
 }
 
 .md[data-reply-arrive] {
-    animation-duration: 280ms;
-    animation-timing-function: cubic-bezier(0.25, 0.42, 0.34, 1);
+    --reply-from: 0.8;
 }
 
 @keyframes reply-arrive {
     from {
-        opacity: 0.35;
+        opacity: var(--reply-from, 0.35);
         translate: 0 2px;
     }
-}
-
-/* Resolve currentColor on the text, not the highlight, to preserve link and syntax colors. */
-@property --reply-ink {
-    syntax: "<color>";
-    inherits: false;
-    initial-value: currentColor;
-}
-
-::highlight(reply-ink) {
-    color: var(--reply-ink);
-}
-
-@property --reply-ink-1 {
-    syntax: "<color>";
-    inherits: false;
-    initial-value: currentColor;
-}
-
-::highlight(reply-ink-1) {
-    color: var(--reply-ink-1);
-}
-
-@property --reply-ink-2 {
-    syntax: "<color>";
-    inherits: false;
-    initial-value: currentColor;
-}
-
-::highlight(reply-ink-2) {
-    color: var(--reply-ink-2);
-}
-
-@property --reply-ink-3 {
-    syntax: "<color>";
-    inherits: false;
-    initial-value: currentColor;
-}
-
-::highlight(reply-ink-3) {
-    color: var(--reply-ink-3);
 }
 
 /* Chevrons turn instead of swapping: closed points right, open points down. */

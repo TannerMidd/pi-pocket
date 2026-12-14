@@ -471,144 +471,28 @@ function AnswerEnd({ entry, latest = false, busy = false }) {
     ${answer && html`<${AnswerActions} entry=${entry} latest=${latest} />`}`;
 }
 
-// A highlight paints a slice of a text node without splitting it or changing the selection.
-// Keep overlapping arrivals separate even when they share a paragraph and a text node.
-const fadeMs = 320;
-const inks = [];
-
-if (typeof Highlight === "function" && globalThis.CSS?.highlights && CSS.registerProperty) {
-    for (const name of ["reply-ink", "reply-ink-1", "reply-ink-2", "reply-ink-3"]) {
-        const marks = new Highlight();
-
-        CSS.highlights.set(name, marks);
-        inks.push({ name, marks });
-    }
-}
-
-/** Markdown replaces the growing block. Put the fades on its new text nodes at their original ages. */
-function reveal(md, length, bands, now) {
-    const walker = document.createTreeWalker(md, NodeFilter.SHOW_TEXT);
-    const active = [];
-    let node = walker.lastChild();
-
-    // Bound the walk even for a burst of syntax-colored code.
-    for (let i = 0; node && length > bands[0].start && i < 32; i++) {
-        const offset = length - node.length;
-
-        for (const [index, band] of bands.entries()) {
-            const start = Math.max(0, band.start - offset);
-            const end = Math.min(node.length, band.end - offset);
-
-            if (start >= end || !node.data.slice(start, end).trim()) {
-                continue;
-            }
-
-            const parent = node.parentElement;
-
-            if (parent.closest("button, .code-head")) {
-                break;
-            }
-
-            const { name, marks } = inks[index];
-            const range = new StaticRange({
-                startContainer: node,
-                startOffset: start,
-                endContainer: node,
-                endOffset: end,
-            });
-            const fade = parent.animate(
-                {
-                    [`--${name}`]: [
-                        "color-mix(in srgb, currentColor 10%, transparent)",
-                        "currentColor",
-                    ],
-                },
-                { duration: fadeMs, easing: "cubic-bezier(0.25, 0.42, 0.34, 1)", fill: "both" },
-            );
-
-            const clear = () => {
-                marks.delete(range);
-                fade.cancel();
-            };
-
-            marks.add(range);
-            fade.currentTime = now - band.at;
-            fade.onfinish = clear;
-            fade.oncancel = () => marks.delete(range);
-            active.push(clear);
-        }
-
-        length = offset;
-        node = walker.previousNode();
-    }
-
-    return () => {
-        for (const clear of active) {
-            clear();
-        }
-    };
-}
-
 /** A run of Pi's words: plain prose, and how the answer ended when they are its last. */
 export function Reply({ item, conversationId, latest = false, busy = false }) {
     const fresh = settledFor !== null && settledFor === conversationId;
     const { entry, blocks } = item;
     const root = useRef(null);
-    const previous = useRef(null);
-    const { block, growing } = blocks.at(-1) ?? {};
+    const count = useRef(0);
 
+    // The same Markdown root carries a growing block through completion. Its words
+    // arrive at full speed. Only a new block or the actions below it can enter.
     useLayoutEffect(() => {
-        const before = previous.current;
         const { children } = root.current;
-        const md = children[blocks.length - 1];
-        const same = before?.count === blocks.length;
-        const text = inks.length && (growing || (same && before.text)) ? md?.textContent : null;
-        const shown = text?.trimEnd();
-        const next = { count: children.length, text: growing && shown, bands: [] };
 
-        // A partial opened from history is the baseline for the next live update.
-        previous.current = next;
-
-        if (!fresh) {
-            return;
-        }
-
-        // A reply can arrive whole. Its actions can also arrive later, on their own.
-        for (let i = before?.count ?? 0; i < children.length; i++) {
-            if (children[i] === md && growing && inks.length) {
-                continue;
-            }
-
-            if (children[i].matches(".md, .answer-actions")) {
-                children[i].toggleAttribute("data-reply-arrive", true);
+        if (fresh) {
+            for (let i = count.current; i < children.length; i++) {
+                if (children[i].matches(".md, .answer-actions")) {
+                    children[i].toggleAttribute("data-reply-arrive", true);
+                }
             }
         }
 
-        if (!shown) {
-            return;
-        }
-
-        const now = performance.now();
-        const start = same ? before.text : "";
-
-        // Do not fade old words when a closing Markdown delimiter reinterprets them.
-        if (!shown.startsWith(start)) {
-            return;
-        }
-
-        if (same) {
-            next.bands = before.bands.filter((band) => now - band.at < fadeMs);
-        }
-
-        if (shown.length > start.length) {
-            next.bands.push({ start: start.length, end: shown.length, at: now });
-            next.bands = next.bands.slice(-inks.length);
-        }
-
-        if (next.bands.length) {
-            return reveal(md, text.length, next.bands, now);
-        }
-    }, [blocks.length, block?.text, growing, item.end]);
+        count.current = children.length;
+    }, [blocks.length, item.end]);
 
     return html`<div
         ref=${root}
