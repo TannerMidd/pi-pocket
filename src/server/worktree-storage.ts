@@ -1,11 +1,8 @@
 /**
  * Drive-aware managed worktree storage foundations: canonical project resolution, safe destination
  * root selection (project volume or explicit launch-time override, never silent system-drive
- * fallback), bounded checkout capacity estimation, concurrent add space accounting, and read-only
- * preflight/preview.
- *
- * Stage 1 foundation module: all preview and selection helpers here are strictly read-only and
- * never create directories or mutate config/registry files.
+ * fallback), two-sided external root verification, bounded checkout capacity estimation, concurrent
+ * add space accounting, and read-only preflight/preview.
  */
 import { spawn } from "node:child_process";
 import { createHash, timingSafeEqual } from "node:crypto";
@@ -16,50 +13,38 @@ import {
     constants,
     fstatSync,
     lstatSync,
-    openSync,
     readSync,
     realpathSync,
     type StatFsOptions,
     statfsSync,
 } from "node:fs";
-import { lstat, readFile } from "node:fs/promises";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { lstat } from "node:fs/promises";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { describe } from "./errors.ts";
 import { git } from "./git.ts";
-import { openNoFollow } from "./no-follow.ts";
+import { openNoFollow, openNoFollowSync } from "./no-follow.ts";
 import { workspaceScheme } from "./paths.ts";
+import { MAX_COPIED_BYTES, MAX_INCLUDE_BYTES } from "./worktrees.ts";
 
-/** Prefix for dedicated profile-isolated worktree roots outside `<dataDir>/worktrees`. */
 export const WORKTREE_ROOT_PREFIX = ".pi-pocket-worktrees-";
-/** Ownership marker placed inside each external managed worktree root. */
 export const WORKTREE_ROOT_MARKER = ".pi-pocket-worktrees.json";
-/** Profile-owned registry file stored inside `<dataDir>`. */
 export const WORKTREE_ROOT_REGISTRY = "worktree-roots.json";
 
-/** Upper bound on registered external worktree roots per profile. */
 export const MAX_MANAGED_WORKTREE_ROOTS = 64;
 const MAX_REGISTRY_BYTES = 64 * 1024;
 const MAX_MARKER_BYTES = 4 * 1024;
-
-/** Matches `MAX_COPIED_BYTES` and `MAX_INCLUDE_BYTES` in `worktrees.ts`. */
-export const MAX_WORKTREE_COPIED_BYTES = 50 * 1024 * 1024;
-const MAX_INCLUDE_BYTES = 64 * 1024;
 const MAX_INCLUDE_LINES = 2_000;
 
-/** Minimum free-space reserve kept on the destination volume after checkout. */
 export const MIN_HEADROOM_BYTES = 256 * 1024 * 1024;
-/** Proportional headroom margin added to estimated checkout bytes (metadata, temp files, slack). */
 export const HEADROOM_RATIO = 0.25;
-/** Advisory warning threshold when remaining space after checkout is tight for builds/deps. */
 export const LOW_SPACE_WARNING_FLOOR_BYTES = 1024 * 1024 * 1024;
 
-export const MAX_ESTIMATE_TRACKED_FILES = 200_000;
 export const MAX_ESTIMATE_UNTRACKED_FILES = 20_000;
 export const MAX_ESTIMATE_MODIFIED_FILES = 2_000;
 export const DEFAULT_ESTIMATE_TIMEOUT_MS = 5_000;
 
 const MIN_ALLOC_UNIT = 4096;
-const MAX_ALLOC_UNIT = 16_384;
+const MAX_ALLOC_UNIT = 65_536;
 const MAX_ANCESTOR_STEPS = 64;
 
 export type WorktreeRootMode = "data-dir" | "project-volume" | "override";
@@ -87,11 +72,7 @@ export type WorktreeRootMarker = {
     createdAt: number;
 };
 
-export type StatFsSnapshot = {
-    bsize: bigint;
-    bavail: bigint;
-    blocks?: bigint;
-};
+export type StatFsSnapshot = { bsize: bigint; bavail: bigint; blocks?: bigint };
 
 export type VolumeInfo = {
     dev: bigint;
@@ -139,13 +120,13 @@ export type PlacementBlockCode =
     | "git-error"
     | "invalid-data-dir"
     | "unverified-volume"
-    | "unverified-space"
     | "override-invalid"
     | "override-unavailable"
     | "override-overlap"
     | "no-safe-volume-root"
     | "root-not-writable"
     | "untrusted-existing-root"
+    | "owner-required-for-new-root"
     | "root-limit-reached"
     | "estimate-failed"
     | "insufficient-space";
@@ -165,12 +146,7 @@ export type RootSelection =
           sameVolumeAsProject: boolean;
           registered?: ManagedWorktreeRootRecord;
       }
-    | {
-          ok: false;
-          code: PlacementBlockCode;
-          reason: string;
-          guidance: string[];
-      };
+    | { ok: false; code: PlacementBlockCode; reason: string; guidance: string[] };
 
 export type WorktreeSizeEstimate = {
     estimatedBytes: number;
@@ -182,7 +158,6 @@ export type WorktreeSizeEstimate = {
     };
     trackedFiles: number;
     untrackedSkippedCount: number;
-    truncated: boolean;
     caveats: string[];
 };
 
@@ -208,7 +183,6 @@ export type WorktreePlacementPreview = {
         lowSpaceWarning: boolean;
         breakdown: WorktreeSizeEstimate["breakdown"];
         trackedFiles: number;
-        truncated: boolean;
         caveats: string[];
     };
     code?: PlacementBlockCode;
@@ -218,14 +192,17 @@ export type WorktreePlacementPreview = {
 
 export type SelectWorktreeRootInput = {
     dataDir: string;
-    project: Pick<ResolvedWorktreeProject, "mainCheckout" | "sourceTop" | "commonDir">;
+    project: Pick<ResolvedWorktreeProject, "mainCheckout" | "sourceTop" | "commonDir" | "isLinkedWorktree">;
     overrideDir?: string;
     registry?: WorktreeRootRegistry | null;
+    /** False for non-owners so they cannot initialize brand-new external roots in arbitrary locations. */
+    allowCreateExternalRoot?: boolean;
     fsOps?: WorktreeStorageFsOps;
 };
 
 export type EstimateWorktreeOptions = {
     allocUnit?: number;
+    /** Optional hard ceiling on streamed tracked files (exceeding fails closed). Unset streams all entries bounded by `timeoutMs`. */
     maxTrackedFiles?: number;
     maxUntrackedFiles?: number;
     maxModifiedFiles?: number;
@@ -238,6 +215,7 @@ export type PreviewWorktreeInput = {
     dataDir: string;
     overrideDir?: string;
     registry?: WorktreeRootRegistry | null;
+    allowCreateExternalRoot?: boolean;
     ledger?: WorktreeSpaceLedger;
     fsOps?: WorktreeStorageFsOps;
     estimateOptions?: EstimateWorktreeOptions;
@@ -247,8 +225,17 @@ function defaultLstat(target: string): BigIntStats | undefined {
     return lstatSync(target, { bigint: true, throwIfNoEntry: false });
 }
 
-function defaultRealpath(target: string): string {
-    return realpathSync.native(target);
+type LstatOutcome = { ok: true; stat: BigIntStats | undefined } | { ok: false; error: unknown };
+
+function safeLstat(
+    lstatFn: (target: string) => BigIntStats | undefined,
+    target: string,
+): LstatOutcome {
+    try {
+        return { ok: true, stat: lstatFn(target) };
+    } catch (error) {
+        return { ok: false, error };
+    }
 }
 
 function defaultAccessWritable(target: string): boolean {
@@ -265,23 +252,13 @@ function defaultStatfs(target: string): StatFsSnapshot | undefined {
     try {
         const stats = statfsSync(target, { bigint: true } as StatFsOptions & { bigint: true });
 
-        return {
-            bsize: stats.bsize,
-            bavail: stats.bavail,
-            blocks: stats.blocks,
-        };
+        return { bsize: stats.bsize, bavail: stats.bavail, blocks: stats.blocks };
     } catch {
         return undefined;
     }
 }
 
-function readSmallSyncNoFollow(filePath: string, maxBytes: number): string | undefined {
-    const stat = lstatSync(filePath, { throwIfNoEntry: false });
-
-    if (stat === undefined || stat.isSymbolicLink() || !stat.isFile() || stat.size > maxBytes) {
-        return undefined;
-    }
-
+export function readSmallSyncNoFollow(filePath: string, maxBytes: number): string | undefined {
     let fd: number | undefined;
 
     try {
@@ -289,11 +266,7 @@ function readSmallSyncNoFollow(filePath: string, maxBytes: number): string | und
             return undefined;
         }
 
-        const flags =
-            constants.O_RDONLY |
-            (typeof constants.O_NOFOLLOW === "number" ? constants.O_NOFOLLOW : 0);
-
-        fd = openSync(filePath, flags);
+        fd = openNoFollowSync(filePath);
         const fstat = fstatSync(fd);
 
         if (!fstat.isFile() || fstat.size > maxBytes) {
@@ -313,17 +286,15 @@ function readSmallSyncNoFollow(filePath: string, maxBytes: number): string | und
     }
 }
 
-function defaultReadMarkerSync(markerPath: string): string | undefined {
-    return readSmallSyncNoFollow(markerPath, MAX_MARKER_BYTES);
-}
-
 function resolveFsOps(fsOps?: WorktreeStorageFsOps) {
     return {
         lstatSync: fsOps?.lstatSync ?? defaultLstat,
-        realpathSync: fsOps?.realpathSync ?? defaultRealpath,
+        realpathSync: fsOps?.realpathSync ?? ((target: string) => realpathSync.native(target)),
         accessWritableSync: fsOps?.accessWritableSync ?? defaultAccessWritable,
         statfsSync: fsOps?.statfsSync ?? defaultStatfs,
-        readMarkerSync: fsOps?.readMarkerSync ?? defaultReadMarkerSync,
+        readMarkerSync:
+            fsOps?.readMarkerSync ??
+            ((markerPath: string) => readSmallSyncNoFollow(markerPath, MAX_MARKER_BYTES)),
         platform: fsOps?.platform ?? process.platform,
         getuid:
             fsOps?.getuid ??
@@ -341,11 +312,47 @@ export function externalWorktreeRootName(canonicalDataDir: string): string {
     return `${WORKTREE_ROOT_PREFIX}${profileTagForDataDir(canonicalDataDir)}`;
 }
 
-/** Conservative path comparison for overlap rejection (never used to grant access). */
+/**
+ * Collision-safe stem for `worktree-pending/<stem>.json`.
+ * Built-in `<dataDir>/worktrees` preserves legacy `<name>` for backward compatibility; external
+ * roots namespace with a 16-hex hash of the canonical root path (namespace only, never authority).
+ */
+export function pendingWorktreeStem(
+    worktreePath: string,
+    defaultWorktreesRoot: string,
+    platform: NodeJS.Platform = process.platform,
+): string {
+    const name = basename(worktreePath);
+    const parent = dirname(worktreePath);
+
+    if (comparePath(parent, platform) === comparePath(defaultWorktreesRoot, platform)) {
+        return name;
+    }
+
+    const ns = createHash("sha256").update(parent, "utf8").digest("hex").slice(0, 16);
+
+    return `${ns}-${name}`;
+}
+
 function comparePath(target: string, platform: NodeJS.Platform): string {
-    return platform === "win32" || platform === "darwin"
-        ? target.normalize("NFC").toLowerCase()
-        : target;
+    const normalized =
+        platform === "win32" || platform === "darwin"
+            ? target.normalize("NFC").toLowerCase()
+            : target;
+
+    if (platform === "win32") {
+        const slashed = normalized.replace(/\//g, "\\");
+
+        return /^[a-z]:\\$/.test(slashed) ? slashed : slashed.replace(/\\+$/, "");
+    }
+
+    return normalized === "/" ? "/" : normalized.replace(/\/+$/, "");
+}
+
+function win32DrivePrefix(target: string): string | undefined {
+    const match = /^([a-zA-Z]:)[\\/]/.exec(target);
+
+    return match === null ? undefined : match[1]!.toLowerCase();
 }
 
 export function isSameOrInside(
@@ -361,7 +368,7 @@ export function isSameOrInside(
     }
 
     const slash = platform === "win32" ? "\\" : "/";
-    const prefix = a.endsWith(slash) || a.endsWith("/") ? a : a + slash;
+    const prefix = a.endsWith(slash) ? a : a + slash;
 
     return b.startsWith(prefix);
 }
@@ -370,10 +377,45 @@ function pathsOverlap(a: string, b: string, platform: NodeJS.Platform): boolean 
     return isSameOrInside(a, b, platform) || isSameOrInside(b, a, platform);
 }
 
+/**
+ * Check whether `candidateRoot` overlaps `project`, while allowing a verified direct sibling
+ * linked worktree inside `candidateRoot` (so forking from `<root>/<wt>` places the new worktree
+ * beside it in `<root>/<new-wt>`, never nested inside `<wt>` or overlapping `mainCheckout`/`commonDir`).
+ */
+function rootOverlapsProject(
+    candidateRoot: string,
+    project: Pick<ResolvedWorktreeProject, "mainCheckout" | "sourceTop" | "commonDir" | "isLinkedWorktree">,
+    platform: NodeJS.Platform,
+): boolean {
+    if (
+        pathsOverlap(candidateRoot, project.mainCheckout, platform) ||
+        pathsOverlap(candidateRoot, project.commonDir, platform) ||
+        isSameOrInside(project.sourceTop, candidateRoot, platform)
+    ) {
+        return true;
+    }
+
+    if (isSameOrInside(candidateRoot, project.sourceTop, platform)) {
+        return !(
+            project.isLinkedWorktree &&
+            comparePath(dirname(project.sourceTop), platform) === comparePath(candidateRoot, platform)
+        );
+    }
+
+    return false;
+}
+
 function ambiguousWindowsPath(path: string, platform: NodeJS.Platform): boolean {
+    if (platform !== "win32") {
+        return false;
+    }
+
+    const normalized = path.replace(/\//g, "\\");
+
     return (
-        platform === "win32" &&
-        (path.startsWith("\\\\") || path.slice(2).includes(":") || /[. ](?:\\|$)/u.test(path))
+        normalized.startsWith("\\\\") ||
+        normalized.slice(2).includes(":") ||
+        /[. ](?:\\|$)/u.test(normalized)
     );
 }
 
@@ -384,21 +426,7 @@ function safeBigIntBytes(blocks: bigint, bsize: bigint): number | undefined {
 
     const total = blocks * bsize;
 
-    if (total > BigInt(Number.MAX_SAFE_INTEGER)) {
-        return Number.MAX_SAFE_INTEGER;
-    }
-
-    return Number(total);
-}
-
-function clampAllocUnit(bsize: bigint): number {
-    if (bsize <= 0n) {
-        return MIN_ALLOC_UNIT;
-    }
-
-    const num = bsize > BigInt(MAX_ALLOC_UNIT) ? MAX_ALLOC_UNIT : Number(bsize);
-
-    return Math.max(MIN_ALLOC_UNIT, num);
+    return total > BigInt(Number.MAX_SAFE_INTEGER) ? Number.MAX_SAFE_INTEGER : Number(total);
 }
 
 export function alignToBlock(bytes: number, allocUnit = MIN_ALLOC_UNIT): number {
@@ -411,25 +439,31 @@ export function alignToBlock(bytes: number, allocUnit = MIN_ALLOC_UNIT): number 
     return Math.ceil(bytes / unit) * unit;
 }
 
-/**
- * Inspect filesystem device identity and available bytes for an existing path.
- * Returns `undefined` if the path cannot be stat'd, has an unverifiable device ID (`0n`),
- * or `statfs` fails.
- */
+/** Inspect filesystem device identity and available bytes; fails closed when `dev === 0n` or `statfs` fails. */
 export function readVolumeInfo(
     targetPath: string,
     fsOps?: WorktreeStorageFsOps,
 ): VolumeInfo | undefined {
     const ops = resolveFsOps(fsOps);
-    const stat = ops.lstatSync(targetPath);
+    const lstatRes = safeLstat(ops.lstatSync, targetPath);
 
-    if (stat === undefined || stat.dev === 0n) {
+    if (!lstatRes.ok || lstatRes.stat === undefined || lstatRes.stat.dev === 0n) {
         return undefined;
     }
 
-    const fsStats = ops.statfsSync(targetPath);
+    const stat = lstatRes.stat;
+    let fsStats: StatFsSnapshot | undefined;
 
-    if (fsStats === undefined) {
+    try {
+        fsStats = ops.statfsSync(targetPath);
+    } catch {
+        return undefined;
+    }
+
+    if (
+        fsStats === undefined ||
+        (fsStats.blocks !== undefined && fsStats.blocks > 0n && fsStats.bavail > fsStats.blocks)
+    ) {
         return undefined;
     }
 
@@ -441,12 +475,25 @@ export function readVolumeInfo(
 
     const totalBytes =
         fsStats.blocks === undefined ? undefined : safeBigIntBytes(fsStats.blocks, fsStats.bsize);
+    const allocUnit =
+        fsStats.bsize <= 0n
+            ? MIN_ALLOC_UNIT
+            : Math.max(
+                  MIN_ALLOC_UNIT,
+                  fsStats.bsize > BigInt(MAX_ALLOC_UNIT) ? MAX_ALLOC_UNIT : Number(fsStats.bsize),
+              );
+    const drive = ops.platform === "win32" ? win32DrivePrefix(targetPath) : undefined;
+
+    if (ops.platform === "win32" && drive === undefined) {
+        return undefined;
+    }
 
     return {
         dev: stat.dev,
-        volumeKey: `dev:${stat.dev.toString()}`,
+        volumeKey:
+            drive === undefined ? `dev:${stat.dev.toString()}` : `win:${drive}:dev:${stat.dev.toString()}`,
         availableBytes,
-        allocUnit: clampAllocUnit(fsStats.bsize),
+        allocUnit,
         ...(totalBytes === undefined ? {} : { totalBytes }),
     };
 }
@@ -456,17 +503,19 @@ function validToken(value: unknown): value is string {
 }
 
 function timingSafeHexEqual(a: string, b: string): boolean {
-    if (a.length !== b.length) {
-        return false;
-    }
-
-    return timingSafeEqual(Buffer.from(a, "utf8"), Buffer.from(b, "utf8"));
+    return a.length === b.length && timingSafeEqual(Buffer.from(a, "utf8"), Buffer.from(b, "utf8"));
 }
 
-function parseRegistryJson(
-    raw: string,
-    expectedProfileId: string,
+/** Read-only load of `<canonicalDataDir>/worktree-roots.json`, bounded and fail-closed. */
+export function readWorktreeRootRegistry(
+    canonicalDataDir: string,
 ): WorktreeRootRegistry | undefined {
+    const raw = readSmallSyncNoFollow(join(canonicalDataDir, WORKTREE_ROOT_REGISTRY), MAX_REGISTRY_BYTES);
+
+    if (raw === undefined) {
+        return undefined;
+    }
+
     let parsed: unknown;
 
     try {
@@ -474,6 +523,8 @@ function parseRegistryJson(
     } catch {
         return undefined;
     }
+
+    const expectedProfileId = profileTagForDataDir(canonicalDataDir);
 
     if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
         return undefined;
@@ -507,12 +558,9 @@ function parseRegistryJson(
             !validToken(rec.token) ||
             (rec.kind !== "project-volume" && rec.kind !== "override") ||
             typeof rec.createdAt !== "number" ||
-            !Number.isFinite(rec.createdAt)
+            !Number.isFinite(rec.createdAt) ||
+            seen.has(rec.path)
         ) {
-            continue;
-        }
-
-        if (seen.has(rec.path)) {
             continue;
         }
 
@@ -527,20 +575,6 @@ function parseRegistryJson(
     }
 
     return { version: 1, profileId: expectedProfileId, roots };
-}
-
-/** Read-only load of `<canonicalDataDir>/worktree-roots.json`, bounded and fail-closed. */
-export function readWorktreeRootRegistry(
-    canonicalDataDir: string,
-): WorktreeRootRegistry | undefined {
-    const file = join(canonicalDataDir, WORKTREE_ROOT_REGISTRY);
-    const raw = readSmallSyncNoFollow(file, MAX_REGISTRY_BYTES);
-
-    if (raw === undefined) {
-        return undefined;
-    }
-
-    return parseRegistryJson(raw, profileTagForDataDir(canonicalDataDir));
 }
 
 function parseMarkerJson(raw: string): WorktreeRootMarker | undefined {
@@ -581,14 +615,7 @@ function parseMarkerJson(raw: string): WorktreeRootMarker | undefined {
     };
 }
 
-function isPersistentId(id: string): boolean {
-    return /^[1-9]\d*:[1-9]\d*:[1-9]\d*$/.test(id);
-}
-
-/**
- * Verify an existing external worktree root against its registry record, ownership marker,
- * realpath confinement, owner UID (Unix), and persistent device/inode/birth identity.
- */
+/** Verify an existing external worktree root against its registry record, marker, UID/mode, and dev:ino:birth. */
 export function verifyExternalWorktreeRoot(
     rootPath: string,
     canonicalDataDir: string,
@@ -598,38 +625,30 @@ export function verifyExternalWorktreeRoot(
     const ops = resolveFsOps(fsOps);
 
     if (record.path !== rootPath) {
+        return { ok: false, code: "untrusted", reason: "Registry path does not match target root." };
+    }
+
+    const lstatRes = safeLstat(ops.lstatSync, rootPath);
+
+    if (!lstatRes.ok) {
         return {
             ok: false,
-            code: "untrusted",
-            reason: "Registry path does not match target root.",
+            code: "changed",
+            reason: `Could not inspect managed worktree root: ${describe(lstatRes.error)}`,
         };
     }
 
-    const stat = ops.lstatSync(rootPath);
+    const stat = lstatRes.stat;
 
     if (stat === undefined) {
         return { ok: false, code: "missing", reason: "Registered worktree root is not present." };
     }
 
     if (stat.isSymbolicLink() || !stat.isDirectory()) {
-        return {
-            ok: false,
-            code: "changed",
-            reason: "Managed worktree root is not a real directory.",
-        };
+        return { ok: false, code: "changed", reason: "Managed worktree root is not a real directory." };
     }
 
-    let realRoot: string;
-
-    try {
-        realRoot = ops.realpathSync(rootPath);
-    } catch {
-        return {
-            ok: false,
-            code: "changed",
-            reason: "Managed worktree root path could not be resolved safely.",
-        };
-    }
+    const realRoot = realStrict(rootPath, ops.realpathSync);
 
     if (realRoot !== rootPath) {
         return {
@@ -640,9 +659,7 @@ export function verifyExternalWorktreeRoot(
     }
 
     if (ops.platform !== "win32" && ops.getuid !== undefined) {
-        const myUid = BigInt(ops.getuid());
-
-        if (stat.uid !== myUid) {
+        if (stat.uid !== BigInt(ops.getuid())) {
             return {
                 ok: false,
                 code: "untrusted",
@@ -662,14 +679,10 @@ export function verifyExternalWorktreeRoot(
     const [recDev, recIno, recBirth] = record.rootId.split(":");
 
     if (stat.dev.toString() !== recDev || stat.ino.toString() !== recIno) {
-        return {
-            ok: false,
-            code: "changed",
-            reason: "Managed worktree root directory identity changed.",
-        };
+        return { ok: false, code: "changed", reason: "Managed worktree root directory identity changed." };
     }
 
-    if (isPersistentId(record.rootId) && stat.birthtimeNs.toString() !== recBirth) {
+    if (/^[1-9]\d*:[1-9]\d*:[1-9]\d*$/.test(record.rootId) && stat.birthtimeNs.toString() !== recBirth) {
         return {
             ok: false,
             code: "changed",
@@ -678,28 +691,21 @@ export function verifyExternalWorktreeRoot(
     }
 
     const markerRaw = ops.readMarkerSync(join(rootPath, WORKTREE_ROOT_MARKER));
-
-    if (markerRaw === undefined) {
-        return {
-            ok: false,
-            code: "untrusted",
-            reason: "Managed worktree root is missing its Pocket ownership marker.",
-        };
-    }
-
-    const marker = parseMarkerJson(markerRaw);
-    const expectedProfile = profileTagForDataDir(canonicalDataDir);
+    const marker = markerRaw === undefined ? undefined : parseMarkerJson(markerRaw);
 
     if (
         marker === undefined ||
-        marker.profileId !== expectedProfile ||
+        marker.profileId !== profileTagForDataDir(canonicalDataDir) ||
         marker.dataPath !== canonicalDataDir ||
         !timingSafeHexEqual(marker.token, record.token)
     ) {
         return {
             ok: false,
             code: "untrusted",
-            reason: "Managed worktree root belongs to another profile or has an invalid marker.",
+            reason:
+                markerRaw === undefined
+                    ? "Managed worktree root is missing its Pocket ownership marker."
+                    : "Managed worktree root belongs to another profile or has an invalid marker.",
         };
     }
 
@@ -743,10 +749,7 @@ function parseFirstMainWorktree(porcelain: string): { path: string; bare: boolea
     return path === undefined ? undefined : { path, bare };
 }
 
-/**
- * Resolve `cwd` (including subfolders, symlinks, linked worktrees, and repeated forks) to its
- * canonical git repository context and main checkout, strictly read-only.
- */
+/** Resolve `cwd` (subfolders, symlinks, linked worktrees, repeated forks) to its canonical git project. */
 export async function resolveWorktreeProject(
     cwd: string,
     options: { signal?: AbortSignal; timeoutMs?: number } = {},
@@ -762,9 +765,19 @@ export async function resolveWorktreeProject(
 
     const timeoutMs = options.timeoutMs ?? DEFAULT_ESTIMATE_TIMEOUT_MS;
     const signal = options.signal;
-    const sourceCwd = realStrict(cwd, defaultRealpath);
 
-    if (sourceCwd === undefined) {
+    if (signal?.aborted) {
+        return {
+            ok: false,
+            status: "blocked",
+            code: "git-error",
+            reason: "Worktree inspection was cancelled.",
+        };
+    }
+
+    const sourceCwd = realStrict(cwd, (p) => realpathSync.native(p));
+
+    if (sourceCwd === undefined || !lstatSync(sourceCwd, { throwIfNoEntry: false })?.isDirectory()) {
         return {
             ok: false,
             status: "blocked",
@@ -773,19 +786,9 @@ export async function resolveWorktreeProject(
         };
     }
 
-    const stat = lstatSync(sourceCwd, { throwIfNoEntry: false });
-
-    if (stat === undefined || !stat.isDirectory()) {
-        return {
-            ok: false,
-            status: "blocked",
-            code: "missing-folder",
-            reason: "The selected path is not a folder.",
-        };
-    }
-
     let sourceTop: string | undefined;
     let within = "";
+    let gitDir: string | undefined;
     let commonDir: string | undefined;
     let head: string | undefined;
 
@@ -796,6 +799,7 @@ export async function resolveWorktreeProject(
                 "rev-parse",
                 "--show-toplevel",
                 "--show-prefix",
+                "--git-dir",
                 "--git-common-dir",
                 "--verify",
                 "HEAD",
@@ -804,17 +808,27 @@ export async function resolveWorktreeProject(
         );
         const lines = out.replace(/\r\n/g, "\n").split("\n");
 
-        if (lines.length >= 4 && lines[0]!.trim() !== "" && lines[3]!.trim() !== "") {
-            sourceTop = realStrict(lines[0]!.trim(), defaultRealpath);
+        if (lines.length >= 5 && lines[0]!.trim() !== "" && lines[4]!.trim() !== "") {
+            sourceTop = realStrict(lines[0]!.trim(), (p) => realpathSync.native(p));
             within = lines[1]!.trim();
-            commonDir = realStrict(resolve(sourceCwd, lines[2]!.trim()), defaultRealpath);
-            head = lines[3]!.trim();
+            gitDir = realStrict(resolve(sourceCwd, lines[2]!.trim()), (p) => realpathSync.native(p));
+            commonDir = realStrict(resolve(sourceCwd, lines[3]!.trim()), (p) => realpathSync.native(p));
+            head = lines[4]!.trim();
         }
     } catch {
-        // Distinguish "not a git repository" from "no commits yet".
+        // Fall through to distinguish "not a git repository" from "no commits yet".
     }
 
-    if (sourceTop === undefined || commonDir === undefined || head === undefined) {
+    if (sourceTop === undefined || gitDir === undefined || commonDir === undefined || head === undefined) {
+        if (signal?.aborted) {
+            return {
+                ok: false,
+                status: "blocked",
+                code: "git-error",
+                reason: "Worktree inspection was cancelled.",
+            };
+        }
+
         try {
             const top = await git(sourceCwd, ["rev-parse", "--show-toplevel"], {
                 safeReadOnly: true,
@@ -847,29 +861,91 @@ export async function resolveWorktreeProject(
         };
     }
 
+    // In the main checkout (including `--separate-git-dir`), `--git-dir` equals `--git-common-dir`.
+    // In a linked worktree, `--git-dir` is `<commonDir>/worktrees/<id>`, distinct from `commonDir`.
+    const isLinkedWorktree = gitDir !== commonDir;
     let mainCheckout = sourceTop;
 
-    try {
-        const list = await git(sourceTop, ["worktree", "list", "--porcelain"], {
-            safeReadOnly: true,
-            timeoutMs,
-            signal,
-        });
-        const first = parseFirstMainWorktree(list);
+    if (isLinkedWorktree) {
+        const validateMainCandidate = async (rawPath: string): Promise<string | undefined> => {
+            const candidate = realStrict(rawPath, (p) => realpathSync.native(p));
 
-        if (first !== undefined && !first.bare) {
-            const canonicalMain = realStrict(first.path, defaultRealpath);
+            if (
+                candidate === undefined ||
+                candidate === commonDir ||
+                isSameOrInside(commonDir, candidate, process.platform) ||
+                !lstatSync(candidate, { throwIfNoEntry: false })?.isDirectory() ||
+                lstatSync(join(candidate, ".git"), { throwIfNoEntry: false }) === undefined
+            ) {
+                return undefined;
+            }
 
-            if (canonicalMain !== undefined) {
-                const mainStat = lstatSync(canonicalMain, { throwIfNoEntry: false });
+            try {
+                const candidateCommon = (
+                    await git(candidate, ["rev-parse", "--git-common-dir"], {
+                        safeReadOnly: true,
+                        timeoutMs,
+                        signal,
+                    })
+                ).trim();
 
-                if (mainStat !== undefined && mainStat.isDirectory()) {
-                    mainCheckout = canonicalMain;
+                return candidateCommon !== "" &&
+                    realStrict(resolve(candidate, candidateCommon), (p) => realpathSync.native(p)) ===
+                        commonDir
+                    ? candidate
+                    : undefined;
+            } catch {
+                return undefined;
+            }
+        };
+
+        let resolvedMain: string | undefined;
+
+        try {
+            const first = parseFirstMainWorktree(
+                await git(sourceTop, ["worktree", "list", "--porcelain"], {
+                    safeReadOnly: true,
+                    timeoutMs,
+                    signal,
+                }),
+            );
+
+            if (first !== undefined && !first.bare) {
+                resolvedMain = await validateMainCandidate(first.path);
+            }
+        } catch {
+            // Fall through to check `core.worktree` (for `--separate-git-dir`) or fail closed.
+        }
+
+        if (resolvedMain === undefined) {
+            try {
+                const configured = (
+                    await git(commonDir, ["--git-dir=.", "config", "--get", "core.worktree"], {
+                        safeReadOnly: true,
+                        timeoutMs,
+                        signal,
+                    })
+                ).trim();
+
+                if (configured !== "") {
+                    resolvedMain = await validateMainCandidate(resolve(commonDir, configured));
                 }
+            } catch {
+                // Fail closed below.
             }
         }
-    } catch {
-        // Fall back to `sourceTop` if `worktree list` fails on an unusual git setup.
+
+        if (resolvedMain === undefined) {
+            return {
+                ok: false,
+                status: "blocked",
+                code: "git-error",
+                reason:
+                    "Could not verify the repository's main checkout from this linked worktree; refusing to guess the destination drive.",
+            };
+        }
+
+        mainCheckout = resolvedMain;
     }
 
     return {
@@ -881,7 +957,7 @@ export async function resolveWorktreeProject(
             commonDir,
             head,
             mainCheckout,
-            isLinkedWorktree: mainCheckout !== sourceTop,
+            isLinkedWorktree,
         },
     };
 }
@@ -891,21 +967,11 @@ function isUnsafeForeignParent(
     platform: NodeJS.Platform,
     getuid?: () => number,
 ): boolean {
-    if (platform === "win32" || getuid === undefined) {
+    if (platform === "win32" || getuid === undefined || stat.uid === BigInt(getuid())) {
         return false;
     }
 
-    const myUid = BigInt(getuid());
-
-    if (stat.uid === myUid) {
-        return false;
-    }
-
-    // Reject a foreign world-writable directory without the sticky bit (unlike `/tmp`).
-    const worldWritable = (stat.mode & 0o002n) !== 0n;
-    const sticky = (stat.mode & 0o1000n) !== 0n;
-
-    return worldWritable && !sticky;
+    return (stat.mode & 0o002n) !== 0n && (stat.mode & 0o1000n) === 0n;
 }
 
 function isInsideGitRepo(
@@ -914,8 +980,11 @@ function isInsideGitRepo(
 ): boolean {
     let current = dirPath;
 
-    for (let depth = 0; depth < MAX_ANCESTOR_STEPS; depth++) {
-        if (lstatFn(join(current, ".git")) !== undefined) {
+    for (let depth = 0; depth < 512; depth++) {
+        const dotGit = safeLstat(lstatFn, join(current, ".git"));
+
+        // Fail closed on stat errors (`EIO`/`EACCES`) or present `.git`.
+        if (!dotGit.ok || dotGit.stat !== undefined) {
             return true;
         }
 
@@ -928,17 +997,20 @@ function isInsideGitRepo(
         current = parent;
     }
 
-    return false;
+    // Fail closed if nesting exceeded safety bound before reaching filesystem root.
+    return true;
 }
 
 function defaultGuidance(extra?: string): string[] {
-    const items = [
+    return [
         ...(extra === undefined ? [] : [extra]),
         "Start the session without a worktree to work directly in the project folder.",
         "Or restart Pi Pocket with --worktrees <dir> (or PI_POCKET_WORKTREES_DIR) pointing to a dedicated writable folder on a drive with free space.",
     ];
+}
 
-    return items;
+function blockRoot(code: PlacementBlockCode, reason: string, extra?: string): RootSelection {
+    return { ok: false, code, reason, guidance: defaultGuidance(extra) };
 }
 
 function checkCandidateRoot(params: {
@@ -946,10 +1018,11 @@ function checkCandidateRoot(params: {
     parentPath: string;
     mode: "project-volume" | "override";
     canonicalDataDir: string;
-    project: Pick<ResolvedWorktreeProject, "mainCheckout" | "sourceTop" | "commonDir">;
-    expectedDev: bigint;
-    projectDev: bigint;
+    project: Pick<ResolvedWorktreeProject, "mainCheckout" | "sourceTop" | "commonDir" | "isLinkedWorktree">;
+    expectedVolumeKey: string;
+    projectVolumeKey: string;
     registry: WorktreeRootRegistry | undefined;
+    allowCreate: boolean;
     ops: ReturnType<typeof resolveFsOps>;
 }): RootSelection {
     const {
@@ -958,73 +1031,62 @@ function checkCandidateRoot(params: {
         mode,
         canonicalDataDir,
         project,
-        expectedDev,
-        projectDev,
+        expectedVolumeKey,
+        projectVolumeKey,
         registry,
+        allowCreate,
         ops,
     } = params;
 
     if (
-        pathsOverlap(candidateRoot, project.mainCheckout, ops.platform) ||
-        pathsOverlap(candidateRoot, project.sourceTop, ops.platform) ||
-        pathsOverlap(candidateRoot, project.commonDir, ops.platform) ||
+        rootOverlapsProject(candidateRoot, project, ops.platform) ||
         pathsOverlap(candidateRoot, canonicalDataDir, ops.platform)
     ) {
-        return {
-            ok: false,
-            code: mode === "override" ? "override-overlap" : "no-safe-volume-root",
-            reason: "The selected worktree destination overlaps the repository or Pocket data folder.",
-            guidance: defaultGuidance(),
-        };
+        return blockRoot(
+            mode === "override" ? "override-overlap" : "no-safe-volume-root",
+            "The selected worktree destination overlaps the repository or Pocket data folder.",
+        );
     }
 
-    const existing = ops.lstatSync(candidateRoot);
+    const existingRes = safeLstat(ops.lstatSync, candidateRoot);
+
+    if (!existingRes.ok) {
+        return blockRoot(
+            "untrusted-existing-root",
+            `Could not inspect worktree root ${candidateRoot}: ${describe(existingRes.error)}`,
+        );
+    }
+
+    const existing = existingRes.stat;
+    const record = registry?.roots.find((item) => item.path === candidateRoot);
 
     if (existing !== undefined) {
-        const record = registry?.roots.find((item) => item.path === candidateRoot);
-
         if (record === undefined) {
-            return {
-                ok: false,
-                code: "untrusted-existing-root",
-                reason: `An unmanaged entry already exists at ${candidateRoot}. Pocket will not adopt unknown folders.`,
-                guidance: defaultGuidance(
-                    `Inspect or move ${candidateRoot} if it is unused, rather than letting Pocket adopt it.`,
-                ),
-            };
+            return blockRoot(
+                "untrusted-existing-root",
+                `An unmanaged entry already exists at ${candidateRoot}. Pocket will not adopt unknown folders.`,
+                `Inspect or move ${candidateRoot} if it is unused, rather than letting Pocket adopt it.`,
+            );
         }
 
         const verified = verifyExternalWorktreeRoot(candidateRoot, canonicalDataDir, record, ops);
 
         if (!verified.ok) {
-            return {
-                ok: false,
-                code: "untrusted-existing-root",
-                reason: `${candidateRoot} failed managed root verification: ${verified.reason}`,
-                guidance: defaultGuidance(
-                    `Inspect ${candidateRoot}; Pocket will not write to a replaced or mismatched root.`,
-                ),
-            };
+            return blockRoot(
+                "untrusted-existing-root",
+                `${candidateRoot} failed managed root verification: ${verified.reason}`,
+                `Inspect ${candidateRoot}; Pocket will not write to a replaced or mismatched root.`,
+            );
         }
 
         const volume = readVolumeInfo(candidateRoot, ops);
 
-        if (volume === undefined || volume.dev !== expectedDev) {
-            return {
-                ok: false,
-                code: "unverified-volume",
-                reason: `Could not verify the filesystem volume for ${candidateRoot}.`,
-                guidance: defaultGuidance(),
-            };
+        if (volume === undefined || volume.volumeKey !== expectedVolumeKey) {
+            return blockRoot("unverified-volume", `Could not verify the filesystem volume for ${candidateRoot}.`);
         }
 
         if (!ops.accessWritableSync(candidateRoot)) {
-            return {
-                ok: false,
-                code: "root-not-writable",
-                reason: `Managed worktree root ${candidateRoot} is not writable.`,
-                guidance: defaultGuidance(),
-            };
+            return blockRoot("root-not-writable", `Managed worktree root ${candidateRoot} is not writable.`);
         }
 
         return {
@@ -1034,39 +1096,45 @@ function checkCandidateRoot(params: {
             parentPath,
             exists: true,
             volume,
-            sameVolumeAsProject: volume.dev === projectDev,
+            sameVolumeAsProject: volume.volumeKey === projectVolumeKey,
             registered: record,
         };
     }
 
-    // Absent root: verify registry capacity and parent volume/writability without mutating disk.
+    // Never recreate a missing registered root while claiming its old identities.
+    if (record !== undefined) {
+        return blockRoot(
+            "untrusted-existing-root",
+            `Registered worktree root ${candidateRoot} is currently missing or offline. Restore access instead of recreating it.`,
+        );
+    }
+
+    if (!allowCreate) {
+        return blockRoot(
+            "owner-required-for-new-root",
+            "Only the owner can initialize a new managed worktree folder on this drive.",
+            "Ask the owner to create the first worktree on this drive or configure --worktrees.",
+        );
+    }
+
     if ((registry?.roots.length ?? 0) >= MAX_MANAGED_WORKTREE_ROOTS) {
-        return {
-            ok: false,
-            code: "root-limit-reached",
-            reason: `This profile already has ${MAX_MANAGED_WORKTREE_ROOTS} managed worktree roots.`,
-            guidance: defaultGuidance(),
-        };
+        return blockRoot(
+            "root-limit-reached",
+            `This profile already has ${MAX_MANAGED_WORKTREE_ROOTS} managed worktree roots.`,
+        );
     }
 
     const parentVolume = readVolumeInfo(parentPath, ops);
 
-    if (parentVolume === undefined || parentVolume.dev !== expectedDev) {
-        return {
-            ok: false,
-            code: "unverified-volume",
-            reason: `Could not verify the filesystem volume for ${parentPath}.`,
-            guidance: defaultGuidance(),
-        };
+    if (parentVolume === undefined || parentVolume.volumeKey !== expectedVolumeKey) {
+        return blockRoot("unverified-volume", `Could not verify the filesystem volume for ${parentPath}.`);
     }
 
     if (!ops.accessWritableSync(parentPath)) {
-        return {
-            ok: false,
-            code: "root-not-writable",
-            reason: `Cannot create managed worktree root in ${parentPath}: directory is not writable.`,
-            guidance: defaultGuidance(),
-        };
+        return blockRoot(
+            "root-not-writable",
+            `Cannot create managed worktree root in ${parentPath}: directory is not writable.`,
+        );
     }
 
     return {
@@ -1076,45 +1144,24 @@ function checkCandidateRoot(params: {
         parentPath,
         exists: false,
         volume: parentVolume,
-        sameVolumeAsProject: parentVolume.dev === projectDev,
+        sameVolumeAsProject: parentVolume.volumeKey === projectVolumeKey,
     };
 }
 
-/**
- * Select the safe managed worktree root for `project` without mutating the filesystem or config.
- *
- * Rules:
- * 1. If `overrideDir` is configured, validate and isolate inside `<overrideDir>/.pi-pocket-worktrees-<tag>`
- *    (or directly use `<dataDir>/worktrees` if the owner explicitly pointed the override there).
- * 2. Otherwise, if `<canonicalDataDir>/worktrees` is outside the project and on the same device
- *    as `project.mainCheckout`, reuse it (`mode: "data-dir"`).
- * 3. Otherwise, walk ancestors from `dirname(project.mainCheckout)` strictly on the same device,
- *    skipping any directory inside a git repository or `<canonicalDataDir>`, to find a safe writable
- *    parent for `<parent>/.pi-pocket-worktrees-<tag>`. Never fall back to another volume.
- */
+/** Select the safe managed worktree root for `project` strictly read-only (never mutates disk or config). */
 export function selectWorktreeRoot(input: SelectWorktreeRootInput): RootSelection {
     const ops = resolveFsOps(input.fsOps);
     const { project } = input;
     const canonicalDataDir = realStrict(input.dataDir, ops.realpathSync);
 
     if (canonicalDataDir === undefined) {
-        return {
-            ok: false,
-            code: "invalid-data-dir",
-            reason: "Pi Pocket's data folder could not be verified.",
-            guidance: defaultGuidance(),
-        };
+        return blockRoot("invalid-data-dir", "Pi Pocket's data folder could not be verified.");
     }
 
     const projectVolume = readVolumeInfo(project.mainCheckout, ops);
 
     if (projectVolume === undefined) {
-        return {
-            ok: false,
-            code: "unverified-volume",
-            reason: "Could not verify the project's filesystem volume or free space.",
-            guidance: defaultGuidance(),
-        };
+        return blockRoot("unverified-volume", "Could not verify the project's filesystem volume or free space.");
     }
 
     const defaultRoot = join(canonicalDataDir, "worktrees");
@@ -1122,8 +1169,9 @@ export function selectWorktreeRoot(input: SelectWorktreeRootInput): RootSelectio
         input.registry === undefined
             ? readWorktreeRootRegistry(canonicalDataDir)
             : (input.registry ?? undefined);
+    const allowCreate = input.allowCreateExternalRoot ?? true;
 
-    // 1. Explicit launch-time override.
+    // 1. Explicit owner-configured launch-time override (always owner-authorized to initialize).
     if (input.overrideDir !== undefined && input.overrideDir.trim() !== "") {
         const rawOverride = input.overrideDir.trim();
 
@@ -1133,90 +1181,68 @@ export function selectWorktreeRoot(input: SelectWorktreeRootInput): RootSelectio
             !isAbsolute(rawOverride) ||
             ambiguousWindowsPath(rawOverride, ops.platform)
         ) {
-            return {
-                ok: false,
-                code: "override-invalid",
-                reason: "The configured worktrees override path is not a valid local absolute path.",
-                guidance: defaultGuidance(),
-            };
+            return blockRoot(
+                "override-invalid",
+                "The configured worktrees override path is not a valid local absolute path.",
+            );
         }
 
         const normalizedOverride = resolve(rawOverride);
-        const overrideStat = ops.lstatSync(normalizedOverride);
+        const overrideStatRes = safeLstat(ops.lstatSync, normalizedOverride);
+
+        if (!overrideStatRes.ok) {
+            return blockRoot(
+                "override-unavailable",
+                `Could not inspect configured worktrees override ${normalizedOverride}: ${describe(overrideStatRes.error)}`,
+            );
+        }
+
+        const overrideStat = overrideStatRes.stat;
 
         if (overrideStat === undefined) {
-            return {
-                ok: false,
-                code: "override-unavailable",
-                reason: `Configured worktrees override folder ${normalizedOverride} does not exist.`,
-                guidance: defaultGuidance(
-                    `Create ${normalizedOverride} or update --worktrees / PI_POCKET_WORKTREES_DIR.`,
-                ),
-            };
+            return blockRoot(
+                "override-unavailable",
+                `Configured worktrees override folder ${normalizedOverride} does not exist.`,
+                `Create ${normalizedOverride} or update --worktrees / PI_POCKET_WORKTREES_DIR.`,
+            );
         }
 
         if (overrideStat.isSymbolicLink() || !overrideStat.isDirectory()) {
-            return {
-                ok: false,
-                code: "override-invalid",
-                reason: `Configured worktrees override ${normalizedOverride} must be a real directory, not a symlink or file.`,
-                guidance: defaultGuidance(),
-            };
+            return blockRoot(
+                "override-invalid",
+                `Configured worktrees override ${normalizedOverride} must be a real directory, not a symlink or file.`,
+            );
         }
 
         const canonicalOverride = realStrict(normalizedOverride, ops.realpathSync);
 
-        if (canonicalOverride === undefined || canonicalOverride !== normalizedOverride) {
-            return {
-                ok: false,
-                code: "override-invalid",
-                reason: `Configured worktrees override ${normalizedOverride} must not pass through symlinks.`,
-                guidance: defaultGuidance(),
-            };
+        if (canonicalOverride !== normalizedOverride) {
+            return blockRoot(
+                "override-invalid",
+                `Configured worktrees override ${normalizedOverride} must not pass through symlinks.`,
+            );
         }
 
         if (isUnsafeForeignParent(overrideStat, ops.platform, ops.getuid)) {
-            return {
-                ok: false,
-                code: "override-invalid",
-                reason: `Configured worktrees override ${canonicalOverride} is writable by other users without a sticky bit.`,
-                guidance: defaultGuidance(),
-            };
+            return blockRoot(
+                "override-invalid",
+                `Configured worktrees override ${canonicalOverride} is writable by other users without a sticky bit.`,
+            );
         }
 
-        // Allow explicitly overriding back to `<dataDir>/worktrees` without nesting inside it.
-        if (canonicalOverride === defaultRoot) {
-            if (
-                pathsOverlap(defaultRoot, project.mainCheckout, ops.platform) ||
-                pathsOverlap(defaultRoot, project.sourceTop, ops.platform) ||
-                pathsOverlap(defaultRoot, project.commonDir, ops.platform)
-            ) {
-                return {
-                    ok: false,
-                    code: "override-overlap",
-                    reason: "The configured worktrees folder overlaps the repository.",
-                    guidance: defaultGuidance(),
-                };
+        if (comparePath(canonicalOverride, ops.platform) === comparePath(defaultRoot, ops.platform)) {
+            if (rootOverlapsProject(defaultRoot, project, ops.platform)) {
+                return blockRoot("override-overlap", "The configured worktrees folder overlaps the repository.");
             }
 
             const volume = readVolumeInfo(defaultRoot, ops);
 
             if (volume === undefined) {
-                return {
-                    ok: false,
-                    code: "unverified-volume",
-                    reason: `Could not verify the filesystem volume for ${defaultRoot}.`,
-                    guidance: defaultGuidance(),
-                };
+                return blockRoot("unverified-volume", `Could not verify the filesystem volume for ${defaultRoot}.`);
             }
 
             if (!ops.accessWritableSync(defaultRoot)) {
-                return {
-                    ok: false,
-                    code: "root-not-writable",
-                    reason: `Worktrees folder ${defaultRoot} is not writable.`,
-                    guidance: defaultGuidance(),
-                };
+                return blockRoot("root-not-writable", `Worktrees folder ${defaultRoot} is not writable.`);
             }
 
             return {
@@ -1226,7 +1252,7 @@ export function selectWorktreeRoot(input: SelectWorktreeRootInput): RootSelectio
                 parentPath: canonicalDataDir,
                 exists: true,
                 volume,
-                sameVolumeAsProject: volume.dev === projectVolume.dev,
+                sameVolumeAsProject: volume.volumeKey === projectVolume.volumeKey,
             };
         }
 
@@ -1237,83 +1263,74 @@ export function selectWorktreeRoot(input: SelectWorktreeRootInput): RootSelectio
             isSameOrInside(canonicalDataDir, canonicalOverride, ops.platform) ||
             isInsideGitRepo(canonicalOverride, ops.lstatSync)
         ) {
-            return {
-                ok: false,
-                code: "override-overlap",
-                reason: `Configured worktrees override ${canonicalOverride} cannot be inside a git repository or inside Pocket's data folder.`,
-                guidance: defaultGuidance(),
-            };
+            return blockRoot(
+                "override-overlap",
+                `Configured worktrees override ${canonicalOverride} cannot be inside a git repository or inside Pocket's data folder.`,
+            );
         }
 
         const overrideVolume = readVolumeInfo(canonicalOverride, ops);
 
         if (overrideVolume === undefined) {
-            return {
-                ok: false,
-                code: "unverified-volume",
-                reason: `Could not verify the filesystem volume or free space for ${canonicalOverride}.`,
-                guidance: defaultGuidance(),
-            };
+            return blockRoot(
+                "unverified-volume",
+                `Could not verify the filesystem volume or free space for ${canonicalOverride}.`,
+            );
         }
 
-        const candidateRoot = join(canonicalOverride, externalWorktreeRootName(canonicalDataDir));
-
         return checkCandidateRoot({
-            candidateRoot,
+            candidateRoot: join(canonicalOverride, externalWorktreeRootName(canonicalDataDir)),
             parentPath: canonicalOverride,
             mode: "override",
             canonicalDataDir,
             project,
-            expectedDev: overrideVolume.dev,
-            projectDev: projectVolume.dev,
+            expectedVolumeKey: overrideVolume.volumeKey,
+            projectVolumeKey: projectVolume.volumeKey,
             registry,
+            allowCreate: true,
             ops,
         });
     }
 
     // 2. Same-volume reuse of `<canonicalDataDir>/worktrees`.
-    const defaultOverlapsProject =
-        pathsOverlap(defaultRoot, project.mainCheckout, ops.platform) ||
-        pathsOverlap(defaultRoot, project.sourceTop, ops.platform) ||
-        pathsOverlap(defaultRoot, project.commonDir, ops.platform);
+    if (!rootOverlapsProject(defaultRoot, project, ops.platform)) {
+        const defaultStatRes = safeLstat(ops.lstatSync, defaultRoot);
 
-    if (!defaultOverlapsProject) {
-        const defaultStat = ops.lstatSync(defaultRoot);
-        const defaultProbePath = defaultStat === undefined ? canonicalDataDir : defaultRoot;
-        const defaultIsValid =
-            defaultStat === undefined
-                ? true
-                : !defaultStat.isSymbolicLink() &&
-                  defaultStat.isDirectory() &&
-                  realStrict(defaultRoot, ops.realpathSync) === defaultRoot;
+        if (defaultStatRes.ok) {
+            const defaultStat = defaultStatRes.stat;
+            const defaultProbePath = defaultStat === undefined ? canonicalDataDir : defaultRoot;
+            const defaultIsValid =
+                defaultStat === undefined ||
+                (!defaultStat.isSymbolicLink() &&
+                    defaultStat.isDirectory() &&
+                    realStrict(defaultRoot, ops.realpathSync) === defaultRoot);
 
-        if (defaultIsValid) {
-            const defaultVolume = readVolumeInfo(defaultProbePath, ops);
+            if (defaultIsValid) {
+                const defaultVolume = readVolumeInfo(defaultProbePath, ops);
 
-            if (defaultVolume !== undefined && defaultVolume.dev === projectVolume.dev) {
-                if (!ops.accessWritableSync(defaultProbePath)) {
+                if (defaultVolume !== undefined && defaultVolume.volumeKey === projectVolume.volumeKey) {
+                    if (!ops.accessWritableSync(defaultProbePath)) {
+                        return blockRoot(
+                            "root-not-writable",
+                            `Managed worktrees folder ${defaultRoot} is not writable.`,
+                        );
+                    }
+
                     return {
-                        ok: false,
-                        code: "root-not-writable",
-                        reason: `Managed worktrees folder ${defaultRoot} is not writable.`,
-                        guidance: defaultGuidance(),
+                        ok: true,
+                        mode: "data-dir",
+                        rootPath: defaultRoot,
+                        parentPath: canonicalDataDir,
+                        exists: defaultStat !== undefined,
+                        volume: defaultVolume,
+                        sameVolumeAsProject: true,
                     };
                 }
-
-                return {
-                    ok: true,
-                    mode: "data-dir",
-                    rootPath: defaultRoot,
-                    parentPath: canonicalDataDir,
-                    exists: defaultStat !== undefined,
-                    volume: defaultVolume,
-                    sameVolumeAsProject: true,
-                };
             }
         }
     }
 
-    // 3. Project-volume sibling selection: walk up from `dirname(mainCheckout)` strictly on `projectVolume.dev`.
+    // 3. Project-volume sibling selection: walk ancestors strictly while on `projectVolume.volumeKey`.
     const rootFolderName = externalWorktreeRootName(canonicalDataDir);
     let current = dirname(project.mainCheckout);
     let lastRejection: RootSelection | undefined;
@@ -1323,50 +1340,48 @@ export function selectWorktreeRoot(input: SelectWorktreeRootInput): RootSelectio
             break;
         }
 
-        const parentStat = ops.lstatSync(current);
+        const parentStatRes = safeLstat(ops.lstatSync, current);
 
-        if (parentStat === undefined || parentStat.isSymbolicLink() || !parentStat.isDirectory()) {
+        if (!parentStatRes.ok) {
             break;
         }
 
-        const canonicalParent = realStrict(current, ops.realpathSync);
+        const parentStat = parentStatRes.stat;
 
-        if (canonicalParent === undefined || canonicalParent !== current) {
-            break;
-        }
-
-        // Stop immediately at filesystem / mount-point boundaries: never cross onto another drive.
-        if (parentStat.dev !== projectVolume.dev) {
+        if (
+            parentStat === undefined ||
+            parentStat.isSymbolicLink() ||
+            !parentStat.isDirectory() ||
+            realStrict(current, ops.realpathSync) !== current ||
+            parentStat.dev !== projectVolume.dev
+        ) {
             break;
         }
 
         const skipParent =
-            isSameOrInside(canonicalDataDir, canonicalParent, ops.platform) ||
-            isInsideGitRepo(canonicalParent, ops.lstatSync) ||
+            isSameOrInside(canonicalDataDir, current, ops.platform) ||
+            isInsideGitRepo(current, ops.lstatSync) ||
             isUnsafeForeignParent(parentStat, ops.platform, ops.getuid);
 
         if (!skipParent) {
-            const candidateRoot = join(canonicalParent, rootFolderName);
             const checked = checkCandidateRoot({
-                candidateRoot,
-                parentPath: canonicalParent,
+                candidateRoot: join(current, rootFolderName),
+                parentPath: current,
                 mode: "project-volume",
                 canonicalDataDir,
                 project,
-                expectedDev: projectVolume.dev,
-                projectDev: projectVolume.dev,
+                expectedVolumeKey: projectVolume.volumeKey,
+                projectVolumeKey: projectVolume.volumeKey,
                 registry,
+                allowCreate,
                 ops,
             });
 
-            if (checked.ok) {
-                return checked;
-            }
-
-            // Never silently skip past a foreign/untrusted folder at the exact sibling location.
             if (
+                checked.ok ||
                 checked.code === "untrusted-existing-root" ||
-                checked.code === "root-limit-reached"
+                checked.code === "root-limit-reached" ||
+                checked.code === "owner-required-for-new-root"
             ) {
                 return checked;
             }
@@ -1383,36 +1398,28 @@ export function selectWorktreeRoot(input: SelectWorktreeRootInput): RootSelectio
         current = next;
     }
 
-    if (lastRejection !== undefined) {
-        return lastRejection;
-    }
-
-    return {
-        ok: false,
-        code: "no-safe-volume-root",
-        reason: "No safe writable directory exists outside the repository on the project's volume (the repository may sit directly on a mount point or under a read-only parent). Pocket will not silently fall back to the system drive.",
-        guidance: defaultGuidance(),
-    };
+    return (
+        lastRejection ??
+        blockRoot(
+            "no-safe-volume-root",
+            "No safe writable directory exists outside the repository on the project's volume (the repository may sit directly on a mount point or under a read-only parent). Pocket will not silently fall back to the system drive.",
+        )
+    );
 }
 
-/** Required headroom bytes for an estimated checkout size. */
 export function requiredHeadroomBytes(estimatedBytes: number): number {
     const safe = Math.max(0, Math.ceil(estimatedBytes));
 
     return Math.max(MIN_HEADROOM_BYTES, Math.ceil(safe * HEADROOM_RATIO));
 }
 
-/** Reservation bytes held per active in-flight worktree add on a volume. */
 export function inFlightReservationBytes(estimatedBytes: number): number {
     const safe = Math.max(0, Math.ceil(estimatedBytes));
 
     return safe + Math.ceil(safe * HEADROOM_RATIO);
 }
 
-/**
- * In-memory per-volume accounting for concurrent `git worktree add` operations so parallel
- * session/team creations cannot oversubscribe a drive's remaining space.
- */
+/** Per-volume in-memory reservation accounting for concurrent `git worktree add` operations. */
 export class WorktreeSpaceLedger {
     readonly #active = new Map<string, Map<symbol, number>>();
 
@@ -1465,16 +1472,10 @@ export class WorktreeSpaceLedger {
             input.availableBytes < 0 ||
             effectiveAvailableBytes < requiredBytes
         ) {
-            return {
-                ok: false,
-                reservedBytes: alreadyReserved,
-                effectiveAvailableBytes,
-                requiredBytes,
-            };
+            return { ok: false, reservedBytes: alreadyReserved, effectiveAvailableBytes, requiredBytes };
         }
 
-        const reserveBytes =
-            input.reservationBytes ?? inFlightReservationBytes(input.estimatedBytes);
+        const reserveBytes = input.reservationBytes ?? inFlightReservationBytes(input.estimatedBytes);
         const token = Symbol("worktree-space-reservation");
         let entries = this.#active.get(input.volumeKey);
 
@@ -1516,17 +1517,20 @@ export class WorktreeSpaceLedger {
 async function streamTrackedCheckoutBytes(params: {
     sourceTop: string;
     allocUnit: number;
-    maxTrackedFiles: number;
+    maxTrackedFiles?: number;
     modifiedPaths: ReadonlySet<string>;
     timeoutMs: number;
     signal?: AbortSignal;
 }): Promise<{
     trackedBytes: number;
     trackedFiles: number;
-    truncated: boolean;
     headSizesForModified: Map<string, number>;
 }> {
     const { sourceTop, allocUnit, maxTrackedFiles, modifiedPaths, timeoutMs, signal } = params;
+
+    if (signal?.aborted) {
+        throw new Error("Worktree capacity estimate was aborted.");
+    }
 
     return new Promise((resolvePromise, rejectPromise) => {
         const child = spawn(
@@ -1551,16 +1555,16 @@ async function streamTrackedCheckoutBytes(params: {
                     ...process.env,
                     GIT_LITERAL_PATHSPECS: "1",
                     GIT_OPTIONAL_LOCKS: "0",
+                    GIT_NO_LAZY_FETCH: "1",
                     LC_ALL: "C",
                 },
             },
         );
 
         let settled = false;
+        let timer: NodeJS.Timeout | undefined;
         let trackedBytes = 0;
         let trackedFiles = 0;
-        let truncated = false;
-        let stoppedEarly = false;
         let stderr = "";
         let remainder: Buffer = Buffer.alloc(0);
         const headSizesForModified = new Map<string, number>();
@@ -1568,19 +1572,10 @@ async function streamTrackedCheckoutBytes(params: {
         const cleanup = () => {
             if (timer !== undefined) {
                 clearTimeout(timer);
+                timer = undefined;
             }
 
             signal?.removeEventListener("abort", onAbort);
-        };
-
-        const finishOk = () => {
-            if (settled) {
-                return;
-            }
-
-            settled = true;
-            cleanup();
-            resolvePromise({ trackedBytes, trackedFiles, truncated, headSizesForModified });
         };
 
         const finishErr = (error: Error) => {
@@ -1590,39 +1585,30 @@ async function streamTrackedCheckoutBytes(params: {
 
             settled = true;
             cleanup();
+            child.kill("SIGTERM");
             rejectPromise(error);
         };
 
-        const onAbort = () => {
-            child.kill("SIGTERM");
-            finishErr(new Error("Worktree capacity estimate was aborted."));
-        };
-
-        if (signal?.aborted) {
-            child.kill("SIGTERM");
-            finishErr(new Error("Worktree capacity estimate was aborted."));
-
-            return;
-        }
+        const onAbort = () => finishErr(new Error("Worktree capacity estimate was aborted."));
 
         signal?.addEventListener("abort", onAbort, { once: true });
-
-        const timer = setTimeout(() => {
-            child.kill("SIGTERM");
-            finishErr(new Error("Timed out while estimating repository checkout size."));
-        }, timeoutMs);
-
+        timer = setTimeout(
+            () => finishErr(new Error("Timed out while estimating repository checkout size.")),
+            timeoutMs,
+        );
         timer.unref();
 
         const processRecord = (record: Buffer) => {
-            if (record.length === 0 || stoppedEarly) {
+            if (record.length === 0 || settled) {
                 return;
             }
 
-            if (trackedFiles >= maxTrackedFiles) {
-                truncated = true;
-                stoppedEarly = true;
-                child.kill("SIGTERM");
+            if (maxTrackedFiles !== undefined && trackedFiles >= maxTrackedFiles) {
+                finishErr(
+                    new Error(
+                        `Repository exceeds the ${maxTrackedFiles.toLocaleString("en-US")}-file estimate ceiling.`,
+                    ),
+                );
 
                 return;
             }
@@ -1630,28 +1616,41 @@ async function streamTrackedCheckoutBytes(params: {
             const tab = record.indexOf(9);
 
             if (tab < 0) {
+                finishErr(new Error("Unexpected git ls-tree output framing."));
+
                 return;
             }
 
-            const header = record.subarray(0, tab).toString("utf8");
-            const path = record.subarray(tab + 1).toString("utf8");
-            const parts = header.trim().split(/\s+/);
+            const parts = record.subarray(0, tab).toString("utf8").trim().split(/\s+/);
             const mode = parts[0] ?? "";
             const type = parts[1] ?? "";
-            const sizeToken = parts[3] ?? "-";
+            const sizeToken = parts[3] ?? "";
+            const path = record.subarray(tab + 1).toString("utf8");
 
             trackedFiles++;
 
             let diskSize = 0;
 
-            if (type === "blob" && /^\d+$/.test(sizeToken)) {
+            if (type === "blob") {
+                if (!/^\d+$/.test(sizeToken)) {
+                    finishErr(
+                        new Error(
+                            `Unreadable or missing git object size (${sizeToken || "empty"}) for ${path}.`,
+                        ),
+                    );
+
+                    return;
+                }
+
                 const rawSize = Number(sizeToken);
 
-                // Symlinks (`120000`) store only a short target path; regular files consume filesystem blocks.
                 diskSize = mode === "120000" ? rawSize : alignToBlock(rawSize, allocUnit);
             } else if (type === "commit") {
-                // Submodule entry creates an empty directory stub during plain `git worktree add`.
                 diskSize = allocUnit;
+            } else {
+                finishErr(new Error(`Unexpected git ls-tree entry type (${type || "empty"}).`));
+
+                return;
             }
 
             trackedBytes += diskSize;
@@ -1662,7 +1661,7 @@ async function streamTrackedCheckoutBytes(params: {
         };
 
         child.stdout.on("data", (chunk: Buffer) => {
-            if (stoppedEarly || settled) {
+            if (settled) {
                 return;
             }
 
@@ -1674,14 +1673,13 @@ async function streamTrackedCheckoutBytes(params: {
                     processRecord(combined.subarray(start, i));
                     start = i + 1;
 
-                    if (stoppedEarly) {
-                        break;
+                    if (settled) {
+                        return;
                     }
                 }
             }
 
-            remainder =
-                start < combined.length ? Buffer.from(combined.subarray(start)) : Buffer.alloc(0);
+            remainder = start < combined.length ? Buffer.from(combined.subarray(start)) : Buffer.alloc(0);
         });
 
         child.stderr.on("data", (chunk: Buffer) => {
@@ -1690,31 +1688,27 @@ async function streamTrackedCheckoutBytes(params: {
             }
         });
 
-        child.once("error", (error) => {
-            finishErr(error);
-        });
+        child.once("error", (error) => finishErr(error));
 
         child.once("close", (code) => {
             if (settled) {
                 return;
             }
 
-            if (stoppedEarly) {
-                finishOk();
-
-                return;
-            }
-
             if (remainder.length > 0) {
                 processRecord(remainder);
+
+                if (settled) {
+                    return;
+                }
             }
 
             if (code === 0) {
-                finishOk();
+                settled = true;
+                cleanup();
+                resolvePromise({ trackedBytes, trackedFiles, headSizesForModified });
             } else {
-                finishErr(
-                    new Error(stderr.trim() || `git ls-tree exited with code ${String(code)}`),
-                );
+                finishErr(new Error(stderr.trim() || `git ls-tree exited with code ${String(code)}`));
             }
         });
     });
@@ -1724,61 +1718,56 @@ async function estimateIncludeBytes(
     sourceTop: string,
     allocUnit: number,
     signal?: AbortSignal,
-): Promise<{ bytes: number; truncated: boolean }> {
+): Promise<number> {
     const manifest = join(sourceTop, ".worktreeinclude");
     let handle;
+    let raw = "";
 
     try {
         handle = await openNoFollow(manifest);
         const info = await handle.stat();
 
         if (!info.isFile() || info.size === 0 || info.size > MAX_INCLUDE_BYTES) {
-            return { bytes: 0, truncated: false };
+            return 0;
         }
+
+        const buf = Buffer.alloc(info.size);
+        const { bytesRead } = await handle.read(buf, 0, info.size, 0);
+
+        raw = buf.subarray(0, bytesRead).toString("utf8");
     } catch {
-        return { bytes: 0, truncated: false };
+        return 0;
     } finally {
         await handle?.close().catch(() => undefined);
     }
-
-    const raw = await readFile(manifest, "utf8").catch(() => "");
-    const realRoot = realStrict(sourceTop, defaultRealpath);
+    const realRoot = realStrict(sourceTop, (p) => realpathSync.native(p));
 
     if (realRoot === undefined) {
-        return { bytes: 0, truncated: false };
+        return 0;
     }
 
     let rawCopied = 0;
     let diskBytes = 0;
     let lineCount = 0;
-    let truncated = false;
 
     for (const rawLine of raw.split(/\r?\n/)) {
         if (signal?.aborted) {
-            break;
+            throw new Error("Worktree capacity estimate was aborted.");
         }
 
         if (++lineCount > MAX_INCLUDE_LINES) {
-            truncated = true;
-            break;
+            throw new Error(".worktreeinclude exceeds the maximum supported entry count.");
         }
 
         const line = rawLine.trim().replace(/\\/g, "/").replace(/\/+$/, "");
 
-        if (line === "" || line.startsWith("#")) {
-            continue;
-        }
-
-        if (isAbsolute(line) || /^[A-Za-z]:/.test(line)) {
+        if (line === "" || line.startsWith("#") || isAbsolute(line) || /^[A-Za-z]:/.test(line)) {
             continue;
         }
 
         const parts = line.split("/");
 
-        if (
-            parts.some((part) => part === "" || part === "." || part === "..") ||
-            parts[0] === ".git"
-        ) {
+        if (parts.some((part) => part === "" || part === "." || part === "..") || parts[0] === ".git") {
             continue;
         }
 
@@ -1791,11 +1780,10 @@ async function estimateIncludeBytes(
         const entry = await lstat(from).catch(() => undefined);
 
         if (entry === undefined || !entry.isFile()) {
-            // Directories in `.worktreeinclude` are symlinked, not copied.
             continue;
         }
 
-        const resolvedFrom = realStrict(from, defaultRealpath);
+        const resolvedFrom = realStrict(from, (p) => realpathSync.native(p));
 
         if (
             resolvedFrom === undefined ||
@@ -1804,57 +1792,68 @@ async function estimateIncludeBytes(
             continue;
         }
 
-        if (rawCopied + entry.size <= MAX_WORKTREE_COPIED_BYTES) {
+        if (rawCopied + entry.size <= MAX_COPIED_BYTES) {
             rawCopied += entry.size;
             diskBytes += alignToBlock(entry.size, allocUnit);
         }
     }
 
-    return { bytes: diskBytes, truncated };
+    return diskBytes;
 }
 
 /**
- * Bounded, credible estimate of bytes written on the destination volume for a new worktree:
- * - Tracked files at HEAD via single streaming `git ls-tree -r -l -z HEAD` (never reading blob bodies)
- * - Positive size growth of uncommitted modified tracked files (`git diff --name-only -z HEAD`)
- * - Untracked non-ignored files copied up to `MAX_WORKTREE_COPIED_BYTES` (50 MiB)
- * - Regular files in `.worktreeinclude` copied up to `MAX_WORKTREE_COPIED_BYTES` (50 MiB; dirs are symlinked)
+ * Bounded, fail-closed estimate of bytes written on the destination volume for a new worktree.
+ * Never returns a partial lower bound on failed, cancelled, or truncated listings.
  */
 export async function estimateWorktreeBytes(
     project: Pick<ResolvedWorktreeProject, "sourceTop">,
     options: EstimateWorktreeOptions = {},
 ): Promise<WorktreeSizeEstimate> {
     const allocUnit = options.allocUnit ?? MIN_ALLOC_UNIT;
-    const maxTrackedFiles = options.maxTrackedFiles ?? MAX_ESTIMATE_TRACKED_FILES;
     const maxUntrackedFiles = options.maxUntrackedFiles ?? MAX_ESTIMATE_UNTRACKED_FILES;
     const maxModifiedFiles = options.maxModifiedFiles ?? MAX_ESTIMATE_MODIFIED_FILES;
     const timeoutMs = options.timeoutMs ?? DEFAULT_ESTIMATE_TIMEOUT_MS;
     const signal = options.signal;
 
-    const [modifiedRaw, untrackedRaw, includeEst] = await Promise.all([
+    if (signal?.aborted) {
+        throw new Error("Worktree capacity estimate was aborted.");
+    }
+
+    const [modifiedRaw, untrackedRaw, includeBytes] = await Promise.all([
         git(project.sourceTop, ["diff", "--name-only", "-z", "HEAD"], {
             safeReadOnly: true,
             timeoutMs,
             signal,
-        }).catch(() => ""),
+        }),
         git(project.sourceTop, ["ls-files", "--others", "--exclude-standard", "-z"], {
             safeReadOnly: true,
             timeoutMs,
             signal,
-        }).catch(() => ""),
+        }),
         estimateIncludeBytes(project.sourceTop, allocUnit, signal),
     ]);
 
-    const allModified = modifiedRaw.split("\0").filter((entry) => entry !== "");
-    const modifiedTruncated = allModified.length > maxModifiedFiles;
-    const modifiedList = allModified.slice(0, maxModifiedFiles);
-    const modifiedSet = new Set(modifiedList);
+    const modifiedList = modifiedRaw.split("\0").filter((entry) => entry !== "");
+
+    if (modifiedList.length > maxModifiedFiles) {
+        throw new Error(
+            `Too many modified tracked files (${modifiedList.length}) to estimate checkout size safely.`,
+        );
+    }
+
+    const untrackedList = untrackedRaw.split("\0").filter((entry) => entry !== "");
+
+    if (untrackedList.length > maxUntrackedFiles) {
+        throw new Error(
+            `Too many untracked files (${untrackedList.length}) to estimate checkout size safely.`,
+        );
+    }
 
     const tracked = await streamTrackedCheckoutBytes({
         sourceTop: project.sourceTop,
         allocUnit,
-        maxTrackedFiles,
-        modifiedPaths: modifiedSet,
+        maxTrackedFiles: options.maxTrackedFiles,
+        modifiedPaths: new Set(modifiedList),
         timeoutMs,
         signal,
     });
@@ -1863,7 +1862,7 @@ export async function estimateWorktreeBytes(
 
     for (const relPath of modifiedList) {
         if (signal?.aborted) {
-            break;
+            throw new Error("Worktree capacity estimate was aborted.");
         }
 
         const stats = await lstat(join(project.sourceTop, relPath)).catch(() => undefined);
@@ -1880,15 +1879,13 @@ export async function estimateWorktreeBytes(
         }
     }
 
-    const allUntracked = untrackedRaw.split("\0").filter((entry) => entry !== "");
-    const untrackedTruncated = allUntracked.length > maxUntrackedFiles;
     let untrackedRawCopied = 0;
     let untrackedBytes = 0;
     let untrackedSkippedCount = 0;
 
-    for (const relPath of allUntracked.slice(0, maxUntrackedFiles)) {
+    for (const relPath of untrackedList) {
         if (signal?.aborted) {
-            break;
+            throw new Error("Worktree capacity estimate was aborted.");
         }
 
         const stats = await lstat(join(project.sourceTop, relPath)).catch(() => undefined);
@@ -1897,7 +1894,7 @@ export async function estimateWorktreeBytes(
             continue;
         }
 
-        if (untrackedRawCopied + stats.size > MAX_WORKTREE_COPIED_BYTES) {
+        if (untrackedRawCopied + stats.size > MAX_COPIED_BYTES) {
             untrackedSkippedCount++;
             continue;
         }
@@ -1906,23 +1903,11 @@ export async function estimateWorktreeBytes(
         untrackedBytes += alignToBlock(stats.size, allocUnit);
     }
 
-    if (untrackedTruncated && untrackedRawCopied < MAX_WORKTREE_COPIED_BYTES) {
-        // Conservatively account for the remaining copy cap when untracked listing was truncated.
-        untrackedBytes += MAX_WORKTREE_COPIED_BYTES - untrackedRawCopied;
+    if (signal?.aborted) {
+        throw new Error("Worktree capacity estimate was aborted.");
     }
 
-    const truncated =
-        tracked.truncated || modifiedTruncated || untrackedTruncated || includeEst.truncated;
-    const estimatedBytes = tracked.trackedBytes + modifiedBytes + untrackedBytes + includeEst.bytes;
-    const caveats: string[] = [
-        "Estimate covers checked-out files and copied changes; later builds, dependencies (such as node_modules), Git LFS filters, and other processes need additional space.",
-    ];
-
-    if (tracked.truncated) {
-        caveats.push(
-            `Repository exceeds ${maxTrackedFiles.toLocaleString("en-US")} tracked files; checkout size is a lower-bound estimate.`,
-        );
-    }
+    const estimatedBytes = tracked.trackedBytes + modifiedBytes + untrackedBytes + includeBytes;
 
     return {
         estimatedBytes,
@@ -1930,19 +1915,17 @@ export async function estimateWorktreeBytes(
             trackedBytes: tracked.trackedBytes,
             modifiedBytes,
             untrackedBytes,
-            includeBytes: includeEst.bytes,
+            includeBytes,
         },
         trackedFiles: tracked.trackedFiles,
         untrackedSkippedCount,
-        truncated,
-        caveats,
+        caveats: [
+            "Estimate covers checked-out files and copied changes; later builds, dependencies (such as node_modules), Git LFS filters, and other processes need additional space.",
+        ],
     };
 }
 
-/**
- * Unified, strictly read-only worktree placement and capacity preview.
- * Safe for UI preflight and server-side creation checks; mutates neither disk nor config.
- */
+/** Unified, strictly read-only worktree placement and capacity preview (never mutates disk or config). */
 export async function previewWorktreePlacement(
     input: PreviewWorktreeInput,
 ): Promise<WorktreePlacementPreview> {
@@ -1966,6 +1949,7 @@ export async function previewWorktreePlacement(
         project: resolved.project,
         overrideDir: input.overrideDir,
         registry: input.registry,
+        allowCreateExternalRoot: input.allowCreateExternalRoot,
         fsOps: input.fsOps,
     });
 
@@ -1979,6 +1963,15 @@ export async function previewWorktreePlacement(
         };
     }
 
+    const placement = {
+        mode: selection.mode,
+        rootPath: selection.rootPath,
+        exists: selection.exists,
+        volumeKey: selection.volume.volumeKey,
+        sameVolumeAsProject: selection.sameVolumeAsProject,
+        projectRoot: resolved.project.mainCheckout,
+    };
+
     let estimate: WorktreeSizeEstimate;
 
     try {
@@ -1990,14 +1983,7 @@ export async function previewWorktreePlacement(
         return {
             ok: false,
             status: "blocked",
-            placement: {
-                mode: selection.mode,
-                rootPath: selection.rootPath,
-                exists: selection.exists,
-                volumeKey: selection.volume.volumeKey,
-                sameVolumeAsProject: selection.sameVolumeAsProject,
-                projectRoot: resolved.project.mainCheckout,
-            },
+            placement,
             code: "estimate-failed",
             reason: `Could not estimate worktree size safely: ${describe(error)}`,
             guidance: defaultGuidance(),
@@ -2011,18 +1997,6 @@ export async function previewWorktreePlacement(
     const requiredBytes = estimate.estimatedBytes + headroomBytes;
     const remainingAfterBytes = effectiveAvailableBytes - estimate.estimatedBytes;
     const adequate = effectiveAvailableBytes >= requiredBytes;
-    const lowSpaceWarning =
-        adequate &&
-        remainingAfterBytes < Math.max(LOW_SPACE_WARNING_FLOOR_BYTES, estimate.estimatedBytes);
-
-    const placement = {
-        mode: selection.mode,
-        rootPath: selection.rootPath,
-        exists: selection.exists,
-        volumeKey: selection.volume.volumeKey,
-        sameVolumeAsProject: selection.sameVolumeAsProject,
-        projectRoot: resolved.project.mainCheckout,
-    };
     const space = {
         availableBytes,
         effectiveAvailableBytes,
@@ -2031,10 +2005,11 @@ export async function previewWorktreePlacement(
         headroomBytes,
         requiredBytes,
         remainingAfterBytes,
-        lowSpaceWarning,
+        lowSpaceWarning:
+            adequate &&
+            remainingAfterBytes < Math.max(LOW_SPACE_WARNING_FLOOR_BYTES, estimate.estimatedBytes),
         breakdown: estimate.breakdown,
         trackedFiles: estimate.trackedFiles,
-        truncated: estimate.truncated,
         caveats: estimate.caveats,
     };
 
@@ -2055,10 +2030,5 @@ export async function previewWorktreePlacement(
         };
     }
 
-    return {
-        ok: true,
-        status: "ready",
-        placement,
-        space,
-    };
+    return { ok: true, status: "ready", placement, space };
 }

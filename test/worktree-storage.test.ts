@@ -665,6 +665,226 @@ test("low-space preflight, tight-space warning, unverified volume, and concurren
     retry.release();
 });
 
+test("Stage 1 safety fixes: separate-git-dir, sibling forks under override, missing/EIO registered root, win32/UNC, BAD blob, abort, and non-owner guard", async (t) => {
+    const sandbox = makeTempDir(t, tmpdir(), "pp-wt-s1fix-");
+    const dataDir = join(sandbox, "data");
+    const dataWorktrees = join(dataDir, "worktrees");
+
+    mkdirSync(dataWorktrees, { recursive: true });
+
+    // 1. --separate-git-dir: main checkout on dev 92, metadata + profile on dev 57 -> selects project volume 92.
+    const metaDir = join(sandbox, "meta.git");
+    const projParent = join(sandbox, "proj92");
+    const sepRepo = join(projParent, "repo");
+
+    mkdirSync(sepRepo, { recursive: true });
+    gitIn(sepRepo, "init", "-q", `--separate-git-dir=${metaDir}`);
+    gitIn(sepRepo, "config", "core.autocrlf", "false");
+    gitIn(sepRepo, "config", "user.email", "test@example.com");
+    gitIn(sepRepo, "config", "user.name", "Tester");
+    writeFileSync(join(sepRepo, "a.txt"), "hello\n");
+    gitIn(sepRepo, "add", "-A");
+    gitIn(sepRepo, "commit", "-qm", "init");
+
+    const origLstat = (target: string) => lstatSync(target, { bigint: true, throwIfNoEntry: false });
+    const sepDevFs: WorktreeStorageFsOps = {
+        lstatSync: (target) => {
+            const st = origLstat(target);
+
+            if (st === undefined) {
+                return undefined;
+            }
+
+            const dev = target.startsWith(projParent) ? 92n : 57n;
+
+            return Object.assign(Object.create(Object.getPrototypeOf(st)), st, { dev });
+        },
+        statfsSync: () => ({ bsize: 4096n, bavail: 500_000n, blocks: 1_000_000n }),
+    };
+    const sepPreview = await previewWorktreePlacement({ cwd: sepRepo, dataDir, fsOps: sepDevFs });
+
+    assert.equal(sepPreview.ok, true);
+    assert.equal(sepPreview.placement?.mode, "project-volume");
+    assert.equal(sepPreview.placement?.volumeKey, "dev:92");
+    assert.equal(sepPreview.placement?.projectRoot, sepRepo);
+
+    // Non-owner cannot initialize a brand-new external root.
+    const nonOwner = await previewWorktreePlacement({
+        cwd: sepRepo,
+        dataDir,
+        allowCreateExternalRoot: false,
+        fsOps: sepDevFs,
+    });
+
+    assert.equal(nonOwner.ok, false);
+    assert.equal(nonOwner.code, "owner-required-for-new-root");
+
+    // Linked worktree of a --separate-git-dir repo (where Git lists only metadata dir): fails closed rather than guessing dev 57.
+    const sepLinked = join(sandbox, "sep-linked");
+
+    gitIn(sepRepo, "worktree", "add", "-q", "-b", "pocket/sep-linked", sepLinked, "HEAD");
+    const sepLinkedPreview = await previewWorktreePlacement({
+        cwd: sepLinked,
+        dataDir,
+        fsOps: sepDevFs,
+    });
+
+    assert.equal(sepLinkedPreview.ok, false);
+    assert.equal(sepLinkedPreview.code, "git-error");
+
+    // 2. Sibling fork from a linked worktree inside a registered override root (and inside same-device data-dir).
+    const normalRepo = initRepo(join(sandbox, "normal-repo"));
+    const overrideParent = join(sandbox, "ovr");
+    const overrideRoot = join(overrideParent, externalWorktreeRootName(dataDir));
+
+    mkdirSync(overrideRoot, { recursive: true, mode: 0o700 });
+    const token = randomBytes(32).toString("hex");
+    const ovrMarker = {
+        version: 1,
+        profileId: profileTagForDataDir(dataDir),
+        dataPath: dataDir,
+        token,
+        kind: "override" as const,
+        createdAt: Date.now(),
+    };
+
+    writeFileSync(join(overrideRoot, WORKTREE_ROOT_MARKER), JSON.stringify(ovrMarker), {
+        mode: 0o600,
+    });
+    const ovrStat = origLstat(overrideRoot)!;
+    const ovrRecord: ManagedWorktreeRootRecord = {
+        path: overrideRoot,
+        rootId: `${ovrStat.dev}:${ovrStat.ino}:${ovrStat.birthtimeNs}`,
+        token,
+        kind: "override",
+        createdAt: ovrMarker.createdAt,
+    };
+    const ovrRegistry: WorktreeRootRegistry = {
+        version: 1,
+        profileId: ovrMarker.profileId,
+        roots: [ovrRecord],
+    };
+    const childWt = join(overrideRoot, "wt-1");
+
+    gitIn(normalRepo, "worktree", "add", "-q", "-b", "pocket/wt-1", childWt, "HEAD");
+    const childPreview = await previewWorktreePlacement({
+        cwd: childWt,
+        dataDir,
+        overrideDir: overrideParent,
+        registry: ovrRegistry,
+    });
+
+    assert.equal(childPreview.ok, true);
+    assert.equal(childPreview.placement?.mode, "override");
+    assert.equal(childPreview.placement?.rootPath, overrideRoot);
+
+    // Same-device legacy <dataDir>/worktrees sibling fork stays mode: "data-dir".
+    const legacyChild = join(dataWorktrees, "wt-legacy-same");
+
+    gitIn(normalRepo, "worktree", "add", "-q", "-b", "pocket/wt-legacy-same", legacyChild, "HEAD");
+    const sameLegacyPreview = await previewWorktreePlacement({ cwd: legacyChild, dataDir });
+
+    assert.equal(sameLegacyPreview.ok, true);
+    assert.equal(sameLegacyPreview.placement?.mode, "data-dir");
+    assert.equal(sameLegacyPreview.placement?.rootPath, dataWorktrees);
+
+    // 3. Registered-but-missing root blocks (never returns ready), and EIO returns blocked (never throws).
+    const missingRegPreview = await previewWorktreePlacement({
+        cwd: sepRepo,
+        dataDir,
+        overrideDir: overrideParent,
+        registry: ovrRegistry,
+        fsOps: {
+            lstatSync: (target) => (target === overrideRoot ? undefined : origLstat(target)),
+        },
+    });
+
+    assert.equal(missingRegPreview.ok, false);
+    assert.equal(missingRegPreview.code, "untrusted-existing-root");
+
+    const eioPreview = await previewWorktreePlacement({
+        cwd: sepRepo,
+        dataDir,
+        overrideDir: overrideParent,
+        registry: ovrRegistry,
+        fsOps: {
+            lstatSync: (target) => {
+                if (target === overrideRoot) {
+                    throw Object.assign(new Error("EIO"), { code: "EIO" });
+                }
+
+                return origLstat(target);
+            },
+        },
+    });
+
+    assert.equal(eioPreview.ok, false);
+    assert.equal(eioPreview.status, "blocked");
+
+    // 4. Impossible bavail > blocks rejected; win32 //server/share UNC rejected; equal serials C: vs D: distinct.
+    assert.equal(
+        readVolumeInfo(dataDir, {
+            statfsSync: () => ({ bsize: 4096n, bavail: (1n << 64n) - 1n, blocks: 524_288n }),
+        }),
+        undefined,
+    );
+    const winUnc = selectWorktreeRoot({
+        dataDir: "C:\\data",
+        project: {
+            mainCheckout: "D:\\repo",
+            sourceTop: "D:\\repo",
+            commonDir: "D:\\repo\\.git",
+            isLinkedWorktree: false,
+        },
+        overrideDir: "//server/share",
+        fsOps: {
+            platform: "win32",
+            realpathSync: (p) => p,
+            lstatSync: () => origLstat(dataDir),
+            statfsSync: () => ({ bsize: 4096n, bavail: 500_000n, blocks: 1_000_000n }),
+        },
+    });
+
+    assert.equal(winUnc.ok, false);
+    assert.equal(winUnc.code, "override-invalid");
+
+    const winVolC = readVolumeInfo("C:\\data\\worktrees", {
+        platform: "win32",
+        lstatSync: () => origLstat(dataDir),
+        statfsSync: () => ({ bsize: 4096n, bavail: 500_000n, blocks: 1_000_000n }),
+    });
+    const winVolD = readVolumeInfo("D:\\repo", {
+        platform: "win32",
+        lstatSync: () => origLstat(dataDir),
+        statfsSync: () => ({ bsize: 4096n, bavail: 500_000n, blocks: 1_000_000n }),
+    });
+
+    assert.ok(winVolC !== undefined && winVolD !== undefined);
+    assert.notEqual(winVolC.volumeKey, winVolD.volumeKey);
+
+    // 5. Pre-aborted signal and maxTrackedFiles cap both fail closed (no TDZ error, no lower-bound ready).
+    const aborted = new AbortController();
+
+    aborted.abort();
+    const abortedPreview = await previewWorktreePlacement({
+        cwd: sepRepo,
+        dataDir,
+        estimateOptions: { signal: aborted.signal },
+    });
+
+    assert.equal(abortedPreview.ok, false);
+    assert.equal(abortedPreview.status, "blocked");
+
+    const cappedPreview = await previewWorktreePlacement({
+        cwd: sepRepo,
+        dataDir,
+        estimateOptions: { maxTrackedFiles: 0 },
+    });
+
+    assert.equal(cappedPreview.ok, false);
+    assert.equal(cappedPreview.code, "estimate-failed");
+});
+
 test("remote workspaces, non-git folders, and repos without commits return explicit non-ready statuses", async (t) => {
     const sandbox = makeTempDir(t, tmpdir(), "pp-wt-edge-");
     const dataDir = join(sandbox, "data");

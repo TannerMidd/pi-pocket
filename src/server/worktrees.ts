@@ -33,9 +33,9 @@ export type Worktree = {
 };
 
 /** How many bytes of new files a new worktree gets, all together; any file that would go past it is left out. */
-const MAX_COPIED_BYTES = 50 * 1024 * 1024;
+export const MAX_COPIED_BYTES = 50 * 1024 * 1024;
 /** Maximum size of a repo-root `.worktreeinclude` manifest. */
-const MAX_INCLUDE_BYTES = 64 * 1024;
+export const MAX_INCLUDE_BYTES = 64 * 1024;
 /** Maximum parallel `git worktree add` commands per repository. */
 const MAX_CONCURRENT_WORKTREE_ADDS = 8;
 
