@@ -5,10 +5,10 @@ In this tutorial, you write a drop-in extension. It gives Pi a tool that counts 
 ## Before you start
 
 - You must be the owner of the Pi Pocket. Only the owner can turn on an extension.
-- You must have Pi Pocket 0.14.0 or later.
+- You must have Pi Pocket 0.28.0 or later. This example uses [API version 2](reference/api-versions.md#the-api-version) and imports `@earendil-works/pi-schema`, which Pi Pocket includes from 0.28.0.
 - You must be able to write a file on the machine where Pi Pocket runs. You can also ask Pi to write the file for you.
 
-Drop-ins go in the drop-in folder: `~/.pi-pocket/extensions/`, or `extensions/` in `PI_POCKET_DIR`. Menu → **Extensions** shows the path at the bottom of the sheet.
+Drop-ins go in the drop-in folder: `~/.pi-pocket/extensions/`, or `extensions/` in `PI_POCKET_DIR`.
 
 ## 1. Write the module
 
@@ -71,10 +71,10 @@ What each part does:
 ## 2. Turn it on
 
 1. Open Menu → **Extensions**.
-2. Find **my-words** in the group **Yours**. It is off: a new drop-in always starts off.
-3. Turn it on, and confirm.
+2. In **Installed**, select **my-words**. A new drop-in starts off.
+3. Choose **Enable extension**, then **Turn on**.
 
-If the module does not load, the sheet shows "failed to load", and the error. Correct the file, and save it. Pi Pocket loads it again a moment after you save.
+If the module does not load, the sheet shows the error. Correct the file, and save it. Pi Pocket loads it again a moment after you save.
 
 ## 3. Ask Pi to use the tool
 

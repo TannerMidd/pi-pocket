@@ -1,0 +1,84 @@
+---
+import Default from "@astrojs/starlight/components/PageTitle.astro";
+
+const { id } = Astro.locals.starlightRoute;
+const base = import.meta.env.BASE_URL.replace(/\/$/, "");
+const links = [
+    ["host", "host"],
+    ["web", "web"],
+    ["pocket", "pocket"],
+    ["command-context", "Commands"],
+    ["types", "Types"],
+    ["api-versions", "Versions"],
+];
+---
+
+{(id === "extensions" || id.startsWith("extensions/")) && (
+    <div class="api" data-pagefind-ignore>
+        <a href={`${base}/extensions/`}>Extension API</a> / Pi Pocket {__POCKET_VERSION__}
+    </div>
+)}
+<Default />
+{(id === "extensions" || id.startsWith("extensions/reference/")) && (
+    <nav aria-label="Extension API reference" data-pagefind-ignore>
+        {links.map(([slug, label]) => (
+            <a
+                href={`${base}/extensions/reference/${slug}/`}
+                aria-current={id === `extensions/reference/${slug}` ? "page" : undefined}
+            >
+                {label}
+            </a>
+        ))}
+    </nav>
+)}
+
+<style>
+    .api {
+        font: var(--sl-text-xs)/var(--leading-base) var(--sl-font-mono);
+        color: var(--sl-color-gray-3);
+    }
+
+    .api a {
+        color: var(--sl-color-text-accent);
+        text-underline-offset: 0.2em;
+    }
+
+    nav {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        margin-top: var(--space-4);
+        padding: var(--space-1);
+        border: var(--size-border) solid var(--sl-color-gray-5);
+        border-radius: var(--radius-r-window);
+        background: var(--sl-color-gray-6);
+        font: var(--weight-medium) var(--sl-text-sm)/1.25 var(--sl-font);
+    }
+
+    nav a {
+        display: grid;
+        place-items: center;
+        min-height: calc(var(--space-12) - var(--space-1));
+        border-radius: var(--radius-r-row);
+        color: var(--sl-color-text);
+        text-decoration: none;
+    }
+
+    nav a:hover,
+    nav a:focus-visible {
+        background: var(--color-hover);
+        color: var(--sl-color-white);
+    }
+
+    nav a[aria-current] {
+        color: var(--sl-color-text-accent);
+        background: var(--color-accent-soft);
+        font-weight: var(--weight-semibold);
+        box-shadow: inset 0 0 0 var(--size-border) var(--color-accent-line);
+    }
+
+    @media (min-width: 36rem) and (max-width: 49.99rem), (min-width: 56rem) {
+        nav {
+            grid-template-columns: repeat(6, minmax(0, 1fr));
+        }
+    }
+</style>

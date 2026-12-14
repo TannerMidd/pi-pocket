@@ -322,7 +322,7 @@ export function checkLinks() {
 export function repoDocsLoader() {
     const inner = glob({
         base: REPO,
-        pattern: ["docs/**/*.md", "!docs/design/**", ...ROOT_PAGES],
+        pattern: ["docs/**/*.md", ...UNPUBLISHED.map((folder) => `!${folder}**`), ...ROOT_PAGES],
         generateId: ({ entry }) => idOf(entry),
     });
 

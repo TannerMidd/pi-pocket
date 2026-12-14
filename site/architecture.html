@@ -2993,7 +2993,11 @@
                         "aria-label",
                         `${commits.length} commits make ${totals[0]} room updates, ${totals[1]} session list updates, and ${totals[2]} peek tile updates.`,
                     );
-                    if (reduce || !animate) return;
+
+                    if (reduce || !animate) {
+                        return;
+                    }
+
                     cancelAnimationFrame(tlAnim);
                     const marks = [...tlSvg.querySelectorAll(".tc, .tf")];
                     marks.forEach((m) => (m.style.opacity = ".15"));
@@ -3095,7 +3099,10 @@
                         `<b>${a.b}</b><code>${a.id.replace(/</g, "&lt;")}</code>`,
                     );
                     b.addEventListener("click", () => {
-                        if (!a.none && !a.sub) cur = a.who ?? null;
+                        if (!a.none && !a.sub) {
+                            cur = a.who ?? null;
+                        }
+
                         addLog(a.log);
                         if (!a.none) {
                             const cost = a.sub ? 0.09 : 0.05;

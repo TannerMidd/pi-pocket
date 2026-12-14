@@ -3014,9 +3014,16 @@
                                 )
                                 .join("");
                         tape.appendChild(el);
-                        while (tape.children.length > 14) tape.firstChild.remove();
+
+                        while (tape.children.length > 14) {
+                            tape.firstChild.remove();
+                        }
                     };
-                    for (let n = 0; n < 6; n++) add();
+
+                    for (let n = 0; n < 6; n++) {
+                        add();
+                    }
+
                     $("#add-commit").onclick = () => {
                         add();
                         tape.scrollLeft = tape.scrollWidth;
@@ -4826,7 +4833,10 @@
                     function tick() {
                         seq++;
                         clients.forEach((c, i) => {
-                            if (i === 1 && slow.checked && seq % 12) return;
+                            if (i === 1 && slow.checked && seq % 12) {
+                                return;
+                            }
+
                             c.seen = seq;
                         });
                         if (seq >= 120) {
@@ -4838,7 +4848,10 @@
                     }
 
                     $("#w-run").onclick = () => {
-                        if (timer) return pause();
+                        if (timer) {
+                            return pause();
+                        }
+
                         if (seq >= 120) {
                             seq = 0;
                             clients.forEach((c) => (c.joined = c.seen = 0));
@@ -4861,7 +4874,10 @@
                         draw();
                     };
                     slow.onchange = () => {
-                        if (!slow.checked) clients[1].seen = seq;
+                        if (!slow.checked) {
+                            clients[1].seen = seq;
+                        }
+
                         narr = slow.checked
                             ? "The laptop takes longer to draw. Commits during a callback combine into one update."
                             : "The laptop displays the latest view, skipping intermediate frames.";

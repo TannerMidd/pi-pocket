@@ -4,11 +4,15 @@ import Default from "@astrojs/starlight/components/SocialIcons.astro";
 ---
 
 <a class="home" href="/pi-pocket/">Pi Pocket</a>
+<a class="home" href="/pi-pocket/engineering.html">Engineering</a>
 <Default />
 
 <style>
     .home {
-        color: var(--sl-color-text-accent);
+        color: var(--sl-color-text);
+        display: inline-flex;
+        align-items: center;
+        min-height: calc(var(--space-12) - var(--space-1));
         font-size: var(--sl-text-sm);
         text-decoration: none;
         padding: 0.5em;
@@ -16,6 +20,6 @@ import Default from "@astrojs/starlight/components/SocialIcons.astro";
     }
 
     .home:hover {
-        color: var(--sl-color-white);
+        color: var(--sl-color-text-accent);
     }
 </style>

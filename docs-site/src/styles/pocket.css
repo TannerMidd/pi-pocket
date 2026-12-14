@@ -1,8 +1,5 @@
-/*
- * Pi Pocket's look on Starlight, matching the app ("Pocket · C · Bold") and product site (site/style.css):
- * warm near-black neutral planes in dark mode, warm paper in light mode, coral accent for primary actions and
- * active navigation, muted blue for links, Geist for text, JetBrains Mono for code, and crisp sharp corners.
- */
+@import "../../../site/ds/tokens.css";
+
 @font-face {
     font-family: "Pocket Sans";
     src: url("../../../site/fonts/Geist.woff2") format("woff2");
@@ -18,137 +15,215 @@
 }
 
 :root {
-    --sl-font-mono:
-        "Pocket Mono", "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
-    --sl-font: "Pocket Sans", "Geist", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-    --sl-color-accent-low: #3a2520;
-    --sl-color-accent: #eb927b;
-    --sl-color-accent-high: #f6cdc2;
-    --sl-color-white: #f0e9dd;
-    --sl-color-gray-1: #d9cfc0;
-    --sl-color-gray-2: #b8aea0;
-    --sl-color-gray-3: #9b9082;
-    --sl-color-gray-4: #443e37;
-    --sl-color-gray-5: #2c2722;
-    --sl-color-gray-6: #1f1c19;
-    --sl-color-black: #141210;
-    --pocket-link: #7ca3d2;
-    --pocket-on-accent: #1f1c19;
-    --pocket-ok: #a3b58c;
-    --pocket-warn: #d8b46a;
-    --pocket-err: #e06c75;
+    --sl-font-mono: var(--font-mono);
+    --sl-font: var(--font-body);
+    --sl-line-height: var(--leading-base);
+    --sl-color-accent-low: var(--color-bg-page);
+    --sl-color-accent: var(--color-accent-default);
+    --sl-color-accent-high: var(--sl-color-accent);
+    --sl-color-white: var(--color-text-primary);
+    --sl-color-gray-1: var(--color-text-primary);
+    --sl-color-gray-2: var(--color-body);
+    --sl-color-gray-3: color-mix(in srgb, var(--color-text-muted) 60%, var(--color-text-primary));
+    --sl-color-gray-4: var(--color-line-strong);
+    --sl-color-gray-5: var(--color-border-default);
+    --sl-color-gray-6: var(--color-bg-page);
+    --sl-color-black: var(--color-desk);
+    --sl-color-hairline: var(--color-border-default);
+    --sl-color-hairline-shade: var(--color-border-default);
+    --sl-text-code-sm: var(--sl-text-sm);
+    --pocket-ok: var(--color-success-default);
+    --pocket-warn: var(--color-warning-default);
+    --pocket-err: var(--color-danger-default);
 }
 
-/* Light: Pocket neutral light on warm paper, 4.5:1+ contrast across every surface. */
+/* The light palette supplies fills. Darken the same colors for text on paper. */
 :root[data-theme="light"] {
-    --sl-color-accent-low: #f4ddd7;
-    --sl-color-accent: #a44430;
-    --sl-color-accent-high: #522015;
-    --sl-color-white: #28231f;
-    --sl-color-gray-1: #413a33;
-    --sl-color-gray-2: #584f45;
-    --sl-color-gray-3: #6f6557;
-    --sl-color-gray-4: #c6beb2;
-    --sl-color-gray-5: #e1dad0;
-    --sl-color-gray-6: #f5f1ea;
-    --sl-color-gray-7: #fbf8f3;
-    --sl-color-black: #ffffff;
-    --pocket-link: #4a78ad;
-    --pocket-on-accent: #fbf8f3;
-    --pocket-ok: #5f7d44;
-    --pocket-warn: #9c7425;
-    --pocket-err: #b84a45;
+    --sl-color-accent-low: var(--color-accent-soft);
+    --sl-color-accent: color-mix(in srgb, var(--color-blue-400) 55%, var(--color-desk));
+    --sl-color-gray-1: var(--color-gray-900-2);
+    --sl-color-gray-2: var(--color-line-strong);
+    --sl-color-gray-4: var(--color-text-faint);
+    --sl-color-gray-6: var(--color-bg-surface);
+    --sl-color-gray-7: var(--color-bg-surface);
+    --sl-color-black: var(--color-bg-page);
+    --pocket-ok: color-mix(in srgb, var(--color-success-default) 52%, var(--color-desk));
+    --pocket-warn: color-mix(in srgb, var(--color-warning-default) 52%, var(--color-desk));
+    --pocket-err: color-mix(in srgb, var(--color-danger-default) 58%, var(--color-desk));
 }
 
 .site-title,
 h1#_top,
 .sl-markdown-content :is(h1, h2, h3) {
-    font-weight: 600;
-    letter-spacing: -0.02em;
+    font-weight: var(--weight-semibold);
+    letter-spacing: -0.025em;
+}
+
+.site-title {
+    color: var(--sl-color-white);
+    gap: var(--space-2);
+    font-size: var(--text-3xl);
+}
+
+.site-title img {
+    border-radius: var(--radius-r-window);
 }
 
 h1#_top {
-    letter-spacing: -0.035em;
+    letter-spacing: -0.045em;
 }
 
-/* Muted blue for prose links, coral for primary actions and active navigation. */
-.sl-markdown-content a:not(.sl-link-button):not(.sl-link-card a) {
-    color: var(--pocket-link);
+.sl-markdown-content a:not(.sl-link-button, .sl-link-card a) {
+    text-underline-offset: 0.2em;
+    text-decoration-color: var(--color-accent-line);
 }
 
-/* Sharp corners, matching Pocket C · Bold. */
+.sl-markdown-content a:hover {
+    text-decoration-color: currentColor;
+}
+
+.hero {
+    grid-template-columns: 1fr;
+    padding-block: clamp(var(--space-4), 6vw, var(--space-16));
+}
+
+.hero .stack,
+.hero .copy {
+    text-align: start;
+    align-items: flex-start;
+}
+
+.hero .actions {
+    gap: var(--space-3);
+    justify-content: flex-start;
+}
+
 .sl-link-button {
-    border-radius: 6px;
+    min-height: calc(var(--space-12) - var(--space-1));
+    border-radius: var(--radius-r-control);
 }
 
 .sl-link-button.primary {
-    background: var(--sl-color-accent);
-    border-color: var(--sl-color-accent);
-    color: var(--pocket-on-accent);
+    background: var(--color-accent-fill);
+    border-color: var(--color-accent-fill);
+    color: var(--color-text-on-accent);
+    font-weight: var(--weight-semibold);
 }
 
-.card,
+.sl-link-button.primary:hover {
+    background: var(--sl-color-white);
+    border-color: var(--sl-color-white);
+    color: var(--sl-color-black);
+}
+
 .sl-link-card {
-    border-radius: 8px;
+    border-radius: var(--radius-r-card);
+    background: var(--sl-color-gray-6);
+}
+
+.sl-link-card:hover,
+.sl-link-card:focus-within {
+    border-color: var(--sl-color-accent);
+}
+
+.top-level [aria-current="page"] {
+    background: var(--color-accent-soft);
+    color: var(--sl-color-text-accent);
+    border-radius: var(--radius-r-row);
 }
 
 .sl-markdown-content code {
-    border-radius: 4px;
+    border-radius: var(--radius-r-tag);
 }
 
-/* Wide tables scroll inside themselves on a phone, not the page. */
+.sl-markdown-content :is(p, li, h2, h3, h4) code,
+:is(starlight-toc, mobile-starlight-toc) a {
+    overflow-wrap: anywhere;
+}
+
 .sl-markdown-content table {
-    display: block;
-    overflow-x: auto;
     font-size: var(--sl-text-sm);
 }
 
-/* Code in a heading (a reference member) has no box, and breaks at its dots and brackets on a phone. */
+.sl-markdown-content :is(th, td) {
+    overflow-wrap: anywhere;
+}
+
 .sl-markdown-content :is(h2, h3, h4) code {
     background: none;
     padding: 0;
     font-size: inherit;
+    letter-spacing: -0.035em;
 }
 
-/* "Since 0.14.0 · Stable" under a reference member, as two tags. */
+/* A Since line can continue with prose, links and inline code after the two tags. */
 .sl-markdown-content p.member-meta {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 0.5rem;
-    margin-top: 0.25rem;
-    font-size: var(--sl-text-xs);
+    margin-top: var(--space-2);
 }
 
 .sl-markdown-content p.member-meta .tag {
-    border: 1px solid var(--sl-color-gray-4);
-    border-radius: 4px;
-    padding: 0 0.5rem;
-    font-family: var(--sl-font-mono);
-    font-style: normal;
+    display: inline-block;
+    border: var(--size-border) solid var(--sl-color-gray-4);
+    border-radius: var(--radius-r-tag);
+    padding: 0 var(--space-2);
+    font: var(--sl-text-xs)/var(--leading-base) var(--sl-font-mono);
+    white-space: nowrap;
 }
 
-.sl-markdown-content p.member-meta .stable {
-    border-color: var(--pocket-ok);
+.sl-markdown-content .member-meta .tag + .tag {
+    margin-inline-start: var(--space-2);
+    border-color: currentColor;
+}
+
+.member-meta .stable {
     color: var(--pocket-ok);
 }
 
-.sl-markdown-content p.member-meta .experimental {
-    border-color: var(--pocket-warn);
+.member-meta .experimental {
     color: var(--pocket-warn);
 }
 
-.sl-markdown-content p.member-meta .deprecated {
-    border-color: var(--pocket-err);
+.member-meta .deprecated {
     color: var(--pocket-err);
 }
 
 @media (max-width: 50em) {
-    .sl-markdown-content h3 {
-        font-size: var(--sl-text-xl);
+    :root {
+        --sl-menu-button-size: calc(var(--space-12) - var(--space-1));
+        --sl-text-h3: var(--sl-text-xl);
+        --sl-text-h4: var(--sl-text-lg);
     }
 
     .site-title {
         font-size: var(--sl-text-lg);
+    }
+
+    .hero h1 {
+        font-size: var(--sl-text-h1);
+    }
+
+    .sl-menu-button {
+        justify-content: center;
+        align-items: center;
+        box-shadow: none;
+        background-color: transparent;
+        color: var(--sl-color-white);
+    }
+
+    .sl-menu-button:has(~ :popover-open) {
+        background-color: var(--color-accent-soft);
+    }
+
+    .top-level :is(a, summary),
+    mobile-starlight-toc a,
+    site-search button[data-open-modal] {
+        min-height: var(--sl-menu-button-size);
+        align-items: center;
+        align-content: center;
+    }
+
+    site-search button[data-open-modal] {
+        min-width: var(--sl-menu-button-size);
+        justify-content: center;
     }
 }
