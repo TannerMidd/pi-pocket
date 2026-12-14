@@ -291,11 +291,11 @@ function Matches({ query, root, onPick }) {
     const found = suggestFiles(query);
 
     if (found.loading && found.items.length === 0) {
-        return html`<p class="muted small ft-note">Listing the folder…</p>`;
+        return html`<p class="muted small ft-note" role="status">Listing the folder…</p>`;
     }
 
     if (found.items.length === 0) {
-        return html`<p class="muted small ft-note">No file matches “${query}”.</p>`;
+        return html`<p class="muted small ft-note" role="status">No matching files.</p>`;
     }
 
     return html`<div class="ft-matches" role="listbox">
@@ -389,6 +389,8 @@ function FilesTab({ changes, covering }) {
     const [expanded, setExpanded] = useState(() => readExpanded(id));
     const [selected, setSelectedState] = useState(() => readOpen(id));
     const [query, setQuery] = useState("");
+    const treeScroll = useRef(0);
+    const revealTimer = useRef(0);
     const [version, setVersion] = useState(0);
     // Another branch has other files: the tree and the open file are read again when it changes.
     const head = JSON.stringify(view.branch);
@@ -418,9 +420,21 @@ function FilesTab({ changes, covering }) {
             return next;
         });
 
+    // A short result must not erase the tree's position. A pick can then reveal its own row.
+    useLayoutEffect(() => {
+        const tree = ref.current?.querySelector(".ft-tree");
+
+        if (tree) {
+            tree.scrollTop = query ? 0 : treeScroll.current;
+        }
+    }, [query]);
+    useEffect(() => () => clearTimeout(revealTimer.current), []);
+
     /** Scroll the tree to a path's row, once its folder has loaded, while the tile is open. */
     const scrollToRow = (path, tries = 12) => {
-        if (!ref.current) {
+        clearTimeout(revealTimer.current);
+
+        if (!ref.current || store.state.filesTab !== "files") {
             return;
         }
 
@@ -429,7 +443,7 @@ function FilesTab({ changes, covering }) {
         if (row) {
             row.scrollIntoView({ block: "nearest" });
         } else if (tries > 0) {
-            setTimeout(() => scrollToRow(path, tries - 1), 100);
+            revealTimer.current = setTimeout(() => scrollToRow(path, tries - 1), 100);
         }
     };
 
@@ -580,13 +594,14 @@ function FilesTab({ changes, covering }) {
     };
 
     // Where the file covers the tree, back goes back to the tree; the file slides away over it (kept a moment after).
-    useBack(covering && Boolean(selected) && width > 0 && !side, closeFile);
+    const active = store.state.filesTab === "files";
+
+    useBack(active && covering && Boolean(selected) && width > 0 && !side, closeFile);
     const [kept] = usePresence(selected, 240);
     const shown = selected ?? (side ? null : kept);
-    const covered = !side && Boolean(selected);
+    const covered = active && !side && Boolean(selected);
     const name = shown?.path.split("/").pop();
     const coveredNow = useRef(covered);
-    const dock = panelsBeside() && !matchMedia("(pointer: coarse)").matches;
 
     coveredNow.current = covered;
     // Wait for the measured width: a restored file can hide the tree and make its field inert.
@@ -675,12 +690,12 @@ function FilesTab({ changes, covering }) {
         const parent = display?.slice(0, display.lastIndexOf("/") + 1);
         const dot = name.lastIndexOf(".");
         const label =
-            dock && dot > 0
-                ? html`<span>${name.slice(0, dot)}</span><span>${name.slice(dot)}</span>`
+            dot > 0
+                ? html`<span>${treeLabel(name.slice(0, dot))}</span><span>${name.slice(dot)}</span>`
                 : name;
 
         // A header: `notices.js` keeps notices clear of it.
-        return html`<header class=${`ft-view-head ${controls ? "docked" : ""}`}>
+        return html`<header class="ft-view-head">
             ${
                 !side &&
                 html`<button
@@ -694,13 +709,10 @@ function FilesTab({ changes, covering }) {
             }
             <div class="ft-title" title=${shown.path}>
                 <strong class="ft-view-name">${label}</strong>
-                ${
-                    controls &&
-                    html`<div class="ft-info">
-                        ${parent && html`<span class="ft-folder"><bdi>${parent}</bdi></span>`}
-                        ${details && html`<span>${parent ? " · " : ""}${details}</span>`}
-                    </div>`
-                }
+                <div class="ft-info">
+                    ${parent && html`<span class="ft-folder"><bdi>${parent}</bdi></span>`}
+                    ${details && html`<span>${parent ? " · " : ""}${details}</span>`}
+                </div>
             </div>
             ${
                 side &&
@@ -720,7 +732,7 @@ function FilesTab({ changes, covering }) {
                     <${Icon} name="close" size=${16} />
                 </button>`
             }
-            ${controls && html`<div class="file-tools">${controls}</div>`}
+            <div class="file-tools">${controls}</div>
         </header>`;
     };
 
@@ -737,7 +749,14 @@ function FilesTab({ changes, covering }) {
                     aria-label="Go to file"
                     placeholder="Go to file"
                     value=${query}
-                    onInput=${(event) => setQuery(event.currentTarget.value)}
+                    onInput=${(event) => {
+                        if (!query) {
+                            clearTimeout(revealTimer.current);
+                            treeScroll.current = ref.current.querySelector(".ft-tree").scrollTop;
+                        }
+
+                        setQuery(event.currentTarget.value);
+                    }}
                     onKeyDown=${(event) => {
                         if (event.key === "Escape" && query !== "") {
                             event.stopPropagation();
@@ -820,7 +839,6 @@ function FilesTab({ changes, covering }) {
                       <${FileView}
                           key=${`${shown.path}:${shown.line ?? ""}:${head}`}
                           header=${bar}
-                          inlineTools=${dock}
                           path=${shown.path}
                           line=${shown.line}
                           refresh=${shown.n}
