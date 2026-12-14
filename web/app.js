@@ -603,6 +603,7 @@ function Notices() {
         return null;
     }
 
+    const stacked = !leaving && notices.length > 1;
     const items = [
         ...(activeSwap ? [{ notice: activeSwap.leaving, replacing: true }] : []),
         ...(leaving ? [front] : notices).map((notice) => ({ notice, replacing: false })),
@@ -612,7 +613,7 @@ function Notices() {
         ref=${ref}
         class="notices"
         data-waiting=${!visible || undefined}
-        data-stacked=${(!leaving && notices.length > 1) || undefined}
+        data-stacked=${stacked || undefined}
         data-part="notices"
         role="status"
         aria-live="polite"
@@ -632,6 +633,7 @@ function Notices() {
                     replacing=${replacing}
                 />`,
         )}
+        ${stacked && html`<span class="notice-stack" aria-hidden="true"></span>`}
     </div>`;
 }
 
