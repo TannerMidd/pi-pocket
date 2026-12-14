@@ -927,7 +927,7 @@ export default function setup(pocket) {
                                                 ${entry.branch}
                                             </span>
                                             <span class="muted small">
-                                                ${`${entry.repoPath} · ${entry.commit} · Commit: ${formatAge(entry.lastCommitAt)} · ${entry.state === "active-worktree" ? "Checked out" : entry.state === "retained" ? "Retained" : "Unmatched"}`}
+                                                ${`${entry.repoPath} · ${entry.commit} · Commit: ${formatAge(entry.lastCommitAt)} · ${entry.state === "active-worktree" ? "Checked out" : entry.state === "retained" ? "Retained" : "Checkout status unknown"}`}
                                             </span>
                                             <span class="muted small">
                                                 ${branchOwnershipLabel(entry.ownership)}

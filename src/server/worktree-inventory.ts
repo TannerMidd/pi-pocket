@@ -1833,7 +1833,7 @@ export async function scanWorktreeInventory(
     }
 
     const liveBranchCount = branches.filter((b) => b.state === "active-worktree").length;
-    const leftoverBranchCount = branches.length - liveBranchCount;
+    const leftoverBranchCount = branches.filter((b) => b.state === "retained").length;
 
     return {
         scannedAt,
