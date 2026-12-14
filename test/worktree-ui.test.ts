@@ -23,6 +23,7 @@ const real = {
 
 const dataDir = join(root, "wt-ui-data");
 const repo = join(root, "wt-ui-repo");
+const repoB = join(root, "wt-ui-repo-b");
 const overrideDir = join(root, "wt-ui-override");
 
 let fakeAvailableBytes: number | null = null;
@@ -87,6 +88,7 @@ before(async () => {
     }
 
     initWorktreeRepo(repo, { "index.ts": "export const ok = 1;\n" });
+    initWorktreeRepo(repoB, { "a.ts": "1\n", "b.ts": "2\n", "c.ts": "3\n" });
     mkdirSync(overrideDir, { recursive: true });
 
     const fsOps: WorktreeStorageFsOps = {
@@ -149,6 +151,12 @@ test(
     "owner Worktrees switches, non-owner isolation, placement preview, no silent fallback, and released-worker notice",
     real,
     async () => {
+        const waitStore = (page: BrowserPage, expr: string, what: string) =>
+            waitInPage(
+                page,
+                `const { store } = await import("/store.js"); return JSON.stringify(${expr});`,
+                what,
+            );
         const hasSettingsButton = (page: BrowserPage, label: string) =>
             inPage<boolean>(
                 page,
@@ -180,27 +188,47 @@ test(
         );
         assert.equal(app.config.worktreeAutoCleanup.enabled, false);
 
-        await waitInPage(
-            guestPage,
-            `const { store } = await import("/store.js"); return JSON.stringify(store.state.server?.worktreesEnabled === false);`,
-            "guest received live hello broadcast",
-        );
+        await waitStore(guestPage, "store.state.server?.worktreesEnabled === false", "guest off");
 
         await openSheetIn(guestPage, { type: "menu", section: "settings" });
         await waitForSelector(guestPage, ".nav-menu", "guest settings menu");
         assert.equal(await hasSettingsButton(guestPage, "Worktrees"), false);
 
+        await ownerPage.evaluate(
+            `window.__f = window.fetch.bind(window); window.fetch = async (u, o) => { const r = await window.__f(u, o); if (String(u).endsWith("/api/settings") && o?.method === "POST") { await new Promise((go) => { window.__rel = go; }); } return r; };`,
+        );
         await click(ownerPage, '[aria-label="Allow new worktrees"]');
         await until(() => app.config.worktreesEnabled === true, "worktreesEnabled restored");
+        await waitStore(ownerPage, "store.state.server?.worktreesEnabled && !!window.__rel", "ack");
+        await app.setWorktreesEnabled(owner(app), false);
+        await waitStore(ownerPage, "store.state.server?.worktreesEnabled === false", "live off");
+        const acked = await inPage<boolean>(
+            ownerPage,
+            `const { api, store } = await import("/store.js"); window.__rel(); await new Promise((r) => setTimeout(r, 80)); window.fetch = window.__f; await api("folder-favorites", { path: ${JSON.stringify(realpathSync.native(repoB))}, starred: true }); return JSON.stringify(store.state.server?.worktreesEnabled);`,
+        );
+
+        assert.equal(acked, false);
+        await app.setWorktreesEnabled(owner(app), true);
+        await waitStore(
+            ownerPage,
+            "store.state.server?.worktreesEnabled && store.state.folderFavorites.length === 1",
+            "live on and favorite",
+        );
 
         await openSheetIn(ownerPage, { type: "cwd", mode: "new" });
         await waitForSelector(ownerPage, ".folder-sheet", "owner folder picker");
-        await click(ownerPage, '.fp-options input[type="checkbox"]');
+        const beforeShortcut = app.sessions().length;
+
+        await ownerPage.evaluate(
+            `document.querySelector('.fp-options input[type="checkbox"]').click(); await Promise.resolve(); await Promise.resolve(); window.dispatchEvent(new KeyboardEvent("keydown", { key: "1", code: "Digit1", ctrlKey: true, bubbles: true, cancelable: true }));`,
+        );
         await waitForSelector(
             ownerPage,
             '[data-part="worktree-preview"][data-status="ready"]',
             "ready preview",
         );
+        assert.equal(app.sessions().length, beforeShortcut);
+        assert.match(await textOf(ownerPage, ".fp-target .mono"), /wt-ui-repo-b/);
         const readyText = await textOf(ownerPage, '[data-part="worktree-preview"]');
 
         assert.match(readyText, /Override/);
@@ -219,11 +247,7 @@ test(
         assert.deepEqual(await folderOptionState(), { checked: false, openDisabled: false });
 
         await app.setWorktreesEnabled(owner(app), true);
-        await waitInPage(
-            ownerPage,
-            `const { store } = await import("/store.js"); return JSON.stringify(store.state.server?.worktreesEnabled === true);`,
-            "owner received re-enabled hello broadcast",
-        );
+        await waitStore(ownerPage, "store.state.server?.worktreesEnabled === true", "owner on");
         fakeAvailableBytes = 1024;
         await click(ownerPage, '.fp-options input[type="checkbox"]');
         await waitForSelector(
@@ -291,6 +315,12 @@ test(
                 `return JSON.stringify(document.querySelector(".wt-preview-path") !== null)`,
             ),
             false,
+        );
+        await app.commands.configure(created.id, owner(app), { cwd: realpathSync.native(repoB) });
+        await waitInPage(
+            guestPage,
+            `return JSON.stringify((document.querySelector(".wt-preview-metrics")?.getAttribute("title") ?? "").includes("3 tracked files"))`,
+            "message preview refreshed after conversation cwd change",
         );
 
         fakeAvailableBytes = 1024;
