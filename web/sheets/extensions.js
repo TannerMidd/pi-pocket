@@ -168,7 +168,7 @@ export function ExtensionsContent({
                 !event.isComposing &&
                 event.keyCode !== 229 &&
                 !event.defaultPrevented &&
-                !sheet.querySelector('[role="alertdialog"], .ext-dialog')
+                !sheet.querySelector(':is([role="alertdialog"], .ext-dialog):not([inert] *)')
             ) {
                 event.preventDefault();
                 event.stopPropagation();
