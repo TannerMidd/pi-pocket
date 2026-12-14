@@ -1317,8 +1317,14 @@ function SessionRow({
     const [pressing, setPressing] = useState(false);
     const title = session.title ?? "New session";
     const draftId = useId();
-    const name = html`<${DraftLabel} session=${session} labelId=${draftId} />${withMark(title, needle)}`;
     const path = shortPath(session.cwd, home);
+    const project =
+        !folders && !details && !hit && !crumb && path && slot !== "needs"
+            ? nameOf(path)
+            : undefined;
+    const markedTitle = withMark(title, needle);
+    const subject = project ? html`<span class="session-name">${markedTitle}</span>` : markedTitle;
+    const name = html`<${DraftLabel} session=${session} labelId=${draftId} />${subject}`;
     const where = [
         session.worktree ? `${path} ⎇ ${session.worktree.branch}` : path,
         session.model,
@@ -1424,6 +1430,7 @@ function SessionRow({
             </span>
             <span
                 class=${`session-title ${hit || details ? "with-hit" : ""} ${details ? "with-context" : ""} ${crumb ? "with-crumb" : ""}`}
+                data-project=${project}
             >
                 ${
                     hit || details
@@ -4266,7 +4273,7 @@ function RailEdge({ rail, mobile, at }) {
     return html`<span
         class=${`rail-edge ${box.instant ? "instant" : ""}`}
         aria-hidden="true"
-        style=${`--center:${box.at + box.size / 2}px`}
+        style=${`--center:${box.at + box.size / 2}px;--place-length:${box.size}px`}
     ></span>`;
 }
 
@@ -4385,7 +4392,7 @@ function Rail({ folded = false, mobile = false }) {
         <${RailEdge}
             rail=${rail}
             mobile=${mobile}
-            at=${`${active}:${folded}:${showAssistant}:${sessions.length}:${canStart}`}
+            at=${`${active}:${folded}:${showAssistant}:${sessions.length}:${canStart}:${prefs().density}`}
         />
         ${
             !mobile &&

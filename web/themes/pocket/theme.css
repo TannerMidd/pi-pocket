@@ -249,21 +249,34 @@
 
 /* ───────────────────────────── The rail and the session list ───────────────────────────── */
 
+@media (min-width: 960px) {
+    :root[data-tiling="on"] .layout {
+        --gap-out: 8px;
+        --window-border: color-mix(in srgb, var(--body) 6%, transparent);
+        --window-ring: 0 6px 24px -14px var(--sh);
+    }
+
+    :root[data-tiling="on"] .layout > .window {
+        border-radius: 16px;
+    }
+
+    :root[data-tiling="on"] .window:has(:focus-visible) {
+        --window-ring: 0 0 0 2px var(--focus-soft);
+    }
+}
+
 /* The rail is the darkest plane: its quiet text is measured against it. */
 .places-rail {
     --muted: color-mix(in oklab, var(--body) min(100%, var(--mute) + 8%), var(--desk));
-    background: color-mix(in oklab, var(--panel) 65%, var(--desk));
+    background: color-mix(in oklab, var(--panel) 36%, var(--desk));
     border-right: 0;
 }
 
-/* Only the side rail is spaced and sized here. The bar along the bottom of a phone keeps the app's own padding, which
-   clears a notch and the home bar, and its 44px buttons. */
 .places-rail.desktop-rail {
     --rail-gutter: 4px;
-    --rail-place-height: 52px;
-    gap: 10px;
-    padding-top: calc(env(safe-area-inset-top) + 7px);
-    box-shadow: inset -1px 0 var(--hair);
+    --rail-place-height: 56px;
+    gap: calc(12px * var(--space-y));
+    padding-top: calc(env(safe-area-inset-top) + 10px);
 }
 
 /* A short folded rail needs room for the numbered sessions as well as Account. */
@@ -289,14 +302,17 @@
 }
 
 .rail-brand > span {
-    width: 34px;
-    height: 34px;
-    border-radius: var(--r-window);
-    background: var(--accent-soft);
+    width: 38px;
+    height: 38px;
+    border-radius: 13px;
+    background: var(--accent-fill);
+    color: var(--accent-ink);
+    box-shadow: inset 0 1px 0 var(--lip);
+    font-weight: 700;
 }
 
 .rail-brand:is(:hover, :focus-visible) > span {
-    background: var(--row-on);
+    background: var(--accent-fill-hover);
 }
 
 .places-rail.desktop-rail .rail-place {
@@ -306,13 +322,13 @@
 }
 
 .places-rail .rail-place > .icon {
-    width: 21px;
-    height: 21px;
+    width: 22px;
+    height: 22px;
 }
 
 .places-rail .rail-place {
     gap: 3px;
-    border-radius: var(--r-card);
+    border-radius: 13px;
     font-weight: 500;
     transition:
         background-color var(--t-hover) var(--ease-out),
@@ -324,10 +340,61 @@
     transition: none;
 }
 
-/* The place you are in: its button lifts a plane and a 3px edge stands at the rail's edge. */
-.places-rail .rail-place.on {
-    background: var(--row-on);
+/* The same measured surface travels between destinations on both axes. */
+.places-rail .rail-edge {
+    background: color-mix(in oklab, var(--accent) 15%, var(--panel));
+    border-radius: 13px;
+}
+
+.desktop-rail .rail-edge {
+    left: var(--rail-gutter);
+    width: calc(100% - 2 * var(--rail-gutter));
+    height: var(--place-length);
+}
+
+.places-rail > .rail-place.on {
+    background: transparent;
     color: var(--text);
+}
+
+@media (max-width: 959px) {
+    .places-rail.mobile-rail {
+        --bar-pad: 5px;
+        --bar-bottom: max(var(--bar-pad), env(safe-area-inset-bottom));
+        padding: var(--bar-pad) calc(6px + var(--inset-r)) var(--bar-bottom)
+            calc(6px + var(--inset-l));
+        gap: 2px;
+        background: var(--panel);
+        border-top: none;
+    }
+
+    .mobile-rail .rail-edge {
+        top: var(--bar-pad);
+        bottom: var(--bar-bottom);
+        height: auto;
+        width: var(--place-length);
+    }
+}
+
+@media (max-width: 959px) and (min-height: 501px) {
+    .places-rail.mobile-rail {
+        --bar-bottom: var(--bar-pad);
+        margin: 6px 9px max(8px, env(safe-area-inset-bottom));
+        width: calc(100% - 18px);
+        background: var(--card-2);
+        border-radius: 19px;
+        box-shadow:
+            inset 0 1px var(--lip),
+            0 4px 18px -10px var(--sh);
+    }
+
+    .mobile-rail .rail-edge {
+        background: color-mix(in oklab, var(--accent) 22%, var(--panel));
+    }
+
+    .mobile-rail .rail-place {
+        min-height: 48px;
+    }
 }
 
 .places-rail .rail-place.on > .icon {
@@ -388,32 +455,44 @@
 
 /* Align the rail brand and Sessions heading with the conversation title. */
 .sidebar .sessions {
-    padding-top: calc(env(safe-area-inset-top) + 11px);
+    padding-top: calc(env(safe-area-inset-top) + 14px);
 }
 
 .sessions-head {
-    height: 36px;
+    height: 38px;
     gap: 8px;
-    padding-left: 8px;
+    padding-left: 4px;
+}
+
+.sessions-summary {
+    min-width: 0;
 }
 
 .sessions-name {
-    font-size: var(--text-3xl, 19.2px);
+    font-size: var(--text-3xl, 21px);
     font-weight: 700;
     letter-spacing: -0.035em;
     line-height: 1.2;
 }
 
 .sessions-count:not(.offline) {
-    color: var(--muted);
-    font: 450 13px/1.4 var(--sans);
+    color: var(--body);
+    font: 550 12px/1.4 var(--sans);
     font-variant-numeric: tabular-nums;
 }
 
-@container sessions (min-width: 280px) {
+@container sessions (min-width: 260px) {
+    .sessions-count:not(.offline):not(:empty) {
+        min-width: 23px;
+        padding: 3px 7px;
+        text-align: center;
+        background: var(--hover);
+        border-radius: 20px;
+    }
+
     .sessions-summary {
         display: flex;
-        align-items: baseline;
+        align-items: center;
         gap: 9px;
         flex: 1;
     }
@@ -441,11 +520,12 @@
 }
 
 .new-button {
-    height: 34px;
-    padding: 0 12px 0 10px;
-    border-radius: var(--r-card);
+    height: 36px;
+    padding: 0 14px 0 11px;
+    border-radius: 12px;
     font-size: 13.5px;
-    font-weight: 600;
+    font-weight: 650;
+    box-shadow: inset 0 1px 0 var(--lip);
 }
 
 @media (hover: hover) {
@@ -464,18 +544,20 @@
 
 .sessions .search {
     margin-top: 12px;
-    background: var(--card);
-    border-radius: var(--r-card);
+    background: color-mix(in oklab, var(--card-2) 72%, var(--panel));
+    border-radius: 12px;
+    box-shadow: inset 0 1px var(--lip);
 }
 
 :root[data-mode="light"] .sessions .search {
     background: var(--field);
+    box-shadow: inset 0 0 0 1px var(--hair-2);
 }
 
 @container sessions (min-width: 278px) {
     .sidebar .search {
-        min-height: 38px;
-        margin-top: 14px;
+        min-height: 40px;
+        margin-top: 16px;
         padding-left: 12px;
     }
 
@@ -506,29 +588,37 @@
 }
 
 .sessions .search-keys {
-    border-color: var(--hair-2);
+    border-color: transparent;
     background: var(--panel);
     color: var(--body);
+    border-radius: 6px;
 }
 
 .session-tabs {
-    margin-top: 6px;
-    padding: 0;
-    border-radius: 0;
-    background: none;
-    border-bottom: 1px solid var(--hair-2);
+    margin-top: 9px;
+    padding: 3px;
+    border-radius: 13px;
+    background: var(--field);
 }
 
 .session-tabs .slide-x {
-    top: auto;
-    bottom: -1px;
-    height: 2px;
-    border-radius: 0;
-    background: var(--accent);
-    box-shadow: none;
+    border-radius: 10px;
+    background: var(--raised);
+    box-shadow:
+        inset 0 1px 0 var(--lip),
+        0 2px 5px -3px var(--sh);
+}
+
+:root[data-mode="light"] .session-tabs {
+    background: var(--card-2);
+}
+
+:root[data-mode="light"] .session-tabs .slide-x {
+    background: var(--field);
 }
 
 .session-tabs button {
+    border-radius: 10px;
     font-size: 13px;
     font-weight: 500;
 }
@@ -544,10 +634,10 @@
         height: 40px;
     }
     .home-list .sessions-name {
-        font-size: 26px;
+        font-size: 29px;
     }
     .home-list .new-button {
-        height: 40px;
+        height: 44px;
         font-size: 14px;
     }
     .home-list .sessions .search {
@@ -562,6 +652,11 @@
     .home-list .session-tabs button {
         height: 40px;
         font-size: 14px;
+    }
+
+    .home-list .session-time {
+        font: 450 12px/1.3 var(--sans);
+        font-variant-numeric: tabular-nums;
     }
 }
 
@@ -631,19 +726,24 @@
     }
 }
 
-/* Keep the disclosure arrow on the same axis as the session marks. */
+/* Give groups an axis of their own above the rows. */
 .group-head {
-    padding: 12px 10px 6px;
+    padding: 12px 8px 6px;
     min-height: 44px;
-    gap: 8px;
-    font-size: 12.5px;
-    font-weight: 600;
+    gap: 7px;
+    font-size: 13px;
+    font-weight: 650;
     color: var(--muted);
 }
 
-.group-name,
-.group-count {
-    color: var(--muted);
+.group-name {
+    color: var(--body);
+}
+
+.session-group:not([data-key^="dir:"]) .group-name {
+    text-transform: uppercase;
+    font-size: 11px;
+    letter-spacing: 0.095em;
 }
 
 .group-count {
@@ -669,7 +769,7 @@
     }
 }
 
-/* A session's line: one line at 36px on a desktop (less when the density is tighter), a thumb's size on a touch screen. */
+/* Narrow and dense lists keep a single line. */
 .session-row {
     padding-block: 0;
 }
@@ -681,21 +781,23 @@
 }
 
 .session {
-    grid-template-columns: 10px minmax(0, 1fr) auto;
-    gap: 0 10px;
-    padding-left: 11px;
-    border-radius: var(--r-row);
+    grid-template-columns: 14px minmax(0, 1fr) auto;
+    gap: 0 9px;
+    padding-left: 9px;
+    border-radius: 11px;
     transition-property: background-color, border-color;
 }
 
 .session-mark {
-    width: 10px;
-    height: 10px;
+    width: 14px;
+    height: 14px;
+    border-radius: 11px;
+    transition: background-color var(--t-fade) var(--ease-out);
 }
 
 .session-title {
     font-size: 13.5px;
-    font-weight: 450;
+    font-weight: 500;
     color: var(--body);
 }
 
@@ -724,31 +826,89 @@
     }
 }
 
-.session-row.active .session {
-    --muted: color-mix(in oklab, var(--body) min(100%, var(--mute) + 10%), var(--panel));
-    background: color-mix(in oklab, var(--accent) 10%, var(--row-on));
-    border-color: color-mix(in oklab, var(--accent) 24%, transparent);
-}
+/* Show the working folder without pushing the title behind a path. Keep the height
+   stable when a status or a hover action replaces the time. */
+@media (min-height: 501px) {
+    @container sessions (min-width: 240px) {
+        :root[data-density="comfortable"]
+            .sessions:not(.family-explorer)
+            .session-row:not(.with-chips, .needs-you, .lead-row) {
+            --row-line: 56px;
+            contain-intrinsic-size: auto var(--row-line);
 
-.session-row.active::before {
-    content: "";
-    position: absolute;
-    left: 0;
-    top: 8px;
-    bottom: 8px;
-    width: var(--edge-w);
-    border-radius: 0 var(--r-mark) var(--r-mark) 0;
-    background: var(--accent);
-    z-index: 1;
-    pointer-events: none;
-}
+            & > .session {
+                height: var(--row-line);
+                grid-template-columns: 32px minmax(0, 1fr) auto;
+                column-gap: 10px;
+                padding-left: 8px;
+                border-radius: 13px;
+            }
 
-:root:is([data-motion="full"], [data-motion="fluid"]) .session-row.active::before {
-    transition: scale var(--t-hover) var(--ease-out);
+            & .session-mark {
+                width: 32px;
+                height: 32px;
+                background: var(--hover);
+            }
 
-    @starting-style {
-        scale: 1 0;
+            &.active[data-state="idle"]:not(.selected) .session-mark {
+                background: var(--accent-fill);
+                --mark-ink: var(--accent-ink);
+            }
+
+            & .session-mark .state-mark.seen:not(.failed) {
+                width: 16px;
+                height: 14px;
+                border: 1.75px solid currentColor;
+                border-radius: 8px 8px 8px 2px;
+                color: var(--mark-ink, var(--muted));
+            }
+
+            & .session-title[data-project] {
+                display: grid;
+                grid-template-columns: auto minmax(0, 1fr);
+                row-gap: 3px;
+                font-size: 14.5px;
+                letter-spacing: -0.012em;
+                white-space: nowrap;
+                line-height: 1.25;
+            }
+
+            & .session-title[data-project] .session-name {
+                grid-area: 1 / 1 / 2 / -1;
+            }
+
+            & .session-title[data-project] .session-draft {
+                grid-area: 2 / 1;
+                font-weight: 600;
+            }
+
+            & .session-title[data-project] .session-draft:not(:empty)::after {
+                content: "·" / "";
+                color: var(--muted);
+                margin-left: 7px;
+            }
+
+            & .session-title[data-project]::after {
+                content: attr(data-project) / "";
+                grid-area: 2 / 2;
+                color: var(--muted);
+                font: 450 12px/1.3 var(--sans);
+                letter-spacing: normal;
+                overflow: hidden;
+                text-overflow: ellipsis;
+            }
+        }
     }
+}
+
+.session-row.active .session {
+    --muted: color-mix(in oklab, var(--body) min(100%, var(--mute) + 12%), var(--panel));
+    background: color-mix(in oklab, var(--accent) 17%, var(--panel));
+    box-shadow: inset 0 1px var(--lip);
+}
+
+.session-row.active .session-draft:not(:empty) {
+    color: color-mix(in oklab, var(--accent) 72%, var(--text));
 }
 
 .session-row.selected .session {
@@ -785,14 +945,15 @@
 
 /* A hollow conversation mark, not a checkbox. Read failures still show the cross. */
 .session-mark .state-mark.seen:not(.failed) {
-    height: 9px;
-    border: 1px solid currentColor;
-    border-radius: 50% 50% 50% 1px;
+    width: 13px;
+    height: 12px;
+    border: 1.5px solid currentColor;
+    border-radius: 6px 6px 6px 1px;
     box-shadow: none;
 }
 
-.session-row.active .state-mark:where(.seen:not(.failed)) {
-    color: var(--accent);
+.session-row.active .session-mark .state-mark.seen:not(.failed) {
+    color: var(--mark-ink, var(--accent));
 }
 
 .state-mark.working {
@@ -1024,7 +1185,7 @@
 
 @container sessions (min-width: 336px) {
     .sidebar .sessions-name {
-        font-size: 22px;
+        font-size: 24px;
     }
 
     .sidebar .session-title {
