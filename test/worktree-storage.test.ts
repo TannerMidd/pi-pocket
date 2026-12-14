@@ -686,7 +686,8 @@ test("Stage 1 safety fixes: separate-git-dir, sibling forks under override, miss
     gitIn(sepRepo, "add", "-A");
     gitIn(sepRepo, "commit", "-qm", "init");
 
-    const origLstat = (target: string) => lstatSync(target, { bigint: true, throwIfNoEntry: false });
+    const origLstat = (target: string) =>
+        lstatSync(target, { bigint: true, throwIfNoEntry: false });
     const sepDevFs: WorktreeStorageFsOps = {
         lstatSync: (target) => {
             const st = origLstat(target);
