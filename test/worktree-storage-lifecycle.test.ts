@@ -19,6 +19,8 @@ import { filePolicy } from "../src/server/file-policy.ts";
 import { ManagedStorage } from "../src/server/managed-storage.ts";
 import {
     externalWorktreeRootName,
+    MAX_MANAGED_WORKTREE_ROOTS,
+    MAX_REGISTRY_BYTES,
     pendingWorktreeStem,
     previewWorktreePlacement,
     WORKTREE_ROOT_MARKER,
@@ -657,12 +659,30 @@ test("ManagedStorage rejects changed, malformed, missing, or unreadable live reg
     assert.equal(readFileSync(externalReg, "utf8"), unexpectedRaw);
 
     const { base: capBase, dataDir: capData, storage: capStorage } = makeStorageDir(t, "pp-ms-c-");
-    const longPrefix = join(capBase, ...Array.from({ length: 12 }, () => "é".repeat(100)));
     const tag = externalWorktreeRootName(capStorage.canonicalDataDir);
+    const capRegistryFile = join(capStorage.canonicalDataDir, WORKTREE_ROOT_REGISTRY);
+    const targetMarkerBytes = 960;
+    const suffixBytes = Buffer.byteLength(
+        join(`r${MAX_MANAGED_WORKTREE_ROOTS - 1}`, tag, WORKTREE_ROOT_MARKER),
+    );
+    let longPrefix = capBase;
+
+    while (Buffer.byteLength(longPrefix) + 1 + suffixBytes < targetMarkerBytes) {
+        const remaining = targetMarkerBytes - (Buffer.byteLength(longPrefix) + 1 + suffixBytes);
+        const chars = Math.min(60, Math.floor((remaining - 1) / 3));
+
+        if (chars <= 0) {
+            break;
+        }
+
+        longPrefix = join(longPrefix, "汉".repeat(chars));
+    }
+
     let added = 0;
     let blockedRoot = "";
+    let lastRegistryRaw = "";
 
-    for (let i = 0; i < 35 && blockedRoot === ""; i++) {
+    for (let i = 0; i < MAX_MANAGED_WORKTREE_ROOTS && blockedRoot === ""; i++) {
         const parent = join(longPrefix, `r${i}`);
         const rootPath = join(parent, tag);
 
@@ -671,13 +691,22 @@ test("ManagedStorage rejects changed, malformed, missing, or unreadable live reg
         try {
             capStorage.ensureExternalWorktreeRoot({ rootPath, kind: "override" });
             added++;
-        } catch {
+            lastRegistryRaw = readFileSync(capRegistryFile, "utf8");
+        } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+
+            assert.equal(
+                message,
+                `Managed worktree root registry exceeds the maximum supported size (${MAX_REGISTRY_BYTES} bytes).`,
+            );
             blockedRoot = rootPath;
         }
     }
 
-    assert.ok(blockedRoot !== "" && added > 0);
+    assert.ok(blockedRoot !== "" && added > 0 && added < MAX_MANAGED_WORKTREE_ROOTS);
+    assert.ok(Buffer.byteLength(join(blockedRoot, WORKTREE_ROOT_MARKER)) < 1024);
     assert.equal(existsSync(blockedRoot), false);
+    assert.equal(readFileSync(capRegistryFile, "utf8"), lastRegistryRaw);
     assert.equal(capStorage.worktreeRootRegistry()?.roots.length, added);
     assert.equal(new ManagedStorage(capData).worktreeRootRegistry()?.roots.length, added);
 });
