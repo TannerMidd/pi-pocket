@@ -28488,21 +28488,41 @@ pre.gallery-code {
     white-space: nowrap;
 }
 
-/* On a phone the bar has two lines: the name, then the buttons. */
+.inline-artifact .rich-run {
+    min-width: 4.6em;
+}
+
+/* On a phone keep all five actions on one line, even when Run changes to Stop. */
 @media (max-width: 699px) {
     .inline-artifact .code-head {
         flex-wrap: wrap;
         height: auto;
-        row-gap: 2px;
-        padding-block: 4px;
+        gap: 2px 4px;
+        padding: 4px 6px;
     }
 
     .inline-artifact .code-lang {
         flex: 1 0 100%;
+        padding-left: 6px;
     }
 
     .inline-artifact .rich-tabs {
         margin-left: 0;
+    }
+}
+
+/* The two tabs touch. Expand the tap targets vertically only, inside the toolbar. */
+@media (pointer: coarse) {
+    .inline-artifact .code-head {
+        min-height: 44px;
+    }
+
+    .inline-artifact .code-head button::after {
+        inset: -11px 0;
+    }
+
+    .inline-artifact .code-head .copy::after {
+        inset: -4px 0;
     }
 }
 
@@ -29324,15 +29344,33 @@ textarea.surf-input {
 }
 
 .surf-option {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
     min-height: 40px;
     max-width: 100%;
-    padding: 0 14px;
+    padding: 0 10px;
     border: 1px solid var(--line-strong);
     border-radius: var(--r-control);
     background: var(--bg);
     color: var(--text);
     font-size: 14px;
     overflow-wrap: anywhere;
+    transition:
+        border-color var(--t-hover) var(--ease-out),
+        background-color var(--t-hover) var(--ease-out);
+}
+
+/* Reserve the radio mark so another option never wraps when the selection changes. */
+.surf-option::before {
+    content: "";
+    flex: none;
+    box-sizing: border-box;
+    width: 14px;
+    height: 14px;
+    padding: 2px;
+    border: 1.5px solid var(--muted);
+    border-radius: 50%;
 }
 
 .surf-option[aria-checked="true"] {
@@ -29341,10 +29379,22 @@ textarea.surf-input {
     box-shadow: inset 0 0 0 1px var(--accent);
 }
 
-/* The chosen one shows in a mark too, not by color alone. */
 .surf-option[aria-checked="true"]::before {
-    content: "✓ ";
-    color: var(--accent);
+    border-color: var(--accent);
+    background: var(--accent) content-box;
+}
+
+@media (forced-colors: active) {
+    .surf-option[aria-checked="true"]::before {
+        padding: 0;
+        border-width: 5px;
+    }
+}
+
+@media (pointer: coarse) {
+    .surf :is(.surf-option, .surf-btn, .surf-input, .surf-check) {
+        min-height: 44px;
+    }
 }
 
 .surf-option:disabled {
