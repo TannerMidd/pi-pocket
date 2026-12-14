@@ -268,6 +268,12 @@ export type PreviewWorktreeInput = {
     estimateOptions?: EstimateWorktreeOptions;
 };
 
+const realNative = (target: string): string => realpathSync.native(target);
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+    return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
 function defaultLstat(target: string): BigIntStats | undefined {
     return lstatSync(target, { bigint: true, throwIfNoEntry: false });
 }
@@ -336,7 +342,7 @@ export function readSmallSyncNoFollow(filePath: string, maxBytes: number): strin
 function resolveFsOps(fsOps?: WorktreeStorageFsOps) {
     return {
         lstatSync: fsOps?.lstatSync ?? defaultLstat,
-        realpathSync: fsOps?.realpathSync ?? ((target: string) => realpathSync.native(target)),
+        realpathSync: fsOps?.realpathSync ?? realNative,
         accessWritableSync: fsOps?.accessWritableSync ?? defaultAccessWritable,
         statfsSync: fsOps?.statfsSync ?? defaultStatfs,
         readMarkerSync:
@@ -670,11 +676,11 @@ export function inspectWorktreeRootRegistry(canonicalDataDir: string): WorktreeR
 
     const expectedProfileId = profileTagForDataDir(canonicalDataDir);
 
-    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+    if (!isRecord(parsed)) {
         return { status: "invalid", reason: "Managed worktree root registry has invalid format." };
     }
 
-    const obj = parsed as Record<string, unknown>;
+    const obj = parsed;
 
     if (obj.version !== 1 || obj.profileId !== expectedProfileId || !Array.isArray(obj.roots)) {
         return {
@@ -694,14 +700,14 @@ export function inspectWorktreeRootRegistry(canonicalDataDir: string): WorktreeR
     const seen = new Set<string>();
 
     for (const entry of obj.roots) {
-        if (entry === null || typeof entry !== "object" || Array.isArray(entry)) {
+        if (!isRecord(entry)) {
             return {
                 status: "invalid",
                 reason: "Managed worktree root registry contains a malformed entry.",
             };
         }
 
-        const rec = entry as Record<string, unknown>;
+        const rec = entry;
 
         if (
             typeof rec.path !== "string" ||
@@ -740,15 +746,6 @@ export function inspectWorktreeRootRegistry(canonicalDataDir: string): WorktreeR
     };
 }
 
-/** Read-only load of `<canonicalDataDir>/worktree-roots.json`, bounded and fail-closed. */
-export function readWorktreeRootRegistry(
-    canonicalDataDir: string,
-): WorktreeRootRegistry | undefined {
-    const state = inspectWorktreeRootRegistry(canonicalDataDir);
-
-    return state.status === "ok" ? state.registry : undefined;
-}
-
 function parseMarkerJson(raw: string): WorktreeRootMarker | undefined {
     let parsed: unknown;
 
@@ -758,11 +755,11 @@ function parseMarkerJson(raw: string): WorktreeRootMarker | undefined {
         return undefined;
     }
 
-    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+    if (!isRecord(parsed)) {
         return undefined;
     }
 
-    const obj = parsed as Record<string, unknown>;
+    const obj = parsed;
 
     if (
         obj.version !== 1 ||
@@ -963,7 +960,7 @@ export async function resolveWorktreeProject(
         };
     }
 
-    const sourceCwd = realStrict(cwd, (p) => realpathSync.native(p));
+    const sourceCwd = realStrict(cwd, realNative);
 
     if (
         sourceCwd === undefined ||
@@ -1000,14 +997,10 @@ export async function resolveWorktreeProject(
         const lines = out.replace(/\r\n/g, "\n").split("\n");
 
         if (lines.length >= 5 && lines[0]!.trim() !== "" && lines[4]!.trim() !== "") {
-            sourceTop = realStrict(lines[0]!.trim(), (p) => realpathSync.native(p));
+            sourceTop = realStrict(lines[0]!.trim(), realNative);
             within = lines[1]!.trim();
-            gitDir = realStrict(resolve(sourceCwd, lines[2]!.trim()), (p) =>
-                realpathSync.native(p),
-            );
-            commonDir = realStrict(resolve(sourceCwd, lines[3]!.trim()), (p) =>
-                realpathSync.native(p),
-            );
+            gitDir = realStrict(resolve(sourceCwd, lines[2]!.trim()), realNative);
+            commonDir = realStrict(resolve(sourceCwd, lines[3]!.trim()), realNative);
             head = lines[4]!.trim();
         }
     } catch {
@@ -1068,7 +1061,7 @@ export async function resolveWorktreeProject(
 
     if (isLinkedWorktree) {
         const validateMainCandidate = async (rawPath: string): Promise<string | undefined> => {
-            const candidate = realStrict(rawPath, (p) => realpathSync.native(p));
+            const candidate = realStrict(rawPath, realNative);
 
             if (
                 candidate === undefined ||
@@ -1090,9 +1083,7 @@ export async function resolveWorktreeProject(
                 ).trim();
 
                 return candidateCommon !== "" &&
-                    realStrict(resolve(candidate, candidateCommon), (p) =>
-                        realpathSync.native(p),
-                    ) === commonDir
+                    realStrict(resolve(candidate, candidateCommon), realNative) === commonDir
                     ? candidate
                     : undefined;
             } catch {
@@ -1201,12 +1192,13 @@ function isInsideGitRepo(
     return true;
 }
 
+const GUIDANCE_NO_WORKTREE =
+    "Start the session without a worktree to work directly in the project folder.";
+const GUIDANCE_OVERRIDE_FLAG =
+    "Or restart Pi Pocket with --worktrees <dir> (or PI_POCKET_WORKTREES_DIR) pointing to a dedicated writable folder on a drive with free space.";
+
 function defaultGuidance(extra?: string): string[] {
-    return [
-        ...(extra === undefined ? [] : [extra]),
-        "Start the session without a worktree to work directly in the project folder.",
-        "Or restart Pi Pocket with --worktrees <dir> (or PI_POCKET_WORKTREES_DIR) pointing to a dedicated writable folder on a drive with free space.",
-    ];
+    return [...(extra === undefined ? [] : [extra]), GUIDANCE_NO_WORKTREE, GUIDANCE_OVERRIDE_FLAG];
 }
 
 function blockRoot(code: PlacementBlockCode, reason: string, extra?: string): RootSelection {
@@ -2481,7 +2473,7 @@ export function safeWorktreeGuidance(
     if (code === "owner-required-for-new-root") {
         return [
             isOwner
-                ? "Start the session without a worktree to work directly in the project folder."
+                ? GUIDANCE_NO_WORKTREE
                 : "Ask the profile owner to create the first worktree on this drive, or start the session without a worktree.",
         ];
     }
@@ -2490,22 +2482,19 @@ export function safeWorktreeGuidance(
         return isOwner
             ? [
                   "Free disk space on the destination drive (or remove old archived worktrees) and try again.",
-                  "Start the session without a worktree to work directly in the project folder.",
-                  "Or restart Pi Pocket with --worktrees <dir> (or PI_POCKET_WORKTREES_DIR) pointing to a dedicated writable folder on a drive with free space.",
+                  GUIDANCE_NO_WORKTREE,
+                  GUIDANCE_OVERRIDE_FLAG,
               ]
             : [
-                  "Start the session without a worktree to work directly in the project folder.",
+                  GUIDANCE_NO_WORKTREE,
                   "Or ask the profile owner to free space on the destination drive.",
               ];
     }
 
     return isOwner
-        ? [
-              "Start the session without a worktree to work directly in the project folder.",
-              "Or restart Pi Pocket with --worktrees <dir> (or PI_POCKET_WORKTREES_DIR) pointing to a dedicated writable folder on a drive with free space.",
-          ]
+        ? [GUIDANCE_NO_WORKTREE, GUIDANCE_OVERRIDE_FLAG]
         : [
-              "Start the session without a worktree to work directly in the project folder.",
+              GUIDANCE_NO_WORKTREE,
               "Or ask the profile owner to check worktree storage availability.",
           ];
 }

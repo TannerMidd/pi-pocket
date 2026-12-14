@@ -715,6 +715,18 @@ export class ManagedStorage {
         }
     }
 
+    #externalRootStatus(
+        path: string,
+        entry: ExternalRootEntry,
+        cachedRegistryCheck?: LiveRegistryCheck,
+    ): ManagedWorktreeRootStatus {
+        const check = this.#inspectExternalRoot(path, entry, false, cachedRegistryCheck);
+
+        return check.ok
+            ? { path, kind: entry.record.kind, state: "verified" }
+            : { path, kind: entry.record.kind, state: check.state, reason: check.reason };
+    }
+
     /** Current status of the built-in worktrees root plus every registered external worktree root. */
     worktreeRoots(): ManagedWorktreeRootStatus[] {
         const list: ManagedWorktreeRootStatus[] = [this.#defaultWorktreeRootStatus()];
@@ -722,18 +734,7 @@ export class ManagedStorage {
             this.#externalRoots.size === 0 ? undefined : this.#checkLiveRegistry();
 
         for (const [path, entry] of this.#externalRoots) {
-            const check = this.#inspectExternalRoot(path, entry, false, cachedRegistryCheck);
-
-            list.push(
-                check.ok
-                    ? { path, kind: entry.record.kind, state: "verified" }
-                    : {
-                          path,
-                          kind: entry.record.kind,
-                          state: check.state,
-                          reason: check.reason,
-                      },
-            );
+            list.push(this.#externalRootStatus(path, entry, cachedRegistryCheck));
         }
 
         return list;
@@ -789,16 +790,7 @@ export class ManagedStorage {
             return undefined;
         }
 
-        const check = this.#inspectExternalRoot(resolved.rootPath, entry, false);
-
-        return check.ok
-            ? { path: resolved.rootPath, kind: entry.record.kind, state: "verified" }
-            : {
-                  path: resolved.rootPath,
-                  kind: entry.record.kind,
-                  state: check.state,
-                  reason: check.reason,
-              };
+        return this.#externalRootStatus(resolved.rootPath, entry);
     }
 
     /** Resolve `worktreePath` to its managed root (`<dataDir>/worktrees` or registered external root). */
@@ -1210,13 +1202,22 @@ export class ManagedStorage {
                 constants.O_EXCL |
                 constants.O_WRONLY |
                 (constants.O_NOFOLLOW ?? 0);
-            const fd = openSync(markerPath, createFlags, 0o600);
 
-            try {
-                writeFileSync(fd, `${JSON.stringify(marker, null, "\t")}\n`);
-            } finally {
-                closeSync(fd);
-            }
+            const writeExclusiveJson = (filePath: string, value: unknown, sync = false) => {
+                const fd = openSync(filePath, createFlags, 0o600);
+
+                try {
+                    writeFileSync(fd, `${JSON.stringify(value, null, "\t")}\n`);
+
+                    if (sync) {
+                        fsyncSync(fd);
+                    }
+                } finally {
+                    closeSync(fd);
+                }
+            };
+
+            writeExclusiveJson(markerPath, marker);
 
             markerWritten = true;
             const observed = observe(rootPath, this.#births);
@@ -1238,14 +1239,8 @@ export class ManagedStorage {
                 profileId,
                 roots: [...baseRoots, record],
             };
-            const tmpFd = openSync(tmp, createFlags, 0o600);
 
-            try {
-                writeFileSync(tmpFd, `${JSON.stringify(nextRegistry, null, "\t")}\n`);
-                fsyncSync(tmpFd);
-            } finally {
-                closeSync(tmpFd);
-            }
+            writeExclusiveJson(tmp, nextRegistry, true);
 
             tmpWritten = true;
             this.#verifyData();

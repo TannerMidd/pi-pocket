@@ -1144,6 +1144,37 @@ function wtAdminPointsAtPath(folder: string, expectedPath: string): boolean {
     }
 }
 
+async function withWorktreeLock(
+    worktree: Worktree,
+    fallbackPath: string | undefined,
+    runLocked: (rootOverride?: string) => Promise<void>,
+): Promise<void> {
+    const knownKey =
+        worktree.gitDir !== undefined
+            ? real(worktree.gitDir)
+            : (findGitCommonDirSync(worktree.source) ??
+              (fallbackPath === undefined ? undefined : findGitCommonDirSync(fallbackPath)));
+
+    if (knownKey !== undefined) {
+        await withRepoLock(knownKey, () => runLocked());
+
+        return;
+    }
+
+    const source = await liveSource(
+        fallbackPath === undefined ? worktree : { ...worktree, path: fallbackPath },
+    );
+    const root = source === undefined ? undefined : await repositoryOf(source);
+
+    if (root === undefined) {
+        throw new HttpError(409, `${worktree.source} is not in a git repository anymore.`);
+    }
+
+    const lockKey = (await gitCommonDirOf(root)) ?? real(root);
+
+    await withRepoLock(lockKey, () => runLocked(root));
+}
+
 /**
  * Atomically isolate a verified worktree to a private unused sibling inside the same managed root via
  * `git worktree move`, run final verification on the isolated folder, and remove it without `--force`.
@@ -1161,12 +1192,7 @@ export async function isolateAndRemoveWorktree(
         onRestored?: (originalPath: string) => void;
     },
 ): Promise<void> {
-    const knownKey =
-        worktree.gitDir !== undefined
-            ? real(worktree.gitDir)
-            : findGitCommonDirSync(worktree.source);
-
-    const runLocked = async (rootOverride?: string): Promise<void> => {
+    await withWorktreeLock(worktree, undefined, async (rootOverride) => {
         const root =
             rootOverride ??
             (await (async () => {
@@ -1214,24 +1240,7 @@ export async function isolateAndRemoveWorktree(
 
             throw error;
         }
-    };
-
-    if (knownKey !== undefined) {
-        await withRepoLock(knownKey, () => runLocked());
-
-        return;
-    }
-
-    const source = await liveSource(worktree);
-    const root = source === undefined ? undefined : await repositoryOf(source);
-
-    if (root === undefined) {
-        throw new HttpError(409, `${worktree.source} is not in a git repository anymore.`);
-    }
-
-    const lockKey = (await gitCommonDirOf(root)) ?? real(root);
-
-    await withRepoLock(lockKey, () => runLocked(root));
+    });
 }
 
 /**
@@ -1247,12 +1256,7 @@ export async function restoreIsolatedWorktree(
 ): Promise<void> {
     check();
 
-    const knownKey =
-        worktree.gitDir !== undefined
-            ? real(worktree.gitDir)
-            : (findGitCommonDirSync(worktree.source) ?? findGitCommonDirSync(isolatedPath));
-
-    const runLocked = async (rootOverride?: string): Promise<void> => {
+    await withWorktreeLock(worktree, isolatedPath, async (rootOverride) => {
         check();
 
         if (wtAdminPointsAtPath(isolatedPath, originalPath)) {
@@ -1276,24 +1280,7 @@ export async function restoreIsolatedWorktree(
 
         check();
         await git(root, ["worktree", "move", isolatedPath, originalPath]);
-    };
-
-    if (knownKey !== undefined) {
-        await withRepoLock(knownKey, () => runLocked());
-
-        return;
-    }
-
-    const source = await liveSource({ ...worktree, path: isolatedPath });
-    const root = source === undefined ? undefined : await repositoryOf(source);
-
-    if (root === undefined) {
-        throw new HttpError(409, `${worktree.source} is not in a git repository anymore.`);
-    }
-
-    const lockKey = (await gitCommonDirOf(root)) ?? real(root);
-
-    await withRepoLock(lockKey, () => runLocked(root));
+    });
 }
 
 /** Undo a worktree that a session never got: its folder and its branch. */

@@ -26,6 +26,8 @@ import { homePath, workspaceScheme } from "./paths.ts";
 import {
     boundedSizeOf,
     canonicalOrResolved,
+    type GitLockInspection,
+    type GitStatusInspection,
     hasPendingWorktreeFile,
     inspectGitLocks,
     inspectWorktreeGitStatus,
@@ -54,6 +56,61 @@ const COMPLETION_GRACE_MS = 30_000;
 const MAX_STARTUP_COMPLETION_RECOVERY = 16;
 
 const yieldTurn = (): Promise<void> => new Promise((resolveTurn) => setImmediate(resolveTurn));
+
+function sameWorktree(a: Worktree | undefined, b: Worktree): boolean {
+    return a !== undefined && a.path === b.path && a.branch === b.branch && a.source === b.source;
+}
+
+function readSmallRegularFileSync(filePath: string): string | undefined {
+    try {
+        const stat = lstatSync(filePath, { throwIfNoEntry: false });
+
+        if (stat === undefined || stat.isSymbolicLink() || !stat.isFile() || stat.size > 4096) {
+            return undefined;
+        }
+
+        return readFileSync(filePath, "utf8").trim();
+    } catch {
+        return undefined;
+    }
+}
+
+function gitLockSkipReason(locks: GitLockInspection): string | undefined {
+    if (locks.locked) {
+        return locks.lockReason
+            ? `Worktree is locked in Git (${locks.lockReason}).`
+            : "Worktree is locked in Git.";
+    }
+
+    if (locks.busyLock !== undefined) {
+        return `Git lock file present (${locks.busyLock}).`;
+    }
+
+    return undefined;
+}
+
+function strictCleanStatusReason(
+    status: GitStatusInspection,
+    fallbackReason: string,
+): string | undefined {
+    if (status.state === "changes" || status.hasTrackedChanges) {
+        return "Worktree has uncommitted changes.";
+    }
+
+    if (status.state === "untracked" || status.hasUntracked) {
+        return "Worktree has untracked files.";
+    }
+
+    if (status.state === "ignored-env" || status.hasIgnoredEnv) {
+        return "Worktree has an ignored .env file.";
+    }
+
+    if (status.state === "ignored" || status.hasIgnored) {
+        return "Worktree has ignored files that removal would delete.";
+    }
+
+    return status.state === "clean" ? undefined : fallbackReason;
+}
 
 export type AutoCleanupCursor = {
     updatedAt: number;
@@ -1163,9 +1220,7 @@ export class WorktreeAutoCleanup {
 
                             if (
                                 recheck.folder !== expectedFolder ||
-                                recheck.worktree.path !== expectedWorktree.path ||
-                                recheck.worktree.branch !== expectedWorktree.branch ||
-                                recheck.worktree.source !== expectedWorktree.source
+                                !sameWorktree(recheck.worktree, expectedWorktree)
                             ) {
                                 throw new AutoCleanupSkipError(
                                     "Worktree changed during revalidation.",
@@ -1384,18 +1439,9 @@ export class WorktreeAutoCleanup {
         }
 
         if (completion) {
-            const expectedHandoff = options.expectedHandoff;
-
             if (
-                expectedHandoff === undefined ||
-                !app.config.worktreeCleanupOnComplete ||
-                app.config.worktreeCleanupOnCompleteGeneration !== expectedHandoff.policyGen ||
-                meta.linkedFrom === undefined ||
-                meta.worktreeAutoRelease !== true ||
-                meta.worktreeAutoReleaseDisqualified === true ||
-                meta.worktreeReleased !== undefined ||
-                meta.worktreeReleaseHandoff?.token !== expectedHandoff.token ||
-                meta.worktreeReleaseHandoff.policyGen !== expectedHandoff.policyGen
+                !this.#completionHandoffActive(meta, options.expectedHandoff) ||
+                meta.worktreeReleased !== undefined
             ) {
                 return {
                     eligible: false,
@@ -1756,17 +1802,10 @@ export class WorktreeAutoCleanup {
             };
         }
 
-        if (locks.locked) {
-            return {
-                eligible: false,
-                reason: locks.lockReason
-                    ? `Worktree is locked in Git (${locks.lockReason}).`
-                    : "Worktree is locked in Git.",
-            };
-        }
+        const lockReason = gitLockSkipReason(locks);
 
-        if (locks.busyLock !== undefined) {
-            return { eligible: false, reason: `Git lock file present (${locks.busyLock}).` };
+        if (lockReason !== undefined) {
+            return { eligible: false, reason: lockReason };
         }
 
         if (interrupted()) {
@@ -1858,28 +1897,13 @@ export class WorktreeAutoCleanup {
             signal,
             timeoutMs: gitTimeoutMs(),
         });
+        const statusReason = strictCleanStatusReason(
+            status,
+            "Could not verify worktree Git status.",
+        );
 
-        if (status.state === "changes" || status.hasTrackedChanges) {
-            return { eligible: false, reason: "Worktree has uncommitted changes." };
-        }
-
-        if (status.state === "untracked" || status.hasUntracked) {
-            return { eligible: false, reason: "Worktree has untracked files." };
-        }
-
-        if (status.state === "ignored-env" || status.hasIgnoredEnv) {
-            return { eligible: false, reason: "Worktree has an ignored .env file." };
-        }
-
-        if (status.state === "ignored" || status.hasIgnored) {
-            return {
-                eligible: false,
-                reason: "Worktree has ignored files that removal would delete.",
-            };
-        }
-
-        if (status.state !== "clean") {
-            return { eligible: false, reason: "Could not verify worktree Git status." };
+        if (statusReason !== undefined) {
+            return { eligible: false, reason: statusReason };
         }
 
         // Re-verify HEAD attachment synchronously after status to catch a detached HEAD switch between checks.
@@ -1900,45 +1924,44 @@ export class WorktreeAutoCleanup {
         };
     }
 
-    /** Synchronous no-symlink check that `<wtAdmin>/HEAD` still points directly at `refs/heads/<branch>`. */
-    #wtAdminHeadMatchesBranch(wtAdmin: string, branch: string): boolean {
+    #completionHandoffActive(
+        meta: SessionMeta,
+        expectedHandoff: WorktreeReleaseHandoff | undefined,
+    ): boolean {
+        return (
+            expectedHandoff !== undefined &&
+            this.#app.config.worktreeCleanupOnComplete &&
+            this.#app.config.worktreeCleanupOnCompleteGeneration === expectedHandoff.policyGen &&
+            meta.linkedFrom !== undefined &&
+            meta.worktreeAutoRelease === true &&
+            meta.worktreeAutoReleaseDisqualified !== true &&
+            meta.worktreeReleaseHandoff?.token === expectedHandoff.token &&
+            meta.worktreeReleaseHandoff.policyGen === expectedHandoff.policyGen
+        );
+    }
+
+    #isVerifiedWorktreeAt(targetPath: string, proof: ManagedFolderProof): boolean {
         try {
-            const headFile = join(wtAdmin, "HEAD");
-            const stat = lstatSync(headFile, { throwIfNoEntry: false });
-
-            if (stat === undefined || stat.isSymbolicLink() || !stat.isFile() || stat.size > 4096) {
-                return false;
-            }
-
-            return readFileSync(headFile, "utf8").trim() === `ref: refs/heads/${branch}`;
+            return this.#app.managedStorage.verifyWorktreeAt(targetPath, proof) === targetPath;
         } catch {
             return false;
         }
     }
 
+    /** Synchronous no-symlink check that `<wtAdmin>/HEAD` still points directly at `refs/heads/<branch>`. */
+    #wtAdminHeadMatchesBranch(wtAdmin: string, branch: string): boolean {
+        return readSmallRegularFileSync(join(wtAdmin, "HEAD")) === `ref: refs/heads/${branch}`;
+    }
+
     /** Synchronous no-symlink check that `<wtAdmin>/gitdir` resolves to `<folder>/.git`. */
     #wtAdminGitdirMatchesFolder(wtAdmin: string, folder: string): boolean {
-        try {
-            const gitdirFile = join(wtAdmin, "gitdir");
-            const stat = lstatSync(gitdirFile, { throwIfNoEntry: false });
+        const raw = readSmallRegularFileSync(join(wtAdmin, "gitdir"));
 
-            if (stat === undefined || stat.isSymbolicLink() || !stat.isFile() || stat.size > 4096) {
-                return false;
-            }
-
-            const raw = readFileSync(gitdirFile, "utf8").trim();
-
-            if (raw === "") {
-                return false;
-            }
-
-            return (
-                canonicalOrResolved(resolve(wtAdmin, raw)) ===
-                canonicalOrResolved(join(folder, ".git"))
-            );
-        } catch {
-            return false;
-        }
+        return (
+            raw !== undefined &&
+            raw !== "" &&
+            canonicalOrResolved(resolve(wtAdmin, raw)) === canonicalOrResolved(join(folder, ".git"))
+        );
     }
 
     /** Synchronous final barrier executed inside `withRepoLock` immediately before `git worktree remove`. */
@@ -1984,25 +2007,13 @@ export class WorktreeAutoCleanup {
             meta === undefined ||
             meta.pip !== undefined ||
             meta.archived !== true ||
-            meta.worktree === undefined ||
-            meta.worktree.path !== expectedWorktree.path ||
-            meta.worktree.branch !== expectedWorktree.branch ||
-            meta.worktree.source !== expectedWorktree.source
+            !sameWorktree(meta.worktree, expectedWorktree)
         ) {
             throw new AutoCleanupSkipError("Session or worktree state changed before removal.");
         }
 
         if (completion) {
-            if (
-                expectedHandoff === undefined ||
-                !app.config.worktreeCleanupOnComplete ||
-                app.config.worktreeCleanupOnCompleteGeneration !== expectedHandoff.policyGen ||
-                meta.linkedFrom === undefined ||
-                meta.worktreeAutoRelease !== true ||
-                meta.worktreeAutoReleaseDisqualified === true ||
-                meta.worktreeReleaseHandoff?.token !== expectedHandoff.token ||
-                meta.worktreeReleaseHandoff.policyGen !== expectedHandoff.policyGen
-            ) {
+            if (!this.#completionHandoffActive(meta, expectedHandoff)) {
                 throw new AutoCleanupSkipError("Session eligibility changed before release.");
             }
 
@@ -2147,18 +2158,7 @@ export class WorktreeAutoCleanup {
         const activeCommonDir = isolatedState?.commonDir ?? commonDir;
 
         if (isolatedState !== undefined) {
-            let verifiedIsolated: string | undefined;
-
-            try {
-                verifiedIsolated = app.managedStorage.verifyWorktreeAt(
-                    isolatedState.isolatedPath,
-                    isolatedState.proof,
-                );
-            } catch {
-                verifiedIsolated = undefined;
-            }
-
-            if (verifiedIsolated !== isolatedState.isolatedPath) {
+            if (!this.#isVerifiedWorktreeAt(isolatedState.isolatedPath, isolatedState.proof)) {
                 throw new AutoCleanupSkipError(
                     "Isolated worktree identity could not be verified before removal.",
                 );
@@ -2249,15 +2249,7 @@ export class WorktreeAutoCleanup {
             );
         }
 
-        let verifiedIsolated: string | undefined;
-
-        try {
-            verifiedIsolated = app.managedStorage.verifyWorktreeAt(isolatedPath, proof);
-        } catch {
-            verifiedIsolated = undefined;
-        }
-
-        if (verifiedIsolated !== isolatedPath) {
+        if (!this.#isVerifiedWorktreeAt(isolatedPath, proof)) {
             throw new AutoCleanupSkipError(
                 "Isolated worktree folder identity could not be verified.",
             );
@@ -2277,17 +2269,10 @@ export class WorktreeAutoCleanup {
             freshMeta === undefined ||
             freshMeta.pip !== undefined ||
             freshMeta.archived !== true ||
-            freshMeta.linkedFrom === undefined ||
-            freshMeta.worktreeAutoRelease !== true ||
-            freshMeta.worktreeAutoReleaseDisqualified === true ||
+            !this.#completionHandoffActive(freshMeta, expectedHandoff) ||
             freshMeta.worktreeReleased?.state !== "releasing" ||
             freshMeta.worktreeReleased.handoffToken !== expectedHandoff.token ||
-            freshMeta.worktreeReleaseHandoff?.token !== expectedHandoff.token ||
-            freshMeta.worktreeReleaseHandoff.policyGen !== expectedHandoff.policyGen ||
-            freshMeta.worktree === undefined ||
-            freshMeta.worktree.path !== expectedWorktree.path ||
-            freshMeta.worktree.branch !== expectedWorktree.branch ||
-            freshMeta.worktree.source !== expectedWorktree.source
+            !sameWorktree(freshMeta.worktree, expectedWorktree)
         ) {
             throw new AutoCleanupSkipError(
                 "Completion worktree release authorization changed during isolation.",
@@ -2348,16 +2333,10 @@ export class WorktreeAutoCleanup {
             );
         }
 
-        if (isoLocks.locked) {
-            throw new AutoCleanupSkipError(
-                isoLocks.lockReason
-                    ? `Worktree is locked in Git (${isoLocks.lockReason}).`
-                    : "Worktree is locked in Git.",
-            );
-        }
+        const isoLockReason = gitLockSkipReason(isoLocks);
 
-        if (isoLocks.busyLock !== undefined) {
-            throw new AutoCleanupSkipError(`Git lock file present (${isoLocks.busyLock}).`);
+        if (isoLockReason !== undefined) {
+            throw new AutoCleanupSkipError(isoLockReason);
         }
 
         if (isCancelled()) {
@@ -2413,24 +2392,13 @@ export class WorktreeAutoCleanup {
             );
         }
 
-        if (status.state === "changes" || status.hasTrackedChanges) {
-            throw new AutoCleanupSkipError("Worktree has uncommitted changes.");
-        }
+        const isoStatusReason = strictCleanStatusReason(
+            status,
+            "Could not verify isolated worktree Git status.",
+        );
 
-        if (status.state === "untracked" || status.hasUntracked) {
-            throw new AutoCleanupSkipError("Worktree has untracked files.");
-        }
-
-        if (status.state === "ignored-env" || status.hasIgnoredEnv) {
-            throw new AutoCleanupSkipError("Worktree has an ignored .env file.");
-        }
-
-        if (status.state === "ignored" || status.hasIgnored) {
-            throw new AutoCleanupSkipError("Worktree has ignored files that removal would delete.");
-        }
-
-        if (status.state !== "clean") {
-            throw new AutoCleanupSkipError("Could not verify isolated worktree Git status.");
+        if (isoStatusReason !== undefined) {
+            throw new AutoCleanupSkipError(isoStatusReason);
         }
 
         if (!this.#wtAdminHeadMatchesBranch(isoLocks.wtAdmin, expectedWorktree.branch)) {
@@ -2584,9 +2552,7 @@ export class WorktreeAutoCleanup {
                     }
 
                     if (
-                        recheck.worktree.path !== evaluation.worktree.path ||
-                        recheck.worktree.branch !== evaluation.worktree.branch ||
-                        recheck.worktree.source !== evaluation.worktree.source ||
+                        !sameWorktree(recheck.worktree, evaluation.worktree) ||
                         recheck.folder !== evaluation.folder ||
                         recheck.headOid === undefined
                     ) {

@@ -471,6 +471,60 @@ export class SessionCommands {
         return formatWorktreePreviewForClient(raw, { isOwner, formatOwnerPath: homePath });
     }
 
+    #selectRootForProject(
+        project: Parameters<typeof selectWorktreeRoot>[0]["project"],
+        isOwner: boolean,
+    ) {
+        const app = this.#app;
+        const selection = selectWorktreeRoot({
+            dataDir: app.canonicalDataDir,
+            project,
+            overrideDir: app.worktreesDir,
+            registry: app.managedStorage.worktreeRootRegistry(),
+            allowCreateExternalRoot: isOwner,
+            fsOps: app.worktreeFsOps,
+        });
+
+        if (!selection.ok) {
+            throw this.#placementError(selection.code, isOwner, selection.reason);
+        }
+
+        return selection;
+    }
+
+    async #estimateBytesOrThrow(
+        project: Parameters<typeof estimateWorktreeBytes>[0],
+        allocUnit: number,
+        isOwner: boolean,
+    ) {
+        try {
+            return await estimateWorktreeBytes(project, { allocUnit });
+        } catch (error) {
+            throw this.#placementError("estimate-failed", isOwner, describe(error));
+        }
+    }
+
+    async #commitWorktreeReleased(
+        id: ConversationId,
+        worktree: Worktree,
+        at: number,
+    ): Promise<void> {
+        await this.#app.harness.commit(async (tx) => {
+            const meta = (await tx.doc(SessionsDoc)).items[String(id)];
+
+            if (meta !== undefined) {
+                delete meta.worktree;
+                delete meta.worktreeReleaseHandoff;
+                meta.worktreeReleased = {
+                    branch: meta.worktreeReleased?.branch ?? worktree.branch,
+                    source: meta.worktreeReleased?.source ?? worktree.source,
+                    at: meta.worktreeReleased?.at ?? at,
+                    state: "released",
+                };
+            }
+        }, context);
+    }
+
     /**
      * Run `create` with the folder a new session works in: `cwd` itself, or, when `isolated`, the matching folder in a
      * new git worktree made from it, named after `label`. A worktree whose session `create` did not make is discarded.
@@ -527,18 +581,7 @@ export class SessionCommands {
             throw this.#placementError(preResolved.code, isOwner, preResolved.reason);
         }
 
-        const preSelection = selectWorktreeRoot({
-            dataDir: app.canonicalDataDir,
-            project: preResolved.project,
-            overrideDir: app.worktreesDir,
-            registry: storage.worktreeRootRegistry(),
-            allowCreateExternalRoot: isOwner,
-            fsOps: app.worktreeFsOps,
-        });
-
-        if (!preSelection.ok) {
-            throw this.#placementError(preSelection.code, isOwner, preSelection.reason);
-        }
+        const preSelection = this.#selectRootForProject(preResolved.project, isOwner);
 
         if (
             !this.#isSelectedRootPinnedOk(
@@ -554,15 +597,11 @@ export class SessionCommands {
             );
         }
 
-        let preEstimate;
-
-        try {
-            preEstimate = await estimateWorktreeBytes(preResolved.project, {
-                allocUnit: preSelection.volume.allocUnit,
-            });
-        } catch (error) {
-            throw this.#placementError("estimate-failed", isOwner, describe(error));
-        }
+        const preEstimate = await this.#estimateBytesOrThrow(
+            preResolved.project,
+            preSelection.volume.allocUnit,
+            isOwner,
+        );
 
         const preReserved = app.worktreeSpaceLedger.reservedBytes(preSelection.volume.volumeKey);
         const preRequired =
@@ -609,53 +648,21 @@ export class SessionCommands {
                         );
                     }
 
-                    const gatePreSelect = selectWorktreeRoot({
-                        dataDir: app.canonicalDataDir,
-                        project: liveResolved.project,
-                        overrideDir: app.worktreesDir,
-                        registry: storage.worktreeRootRegistry(),
-                        allowCreateExternalRoot: isOwner,
-                        fsOps: app.worktreeFsOps,
-                    });
-
-                    if (!gatePreSelect.ok) {
-                        throw this.#placementError(
-                            gatePreSelect.code,
-                            isOwner,
-                            gatePreSelect.reason,
-                        );
-                    }
-
-                    let gateEstimate;
-
-                    try {
-                        gateEstimate = await estimateWorktreeBytes(liveResolved.project, {
-                            allocUnit: gatePreSelect.volume.allocUnit,
-                        });
-                    } catch (error) {
-                        throw this.#placementError("estimate-failed", isOwner, describe(error));
-                    }
+                    const gatePreSelect = this.#selectRootForProject(liveResolved.project, isOwner);
+                    const gateEstimate = await this.#estimateBytesOrThrow(
+                        liveResolved.project,
+                        gatePreSelect.volume.allocUnit,
+                        isOwner,
+                    );
 
                     // Strictly synchronous atomic gate: recheck policy, live registry/ownership,
                     // destination volume identity, available space, ledger reservation, and root setup.
                     this.#requireWorktreeCreationAllowed();
 
-                    const finalSelection = selectWorktreeRoot({
-                        dataDir: app.canonicalDataDir,
-                        project: liveResolved.project,
-                        overrideDir: app.worktreesDir,
-                        registry: storage.worktreeRootRegistry(),
-                        allowCreateExternalRoot: isOwner,
-                        fsOps: app.worktreeFsOps,
-                    });
-
-                    if (!finalSelection.ok) {
-                        throw this.#placementError(
-                            finalSelection.code,
-                            isOwner,
-                            finalSelection.reason,
-                        );
-                    }
+                    const finalSelection = this.#selectRootForProject(
+                        liveResolved.project,
+                        isOwner,
+                    );
 
                     if (finalSelection.volume.allocUnit !== gatePreSelect.volume.allocUnit) {
                         throw new HttpError(
@@ -1278,22 +1285,7 @@ export class SessionCommands {
             let isolatedCommonDir: string | undefined;
             const releasedAt = app.now();
 
-            const finalizeReleased = async (): Promise<void> => {
-                await app.harness.commit(async (tx) => {
-                    const meta = (await tx.doc(SessionsDoc)).items[String(id)];
-
-                    if (meta !== undefined) {
-                        delete meta.worktree;
-                        delete meta.worktreeReleaseHandoff;
-                        meta.worktreeReleased = {
-                            branch: worktree.branch,
-                            source: worktree.source,
-                            at: releasedAt,
-                            state: "released",
-                        };
-                    }
-                }, context);
-            };
+            const finalizeReleased = () => this.#commitWorktreeReleased(id, worktree, releasedAt);
 
             const clearReleasing = async (): Promise<void> => {
                 await app.harness.commit(async (tx) => {
@@ -1488,28 +1480,19 @@ export class SessionCommands {
                     recordedIsolated !== undefined &&
                     recordedProof !== undefined
                 ) {
-                    let origState: "present" | "absent" | "error";
-                    let isoState: "present" | "absent" | "error";
-
-                    try {
-                        origState =
-                            app.managedStorage.verifyWorktreeAt(recordedOriginal, recordedProof) ===
-                            recordedOriginal
+                    const probeState = (target: string): "present" | "absent" | "error" => {
+                        try {
+                            return app.managedStorage.verifyWorktreeAt(target, recordedProof) ===
+                                target
                                 ? "present"
                                 : "absent";
-                    } catch {
-                        origState = "error";
-                    }
+                        } catch {
+                            return "error";
+                        }
+                    };
 
-                    try {
-                        isoState =
-                            app.managedStorage.verifyWorktreeAt(recordedIsolated, recordedProof) ===
-                            recordedIsolated
-                                ? "present"
-                                : "absent";
-                    } catch {
-                        isoState = "error";
-                    }
+                    const origState = probeState(recordedOriginal);
+                    const isoState = probeState(recordedIsolated);
 
                     if ((restored || origState === "present") && isoState === "absent") {
                         await clearReleasing().catch(() => {});
@@ -1571,20 +1554,7 @@ export class SessionCommands {
         }
 
         const finalizeReleased = async (): Promise<void> => {
-            await app.harness.commit(async (tx) => {
-                const current = (await tx.doc(SessionsDoc)).items[String(id)];
-
-                if (current !== undefined) {
-                    delete current.worktree;
-                    delete current.worktreeReleaseHandoff;
-                    current.worktreeReleased = {
-                        branch: current.worktreeReleased?.branch ?? worktree.branch,
-                        source: current.worktreeReleased?.source ?? worktree.source,
-                        at: current.worktreeReleased?.at ?? app.now(),
-                        state: "released",
-                    };
-                }
-            }, context);
+            await this.#commitWorktreeReleased(id, worktree, app.now());
             app.log(
                 `session ${String(id)}: finalized completed worker worktree release for ${worktree.path} without falling back to source`,
             );
