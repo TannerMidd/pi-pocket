@@ -336,6 +336,15 @@ test("protects parent, ordinary, legacy, shared-folder, non-owner, disabled-at-c
     });
     await setArchived(app, disqualified.session, true);
 
+    const inheritedSrc = await createStandaloneWt("InheritedSrc");
+    const inheritedWorker = await startFinishedWorker(app, lead.id, "InheritedWorker", "inh-w-1");
+
+    await app.commands.removeWorktree(inheritedWorker.session, owner(app), false);
+    await app.commands.configure(inheritedWorker.session, owner(app), { cwd: inheritedSrc.path });
+    await setArchived(app, inheritedSrc.id, true);
+    await app.sessionCleanup.remove(owner(app).id, [Number(inheritedSrc.id)]);
+    await setArchived(app, inheritedWorker.session, true);
+
     await sleep(120);
 
     for (const keptPath of [
@@ -347,13 +356,41 @@ test("protects parent, ordinary, legacy, shared-folder, non-owner, disabled-at-c
         guestWorkerPath,
         createdWhileOffPath,
         disqPath,
+        inheritedSrc.path,
     ]) {
         assert.equal(existsSync(keptPath), true, `expected protected path to remain: ${keptPath}`);
     }
+
+    assert.equal(app.sessionMeta(inheritedWorker.session)?.worktree?.path, inheritedSrc.path);
+    assert.equal(app.sessionMeta(inheritedWorker.session)?.worktreeAutoRelease, undefined);
+    assert.equal(app.sessionMeta(inheritedWorker.session)?.worktreeReleased, undefined);
+
+    const movedSrc = await createStandaloneWt("MovedSrc");
+    const movedWorker = await startFinishedWorker(app, lead.id, "MovedWorker", "moved-w-1");
+
+    await app.commands.configure(movedWorker.session, owner(app), { cwd: movedSrc.path });
+    await setArchived(app, movedWorker.session, true);
+    await waitReleased(app, movedWorker.session, "moved worker released own worktree");
+    await setArchived(app, movedSrc.id, true);
+    const blocked = await app.sessionCleanup.remove(owner(app).id, [Number(movedSrc.id)]);
+
+    assert.equal(blocked[0]?.done, false);
+    assert.equal(app.sessionMeta(movedSrc.id)?.worktree?.path, movedSrc.path);
+    assert.equal(app.sessionMeta(movedWorker.session)?.worktree, undefined);
+    assert.equal(existsSync(movedSrc.path), true);
+    assert.equal(
+        (await app.sessionCleanup.remove(owner(app).id, [Number(movedWorker.session)]))[0]?.done,
+        true,
+    );
+    assert.equal(
+        (await app.sessionCleanup.remove(owner(app).id, [Number(movedSrc.id)]))[0]?.done,
+        true,
+    );
+    assert.equal(existsSync(movedSrc.path), false);
 });
 
 test("skips dirty, ignored, shared, and final-barrier unarchived/disabled worktrees without removing them", async (t) => {
-    const { app, lead } = await setupSuite(t, "pp-4a-safe-", { graceMs: 20 });
+    const { base, repo, app, lead } = await setupSuite(t, "pp-4a-safe-", { graceMs: 20 });
 
     const dirty = await startFinishedWorker(app, lead.id, "Dirty", "dirty-1");
     const dirtyPath = app.sessionMeta(dirty.session)!.worktree!.path;
@@ -374,10 +411,36 @@ test("skips dirty, ignored, shared, and final-barrier unarchived/disabled worktr
     await app.commands.createSession(owner(app), { cwd: sharedPath, title: "Occupant" });
     await archiveWorker(app, lead.id, shared, "arch-shared");
 
+    const flagged: { session: ConversationId; path: string; flag: string; tag: string }[] = [];
+
+    for (const [flag, tag, key] of [
+        ["--skip-worktree", "S", "skip-wt-1"],
+        ["--assume-unchanged", "h", "assume-unch-1"],
+    ] as const) {
+        const w = await startFinishedWorker(app, lead.id, flag.slice(2), key);
+        const wPath = app.sessionMeta(w.session)!.worktree!.path;
+
+        gitIn(wPath, "update-index", flag, "app.ts");
+        writeFileSync(join(wPath, "app.ts"), `export const v = "${flag}";\n`);
+        await archiveWorker(app, lead.id, w, `arch-${key}`);
+        flagged.push({ session: w.session, path: wPath, flag, tag });
+    }
+
     await sleep(140);
+    await until(
+        () => flagged.every(({ session }) => !app.sessionMeta(session)?.worktreeReleaseHandoff),
+        "index-flagged handoffs settled",
+    );
 
     for (const kept of [dirtyPath, ignoredPath, sharedPath]) {
         assert.equal(existsSync(kept), true);
+    }
+
+    for (const { session, path: kept, flag, tag } of flagged) {
+        assert.equal(existsSync(kept), true, `${flag} checkout must stay`);
+        assert.equal(app.sessionMeta(session)?.worktreeReleased, undefined);
+        assert.equal(readFileSync(join(kept, "app.ts"), "utf8"), `export const v = "${flag}";\n`);
+        assert.equal(gitIn(kept, "ls-files", "-v", "app.ts"), `${tag} app.ts`);
     }
 
     const runBarrierRace = async (
@@ -404,9 +467,82 @@ test("skips dirty, ignored, shared, and final-barrier unarchived/disabled worktr
         assert.equal(app.sessionMeta(worker.session)?.worktreeReleased, undefined);
     };
 
+    const shellWorker = await startFinishedWorker(app, lead.id, "Active Shell", "shell-1");
+    const shellPath = app.sessionMeta(shellWorker.session)!.worktree!.path;
+    const [script, marker, go, out] = ["hold.mjs", "started", "go", "out"].map((f) =>
+        join(base, f),
+    ) as [string, string, string, string];
+
+    writeFileSync(
+        script,
+        "import fs from 'node:fs';const [m,g,o]=process.argv.slice(2);fs.writeFileSync(m,fs.readFileSync('app.ts'));const t=setInterval(()=>{if(!fs.existsSync(g))return;clearInterval(t);try{fs.writeFileSync(o,fs.readFileSync('app.ts'))}catch(e){fs.writeFileSync(o,e.code)}},15);setTimeout(()=>clearInterval(t),8000).unref();",
+    );
+    const { taskId: shellTaskId } = await app.shell.start(shellWorker.session, owner(app), {
+        command: `node ${script} ${marker} ${go} ${out}`,
+    });
+
+    await until(() => existsSync(marker), "Pocket shell entered");
+    await archiveWorker(app, lead.id, shellWorker, "arch-shell-1");
+    await until(
+        () => !app.sessionMeta(shellWorker.session)?.worktreeReleaseHandoff,
+        "shell worker handoff settled",
+    );
+    const shellPathKept = existsSync(shellPath);
+
+    writeFileSync(go, "1");
+    await until(() => existsSync(out), "Pocket shell finished");
+    await until(
+        async () =>
+            (await app.harness.getTask(shellTaskId as never, context))?.state.status === "terminal",
+        "Pocket shell task settled",
+    );
+    assert.equal(shellPathKept, true, "active Pocket shell checkout must stay");
+    assert.equal(app.sessionMeta(shellWorker.session)?.worktreeReleased, undefined);
+    assert.equal(readFileSync(out, "utf8"), REPO_FILES["app.ts"]);
+
+    const movedShellWorker = await startFinishedWorker(app, lead.id, "Moved Shell", "shell-move-1");
+    const movedShellPath = app.sessionMeta(movedShellWorker.session)!.worktree!.path;
+    const mover = await app.commands.createSession(owner(app), {
+        cwd: movedShellPath,
+        title: "Shell Mover",
+    });
+    const [m2, g2, o2] = ["m2", "g2", "o2"].map((f) => join(base, f)) as [string, string, string];
+    const { taskId: movedTaskId } = await app.shell.start(mover.id, owner(app), {
+        command: `node ${script} ${m2} ${g2} ${o2}`,
+    });
+
+    await until(() => existsSync(m2), "other session Pocket shell entered");
+    await app.commands.configure(mover.id, owner(app), { cwd: repo });
+    await archiveWorker(app, lead.id, movedShellWorker, "arch-shell-move-1");
+    await until(
+        () => !app.sessionMeta(movedShellWorker.session)?.worktreeReleaseHandoff,
+        "moved shell handoff settled",
+    );
+    const movedShellKept = existsSync(movedShellPath);
+
+    writeFileSync(g2, "1");
+    await until(() => existsSync(o2), "moved Pocket shell finished");
+    await until(
+        async () =>
+            (await app.harness.getTask(movedTaskId as never, context))?.state.status === "terminal",
+        "moved Pocket shell task settled",
+    );
+    assert.equal(movedShellKept, true, "execution cwd must stay protected after session moves");
+    assert.equal(app.sessionMeta(movedShellWorker.session)?.worktreeReleased, undefined);
+    assert.equal(readFileSync(o2, "utf8"), REPO_FILES["app.ts"]);
+
     await runBarrierRace("Race Unarch", "race-unarch-1", (s) =>
         setArchived(app, s, false).then(() => {}),
     );
+    await runBarrierRace("Race Shell", "race-shell-1", async (s) => {
+        const { taskId } = await app.shell.start(s, owner(app), { command: "pwd" });
+
+        await until(
+            async () =>
+                (await app.harness.getTask(taskId as never, context))?.state.status === "terminal",
+            "late Pocket shell settled",
+        );
+    });
     await runBarrierRace("Race Disable", "race-dis-1", () =>
         app.setWorktreeCleanupOnComplete(owner(app), false),
     );
@@ -627,7 +763,7 @@ for arg in "$@"; do
 done
 
 set +e
-OUT="$("$REAL_GIT" "$@")"
+"$REAL_GIT" "$@"
 RC=$?
 set -e
 
@@ -656,8 +792,6 @@ elif [ "$CWD" = "$W_DA" ] && [ "$is_status" = "1" ]; then
     fi
 fi
 
-printf '%s' "$OUT"
-if [ -n "$OUT" ]; then printf '\\n'; fi
 exit "$RC"
 `,
     );
@@ -859,4 +993,24 @@ test("crash recovery handles interrupted isolation, reoccupied original path, of
 
     assert.equal(existsSync(rOffline.tree.path), true);
     assert.equal(recovered.sessionMeta(rOffline.worker.session)?.worktreeReleased, undefined);
+
+    rmSync(rReocc.tree.path, { recursive: true, force: true });
+
+    for (const force of [false, true]) {
+        await assert.rejects(
+            recovered.commands.removeWorktree(rReocc.worker.session, owner(recovered), force),
+            expectHttpStatus(409, /recovery/i),
+        );
+    }
+
+    const rReoccRemove = await recovered.sessionCleanup.remove(owner(recovered).id, [
+        Number(rReocc.worker.session),
+    ]);
+
+    assert.equal(rReoccRemove[0]?.done, false);
+    await recovered.close();
+    const restoredReocc = await openTestApp(t, dataDir, repo, 500, overrideParent);
+
+    assert.equal(existsSync(rReocc.tree.path) && !existsSync(rReocc.iso), true);
+    assert.equal(restoredReocc.sessionMeta(rReocc.worker.session)?.worktreeReleased, undefined);
 });

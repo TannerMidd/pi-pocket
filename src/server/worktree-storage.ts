@@ -27,7 +27,7 @@ export const WORKTREE_ROOT_REGISTRY = "worktree-roots.json";
 
 export const MAX_MANAGED_WORKTREE_ROOTS = 64;
 export const WORKTREES_DISABLED_MESSAGE = "Creating new worktrees is disabled by the owner.";
-const MAX_REGISTRY_BYTES = 64 * 1024;
+export const MAX_REGISTRY_BYTES = 64 * 1024;
 const MAX_MARKER_BYTES = 4 * 1024;
 const MAX_INCLUDE_LINES = 2_000;
 
@@ -1301,21 +1301,6 @@ function checkCandidateRoot(params: {
         );
     }
 
-    if (!allowCreate) {
-        return blockRoot(
-            "owner-required-for-new-root",
-            "Only the owner can initialize a new managed worktree folder on this drive.",
-            "Ask the owner to create the first worktree on this drive or configure --worktrees.",
-        );
-    }
-
-    if ((registry?.roots.length ?? 0) >= MAX_MANAGED_WORKTREE_ROOTS) {
-        return blockRoot(
-            "root-limit-reached",
-            `This profile already has ${MAX_MANAGED_WORKTREE_ROOTS} managed worktree roots.`,
-        );
-    }
-
     const parentVolume = readVolumeInfo(parentPath, ops);
 
     if (parentVolume === undefined || parentVolume.volumeKey !== expectedVolumeKey) {
@@ -1329,6 +1314,21 @@ function checkCandidateRoot(params: {
         return blockRoot(
             "root-not-writable",
             `Cannot create managed worktree root in ${parentPath}: directory is not writable.`,
+        );
+    }
+
+    if (!allowCreate) {
+        return blockRoot(
+            "owner-required-for-new-root",
+            "Only the owner can initialize a new managed worktree folder on this drive.",
+            "Ask the owner to create the first worktree on this drive or configure --worktrees.",
+        );
+    }
+
+    if ((registry?.roots.length ?? 0) >= MAX_MANAGED_WORKTREE_ROOTS) {
+        return blockRoot(
+            "root-limit-reached",
+            `This profile already has ${MAX_MANAGED_WORKTREE_ROOTS} managed worktree roots.`,
         );
     }
 
@@ -1442,10 +1442,13 @@ export function selectWorktreeRoot(input: SelectWorktreeRootInput): RootSelectio
         if (
             comparePath(canonicalOverride, ops.platform) === comparePath(defaultRoot, ops.platform)
         ) {
-            if (rootOverlapsProject(defaultRoot, project, ops.platform)) {
+            if (
+                rootOverlapsProject(defaultRoot, project, ops.platform) ||
+                isInsideGitRepo(defaultRoot, ops.lstatSync)
+            ) {
                 return blockRoot(
                     "override-overlap",
-                    "The configured worktrees folder overlaps the repository.",
+                    "The configured worktrees folder overlaps a git repository.",
                 );
             }
 
@@ -1513,7 +1516,10 @@ export function selectWorktreeRoot(input: SelectWorktreeRootInput): RootSelectio
         });
     }
 
-    if (!rootOverlapsProject(defaultRoot, project, ops.platform)) {
+    if (
+        !rootOverlapsProject(defaultRoot, project, ops.platform) &&
+        !isInsideGitRepo(defaultRoot, ops.lstatSync)
+    ) {
         const defaultStatRes = safeLstat(ops.lstatSync, defaultRoot);
 
         if (defaultStatRes.ok) {

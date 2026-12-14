@@ -314,6 +314,47 @@ test("multi-root lifecycle: inventory, duplicate-basename pending/recovery, offl
     assert.equal(existsSync(halfPath), false, "half-made external worktree folder removed");
     assert.equal(existsSync(activeWt.path), true, "active external worktree preserved");
     assert.equal(app.sessionMeta(dupDefaultId)?.worktree?.path, dupDefault.path);
+
+    if (canEnforcePosixPermissions()) {
+        const deniedParent = join(profileBase, "denied-ovr");
+
+        mkdirSync(deniedParent, { mode: 0o700 });
+        const deniedRoot = app.managedStorage.ensureExternalWorktreeRoot({
+            rootPath: join(deniedParent, externalWorktreeRootName(app.canonicalDataDir)),
+            kind: "override",
+        });
+        const deniedWt = addManagedWorktree(deniedRoot, "denied-777777");
+
+        await attachSession("Denied ext", deniedWt, { archived: true });
+        chmodSync(deniedParent, 0o000);
+
+        try {
+            const deniedInv = await app.sessionCleanup.worktreeInventory(owner(app).id);
+            const deniedFolder = deniedInv.folders.find((f) => f.path === deniedWt.path);
+
+            assert.equal(deniedInv.roots?.find((r) => r.kind === "data-dir")?.state, "verified");
+            assert.equal(deniedInv.roots?.find((r) => r.path === deniedRoot)?.state, "untrusted");
+            assert.equal(
+                deniedInv.folders.find((f) => f.path === dupDefault.path)?.gitState,
+                "clean",
+            );
+            assert.equal(deniedFolder?.kind, "ambiguous");
+            assert.equal(deniedFolder?.eligibleForRemoval, false);
+            assert.equal(deniedFolder?.gitState, "not-checked");
+            assert.equal(
+                deniedInv.branches.find((b) => b.branch === deniedWt.branch)?.state,
+                "unknown",
+            );
+            assert.equal(
+                deniedInv.staleRegistrations.some(
+                    (s) => s.path === deniedWt.path && /missing folder/i.test(s.detail),
+                ),
+                false,
+            );
+        } finally {
+            chmodSync(deniedParent, 0o700);
+        }
+    }
 });
 
 test("filePolicy hides external root markers, registry, and adjacent checkouts on parent and child inspection", (t) => {
@@ -572,4 +613,29 @@ test("ManagedStorage rejects changed, malformed, missing, or unreadable live reg
     );
     assert.equal(existsSync(freshRoot), false);
     assert.equal(readFileSync(externalReg, "utf8"), unexpectedRaw);
+
+    const { base: capBase, dataDir: capData, storage: capStorage } = makeStorageDir(t, "pp-ms-c-");
+    const longPrefix = join(capBase, ...Array.from({ length: 12 }, () => "é".repeat(100)));
+    const tag = externalWorktreeRootName(capStorage.canonicalDataDir);
+    let added = 0;
+    let blockedRoot = "";
+
+    for (let i = 0; i < 35 && blockedRoot === ""; i++) {
+        const parent = join(longPrefix, `r${i}`);
+        const rootPath = join(parent, tag);
+
+        mkdirSync(parent, { recursive: true });
+
+        try {
+            capStorage.ensureExternalWorktreeRoot({ rootPath, kind: "override" });
+            added++;
+        } catch {
+            blockedRoot = rootPath;
+        }
+    }
+
+    assert.ok(blockedRoot !== "" && added > 0);
+    assert.equal(existsSync(blockedRoot), false);
+    assert.equal(capStorage.worktreeRootRegistry()?.roots.length, added);
+    assert.equal(new ManagedStorage(capData).worktreeRootRegistry()?.roots.length, added);
 });

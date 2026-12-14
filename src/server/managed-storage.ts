@@ -20,6 +20,7 @@ import {
     inspectWorktreeRootRegistry,
     isSameOrInside,
     MAX_MANAGED_WORKTREE_ROOTS,
+    MAX_REGISTRY_BYTES,
     type ManagedWorktreeRootRecord,
     profileTagForDataDir,
     verifyExternalWorktreeRoot,
@@ -1151,6 +1152,27 @@ export class ManagedStorage {
             );
         }
 
+        const profileId = profileTagForDataDir(this.canonicalDataDir);
+        const baseRoots = preCheck.status === "intact" ? preCheck.registry.roots : [];
+        const serializeJson = (value: unknown) =>
+            Buffer.from(`${JSON.stringify(value, null, "\t")}\n`, "utf8");
+        const registrySizeError = () =>
+            new Error(
+                `Managed worktree root registry exceeds the maximum supported size (${MAX_REGISTRY_BYTES} bytes).`,
+            );
+        const minNextBytes = serializeJson({
+            version: 1,
+            profileId,
+            roots: [
+                ...baseRoots,
+                { path: rootPath, rootId: "1:1:0", token: "0".repeat(64), kind, createdAt: 0 },
+            ],
+        } satisfies WorktreeRootRegistry).byteLength;
+
+        if (minNextBytes > MAX_REGISTRY_BYTES) {
+            throw registrySizeError();
+        }
+
         mkdirSync(rootPath, { mode: 0o700 });
         const markerPath = join(rootPath, WORKTREE_ROOT_MARKER);
         const registryFile = join(this.canonicalDataDir, WORKTREE_ROOT_REGISTRY);
@@ -1177,9 +1199,32 @@ export class ManagedStorage {
                 throw refused();
             }
 
+            const observed = observe(rootPath, this.#births);
+
+            if (observed === undefined) {
+                throw refused();
+            }
+
             const token = randomBytes(32).toString("hex");
             const createdAt = Date.now();
-            const profileId = profileTagForDataDir(this.canonicalDataDir);
+            const record: ManagedWorktreeRootRecord = {
+                path: rootPath,
+                rootId: observed.id,
+                token,
+                kind,
+                createdAt,
+            };
+            const nextRegistry: WorktreeRootRegistry = {
+                version: 1,
+                profileId,
+                roots: [...baseRoots, record],
+            };
+            const registryBytes = serializeJson(nextRegistry);
+
+            if (registryBytes.byteLength > MAX_REGISTRY_BYTES) {
+                throw registrySizeError();
+            }
+
             const marker: WorktreeRootMarker = {
                 version: 1,
                 profileId,
@@ -1194,11 +1239,11 @@ export class ManagedStorage {
                 constants.O_WRONLY |
                 (constants.O_NOFOLLOW ?? 0);
 
-            const writeExclusiveJson = (filePath: string, value: unknown, sync = false) => {
+            const writeExclusiveBytes = (filePath: string, bytes: Buffer, sync = false) => {
                 const fd = openSync(filePath, createFlags, 0o600);
 
                 try {
-                    writeFileSync(fd, `${JSON.stringify(value, null, "\t")}\n`);
+                    writeFileSync(fd, bytes);
 
                     if (sync) {
                         fsyncSync(fd);
@@ -1208,30 +1253,9 @@ export class ManagedStorage {
                 }
             };
 
-            writeExclusiveJson(markerPath, marker);
-
+            writeExclusiveBytes(markerPath, serializeJson(marker));
             markerWritten = true;
-            const observed = observe(rootPath, this.#births);
-
-            if (observed === undefined) {
-                throw refused();
-            }
-
-            const record: ManagedWorktreeRootRecord = {
-                path: rootPath,
-                rootId: observed.id,
-                token,
-                kind,
-                createdAt,
-            };
-            const baseRoots = preCheck.status === "intact" ? preCheck.registry.roots : [];
-            const nextRegistry: WorktreeRootRegistry = {
-                version: 1,
-                profileId,
-                roots: [...baseRoots, record],
-            };
-
-            writeExclusiveJson(tmp, nextRegistry, true);
+            writeExclusiveBytes(tmp, registryBytes, true);
 
             tmpWritten = true;
             this.#verifyData();
