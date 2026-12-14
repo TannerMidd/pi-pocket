@@ -162,6 +162,11 @@ interface PocketConfig {
      * completion archival (`team archive` or manual archive). Separate from `worktreeAutoCleanup`. Absent (default): true.
      */
     worktreeCleanupOnComplete?: boolean;
+    /**
+     * Monotonic generation incremented whenever the owner disables `worktreeCleanupOnComplete`. Persisted so a prior
+     * archive handoff can never be replayed after a rapid off/on toggle or restart.
+     */
+    worktreeCleanupOnCompleteGen?: number;
 }
 
 /** The hours a run waits for a model's limit to clear, until the owner says otherwise. */
@@ -496,11 +501,25 @@ export class ConfigStore {
         return raw === undefined ? true : raw === true;
     }
 
+    /** Policy generation for completion-release handoffs; corrupt values return -1 (fail-closed mismatch). */
+    get worktreeCleanupOnCompleteGeneration(): number {
+        const raw = this.#config.worktreeCleanupOnCompleteGen;
+
+        if (raw === undefined) {
+            return 0;
+        }
+
+        return typeof raw === "number" && Number.isSafeInteger(raw) && raw >= 0 ? raw : -1;
+    }
+
     set worktreeCleanupOnComplete(enabled: boolean) {
         if (enabled) {
             delete this.#config.worktreeCleanupOnComplete;
         } else {
+            const current = this.worktreeCleanupOnCompleteGeneration;
+
             this.#config.worktreeCleanupOnComplete = false;
+            this.#config.worktreeCleanupOnCompleteGen = current >= 0 ? current + 1 : 1;
         }
 
         this.save();

@@ -1295,8 +1295,7 @@ export class LinkedSessions implements LinkedSessionsApi {
                         live.run !== undefined ||
                         (live.runFailure !== undefined && live.runFailure.reason !== "aborted") ||
                         app.spend.heldBack(id) !== undefined ||
-                        (await tx.doc(SessionsDoc)).items[String(id)]?.worktreeReleased !==
-                            undefined
+                        meta.worktreeReleased !== undefined
                     ) {
                         return;
                     }
@@ -1320,6 +1319,11 @@ export class LinkedSessions implements LinkedSessionsApi {
                         }
                     }
 
+                    if (meta?.worktreeReleaseHandoff !== undefined) {
+                        delete meta.worktreeReleaseHandoff;
+                    }
+
+                    app.sessionCleanup.autoWorktreeCleanup.cancelCompletionRelease(id);
                     await app.commands.gate(tx, id);
                     await conversation.admit(tx, { type: "continue" });
                 }, context);
@@ -2398,7 +2402,10 @@ export class LinkedSessions implements LinkedSessionsApi {
                         if (leadMeta !== undefined) {
                             leadMeta.worktreeAutoReleaseDisqualified = true;
                             delete leadMeta.worktreeAutoRelease;
+                            delete leadMeta.worktreeReleaseHandoff;
                         }
+
+                        app.sessionCleanup.autoWorktreeCleanup.cancelCompletionRelease(source);
 
                         const leadCwd = leadMeta?.cwd ?? inherited.cwd ?? app.cwdOf(source);
                         const leadWorktree = leadMeta?.worktree;
@@ -2890,9 +2897,12 @@ export class LinkedSessions implements LinkedSessionsApi {
               ).length
             : 0;
 
+        const autoCleanup = app.sessionCleanup.autoWorktreeCleanup;
+        const lastEntryId = archived ? await autoCleanup.latestEntryIdForHandoff(id) : undefined;
+
         // The archive and its receipt are one commit: a crash leaves neither, and a key for another session is refused
         // before this one changes. The activity line follows, as it does for a person's own archive.
-        const { result, changed } = await app.harness.commit(async (tx) => {
+        const { result, changed, handoffToken } = await app.harness.commit(async (tx) => {
             const record = recordOf(await tx.doc(LinkedSessionCallsDoc, source), token, app.now());
 
             if (record.conversationId !== undefined && record.conversationId !== Number(id)) {
@@ -2910,6 +2920,7 @@ export class LinkedSessions implements LinkedSessionsApi {
                         repeating: record.result.repeating,
                     },
                     changed: false,
+                    handoffToken: undefined,
                 };
             }
 
@@ -2923,11 +2934,17 @@ export class LinkedSessions implements LinkedSessionsApi {
             const before = meta.archived === true;
 
             meta.archived = archived;
+            const issued = autoCleanup.applyArchiveHandoff(meta, archived, lastEntryId, user.role);
+
             record.conversationId = Number(id);
             record.by ??= user.id;
             record.result = { archived, repeating };
 
-            return { result: { archived, repeating }, changed: archived !== before };
+            return {
+                result: { archived, repeating },
+                changed: archived !== before,
+                handoffToken: issued,
+            };
         }, context);
 
         if (changed) {
@@ -2939,9 +2956,13 @@ export class LinkedSessions implements LinkedSessionsApi {
         }
 
         if (archived) {
-            app.sessionCleanup.autoWorktreeCleanup.scheduleCompletionRelease(id);
+            if (handoffToken !== undefined) {
+                autoCleanup.scheduleCompletionRelease(id, handoffToken);
+            } else {
+                autoCleanup.cancelCompletionRelease(id);
+            }
         } else {
-            app.sessionCleanup.autoWorktreeCleanup.cancelCompletionRelease(id, {
+            autoCleanup.cancelCompletionRelease(id, {
                 unarchived: true,
             });
         }

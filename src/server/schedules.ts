@@ -29,7 +29,7 @@ import {
 } from "@earendil-works/pi-durable";
 import type { PocketApp } from "./app.ts";
 import { addActivity } from "./collab.ts";
-import { ChatDoc, type ChatMessage, type Schedule, ScheduleDoc } from "./docs.ts";
+import { ChatDoc, type ChatMessage, type Schedule, ScheduleDoc, SessionsDoc } from "./docs.ts";
 import { describe, HttpError } from "./errors.ts";
 import { FROM_PREFIX } from "./entry-format.ts";
 import { snippet } from "./projection.ts";
@@ -379,6 +379,37 @@ export class Schedules {
                     return { status: "running", checkpoint: { phase: "wait" } };
                 }
 
+                const root = this.#app.rootOf(conversationId);
+                const sessions = await tx.doc(SessionsDoc);
+                const meta = sessions.items[String(root)];
+
+                if (meta?.worktreeReleased !== undefined) {
+                    const userId = item.by ?? item.requestedBy;
+                    const who = (userId === undefined
+                        ? undefined
+                        : this.#app.config.userById(userId)) ?? {
+                        id: "pi",
+                        name: "Pi",
+                    };
+
+                    delete doc.items[id];
+                    addActivity(
+                        await tx.doc(ChatDoc, conversationId),
+                        who,
+                        `scheduled “${snippet(item.text, 60)}”, which was cancelled: the worker's worktree was released after completion.`,
+                        runtime.now(),
+                    );
+
+                    return finished;
+                }
+
+                if (meta?.worktreeReleaseHandoff !== undefined) {
+                    delete meta.worktreeReleaseHandoff;
+                }
+
+                this.#app.sessionCleanup.autoWorktreeCleanup.cancelCompletionRelease(
+                    conversationId,
+                );
                 await this.#app.commands.gate(tx, conversationId);
                 await conversation.admit(tx, {
                     type: "input",

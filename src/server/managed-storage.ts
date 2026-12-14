@@ -1005,6 +1005,89 @@ export class ManagedStorage {
     }
 
     /**
+     * Verify a candidate sibling path (either the original worktree path or its same-root isolated path) against a
+     * persistent `state: "verified"` proof. Confirms live dataDir, live root (including registry/marker for external
+     * roots), matching `dataId`/`rootId`, and exact `dev:ino:birth` (`childId`). Returns `undefined` ONLY when the
+     * root is verified intact and `candidatePath` is absent; throws on offline/untrusted roots or identity mismatch.
+     */
+    verifyWorktreeAt(
+        candidatePath: string,
+        proof: ManagedFolderProof | undefined,
+    ): string | undefined {
+        if (
+            proof?.state !== "verified" ||
+            proof.store !== "worktrees" ||
+            proof.dataPath !== this.canonicalDataDir ||
+            !persistent(proof.dataId) ||
+            !persistent(proof.rootId) ||
+            !persistent(proof.childId)
+        ) {
+            throw refused();
+        }
+
+        const resolved = this.resolveWorktreePath(candidatePath);
+
+        if (resolved === undefined || resolved.name === WORKTREE_ROOT_MARKER) {
+            throw refused();
+        }
+
+        if (proof.version === 1) {
+            if (resolved.external) {
+                throw refused();
+            }
+        } else if (!resolved.external || resolved.rootPath !== proof.rootPath) {
+            throw refused();
+        }
+
+        const verifyRoot = (): string => {
+            if (proof.version === 1) {
+                return this.root("worktrees", true);
+            }
+
+            this.#verifyExternalRoot(resolved.rootPath, true);
+
+            return resolved.rootPath;
+        };
+
+        let root: string;
+
+        try {
+            root = verifyRoot();
+        } catch {
+            throw refused();
+        }
+
+        this.#refresh(this.canonicalDataDir, root);
+
+        if (
+            this.#ids.get(this.canonicalDataDir) !== proof.dataId ||
+            this.#ids.get(root) !== proof.rootId
+        ) {
+            throw refused();
+        }
+
+        const candidate = join(root, resolved.name);
+        const childId = identity(candidate, this.#births, true);
+
+        if (childId === undefined) {
+            // Re-verify the root so a drive going offline mid-check never looks like an absent folder.
+            try {
+                verifyRoot();
+            } catch {
+                throw refused();
+            }
+
+            return undefined;
+        }
+
+        if (childId !== proof.childId) {
+            throw refused();
+        }
+
+        return candidate;
+    }
+
+    /**
      * Create and register a new profile-owned external managed worktree root (or verify an already
      * registered one). Never adopts unknown existing folders, never recreates a missing registered
      * root, and never overwrites an unreadable registry.

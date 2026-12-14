@@ -40,11 +40,30 @@ const rebasedOnDelete = {
         ),
 };
 
+export type WorktreeReleaseHandoff = {
+    /** Unique per-archive authorization token: each archive authorizes at most one specific release handoff. */
+    token: string;
+    /** `config.worktreeCleanupOnCompleteGeneration` when this archive handoff was issued. */
+    policyGen: number;
+    /** Timestamp when this archive handoff was issued. */
+    at: number;
+    /** Latest durable conversation entry id at archive time, binding authorization to reviewed work. */
+    lastEntryId: number;
+};
+
 export type WorktreeReleaseRecord = {
     branch: string;
     source: string;
     at: number;
     state: "releasing" | "released";
+    /** Private sibling isolation path inside the same verified managed root while `state === "releasing"`. */
+    isolatedPath?: string;
+    /** Persistent folder identity proof captured before isolation (`state === "verified"`), used for safe recovery. */
+    proof?: ManagedFolderProof;
+    /** Exact handoff token authorizing this release transaction. */
+    handoffToken?: string;
+    /** Expected HEAD commit OID captured before isolation; any HEAD change aborts and restores. */
+    expectedHead?: string;
 };
 
 export type SessionMeta = {
@@ -79,7 +98,12 @@ export type SessionMeta = {
     /** Persistently disqualifies this session from automatic completion release once it ever acts as a parent/lead. */
     worktreeAutoReleaseDisqualified?: true;
     /**
-     * Durable two-phase completion release record written before `git worktree remove` so crashes cannot silently
+     * Explicit single-use authorization written only when an eligible linked worker is archived while
+     * `worktreeCleanupOnComplete` is enabled. Cleared on unarchive, new work, skip, or completion.
+     */
+    worktreeReleaseHandoff?: WorktreeReleaseHandoff;
+    /**
+     * Durable two-phase completion release record written before isolation/removal so crashes cannot silently
      * fall back to `worktree.source` and later execution fails closed until safe explicit continuation.
      */
     worktreeReleased?: WorktreeReleaseRecord;

@@ -4905,13 +4905,19 @@ export class PocketApp {
     /** Transaction-scoped fail-closed guard against races between execution admission and completion release. */
     async requireWorktreeNotReleasedInTx(tx: Tx, id: ConversationId): Promise<void> {
         const root = this.rootOf(id);
-        const released = (await tx.doc(SessionsDoc)).items[String(root)]?.worktreeReleased;
+        const meta = (await tx.doc(SessionsDoc)).items[String(root)];
+        const released = meta?.worktreeReleased;
 
         if (released !== undefined) {
             throw new HttpError(
                 409,
                 `This worker's worktree was released after completion (branch ${released.branch} stays in the repository). Start a new session or worker to continue.`,
             );
+        }
+
+        // Admitting any new execution durably revokes any pending completion-release handoff.
+        if (meta?.worktreeReleaseHandoff !== undefined) {
+            delete meta.worktreeReleaseHandoff;
         }
     }
 
