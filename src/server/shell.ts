@@ -125,7 +125,6 @@ export class Shell {
                     const taskId = Number(task.id);
 
                     this.#track(this.#executing, runtime.conversationId, taskId);
-                    this.#executingCwds.set(taskId, trackedCwds(app.cwdOf(runtime.conversationId)));
 
                     try {
                         const permitted = () =>
@@ -135,6 +134,11 @@ export class Shell {
                         if (!permitted()) {
                             return runtime.commit(() => finished, context);
                         }
+
+                        this.#executingCwds.set(
+                            taskId,
+                            trackedCwds(app.cwdOf(runtime.conversationId)),
+                        );
 
                         // Set before the command starts: finding it set means a restart cut the command off.
                         const started = await runtime.memo<number>("started", context);
