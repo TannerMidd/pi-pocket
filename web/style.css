@@ -2358,13 +2358,6 @@ button.pop-menu-row.on[data-touch-press] {
     margin-inline-start: auto;
 }
 
-@container (min-width: 600px) {
-    /* A stable byline for short questions, wrapped questions and other people's messages. */
-    :root[data-theme="pocket"] .prompt.single-line > .prompt-head {
-        width: calc(100% + 30px);
-    }
-}
-
 .prompt-body {
     min-width: 0;
     padding-left: 30px;
@@ -3695,6 +3688,11 @@ button.pop-menu-row.on[data-touch-press] {
     outline-offset: -2px;
 }
 
+.activity-symbol,
+.single-edit .step-copy .icon {
+    display: none;
+}
+
 .activity-summary {
     flex: 1;
     min-width: 0;
@@ -3736,6 +3734,8 @@ button.pop-menu-row.on[data-touch-press] {
 
 .step-toolbar .tool-open {
     align-self: center;
+    max-width: 100%;
+    overflow-wrap: anywhere;
 }
 
 @media (any-pointer: coarse) {

@@ -757,7 +757,7 @@ function ToolStep({
                     class="link small step-copy"
                     onClick=${() => void copyBlock(outputCopy.text, outputCopy.label)}
                 >
-                    Copy ${outputCopy.label}
+                    ${compact && html`<${Icon} name="copy" size=${14} />`} Copy ${outputCopy.label}
                 </button>`,
             );
         }
@@ -1478,6 +1478,16 @@ export function ActivityGroup({
             }}
         >
             <${Icon} name="chevron" size=${14} class="chev" part="activity-chevron" />
+            ${
+                compact || failedEdit
+                    ? html`<${Icon} name="diff" size=${19} class="activity-symbol edit-icon" />`
+                    : item.steps.length > 1 &&
+                      html`<${Icon}
+                          path="m3 7 9-4 9 4-9 4zM3 12l9 4 9-4M3 17l9 4 9-4"
+                          size=${19}
+                          class="activity-symbol"
+                      />`
+            }
             ${
                 compact || failedEdit
                     ? html`<span class="activity-summary edit-summary" title=${call.args.path}>

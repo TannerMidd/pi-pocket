@@ -1235,7 +1235,68 @@ a.list-item {
 }
 
 .reply {
+    --byline: 22px;
     color: var(--reply);
+}
+
+.reply > .md {
+    font-size: 1.1em;
+    letter-spacing: -0.008em;
+}
+
+/* One edge for all prose, including wrapped lines. Tables and code keep the full measure. */
+:is(.reply > .md, .reply > .md > .md-part) > :is(p, h1, h2, h3, h4, ul, ol, blockquote) {
+    margin-inline-start: var(--byline);
+}
+
+/* Only the first text block, never another mark as streaming adds blocks. */
+:is(.reply > .md:first-child, .reply > .md:first-child > .md-part:first-child)
+    > :is(p, h1, h2, h3, h4, ul, ol):first-child {
+    position: relative;
+
+    &::before {
+        content: "π" / "";
+        position: absolute;
+        inset-inline-start: calc(-1 * var(--byline));
+        top: 0;
+        font:
+            600 22px / 1.05 Georgia,
+            "Times New Roman",
+            serif;
+        color: var(--accent);
+        pointer-events: none;
+        user-select: none;
+    }
+}
+
+.reply > .md li::marker {
+    color: color-mix(in oklab, var(--accent) 78%, var(--body));
+}
+
+.reply .answer-actions {
+    padding-inline-start: var(--byline);
+}
+
+.reply .answer-actions > time {
+    color: var(--muted);
+    padding-inline-end: 12px;
+    border-inline-end: 1px solid var(--hair-2);
+}
+
+@container (width < 480px) {
+    .reply {
+        --byline: 20px;
+    }
+    .reply > .md {
+        font-size: 1.067em;
+    }
+    .reply .answer-actions {
+        padding-inline-start: 0;
+    }
+    .reply .answer-actions > time {
+        padding-inline-end: 0;
+        border: 0;
+    }
 }
 
 .md strong,
@@ -1252,15 +1313,41 @@ a.list-item {
     color: var(--text);
 }
 
+/* Only human turns take the right edge. Reports and linked sessions keep the full measure. */
 .user-row > .prompt {
-    padding-block: calc(8px * var(--space-y));
-    border-radius: var(--r-window);
-    border-color: transparent;
-    background: var(--card-2);
+    width: fit-content;
+    max-width: min(84%, 52em);
+    margin-inline-start: auto;
+    gap: calc(6px * var(--space-y));
+    padding: calc(11px * var(--space-y)) calc(17px * var(--space-x)) calc(13px * var(--space-y));
+    border: none;
+    border-radius: 17px 17px 5px 17px;
+    background: color-mix(in oklab, var(--accent) 18%, var(--card));
+    box-shadow: inset 0 1px 0 var(--lip);
+}
+
+.user-row > .prompt:not(.single-line) {
+    max-width: 94%;
+}
+
+@media (hover: hover) {
+    .user-row > .prompt.tappable:hover {
+        background: color-mix(in oklab, var(--accent) 23%, var(--card));
+    }
+}
+
+.prompt-body {
+    padding-left: 0;
+    font-size: 1.04em;
 }
 
 .prompt-avatar {
-    color: color-mix(in oklab, var(--who) 80%, var(--text));
+    background: color-mix(in oklab, var(--who) 25%, var(--card));
+    color: color-mix(in oklab, var(--who) 42%, var(--text));
+}
+
+.prompt-time {
+    color: color-mix(in oklab, var(--body) 60%, var(--muted));
 }
 
 /* Keep the avatar beside a name that needs more than one line. */
@@ -1278,9 +1365,10 @@ a.list-item {
     color: color-mix(in oklab, var(--muted), var(--body));
 }
 
-@container (width < 360px) {
-    .prompt-body {
-        padding-left: 0;
+@container (width < 520px) {
+    .user-row > .prompt {
+        max-width: 88%;
+        padding-inline: calc(14px * var(--space-x));
     }
 }
 
@@ -1290,31 +1378,9 @@ a.list-item {
     }
 }
 
-@container (min-width: 600px) {
-    .user-row > .prompt.single-line {
-        flex-flow: row wrap;
-        align-items: center;
-        column-gap: 16px;
-        padding-block: calc(10px * var(--space-y));
-        /* Let the avatar hang to the left so a wrapped question starts under the name. */
-        padding-inline-start: calc(30px + 16px * var(--space-x));
-    }
-
-    .prompt.single-line > .prompt-head {
-        margin-inline-start: -30px;
-    }
-
-    .prompt.single-line > .prompt-body {
-        flex: 1 1 max-content;
-        padding-left: 0;
-        font-weight: 500;
-    }
-}
-
-.user-row + .reply,
-.user-row + .activity,
-.activity + .reply {
-    margin-block-start: calc(-4px * var(--space-y));
+.activity:not(.open) + .reply {
+    padding-block-start: 0;
+    margin-block-start: calc(-8px * var(--space-y));
 }
 
 /* An agent's or the app's message: a card edged in its tone (the second accent for an agent), no tinted fills. */
@@ -1375,18 +1441,118 @@ a.list-item {
     color: var(--tone);
 }
 
-.activity:not(.open) {
-    border-color: transparent;
+.activity {
+    border: 0;
+    border-radius: 14px;
+}
+
+.activity:not(.open) > .activity-head {
+    padding-inline-start: 0;
+    gap: 8px;
+}
+
+.activity:not(.open) .activity-summary {
+    flex: 0 1 auto;
+}
+
+.activity-head .chev {
+    width: 18px;
+    height: 18px;
+    color: var(--body);
 }
 
 .activity.open {
     background: var(--code-bg);
 }
 
+.activity.open > .activity-head {
+    background: var(--card-2);
+    border-bottom: none;
+    min-height: 44px;
+}
+
+@media (hover: hover) {
+    .activity.open > .activity-head:hover:where(:not([data-touch-hover])) {
+        background: var(--raised);
+    }
+}
+
+.activity.open > .activity-head:active {
+    background: var(--pressed);
+}
+
+.activity.open .activity-time:not(.live) {
+    color: color-mix(in oklab, var(--muted) 75%, var(--body));
+}
+
 .activity-summary {
     color: var(--body);
     font-size: 13.5px;
-    font-weight: 500;
+    font-weight: 550;
+}
+
+.activity-symbol,
+.single-edit .step-copy .icon {
+    display: block;
+}
+
+.activity-head .edit-icon {
+    color: var(--accent);
+}
+
+.activity-head:has(.activity-symbol) .chev {
+    order: 1;
+}
+
+.activity-head .edit-path {
+    font-weight: 600;
+}
+
+.single-edit .activity-head > .step-meta {
+    flex-shrink: 1;
+    font-weight: 600;
+}
+
+.single-edit .step-meta :is(.ok, .err) {
+    display: inline-block;
+    color: color-mix(in oklab, var(--ok) 75%, var(--text));
+    border-radius: 5px;
+    padding: 1px 6px;
+    background: var(--ok-soft);
+}
+
+.single-edit .step-meta .err {
+    color: color-mix(in oklab, var(--err) 75%, var(--text));
+    background: var(--err-soft);
+}
+
+.single-edit .step-toolbar {
+    justify-content: flex-end;
+    gap: 18px;
+}
+
+.single-edit .step-toolbar .step-copy {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    margin-inline-start: 0;
+}
+
+.single-edit .step-body {
+    gap: 0;
+}
+
+@container (width < 520px) {
+    .single-edit .activity-head {
+        gap: 6px;
+    }
+    .single-edit .step-toolbar {
+        justify-content: space-between;
+    }
+}
+
+.timeline::before {
+    background: color-mix(in oklab, var(--accent) 26%, var(--code-bg));
 }
 
 .activity-failed {
@@ -1499,8 +1665,30 @@ a.list-item {
 }
 
 .step-body .dv {
+    --dv-add: color-mix(in srgb, var(--ok) 12%, transparent);
+    --dv-del: color-mix(in srgb, var(--err) 11%, transparent);
     border: 0;
     border-radius: 0;
+}
+
+.step-body .dv-table {
+    font-size: clamp(12px, calc(var(--text-size, 15px) * 0.85), 16px);
+    line-height: 1.75;
+}
+
+@container (width < 520px) {
+    .step-body .dv-table {
+        font-size: clamp(12px, calc(var(--text-size, 15px) * 0.8), 16px);
+    }
+}
+
+.step-body .dv-hunk td {
+    padding-block: 2px 6px;
+    color: var(--muted);
+}
+
+.step-body .dv-n {
+    color: color-mix(in oklab, var(--muted) 82%, var(--body));
 }
 
 .dv-head {
@@ -1574,8 +1762,44 @@ a.list-item {
     background: var(--card);
 }
 
+.reply .code {
+    border: 0;
+    border-radius: 14px;
+}
+
 .reply .code-head {
-    background: var(--code-bg);
+    min-height: 36px;
+    background: var(--card-2);
+    border-bottom: 0;
+}
+
+.reply .code-head .code-lang {
+    color: color-mix(in oklab, var(--accent) 78%, var(--text));
+    font-weight: 650;
+}
+
+.reply .code-head .copy {
+    font-weight: 550;
+    color: var(--body);
+}
+
+.reply .md pre {
+    padding-inline: 16px;
+    line-height: 1.7;
+    letter-spacing: normal;
+}
+
+@container (min-width: 520px) {
+    .reply .md pre,
+    .reply .md pre code {
+        font-size: calc(var(--text-size, 15px) * 0.87);
+    }
+}
+
+.reply .md code[data-part="inline-code"] {
+    border-radius: 5px;
+    color: color-mix(in oklab, var(--accent) 58%, var(--text));
+    padding: 2px 5px;
 }
 
 .md pre,
