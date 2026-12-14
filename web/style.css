@@ -3593,7 +3593,7 @@ button.pop-menu-row.on[data-touch-press] {
     }
 }
 
-:is(.live-line, .live-thought, .approval, .step).arriving:not([data-arrived]),
+:is(.live-line, .live-thought, .approval, .step, .stopped-end).arriving:not([data-arrived]),
 .step.changed .ask-answers:not([data-arrived]) {
     animation: work-in var(--t-fade) var(--ease-out);
 }
@@ -4457,7 +4457,8 @@ pre.diff .del {
 }
 
 /* The live turn's last line: what Pi does now, for how long, and how to stop it. */
-.live-line {
+.live-line,
+.turn-exit {
     display: flex;
     align-items: center;
     gap: 9px;
@@ -4466,6 +4467,11 @@ pre.diff .del {
     font-size: 13px;
     line-height: 1.5;
     color: var(--muted);
+}
+
+.turn-exit {
+    min-height: calc(1lh + 2px);
+    animation: fade-out var(--t-out) var(--ease-out) forwards;
 }
 
 /* A dot with a soft ring, pulsing; the warning color while a call waits for an approval. */
@@ -5339,7 +5345,9 @@ pre.diff .del {
     border: 1px solid var(--hair-2);
     border-radius: var(--r-sheet);
     box-shadow: var(--shadow);
-    transition: border-color var(--t-hover) var(--ease-out);
+    transition:
+        border-color var(--t-hover) var(--ease-out),
+        box-shadow var(--t-hover) var(--ease-out);
 }
 
 .composer:focus-within {
@@ -5428,15 +5436,67 @@ pre.diff .del {
     field-sizing: content;
 }
 
-/* Delay the spinner to avoid a flash between arrow states on a short send. */
+/* The dock and the editor measure their rows, including while a keyboard opens. Keep their
+ * geometry and hit areas final, even on the first frame. A live row changes in place. */
+:root:not([data-motion="reduced"]) .composer-wrap {
+    & .composer :is(textarea, .files) {
+        transition: opacity var(--t-fade) var(--ease-out);
+    }
+
+    & :is(.command-hint, .quote-strip, .quote-count, .queued-actions, .held-list, .mode-switch),
+    & .dock > :is(.plan-bar, .goal-bar, .watch-bar, .held-bar, .trust-bar, .driver-bar),
+    & .inbox > .queued,
+    & .composer .files .chip {
+        transition: opacity var(--t-fade) var(--ease-out);
+
+        @starting-style {
+            opacity: 0.35;
+        }
+    }
+
+    & .mode-pick-label {
+        transition:
+            opacity var(--t-fade) var(--ease-out),
+            translate var(--t-fade) var(--ease-out);
+
+        @starting-style {
+            opacity: 0.4;
+            translate: 0 3px;
+        }
+    }
+
+    & :is(.more-dot, .stop-square, .composer-mic > .icon) {
+        transition: scale var(--t-fade) var(--ease-out);
+
+        @starting-style {
+            scale: 0.6;
+        }
+    }
+
+    @starting-style {
+        & :is(.mode-pick-button, .stop-button, .send-button) {
+            opacity: 0.45;
+        }
+    }
+}
+
 .composer.sending textarea,
 .composer.sending .files {
     opacity: 0.65;
-    transition: opacity var(--t-fade) var(--ease-out);
 }
 
 .composer.sending .files button {
     pointer-events: none;
+}
+
+/* Cross-fade in the same cell. A fast receipt reverses the arrow before it disappears. */
+.composer .send-button > :is(.icon, .spinner) {
+    grid-area: 1 / 1;
+}
+
+.composer.sending .send-button .icon {
+    opacity: 0;
+    scale: 0.8;
 }
 
 :root:not([data-motion="reduced"]) .composer.sending .send-button .spinner {
@@ -5445,10 +5505,6 @@ pre.diff .del {
 
 .composer-edit.released {
     justify-content: flex-end;
-}
-
-:root:not([data-motion="reduced"]) .composer-edit.released .send-button .icon {
-    animation: arrive var(--t-fade) var(--ease-out);
 }
 
 :root:not([data-motion="reduced"]) .composer-edit.released textarea:placeholder-shown {
@@ -5792,6 +5848,7 @@ pre.diff .del {
 
 /* While Pi works: whether a message steers the run or waits for its end. */
 .mode-switch {
+    position: relative;
     flex: none;
     display: flex;
     padding: 2px;
@@ -5799,16 +5856,20 @@ pre.diff .del {
     background: var(--hover);
 }
 
+.mode-switch .slide-x {
+    inset-block: 2px;
+    pointer-events: none;
+}
+
 .mode-switch button {
+    position: relative;
     height: 28px;
     padding: 0 10px;
     border-radius: var(--r-pill);
     font-size: 12.5px;
     font-weight: 500;
     color: var(--muted);
-    transition:
-        color var(--t-hover) var(--ease-out),
-        background-color var(--t-hover) var(--ease-out);
+    transition: color var(--t-hover) var(--ease-out);
 }
 
 @media (hover: hover) {
@@ -5819,6 +5880,9 @@ pre.diff .del {
 
 .mode-switch button.on {
     color: var(--text);
+}
+
+.mode-switch:not(:has(.slide-x)) button.on {
     background: var(--raised);
 }
 
@@ -5855,7 +5919,10 @@ pre.diff .del {
     font-weight: 500;
     color: var(--text);
     white-space: nowrap;
-    transition: background-color var(--t-hover) var(--ease-out);
+    transition:
+        opacity var(--t-fade) var(--ease-out),
+        color var(--t-hover) var(--ease-out),
+        background-color var(--t-hover) var(--ease-out);
 }
 
 .mode-pick-button[aria-expanded="true"] {
@@ -5879,6 +5946,11 @@ pre.diff .del {
 .mode-pick-caret {
     color: var(--faint);
     transform: rotate(90deg);
+    transition: transform var(--t-fade) var(--ease-out);
+}
+
+.mode-pick-button[aria-expanded="true"] .mode-pick-caret {
+    transform: rotate(-90deg);
 }
 
 /* Up from the button, at its right edge (`.pop-menu` alone is fixed in place). */
@@ -5923,6 +5995,7 @@ pre.diff .del {
     display: grid;
     place-items: center;
     transition:
+        opacity var(--t-fade) var(--ease-out),
         background-color var(--t-hover) var(--ease-out),
         color var(--t-hover) var(--ease-out),
         box-shadow var(--t-hover) var(--ease-out);
@@ -5969,8 +6042,9 @@ pre.diff .del {
     }
 }
 
-.send-button.ready .icon {
+.send-button .icon {
     transition:
+        opacity var(--t-hover) var(--ease-out),
         transform var(--t-in) var(--ease-out),
         scale var(--t-hover) var(--ease-out);
 }
@@ -22223,9 +22297,6 @@ button.ft-row:active {
         }
     }
     /* Steer and Queue too, taller only: side by side, their layers must not take each other's taps. */
-    .mode-switch button {
-        position: relative;
-    }
     .mode-switch button::before {
         content: "";
         position: absolute;
@@ -27664,6 +27735,18 @@ pre.gallery-code {
     flex: none;
     min-width: 0;
     margin: 0;
+    background: var(--hover);
+}
+
+.quote-strips .quote-strip > .icon,
+.quote-count > .icon {
+    color: var(--accent);
+}
+
+@media (pointer: coarse) {
+    .quote-strips .quote-strip {
+        min-height: 40px;
+    }
 }
 
 .quote-strips-clear {
