@@ -11466,24 +11466,14 @@ div.group-head {
     }
 }
 
-:root[data-motion="reduced"] .sheet-body .loader,
-:root[data-motion="reduced"] .inline-collapse,
-:root[data-motion="reduced"] .inline-collapse.leaving,
-:root[data-motion="reduced"] .sheet details[open] > :not(summary) {
+:root[data-motion="reduced"]
+    :is(
+        .sheet-body .loader,
+        .inline-collapse,
+        .inline-collapse.leaving,
+        .sheet details[open] > :not(summary)
+    ) {
     animation: none;
-}
-
-@media (prefers-reduced-motion: reduce) {
-    :root:not([data-motion="full"], [data-motion="fluid"]) .sheet-body .loader,
-    :root:not([data-motion="full"], [data-motion="fluid"]) .inline-collapse,
-    :root:not([data-motion="full"], [data-motion="fluid"]) .inline-collapse.leaving,
-    :root:not([data-motion="full"], [data-motion="fluid"]) .sheet details[open] > :not(summary) {
-        animation: none;
-    }
-
-    :root:not([data-motion="full"], [data-motion="fluid"]) .sheet details::details-content {
-        transition: none;
-    }
 }
 
 .sheet-list {
@@ -14717,9 +14707,6 @@ textarea.notes {
 }
 
 @media (max-width: 520px) {
-    .person-row {
-        flex-wrap: wrap;
-    }
     .person-actions {
         flex-basis: 100%;
         justify-content: flex-start;
@@ -17192,12 +17179,24 @@ textarea.notes {
     }
 }
 
-.background-task .mark {
+:is(.background-task, .background-said) .mark {
     flex: none;
     width: 6px;
     height: 6px;
     border-radius: 50%;
     background: var(--line);
+}
+
+:is(.background-task, .background-said) .mark.ok {
+    background: var(--ok);
+}
+
+:is(.background-task, .background-said) .mark.warn {
+    background: var(--warn);
+}
+
+:is(.background-task, .background-said) .mark.err {
+    background: var(--err);
 }
 
 .background-task .mono {
@@ -17221,6 +17220,15 @@ textarea.notes {
 
 .background-task.on .mono {
     color: inherit;
+}
+
+.background-task.err {
+    border-color: var(--err-line, var(--err));
+}
+
+.background-task.on.err {
+    background: var(--err-soft);
+    color: var(--err);
 }
 
 @media (max-width: 699px) {
@@ -17272,26 +17280,6 @@ textarea.notes {
     align-items: center;
     gap: 6px;
     margin-top: -2px;
-}
-
-.background-said .mark {
-    flex: none;
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
-    background: var(--line);
-}
-
-.background-said .mark.ok {
-    background: var(--ok);
-}
-
-.background-said .mark.warn {
-    background: var(--warn);
-}
-
-.background-said .mark.err {
-    background: var(--err);
 }
 
 .background-said .mono {
@@ -18698,16 +18686,13 @@ textarea.notes {
     display: contents;
 }
 
-.leaving .viewer {
+.leaving .viewer,
+.leaving .lightbox > img {
     animation: pop-out var(--t-out) var(--ease-exit) forwards;
 }
 
 .leaving .lightbox {
     animation: fade-out var(--t-out) var(--ease-exit) forwards;
-}
-
-.leaving .lightbox > img {
-    animation: pop-out var(--t-out) var(--ease-exit) forwards;
 }
 
 .leaving .lightbox-bar {
@@ -28613,10 +28598,6 @@ pre.gallery-code {
     animation: fluid-fade var(--t-fade) var(--ease-glide);
 }
 
-:root[data-motion="fluid"] .sheet-host[data-scrim="keep"]:not(.leaving) .overlay[data-for="sheet"] {
-    animation: none;
-}
-
 :root[data-motion="fluid"]
     .sheet-host.leaving:not([data-navigation="sidebar"], [data-navigation="beside"])
     .overlay:not(.pop-overlay),
@@ -28667,35 +28648,35 @@ pre.gallery-code {
     }
 }
 
-:root[data-motion="fluid"] :is(.sheet-body, .places) > :nth-child(2) {
+:root[data-motion="fluid"] :is(.sheet-body, .places, .pip-chips) > :nth-child(2) {
     --fluid-i: 1;
 }
 
-:root[data-motion="fluid"] :is(.sheet-body, .places) > :nth-child(3) {
+:root[data-motion="fluid"] :is(.sheet-body, .places, .pip-chips) > :nth-child(3) {
     --fluid-i: 2;
 }
 
-:root[data-motion="fluid"] :is(.sheet-body, .places) > :nth-child(4) {
+:root[data-motion="fluid"] :is(.sheet-body, .places, .pip-chips) > :nth-child(4) {
     --fluid-i: 3;
 }
 
-:root[data-motion="fluid"] :is(.sheet-body, .places) > :nth-child(5) {
+:root[data-motion="fluid"] :is(.sheet-body, .places, .pip-chips) > :nth-child(5) {
     --fluid-i: 4;
 }
 
-:root[data-motion="fluid"] :is(.sheet-body, .places) > :nth-child(6) {
+:root[data-motion="fluid"] :is(.sheet-body, .places, .pip-chips) > :nth-child(6) {
     --fluid-i: 5;
 }
 
-:root[data-motion="fluid"] :is(.sheet-body, .places) > :nth-child(7) {
+:root[data-motion="fluid"] :is(.sheet-body, .places, .pip-chips) > :nth-child(7) {
     --fluid-i: 6;
 }
 
-:root[data-motion="fluid"] :is(.sheet-body, .places) > :nth-child(8) {
+:root[data-motion="fluid"] :is(.sheet-body, .places, .pip-chips) > :nth-child(8) {
     --fluid-i: 7;
 }
 
-:root[data-motion="fluid"] :is(.sheet-body, .places) > :nth-child(9) {
+:root[data-motion="fluid"] :is(.sheet-body, .places, .pip-chips) > :nth-child(9) {
     --fluid-i: 8;
 }
 
@@ -28727,7 +28708,8 @@ pre.gallery-code {
     }
 }
 
-/* Fluid sheet-to-sheet handoff over a kept scrim: outer shell stays grounded while content glides cleanly. */
+/* Fluid sheet-to-sheet handoff over a kept scrim: scrim and swapped shell stay grounded while content glides cleanly. */
+:root[data-motion="fluid"] .sheet-host[data-scrim="keep"]:not(.leaving) .overlay[data-for="sheet"],
 :root[data-motion="fluid"]
     .sheet-host[data-swapped][data-scrim="keep"]:not(.leaving)
     .overlay[data-for="sheet"]
@@ -28774,7 +28756,12 @@ pre.gallery-code {
     }
 }
 
-:root[data-motion="fluid"] .pop-menu:not(.session-menu) {
+:root[data-motion="fluid"] .pop-menu:not(.session-menu),
+:root[data-motion="fluid"] .viewer,
+:root[data-motion="fluid"] .lightbox > img,
+:root[data-motion="fluid"] .ext-dialog,
+:root[data-motion="fluid"] .pip-panel,
+:root[data-motion="fluid"] .pip-bubble {
     animation:
         fluid-fade var(--t-fade) var(--ease-glide),
         fluid-float-in var(--t-spring) var(--ease-spring);
@@ -28794,7 +28781,11 @@ pre.gallery-code {
 }
 
 :root[data-motion="fluid"] .leaving .pop-menu,
-:root[data-motion="fluid"] .pop-menu.leaving {
+:root[data-motion="fluid"] .pop-menu.leaving,
+:root[data-motion="fluid"] .leaving .viewer,
+:root[data-motion="fluid"] .leaving .lightbox > img,
+:root[data-motion="fluid"] .ext-dialog-scrim.leaving > .ext-dialog,
+:root[data-motion="fluid"] .pip-bubble.leaving {
     animation: fluid-float-out var(--t-exit) var(--ease-exit) forwards;
 }
 
@@ -28806,20 +28797,6 @@ pre.gallery-code {
 :root[data-motion="fluid"] .leaving .session-menu,
 :root[data-motion="fluid"] .session-menu.leaving {
     animation: fluid-float-out 120ms var(--ease-exit) forwards;
-}
-
-:root[data-motion="fluid"] .viewer,
-:root[data-motion="fluid"] .lightbox > img,
-:root[data-motion="fluid"] .ext-dialog {
-    animation:
-        fluid-fade var(--t-fade) var(--ease-glide),
-        fluid-float-in var(--t-spring) var(--ease-spring);
-}
-
-:root[data-motion="fluid"] .leaving .viewer,
-:root[data-motion="fluid"] .leaving .lightbox > img,
-:root[data-motion="fluid"] .ext-dialog-scrim.leaving > .ext-dialog {
-    animation: fluid-float-out var(--t-exit) var(--ease-exit) forwards;
 }
 
 :root[data-motion="fluid"] .quote-reply-button {
@@ -28842,45 +28819,14 @@ pre.gallery-code {
     animation: fluid-pop-down-out 130ms var(--ease-exit) forwards;
 }
 
-/* PiP floating panel and bubble in Fluid: corner spring on desktop, edge glide on phones, crisp exits. */
-:root[data-motion="fluid"] .pip-panel {
-    animation:
-        fluid-fade var(--t-fade) var(--ease-glide),
-        fluid-float-in var(--t-spring) var(--ease-spring);
-}
-
+/* PiP panel exit and welcome chip stagger in Fluid; phones glide from the bottom edge. */
 :root[data-motion="fluid"] .pip-panel.leaving {
     animation: pip-out var(--t-exit) var(--ease-exit) forwards;
 }
 
-:root[data-motion="fluid"] .pip-bubble {
-    animation:
-        fluid-fade var(--t-fade) var(--ease-glide),
-        fluid-float-in var(--t-spring) var(--ease-spring);
-}
-
-:root[data-motion="fluid"] .pip-bubble.leaving {
-    animation: fluid-float-out var(--t-exit) var(--ease-exit) forwards;
-}
-
 :root[data-motion="fluid"] .pip-welcome .pip-chip {
     animation: fluid-sheet-rise 240ms var(--ease-glide) backwards;
-}
-
-:root[data-motion="fluid"] .pip-welcome .pip-chip:nth-child(2) {
-    animation-delay: 16ms;
-}
-
-:root[data-motion="fluid"] .pip-welcome .pip-chip:nth-child(3) {
-    animation-delay: 32ms;
-}
-
-:root[data-motion="fluid"] .pip-welcome .pip-chip:nth-child(4) {
-    animation-delay: 48ms;
-}
-
-:root[data-motion="fluid"] .pip-welcome .pip-chip:nth-child(5) {
-    animation-delay: 64ms;
+    animation-delay: calc(var(--fluid-i, 0) * 16ms);
 }
 
 @media (max-width: 699px) {
@@ -30686,7 +30632,7 @@ button.live-why.open {
     pointer-events: none;
 }
 
-/* Reduced motion & OS prefers-reduced-motion guards for People and Activity board surfaces. */
+/* Reduced motion guards for People and Activity board surfaces (`theme.js` maps OS reduce to data-motion="reduced"). */
 :root[data-motion="reduced"]
     :is(
         .board,
@@ -30711,35 +30657,6 @@ button.live-why.open {
 
 :root[data-motion="reduced"] :is(.people-fold-slot, .rb-disclosure .icon, .people-summary-caret) {
     transition: none;
-}
-
-@media (prefers-reduced-motion: reduce) {
-    :root:not([data-motion="full"], [data-motion="fluid"])
-        :is(
-            .board,
-            .board-bar,
-            .board-bar.leaving,
-            .board-detail-swap,
-            .board-bar-swap,
-            .rb-detail,
-            .rb-row.rb-row-enter,
-            .rb-stale,
-            .invite-appear,
-            .people-tab-stage.switched > *,
-            .chat-msg.chat-fresh,
-            .chat-event.chat-fresh,
-            .typing-line,
-            .typing-line.leaving,
-            .chat-jump,
-            .chat-jump.leaving
-        ) {
-        animation: none;
-    }
-
-    :root:not([data-motion="full"], [data-motion="fluid"])
-        :is(.people-fold-slot, .rb-disclosure .icon, .people-summary-caret) {
-        transition: none;
-    }
 }
 
 .mention-list .list-item.on {
@@ -30877,28 +30794,7 @@ button.live-why.open {
     color: var(--warn);
 }
 
-/* BackgroundSheet finished task tab status tones & exit code */
-.background-task .mark.ok {
-    background: var(--ok);
-}
-
-.background-task .mark.warn {
-    background: var(--warn);
-}
-
-.background-task .mark.err {
-    background: var(--err);
-}
-
-.background-task.err {
-    border-color: var(--err-line, var(--err));
-}
-
-.background-task.on.err {
-    background: var(--err-soft);
-    color: var(--err);
-}
-
+/* BackgroundSheet finished task exit code */
 .background-code {
     flex: none;
     font-family: var(--mono);
