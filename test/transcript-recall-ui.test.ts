@@ -1222,6 +1222,32 @@ test(
     },
 );
 
+test("a single edit has one disclosure and its result remains a jump target", real, async () => {
+    const id = await newSession(app);
+    const call = fauxToolCall("edit", { path: "routes/distance.js" });
+    const [, , result] = await appendTurns(app, id, [
+        userTurn("Use kilometres at the cutoff."),
+        assistantTurn([call]),
+        toolResultTurn(call.id, "edit", "Updated", {
+            details: { diff: "-1 if (m > 1000)\n+1 if (m >= 1000)" },
+        }),
+        assistantTurn("Updated the cutoff."),
+    ]);
+
+    await page.setViewport(MOBILE_VIEWPORT);
+    await page.navigate(`${base}/s/${String(id)}`);
+    const head = '.activity-head[aria-expanded="false"]';
+
+    await tap(head);
+    assert.ok(await page.waitFor({ selector: ".step.open .dv-row" }));
+    await tap('.activity-head[aria-expanded="true"]');
+    assert.ok(await page.waitFor({ selector: head }));
+    await page.evaluate(
+        `await (await import("/chat.js")).jumpToHistoricalEntry(${Number(result)})`,
+    );
+    assert.ok(await page.waitFor({ selector: ".step.open .step-copy" }));
+});
+
 test("showing an earlier prompt keeps its reply in place with reduced motion", real, async () => {
     const id = await newSession(app);
 

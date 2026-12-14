@@ -185,11 +185,9 @@ defineItem("reply", {
                 onClick=${() => setPicking(!picking)}
             >
                 <${Icon}
-                    class="answer-mouse"
-                    size=${16}
+                    size=${18}
                     path="M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M9 10h.01M15 10h.01M8 14a5 5 0 0 0 8 0"
                 />
-                <span class="answer-caption">☺+</span>
             </button>
             ${picking !== null && html`<${ReactionPicker} open=${picking} trigger=${reactionButton} dismiss=${setPicking} react=${react} />`}
         </span>`,
@@ -205,8 +203,7 @@ defineItem("reply", {
             title="Discuss"
             onClick=${() => discuss(entry.id, plainText(text).replace(/\s+/g, " ").slice(0, 280))}
         >
-            <${Icon} class="answer-mouse" name="chat" size=${16} />
-            <span class="answer-caption">Discuss</span>
+            <${Icon} name="chat" size=${18} />
         </button>`,
 });
 defineItem("reply", {
@@ -221,28 +218,41 @@ defineItem("reply", {
             title=${pinned ? "Unpin" : "Pin"}
             onClick=${() => attempt(() => actions.pin({ entryId: entry.id }))}
         >
-            <${Icon} name="pin" size=${15} />
-            <span class="answer-caption">${pinned ? "Pinned" : "Pin"}</span>
+            <${Icon} name="pin" size=${19} />
         </button>`,
 });
+
+function CopyAnswer({ text }) {
+    const [copied, setCopied] = useState(false);
+    const timer = useRef(null);
+
+    useEffect(() => () => clearTimeout(timer.current), []);
+
+    return html`<button
+        class="answer-tool answer-copy"
+        aria-label="Copy answer"
+        title="Copy answer"
+        data-copied=${copied || undefined}
+        onClick=${() =>
+            copyText(text).then(
+                () => {
+                    clearTimeout(timer.current);
+                    setCopied(true);
+                    timer.current = setTimeout(() => setCopied(false), 1500);
+                },
+                () => notify("error", "Could not copy."),
+            )}
+    >
+        <${Icon} name=${copied ? "check" : "copy"} size=${16} />
+        <span aria-live="polite">${copied ? "Copied" : "Copy"}</span>
+    </button>`;
+}
+
 defineItem("reply", {
     id: "core:copy",
     label: "Copy",
     order: 400,
-    render: ({ text }) =>
-        html`<button
-            class="answer-tool answer-copy"
-            aria-label="Copy answer"
-            title="Copy answer"
-            onClick=${() =>
-                copyText(text).then(
-                    () => notify("info", "Copied."),
-                    () => notify("error", "Could not copy."),
-                )}
-        >
-            <${Icon} class="answer-mouse" name="copy" size=${16} />
-            <span>Copy<span class="answer-mouse"> answer</span></span>
-        </button>`,
+    render: ({ text }) => html`<${CopyAnswer} text=${text} />`,
 });
 defineItem("reply", {
     id: "core:more",
@@ -251,14 +261,14 @@ defineItem("reply", {
     fixed: true,
     render: ({ entry }) =>
         html`<button
-            class="answer-tool"
+            class="answer-tool answer-more"
             aria-label="More"
             aria-haspopup="dialog"
             title="More: fork, retry"
             onClick=${() => openSheet({ type: "message", entryId: entry.id })}
         >
-            <${Icon} class="answer-mouse" name="more" size=${18} stroke=${3} />
-            <span class="answer-caption">More</span>
+            <${Icon} name="more" size=${18} stroke=${3} />
+            <span>More</span>
         </button>`,
 });
 
@@ -268,7 +278,7 @@ function AnswerActions({ entry, latest }) {
     // Do not install a presence timer or Back layer on every old reply. Null means never opened.
     const [picking, setPicking] = useState(null);
     const reactionButton = useRef(null);
-    const reactions = view.reactions?.[entry.id] ?? {};
+    const reactions = Object.entries(view.reactions?.[entry.id] ?? {});
     const pinned = (view.pins ?? []).some((pin) => pin.entryId === entry.id);
     const text = replyText(entry);
     const names = (ids) =>
@@ -299,18 +309,30 @@ function AnswerActions({ entry, latest }) {
 
     return html`<div
         class=${`answer-actions ${latest ? "latest" : ""} ${picking ? "picking" : ""}`}
+        role="group"
+        aria-label="Answer actions"
         data-part="reply-actions"
     >
-        ${Object.entries(reactions).map(
-            ([emoji, ids]) =>
-                html`<button
-                    class=${`reaction ${ids.includes(me?.id) ? "mine" : ""}`}
-                    title=${`${emoji} ${names(ids)}`}
-                    onClick=${() => react(emoji)}
-                >
-                    ${emoji} <span>${ids.length}</span>
-                </button>`,
-        )}
+        ${
+            reactions.length > 0 &&
+            html`<div class="answer-reactions">
+                ${reactions.map(([emoji, ids]) => {
+                    const mine = ids.includes(me?.id);
+                    const label = `${emoji} ${names(ids)}`;
+
+                    return html`<button
+                        key=${emoji}
+                        class=${`reaction ${mine ? "mine" : ""}`}
+                        title=${label}
+                        aria-label=${label}
+                        aria-pressed=${mine}
+                        onClick=${() => react(emoji)}
+                    >
+                        ${emoji} <span>${ids.length}</span>
+                    </button>`;
+                })}
+            </div>`
+        }
         ${items.map(({ node }) => node)}
     </div>`;
 }
