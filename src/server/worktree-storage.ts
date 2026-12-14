@@ -1442,10 +1442,13 @@ export function selectWorktreeRoot(input: SelectWorktreeRootInput): RootSelectio
         if (
             comparePath(canonicalOverride, ops.platform) === comparePath(defaultRoot, ops.platform)
         ) {
-            if (rootOverlapsProject(defaultRoot, project, ops.platform)) {
+            if (
+                rootOverlapsProject(defaultRoot, project, ops.platform) ||
+                isInsideGitRepo(defaultRoot, ops.lstatSync)
+            ) {
                 return blockRoot(
                     "override-overlap",
-                    "The configured worktrees folder overlaps the repository.",
+                    "The configured worktrees folder overlaps a git repository.",
                 );
             }
 
@@ -1513,7 +1516,10 @@ export function selectWorktreeRoot(input: SelectWorktreeRootInput): RootSelectio
         });
     }
 
-    if (!rootOverlapsProject(defaultRoot, project, ops.platform)) {
+    if (
+        !rootOverlapsProject(defaultRoot, project, ops.platform) &&
+        !isInsideGitRepo(defaultRoot, ops.lstatSync)
+    ) {
         const defaultStatRes = safeLstat(ops.lstatSync, defaultRoot);
 
         if (defaultStatRes.ok) {

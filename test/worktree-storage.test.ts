@@ -202,6 +202,21 @@ test("enclosing git repo is skipped so worktree root never lands inside any git 
     assert.equal(selection.mode, "project-volume");
     assert.equal(selection.parentPath, sandbox);
     assert.equal(selection.rootPath, join(sandbox, externalWorktreeRootName(dataDir)));
+
+    const nestedData = join(outer, "data");
+    const nestedWt = join(nestedData, "worktrees");
+
+    mkdirSync(nestedWt, { recursive: true });
+    const nested = await previewWorktreePlacement({ cwd: inner, dataDir: nestedData });
+
+    assert.equal(nested.ok, true);
+    assert.equal(nested.placement?.mode, "project-volume");
+    assert.equal(nested.placement?.rootPath, join(sandbox, externalWorktreeRootName(nestedData)));
+    assertRejected(
+        await previewWorktreePlacement({ cwd: inner, dataDir: nestedData, overrideDir: nestedWt }),
+        "override-overlap",
+        "blocked",
+    );
 });
 
 test("mount-point boundary and non-writable parent fail closed with guidance and never fall back to dataDir", async (t) => {
