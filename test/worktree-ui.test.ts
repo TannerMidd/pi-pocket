@@ -448,7 +448,6 @@ test(
         );
         assert.equal(app.sessionMeta(releasedSession.id)?.archived, undefined);
 
-        // Phone viewport (390x844): released unarchived worker stays clearly read-only with no horizontal overflow.
         await ownerPage.setViewport({ width: 390, height: 844, scale: 1, mobile: true });
         await ownerPage.evaluate(
             `const { closeSheet, navigate } = await import("/store.js"); closeSheet(); navigate(${releasedSession.id});`,
@@ -896,7 +895,6 @@ test(
             requestId: "wt-ui-order-worker-b",
         });
 
-        // 1) View arrives before sessions (live release while the coalesced 400ms session list trails).
         await ownerPage.evaluate(`
             const { closeSheet, drafts, navigate } = await import("/store.js");
             closeSheet();
@@ -1090,7 +1088,6 @@ test(
         assert.equal(settledSidebar.coexisted, false);
         assert.equal(settledSidebar.leaksText, false);
 
-        // 2) Opposite arrival order: sessions already shows released while returning to a stale cached keptView.
         await navigateIn(ownerPage, workerB.id);
         await waitInPage(
             ownerPage,
@@ -1142,7 +1139,6 @@ test(
         assert.equal(currentParentItems.includes("Fork"), true);
         assert.equal(currentParentItems.includes("New session in this folder"), true);
 
-        // Navigate back to workerB: keptView mounts stale pre-release view synchronously before fresh view arrives.
         const sessionsAhead = await inPage<{
             viewId: number | null;
             viewReleased: boolean;
