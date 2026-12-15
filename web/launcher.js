@@ -154,6 +154,7 @@ function actionItems() {
             (collab() && sessionUnread(sessionEntry)));
     // The folder a session starts in "here": the one the open session works in. Issue #96, reported by @poncardasm.
     const here = view.agent?.cwd ?? conversation?.cwd ?? null;
+    const released = Boolean(conversation?.worktreeReleased);
     // As the folder picker names them: folders of one name get their parent's too.
     const favoriteNames = recentLabels(folderFavorites, server?.home);
     const wide = matchMedia("(min-width: 960px)").matches;
@@ -165,7 +166,8 @@ function actionItems() {
             run: () => openSheet({ type: "cwd", mode: "new" }),
         },
         canStart &&
-            here !== null && {
+            here !== null &&
+            !released && {
                 label: "New session here",
                 detail: shortPath(here, server?.home),
                 keywords: "in this folder",
@@ -322,7 +324,8 @@ function actionItems() {
                 run: () => openSheet({ type: "rename" }),
             },
         session &&
-            canStart && {
+            canStart &&
+            !released && {
                 label: "Fork session",
                 detail: "up to the last reply",
                 icon: "fork",

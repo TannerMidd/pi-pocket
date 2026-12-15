@@ -229,12 +229,20 @@ export function filesShown(state = store.state) {
     // `browserAvailable()` (browser.js), which imports this module.
     const browsing =
         state.browserOpen && state.server?.extensions?.includes("pocket-browser") === true;
+    const released =
+        state.view.conversation?.id === state.conversationId
+            ? Boolean(state.view.conversation?.worktreeReleased)
+            : Boolean(
+                  state.sessions.find((session) => session.id === state.conversationId)
+                      ?.worktreeReleased,
+              );
 
     return (
         state.filesOpen &&
         state.conversationId !== null &&
         !state.missing &&
         state.me?.role !== "viewer" &&
+        !released &&
         !browsing
     );
 }

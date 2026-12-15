@@ -16,7 +16,10 @@ import {
 } from "../ui.js";
 
 /** The picker is for people who can steer, in a session whose folder is in a git repository. */
-export const branchAvailable = () => canSteer() && Boolean(store.state.view.branch);
+export const branchAvailable = () =>
+    canSteer() &&
+    Boolean(store.state.view.branch) &&
+    !store.state.view.conversation?.worktreeReleased;
 
 const branchAnchor = () =>
     (store.state.sheet?.from ? popAnchor(store.state.sheet.from) : null) ??

@@ -33,7 +33,10 @@ const goalsAvailable = () =>
 export const triggersOn = () =>
     store.state.server?.extensions?.includes("pocket-triggers") === true;
 export const watchAvailable = () =>
-    isSession() && !store.state.view.conversation?.pip && triggersOn();
+    isSession() &&
+    !store.state.view.conversation?.pip &&
+    !store.state.view.conversation?.worktreeReleased &&
+    triggersOn();
 
 /** Watch this session's pull request (its branch's, or `pr`), and say what that means. */
 export async function watchPr(pr) {
@@ -175,6 +178,10 @@ async function setThinking(arg) {
 }
 
 async function newSession(arg) {
+    if (arg === "" && store.state.view.conversation?.worktreeReleased) {
+        return openSheet({ type: "cwd", mode: "new" });
+    }
+
     const cwd = arg === "" ? agent()?.cwd : pathFrom(arg);
     const created = await actions.createSession(cwd);
 

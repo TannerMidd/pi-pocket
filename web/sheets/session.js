@@ -73,6 +73,7 @@ function sessionItems(session) {
     const steer = canSteer();
     // People invited to one session start none, and invite nobody.
     const starts = steer && !scoped();
+    const released = Boolean(session.worktreeReleased);
     const pinned = !session.archived && isPinned(id);
     const pins = store.state.pinned.filter((each) =>
         store.state.sessions.some((one) => one.id === each && !one.archived),
@@ -92,8 +93,12 @@ function sessionItems(session) {
                 opens: true,
                 run: () => store.set({ sheet: { type: "rename", id } }),
             },
-            starts && { label: "Fork", run: () => fork(id) },
-            starts && { label: "New session in this folder", run: () => newIn(session.cwd) },
+            starts && !released && { label: "Fork", run: () => fork(id) },
+            starts &&
+                !released && {
+                    label: "New session in this folder",
+                    run: () => newIn(session.cwd),
+                },
             starts &&
                 collab() && {
                     label: "Share",
