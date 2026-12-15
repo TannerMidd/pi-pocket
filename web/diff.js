@@ -1569,6 +1569,7 @@ export function DiffReview({ active = true, autoFocus = false, covering = false 
     };
 
     const [viewed, setViewedState] = useState(() => readViewed(id));
+    const [viewedTick, setViewedTick] = useState(0);
     const [folded, setFolded] = useState({});
     const [expandedGaps, setExpandedGaps] = useState({});
     const [filter, setFilter] = useState("");
@@ -1576,9 +1577,12 @@ export function DiffReview({ active = true, autoFocus = false, covering = false 
     const [current, setCurrent] = useState(null);
     const [treeOpen, setTreeOpen] = useState(false);
     const prints = useRef({});
+    const viewedRef = useRef(viewed);
     const ref = useRef(null);
     const width = useWidth(ref);
     const wide = width >= 720;
+
+    viewedRef.current = viewed;
 
     const wasActive = useRef(active);
     const origin = useRef(null);
@@ -1981,7 +1985,7 @@ export function DiffReview({ active = true, autoFocus = false, covering = false 
                       onPick=${scrollTo}
                   />`
                 : null,
-        [wide, expanded, tree, current, viewed, id, files],
+        [wide, expanded, tree, current, viewed, viewedTick, id, files],
     );
     const fileList = useMemo(
         () =>
@@ -2011,7 +2015,19 @@ export function DiffReview({ active = true, autoFocus = false, covering = false 
                       }}
                       onViewed=${setViewed}
                       onLoaded=${(path, print) => {
+                          const previous = prints.current[path];
+                          const mark = viewedRef.current[path];
+
                           prints.current[path] = print;
+
+                          if (
+                              mark !== undefined &&
+                              mark !== "?" &&
+                              ((previous ?? mark) === mark) !== (print === mark)
+                          ) {
+                              setViewedTick((count) => count + 1);
+                          }
+
                           // Marked viewed before its diff arrived: as of this one.
                           setViewedState((before) => {
                               if (before[path] !== "?") {

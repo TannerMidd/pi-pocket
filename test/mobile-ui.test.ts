@@ -14,7 +14,7 @@ import {
 import { clickNavigation } from "./navigation-click.ts";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
@@ -538,6 +538,141 @@ test(
         } finally {
             await app.commands.abort(id, owner(app)).catch(() => undefined);
         }
+    },
+);
+
+test(
+    "Changes updates the wide tree when a viewed file changes or matches again",
+    real,
+    async () => {
+        const cwd = mkdtempSync(join(work, "viewed-tree-"));
+
+        const write = (name: string, edition: number) => {
+            const path = join(cwd, name);
+
+            writeFileSync(path, `edition ${edition} of note\n`);
+            utimesSync(path, 1_700_000_000, 1_700_000_000);
+        };
+
+        execFileSync("git", ["init", "-q"], { cwd });
+        write("apple.txt", 1);
+        write("berry.txt", 1);
+
+        const id = await newSession(app, cwd);
+
+        type FileState = {
+            seen: boolean;
+            tail: string;
+            checked: boolean;
+            stale: boolean;
+            folded: boolean;
+            text: string;
+        };
+
+        const flags = ({ seen, tail, checked, stale, folded }: FileState) => ({
+            seen,
+            tail,
+            checked,
+            stale,
+            folded,
+        });
+        const snapshot = () =>
+            inPage<{ summary: string; apple: FileState; berry: FileState }>(`
+                const read = (name) => {
+                    const card = document.querySelector(\`.dr-file[data-path="\${name}"]\`);
+                    const row = document.querySelector(\`.dr.wide .dr-row[title="\${name}"]\`);
+
+                    return {
+                        seen: row?.classList.contains("seen") ?? false,
+                        tail: row?.querySelector(".dr-tail")?.textContent ?? "",
+                        checked: card?.querySelector(".dv-viewed input")?.checked ?? false,
+                        stale: card?.querySelector(".dv-chip.warn") !== null,
+                        folded: card?.querySelector(".dv.folded") !== null,
+                        text: card?.querySelector(".dv-table")?.textContent ?? "",
+                    };
+                };
+
+                return JSON.stringify({
+                    summary: document.querySelector(".dr-viewed")?.textContent ?? "",
+                    apple: read("apple.txt"),
+                    berry: read("berry.txt"),
+                });
+            `);
+
+        await fresh();
+        await page.setViewport(VIEWPORTS.tablet);
+        await goTo(id);
+        await reach({ path: `/s/${id}` }, "the viewed-tree session");
+        await page.evaluate(`(await import("/files-panel.js")).setFilesOpen(true, "changes")`);
+        assert.ok(await page.waitFor({ selector: '.dr.wide .dr-row[title="apple.txt"]' }));
+        assert.ok(await page.waitFor({ selector: '.dr-file[data-path="berry.txt"] .dv-row' }));
+
+        await tap('.dr-file[data-path="apple.txt"] .dv-viewed');
+        await tap('.dr-file[data-path="berry.txt"] .dv-viewed');
+        await until(
+            async () => (await snapshot()).summary === "2 of 2 viewed",
+            "both files marked viewed",
+        );
+
+        let state = await snapshot();
+
+        assert.equal(state.apple.seen, true);
+        assert.equal(state.berry.seen, true);
+
+        // Replace apple.txt with equal-size text and the same mtime, then Refresh (no new entry).
+        write("apple.txt", 2);
+        await tap('.dr-actions [aria-label="Refresh"]');
+        await until(
+            async () => (await snapshot()).apple.text.includes("edition 2"),
+            "apple.txt reloaded with edition 2",
+        );
+        state = await snapshot();
+        assert.equal(state.summary, "1 of 2 viewed");
+        assert.deepEqual(
+            flags(state.apple),
+            { seen: false, tail: "+1", checked: false, stale: true, folded: false },
+            "changed file clears its tree checkmark and reopens as changed",
+        );
+        assert.equal(state.berry.seen, true);
+
+        // Swap both in one Refresh: apple.txt reverts to its stored mark while berry.txt becomes stale.
+        write("apple.txt", 1);
+        write("berry.txt", 2);
+        await tap('.dr-actions [aria-label="Refresh"]');
+        await until(async () => {
+            const next = await snapshot();
+
+            return next.berry.text.includes("edition 2") && next.apple.folded;
+        }, "swapped editions reloaded");
+        state = await snapshot();
+        assert.equal(state.summary, "1 of 2 viewed", "totals stay equal across the swap");
+        assert.deepEqual(
+            flags(state.apple),
+            { seen: true, tail: "", checked: true, stale: false, folded: true },
+            "reverted file regains its tree checkmark from the preserved mark",
+        );
+        assert.deepEqual(
+            flags(state.berry),
+            { seen: false, tail: "+1", checked: false, stale: true, folded: false },
+            "newly stale file clears its tree checkmark even when totals stay equal",
+        );
+
+        // Ordinary edit with automatic Changes reload (no Refresh): apple.txt grows to 2 lines.
+        writeFileSync(join(cwd, "apple.txt"), "edition 1 of note\nsecond line\n");
+        await say(app, id, "automatic update");
+        await until(
+            async () => (await snapshot()).apple.text.includes("second line"),
+            "apple.txt reloaded automatically",
+        );
+        state = await snapshot();
+        assert.equal(state.summary, "0 of 2 viewed");
+        assert.deepEqual(
+            flags(state.apple),
+            { seen: false, tail: "+2", checked: false, stale: true, folded: false },
+            "automatic update clears the tree checkmark and shows the updated line count",
+        );
+        await back();
+        await reach({ files: false, layers: 0 }, "back from viewed-tree Changes");
     },
 );
 
