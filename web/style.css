@@ -14675,6 +14675,62 @@ textarea.notes {
     line-height: 1.4;
 }
 
+.released-draft {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 6px 10px 6px 14px;
+    margin-bottom: 5px;
+    background: var(--card);
+    border: 1px solid var(--hair);
+    border-radius: var(--r-card);
+    font-size: 13px;
+    line-height: 1.4;
+}
+
+.released-draft-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px 10px;
+}
+
+.released-draft-body {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.released-draft-text {
+    margin: 0;
+    padding: 8px 10px;
+    max-height: 160px;
+    overflow-y: auto;
+    background: var(--bg);
+    border: 1px solid var(--hair);
+    border-radius: var(--r-row);
+    color: var(--text);
+    font-family: inherit;
+    font-size: 13.5px;
+    line-height: 1.45;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    user-select: text;
+    -webkit-user-select: text;
+}
+
+.released-draft-note {
+    margin: 0;
+}
+
+.released-draft-controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+}
+
 .driver-bar::before,
 .plan-bar::before,
 .held-bar::before,

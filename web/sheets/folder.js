@@ -99,11 +99,15 @@ export function CwdSheet({ mode, fromList = false }) {
     const [alwaysDefault, setAlwaysDefault] = useState(
         () => localStorage.getItem(ALWAYS_DEFAULT_KEY) === "1",
     );
-    // Where it opens: default workspace if pinned, else the folder of the session you are in (Issue #96).
+    // Where it opens: default workspace if pinned (or if the open session's worktree was released), else the folder of
+    // the session you are in (Issue #96).
+    const releasedCurrent = Boolean(view.conversation?.worktreeReleased);
     const initial =
-        !changing && alwaysDefault && server?.defaultCwd
+        !changing && (alwaysDefault || releasedCurrent) && server?.defaultCwd
             ? server.defaultCwd
-            : (view.agent?.cwd ?? server?.defaultCwd ?? "~");
+            : releasedCurrent
+              ? (server?.defaultCwd ?? "~")
+              : (view.agent?.cwd ?? server?.defaultCwd ?? "~");
     const [listing, setListing] = useState(null);
     const [failed, setFailed] = useState(null);
     // The folder a click selected (mouse only): Open takes it over the one you are in.
@@ -465,7 +469,19 @@ export function CwdSheet({ mode, fromList = false }) {
     };
 
     const crumbs = folder === null ? [] : crumbsOf(folder, home);
-    const recent = (listing?.recent ?? []).filter((path) => !favorites.includes(path));
+    const liveCwds = new Set(
+        store.state.sessions
+            .filter((session) => !session.worktreeReleased)
+            .map((session) => session.cwd),
+    );
+    const releasedCwds = new Set(
+        store.state.sessions
+            .filter((session) => Boolean(session.worktreeReleased))
+            .map((session) => session.cwd),
+    );
+    const recent = (listing?.recent ?? []).filter(
+        (path) => !favorites.includes(path) && (!releasedCwds.has(path) || liveCwds.has(path)),
+    );
     const favoriteLabels = recentLabels(favorites, home);
     const labels = recentLabels(recent, home);
     const drives = listing?.drives ?? [];

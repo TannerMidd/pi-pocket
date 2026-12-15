@@ -47,6 +47,7 @@ import {
 import { useDock } from "./dock.js";
 import { ComposerRow } from "./composer-more.js";
 import { defineItem } from "./slots.js";
+import { ReleasedDraft } from "./session-draft.js";
 import { TeamBar } from "./team-bar.js";
 import { TrustBar } from "./trust.js";
 import { StatusLine } from "./status-line.js";
@@ -2065,6 +2066,7 @@ export function Composer({ focusOnOpen = true }) {
                     </button>`
                 }
             </div>
+            <${ReleasedDraft} conversationId=${conversationId} />
             <${StatusLine} />
         </footer>`;
     }

@@ -6,7 +6,8 @@ import { actions, attempt, closeSheet, notify, openSheet, store } from "./store.
 import { html, Icon, Loader, Sheet, shortPath } from "./ui.js";
 
 /** Only the owner decides which projects Pi trusts: the answer goes into Pi's own settings. */
-export const trustAvailable = () => store.state.me?.role === "owner";
+export const trustAvailable = () =>
+    store.state.me?.role === "owner" && !store.state.view.conversation?.worktreeReleased;
 
 /** The folders whose question the owner put off in this tab ("Not now"): the sheet and `/trust` still answer it. */
 const LATER_KEY = "pocket.trustLater";
