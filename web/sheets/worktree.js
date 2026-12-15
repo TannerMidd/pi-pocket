@@ -3,20 +3,36 @@ import { actions, attempt, closeSheet, helloRevision, notify, store } from "../s
 import { html, Sheet, shortPath, Spinner, Switch } from "../ui.js";
 
 const readWorktreeSetting = (server, key) => server?.[key] !== false;
+const CLEANUP_DELAY_CHOICES = [
+    [1, "1h"],
+    [2, "2h"],
+    [4, "4h"],
+    [12, "12h"],
+    [24, "24h"],
+];
+
+const readCleanupDelayHours = (server) => {
+    const hours = server?.worktreeCleanupDelayHours;
+
+    return CLEANUP_DELAY_CHOICES.some(([value]) => value === hours) ? hours : 2;
+};
 
 function OwnerWorktreeSettings({ grouped }) {
     const { server } = store.state;
     const worktreesEnabled = readWorktreeSetting(server, "worktreesEnabled");
     const cleanupOnComplete = readWorktreeSetting(server, "worktreeCleanupOnComplete");
+    const cleanupDelayHours = readCleanupDelayHours(server);
     const [saving, setSaving] = useState({
         worktreesEnabled: false,
         worktreeCleanupOnComplete: false,
+        worktreeCleanupDelayHours: false,
     });
     const [error, setError] = useState(null);
     const alive = useRef(true);
     const savingRef = useRef({
         worktreesEnabled: false,
         worktreeCleanupOnComplete: false,
+        worktreeCleanupDelayHours: false,
     });
 
     useEffect(() => {
@@ -42,6 +58,8 @@ function OwnerWorktreeSettings({ grouped }) {
         try {
             if (key === "worktreesEnabled") {
                 await actions.setWorktreesEnabled(next);
+            } else if (key === "worktreeCleanupDelayHours") {
+                await actions.setWorktreeCleanupDelayHours(next);
             } else {
                 await actions.setWorktreeCleanupOnComplete(next);
             }
@@ -65,7 +83,11 @@ function OwnerWorktreeSettings({ grouped }) {
         }
     };
 
-    const busy = saving.worktreesEnabled || saving.worktreeCleanupOnComplete;
+    const busy =
+        saving.worktreesEnabled ||
+        saving.worktreeCleanupOnComplete ||
+        saving.worktreeCleanupDelayHours;
+    const delayLabel = cleanupDelayHours === 1 ? "1 hour" : `${cleanupDelayHours} hours`;
 
     return html`<section class="wt-settings" data-section="worktree-settings">
         ${grouped && html`<h3 class="group-title">Worktree settings</h3>`}
@@ -88,7 +110,7 @@ function OwnerWorktreeSettings({ grouped }) {
                 <div class="setting-text">
                     <span>Clean up finished workers' worktrees</span>
                     <span>
-                        On by default. Releases only newly created owner-owned linked workers' clean worktrees 30 seconds after archival by their lead on acceptance or by a person. Parent and ordinary sessions, dirty checkouts, and ignored files (including dependencies) are skipped when checked. The branch and conversation stay; start a new session or worker to continue. Separate from Session cleanup's opt-in idle archive sweep.
+                        On by default. Releases only newly created owner-owned linked workers' clean worktrees after ${delayLabel} of inactivity once accepted by their lead or archived manually. Workers stay visible unless archived; parent and ordinary sessions, dirty checkouts, and ignored files (including dependencies) are skipped when checked. The branch and conversation stay; start a new session or worker to continue. Separate from Session cleanup's opt-in idle archive sweep.
                     </span>
                 </div>
                 <${Switch}
@@ -97,6 +119,31 @@ function OwnerWorktreeSettings({ grouped }) {
                     label="Clean up finished workers' worktrees"
                     onChange=${() => save("worktreeCleanupOnComplete", !cleanupOnComplete)}
                 />
+            </div>
+            <div class="setting-row" data-setting="worktree-cleanup-delay">
+                <div class="setting-text">
+                    <span>Release after inactivity</span>
+                    <span>
+                        How long a clean accepted or manually archived worker stays inactive before its worktree is released. Follow-up activity cancels the timer.
+                    </span>
+                </div>
+                <div class="segmented" role="group" aria-label="Release after inactivity">
+                    ${CLEANUP_DELAY_CHOICES.map(
+                        ([value, label]) => html`<button
+                            type="button"
+                            class=${cleanupDelayHours === value ? "on" : ""}
+                            aria-pressed=${cleanupDelayHours === value}
+                            disabled=${saving.worktreeCleanupDelayHours}
+                            onClick=${() => {
+                                if (cleanupDelayHours !== value) {
+                                    void save("worktreeCleanupDelayHours", value);
+                                }
+                            }}
+                        >
+                            ${label}
+                        </button>`,
+                    )}
+                </div>
             </div>
         </div>
         ${

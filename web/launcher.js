@@ -558,7 +558,9 @@ function actionItems() {
                     ? "new worktrees off"
                     : server?.worktreeCleanupOnComplete === false
                       ? "new worktrees on · worker cleanup off"
-                      : "allow new worktrees and worker cleanup",
+                      : typeof server?.worktreeCleanupDelayHours === "number"
+                        ? `new worktrees on · release after ${server.worktreeCleanupDelayHours}h`
+                        : "allow new worktrees and worker cleanup",
             keywords: "git worktree settings allow cleanup release",
             icon: "fork",
             run: () => openSheet({ type: "worktree" }),

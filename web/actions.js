@@ -101,6 +101,8 @@ export const actions = {
     setWorktreesEnabled: (worktreesEnabled) => api("settings", { worktreesEnabled }),
     setWorktreeCleanupOnComplete: (worktreeCleanupOnComplete) =>
         api("settings", { worktreeCleanupOnComplete }),
+    setWorktreeCleanupDelayHours: (worktreeCleanupDelayHours) =>
+        api("settings", { worktreeCleanupDelayHours }),
     worktreePreview: (cwd, options) =>
         api(`worktree-preview?cwd=${encodeURIComponent(cwd)}`, undefined, options),
     conversationWorktreePreview: (id = current(), options) =>

@@ -537,7 +537,13 @@ function worktreesHint(server) {
         return "off";
     }
 
-    return server?.worktreeCleanupOnComplete === false ? "on · worker cleanup off" : "on";
+    if (server?.worktreeCleanupOnComplete === false) {
+        return "on · worker cleanup off";
+    }
+
+    return typeof server?.worktreeCleanupDelayHours === "number"
+        ? `on · ${server.worktreeCleanupDelayHours}h`
+        : "on";
 }
 
 function workspaceGroups() {

@@ -62,7 +62,6 @@ import {
     modeHint,
     ParentSessionButton,
     PlanBar,
-    ReleasedWorktreeBar,
     SEND_MODES,
     WatchBar,
 } from "./composer-bars.js";
@@ -1999,9 +1998,11 @@ export function Composer({ focusOnOpen = true }) {
 
     useDock(dock);
     const unavailable = view.workspaceUnavailable ?? null;
-    // View only now, unavailable workspace, or someone else took the wheel: the box goes, and dictation with it.
+    const releasedWorktree = view.conversation?.worktreeReleased ?? null;
+    // View only now, unavailable workspace, released worktree, or someone else took the wheel: the box goes, and dictation with it.
     const writes =
         unavailable === null &&
+        releasedWorktree === null &&
         (!collab() || (canSteer() && !(view.turns?.on && view.turns.driver !== me?.id)));
 
     useEffect(() => {
@@ -2041,6 +2042,33 @@ export function Composer({ focusOnOpen = true }) {
         </footer>`;
     }
 
+    if (releasedWorktree !== null) {
+        return html`<footer class="composer-wrap" data-part="composer">
+            <div class="dock" data-part="dock" ref=${dock}>
+                <${TypingLine} where="pi" />
+                <${TeamBar} />
+            </div>
+            <${ParentSessionButton} />
+            <div
+                class="view-only worktree-released-bar"
+                role="status"
+                data-part="worktree-released"
+            >
+                <span>
+                    <strong>Read-only · Worktree released.</strong> Branch <span class="mono">${releasedWorktree.branch}</span> and this conversation stay in history. Start a new session or worker to continue.
+                </span>
+                ${
+                    collab() &&
+                    !canSteer() &&
+                    html`<button class="button small" onClick=${() => openSheet({ type: "chat" })}>
+                        <${Icon} name="chat" size=${15} /> Chat
+                    </button>`
+                }
+            </div>
+            <${StatusLine} />
+        </footer>`;
+    }
+
     if (collab() && !canSteer()) {
         return html`<footer class="composer-wrap" data-part="composer">
             <div class="dock" data-part="dock" ref=${dock}>
@@ -2054,7 +2082,6 @@ export function Composer({ focusOnOpen = true }) {
                 <${PlanBar} blocked=${true} />
                 <${GoalBar} />
                 <${WatchBar} />
-                <${ReleasedWorktreeBar} />
                 <${TeamBar} />
             </div>
             <${ParentSessionButton} />
@@ -2223,7 +2250,6 @@ export function Composer({ focusOnOpen = true }) {
             <${PlanBar} blocked=${blocked} />
             <${GoalBar} />
             <${WatchBar} />
-            <${ReleasedWorktreeBar} />
             <${TeamBar} />
             <${TrustBar} />
         </div>
