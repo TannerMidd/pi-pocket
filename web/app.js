@@ -1456,7 +1456,6 @@ startSwipes((where) => {
     };
 });
 
-/** True when only `view` changed between two store states (`store.set({})` returns false). */
 function viewOnlyChanged(before, after) {
     if (before === after || before.view === after.view) {
         return false;
@@ -1477,11 +1476,8 @@ function viewOnlyChanged(before, after) {
     return true;
 }
 
-/**
- * While Changes is open and the same session is streaming, coalesce view-only screen paints into a
- * macrotask so bursts of buffered SSE deltas yield to input, paint, and diff fetches without
- * altering store updates or event ordering.
- */
+// Coalesce view-only paints into a macrotask while streaming in Changes so buffered SSE deltas
+// yield to input, paint, and diff fetches without altering store updates or event ordering.
 function canCoalesceStreamPaint(before, after) {
     return (
         viewOnlyChanged(before, after) &&

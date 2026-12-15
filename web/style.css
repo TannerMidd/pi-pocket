@@ -8753,7 +8753,6 @@ pre.diff .del {
     transition: none;
 }
 
-/* Subtle inset hairline only between adjacent session rows, clear of tree connectors and highlighted rows. */
 .sessions:not(.family-explorer) .session-row + .session-row:where(:not(.family-more-row))::before {
     content: "";
     position: absolute;
