@@ -48,22 +48,116 @@ import { pushRoutes } from "./push-routes.ts";
 /** How long a symlink's target may take to answer before the folder picker leaves it out. */
 const SYMLINK_STAT_MS = 1000;
 
-/** `work`'s answer, or `fallback` when it takes past `timeoutMs`: a stale mount can hang a stat forever. */
-async function within<T>(work: Promise<T>, timeoutMs: number, fallback: T): Promise<T> {
-    let timer: ReturnType<typeof setTimeout> | undefined;
+/**
+ * Cap active OS symlink stats below Node's default 4-thread libuv pool so stuck mounts cannot
+ * starve server-wide async I/O. Timing out stops waiting, but cannot cancel an in-flight OS stat.
+ */
+const MAX_ACTIVE_SYMLINK_STATS = 2;
 
-    try {
-        return await Promise.race([
-            work.finally(() => clearTimeout(timer)),
-            new Promise<T>((resolve) => {
-                timer = setTimeout(() => resolve(fallback), timeoutMs);
-                timer.unref?.();
-            }),
-        ]);
-    } finally {
-        clearTimeout(timer);
-    }
+type SymlinkStat = (target: string) => Promise<boolean>;
+
+interface PendingLink {
+    active: boolean;
+    waiters: Set<(isDir: boolean) => void>;
 }
+
+const defaultStatLink: SymlinkStat = (target) =>
+    stat(target).then(
+        (info) => info.isDirectory(),
+        () => false,
+    );
+
+function createLinkQueue(statLink: SymlinkStat) {
+    const pending = new Map<string, PendingLink>();
+    let active = 0;
+
+    const dispatch = (): void => {
+        for (const [target, entry] of pending) {
+            if (active >= MAX_ACTIVE_SYMLINK_STATS) {
+                return;
+            }
+
+            if (entry.active) {
+                continue;
+            }
+
+            entry.active = true;
+            active++;
+
+            void Promise.resolve()
+                .then(() => statLink(target))
+                .catch(() => false)
+                .then((isDir) => {
+                    active--;
+                    pending.delete(target);
+
+                    for (const notify of entry.waiters) {
+                        notify(isDir);
+                    }
+
+                    entry.waiters.clear();
+                    dispatch();
+                });
+        }
+    };
+
+    return (targets: string[], timeoutMs: number): Promise<Set<string>> =>
+        new Promise((resolve) => {
+            const dirs = new Set<string>();
+            const subs: [string, PendingLink, (isDir: boolean) => void][] = [];
+            let remaining = targets.length;
+            let done = false;
+
+            const finish = (): void => {
+                if (done) {
+                    return;
+                }
+
+                done = true;
+                clearTimeout(timer);
+
+                for (const [target, entry, onResult] of subs) {
+                    entry.waiters.delete(onResult);
+
+                    if (!entry.active && entry.waiters.size === 0) {
+                        pending.delete(target);
+                    }
+                }
+
+                resolve(dirs);
+            };
+
+            const timer = setTimeout(finish, timeoutMs);
+
+            timer.unref?.();
+
+            for (const target of targets) {
+                let entry = pending.get(target);
+
+                if (entry === undefined) {
+                    entry = { active: false, waiters: new Set() };
+                    pending.set(target, entry);
+                }
+
+                const onResult = (isDir: boolean): void => {
+                    if (isDir) {
+                        dirs.add(target);
+                    }
+
+                    if (--remaining === 0) {
+                        finish();
+                    }
+                };
+
+                entry.waiters.add(onResult);
+                subs.push([target, entry, onResult]);
+            }
+
+            dispatch();
+        });
+}
+
+const linkQueues = new WeakMap<SymlinkStat, ReturnType<typeof createLinkQueue>>();
 
 /**
  * The folders inside `path`, with symlinks to folders too. A symlink's target may hang (a stale automount), which
@@ -74,36 +168,37 @@ export async function listSubfolders(
     path: string,
     showHidden: boolean,
     {
-        statLink = (target: string) =>
-            stat(target).then(
-                (info) => info.isDirectory(),
-                () => false,
-            ),
+        statLink = defaultStatLink,
         readDir = () => readdirSync(path, { withFileTypes: true }),
         timeoutMs = SYMLINK_STAT_MS,
     }: {
-        statLink?: (target: string) => Promise<boolean>;
+        statLink?: SymlinkStat;
         readDir?: () => Dirent[];
         timeoutMs?: number;
     } = {},
 ): Promise<{ name: string; path: string }[]> {
-    const entries = readDir();
-    const found = await Promise.all(
-        entries.map(async (entry) => {
-            if (!showHidden && entry.name.startsWith(".")) {
-                return null;
-            }
+    const visible = readDir().filter((entry) => showHidden || !entry.name.startsWith("."));
+    const linkTargets = visible
+        .filter((entry) => entry.isSymbolicLink())
+        .map((entry) => join(path, entry.name));
+    let linkDirs = new Set<string>();
 
-            const isDir = entry.isSymbolicLink()
-                ? await within(statLink(join(path, entry.name)), timeoutMs, false)
-                : entry.isDirectory();
+    if (linkTargets.length > 0) {
+        let queue = linkQueues.get(statLink);
 
-            return isDir ? { name: entry.name, path: join(path, entry.name) } : null;
-        }),
-    );
+        if (queue === undefined) {
+            queue = createLinkQueue(statLink);
+            linkQueues.set(statLink, queue);
+        }
 
-    return found
-        .filter((dir): dir is { name: string; path: string } => dir !== null)
+        linkDirs = await queue(linkTargets, timeoutMs);
+    }
+
+    return visible
+        .filter((entry) =>
+            entry.isSymbolicLink() ? linkDirs.has(join(path, entry.name)) : entry.isDirectory(),
+        )
+        .map((entry) => ({ name: entry.name, path: join(path, entry.name) }))
         .sort((a, b) => a.name.localeCompare(b.name));
 }
 
