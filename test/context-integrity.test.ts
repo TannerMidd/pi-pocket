@@ -1696,9 +1696,14 @@ test("CE-05 unit (mocked): LinkedSessions.readHistory enforces post-await reques
     type HistoryMockHooks = {
         controlsStatus?: "ready" | "incomplete" | "limit_exceeded" | "unavailable" | "missing";
         entries?: { id: number; kind: string; model?: Message[] }[];
-        onControls?: () => void;
         onFinalAgentState?: () => void;
         ceilingEntryId?: number;
+    };
+
+    const controlFailures = {
+        incomplete: { status: "incomplete" as const, retryable: true },
+        limit_exceeded: { status: "limit_exceeded" as const, reason: "edit ceiling reached" },
+        unavailable: { status: "unavailable" as const, reason: "storage offline" },
     };
 
     const createHistoryHarness = (hooks: HistoryMockHooks = {}) => {
@@ -1775,45 +1780,21 @@ test("CE-05 unit (mocked): LinkedSessions.readHistory enforces post-await reques
                     ? undefined
                     : {
                           crossProviderSettingEnabled: () => true,
-                          inspectHistoryControls: async () => {
-                              hooks.onControls?.();
-
-                              if (hooks.controlsStatus === "incomplete") {
-                                  return {
-                                      status: "incomplete" as const,
-                                      liveTail: 600,
-                                      indexedThrough: 100,
-                                      retryable: true,
-                                  };
-                              }
-
-                              if (hooks.controlsStatus === "limit_exceeded") {
-                                  return {
-                                      status: "limit_exceeded" as const,
-                                      liveTail: 600,
-                                      limitReason: "edits" as const,
-                                      reason: "edit ceiling reached",
-                                  };
-                              }
-
-                              if (hooks.controlsStatus === "unavailable") {
-                                  return {
-                                      status: "unavailable" as const,
-                                      reason: "storage offline",
-                                  };
-                              }
-
-                              return {
-                                  status: "ready" as const,
-                                  liveTail: 600,
-                                  effectiveResetId: 0,
-                                  resolveEffective: async (entry: { model?: Message[] }) => ({
-                                      edit: undefined,
-                                      messages: entry.model ?? [],
-                                  }),
-                                  resolveProvider: () => "faux",
-                              };
-                          },
+                          inspectHistoryControls: async () =>
+                              hooks.controlsStatus !== undefined &&
+                              hooks.controlsStatus !== "ready" &&
+                              hooks.controlsStatus !== "missing"
+                                  ? controlFailures[hooks.controlsStatus]
+                                  : {
+                                        status: "ready" as const,
+                                        liveTail: 600,
+                                        effectiveResetId: 0,
+                                        resolveEffective: async (entry: { model?: Message[] }) => ({
+                                            edit: undefined,
+                                            messages: entry.model ?? [],
+                                        }),
+                                        resolveProvider: () => "faux",
+                                    },
                       },
             agentState: async (id: ConversationId) => {
                 counts.agentState++;
@@ -1924,24 +1905,25 @@ test("CE-05 unit (mocked): LinkedSessions.readHistory enforces post-await reques
                     { role: "user", content: "EARLY_CORRECTION_BEHIND_520_TOOLS", timestamp: 1 },
                 ],
             },
-        ];
+            ...Array.from({ length: 520 }, (_, index) => {
+                const id = index + 2;
 
-        for (let id = 2; id <= 521; id++) {
-            manyEntries.push({
-                id,
-                kind: "pi.tool-result",
-                model: [
-                    {
-                        role: "toolResult",
-                        toolCallId: `tc-${String(id)}`,
-                        toolName: "bash",
-                        content: [{ type: "text", text: "tool output" }],
-                        isError: false,
-                        timestamp: id,
-                    },
-                ],
-            });
-        }
+                return {
+                    id,
+                    kind: "pi.tool-result",
+                    model: [
+                        {
+                            role: "toolResult" as const,
+                            toolCallId: `tc-${String(id)}`,
+                            toolName: "bash",
+                            content: [{ type: "text" as const, text: "tool output" }],
+                            isError: false,
+                            timestamp: id,
+                        },
+                    ],
+                };
+            }),
+        ];
 
         const h = createHistoryHarness({ entries: manyEntries, ceilingEntryId: 521 });
         const page1 = await h.linked.readHistory(sourceId, { to: "session-worker" });

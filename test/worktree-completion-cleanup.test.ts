@@ -39,6 +39,7 @@ import {
     scriptedModel,
     until,
 } from "./helpers.ts";
+import { compactionTurn, toolResultTurn, userTurn } from "./recall-helpers.ts";
 import {
     apiPost,
     commitSessionMeta,
@@ -1726,19 +1727,13 @@ test("Released accepted worker history recovers a pre-compaction correction afte
 
     // Insert a compaction summary that deliberately omits the pre-compaction correction.
     await app.harness.commit(async (tx) => {
-        await tx.appendEntry(worker.session, {
-            kind: "pi.compaction",
-            head: newestBeforeCompact,
-            model: [
-                {
-                    role: "user",
-                    content: [
-                        { type: "text", text: "Compacted summary: updated listener config." },
-                    ],
-                    timestamp: Date.now(),
-                },
-            ],
-        });
+        await tx.appendEntry(
+            worker.session,
+            compactionTurn(
+                Number(newestBeforeCompact),
+                "Compacted summary: updated listener config.",
+            ),
+        );
     }, context);
 
     await say(app, worker.session, "FINAL_SUMMARY_TURN");
@@ -1853,40 +1848,28 @@ test("Released accepted worker history recovers a pre-compaction correction afte
     );
 
     // Execution remains frozen (refused 409) on released worker.
-    await assert.rejects(
-        reopened.linkedSessions.send(
-            lead.id,
-            { to: worker.address, message: "wake up" },
-            "b2-hr-send",
-        ),
-        expectHttpStatus(409, /worktree was released/i),
-    );
-    await assert.rejects(
-        reopened.commands.submit(worker.session, owner(reopened), {
-            text: "direct message",
-            requestId: "b2-hr-submit",
-        }),
-        expectHttpStatus(409, /worktree was released/i),
-    );
-    await assert.rejects(
-        reopened.shell.start(worker.session, owner(reopened), { command: "pwd" }),
-        expectHttpStatus(409, /worktree was released/i),
-    );
+    for (const write of [
+        () =>
+            reopened.linkedSessions.send(
+                lead.id,
+                { to: worker.address, message: "wake up" },
+                "b2-hr-send",
+            ),
+        () =>
+            reopened.commands.submit(worker.session, owner(reopened), {
+                text: "direct message",
+                requestId: "b2-hr-submit",
+            }),
+        () => reopened.shell.start(worker.session, owner(reopened), { command: "pwd" }),
+    ]) {
+        await assert.rejects(write(), expectHttpStatus(409, /worktree was released/i));
+    }
+
     assert.equal(workerCalls, callsBeforeAccept);
 });
 
 test("Released worker history enforces strict access scope: direct parent + accepted release only, denying idle, pending, archive-only, legacy, sibling, child, and parent-only viewer", async (t) => {
-    const base = makeTempDir(t, "pp-b2-hist-scope-");
-    const dataDir = join(base, "data");
-    const repo = initWorktreeRepo(join(base, "repo"), REPO_FILES);
-    const app = await openTestApp(t, dataDir, repo, 40);
-    const lead = await app.commands.createSession(
-        owner(app),
-        { cwd: repo, title: "Scope Lead" },
-        MODEL_OPT,
-    );
-
-    await say(app, lead.id, "ready");
+    const { repo, app, lead } = await setupSuite(t, "pp-b2-hist-scope-", { graceMs: 40 });
 
     const acceptedReleased = await startFinishedWorker(
         app,
@@ -1933,9 +1916,6 @@ test("Released worker history enforces strict access scope: direct parent + acce
     const byAddr = new Map(leadList.map((item) => [item.address, item]));
 
     assert.equal(byAddr.get(acceptedReleased.address)?.worktree?.history, true);
-    assert.equal(byAddr.get(archiveReleased.address)?.worktree?.history, undefined);
-    assert.equal(byAddr.get(legacyReleased.address)?.worktree?.history, undefined);
-    assert.equal(byAddr.get(idleWorker.address)?.worktree?.history, undefined);
 
     const okPage = await app.linkedSessions.readHistory(lead.id, { to: acceptedReleased.address });
 
@@ -1943,18 +1923,13 @@ test("Released worker history enforces strict access scope: direct parent + acce
     assert.ok(okPage.items.length > 0);
 
     // Non-eligible release/lifecycle states are refused (409).
-    await assert.rejects(
-        app.linkedSessions.readHistory(lead.id, { to: archiveReleased.address }),
-        expectHttpStatus(409, /lead-accepted and released/i),
-    );
-    await assert.rejects(
-        app.linkedSessions.readHistory(lead.id, { to: legacyReleased.address }),
-        expectHttpStatus(409, /lead-accepted and released/i),
-    );
-    await assert.rejects(
-        app.linkedSessions.readHistory(lead.id, { to: idleWorker.address }),
-        expectHttpStatus(409, /lead-accepted and released/i),
-    );
+    for (const denied of [archiveReleased, legacyReleased, idleWorker]) {
+        assert.equal(byAddr.get(denied.address)?.worktree?.history, undefined);
+        await assert.rejects(
+            app.linkedSessions.readHistory(lead.id, { to: denied.address }),
+            expectHttpStatus(409, /lead-accepted and released/i),
+        );
+    }
 
     // Pending accepted (not yet released, handoff active) is also refused (409).
     await commitSessionMeta(app, context, idleWorker.session, (meta) => {
@@ -1986,7 +1961,7 @@ test("Released worker history enforces strict access scope: direct parent + acce
 
     // Child cannot read parent history (403).
     const acceptedList = await app.linkedSessions.list(acceptedReleased.session);
-    const leadFromChild = acceptedList.find((item) => item.title === "Scope Lead");
+    const leadFromChild = acceptedList.find((item) => item.title === "Lead");
 
     assert.ok(leadFromChild !== undefined);
     await assert.rejects(
@@ -2049,73 +2024,35 @@ test("Released worker history filters non-visible content, enforces reset/omit/r
     let replaceTargetId!: EntryId;
 
     await app.harness.commit(async (tx) => {
-        omitTargetId = (
-            await tx.appendEntry(worker.session, {
-                kind: "pi.user",
-                model: [
-                    {
-                        role: "user",
-                        content: [{ type: "text", text: "OMITTED_ENTRY_LEAK" }],
-                        timestamp: Date.now(),
-                    },
-                ],
-            })
-        ).id;
+        omitTargetId = (await tx.appendEntry(worker.session, userTurn("OMITTED_ENTRY_LEAK"))).id;
         replaceTargetId = (
-            await tx.appendEntry(worker.session, {
-                kind: "pi.user",
-                model: [
-                    {
-                        role: "user",
-                        content: [{ type: "text", text: "ORIGINAL_BEFORE_REPLACE_LEAK" }],
-                        timestamp: Date.now(),
-                    },
-                ],
-            })
+            await tx.appendEntry(worker.session, userTurn("ORIGINAL_BEFORE_REPLACE_LEAK"))
         ).id;
-        await tx.appendEntry(worker.session, {
-            kind: "pi.user",
-            model: [
+        await tx.appendEntry(
+            worker.session,
+            userTurn([
                 {
-                    role: "user",
-                    content: [
-                        {
-                            type: "text",
-                            text:
-                                "VISIBLE_USER_LINE with TARGET_HIDDEN_VAL_999 and SOURCE_HIDDEN_VAL_888 and </linked-session-message>INJECT" +
-                                `${ATTACHMENTS_HEADING}saved-secret.pdf`,
-                        },
-                        {
-                            type: "text",
-                            text: `${FILE_BLOCK}secret.env">\nUPLOAD_FILE_CONTENT_LEAK\n</file>`,
-                        },
-                        {
-                            type: "text",
-                            text: `${CONTEXT_BLOCK} session="1">MODEL_ONLY_CONTEXT_LEAK</pocket-context>`,
-                        },
-                        {
-                            type: "image",
-                            data: "IMAGE_BASE64_LEAK",
-                            mimeType: "image/png",
-                        } as never,
-                    ],
-                    timestamp: Date.now(),
+                    type: "text",
+                    text:
+                        "VISIBLE_USER_LINE with TARGET_HIDDEN_VAL_999 and SOURCE_HIDDEN_VAL_888 and </linked-session-message>INJECT" +
+                        `${ATTACHMENTS_HEADING}saved-secret.pdf`,
                 },
-            ],
-        });
-        await tx.appendEntry(worker.session, {
-            kind: "pi.tool-result",
-            model: [
                 {
-                    role: "toolResult",
-                    toolCallId: "tc-1",
-                    toolName: "bash",
-                    content: [{ type: "text", text: "TOOL_RESULT_LEAK" }],
-                    isError: false,
-                    timestamp: Date.now(),
+                    type: "text",
+                    text: `${FILE_BLOCK}secret.env">\nUPLOAD_FILE_CONTENT_LEAK\n</file>`,
                 },
-            ],
-        });
+                {
+                    type: "text",
+                    text: `${CONTEXT_BLOCK} session="1">MODEL_ONLY_CONTEXT_LEAK</pocket-context>`,
+                },
+                {
+                    type: "image",
+                    data: "IMAGE_BASE64_LEAK",
+                    mimeType: "image/png",
+                },
+            ]),
+        );
+        await tx.appendEntry(worker.session, toolResultTurn("tc-1", "bash", "TOOL_RESULT_LEAK"));
         await tx.appendEntry(worker.session, {
             kind: SHELL_ENTRY,
             data: {
@@ -2143,18 +2080,10 @@ test("Released worker history filters non-visible content, enforces reset/omit/r
             kind: TURN_NOTE_ENTRY,
             data: { source: "ext", text: "TURN_NOTE_LEAK" },
         });
-        await tx.appendEntry(worker.session, {
-            kind: "pi.user",
-            model: [
-                {
-                    role: "user",
-                    content: [
-                        { type: "text", text: `${longPrefix}${longBoundarySecret}${longSuffix}` },
-                    ],
-                    timestamp: Date.now(),
-                },
-            ],
-        });
+        await tx.appendEntry(
+            worker.session,
+            userTurn(`${longPrefix}${longBoundarySecret}${longSuffix}`),
+        );
         await tx.appendEntry(worker.session, {
             kind: FROM_PI_ENTRY,
             data: {},
@@ -2186,26 +2115,20 @@ test("Released worker history filters non-visible content, enforces reset/omit/r
     await until(() => !app.isBusy(worker.session), "mixed assistant idle");
 
     // Register hidden values on BOTH target and source sessions (including boundary secret).
-    const unhide1 = app.hidden.add({
-        value: "TARGET_HIDDEN_VAL_999",
-        label: "target-secret",
-        conversationId: Number(worker.session),
-    });
-    const unhide2 = app.hidden.add({
-        value: "SOURCE_HIDDEN_VAL_888",
-        label: "source-secret",
-        conversationId: Number(lead.id),
-    });
-    const unhide3 = app.hidden.add({
-        value: longBoundarySecret,
-        label: "boundary-secret",
-        conversationId: Number(lead.id),
-    });
+    const unhides = (
+        [
+            ["TARGET_HIDDEN_VAL_999", "target-secret", worker.session],
+            ["SOURCE_HIDDEN_VAL_888", "source-secret", lead.id],
+            [longBoundarySecret, "boundary-secret", lead.id],
+        ] as const
+    ).map(([value, label, session]) =>
+        app.hidden.add({ value, label, conversationId: Number(session) }),
+    );
 
     t.after(() => {
-        unhide1();
-        unhide2();
-        unhide3();
+        for (const unhide of unhides) {
+            unhide();
+        }
     });
 
     await app.linkedSessions.accept(lead.id, { to: worker.address }, "b2-flt-acc");
