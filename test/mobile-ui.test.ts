@@ -1,6 +1,7 @@
 import {
     type App,
     cleanUp,
+    lastText,
     newSession,
     openApp,
     owner,
@@ -17,6 +18,7 @@ import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
+import { fauxAssistantMessage, fauxText } from "@earendil-works/pi-ai/providers/faux";
 import type { ConversationId } from "@earendil-works/pi-durable";
 import { Browsers } from "../src/server/browser.ts";
 import { findBrowser } from "../src/server/browser/discovery.ts";
@@ -139,7 +141,19 @@ before(async () => {
     }
 
     writeFileSync(join(work, "README.md"), "# Hello\n\nA file to read.\n");
-    app = await openApp(scriptedModel());
+    app = await openApp(
+        scriptedModel((context) => {
+            const text = lastText(context as never).text;
+
+            return fauxAssistantMessage([
+                fauxText(
+                    text === "stream-500"
+                        ? `StreamBegin. ${"Inspect the batch of records. ".repeat(3200)}`
+                        : `echo: ${text}`,
+                ),
+            ]);
+        }),
+    );
     server = createServer(
         createHandler({ app, listen: { host: "127.0.0.1", port: 0 }, restart: () => {} }),
     );
@@ -429,6 +443,103 @@ test("Changes keeps the reading line on wrap, split and rotation", real, async (
     await back();
     await reach({ files: false, layers: 0 }, "back to the session");
 });
+
+test(
+    "500-file Changes paints diffs while streaming and restores deep filter offsets",
+    real,
+    async () => {
+        const cwd = mkdtempSync(join(work, "stream500-"));
+        const note = (tag: string) => `${tag}\n`.repeat(40);
+        const git = (...args: string[]) => execFileSync("git", args, { cwd });
+
+        git("init", "-q");
+        writeFileSync(join(cwd, "a-note.txt"), note("SEED_LINE"));
+        git("add", "a-note.txt");
+        git("-c", "user.name=T", "-c", "user.email=t@example.invalid", "commit", "-qm", "init");
+        writeFileSync(join(cwd, "a-note.txt"), note("LIVE_DIFF_V1"));
+
+        for (let i = 0; i < 500; i++) {
+            writeFileSync(join(cwd, `filler${String(i).padStart(3, "0")}.txt`), `Filler ${i}\n`);
+        }
+
+        const id = await newSession(app, cwd);
+        const bounded = <T>(script: string) =>
+            Promise.race([
+                inPage<T>(script),
+                new Promise<never>((_, rej) => setTimeout(() => rej(new Error("stalled")), 4000)),
+            ]);
+        const readState = () =>
+            bounded<{ diff: string; busy: boolean; text: string }>(`
+                const { store } = await import("/store.js");
+                return JSON.stringify({
+                    diff: document.querySelector('.dr-file[data-path="a-note.txt"] .dv-row.add')?.textContent ?? "",
+                    busy: store.state.view.live?.busy === true,
+                    text: document.querySelector(".transcript")?.innerText ?? "",
+                });
+            `);
+        const noteTop = () =>
+            bounded<number>(`
+                await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+                const el = document.querySelector('.dr-file[data-path="a-note.txt"]');
+                return JSON.stringify(Math.round(el.getBoundingClientRect().top - el.closest(".files-body").getBoundingClientRect().top));
+            `);
+
+        await fresh();
+        await goTo(id);
+        await reach({ path: `/s/${id}` }, "the 500-file session");
+        assert.ok(await page.waitFor({ selector: ".changes-button" }));
+
+        try {
+            await app.commands.submit(id, owner(app), {
+                text: "stream-500",
+                requestId: crypto.randomUUID(),
+            });
+            await until(
+                async () => (await readState()).text.includes("StreamBegin."),
+                "stream",
+                5000,
+            );
+            await tap(".changes-button");
+            let snap = { diff: "", busy: false, text: "" };
+
+            await until(
+                async () => (snap = await readState()).diff.includes("LIVE_DIFF_V1"),
+                "live diff",
+                5000,
+            );
+            assert.equal(snap.busy, true, "diff must paint before stream completes");
+            await until(
+                async () => (await readState()).text.length > snap.text.length,
+                "advances",
+                4000,
+            );
+            await page.evaluate(`
+                const el = document.querySelector('.dr-file[data-path="a-note.txt"]');
+                el.scrollIntoView({ block: "start", behavior: "instant" });
+                el.closest(".files-body").scrollBy(0, 240);
+            `);
+            const beforeTop = await noteTop();
+
+            assert.ok(beforeTop < -180, `deep scroll ${beforeTop}`);
+            await page.type({ selector: ".dr-filter" }, "absent");
+            assert.ok(await page.waitFor({ selector: ".dr [role=status]" }));
+            await page.press("Escape");
+            assert.ok(await page.waitFor({ selector: '.dr-file[data-path="a-note.txt"]' }));
+            assert.ok(Math.abs((await noteTop()) - beforeTop) <= 2, "deep filter restore");
+            writeFileSync(join(cwd, "a-note.txt"), note("LIVE_DIFF_V2"));
+            await tap('.dr-actions [aria-label="Refresh"]');
+            await until(
+                async () => (await readState()).diff.includes("LIVE_DIFF_V2"),
+                "refresh",
+                5000,
+            );
+            await back();
+            await reach({ files: false, layers: 0 }, "back from 500-file Changes");
+        } finally {
+            await app.commands.abort(id, owner(app)).catch(() => undefined);
+        }
+    },
+);
 
 function focusedField() {
     return inPage(`

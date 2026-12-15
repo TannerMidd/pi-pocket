@@ -36,13 +36,13 @@ function setDiffPrefs(patch) {
 }
 
 /** The width of an element, kept current as it resizes. */
-export function useWidth(ref) {
+export function useWidth(ref, active = true) {
     const [width, setWidth] = useState(0);
 
     useLayoutEffect(() => {
         const element = ref.current;
 
-        if (!element) {
+        if (!active || !element) {
             return;
         }
 
@@ -57,7 +57,7 @@ export function useWidth(ref) {
         observer.observe(element);
 
         return () => observer.disconnect();
-    }, []);
+    }, [active]);
 
     return width;
 }
@@ -452,6 +452,7 @@ function DiffFile({
     file,
     path = "",
     version = "",
+    width: containerWidth = null,
     expand = false,
     shown: controlledShown = null,
     onShown = null,
@@ -467,7 +468,8 @@ function DiffFile({
     error = null,
 }) {
     const ref = useRef(null);
-    const width = useWidth(ref);
+    const measured = useWidth(ref, containerWidth === null);
+    const width = containerWidth ?? measured;
     const split = layoutFor(width) === "split";
     const lang = langOf(file.path);
     const size = file.added + file.removed;
@@ -1261,6 +1263,7 @@ function ReviewFile({
     file,
     root,
     base,
+    width,
     open,
     current,
     viewedAs,
@@ -1415,6 +1418,7 @@ function ReviewFile({
             file=${shown}
             path=${fullPath}
             version=${file.version ?? ""}
+            width=${width}
             shown=${restorable.current && expanded?.key === key ? expanded.shown : EMPTY_SHOWN}
             onShown=${
                 onExpand
@@ -1443,6 +1447,57 @@ function ReviewFile({
             onToggle=${onToggle}
             note=${html`${file.byPi && html`<span class="chip dv-chip">Pi</span>`}${stale && html`<span class="chip dv-chip warn" title="It changed after you marked it viewed">changed</span>`}`}
         />
+    </div>`;
+}
+
+/** The review's stacked file cards, measuring their shared width once rather than per file. */
+function ReviewFiles({
+    id,
+    files,
+    root,
+    base,
+    more,
+    folded,
+    current,
+    viewed,
+    expandedGaps,
+    onExpand,
+    onReflow,
+    onToggle,
+    onViewed,
+    onLoaded,
+    onChanged,
+}) {
+    const ref = useRef(null);
+    const width = useWidth(ref);
+
+    return html`<div class="dr-files" ref=${ref}>
+        ${files.map(
+            (file) => html`<${ReviewFile}
+                key=${file.path}
+                id=${id}
+                file=${file}
+                root=${root}
+                base=${base}
+                width=${width}
+                open=${!folded[file.path]}
+                current=${current === file.path}
+                viewedAs=${viewed[file.path]}
+                expanded=${expandedGaps[file.path]}
+                onExpand=${onExpand}
+                onReflow=${onReflow}
+                onToggle=${() => onToggle(file)}
+                onViewed=${onViewed}
+                onLoaded=${onLoaded}
+                onChanged=${onChanged}
+            />`,
+        )}
+        ${
+            more > 0 &&
+            html`<p class="muted small">
+                And ${more} more changed ${more === 1 ? "file" : "files"}, not listed here.
+            </p>`
+        }
     </div>`;
 }
 
@@ -1613,13 +1668,17 @@ export function DiffReview({ active = true, autoFocus = false, covering = false 
         });
     }, [changes]);
 
-    const files = (changes?.files ?? [])
-        .filter(
-            (file) =>
-                (!onlyPi || file.byPi) &&
-                (filter === "" || file.path.toLowerCase().includes(filter.toLowerCase())),
-        )
-        .sort(treeOrder);
+    const files = useMemo(
+        () =>
+            (changes?.files ?? [])
+                .filter(
+                    (file) =>
+                        (!onlyPi || file.byPi) &&
+                        (filter === "" || file.path.toLowerCase().includes(filter.toLowerCase())),
+                )
+                .sort(treeOrder),
+        [changes, filter, onlyPi],
+    );
 
     const isViewed = (file) => {
         const mark = viewed[file.path];
@@ -1630,7 +1689,7 @@ export function DiffReview({ active = true, autoFocus = false, covering = false 
     const seen = files.filter(isViewed).length;
     const added = files.reduce((sum, file) => sum + (file.added ?? 0), 0);
     const removed = files.reduce((sum, file) => sum + (file.removed ?? 0), 0);
-    const tree = useMemo(() => treeOf(files), [changes, filter, onlyPi]);
+    const tree = useMemo(() => treeOf(files), [files]);
     const expanded = treeOpen && files.length > 0;
 
     useBack(covering && active && expanded && width > 0 && !wide, () => setTreeOpen(false));
@@ -1778,6 +1837,20 @@ export function DiffReview({ active = true, autoFocus = false, covering = false 
         const box = pane();
         const top = box.getBoundingClientRect().top;
         const section = sectionFor(path);
+        const pinned = [section];
+        let above = 0;
+
+        section.dataset.restoring = "";
+
+        for (
+            let prev = section.previousElementSibling;
+            prev && above < box.clientHeight;
+            prev = prev.previousElementSibling
+        ) {
+            prev.dataset.restoring = "";
+            pinned.push(prev);
+            above += prev.offsetHeight;
+        }
 
         if (row && restoreLine(box, top, section, row)) {
             last.current = { top: box.scrollTop, row };
@@ -1788,6 +1861,24 @@ export function DiffReview({ active = true, autoFocus = false, covering = false 
         if (box.scrollTop > 0 && tools.current?.contains(document.activeElement)) {
             ref.current.focus({ preventScroll: true });
         }
+
+        let inner = 0;
+
+        const release = () => {
+            for (const item of pinned) {
+                delete item.dataset.restoring;
+            }
+        };
+
+        const outer = requestAnimationFrame(() => {
+            inner = requestAnimationFrame(release);
+        });
+
+        return () => {
+            cancelAnimationFrame(outer);
+            cancelAnimationFrame(inner);
+            release();
+        };
     }, [filter, onlyPi]);
 
     // During smooth scrolling a second press must advance from the chosen file once visible.
@@ -1876,6 +1967,83 @@ export function DiffReview({ active = true, autoFocus = false, covering = false 
 
         event.preventDefault();
     };
+
+    const steer = canSteer();
+    const refreshCount = refreshes.get(id) ?? 0;
+    const treeView = useMemo(
+        () =>
+            (wide || expanded) && files.length > 0
+                ? html`<${TreeNode}
+                      node=${tree}
+                      depth=${0}
+                      current=${current}
+                      viewed=${isViewed}
+                      onPick=${scrollTo}
+                  />`
+                : null,
+        [wide, expanded, tree, current, viewed, id, files],
+    );
+    const fileList = useMemo(
+        () =>
+            files.length > 0
+                ? html`<${ReviewFiles}
+                      id=${id}
+                      files=${files}
+                      root=${changes.repo.root}
+                      base=${changes.repo.head}
+                      more=${changes.more}
+                      folded=${folded}
+                      current=${current}
+                      viewed=${viewed}
+                      expandedGaps=${expandedGaps}
+                      onExpand=${expandGap}
+                      onReflow=${reflow}
+                      onToggle=${(file) => {
+                          if (isViewed(file)) {
+                              setViewed(file.path, undefined);
+                              setFolded((each) => ({ ...each, [file.path]: false }));
+                          } else {
+                              setFolded((each) => ({
+                                  ...each,
+                                  [file.path]: !each[file.path],
+                              }));
+                          }
+                      }}
+                      onViewed=${setViewed}
+                      onLoaded=${(path, print) => {
+                          prints.current[path] = print;
+                          // Marked viewed before its diff arrived: as of this one.
+                          setViewedState((before) => {
+                              if (before[path] !== "?") {
+                                  return before;
+                              }
+
+                              const next = { ...before, [path]: print };
+
+                              writeViewed(id, next);
+
+                              return next;
+                          });
+                      }}
+                      onChanged=${load}
+                  />`
+                : null,
+        [
+            id,
+            files,
+            changes?.repo?.root,
+            changes?.repo?.head,
+            changes?.more,
+            refreshCount,
+            diffPrefs.layout,
+            diffPrefs.wrap,
+            steer,
+            folded,
+            current,
+            viewed,
+            expandedGaps,
+        ],
+    );
 
     if (error && !changes) {
         return html`<div class="dr" ref=${ref}><p class="dv-empty err">${error}</p></div>`;
@@ -2010,68 +2178,10 @@ export function DiffReview({ active = true, autoFocus = false, covering = false 
             files.length > 0 &&
             html`<div class="dr-main">
                 ${
-                    (wide || expanded) &&
-                    html`<nav class="dr-tree" aria-label="Changed files">
-                        <${TreeNode}
-                            node=${tree}
-                            depth=${0}
-                            current=${current}
-                            viewed=${isViewed}
-                            onPick=${scrollTo}
-                        />
-                    </nav>`
+                    treeView &&
+                    html`<nav class="dr-tree" aria-label="Changed files">${treeView}</nav>`
                 }
-                <div class="dr-files">
-                    ${files.map(
-                        (file) => html`<${ReviewFile}
-                            key=${file.path}
-                            id=${id}
-                            file=${file}
-                            root=${changes.repo.root}
-                            base=${changes.repo.head}
-                            open=${!folded[file.path]}
-                            current=${current === file.path}
-                            viewedAs=${viewed[file.path]}
-                            expanded=${expandedGaps[file.path]}
-                            onExpand=${expandGap}
-                            onReflow=${reflow}
-                            onToggle=${() => {
-                                if (isViewed(file)) {
-                                    setViewed(file.path, undefined);
-                                    setFolded((each) => ({ ...each, [file.path]: false }));
-                                } else {
-                                    setFolded((each) => ({
-                                        ...each,
-                                        [file.path]: !each[file.path],
-                                    }));
-                                }
-                            }}
-                            onViewed=${setViewed}
-                            onLoaded=${(path, print) => {
-                                prints.current[path] = print;
-                                // Marked viewed before its diff arrived: as of this one.
-                                setViewedState((before) => {
-                                    if (before[path] !== "?") {
-                                        return before;
-                                    }
-
-                                    const next = { ...before, [path]: print };
-
-                                    writeViewed(id, next);
-
-                                    return next;
-                                });
-                            }}
-                            onChanged=${load}
-                        />`,
-                    )}
-                    ${
-                        changes.more > 0 &&
-                        html`<p class="muted small">
-                            And ${changes.more} more changed ${changes.more === 1 ? "file" : "files"}, not listed here.
-                        </p>`
-                    }
-                </div>
+                ${fileList}
             </div>`
         }
         ${

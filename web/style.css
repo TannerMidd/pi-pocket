@@ -21150,6 +21150,12 @@ button.ft-row:active {
 
 .dr-file {
     scroll-margin-top: 0.3rem;
+    content-visibility: auto;
+    contain-intrinsic-block-size: auto 140px;
+}
+
+.dr-file[data-restoring] {
+    content-visibility: visible;
 }
 
 .dr-file .dv-head {
