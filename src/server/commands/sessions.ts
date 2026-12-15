@@ -48,6 +48,7 @@ import {
     safeWorktreeReason,
     selectWorktreeRoot,
     WORKTREES_DISABLED_MESSAGE,
+    WorktreeEstimateTimeoutError,
     worktreeErrorStatus,
     type WorktreePlacementPreview,
     type WorktreePreviewView,
@@ -497,6 +498,10 @@ export class SessionCommands {
         try {
             return await estimateWorktreeBytes(project, { allocUnit });
         } catch (error) {
+            if (error instanceof WorktreeEstimateTimeoutError) {
+                return undefined;
+            }
+
             throw this.#placementError("estimate-failed", isOwner, describe(error));
         }
     }
@@ -617,12 +622,13 @@ export class SessionCommands {
                 preSelection.volume.allocUnit,
                 isOwner,
             );
+            let estimateTimedOut = preEstimate === undefined;
+            const preEstimatedBytes = preEstimate?.estimatedBytes ?? 0;
 
             const preReserved = app.worktreeSpaceLedger.reservedBytes(
                 preSelection.volume.volumeKey,
             );
-            const preRequired =
-                preEstimate.estimatedBytes + requiredHeadroomBytes(preEstimate.estimatedBytes);
+            const preRequired = preEstimatedBytes + requiredHeadroomBytes(preEstimatedBytes);
             const preEffective = Math.max(0, preSelection.volume.availableBytes - preReserved);
 
             if (preEffective < preRequired) {
@@ -667,11 +673,17 @@ export class SessionCommands {
                             liveResolved.project,
                             isOwner,
                         );
-                        const gateEstimate = await this.#estimateBytesOrThrow(
-                            liveResolved.project,
-                            gatePreSelect.volume.allocUnit,
-                            isOwner,
-                        );
+                        const gateEstimate = estimateTimedOut
+                            ? undefined
+                            : await this.#estimateBytesOrThrow(
+                                  liveResolved.project,
+                                  gatePreSelect.volume.allocUnit,
+                                  isOwner,
+                              );
+
+                        if (gateEstimate === undefined) {
+                            estimateTimedOut = true;
+                        }
 
                         // Strictly synchronous atomic gate: recheck policy, live registry/ownership,
                         // destination volume identity, available space, ledger reservation, and root setup.
@@ -716,10 +728,18 @@ export class SessionCommands {
                             throw this.#placementError("unverified-volume", isOwner);
                         }
 
+                        const estimatedBytes =
+                            gateEstimate?.estimatedBytes ??
+                            (preEstimate !== undefined &&
+                            preResolved.project.sourceTop === liveResolved.project.sourceTop &&
+                            preResolved.project.head === liveResolved.project.head &&
+                            preSelection.volume.allocUnit === finalSelection.volume.allocUnit
+                                ? preEstimate.estimatedBytes
+                                : 0);
                         const reserved = app.worktreeSpaceLedger.tryReserve({
                             volumeKey: liveVolume.volumeKey,
                             availableBytes: liveVolume.availableBytes,
-                            estimatedBytes: gateEstimate.estimatedBytes,
+                            estimatedBytes,
                         });
 
                         if (!reserved.ok) {

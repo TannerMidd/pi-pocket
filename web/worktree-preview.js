@@ -277,6 +277,7 @@ export function WorktreePreview({ active, state, owner = false, compact = false 
                 Low free space will remain on this drive after checkout.
             </p>`
         }
+        ${preview.ok && !space && html`<p class="wt-preview-note">Estimate unavailable</p>`}
         ${!preview.ok && preview.reason && html`<p class="wt-preview-reason">${preview.reason}</p>`}
         ${
             !preview.ok &&

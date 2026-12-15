@@ -95,7 +95,6 @@ function OwnerWorktreeSettings({ grouped }) {
         saving.worktreesEnabled ||
         saving.worktreeCleanupOnComplete ||
         saving.worktreeCleanupDelayHours;
-    const delayLabel = cleanupDelayHours === 1 ? "1 hour" : `${cleanupDelayHours} hours`;
 
     return html`<section class="wt-settings" data-section="worktree-settings">
         ${grouped && html`<h3 class="group-title">Worktree settings</h3>`}
@@ -103,9 +102,7 @@ function OwnerWorktreeSettings({ grouped }) {
             <div class="setting-row">
                 <div class="setting-text">
                     <span>Allow new worktrees</span>
-                    <span>
-                        On by default; worktrees remain opt-in per session, fork, or worker. Turning this off blocks new Pocket-managed worktrees server-wide without affecting ordinary sessions or existing checkouts.
-                    </span>
+                    <span>Existing worktrees are unaffected.</span>
                 </div>
                 <${Switch}
                     on=${worktreesEnabled}
@@ -118,7 +115,7 @@ function OwnerWorktreeSettings({ grouped }) {
                 <div class="setting-text">
                     <span>Clean up finished workers' worktrees</span>
                     <span>
-                        On by default. Releases only newly created owner-owned linked workers' clean worktrees after ${delayLabel} of inactivity once accepted by their lead or archived manually. Workers stay visible unless archived; parent and ordinary sessions, dirty checkouts, and ignored files (including dependencies) are skipped when checked. The branch and conversation stay; start a new session or worker to continue. Separate from Session cleanup's opt-in idle archive sweep.
+                        Only clean worktrees of new workers are released after lead acceptance or manual archive. Branches and chats stay.
                     </span>
                 </div>
                 <${Switch}
@@ -131,9 +128,7 @@ function OwnerWorktreeSettings({ grouped }) {
             <div class="setting-row" data-setting="worktree-cleanup-delay">
                 <div class="setting-text">
                     <span>Release after inactivity</span>
-                    <span>
-                        How long a clean accepted or manually archived worker stays inactive before its worktree is released. Follow-up activity cancels the timer.
-                    </span>
+                    <span>New activity cancels the timer.</span>
                 </div>
                 <div class="segmented" role="group" aria-label="Release after inactivity">
                     ${CLEANUP_DELAY_CHOICES.map(
@@ -210,14 +205,14 @@ export function WorktreeSheet() {
             worktree &&
             html`<section class="wt-sheet-section" data-section="current-worktree">
                 <p>
-                    Branch <span class="mono">${worktree.branch}</span> in an isolated checkout${
+                    Branch <span class="mono">${worktree.branch}</span>${
                         owner && worktree.source
-                            ? html` of <span class="mono">${shortPath(worktree.source, server?.home)}</span>`
+                            ? html` from <span class="mono">${shortPath(worktree.source, server?.home)}</span>`
                             : ""
                     }.
                 </p>
                 <p class="muted small">
-                    Removing the worktree deletes its folder and returns to the original folder; the branch and commits stay.
+                    Deletes the worktree folder and returns to the original folder. The branch and commits stay.
                 </p>
                 ${
                     dirty
@@ -259,17 +254,15 @@ export function WorktreeSheet() {
             released &&
             html`<section class="wt-sheet-section" data-section="released-worktree">
                 <p>
-                    This worker's worktree was released after completion. Branch <span class="mono">${released.branch}</span> and this conversation stay in history.
+                    Worktree released. Branch <span class="mono">${released.branch}</span> and this conversation stay in history.
                 </p>
-                <p class="muted small">
-                    To continue working on this branch, start a new session or worker. Released workers do not resume in a shared folder.
-                </p>
+                <p class="muted small">Start a new session or worker to continue.</p>
             </section>`
         }
         ${
             !hasSessionInfo &&
             !owner &&
-            html`<p class="muted">This session works in its folder, not in a worktree.</p>`
+            html`<p class="muted">This session does not use a worktree.</p>`
         }
         ${owner && html`<${OwnerWorktreeSettings} grouped=${hasSessionInfo} />`}
     <//>`;

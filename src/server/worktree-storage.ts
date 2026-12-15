@@ -39,6 +39,13 @@ export const MAX_ESTIMATE_UNTRACKED_FILES = 20_000;
 export const MAX_ESTIMATE_MODIFIED_FILES = 2_000;
 export const DEFAULT_ESTIMATE_TIMEOUT_MS = 5_000;
 
+export class WorktreeEstimateTimeoutError extends Error {
+    constructor() {
+        super("Timed out while estimating repository checkout size.");
+        this.name = "WorktreeEstimateTimeoutError";
+    }
+}
+
 const MIN_ALLOC_UNIT = 4096;
 const MAX_ALLOC_UNIT = 65_536;
 const MAX_ANCESTOR_STEPS = 64;
@@ -1810,10 +1817,7 @@ async function streamTrackedCheckoutBytes(params: {
         const onAbort = () => finishErr(new Error("Worktree capacity estimate was aborted."));
 
         signal?.addEventListener("abort", onAbort, { once: true });
-        timer = setTimeout(
-            () => finishErr(new Error("Timed out while estimating repository checkout size.")),
-            timeoutMs,
-        );
+        timer = setTimeout(() => finishErr(new WorktreeEstimateTimeoutError()), timeoutMs);
         timer.unref();
 
         const processRecord = (record: Buffer) => {
@@ -2091,17 +2095,24 @@ export async function estimateWorktreeBytes(
         throw new Error("Worktree capacity estimate was aborted.");
     }
 
+    const timerSignal = AbortSignal.timeout(timeoutMs);
+    const gitSignal = signal === undefined ? timerSignal : AbortSignal.any([signal, timerSignal]);
+    const runEstimateGit = (args: string[]): Promise<string> =>
+        git(project.sourceTop, args, {
+            safeReadOnly: true,
+            timeoutMs: 0,
+            signal: gitSignal,
+        }).catch((error: unknown) => {
+            if (timerSignal.aborted && !signal?.aborted) {
+                throw new WorktreeEstimateTimeoutError();
+            }
+
+            throw error;
+        });
+
     const [modifiedRaw, untrackedRaw, includeBytes] = await Promise.all([
-        git(project.sourceTop, ["diff", "--name-only", "-z", "HEAD"], {
-            safeReadOnly: true,
-            timeoutMs,
-            signal,
-        }),
-        git(project.sourceTop, ["ls-files", "--others", "--exclude-standard", "-z"], {
-            safeReadOnly: true,
-            timeoutMs,
-            signal,
-        }),
+        runEstimateGit(["diff", "--name-only", "-z", "HEAD"]),
+        runEstimateGit(["ls-files", "--others", "--exclude-standard", "-z"]),
         estimateIncludeBytes(project.sourceTop, allocUnit, lstatFn, signal),
     ]);
 
@@ -2191,9 +2202,7 @@ export async function estimateWorktreeBytes(
         },
         trackedFiles: tracked.trackedFiles,
         untrackedSkippedCount,
-        caveats: [
-            "Estimate covers checked-out files and copied changes; later builds, dependencies (such as node_modules), Git LFS filters, and other processes need additional space.",
-        ],
+        caveats: ["Builds, dependencies, and Git LFS need extra space."],
     };
 }
 
@@ -2214,7 +2223,6 @@ export async function previewWorktreePlacement(
 
     const resolved = await resolveWorktreeProject(input.cwd, {
         signal: input.estimateOptions?.signal,
-        timeoutMs: input.estimateOptions?.timeoutMs,
     });
 
     if (!resolved.ok) {
@@ -2263,6 +2271,29 @@ export async function previewWorktreePlacement(
             allocUnit: selection.volume.allocUnit,
         });
     } catch (error) {
+        if (error instanceof WorktreeEstimateTimeoutError) {
+            const reserved = input.ledger?.reservedBytes(selection.volume.volumeKey) ?? 0;
+            const effective = Math.max(0, selection.volume.availableBytes - reserved);
+
+            if (effective < requiredHeadroomBytes(0)) {
+                return {
+                    ok: false,
+                    status: "low-space",
+                    placement,
+                    code: "insufficient-space",
+                    reason:
+                        reserved > 0
+                            ? "Not enough free space remains on the destination volume after accounting for other worktree creations in progress and safety headroom."
+                            : "Not enough free space on the destination volume for this worktree and safety headroom.",
+                    guidance: defaultGuidance(
+                        "Free disk space on the destination volume (or remove old archived worktrees) and try again.",
+                    ),
+                };
+            }
+
+            return { ok: true, status: "ready", placement };
+        }
+
         return {
             ok: false,
             status: "blocked",
