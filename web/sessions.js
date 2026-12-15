@@ -1205,7 +1205,7 @@ export function sessionStatus(
         unread,
         mark,
         slot,
-        released = Boolean(worktreeReleasedOf(session.id)),
+        released = Boolean(worktreeReleasedOf(session)),
     },
 ) {
     if (session.waiting) {
@@ -3312,7 +3312,7 @@ function AllSessions({ compact = false, explorer = null, canFind = false, inert 
             .filter(Boolean)
             .join(" · ");
         const expanded = asking === session.id && group.slot === "needs";
-        const released = Boolean(worktreeReleasedOf(session.id));
+        const released = Boolean(worktreeReleasedOf(session));
         const place = {
             session,
             released,

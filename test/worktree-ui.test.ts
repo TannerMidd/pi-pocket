@@ -478,40 +478,133 @@ test(
     },
 );
 
+const DESKTOP_VIEWPORT = { width: 1280, height: 800, scale: 1, mobile: false };
+const PHONE_VIEWPORT = { width: 390, height: 844, scale: 1, mobile: true };
+
+async function seedSession(
+    title: string,
+    options: { worktree?: boolean; prompt?: string; requestId?: string } = {},
+) {
+    const created = await app.commands.createSession(owner(app), {
+        cwd: realpathSync.native(repo),
+        title,
+        ...(options.worktree ? { worktree: true } : {}),
+    });
+
+    if (options.prompt !== undefined) {
+        await app.commands.configure(created.id, owner(app), {
+            model: { provider: "faux", modelId: "faux-1" },
+            thinkingLevel: "off",
+        });
+        await app.commands.submit(created.id, owner(app), {
+            text: options.prompt,
+            requestId: options.requestId ?? `wt-ui-${created.id}`,
+        });
+    }
+
+    return created;
+}
+
+const releaseWorker = (
+    id: Parameters<typeof commitSessionMeta>[2],
+    branch: string,
+    options: { cwd?: string; clearWorktree?: boolean } = {},
+) =>
+    commitSessionMeta(app, context, id, (meta) => {
+        if (options.clearWorktree) {
+            delete meta.worktree;
+        }
+
+        if (options.cwd !== undefined) {
+            meta.cwd = options.cwd;
+        }
+
+        meta.worktreeReleased = {
+            branch,
+            source: realpathSync.native(repo),
+            at: Date.now(),
+            state: "released",
+        };
+    });
+
+const navigateIn = (page: BrowserPage, id: number) =>
+    page.evaluate(`(await import("/store.js")).navigate(${id});`);
+
+const openFilesIn = (page: BrowserPage) =>
+    page.evaluate(`(await import("/files-panel.js")).setFilesOpen(true, "files");`);
+
+const draftOf = (page: BrowserPage, id: number) =>
+    inPage<string>(page, `return JSON.stringify((await import("/store.js")).drafts.get(${id}))`);
+
+const bodyIncludes = (page: BrowserPage, text: string) =>
+    inPage<boolean>(
+        page,
+        `return JSON.stringify(document.body.textContent.includes(${JSON.stringify(text)}))`,
+    );
+
+const clickDraftButton = (page: BrowserPage, label: string) =>
+    page.evaluate(
+        `[...document.querySelectorAll('[data-part="released-draft"] button')].find((b) => b.textContent.trim() === ${JSON.stringify(label)}).click();`,
+    );
+
+async function sessionMenuItems(
+    page: BrowserPage,
+    id: number,
+    what: string,
+    at?: { x: number; y: number },
+) {
+    await openSheetIn(page, at ? { type: "session", id, at } : { type: "session", id });
+    await waitForSelector(page, at ? '[data-part="session-menu"]' : ".session-sheet-group", what);
+
+    return inPage<string[]>(
+        page,
+        `return JSON.stringify([...document.querySelectorAll(${JSON.stringify(
+            at ? '[data-part="session-menu"] .session-menu-item' : ".sheet .list-item",
+        )})].map((el) => el.textContent.trim()))`,
+    );
+}
+
+const readSidebarRows = (
+    page: BrowserPage,
+    workerId: number,
+    parentId: number,
+    secretText: string,
+    settle = false,
+) =>
+    inPage<{
+        workerDraft: string;
+        workerStatus: string;
+        parentDraft: string;
+        coexisted: boolean;
+        leaksText: boolean;
+    }>(
+        page,
+        `${settle ? "await Promise.resolve(); await Promise.resolve();" : ""}
+         const workerRow = document.querySelector('.sidebar [data-id="${workerId}"]');
+         const parentRow = document.querySelector('.sidebar [data-id="${parentId}"]');
+         return JSON.stringify({
+             workerDraft: workerRow?.querySelector(".session-draft")?.textContent ?? "",
+             workerStatus: workerRow?.querySelector(".session-status")?.textContent ?? "",
+             parentDraft: parentRow?.querySelector(".session-draft")?.textContent ?? "",
+             coexisted: Boolean(window.__draftReleasedCoexisted),
+             leaksText: document.body.textContent.includes(${JSON.stringify(secretText)}),
+         });`,
+    );
+
 test(
     "released worker hides checkout actions, shows Released row state, and exposes local read-only draft",
     real,
     async () => {
-        await ownerPage.setViewport({ width: 1280, height: 800, scale: 1, mobile: false });
+        await ownerPage.setViewport(DESKTOP_VIEWPORT);
 
-        const parentSession = await app.commands.createSession(owner(app), {
-            cwd: realpathSync.native(repo),
-            title: "Normal parent",
-        });
-
-        await app.commands.configure(parentSession.id, owner(app), {
-            model: { provider: "faux", modelId: "faux-1" },
-            thinkingLevel: "off",
-        });
-        await app.commands.submit(parentSession.id, owner(app), {
-            text: "Parent prompt",
+        const parentSession = await seedSession("Normal parent", {
+            prompt: "Parent prompt",
             requestId: "wt-ui-parent-req",
         });
-
-        const workerSession = await app.commands.createSession(owner(app), {
-            cwd: realpathSync.native(repo),
-            title: "Worker checkout session",
-        });
-
-        await app.commands.configure(workerSession.id, owner(app), {
-            model: { provider: "faux", modelId: "faux-1" },
-            thinkingLevel: "off",
-        });
-        await app.commands.submit(workerSession.id, owner(app), {
-            text: "Worker prompt",
+        const workerSession = await seedSession("Worker checkout session", {
+            prompt: "Worker prompt",
             requestId: "wt-ui-worker-req",
         });
-
         const missingCheckout = join(overrideDir, "missing-released-worker-checkout");
 
         await ownerPage.evaluate(`
@@ -527,21 +620,11 @@ test(
             "worker reply committed",
         );
         await waitForSelector(ownerPage, ".files-toggle", "live worker shows Files before release");
-        await ownerPage.evaluate(`
-            const { setFilesOpen } = await import("/files-panel.js");
-            setFilesOpen(true, "files");
-        `);
+        await openFilesIn(ownerPage);
         await waitForSelector(ownerPage, ".files-tile", "Files panel opened before release");
 
-        // Release the worker's worktree and point its saved cwd to the removed checkout path.
-        await commitSessionMeta(app, context, workerSession.id, (meta) => {
-            meta.cwd = missingCheckout;
-            meta.worktreeReleased = {
-                branch: "pocket/worker-released-check",
-                source: realpathSync.native(repo),
-                at: Date.now(),
-                state: "released",
-            };
+        await releaseWorker(workerSession.id, "pocket/worker-released-check", {
+            cwd: missingCheckout,
         });
 
         await waitForSelector(
@@ -555,7 +638,6 @@ test(
             "Files toggle and open Files tile hidden after release",
         );
 
-        // Alt+E must not reopen Files on a released worker.
         await ownerPage.evaluate(
             `window.dispatchEvent(new KeyboardEvent("keydown", { key: "e", code: "KeyE", altKey: true, bubbles: true, cancelable: true }));`,
         );
@@ -567,7 +649,6 @@ test(
             true,
         );
 
-        // Session menu Places hides Files and Changes.
         await openSheetIn(ownerPage, { type: "menu" });
         await waitForSelector(ownerPage, ".nav-menu", "session menu on released worker");
         const menuPlaces = await inPage<string[]>(
@@ -578,7 +659,6 @@ test(
         assert.equal(menuPlaces.includes("files"), false);
         assert.equal(menuPlaces.includes("changes"), false);
 
-        // Launcher hides Files, Changes, Fork session, and New session here while keeping New session and Worktree.
         await ownerPage.evaluate(`
             const { closeSheet, store } = await import("/store.js");
             closeSheet();
@@ -622,7 +702,6 @@ test(
         );
         await ownerPage.evaluate(`(await import("/store.js")).store.set({ launcher: false });`);
 
-        // Message sheet on reply hides Fork from here, Send again, and worktree toggle while keeping Copy text.
         await ownerPage.evaluate(`
             const { store, openSheet } = await import("/store.js");
             const reply = [...store.state.view.entries.values()].find((e) => e.kind === "assistant");
@@ -643,19 +722,16 @@ test(
         assert.match(replySheet.text, /Copy text/);
         assert.match(replySheet.text, /Worktree released/);
 
-        // Row menu hides Fork and New session in this folder for the released worker.
-        await openSheetIn(ownerPage, { type: "session", id: workerSession.id });
-        await waitForSelector(ownerPage, ".session-sheet-group", "released worker row sheet");
-        const workerMenuItems = await inPage<string[]>(
+        const workerMenuItems = await sessionMenuItems(
             ownerPage,
-            `return JSON.stringify([...document.querySelectorAll(".sheet .list-item")].map((el) => el.textContent.trim()))`,
+            workerSession.id,
+            "released worker row sheet",
         );
 
         assert.equal(workerMenuItems.includes("New session in this folder"), false);
         assert.equal(workerMenuItems.includes("Fork"), false);
         assert.equal(workerMenuItems.includes("Copy link"), true);
 
-        // Ordinary New session picker stays usable from a released worker without 404/missing-folder banner.
         await openSheetIn(ownerPage, { type: "cwd", mode: "new" });
         await waitForSelector(
             ownerPage,
@@ -676,28 +752,17 @@ test(
         );
         await ownerPage.evaluate(`(await import("/store.js")).closeSheet();`);
 
-        // Sidebar shows Released instead of Draft on the released worker row; normal parent still shows Draft.
         await waitInPage(
             ownerPage,
             `const status = document.querySelector('.sidebar [data-id="${workerSession.id}"] .session-status');
              return JSON.stringify(status?.textContent.trim() === "Released");`,
             "released worker row shows Released",
         );
-        const sidebarRows = await inPage<{
-            workerDraft: string;
-            workerStatus: string;
-            parentDraft: string;
-            leaksText: boolean;
-        }>(
+        const sidebarRows = await readSidebarRows(
             ownerPage,
-            `const workerRow = document.querySelector('.sidebar [data-id="${workerSession.id}"]');
-             const parentRow = document.querySelector('.sidebar [data-id="${parentSession.id}"]');
-             return JSON.stringify({
-                 workerDraft: workerRow?.querySelector(".session-draft")?.textContent ?? "",
-                 workerStatus: workerRow?.querySelector(".session-status")?.textContent ?? "",
-                 parentDraft: parentRow?.querySelector(".session-draft")?.textContent ?? "",
-                 leaksText: document.body.textContent.includes("Private unsent worker note"),
-             });`,
+            workerSession.id,
+            parentSession.id,
+            "Private unsent worker note",
         );
 
         assert.equal(sidebarRows.workerDraft, "");
@@ -705,7 +770,6 @@ test(
         assert.equal(sidebarRows.parentDraft, "Draft");
         assert.equal(sidebarRows.leaksText, false);
 
-        // Saved draft panel is collapsed by default, then expands intentionally with selectable text, Copy, and 2-step Discard.
         await waitForSelector(
             ownerPage,
             '[data-part="released-draft"][data-open="false"]',
@@ -735,35 +799,18 @@ test(
         assert.equal(expandedDesktop.select, "text");
         assert.equal(expandedDesktop.hasTextarea, false);
 
-        // Copy draft preserves the saved draft (no automatic discard).
-        await ownerPage.evaluate(
-            `[...document.querySelectorAll('[data-part="released-draft"] button')].find((b) => b.textContent.trim() === "Copy draft").click();`,
-        );
-        assert.equal(
-            await inPage<string>(
-                ownerPage,
-                `return JSON.stringify((await import("/store.js")).drafts.get(${workerSession.id}))`,
-            ),
-            "Private unsent worker note",
-        );
+        await clickDraftButton(ownerPage, "Copy draft");
+        assert.equal(await draftOf(ownerPage, workerSession.id), "Private unsent worker note");
 
-        // Hide removes draft text from DOM immediately without discarding it.
         await click(ownerPage, '[data-part="released-draft"] .released-draft-head button');
         await waitForSelector(
             ownerPage,
             '[data-part="released-draft"][data-open="false"]',
             "saved draft collapsed again",
         );
-        assert.equal(
-            await inPage<boolean>(
-                ownerPage,
-                `return JSON.stringify(document.body.textContent.includes("Private unsent worker note"))`,
-            ),
-            false,
-        );
+        assert.equal(await bodyIncludes(ownerPage, "Private unsent worker note"), false);
 
-        // Guest tab never sees owner's local draft.
-        await guestPage.evaluate(`(await import("/store.js")).navigate(${workerSession.id});`);
+        await navigateIn(guestPage, workerSession.id);
         await waitForSelector(
             guestPage,
             '[data-part="worktree-released"]',
@@ -777,8 +824,7 @@ test(
             true,
         );
 
-        // Phone viewport (390x844) after reload: saved draft survives, starts collapsed, expands without overflow, and discards cleanly without affecting parent draft.
-        await ownerPage.setViewport({ width: 390, height: 844, scale: 1, mobile: true });
+        await ownerPage.setViewport(PHONE_VIEWPORT);
         await ownerPage.reload();
         await waitInPage(
             ownerPage,
@@ -786,13 +832,7 @@ test(
              return JSON.stringify(store.state.sessionsLoaded && document.querySelector('[data-part="released-draft"][data-open="false"]') !== null);`,
             "phone reopened collapsed saved draft",
         );
-        assert.equal(
-            await inPage<boolean>(
-                ownerPage,
-                `return JSON.stringify(document.body.textContent.includes("Private unsent worker note"))`,
-            ),
-            false,
-        );
+        assert.equal(await bodyIncludes(ownerPage, "Private unsent worker note"), false);
         await click(ownerPage, '[data-part="released-draft"] button');
         await waitForSelector(
             ownerPage,
@@ -812,52 +852,26 @@ test(
         assert.equal(phoneDraft.overflow, false);
         assert.equal(phoneDraft.hasTextarea, false);
 
-        // 2-step discard: Cancel keeps draft, Confirm discard clears only worker draft and preserves parent draft.
-        await ownerPage.evaluate(
-            `[...document.querySelectorAll('[data-part="released-draft"] button')].find((b) => b.textContent.trim() === "Discard").click();`,
-        );
-        await ownerPage.evaluate(
-            `[...document.querySelectorAll('[data-part="released-draft"] button')].find((b) => b.textContent.trim() === "Cancel").click();`,
-        );
-        assert.equal(
-            await inPage<string>(
-                ownerPage,
-                `return JSON.stringify((await import("/store.js")).drafts.get(${workerSession.id}))`,
-            ),
-            "Private unsent worker note",
-        );
-        await ownerPage.evaluate(
-            `[...document.querySelectorAll('[data-part="released-draft"] button')].find((b) => b.textContent.trim() === "Discard").click();`,
-        );
-        await ownerPage.evaluate(
-            `[...document.querySelectorAll('[data-part="released-draft"] button')].find((b) => b.textContent.trim() === "Confirm discard").click();`,
-        );
+        await clickDraftButton(ownerPage, "Discard");
+        await clickDraftButton(ownerPage, "Cancel");
+        assert.equal(await draftOf(ownerPage, workerSession.id), "Private unsent worker note");
+        await clickDraftButton(ownerPage, "Discard");
+        await clickDraftButton(ownerPage, "Confirm discard");
         await waitInPage(
             ownerPage,
             `return JSON.stringify(document.querySelector('[data-part="released-draft"]') === null)`,
             "saved draft bar removed after discard",
         );
-        const afterDiscard = await inPage<{ workerDraft: string; parentDraft: string }>(
-            ownerPage,
-            `const { drafts } = await import("/store.js");
-             return JSON.stringify({
-                 workerDraft: drafts.get(${workerSession.id}),
-                 parentDraft: drafts.get(${parentSession.id}),
-             });`,
-        );
+        assert.equal(await draftOf(ownerPage, workerSession.id), "");
+        assert.equal(await draftOf(ownerPage, parentSession.id), "Parent draft stays separate");
 
-        assert.equal(afterDiscard.workerDraft, "");
-        assert.equal(afterDiscard.parentDraft, "Parent draft stays separate");
-
-        // Normal session remains unaffected: Files, Fork, and New session in this folder stay enabled.
-        await ownerPage.setViewport({ width: 1280, height: 800, scale: 1, mobile: false });
-        await ownerPage.evaluate(`(await import("/store.js")).navigate(${parentSession.id});`);
+        await ownerPage.setViewport(DESKTOP_VIEWPORT);
+        await navigateIn(ownerPage, parentSession.id);
         await waitForSelector(ownerPage, ".files-toggle", "normal session keeps Files button");
-        await openSheetIn(ownerPage, { type: "session", id: parentSession.id });
-        await waitForSelector(ownerPage, ".session-sheet-group", "normal session row menu");
-        const normalMenuItems = await inPage<string[]>(
+        const normalMenuItems = await sessionMenuItems(
             ownerPage,
-            `return JSON.stringify([...document.querySelectorAll(".sheet .list-item")].map((el) => el.textContent.trim()))`,
+            parentSession.id,
+            "normal session row menu",
         );
 
         assert.equal(normalMenuItems.includes("Fork"), true);
@@ -872,29 +886,13 @@ test(
     "released worker checkout actions fail closed across view/sessions arrival orders without affecting other sessions",
     real,
     async () => {
-        await ownerPage.setViewport({ width: 1280, height: 800, scale: 1, mobile: false });
+        await ownerPage.setViewport(DESKTOP_VIEWPORT);
 
-        const parentSession = await app.commands.createSession(owner(app), {
-            cwd: realpathSync.native(repo),
-            title: "Ordering parent",
-        });
-        const workerA = await app.commands.createSession(owner(app), {
-            cwd: realpathSync.native(repo),
-            title: "Ordering worker A",
+        const parentSession = await seedSession("Ordering parent");
+        const workerA = await seedSession("Ordering worker A", { worktree: true });
+        const workerB = await seedSession("Ordering worker B", {
             worktree: true,
-        });
-        const workerB = await app.commands.createSession(owner(app), {
-            cwd: realpathSync.native(repo),
-            title: "Ordering worker B",
-            worktree: true,
-        });
-
-        await app.commands.configure(workerB.id, owner(app), {
-            model: { provider: "faux", modelId: "faux-1" },
-            thinkingLevel: "off",
-        });
-        await app.commands.submit(workerB.id, owner(app), {
-            text: "Worker B prompt",
+            prompt: "Worker B prompt",
             requestId: "wt-ui-order-worker-b",
         });
 
@@ -942,15 +940,7 @@ test(
             });
         `);
 
-        await commitSessionMeta(app, context, workerA.id, (meta) => {
-            delete meta.worktree;
-            meta.worktreeReleased = {
-                branch: "pocket/order-worker-a",
-                source: realpathSync.native(repo),
-                at: Date.now(),
-                state: "released",
-            };
-        });
+        await releaseWorker(workerA.id, "pocket/order-worker-a", { clearWorktree: true });
         await waitInPage(
             ownerPage,
             `const { store } = await import("/store.js");
@@ -996,25 +986,12 @@ test(
             "workerA released footer rendered from view alone",
         );
 
-        const viewAheadSidebar = await inPage<{
-            workerStatus: string;
-            workerDraft: string;
-            parentDraft: string;
-            coexisted: boolean;
-            leaksText: boolean;
-        }>(
+        const viewAheadSidebar = await readSidebarRows(
             ownerPage,
-            `await Promise.resolve();
-             await Promise.resolve();
-             const workerRow = document.querySelector('.sidebar [data-id="${workerA.id}"]');
-             const parentRow = document.querySelector('.sidebar [data-id="${parentSession.id}"]');
-             return JSON.stringify({
-                 workerStatus: workerRow?.querySelector(".session-status")?.textContent ?? "",
-                 workerDraft: workerRow?.querySelector(".session-draft")?.textContent ?? "",
-                 parentDraft: parentRow?.querySelector(".session-draft")?.textContent ?? "",
-                 coexisted: window.__draftReleasedCoexisted,
-                 leaksText: document.body.textContent.includes("Ordering worker A draft"),
-             });`,
+            workerA.id,
+            parentSession.id,
+            "Ordering worker A draft",
+            true,
         );
 
         assert.equal(viewAheadSidebar.workerDraft, "");
@@ -1054,44 +1031,31 @@ test(
         assert.equal(viewAheadPre.trustAvailable, false);
         assert.equal(viewAheadPre.watchAvailable, false);
 
-        // Mobile/sheet row menu for released workerA hides checkout-only actions even while list trails.
-        await openSheetIn(ownerPage, { type: "session", id: workerA.id });
-        await waitForSelector(ownerPage, ".session-sheet-group", "workerA sheet while list trails");
-        const workerASheetItems = await inPage<string[]>(
+        const workerASheetItems = await sessionMenuItems(
             ownerPage,
-            `return JSON.stringify([...document.querySelectorAll(".sheet .list-item")].map((el) => el.textContent.trim()))`,
+            workerA.id,
+            "workerA sheet while list trails",
         );
 
         assert.equal(workerASheetItems.includes("New session in this folder"), false);
         assert.equal(workerASheetItems.includes("Fork"), false);
         assert.equal(workerASheetItems.includes("Copy link"), true);
 
-        // Desktop context pop-menu for released workerA also hides them while list trails.
-        await openSheetIn(ownerPage, { type: "session", id: workerA.id, at: { x: 200, y: 200 } });
-        await waitForSelector(
+        const workerAPopItems = await sessionMenuItems(
             ownerPage,
-            '[data-part="session-menu"]',
+            workerA.id,
             "workerA pop-menu while list trails",
-        );
-        const workerAPopItems = await inPage<string[]>(
-            ownerPage,
-            `return JSON.stringify([...document.querySelectorAll('[data-part="session-menu"] .session-menu-item')].map((el) => el.textContent.trim()))`,
+            { x: 200, y: 200 },
         );
 
         assert.equal(workerAPopItems.includes("New session in this folder"), false);
         assert.equal(workerAPopItems.includes("Fork"), false);
         assert.equal(workerAPopItems.includes("Copy link"), true);
 
-        // Ordinary parent session keeps Fork and New session in this folder while viewing released workerA.
-        await openSheetIn(ownerPage, { type: "session", id: parentSession.id });
-        await waitForSelector(
+        const parentItemsOnWorker = await sessionMenuItems(
             ownerPage,
-            ".session-sheet-group",
+            parentSession.id,
             "parent sheet while on released workerA",
-        );
-        const parentItemsOnWorker = await inPage<string[]>(
-            ownerPage,
-            `return JSON.stringify([...document.querySelectorAll(".sheet .list-item")].map((el) => el.textContent.trim()))`,
         );
 
         assert.equal(parentItemsOnWorker.includes("Fork"), true);
@@ -1102,34 +1066,23 @@ test(
             closeSheet();
             store.set({ sessions: window.__postReleaseSessions });
         `);
-        const settledSidebar = await inPage<{
-            workerStatus: string;
-            workerDraft: string;
-            parentDraft: string;
-            coexisted: boolean;
-            leaksText: boolean;
-        }>(
+        const settledSidebar = await readSidebarRows(
             ownerPage,
-            `await Promise.resolve();
-             await Promise.resolve();
-             const workerRow = document.querySelector('.sidebar [data-id="${workerA.id}"]');
-             const parentRow = document.querySelector('.sidebar [data-id="${parentSession.id}"]');
-             const result = {
-                 workerStatus: workerRow?.querySelector(".session-status")?.textContent ?? "",
-                 workerDraft: workerRow?.querySelector(".session-draft")?.textContent ?? "",
-                 parentDraft: parentRow?.querySelector(".session-draft")?.textContent ?? "",
-                 coexisted: window.__draftReleasedCoexisted,
-                 leaksText: document.body.textContent.includes("Ordering worker A draft"),
-             };
-             window.__sidebarObserver?.disconnect();
-             delete window.__sidebarObserver;
-             delete window.__draftReleasedCoexisted;
-             delete window.__preReleaseView;
-             delete window.__postReleaseView;
-             delete window.__preReleaseSessions;
-             delete window.__postReleaseSessions;
-             return JSON.stringify(result);`,
+            workerA.id,
+            parentSession.id,
+            "Ordering worker A draft",
+            true,
         );
+
+        await ownerPage.evaluate(`
+            window.__sidebarObserver?.disconnect();
+            delete window.__sidebarObserver;
+            delete window.__draftReleasedCoexisted;
+            delete window.__preReleaseView;
+            delete window.__postReleaseView;
+            delete window.__preReleaseSessions;
+            delete window.__postReleaseSessions;
+        `);
 
         assert.equal(settledSidebar.workerDraft, "");
         assert.equal(settledSidebar.workerStatus, "Released");
@@ -1138,7 +1091,7 @@ test(
         assert.equal(settledSidebar.leaksText, false);
 
         // 2) Opposite arrival order: sessions already shows released while returning to a stale cached keptView.
-        await ownerPage.evaluate(`(await import("/store.js")).navigate(${workerB.id});`);
+        await navigateIn(ownerPage, workerB.id);
         await waitInPage(
             ownerPage,
             `const { store } = await import("/store.js");
@@ -1150,14 +1103,11 @@ test(
              );`,
             "workerB active view loaded",
         );
-        await ownerPage.evaluate(`
-            const { setFilesOpen } = await import("/files-panel.js");
-            setFilesOpen(true, "files");
-        `);
+        await openFilesIn(ownerPage);
         await waitForSelector(ownerPage, ".files-tile", "workerB remembered Files open");
 
         // Switch away to parent so workerB's pre-release view is stored in keptViews.
-        await ownerPage.evaluate(`(await import("/store.js")).navigate(${parentSession.id});`);
+        await navigateIn(ownerPage, parentSession.id);
         await waitInPage(
             ownerPage,
             `const { store } = await import("/store.js");
@@ -1165,16 +1115,7 @@ test(
             "switched to parent",
         );
 
-        // Release workerB while away and wait for sessions list to receive worktreeReleased.
-        await commitSessionMeta(app, context, workerB.id, (meta) => {
-            delete meta.worktree;
-            meta.worktreeReleased = {
-                branch: "pocket/order-worker-b",
-                source: realpathSync.native(repo),
-                at: Date.now(),
-                state: "released",
-            };
-        });
+        await releaseWorker(workerB.id, "pocket/order-worker-b", { clearWorktree: true });
         await waitInPage(
             ownerPage,
             `const { store } = await import("/store.js");
@@ -1182,23 +1123,20 @@ test(
             "sessions list has workerB released",
         );
 
-        // Non-current worker context while on parent: workerB hides checkout actions, parent keeps them.
-        await openSheetIn(ownerPage, { type: "session", id: workerB.id });
-        await waitForSelector(ownerPage, ".session-sheet-group", "non-current workerB sheet");
-        const nonCurrentWorkerItems = await inPage<string[]>(
+        const nonCurrentWorkerItems = await sessionMenuItems(
             ownerPage,
-            `return JSON.stringify([...document.querySelectorAll(".sheet .list-item")].map((el) => el.textContent.trim()))`,
+            workerB.id,
+            "non-current workerB sheet",
         );
 
         assert.equal(nonCurrentWorkerItems.includes("New session in this folder"), false);
         assert.equal(nonCurrentWorkerItems.includes("Fork"), false);
         assert.equal(nonCurrentWorkerItems.includes("Copy link"), true);
 
-        await openSheetIn(ownerPage, { type: "session", id: parentSession.id });
-        await waitForSelector(ownerPage, ".session-sheet-group", "current parent sheet");
-        const currentParentItems = await inPage<string[]>(
+        const currentParentItems = await sessionMenuItems(
             ownerPage,
-            `return JSON.stringify([...document.querySelectorAll(".sheet .list-item")].map((el) => el.textContent.trim()))`,
+            parentSession.id,
+            "current parent sheet",
         );
 
         assert.equal(currentParentItems.includes("Fork"), true);

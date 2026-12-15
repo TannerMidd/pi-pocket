@@ -689,7 +689,7 @@ function sessionItems() {
                 [
                     session.id === openId() ? "Current" : null,
                     waiting ?? (session.busy ? "Working" : null),
-                    worktreeReleasedOf(session.id) ? "Released" : null,
+                    worktreeReleasedOf(session) ? "Released" : null,
                     session.archived ? "Archived" : null,
                 ]
                     .filter(Boolean)
