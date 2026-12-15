@@ -158,6 +158,10 @@ test(
         rmSync(missingTree.path, { recursive: true, force: true });
         gitIn(repo, "branch", "pocket/ui-orphan-branch");
 
+        for (let i = 1; i <= 6; i++) {
+            gitIn(repo, "branch", `pocket/ui-retained-branch-${i}`);
+        }
+
         const orphanDir = join(app.managedStorage.root("worktrees"), "ui-orphan-folder");
 
         mkdirSync(orphanDir, { recursive: true });
@@ -268,6 +272,12 @@ test(
         );
         assert.equal(app.config.worktreeAutoCleanup.enabled, false);
 
+        await click('[data-section="retained-branches"] summary');
+        await waitForSelector(
+            '[data-section="retained-branches"][open] ul li',
+            "retained branches expanded",
+        );
+
         for (const [label, viewport] of [
             ["desktop 1280x800", { width: 1280, height: 800, scale: 1, mobile: false }],
             ["phone 390x844", { width: 390, height: 844, scale: 2, mobile: true }],
@@ -278,16 +288,50 @@ test(
                 docOverflow: number;
                 sheetOverflow: number;
                 minButtonHeight: number;
+                branchRows: number;
+                branchOverlaps: number;
+                branchCrushed: number;
+                branchScrollable: boolean;
             }>(`
             const sheet = document.querySelector(".cleanup-sheet");
             const buttons = [...document.querySelectorAll(".cleanup-sheet .button")]
                 .map((b) => b.getBoundingClientRect().height)
                 .filter((h) => h > 0);
+            const branchList = document.querySelector('[data-section="retained-branches"] ul');
+            const rows = branchList
+                ? [...branchList.querySelectorAll("li")].map((el) => {
+                      const rect = el.getBoundingClientRect();
+                      const children = [...el.children].map((c) => c.getBoundingClientRect());
+
+                      return {
+                          height: rect.height,
+                          scrollHeight: el.scrollHeight,
+                          firstLine: Math.min(...children.map((c) => c.top)),
+                          contentBottom: Math.max(...children.map((c) => c.bottom)),
+                      };
+                  })
+                : [];
+            let branchOverlaps = 0;
+            let branchCrushed = 0;
+
+            for (let i = 0; i < rows.length; i++) {
+                if (rows[i].scrollHeight - rows[i].height > 2) {
+                    branchCrushed++;
+                }
+
+                if (i + 1 < rows.length && rows[i].contentBottom > rows[i + 1].firstLine + 1) {
+                    branchOverlaps++;
+                }
+            }
 
             return JSON.stringify({
                 docOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
                 sheetOverflow: sheet ? sheet.scrollWidth - sheet.clientWidth : 0,
                 minButtonHeight: buttons.length ? Math.min(...buttons) : 0,
+                branchRows: rows.length,
+                branchOverlaps,
+                branchCrushed,
+                branchScrollable: Boolean(branchList && branchList.scrollHeight > branchList.clientHeight),
             });
         `);
 
@@ -298,6 +342,25 @@ test(
             assert.ok(
                 metrics.sheetOverflow <= 1,
                 `${label}: cleanup sheet must not overflow horizontally (overflow=${metrics.sheetOverflow})`,
+            );
+            assert.ok(
+                metrics.branchRows >= 8,
+                `${label}: expected at least 8 retained branch rows (got ${metrics.branchRows})`,
+            );
+            assert.equal(
+                metrics.branchOverlaps,
+                0,
+                `${label}: retained branch rows must not overlap`,
+            );
+            assert.equal(
+                metrics.branchCrushed,
+                0,
+                `${label}: retained branch rows must keep intrinsic height`,
+            );
+            assert.equal(
+                metrics.branchScrollable,
+                true,
+                `${label}: retained branch list must scroll inside its capped container`,
             );
 
             if (viewport.mobile) {
