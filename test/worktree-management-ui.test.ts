@@ -273,10 +273,7 @@ test(
         assert.equal(app.config.worktreeAutoCleanup.enabled, false);
 
         await click('[data-section="retained-branches"] summary');
-        await waitForSelector(
-            '[data-section="retained-branches"][open] ul li',
-            "retained branches expanded",
-        );
+        await waitForSelector('[data-section="retained-branches"][open] ul li');
 
         for (const [label, viewport] of [
             ["desktop 1280x800", { width: 1280, height: 800, scale: 1, mobile: false }],
@@ -288,50 +285,28 @@ test(
                 docOverflow: number;
                 sheetOverflow: number;
                 minButtonHeight: number;
-                branchRows: number;
-                branchOverlaps: number;
-                branchCrushed: number;
-                branchScrollable: boolean;
+                branches: Record<string, boolean>;
             }>(`
             const sheet = document.querySelector(".cleanup-sheet");
             const buttons = [...document.querySelectorAll(".cleanup-sheet .button")]
                 .map((b) => b.getBoundingClientRect().height)
                 .filter((h) => h > 0);
-            const branchList = document.querySelector('[data-section="retained-branches"] ul');
-            const rows = branchList
-                ? [...branchList.querySelectorAll("li")].map((el) => {
-                      const rect = el.getBoundingClientRect();
-                      const children = [...el.children].map((c) => c.getBoundingClientRect());
-
-                      return {
-                          height: rect.height,
-                          scrollHeight: el.scrollHeight,
-                          firstLine: Math.min(...children.map((c) => c.top)),
-                          contentBottom: Math.max(...children.map((c) => c.bottom)),
-                      };
-                  })
-                : [];
-            let branchOverlaps = 0;
-            let branchCrushed = 0;
-
-            for (let i = 0; i < rows.length; i++) {
-                if (rows[i].scrollHeight - rows[i].height > 2) {
-                    branchCrushed++;
-                }
-
-                if (i + 1 < rows.length && rows[i].contentBottom > rows[i + 1].firstLine + 1) {
-                    branchOverlaps++;
-                }
-            }
+            const ul = document.querySelector('[data-section="retained-branches"] ul');
+            const rows = [...(ul?.querySelectorAll("li") ?? [])].map((el) => {
+                const kids = [...el.children].map((c) => c.getBoundingClientRect());
+                return { h: el.getBoundingClientRect().height, sh: el.scrollHeight, top: Math.min(...kids.map((r) => r.top)), bot: Math.max(...kids.map((r) => r.bottom)) };
+            });
 
             return JSON.stringify({
                 docOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
                 sheetOverflow: sheet ? sheet.scrollWidth - sheet.clientWidth : 0,
                 minButtonHeight: buttons.length ? Math.min(...buttons) : 0,
-                branchRows: rows.length,
-                branchOverlaps,
-                branchCrushed,
-                branchScrollable: Boolean(branchList && branchList.scrollHeight > branchList.clientHeight),
+                branches: {
+                    enough: rows.length >= 8,
+                    scrollable: Boolean(ul && ul.scrollHeight > ul.clientHeight),
+                    intrinsic: rows.every((r) => r.sh - r.h <= 2),
+                    clear: rows.every((r, i) => !rows[i + 1] || r.bot <= rows[i + 1].top + 1),
+                },
             });
         `);
 
@@ -343,24 +318,10 @@ test(
                 metrics.sheetOverflow <= 1,
                 `${label}: cleanup sheet must not overflow horizontally (overflow=${metrics.sheetOverflow})`,
             );
-            assert.ok(
-                metrics.branchRows >= 8,
-                `${label}: expected at least 8 retained branch rows (got ${metrics.branchRows})`,
-            );
-            assert.equal(
-                metrics.branchOverlaps,
-                0,
-                `${label}: retained branch rows must not overlap`,
-            );
-            assert.equal(
-                metrics.branchCrushed,
-                0,
-                `${label}: retained branch rows must keep intrinsic height`,
-            );
-            assert.equal(
-                metrics.branchScrollable,
-                true,
-                `${label}: retained branch list must scroll inside its capped container`,
+            assert.deepEqual(
+                metrics.branches,
+                { enough: true, scrollable: true, intrinsic: true, clear: true },
+                `${label}: retained branch rows must keep intrinsic height, not overlap, and scroll`,
             );
 
             if (viewport.mobile) {
