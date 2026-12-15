@@ -245,6 +245,20 @@ function sameWorktree(a: Worktree | undefined, b: Worktree): boolean {
     return a !== undefined && a.path === b.path && a.branch === b.branch && a.source === b.source;
 }
 
+function isCompletionCandidateMeta(
+    meta: SessionMeta | undefined,
+): meta is SessionMeta & { worktree: Worktree } {
+    return (
+        meta !== undefined &&
+        meta.pip === undefined &&
+        meta.linkedFrom !== undefined &&
+        meta.worktreeAutoRelease === true &&
+        meta.worktreeAutoReleaseDisqualified !== true &&
+        meta.worktree !== undefined &&
+        meta.worktreeReleased === undefined
+    );
+}
+
 function readSmallRegularFileSync(filePath: string): string | undefined {
     try {
         const stat = lstatSync(filePath, { throwIfNoEntry: false });
@@ -671,15 +685,7 @@ export class WorktreeAutoCleanup {
         const rootId = this.#app.rootOf(id);
         const meta = this.#app.sessionMeta(rootId);
 
-        if (
-            meta === undefined ||
-            meta.pip !== undefined ||
-            meta.linkedFrom === undefined ||
-            meta.worktreeAutoRelease !== true ||
-            meta.worktreeAutoReleaseDisqualified === true ||
-            meta.worktree === undefined ||
-            meta.worktreeReleased !== undefined
-        ) {
+        if (!isCompletionCandidateMeta(meta)) {
             return undefined;
         }
 
@@ -716,12 +722,7 @@ export class WorktreeAutoCleanup {
             actorRole !== "owner" ||
             !this.#app.config.worktreeCleanupOnComplete ||
             policyGen < 0 ||
-            meta.pip !== undefined ||
-            meta.linkedFrom === undefined ||
-            meta.worktreeAutoRelease !== true ||
-            meta.worktreeAutoReleaseDisqualified === true ||
-            meta.worktree === undefined ||
-            meta.worktreeReleased !== undefined ||
+            !isCompletionCandidateMeta(meta) ||
             lastEntryId === undefined
         ) {
             delete meta.worktreeReleaseHandoff;
@@ -764,13 +765,8 @@ export class WorktreeAutoCleanup {
         const handoff = meta?.worktreeReleaseHandoff;
 
         if (
-            meta === undefined ||
+            !isCompletionCandidateMeta(meta) ||
             meta.archived !== true ||
-            meta.linkedFrom === undefined ||
-            meta.worktreeAutoRelease !== true ||
-            meta.worktreeAutoReleaseDisqualified === true ||
-            meta.worktree === undefined ||
-            meta.worktreeReleased !== undefined ||
             handoff === undefined ||
             handoff.token !== expectedToken ||
             handoff.policyGen !== policyGen
@@ -896,12 +892,8 @@ export class WorktreeAutoCleanup {
             const handoff = meta?.worktreeReleaseHandoff;
 
             if (
-                meta?.archived === true &&
-                meta.linkedFrom !== undefined &&
-                meta.worktreeAutoRelease === true &&
-                meta.worktreeAutoReleaseDisqualified !== true &&
-                meta.worktree !== undefined &&
-                meta.worktreeReleased === undefined &&
+                isCompletionCandidateMeta(meta) &&
+                meta.archived === true &&
                 handoff !== undefined &&
                 typeof handoff.token === "string" &&
                 handoff.token !== "" &&
@@ -1778,9 +1770,7 @@ export class WorktreeAutoCleanup {
             return { eligible: false, reason: "Session has active background tasks." };
         }
 
-        if (
-            app.shell.activeCwds().some((cwd) => workspaceScheme(cwd) === undefined && inside(cwd))
-        ) {
+        if (this.#hasActiveShellInWorktree(inside)) {
             return { eligible: false, reason: "Pocket shell command is running in this worktree." };
         }
 
@@ -2141,6 +2131,12 @@ export class WorktreeAutoCleanup {
         );
     }
 
+    #hasActiveShellInWorktree(inside: (cwd: string) => boolean): boolean {
+        return this.#app.shell
+            .activeCwds()
+            .some((cwd) => workspaceScheme(cwd) === undefined && inside(cwd));
+    }
+
     #isVerifiedWorktreeAt(targetPath: string, proof: ManagedFolderProof): boolean {
         try {
             return this.#app.managedStorage.verifyWorktreeAt(targetPath, proof) === targetPath;
@@ -2264,10 +2260,7 @@ export class WorktreeAutoCleanup {
             throw new AutoCleanupSkipError("Pi started working in the worktree.");
         }
 
-        if (
-            app.shell.hasActive(convId) ||
-            app.shell.activeCwds().some((cwd) => workspaceScheme(cwd) === undefined && inside(cwd))
-        ) {
+        if (app.shell.hasActive(convId) || this.#hasActiveShellInWorktree(inside)) {
             throw new AutoCleanupSkipError("Session has active Pocket shell commands.");
         }
 

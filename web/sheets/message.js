@@ -361,6 +361,17 @@ export function MessageSheet({ entryId }) {
         setDraft(text);
     };
 
+    const renderWorktreeChoice = () =>
+        (view.conversation.inRepository || worktree) &&
+        html`<${MessageWorktreeChoice}
+            worktree=${worktree}
+            worktreesEnabled=${worktreesEnabled}
+            branching=${branching}
+            preview=${worktreePreview}
+            owner=${owner}
+            onToggle=${() => setWorktree(!worktree)}
+        />`;
+
     if (canEdit && (draft === text || (resume && draft === saved.value))) {
         const canSubmit = draft.trim() !== "" && !branching && !worktreeBlocked;
 
@@ -420,17 +431,7 @@ export function MessageSheet({ entryId }) {
                     }
                 }}
             ></textarea>
-            ${
-                (view.conversation.inRepository || worktree) &&
-                html`<${MessageWorktreeChoice}
-                    worktree=${worktree}
-                    worktreesEnabled=${worktreesEnabled}
-                    branching=${branching}
-                    preview=${worktreePreview}
-                    owner=${owner}
-                    onToggle=${() => setWorktree(!worktree)}
-                />`
-            }
+            ${renderWorktreeChoice()}
             <div class="row dialog-bar">
                 <button class="button" disabled=${branching} onClick=${() => setDraft(null)}>
                     Back
@@ -469,18 +470,7 @@ export function MessageSheet({ entryId }) {
             entry.presentation &&
             html`<${PresentationChoice} presentation=${entry.presentation} />`
         }
-        ${
-            canBranch &&
-            (view.conversation.inRepository || worktree) &&
-            html`<${MessageWorktreeChoice}
-                worktree=${worktree}
-                worktreesEnabled=${worktreesEnabled}
-                branching=${branching}
-                preview=${worktreePreview}
-                owner=${owner}
-                onToggle=${() => setWorktree(!worktree)}
-            />`
-        }
+        ${canBranch && renderWorktreeChoice()}
         ${
             branching &&
             html`<p class="muted small message-branching" role="status">

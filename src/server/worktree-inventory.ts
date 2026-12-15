@@ -1016,6 +1016,18 @@ export async function scanWorktreeInventory(
     const allRootPaths = app.managedStorage.worktreeRootPaths();
     const managedRootFor = (candidate: string) =>
         managedRoots.find((r) => candidate === r.path || isPathInside(r.path, candidate));
+    const notCheckedMeta = (
+        sized: { bytes: number; truncated: boolean },
+        gitReg?: { entry: { locked: boolean } },
+    ) => ({
+        bytes: sized.bytes,
+        ...(sized.truncated ? { bytesTruncated: true } : {}),
+        gitState: "not-checked" as const,
+        eligibleForRemoval: false,
+        gitRegistered: gitReg !== undefined,
+        ...(gitReg?.entry.locked ? { gitLocked: true } : {}),
+    });
+
     const isUnderAnyManagedRoot = (candidate: string) =>
         allRootPaths.some((root) => candidate === root || isPathInside(root, candidate));
 
@@ -1360,14 +1372,9 @@ export async function scanWorktreeInventory(
                         },
                         lastActivityAt: Math.round(stat.mtimeMs),
                         lastActivitySource: "folder-mtime",
-                        bytes: sized.bytes,
-                        ...(sized.truncated ? { bytesTruncated: true } : {}),
-                        gitState: "not-checked",
-                        eligibleForRemoval: false,
+                        ...notCheckedMeta(sized, gitReg),
                         protectedReason:
                             "Claimed by multiple sessions — inspect manually before removing.",
-                        gitRegistered: gitReg !== undefined,
-                        ...(gitReg?.entry.locked ? { gitLocked: true } : {}),
                     });
                     continue;
                 }
@@ -1436,16 +1443,11 @@ export async function scanWorktreeInventory(
                         ...(gitReg === undefined ? {} : { repoPath: gitReg.repoPath }),
                         lastActivityAt: record.at,
                         lastActivitySource: "session",
-                        bytes: sized.bytes,
-                        ...(sized.truncated ? { bytesTruncated: true } : {}),
-                        gitState: "not-checked",
-                        eligibleForRemoval: false,
+                        ...notCheckedMeta(sized, gitReg),
                         protectedReason:
                             record.done === undefined
                                 ? "Incomplete session removal — recovers on next start."
                                 : "Left behind by a previous removal — inspect manually.",
-                        gitRegistered: gitReg !== undefined,
-                        ...(gitReg?.entry.locked ? { gitLocked: true } : {}),
                     });
                     continue;
                 }
@@ -1473,14 +1475,9 @@ export async function scanWorktreeInventory(
                         ...(gitReg === undefined ? {} : { repoPath: gitReg.repoPath }),
                         lastActivityAt: Math.round(stat.mtimeMs),
                         lastActivitySource: "folder-mtime",
-                        bytes: sized.bytes,
-                        ...(sized.truncated ? { bytesTruncated: true } : {}),
-                        gitState: "not-checked",
-                        eligibleForRemoval: false,
+                        ...notCheckedMeta(sized, gitReg),
                         protectedReason:
                             "Worktree creation is in flight or was interrupted — recovers on restart.",
-                        gitRegistered: gitReg !== undefined,
-                        ...(gitReg?.entry.locked ? { gitLocked: true } : {}),
                     });
                     continue;
                 }
@@ -1502,14 +1499,9 @@ export async function scanWorktreeInventory(
                     ...(gitReg === undefined ? {} : { repoPath: gitReg.repoPath }),
                     lastActivityAt: Math.round(stat.mtimeMs),
                     lastActivitySource: "folder-mtime",
-                    bytes: sized.bytes,
-                    ...(sized.truncated ? { bytesTruncated: true } : {}),
-                    gitState: "not-checked",
-                    eligibleForRemoval: false,
+                    ...notCheckedMeta(sized, gitReg),
                     protectedReason:
                         "Unowned folder — inspect manually. Pocket never deletes orphans automatically.",
-                    gitRegistered: gitReg !== undefined,
-                    ...(gitReg?.entry.locked ? { gitLocked: true } : {}),
                 });
             }
         } catch (error) {

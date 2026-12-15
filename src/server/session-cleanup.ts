@@ -60,6 +60,19 @@ function canInheritWorktree(meta: SessionMeta): boolean {
     return meta.worktree === undefined && meta.worktreeReleased === undefined;
 }
 
+function hasPendingWorktreeRelease(meta: SessionMeta): boolean {
+    return (
+        meta.worktreeReleased?.state === "releasing" ||
+        (meta.worktree !== undefined && meta.worktreeReleased !== undefined)
+    );
+}
+
+function assignInheritedWorktree(target: SessionMeta, worktree: Worktree): void {
+    target.worktree = { ...worktree };
+    delete target.worktreeAutoRelease;
+    delete target.worktreeReleaseHandoff;
+}
+
 /** The most files a size counts in one folder tree: a huge one shows as at least that much. */
 const MAX_COUNTED = 200_000;
 
@@ -674,9 +687,7 @@ export class SessionCleanup {
         }
 
         const watch = await app.watches.get(id);
-        const pendingRelease =
-            meta.worktreeReleased?.state === "releasing" ||
-            (meta.worktree !== undefined && meta.worktreeReleased !== undefined);
+        const pendingRelease = hasPendingWorktreeRelease(meta);
         let worktree;
         let unverified: string | undefined;
 
@@ -863,10 +874,7 @@ export class SessionCleanup {
                     continue;
                 }
 
-                if (
-                    meta.worktreeReleased?.state === "releasing" ||
-                    (meta.worktree !== undefined && meta.worktreeReleased !== undefined)
-                ) {
+                if (hasPendingWorktreeRelease(meta)) {
                     outcomes.push({
                         id: Number(id),
                         done: false,
@@ -1249,10 +1257,7 @@ export class SessionCleanup {
                 throw new HttpError(409, "It is not archived.");
             }
 
-            if (
-                meta.worktreeReleased?.state === "releasing" ||
-                (meta.worktree !== undefined && meta.worktreeReleased !== undefined)
-            ) {
+            if (hasPendingWorktreeRelease(meta)) {
                 throw new HttpError(409, "Its worktree is awaiting automatic release recovery.");
             }
 
@@ -1290,9 +1295,7 @@ export class SessionCleanup {
                     throw new HttpError(409, NO_ELIGIBLE_HEIR);
                 }
 
-                heir[1].worktree = { ...own };
-                delete heir[1].worktreeAutoRelease;
-                delete heir[1].worktreeReleaseHandoff;
+                assignInheritedWorktree(heir[1], own);
                 heirs.push({ id: Number(heir[0]), worktree: { ...own } });
             }
 
@@ -1579,9 +1582,7 @@ export class SessionCleanup {
                 );
             }
 
-            next[1].worktree = { ...tree };
-            delete next[1].worktreeAutoRelease;
-            delete next[1].worktreeReleaseHandoff;
+            assignInheritedWorktree(next[1], tree);
             heir = Number(next[0]);
             const item = (await tx.doc(DeletedDoc)).items[String(id)];
 

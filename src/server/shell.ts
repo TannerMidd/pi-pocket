@@ -501,13 +501,6 @@ export class Shell {
         return false;
     }
 
-    /** Conversations with a known starting, pending, or running Pocket shell command. */
-    activeConversations(): ConversationId[] {
-        return [
-            ...new Set([...this.#starting.keys(), ...this.#live.keys(), ...this.#executing.keys()]),
-        ];
-    }
-
     /** Working directories of starting, pending, or running Pocket shell commands (including original and resolved local execution folders after session moves or symlink switches). */
     activeCwds(): string[] {
         const cwds = new Set<string>();
@@ -524,8 +517,10 @@ export class Shell {
             }
         }
 
-        for (const each of this.activeConversations()) {
-            cwds.add(this.#app.cwdOf(each));
+        for (const map of [this.#starting, this.#live, this.#executing]) {
+            for (const each of map.keys()) {
+                cwds.add(this.#app.cwdOf(each));
+            }
         }
 
         return [...cwds];

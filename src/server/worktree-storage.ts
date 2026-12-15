@@ -168,18 +168,8 @@ export type WorktreePlacementPreview = {
         sameVolumeAsProject: boolean;
         projectRoot: string;
     };
-    space?: {
-        availableBytes: number;
-        effectiveAvailableBytes: number;
-        inFlightReservedBytes: number;
-        estimatedBytes: number;
-        headroomBytes: number;
-        requiredBytes: number;
-        remainingAfterBytes: number;
-        lowSpaceWarning: boolean;
+    space?: WorktreePreviewSpaceView & {
         breakdown: WorktreeSizeEstimate["breakdown"];
-        trackedFiles: number;
-        caveats: string[];
     };
     code?: PlacementBlockCode;
     reason?: string;
@@ -933,14 +923,15 @@ export async function resolveWorktreeProject(
 
     const timeoutMs = options.timeoutMs ?? DEFAULT_ESTIMATE_TIMEOUT_MS;
     const signal = options.signal;
+    const cancelled = (): ProjectResolution => ({
+        ok: false,
+        status: "blocked",
+        code: "git-error",
+        reason: "Worktree inspection was cancelled.",
+    });
 
     if (signal?.aborted) {
-        return {
-            ok: false,
-            status: "blocked",
-            code: "git-error",
-            reason: "Worktree inspection was cancelled.",
-        };
+        return cancelled();
     }
 
     const sourceCwd = realStrict(cwd, realNative);
@@ -997,12 +988,7 @@ export async function resolveWorktreeProject(
         head === undefined
     ) {
         if (signal?.aborted) {
-            return {
-                ok: false,
-                status: "blocked",
-                code: "git-error",
-                reason: "Worktree inspection was cancelled.",
-            };
+            return cancelled();
         }
 
         try {
@@ -1246,6 +1232,21 @@ function checkCandidateRoot(params: {
     const existing = existingRes.stat;
     const record = registry?.roots.find((item) => item.path === candidateRoot);
 
+    const selected = (
+        exists: boolean,
+        volume: VolumeInfo,
+        registered?: ManagedWorktreeRootRecord,
+    ): RootSelection => ({
+        ok: true,
+        mode,
+        rootPath: candidateRoot,
+        parentPath,
+        exists,
+        volume,
+        sameVolumeAsProject: volume.volumeKey === projectVolumeKey,
+        ...(registered === undefined ? {} : { registered }),
+    });
+
     if (existing !== undefined) {
         if (record === undefined) {
             return blockRoot(
@@ -1281,16 +1282,7 @@ function checkCandidateRoot(params: {
             );
         }
 
-        return {
-            ok: true,
-            mode,
-            rootPath: candidateRoot,
-            parentPath,
-            exists: true,
-            volume,
-            sameVolumeAsProject: volume.volumeKey === projectVolumeKey,
-            registered: record,
-        };
+        return selected(true, volume, record);
     }
 
     // Never recreate a missing registered root while claiming its old identities.
@@ -1332,15 +1324,7 @@ function checkCandidateRoot(params: {
         );
     }
 
-    return {
-        ok: true,
-        mode,
-        rootPath: candidateRoot,
-        parentPath,
-        exists: false,
-        volume: parentVolume,
-        sameVolumeAsProject: parentVolume.volumeKey === projectVolumeKey,
-    };
+    return selected(false, parentVolume);
 }
 
 export function selectWorktreeRoot(input: SelectWorktreeRootInput): RootSelection {

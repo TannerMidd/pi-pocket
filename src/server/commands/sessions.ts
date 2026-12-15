@@ -49,6 +49,7 @@ import {
     selectWorktreeRoot,
     WORKTREES_DISABLED_MESSAGE,
     worktreeErrorStatus,
+    type WorktreePlacementPreview,
     type WorktreePreviewView,
     type WorktreeRootMode,
 } from "../worktree-storage.ts";
@@ -325,28 +326,10 @@ export class SessionCommands {
 
         app.requireWorkspaceOwner(user, requested);
         const isOwner = user.role === "owner";
+        const early = this.#staticPreview(isOwner, app.workspaceScheme(requested) !== undefined);
 
-        if (!app.config.worktreesEnabled) {
-            return formatWorktreePreviewForClient(
-                {
-                    ok: false,
-                    status: "disabled",
-                    code: "worktrees-disabled",
-                    reason: WORKTREES_DISABLED_MESSAGE,
-                },
-                { isOwner, formatOwnerPath: homePath },
-            );
-        }
-
-        if (app.workspaceScheme(requested) !== undefined) {
-            return formatWorktreePreviewForClient(
-                {
-                    ok: false,
-                    status: "remote",
-                    code: "remote-workspace",
-                },
-                { isOwner, formatOwnerPath: homePath },
-            );
+        if (early !== undefined) {
+            return early;
         }
 
         const privateCheck = isOwner
@@ -403,31 +386,47 @@ export class SessionCommands {
         }
 
         const isOwner = user.role === "owner";
+        const early = this.#staticPreview(
+            isOwner,
+            app.workspaceScheme(sourceCwd) !== undefined || app.isIsolatedConversation(id),
+        );
 
-        if (!app.config.worktreesEnabled) {
-            return formatWorktreePreviewForClient(
+        if (early !== undefined) {
+            return early;
+        }
+
+        return this.#previewFolder(sourceCwd, isOwner, signal);
+    }
+
+    #formatPreview(preview: WorktreePlacementPreview, isOwner: boolean): WorktreePreviewView {
+        return formatWorktreePreviewForClient(preview, { isOwner, formatOwnerPath: homePath });
+    }
+
+    #staticPreview(isOwner: boolean, remote: boolean): WorktreePreviewView | undefined {
+        if (!this.#app.config.worktreesEnabled) {
+            return this.#formatPreview(
                 {
                     ok: false,
                     status: "disabled",
                     code: "worktrees-disabled",
                     reason: WORKTREES_DISABLED_MESSAGE,
                 },
-                { isOwner, formatOwnerPath: homePath },
+                isOwner,
             );
         }
 
-        if (app.workspaceScheme(sourceCwd) !== undefined || app.isIsolatedConversation(id)) {
-            return formatWorktreePreviewForClient(
+        if (remote) {
+            return this.#formatPreview(
                 {
                     ok: false,
                     status: "remote",
                     code: "remote-workspace",
                 },
-                { isOwner, formatOwnerPath: homePath },
+                isOwner,
             );
         }
 
-        return this.#previewFolder(sourceCwd, isOwner, signal);
+        return undefined;
     }
 
     async #previewFolder(
@@ -456,17 +455,17 @@ export class SessionCommands {
                 raw.placement.exists,
             )
         ) {
-            return formatWorktreePreviewForClient(
+            return this.#formatPreview(
                 {
                     ok: false,
                     status: "blocked",
                     code: "untrusted-existing-root",
                 },
-                { isOwner, formatOwnerPath: homePath },
+                isOwner,
             );
         }
 
-        return formatWorktreePreviewForClient(raw, { isOwner, formatOwnerPath: homePath });
+        return this.#formatPreview(raw, isOwner);
     }
 
     #selectRootForProject(
