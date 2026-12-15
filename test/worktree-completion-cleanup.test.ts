@@ -118,12 +118,12 @@ async function startFinishedWorker(
 
 const archiveWorker = (
     app: PocketApp,
-    leadId: ConversationId,
-    worker: { address: string },
-    key: string,
-) => app.linkedSessions.archive(leadId, { to: worker.address, archived: true }, key);
+    _leadId: ConversationId,
+    worker: { session: ConversationId; address: string },
+    _key: string,
+) => setArchived(app, worker.session, true);
 
-test("team archive releases stamped linked-worker worktree with active parent, keeps branch/transcript, blocks resumed execution before/after reopen, and recovers safely from crash", async (t) => {
+test("manual owner archive releases stamped linked-worker worktree with active parent, keeps branch/transcript, blocks resumed execution before/after reopen, and recovers safely from crash", async (t) => {
     const base = makeTempDir(t, "pp-4a-main-");
     const dataDir = join(base, "data");
     const repo = initWorktreeRepo(join(base, "repo"), REPO_FILES);
@@ -1098,6 +1098,86 @@ test("startup recovery continues past 16 persisted handoffs after restart while 
     for (const w of expected) {
         assert.equal(existsSync(w.wtPath), false);
     }
+});
+
+test("startup recovery prioritizes earliest handoff deadline under the 16-slot cap before draining later entries", async (t) => {
+    const HOUR_MS = 60 * 60 * 1000;
+    const base = makeTempDir(t, "pp-b2-t3-order-");
+    const dataDir = join(base, "data");
+    const repo = initWorktreeRepo(join(base, "repo"), REPO_FILES);
+    let offsetMs = 0;
+    const baseNow = Date.now();
+    const clock = () => baseNow + offsetMs;
+
+    const openClockApp = () =>
+        openWorktreeApp(t, {
+            dataDir,
+            defaultCwd: repo,
+            provider: scriptedModel().provider,
+            now: clock,
+            clockCheckMs: 30,
+        });
+
+    const app = await openClockApp();
+    const lead = await app.commands.createSession(
+        owner(app),
+        { cwd: repo, title: "Lead" },
+        MODEL_OPT,
+    );
+
+    await say(app, lead.id, "ready");
+    const oldest = await startFinishedWorker(app, lead.id, "Oldest Due", "b2-t3-old");
+    const oldestPath = app.sessionMeta(oldest.session)!.worktree!.path;
+
+    await app.linkedSessions.accept(lead.id, { to: oldest.address }, "b2-t3-acc-old");
+
+    offsetMs = Math.round(1.95 * HOUR_MS);
+    const newer: Array<{ session: ConversationId; wtPath: string }> = [];
+
+    for (let i = 0; i < 16; i++) {
+        const w = await startFinishedWorker(app, lead.id, `Later ${i}`, `b2-t3-new-${i}`);
+        const wtPath = app.sessionMeta(w.session)!.worktree!.path;
+
+        await app.linkedSessions.accept(lead.id, { to: w.address }, `b2-t3-acc-new-${i}`);
+        newer.push({ session: w.session, wtPath });
+    }
+
+    await app.close();
+
+    const reopened = await openClockApp();
+    const pendingOrder = reopened
+        .sessions()
+        .filter((s) => s.worktreeReleaseHandoff !== undefined)
+        .map((s) => s.title);
+
+    assert.equal(pendingOrder.indexOf("Oldest Due"), 16);
+
+    // Past oldest's 2h deadline while all 16 newer workers are still not due (3.95h):
+    // oldest must release immediately instead of waiting behind the 16 newer timers.
+    offsetMs = Math.round(2.2 * HOUR_MS);
+    await until(
+        () => reopened.sessionMeta(oldest.session)?.worktreeReleased?.state === "released",
+        "earliest-deadline worker released before 16 later timers expire",
+        3_000,
+    );
+    assert.equal(existsSync(oldestPath), false);
+    assert.equal(reopened.sessionMeta(oldest.session)?.worktreeReleased?.trigger, "accept");
+
+    for (const w of newer) {
+        assert.equal(existsSync(w.wtPath), true);
+        assert.equal(reopened.sessionMeta(w.session)?.worktreeReleased, undefined);
+    }
+
+    // Once past 3.95h, all 16 newer workers (including the 17th queued entry) drain and release.
+    offsetMs = Math.round(4.1 * HOUR_MS);
+    await until(
+        () =>
+            newer.every(
+                (w) => reopened.sessionMeta(w.session)?.worktreeReleased?.state === "released",
+            ),
+        "all 16 newer recovered workers drained and released after their deadline",
+        30_000,
+    );
 });
 
 test("explicit lead accept releases eligible worktree worker without archiving, preserves provenance, stays independent of manual archive, and surfaces status to parent tools", async (t) => {
@@ -2254,4 +2334,351 @@ test("Released worker history filters non-visible content, enforces reset/omit/r
     assert.equal(matchingPage.status, "ok");
     assert.ok(matchingPage.items.length > 0);
     assert.equal(matchingPage.providerWithheld, undefined);
+});
+
+test("delay extension during isolation rearms completion timer after in-flight clears without rearming cancelled handoffs", async (t) => {
+    const HOUR_MS = 60 * 60 * 1000;
+    const base = makeTempDir(t, "pp-b2-t1-rearm-");
+    const dataDir = join(base, "data");
+    const repo = initWorktreeRepo(join(base, "repo"), REPO_FILES);
+    let offsetMs = 0;
+    const baseNow = Date.now();
+    const clock = () => baseNow + offsetMs;
+
+    const app = await openWorktreeApp(t, {
+        dataDir,
+        defaultCwd: repo,
+        provider: scriptedModel().provider,
+        now: clock,
+        clockCheckMs: 30,
+    });
+
+    await app.setWorktreeCleanupDelayHours(owner(app), 1);
+
+    const lead = await app.commands.createSession(
+        owner(app),
+        { cwd: repo, title: "Lead" },
+        MODEL_OPT,
+    );
+
+    await say(app, lead.id, "ready");
+    const extended = await startFinishedWorker(app, lead.id, "Extended Iso", "b2-t1-ext");
+    const cancelled = await startFinishedWorker(app, lead.id, "Cancelled Iso", "b2-t1-can");
+    const extTree = app.sessionMeta(extended.session)!.worktree!;
+    const canTree = app.sessionMeta(cancelled.session)!.worktree!;
+
+    await app.linkedSessions.accept(lead.id, { to: extended.address }, "b2-t1-acc-ext");
+    const extToken = app.sessionMeta(extended.session)!.worktreeReleaseHandoff!.token;
+
+    let isoCaught = false;
+
+    app.sessionCleanup.autoWorktreeCleanup.setAfterIsolateHookForTest(async (sessionId, where) => {
+        if (sessionId !== Number(extended.session) || isoCaught) {
+            return;
+        }
+
+        isoCaught = true;
+        assert.equal(existsSync(where), true);
+        await app.setWorktreeCleanupDelayHours(owner(app), 4);
+    });
+
+    offsetMs = Math.round(1.05 * HOUR_MS);
+    await until(
+        () =>
+            isoCaught &&
+            existsSync(extTree.path) &&
+            app.sessionMeta(extended.session)?.worktreeReleased === undefined,
+        "isolation rolled back after delay bump",
+    );
+    app.sessionCleanup.autoWorktreeCleanup.setAfterIsolateHookForTest(undefined);
+    assert.equal(app.sessionMeta(extended.session)?.worktreeReleaseHandoff?.token, extToken);
+
+    // Before extended 4h deadline: must stay intact.
+    offsetMs = Math.round(3.9 * HOUR_MS);
+    await sleep(120);
+    assert.equal(existsSync(extTree.path), true);
+    assert.equal(app.sessionMeta(extended.session)?.worktreeReleased, undefined);
+
+    // Past extended 4h deadline (without restart): must release cleanly with original provenance.
+    offsetMs = Math.round(4.1 * HOUR_MS);
+    await waitReleased(app, extended.session, "rearmed worker released past 4h without restart");
+    assert.equal(existsSync(extTree.path), false);
+    assert.equal(app.sessionMeta(extended.session)?.worktreeReleased?.trigger, "accept");
+
+    // Policy cancellation during an isolation not-due rollback must NOT rearm even after re-enable.
+    await app.setWorktreeCleanupDelayHours(owner(app), 1);
+    const canAcceptAt = offsetMs;
+
+    await app.linkedSessions.accept(lead.id, { to: cancelled.address }, "b2-t1-acc-can");
+    let canCaught = false;
+
+    app.sessionCleanup.autoWorktreeCleanup.setAfterIsolateHookForTest(async (sessionId) => {
+        if (sessionId !== Number(cancelled.session) || canCaught) {
+            return;
+        }
+
+        canCaught = true;
+        await app.setWorktreeCleanupDelayHours(owner(app), 4);
+        await app.setWorktreeCleanupOnComplete(owner(app), false);
+    });
+
+    offsetMs = canAcceptAt + Math.round(1.05 * HOUR_MS);
+    await until(
+        () =>
+            canCaught &&
+            existsSync(canTree.path) &&
+            app.sessionMeta(cancelled.session)?.worktreeReleased === undefined,
+        "policy-cancelled isolation rolled back",
+    );
+    app.sessionCleanup.autoWorktreeCleanup.setAfterIsolateHookForTest(undefined);
+    await app.setWorktreeCleanupOnComplete(owner(app), true);
+
+    offsetMs = canAcceptAt + Math.round(5 * HOUR_MS);
+    await sleep(150);
+    assert.equal(existsSync(canTree.path), true);
+    assert.equal(app.sessionMeta(cancelled.session)?.worktreeReleased, undefined);
+});
+
+test("replayed and rejected linkedSessions.send calls preserve valid completion timers while actual new sends cancel them", async (t) => {
+    const { app, lead } = await setupSuite(t, "pp-b2-t2-send-", { graceMs: 140 });
+    const replayWorker = await startFinishedWorker(app, lead.id, "Replay Worker", "b2-t2-w1");
+    const deniedWorker = await startFinishedWorker(app, lead.id, "Denied Worker", "b2-t2-w2");
+    const realSendWorker = await startFinishedWorker(app, lead.id, "Real Send Worker", "b2-t2-w3");
+    const sibling = await startFinishedWorker(app, lead.id, "Sibling Caller", "b2-t2-w4");
+
+    const replayTree = app.sessionMeta(replayWorker.session)!.worktree!;
+    const deniedTree = app.sessionMeta(deniedWorker.session)!.worktree!;
+    const realSendTree = app.sessionMeta(realSendWorker.session)!.worktree!;
+
+    // First send completes, then worker is independently accepted.
+    const req = { to: replayWorker.address, message: "follow-up before accept" };
+    const firstSend = await app.linkedSessions.send(lead.id, req, "b2-t2-same-key");
+
+    await waitWorkerIdle(app, replayWorker.session, "replay worker finished first send");
+    await app.linkedSessions.accept(lead.id, { to: replayWorker.address }, "b2-t2-acc-1");
+    const beforeTexts = await modelTexts(app, replayWorker.session);
+
+    // Replaying the already-admitted send receipt adds no work and must keep the active timer.
+    const replayedSend = await app.linkedSessions.send(lead.id, req, "b2-t2-same-key");
+
+    assert.deepEqual(replayedSend, firstSend);
+    assert.deepEqual(await modelTexts(app, replayWorker.session), beforeTexts);
+    assert.equal(app.sessionMeta(replayWorker.session)?.worktreeReleaseHandoff?.trigger, "accept");
+
+    // Closely related rejected sends must also leave a valid acceptance timer intact.
+    await app.linkedSessions.accept(lead.id, { to: deniedWorker.address }, "b2-t2-acc-2");
+    const siblingList = await app.linkedSessions.list(sibling.session);
+    const deniedFromSibling = siblingList.find((item) => item.title === "Denied Worker")!.address;
+
+    await assert.rejects(
+        app.linkedSessions.send(
+            sibling.session,
+            { to: deniedFromSibling, message: "non-lead interrupt", interrupt: true },
+            "b2-t2-deny-int",
+        ),
+        expectHttpStatus(403),
+    );
+
+    await app.setSubagentModels(owner(app), ["faux/faux-2"]);
+    await assert.rejects(
+        app.linkedSessions.send(
+            lead.id,
+            { to: deniedWorker.address, message: "disallowed model" },
+            "b2-t2-deny-model",
+        ),
+        expectHttpStatus(403),
+    );
+    await app.setSubagentModels(owner(app), []);
+
+    await app.commands.setPlan(lead.id, owner(app), true);
+    await assert.rejects(
+        app.linkedSessions.send(
+            lead.id,
+            { to: deniedWorker.address, message: "plan mode denied" },
+            "b2-t2-deny-plan",
+        ),
+        expectHttpStatus(409, /plan mode/i),
+    );
+    await app.commands.setPlan(lead.id, owner(app), false);
+
+    // An actual new authorized send must still cancel the acceptance handoff and timer.
+    await app.linkedSessions.accept(lead.id, { to: realSendWorker.address }, "b2-t2-acc-3");
+    await app.linkedSessions.send(
+        lead.id,
+        { to: realSendWorker.address, message: "genuine follow-up" },
+        "b2-t2-real-send",
+    );
+    await waitWorkerIdle(app, realSendWorker.session, "real follow-up finished");
+    assert.equal(app.sessionMeta(realSendWorker.session)?.worktreeReleaseHandoff, undefined);
+
+    // Both replayWorker and deniedWorker must release on timer without restart; realSendWorker stays intact.
+    await until(
+        () => app.sessionMeta(replayWorker.session)?.worktreeReleased?.state === "released",
+        "replayed-send worker released on timer without restart",
+        3_000,
+    );
+    await until(
+        () => app.sessionMeta(deniedWorker.session)?.worktreeReleased?.state === "released",
+        "denied-send worker released on timer without restart",
+        3_000,
+    );
+    assert.equal(existsSync(replayTree.path), false);
+    assert.equal(existsSync(deniedTree.path), false);
+    assert.equal(app.sessionMeta(replayWorker.session)?.worktreeReleased?.trigger, "accept");
+    assert.equal(app.sessionMeta(deniedWorker.session)?.worktreeReleased?.trigger, "accept");
+
+    await sleep(180);
+    assert.equal(existsSync(realSendTree.path), true);
+    assert.equal(app.sessionMeta(realSendWorker.session)?.worktreeReleased, undefined);
+});
+
+test("linkedSessions.archive is visibility-only: never initiates new release, preserves accept and no-op person/beta-1 handoffs, and revokes archive handoffs on restore", async (t) => {
+    const { app, lead } = await setupSuite(t, "pp-b2-t4-arch-", { graceMs: 120 });
+
+    // 1. Agent archive alone on an unaccepted worker hides it without issuing a handoff or releasing.
+    const agentOnly = await startFinishedWorker(app, lead.id, "Agent Archive Only", "b2-t4-w1");
+    const agentOnlyTree = app.sessionMeta(agentOnly.session)!.worktree!;
+
+    await app.linkedSessions.archive(
+        lead.id,
+        { to: agentOnly.address, archived: true },
+        "b2-t4-ao-1",
+    );
+    assert.equal(app.sessionMeta(agentOnly.session)?.archived, true);
+    assert.equal(app.sessionMeta(agentOnly.session)?.worktreeReleaseHandoff, undefined);
+
+    // 2. Agent hide/restore on an accepted worker preserves the accept handoff and its original deadline.
+    const accepted = await startFinishedWorker(app, lead.id, "Accepted Toggle", "b2-t4-w2");
+    const acceptedTree = app.sessionMeta(accepted.session)!.worktree!;
+
+    await app.linkedSessions.accept(lead.id, { to: accepted.address }, "b2-t4-acc-1");
+    const acceptHandoff = { ...app.sessionMeta(accepted.session)!.worktreeReleaseHandoff! };
+
+    await app.linkedSessions.archive(
+        lead.id,
+        { to: accepted.address, archived: true },
+        "b2-t4-acc-hide",
+    );
+    assert.equal(app.sessionMeta(accepted.session)?.archived, true);
+    assert.deepEqual(app.sessionMeta(accepted.session)?.worktreeReleaseHandoff, acceptHandoff);
+
+    await app.linkedSessions.archive(
+        lead.id,
+        { to: accepted.address, archived: false },
+        "b2-t4-acc-show",
+    );
+    assert.equal(app.sessionMeta(accepted.session)?.archived, false);
+    assert.deepEqual(app.sessionMeta(accepted.session)?.worktreeReleaseHandoff, acceptHandoff);
+
+    // 3. No-op/replayed agent archive on a person-archived worker preserves the manual archive handoff and timer.
+    const manualNoop = await startFinishedWorker(app, lead.id, "Manual Noop", "b2-t4-w3");
+    const manualNoopTree = app.sessionMeta(manualNoop.session)!.worktree!;
+
+    await setArchived(app, manualNoop.session, true);
+    const manualHandoff = { ...app.sessionMeta(manualNoop.session)!.worktreeReleaseHandoff! };
+
+    assert.equal(manualHandoff.trigger, "archive");
+    await app.linkedSessions.archive(
+        lead.id,
+        { to: manualNoop.address, archived: true },
+        "b2-t4-mn-1",
+    );
+    await app.linkedSessions.archive(
+        lead.id,
+        { to: manualNoop.address, archived: true },
+        "b2-t4-mn-1",
+    );
+    assert.deepEqual(app.sessionMeta(manualNoop.session)?.worktreeReleaseHandoff, manualHandoff);
+
+    // 4. No-op agent archive on an archived legacy beta 1 (triggerless) handoff preserves it.
+    const beta1Noop = await startFinishedWorker(app, lead.id, "Beta1 Noop", "b2-t4-w4");
+    const beta1NoopTree = app.sessionMeta(beta1Noop.session)!.worktree!;
+    const beta1Entry = await app.sessionCleanup.autoWorktreeCleanup.latestEntryIdForHandoff(
+        beta1Noop.session,
+    );
+
+    assert.ok(beta1Entry !== undefined);
+    await commitSessionMeta(app, context, beta1Noop.session, (meta) => {
+        meta.archived = true;
+        meta.worktreeReleaseHandoff = {
+            token: "b2-t4-beta1-tok",
+            policyGen: app.config.worktreeCleanupOnCompleteGeneration,
+            at: app.now(),
+            lastEntryId: beta1Entry,
+        };
+    });
+    app.sessionCleanup.autoWorktreeCleanup.scheduleCompletionRelease(
+        beta1Noop.session,
+        "b2-t4-beta1-tok",
+    );
+    await app.linkedSessions.archive(
+        lead.id,
+        { to: beta1Noop.address, archived: true },
+        "b2-t4-b1-1",
+    );
+    assert.equal(
+        app.sessionMeta(beta1Noop.session)?.worktreeReleaseHandoff?.token,
+        "b2-t4-beta1-tok",
+    );
+    assert.equal(app.sessionMeta(beta1Noop.session)?.worktreeReleaseHandoff?.trigger, undefined);
+
+    // 5. Unarchiving a person-archived worker via linkedSessions.archive still revokes archive eligibility.
+    const manualUndo = await startFinishedWorker(app, lead.id, "Manual Undo", "b2-t4-w5");
+    const manualUndoTree = app.sessionMeta(manualUndo.session)!.worktree!;
+
+    await setArchived(app, manualUndo.session, true);
+    assert.equal(app.sessionMeta(manualUndo.session)?.worktreeReleaseHandoff?.trigger, "archive");
+    await app.linkedSessions.archive(
+        lead.id,
+        { to: manualUndo.address, archived: false },
+        "b2-t4-mu-1",
+    );
+    assert.equal(app.sessionMeta(manualUndo.session)?.archived, false);
+    assert.equal(app.sessionMeta(manualUndo.session)?.worktreeReleaseHandoff, undefined);
+
+    // 6. Agent archive must not activate a dormant unarchived legacy beta 1 handoff.
+    const dormantBeta1 = await startFinishedWorker(app, lead.id, "Dormant Beta1", "b2-t4-w6");
+    const dormantTree = app.sessionMeta(dormantBeta1.session)!.worktree!;
+    const dormantEntry = await app.sessionCleanup.autoWorktreeCleanup.latestEntryIdForHandoff(
+        dormantBeta1.session,
+    );
+
+    assert.ok(dormantEntry !== undefined);
+    await commitSessionMeta(app, context, dormantBeta1.session, (meta) => {
+        meta.archived = false;
+        meta.worktreeReleaseHandoff = {
+            token: "b2-t4-dormant-tok",
+            policyGen: app.config.worktreeCleanupOnCompleteGeneration,
+            at: app.now(),
+            lastEntryId: dormantEntry,
+        };
+    });
+    await app.linkedSessions.archive(
+        lead.id,
+        { to: dormantBeta1.address, archived: true },
+        "b2-t4-db1-1",
+    );
+
+    // Accepted, manualNoop, and beta1Noop all release; agentOnly, manualUndo, and dormantBeta1 stay intact.
+    await waitReleased(app, accepted.session, "accepted worker released after agent hide/show");
+    await waitReleased(
+        app,
+        manualNoop.session,
+        "manual-archived worker released after agent no-op",
+    );
+    await waitReleased(app, beta1Noop.session, "beta-1 archived worker released after agent no-op");
+    assert.equal(existsSync(acceptedTree.path), false);
+    assert.equal(existsSync(manualNoopTree.path), false);
+    assert.equal(existsSync(beta1NoopTree.path), false);
+    assert.equal(app.sessionMeta(accepted.session)?.worktreeReleased?.trigger, "accept");
+    assert.equal(app.sessionMeta(manualNoop.session)?.worktreeReleased?.trigger, "archive");
+    assert.equal(app.sessionMeta(beta1Noop.session)?.worktreeReleased?.trigger, undefined);
+
+    await sleep(180);
+    assert.equal(existsSync(agentOnlyTree.path), true);
+    assert.equal(app.sessionMeta(agentOnly.session)?.worktreeReleased, undefined);
+    assert.equal(existsSync(manualUndoTree.path), true);
+    assert.equal(app.sessionMeta(manualUndo.session)?.worktreeReleased, undefined);
+    assert.equal(existsSync(dormantTree.path), true);
+    assert.equal(app.sessionMeta(dormantBeta1.session)?.worktreeReleased, undefined);
 });

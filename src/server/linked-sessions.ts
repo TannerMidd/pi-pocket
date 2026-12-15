@@ -3274,7 +3274,6 @@ export class LinkedSessions implements LinkedSessionsApi {
         const id = target as unknown as ConversationId;
 
         app.requireWorktreeNotReleased(id);
-        app.sessionCleanup.autoWorktreeCleanup.cancelCompletionRelease(id);
 
         if (app.isIsolatedConversation(source) && !app.isIsolatedConversation(id)) {
             throw new HttpError(
@@ -3391,6 +3390,7 @@ export class LinkedSessions implements LinkedSessionsApi {
                             handoff.inbox);
 
                     if (shouldAbort) {
+                        app.sessionCleanup.autoWorktreeCleanup.cancelCompletionRelease(id);
                         await app.commands.abort(id, user, {
                             by: "lead",
                             note: "replaced by new order",
@@ -3945,7 +3945,7 @@ export class LinkedSessions implements LinkedSessionsApi {
 
         // The archive and its receipt are one commit: a crash leaves neither, and a key for another session is refused
         // before this one changes. The activity line follows, as it does for a person's own archive.
-        const { result, changed, handoffToken } = await app.harness.commit(async (tx) => {
+        const { result, changed, replayed, handoffToken } = await app.harness.commit(async (tx) => {
             const record = recordOf(await tx.doc(LinkedSessionCallsDoc, source), token, app.now());
 
             if (record.conversationId !== undefined && record.conversationId !== Number(id)) {
@@ -3963,6 +3963,7 @@ export class LinkedSessions implements LinkedSessionsApi {
                         repeating: record.result.repeating,
                     },
                     changed: false,
+                    replayed: true,
                     handoffToken: undefined,
                 };
             }
@@ -3977,7 +3978,10 @@ export class LinkedSessions implements LinkedSessionsApi {
             const before = meta.archived === true;
 
             meta.archived = archived;
-            const issued = autoCleanup.applyArchiveHandoff(meta, archived, lastEntryId, user.role);
+            const issued = autoCleanup.applyArchiveHandoff(meta, archived, lastEntryId, user.role, {
+                issueNew: false,
+                wasArchived: before,
+            });
 
             record.conversationId = Number(id);
             record.by ??= user.id;
@@ -3986,9 +3990,14 @@ export class LinkedSessions implements LinkedSessionsApi {
             return {
                 result: { archived, repeating },
                 changed: archived !== before,
+                replayed: false,
                 handoffToken: issued,
             };
         }, context);
+
+        if (replayed) {
+            return result;
+        }
 
         if (changed) {
             await app.collab.activity(
@@ -4001,8 +4010,6 @@ export class LinkedSessions implements LinkedSessionsApi {
         if (archived) {
             if (handoffToken !== undefined) {
                 autoCleanup.scheduleCompletionRelease(id, handoffToken);
-            } else {
-                autoCleanup.cancelCompletionRelease(id);
             }
         } else if (handoffToken !== undefined) {
             autoCleanup.scheduleCompletionRelease(id, handoffToken);
@@ -4155,6 +4162,7 @@ export class LinkedSessions implements LinkedSessionsApi {
         }
 
         await record?.();
+        app.sessionCleanup.autoWorktreeCleanup.cancelCompletionRelease(target);
         // The target's own address for the source: it learns no session id.
         const replyTo = fast?.replyTo ?? (await this.#address(target, Number(source), actor));
         // Words before the fence, so a message that starts with / is text, never a command or a prompt template.

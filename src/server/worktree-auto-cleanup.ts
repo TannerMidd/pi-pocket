@@ -727,21 +727,24 @@ export class WorktreeAutoCleanup {
 
     /**
      * Update `meta.worktreeReleaseHandoff` inside an archive/unarchive commit.
-     * Keeps manual archive independent of explicit lead acceptance: preserves a still-valid `"accept"` handoff
-     * across archive/unarchive toggles, issues an `"archive"` handoff when archiving an eligible linked worker
-     * without an active acceptance, and clears archive/legacy handoffs on unarchive, when disabled, or when ineligible.
+     * Keeps archival independent of explicit lead acceptance: preserves a still-valid `"accept"` handoff across
+     * archive/unarchive toggles; when `options.issueNew !== false` (manual archival by a person), issues an `"archive"`
+     * handoff for eligible linked workers without an active acceptance; when `options.issueNew === false`
+     * (visibility-only `linkedSessions.archive`), never initiates a new completion handoff while preserving an existing
+     * valid person/legacy archive handoff on a no-op (`wasArchived === true`); and revokes archive/legacy handoffs on
+     * unarchive.
      */
     applyArchiveHandoff(
         meta: SessionMeta,
         archived: boolean,
         lastEntryId: number | undefined,
         actorRole: "owner" | "guest" | "viewer",
+        options: { issueNew?: boolean; wasArchived?: boolean } = {},
     ): string | undefined {
         const policyGen = this.#app.config.worktreeCleanupOnCompleteGeneration;
         const existing = meta.worktreeReleaseHandoff;
-        const keepActiveAccept =
+        const validExisting =
             existing !== undefined &&
-            existing.trigger === "accept" &&
             this.#app.config.worktreeCleanupOnComplete &&
             policyGen >= 0 &&
             existing.policyGen === policyGen &&
@@ -750,6 +753,7 @@ export class WorktreeAutoCleanup {
             Number.isSafeInteger(existing.lastEntryId) &&
             existing.lastEntryId > 0 &&
             (lastEntryId === undefined || existing.lastEntryId === lastEntryId);
+        const keepActiveAccept = validExisting && existing.trigger === "accept";
 
         if (!archived) {
             if (keepActiveAccept) {
@@ -765,6 +769,22 @@ export class WorktreeAutoCleanup {
             return existing.token;
         }
 
+        if (options.issueNew === false) {
+            if (options.wasArchived === true && validExisting && existing.trigger !== "accept") {
+                return existing.token;
+            }
+
+            if (
+                options.wasArchived !== true &&
+                existing !== undefined &&
+                existing.trigger !== "accept"
+            ) {
+                delete meta.worktreeReleaseHandoff;
+            }
+
+            return undefined;
+        }
+
         if (
             actorRole !== "owner" ||
             !this.#app.config.worktreeCleanupOnComplete ||
@@ -777,13 +797,7 @@ export class WorktreeAutoCleanup {
             return undefined;
         }
 
-        if (
-            existing !== undefined &&
-            existing.trigger !== "accept" &&
-            existing.policyGen === policyGen &&
-            existing.lastEntryId === lastEntryId &&
-            hasValidHandoffTimestamp(existing)
-        ) {
+        if (validExisting && existing.trigger !== "accept") {
             return existing.token;
         }
 
@@ -894,7 +908,7 @@ export class WorktreeAutoCleanup {
         }
 
         const remainingMs = Math.max(0, handoff.at + this.#completionDelayMs() - this.#app.now());
-        const waitMs = Math.min(remainingMs, MAX_TIMEOUT_MS);
+        const waitMs = Math.min(Math.ceil(remainingMs), MAX_TIMEOUT_MS);
         const timer = setTimeout(() => {
             const currentTimer = this.#completionTimers.get(numId);
 
@@ -946,12 +960,32 @@ export class WorktreeAutoCleanup {
                 abort,
                 work: Promise.resolve(),
             };
+            let shouldRearm = false;
 
             entry.work = (prev === undefined ? Promise.resolve() : prev.work.catch(() => {}))
-                .then(() => this.#runCompletionRelease(numId, expectedToken, abort.signal))
+                .then(async () => {
+                    shouldRearm =
+                        (await this.#runCompletionRelease(numId, expectedToken, abort.signal)) ===
+                        "reschedule";
+                })
                 .finally(() => {
-                    if (this.#completionInFlight.get(numId) === entry) {
+                    const isCurrent = this.#completionInFlight.get(numId) === entry;
+
+                    if (isCurrent) {
                         this.#completionInFlight.delete(numId);
+                    }
+
+                    if (
+                        isCurrent &&
+                        shouldRearm &&
+                        !this.#closed &&
+                        !abort.signal.aborted &&
+                        this.#app.config.worktreeCleanupOnComplete &&
+                        this.#app.config.worktreeCleanupOnCompleteGeneration === policyGen
+                    ) {
+                        this.scheduleCompletionRelease(rootId, expectedToken, {
+                            reschedule: true,
+                        });
                     }
 
                     this.#drainCompletionRecovery();
@@ -1083,8 +1117,10 @@ export class WorktreeAutoCleanup {
     }
 
     /**
-     * Bounded startup recovery ONLY for explicit, still-current persisted archive handoffs whose grace window was
-     * interrupted by a restart (never replayed from `archived + worktreeAutoRelease` alone).
+     * Bounded startup recovery ONLY for explicit, still-current persisted completion release handoffs (`accept`,
+     * manual `archive`, or legacy triggerless archived handoffs) whose inactivity delay was interrupted by a restart,
+     * prioritized by earliest deadline under `MAX_STARTUP_COMPLETION_RECOVERY` (never replayed from
+     * `archived + worktreeAutoRelease` alone).
      */
     #recoverCompletionReleases(): void {
         const policyGen = this.#app.config.worktreeCleanupOnCompleteGeneration;
@@ -1095,13 +1131,30 @@ export class WorktreeAutoCleanup {
 
         this.#recoveryPending.clear();
 
+        const candidates: { numId: number; token: string; at: number; order: number }[] = [];
+
         for (const session of this.#app.sessions()) {
             const id = session.id as unknown as ConversationId;
-            const token = this.#recoverableHandoffToken(this.#app.sessionMeta(id), policyGen);
+            const meta = this.#app.sessionMeta(id);
+            const token = this.#recoverableHandoffToken(meta, policyGen);
 
-            if (token !== undefined) {
-                this.#recoveryPending.set(Number(this.#app.rootOf(id)), { token, policyGen });
+            if (token !== undefined && meta?.worktreeReleaseHandoff !== undefined) {
+                candidates.push({
+                    numId: Number(this.#app.rootOf(id)),
+                    token,
+                    at: meta.worktreeReleaseHandoff.at,
+                    order: candidates.length,
+                });
             }
+        }
+
+        candidates.sort((a, b) => a.at - b.at || a.order - b.order);
+
+        for (const candidate of candidates) {
+            this.#recoveryPending.set(candidate.numId, {
+                token: candidate.token,
+                policyGen,
+            });
         }
 
         this.#drainCompletionRecovery();
@@ -2891,7 +2944,7 @@ export class WorktreeAutoCleanup {
         id: number,
         expectedToken: string,
         signal: AbortSignal,
-    ): Promise<void> {
+    ): Promise<"done" | "reschedule"> {
         const app = this.#app;
         const convId = id as unknown as ConversationId;
         const initialMeta = app.sessionMeta(convId);
@@ -2906,7 +2959,7 @@ export class WorktreeAutoCleanup {
             expectedHandoff.token !== expectedToken ||
             expectedHandoff.policyGen !== app.config.worktreeCleanupOnCompleteGeneration
         ) {
-            return;
+            return "done";
         }
 
         const isCancelled = (): boolean =>
@@ -2919,7 +2972,7 @@ export class WorktreeAutoCleanup {
         const meta = snapshot.sessions[String(id)];
 
         if (meta === undefined || isCancelled()) {
-            return;
+            return "done";
         }
 
         const now = app.now();
@@ -2933,14 +2986,12 @@ export class WorktreeAutoCleanup {
                 await this.#consumeCompletionHandoff(id, expectedToken);
             }
 
-            return;
+            return "done";
         }
 
         if (!evaluation.eligible) {
             if (evaluation.notDueYet === true) {
-                this.scheduleCompletionRelease(convId, expectedToken, { reschedule: true });
-
-                return;
+                return "reschedule";
             }
 
             await this.#consumeCompletionHandoff(id, expectedToken);
@@ -2949,13 +3000,13 @@ export class WorktreeAutoCleanup {
                 await this.#noteCompletionSkip(id, evaluation.reason, expectedHandoff.trigger);
             }
 
-            return;
+            return "done";
         }
 
         if (evaluation.headOid === undefined) {
             await this.#consumeCompletionHandoff(id, expectedToken);
 
-            return;
+            return "done";
         }
 
         let currentWtAdmin = evaluation.wtAdmin;
@@ -3062,11 +3113,15 @@ export class WorktreeAutoCleanup {
             });
         } catch (error) {
             if (error instanceof AutoCleanupNotDueError) {
-                if (!this.#closed) {
-                    this.scheduleCompletionRelease(convId, expectedToken, { reschedule: true });
+                if (isCancelled()) {
+                    if (!this.#closed) {
+                        await this.#consumeCompletionHandoff(id, expectedToken);
+                    }
+
+                    return "done";
                 }
 
-                return;
+                return "reschedule";
             }
 
             if (!this.#closed) {
@@ -3083,14 +3138,14 @@ export class WorktreeAutoCleanup {
                     await this.#noteCompletionSkip(id, error.message, expectedHandoff.trigger);
                 }
 
-                return;
+                return "done";
             }
 
             app.log(
                 `Completed linked-worker worktree release skipped for session ${String(id)}: ${describe(error)}`,
             );
 
-            return;
+            return "done";
         }
 
         this.#completionSkipNoted.delete(id);
@@ -3110,5 +3165,7 @@ export class WorktreeAutoCleanup {
         app.log(
             `Released completed linked-worker worktree ${evaluation.worktree.path} for session ${String(id)} (branch ${evaluation.worktree.branch} retained).`,
         );
+
+        return "done";
     }
 }
