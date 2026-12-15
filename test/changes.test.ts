@@ -12,7 +12,16 @@ import {
 } from "./helpers.ts";
 import assert from "node:assert/strict";
 import childProcess, { execFileSync } from "node:child_process";
-import { chmodSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+    chmodSync,
+    existsSync,
+    mkdirSync,
+    readdirSync,
+    realpathSync,
+    rmSync,
+    symlinkSync,
+    writeFileSync,
+} from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
@@ -460,4 +469,45 @@ test("concurrent sessions in one folder coalesce repo git scans without crossing
     assert.ok(ownerRes.files.some((file) => file.path === "private/new-secret.txt"));
     assert.ok(!guestRes.files.some((file) => file.path.startsWith("private/")));
     assert.ok(guestRes.files.some((file) => file.path === "public/u-0.txt"));
+});
+
+test("untracked counts do not run post-index-change hooks or write split-index files", async () => {
+    const marker = join(root, "post-index-change.marker");
+    const hook = `#!/bin/sh\necho ran >> ${JSON.stringify(marker)}\n`;
+
+    const addHook = (dir: string) => {
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(join(dir, "post-index-change"), hook, { mode: 0o755 });
+    };
+
+    const shared = (dir: string) =>
+        readdirSync(join(dir, ".git")).filter((name) => name.startsWith("sharedindex."));
+    const hooksDir = join(root, "iso-hooks");
+    const committed = repository("iso-split", { "keep.txt": "a\n" });
+    const unborn = join(root, "iso-unborn");
+
+    addHook(hooksDir);
+    execFileSync("git", ["config", "core.splitIndex", "true"], { cwd: committed });
+    execFileSync("git", ["update-index", "--split-index"], { cwd: committed });
+    execFileSync("git", ["config", "core.hooksPath", hooksDir], { cwd: committed });
+    writeFileSync(join(committed, "fresh.txt"), "a\nb\nc\n");
+    mkdirSync(unborn, { recursive: true });
+    execFileSync("git", ["init", "-q"], { cwd: unborn });
+    execFileSync("git", ["config", "core.splitIndex", "true"], { cwd: unborn });
+    addHook(join(unborn, ".git", "hooks"));
+    writeFileSync(join(unborn, "fresh.txt"), "x\ny\n");
+
+    const beforeShared = shared(committed);
+    const [committedRes, unbornRes] = await Promise.all([
+        changesIn(committed, []),
+        changesIn(unborn, []),
+    ]);
+
+    assert.equal(beforeShared.length, 1);
+    assert.equal(committedRes.files.find((file) => file.path === "fresh.txt")?.added, 3);
+    assert.equal(unbornRes.files.find((file) => file.path === "fresh.txt")?.added, 2);
+    assert.deepEqual(
+        { committed: shared(committed), unborn: shared(unborn), hookRan: existsSync(marker) },
+        { committed: beforeShared, unborn: [], hookRan: false },
+    );
 });

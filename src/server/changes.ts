@@ -313,7 +313,8 @@ async function prefixOf(cwd: string): Promise<string> {
 /**
  * Count untracked (or pre-initial-commit) files with Git in one batch using a private temporary `GIT_INDEX_FILE`:
  * `git add -N` + `git diff --numstat -z`. Keeps Git's exact attributes, binary detection, symlinks (without
- * following them), CRLF, and unusual-path handling without touching `.git/index` or spawning one process per file.
+ * following them), CRLF, and unusual-path handling without firing hooks, writing `.git/sharedindex.*`, touching
+ * `.git/index`, or spawning one process per file.
  */
 async function countUntracked(
     root: string,
@@ -326,6 +327,7 @@ async function countUntracked(
 
     const tempDir = await mkdtemp(join(tmpdir(), "pocket-changes-"));
     const objectDir = join(tempDir, "objects");
+    const tempConfig = ["-c", "core.sparseCheckout=false", "-c", "core.splitIndex=false"];
     let attempt = 0;
     let fallbacks = 0;
 
@@ -339,29 +341,13 @@ async function countUntracked(
         try {
             await git(
                 root,
-                [
-                    "-c",
-                    "core.sparseCheckout=false",
-                    "add",
-                    "-N",
-                    "-f",
-                    "--pathspec-from-file=-",
-                    "--pathspec-file-nul",
-                ],
-                { env, input },
+                [...tempConfig, "add", "-N", "-f", "--pathspec-from-file=-", "--pathspec-file-nul"],
+                { env, input, safeReadOnly: true },
             );
             const output = await git(
                 root,
-                [
-                    "-c",
-                    "core.sparseCheckout=false",
-                    "diff",
-                    "--numstat",
-                    "-z",
-                    "--no-renames",
-                    ...DIFF_FLAGS,
-                ],
-                { env },
+                [...tempConfig, "diff", "--numstat", "-z", "--no-renames", ...DIFF_FLAGS],
+                { env, safeReadOnly: true },
             );
 
             for (const [path, count] of parseNumstat(output)) {
