@@ -1103,8 +1103,10 @@ export class WorktreeAutoCleanup {
     }
 
     /**
-     * Bounded startup recovery ONLY for explicit, still-current persisted archive handoffs whose grace window was
-     * interrupted by a restart (never replayed from `archived + worktreeAutoRelease` alone).
+     * Bounded startup recovery ONLY for explicit, still-current persisted completion release handoffs (`accept`,
+     * manual `archive`, or legacy triggerless archived handoffs) whose inactivity delay was interrupted by a restart,
+     * prioritized by earliest deadline under `MAX_STARTUP_COMPLETION_RECOVERY` (never replayed from
+     * `archived + worktreeAutoRelease` alone).
      */
     #recoverCompletionReleases(): void {
         const policyGen = this.#app.config.worktreeCleanupOnCompleteGeneration;
@@ -1115,13 +1117,30 @@ export class WorktreeAutoCleanup {
 
         this.#recoveryPending.clear();
 
+        const candidates: { numId: number; token: string; at: number; order: number }[] = [];
+
         for (const session of this.#app.sessions()) {
             const id = session.id as unknown as ConversationId;
-            const token = this.#recoverableHandoffToken(this.#app.sessionMeta(id), policyGen);
+            const meta = this.#app.sessionMeta(id);
+            const token = this.#recoverableHandoffToken(meta, policyGen);
 
-            if (token !== undefined) {
-                this.#recoveryPending.set(Number(this.#app.rootOf(id)), { token, policyGen });
+            if (token !== undefined && meta?.worktreeReleaseHandoff !== undefined) {
+                candidates.push({
+                    numId: Number(this.#app.rootOf(id)),
+                    token,
+                    at: meta.worktreeReleaseHandoff.at,
+                    order: candidates.length,
+                });
             }
+        }
+
+        candidates.sort((a, b) => a.at - b.at || a.order - b.order);
+
+        for (const candidate of candidates) {
+            this.#recoveryPending.set(candidate.numId, {
+                token: candidate.token,
+                policyGen,
+            });
         }
 
         this.#drainCompletionRecovery();

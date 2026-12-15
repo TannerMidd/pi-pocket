@@ -1091,6 +1091,86 @@ test("startup recovery continues past 16 persisted handoffs after restart while 
     }
 });
 
+test("startup recovery prioritizes earliest handoff deadline under the 16-slot cap before draining later entries", async (t) => {
+    const HOUR_MS = 60 * 60 * 1000;
+    const base = makeTempDir(t, "pp-b2-t3-order-");
+    const dataDir = join(base, "data");
+    const repo = initWorktreeRepo(join(base, "repo"), REPO_FILES);
+    let offsetMs = 0;
+    const baseNow = Date.now();
+    const clock = () => baseNow + offsetMs;
+
+    const openClockApp = () =>
+        openWorktreeApp(t, {
+            dataDir,
+            defaultCwd: repo,
+            provider: scriptedModel().provider,
+            now: clock,
+            clockCheckMs: 30,
+        });
+
+    const app = await openClockApp();
+    const lead = await app.commands.createSession(
+        owner(app),
+        { cwd: repo, title: "Lead" },
+        MODEL_OPT,
+    );
+
+    await say(app, lead.id, "ready");
+    const oldest = await startFinishedWorker(app, lead.id, "Oldest Due", "b2-t3-old");
+    const oldestPath = app.sessionMeta(oldest.session)!.worktree!.path;
+
+    await app.linkedSessions.accept(lead.id, { to: oldest.address }, "b2-t3-acc-old");
+
+    offsetMs = Math.round(1.95 * HOUR_MS);
+    const newer: Array<{ session: ConversationId; wtPath: string }> = [];
+
+    for (let i = 0; i < 16; i++) {
+        const w = await startFinishedWorker(app, lead.id, `Later ${i}`, `b2-t3-new-${i}`);
+        const wtPath = app.sessionMeta(w.session)!.worktree!.path;
+
+        await app.linkedSessions.accept(lead.id, { to: w.address }, `b2-t3-acc-new-${i}`);
+        newer.push({ session: w.session, wtPath });
+    }
+
+    await app.close();
+
+    const reopened = await openClockApp();
+    const pendingOrder = reopened
+        .sessions()
+        .filter((s) => s.worktreeReleaseHandoff !== undefined)
+        .map((s) => s.title);
+
+    assert.equal(pendingOrder.indexOf("Oldest Due"), 16);
+
+    // Past oldest's 2h deadline while all 16 newer workers are still not due (3.95h):
+    // oldest must release immediately instead of waiting behind the 16 newer timers.
+    offsetMs = Math.round(2.2 * HOUR_MS);
+    await until(
+        () => reopened.sessionMeta(oldest.session)?.worktreeReleased?.state === "released",
+        "earliest-deadline worker released before 16 later timers expire",
+        3_000,
+    );
+    assert.equal(existsSync(oldestPath), false);
+    assert.equal(reopened.sessionMeta(oldest.session)?.worktreeReleased?.trigger, "accept");
+
+    for (const w of newer) {
+        assert.equal(existsSync(w.wtPath), true);
+        assert.equal(reopened.sessionMeta(w.session)?.worktreeReleased, undefined);
+    }
+
+    // Once past 3.95h, all 16 newer workers (including the 17th queued entry) drain and release.
+    offsetMs = Math.round(4.1 * HOUR_MS);
+    await until(
+        () =>
+            newer.every(
+                (w) => reopened.sessionMeta(w.session)?.worktreeReleased?.state === "released",
+            ),
+        "all 16 newer recovered workers drained and released after their deadline",
+        30_000,
+    );
+});
+
 test("explicit lead accept releases eligible worktree worker without archiving, preserves provenance, stays independent of manual archive, and surfaces status to parent tools", async (t) => {
     const { repo, app, lead } = await setupSuite(t, "pp-b2-accept-", { graceMs: 60 });
     const worker = await startFinishedWorker(app, lead.id, "Accept Worker", "b2-w-1");
