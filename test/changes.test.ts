@@ -511,3 +511,59 @@ test("untracked counts do not run post-index-change hooks or write split-index f
         { committed: beforeShared, unborn: [], hookRan: false },
     );
 });
+
+test("a scan past git status does not coalesce with later same-folder changes requests", async () => {
+    const folder = repository("overlap", { "before.txt": "1\n" });
+    const s1 = await newSession(app, folder);
+    const s2 = await newSession(app, folder);
+    const original = childProcess.execFile;
+    const gate = Promise.withResolvers<() => void>();
+    let paused = false;
+
+    (childProcess as { execFile: typeof original }).execFile = ((
+        file: string,
+        args: readonly string[],
+        options: unknown,
+        callback: (...result: unknown[]) => void,
+    ) => {
+        if (file === "git" && Array.isArray(args) && args.includes("status") && !paused) {
+            paused = true;
+
+            return original(
+                file,
+                args as string[],
+                options as never,
+                ((...result: unknown[]) => {
+                    gate.resolve(() => callback(...result));
+                }) as never,
+            );
+        }
+
+        return original(file, args as string[], options as never, callback as never);
+    }) as typeof original;
+    syncBuiltinESMExports();
+
+    try {
+        const first = app.workspace.changes(s1, owner(app));
+        const release = await gate.promise;
+
+        writeFileSync(join(folder, "after.txt"), "2\n");
+
+        const later = app.workspace.changes(s2, owner(app));
+
+        release();
+        const [firstRes, laterRes] = await Promise.all([first, later]);
+
+        assert.deepEqual(
+            firstRes.files.map((file) => file.path),
+            [],
+        );
+        assert.deepEqual(
+            laterRes.files.map((file) => file.path),
+            ["after.txt"],
+        );
+    } finally {
+        (childProcess as { execFile: typeof original }).execFile = original;
+        syncBuiltinESMExports();
+    }
+});

@@ -514,12 +514,16 @@ export class Workspace {
             return underWay;
         }
 
-        const pending = repoChangesIn(cwd, onlyHere).finally(() => {
-            if (this.#repoChangesUnderWay.get(key) === pending) {
+        let pending: Promise<RepoChanges | undefined> | undefined;
+
+        const release = () => {
+            if (pending !== undefined && this.#repoChangesUnderWay.get(key) === pending) {
                 this.#repoChangesUnderWay.delete(key);
             }
-        });
+        };
 
+        // Close coalescing before HEAD/status reads so later requests never join a stale snapshot.
+        pending = repoChangesIn(cwd, onlyHere, release).finally(release);
         this.#repoChangesUnderWay.set(key, pending);
 
         return pending;

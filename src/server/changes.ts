@@ -389,11 +389,13 @@ export type RepoChanges = {
 
 /**
  * The uncommitted changes of a folder's git repository without session-specific `piEdits` overlay, or undefined when
- * `cwd` is not inside a repository. Safe to share only across concurrent callers with the exact same `(cwd, onlyHere)`.
+ * `cwd` is not inside a repository. Safe to share only across callers admitted before `beforeSnapshot` runs, with the
+ * exact same `(cwd, onlyHere)`.
  */
 export async function repoChangesIn(
     cwd: string,
     onlyHere = false,
+    beforeSnapshot?: () => void,
 ): Promise<RepoChanges | undefined> {
     let root: string;
 
@@ -402,6 +404,8 @@ export async function repoChangesIn(
     } catch {
         return undefined;
     }
+
+    beforeSnapshot?.();
 
     const { head, branch } = await git(root, [
         "rev-parse",
