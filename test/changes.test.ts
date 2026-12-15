@@ -281,7 +281,6 @@ test("each look finds Pi's edits since the last one, in a fork too", async () =>
     assert.deepEqual(await byPi(fork), ["keep.txt", "notes/todo.md", "../outside.txt"]);
 });
 
-/** Count direct `execFile` launches during `fn` without touching real git execution. */
 async function countSpawns<T>(fn: () => Promise<T>): Promise<{ result: T; spawns: number }> {
     const original = childProcess.execFile;
     let spawns = 0;
@@ -396,7 +395,6 @@ test("untracked counts stay O(1) git processes and preserve Git semantics across
         }
     }
 
-    // Unborn repository (no HEAD commit): staged and untracked files both get counts in O(1) spawns.
     const unborn = join(root, "unborn");
 
     mkdirSync(unborn, { recursive: true });
@@ -415,7 +413,6 @@ test("untracked counts stay O(1) git processes and preserve Git semantics across
     assert.equal(unbornByPath.get("staged.txt")?.added, 2);
     assert.equal(unbornByPath.get("fresh.txt")?.added, 1);
 
-    // Linked git worktree: batched counting leaves the worktree's real index untouched.
     const worktree = join(root, "batched-wt");
 
     execFileSync("git", ["worktree", "add", "-q", "-b", "wt-test", worktree], { cwd: folder });
@@ -468,7 +465,6 @@ test("concurrent sessions in one folder coalesce repo git scans without crossing
     assert.equal(c2.files.find((file) => file.path === "public/keep.txt")?.byPi, false);
     assert.equal(c3.files.find((file) => file.path === "public/u-0.txt")?.added, 2);
 
-    // Concurrent owner (`onlyHere: false`) and scoped guest (`onlyHere: true`) never share scope.
     const guest = app.config.addUser("ScopedRace", "guest", [String(s2)]).user;
     const [ownerRes, guestRes] = await Promise.all([
         app.workspace.changes(s1, owner(app)),

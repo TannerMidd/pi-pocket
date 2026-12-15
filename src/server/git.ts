@@ -14,9 +14,7 @@ export type GitOptions = {
     /** Disable hooks and file-protocol handlers for read-only metadata inspection. */
     safeReadOnly?: boolean;
     signal?: AbortSignal;
-    /** Extra environment variables for this git invocation (e.g. a temporary `GIT_INDEX_FILE`). */
     env?: Record<string, string>;
-    /** Data written to git's stdin before closing it (e.g. NUL-separated pathspecs). */
     input?: string | Buffer;
 };
 

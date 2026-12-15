@@ -285,7 +285,6 @@ export function parseNumstat(output: string): Map<string, { added?: number; remo
     return counts;
 }
 
-/** File metadata from `lstat` (never following symlinks), or undefined when the path is gone. */
 async function statNoFollow(file: string): Promise<Stats | undefined> {
     try {
         return await lstat(file);
@@ -494,7 +493,6 @@ export async function repoChangesIn(
     };
 }
 
-/** Combine a repository's uncommitted changes (if any) with one session's Pi edit history. */
 export function attachPiEdits(
     snapshot: RepoChanges | undefined,
     cwd: string,
