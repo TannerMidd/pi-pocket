@@ -635,7 +635,6 @@ test(
         );
         assert.equal(state.berry.seen, true);
 
-        // Swap both in one Refresh: apple.txt reverts to its stored mark while berry.txt becomes stale.
         write("apple.txt", 1);
         write("berry.txt", 2);
         await tap('.dr-actions [aria-label="Refresh"]');
@@ -657,7 +656,6 @@ test(
             "newly stale file clears its tree checkmark even when totals stay equal",
         );
 
-        // Ordinary edit with automatic Changes reload (no Refresh): apple.txt grows to 2 lines.
         writeFileSync(join(cwd, "apple.txt"), "edition 1 of note\nsecond line\n");
         await say(app, id, "automatic update");
         await until(
