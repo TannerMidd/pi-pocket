@@ -26,6 +26,8 @@
 
 .navigation-trigger[aria-expanded="true"] {
     border-color: var(--accent-line);
+    background: var(--accent-soft);
+    color: var(--accent);
 }
 
 @container topbar (max-width: 477px) {
@@ -139,6 +141,49 @@
     flex: 1;
 }
 
+.sheet-host:is([data-navigation="sidebar"], [data-navigation="beside"])
+    .grouped-menu:not(:has(.sheet-back))
+    .sheet-head {
+    min-height: calc(46px + 12px * var(--space-y));
+    padding-block: calc(10px * var(--space-y));
+}
+
+.sheet-host:is([data-navigation="sidebar"], [data-navigation="beside"])
+    .grouped-menu:not(:has(.sheet-back))
+    .sheet-eyebrow {
+    display: none;
+}
+
+.sheet-host:is([data-navigation="sidebar"], [data-navigation="beside"])
+    .grouped-menu:not(:has(.sheet-back))
+    .sheet-head
+    h2 {
+    grid-row: 1 / 3;
+    font-size: 18px;
+    letter-spacing: -0.02em;
+}
+
+.sheet-host:is([data-navigation="sidebar"], [data-navigation="beside"]) .navigation-keys {
+    padding: calc(12px * var(--space-y)) var(--menu-pad);
+    border-top: 1px solid var(--hair);
+}
+
+/* Move the destination, not the viewport or its scroll position. The rail stays under the pointer. */
+.sidebar-clip > .sessions,
+.sheet-host:is([data-navigation="sidebar"], [data-navigation="beside"][data-swapped]):not(.leaving)
+    :is(.sheet-body, .sheet-head h2) {
+    animation: switch-view 240ms var(--ease-out);
+}
+
+.sidebar-clip > .sessions,
+.sheet-host[data-navigation="beside"][data-transition="back"] {
+    --switch-from: -12px;
+}
+
+.sheet-host[data-navigation="beside"][data-navigation-side="left"] {
+    --dock-travel: -12px;
+}
+
 /* A second side panel (Files, Peeks, an extension, or People) keeps its width. Navigation then floats over it. */
 @media (min-width: 1200px) {
     .layout > .sidebar {
@@ -160,6 +205,27 @@
     }
     .sheet-host[data-navigation="beside"] .sheet {
         box-shadow: none;
+    }
+    /* This is a window, not a dialog. Keep its frame still between menu pages. */
+    :root .layout > .sheet-host[data-navigation="beside"] :is(.overlay, .sheet) {
+        animation: none;
+        backdrop-filter: none;
+    }
+    :root:not([data-motion="reduced"]) .sheet-host[data-navigation="beside"] {
+        transition:
+            translate 280ms var(--ease-out),
+            opacity var(--t-fade) var(--ease-out);
+    }
+    :root .sheet-host[data-navigation="beside"].leaving {
+        translate: var(--dock-travel, 12px);
+        opacity: 0;
+        transition-duration: var(--t-out);
+    }
+    @starting-style {
+        :root:not([data-motion="reduced"]) .sheet-host[data-navigation="beside"] {
+            translate: var(--dock-travel, 12px);
+            opacity: 0.7;
+        }
     }
     :root[data-tiling="on"] .sheet-host[data-navigation="beside"] .sheet {
         border: var(--border) solid var(--line);

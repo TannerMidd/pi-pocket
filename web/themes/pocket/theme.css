@@ -1,8 +1,8 @@
 /*
- * Pocket: the app's own look, "C · Bold": near-black neutral planes that rise by tone, sharp corners, 1px hairlines, one
- * quiet tool well, an accent for "here" and the primary button (coral in Pocket neutral; blue stays for links and
- * focus), and the amber approval as the strongest state. Appearance → Duplicate makes a copy of this folder that is
- * yours to change: change a token below, or add rules for the parts of the app (`data-part`). The guide is
+ * Pocket: the app's own look: deep graphite ink planes that rise by tone, deliberate 12–16px curves on large surfaces,
+ * quiet tonal separation without hairline cages, one luminous warm coral accent on Pocket neutral (blue stays for links
+ * and keyboard focus), and the amber approval as the strongest state. Appearance → Duplicate makes a copy of this folder
+ * that is yours to change: change a token below, or add rules for the parts of the app (`data-part`). The guide is
  * docs/extensions/themes.md; every token and part is in docs/extensions/reference/theme-surface.md.
  *
  * The planes, the text, and the status colors are made from the colors in use (`--o-*`, Colors in Appearance), so this
@@ -18,22 +18,22 @@
 :root {
     /* Plane steps: how much black is mixed into the ground (`--bg`) for each plane under the conversation. */
     --step-rail: 52%;
-    --step-list: 28%;
-    --step-well: 10%;
-    --step-field: 38%;
+    --step-list: 26%;
+    --step-well: 22%;
+    --step-field: 36%;
     /* How much of the text color is mixed into the ground for each plane over it. */
-    --lift-card: 5%;
-    --lift-card-2: 9%;
-    --lift-raised: 15%;
-    --lift-sheet: 12%;
+    --lift-card: 5.5%;
+    --lift-card-2: 10.5%;
+    --lift-raised: 16%;
+    --lift-sheet: 13.5%;
     /*
      * How strong the text color is as quiet text (`--muted`, and `--faint` a step under it: both are 4.5:1 on the
      * ground), and as a glyph or an edge (`--glyph`: 3:1, never words).
      */
-    --mute: 80%;
-    --faint-pct: 50%;
+    --mute: 76%;
+    --faint-pct: 52%;
     /* The tint of broad state areas: diff lines and Priority's groups. */
-    --wash-pct: 5%;
+    --wash-pct: 5.5%;
 
     /* Planes: the rail and the list sit under the conversation, the well is sunk into it, cards and sheets rise over it. */
     --desk: color-mix(in oklab, var(--bg), black var(--step-rail));
@@ -46,45 +46,44 @@
     --sheet: color-mix(in oklab, var(--body) var(--lift-sheet), var(--bg));
     --row-on: var(--card-2);
     --hover: color-mix(in srgb, var(--body) 7%, transparent);
-    --pressed: color-mix(in srgb, var(--body) 16%, transparent);
-    --scrim: color-mix(in srgb, var(--desk) 62%, transparent);
+    --pressed: color-mix(in srgb, var(--body) 15%, transparent);
+    --scrim: color-mix(in srgb, var(--desk) 64%, transparent);
 
-    /* Lines: crisp 1px hairlines. */
-    --hair: color-mix(in srgb, var(--body) 9%, transparent);
-    --hair-2: color-mix(in srgb, var(--body) 16%, transparent);
-    --line: color-mix(in srgb, var(--body) 14%, var(--bg));
-    --line-strong: color-mix(in srgb, var(--body) 28%, var(--bg));
-    --edge: color-mix(in srgb, var(--body) 26%, transparent);
-    --lip: color-mix(in srgb, var(--text) 7%, transparent);
+    --hair: color-mix(in srgb, var(--body) 7%, transparent);
+    --hair-2: color-mix(in srgb, var(--body) 13%, transparent);
+    --line: color-mix(in srgb, var(--body) 11%, var(--bg));
+    --line-strong: color-mix(in srgb, var(--body) 22%, var(--bg));
+    --edge: color-mix(in srgb, var(--body) 20%, transparent);
+    --lip: color-mix(in srgb, white 6.5%, transparent);
 
     /* Text. Pi's answers are soft white (`--body`); pure `--text` is for headings, titles, and emphasis. */
     --reply: var(--body);
     --muted: color-mix(in oklab, var(--body) var(--mute), var(--bg));
-    --faint: color-mix(in oklab, var(--body) calc(var(--mute) - 4%), var(--bg));
+    --faint: color-mix(in oklab, var(--body) calc(var(--mute) - 6%), var(--bg));
     --glyph: color-mix(in oklab, var(--body) var(--faint-pct), var(--bg));
 
     /*
      * The accent is the hue (`--hue`) of what the app draws for "here", "selected", "working", and the primary button.
-     * The hue is the palette's own accent; Pocket neutral sets it to the brand coral (below). Links and the keyboard's
-     * focus ring keep the palette's accent (`--link`, `--focus-ring`), so with Pocket neutral they stay a muted blue.
-     * The state colors keep their meaning.
+     * The hue is the palette's own accent; Pocket neutral sets it to luminous warm coral (below). Links and the
+     * keyboard's focus ring keep the palette's accent (`--link`, `--focus-ring`), so with Pocket neutral they stay a
+     * calm slate blue. The state colors keep their meaning.
      */
     --hue: var(--o-accent);
     --link: var(--o-accent);
     --accent: var(--hue);
     --accent-fill: var(--hue);
     --accent-ink: var(--bg);
-    --accent-fill-hover: color-mix(in oklab, var(--accent-fill), var(--bg) 14%);
+    --accent-fill-hover: color-mix(in oklab, var(--accent-fill), white 12%);
     --accent-soft: color-mix(in srgb, var(--accent) 15%, transparent);
-    --accent-line: color-mix(in srgb, var(--accent) 55%, transparent);
+    --accent-line: color-mix(in srgb, var(--accent) 52%, transparent);
     --focus-ring: var(--link);
-    --focus-soft: color-mix(in srgb, var(--focus-ring) 15%, transparent);
+    --focus-soft: color-mix(in srgb, var(--focus-ring) 16%, transparent);
     --brand: var(--accent);
     --accent-2: var(--o-magenta);
-    --warn-soft: color-mix(in srgb, var(--warn) 11%, transparent);
-    --warn-line: color-mix(in srgb, var(--warn) 55%, transparent);
+    --warn-soft: color-mix(in srgb, var(--warn) 12%, transparent);
+    --warn-line: color-mix(in srgb, var(--warn) 52%, transparent);
     --err-soft: color-mix(in srgb, var(--err) 13%, transparent);
-    --err-line: color-mix(in srgb, var(--err) 55%, transparent);
+    --err-line: color-mix(in srgb, var(--err) 52%, transparent);
     --ok-soft: color-mix(in srgb, var(--ok) 13%, transparent);
     --wash-ok: color-mix(in srgb, var(--ok) var(--wash-pct), transparent);
     --wash-err: color-mix(in srgb, var(--err) var(--wash-pct), transparent);
@@ -92,32 +91,30 @@
     --need-edge: var(--warn);
     --fail-edge: var(--err);
 
-    /* Corners, sharp. */
-    --r-mark: 2px;
-    --r-tag: 3px;
-    --r-seg: 4px;
-    --r-row: 5px;
-    --r-control: 5px;
-    --r-card: 6px;
-    --r-window: 8px;
-    --r-sheet: 8px;
-    --r-float: 8px;
+    --r-mark: 3px;
+    --r-tag: 6px;
+    --r-seg: 7px;
+    --r-row: 9px;
+    --r-control: 10px;
+    --r-card: 12px;
+    --r-window: 14px;
+    --r-sheet: 16px;
+    --r-float: 16px;
     --radius: var(--r-control);
 
     /* Space and layout. */
-    --gap-out: 6px;
+    --gap-out: 8px;
     --edge-w: 3px;
     --edge-w-thin: 2px;
-    --leading: 1.55;
+    --leading: 1.56;
     --transcript-width: clamp(720px, 72%, 1000px);
     --composer-width: var(--transcript-width);
     --timeline-x: 22px;
     --step-mark-size: 20px;
 
-    /* Depth: a hairline does the work of a shadow. */
-    --sh: rgba(0, 0, 0, 0.7);
-    --shadow: inset 0 1px 0 var(--lip);
-    --pop: 0 0 0 1px var(--hair-2), inset 0 1px 0 var(--lip), 0 20px 40px -16px var(--sh);
+    --sh: rgba(0, 0, 0, 0.72);
+    --shadow: inset 0 1px 0 var(--lip), 0 10px 28px -18px var(--sh);
+    --pop: 0 0 0 1px var(--hair-2), inset 0 1px 0 var(--lip), 0 24px 48px -18px var(--sh);
     --window-border: var(--hair);
     --window-border-active: var(--hair-2);
     --window-ring: 0 0 0 2px var(--focus-soft);
@@ -132,68 +129,73 @@
         --hue-c: 1.15;
         --link: oklch(from var(--o-accent) var(--accent-l) calc(c * var(--accent-c)) h);
         --accent: oklch(from var(--hue) var(--hue-l) calc(c * var(--hue-c)) h);
-        --accent-fill: oklch(from var(--hue) 0.75 c h);
-        --accent-ink: oklch(from var(--hue) 0.22 0.02 h);
-        --warn: oklch(from var(--o-yellow) 0.83 calc(c * 1.15) h);
-        --err: oklch(from var(--o-red) 0.76 calc(c * 1.1) h);
+        --accent-fill: oklch(from var(--hue) 0.74 c h);
+        --accent-ink: oklch(from var(--hue) 0.2 0.02 h);
+        --warn: oklch(from var(--o-yellow) 0.83 calc(c * 1.12) h);
+        --err: oklch(from var(--o-red) 0.75 calc(c * 1.1) h);
         --ok: oklch(from var(--o-green) 0.8 calc(c * 1.05) h);
     }
 }
 
-/* Pocket neutral: the warm greys this look is drawn for. */
 :root[data-colors="pocket-neutral"] {
-    --step-rail: 70%;
-    --step-list: 30%;
-    --step-well: 22%;
-    --step-field: 45%;
-    --mute: 70%;
+    --step-rail: 48%;
+    --step-list: 24%;
+    --step-well: 26%;
+    --step-field: 36%;
+    --lift-card: 5.5%;
+    --lift-card-2: 10.5%;
+    --lift-raised: 16.5%;
+    --lift-sheet: 13.5%;
+    --mute: 68%;
     --hover: color-mix(in srgb, var(--body) 7%, transparent);
 }
 
 @supports (color: oklch(from red l c h)) {
     :root[data-colors="pocket-neutral"] {
-        --accent-l: 0.72;
-        --accent-c: 1;
+        --accent-l: 0.74;
+        --accent-c: 1.02;
         --hue-l: 0.74;
-        --hue-c: 1;
+        --hue-c: 1.06;
+        --accent-fill: oklch(from var(--hue) 0.72 calc(c * 1.04) h);
+        --accent-ink: #14161b;
     }
 }
 
 /*
- * Pocket neutral carries the brand coral (the π mark) as its hue. Its red is close to coral, so the failed color moves
- * toward crimson to stay apart from it. Its ink on the coral is a fixed dark, and its light mark has a fixed deep coral
- * where relative colors are missing. Any other palette keeps its own accent and its own red.
+ * Pocket neutral carries one luminous warm coral as its brand hue. Its red shifts toward crimson so failure states stay
+ * clearly distinct from the coral accent. Any other palette keeps its own accent and its own red.
  */
 :root[data-colors^="pocket-neutral"] {
-    --hue: #eb927b;
-    --accent-ink: #1f1c19;
+    --hue: #ff7a5c;
+    --accent-ink: #14161b;
 }
 
 @supports (color: oklch(from red l c h)) {
     :root[data-colors="pocket-neutral"] {
-        --err: oklch(from var(--o-red) 0.72 calc(c * 1.5) calc(h - 12));
+        --err: oklch(from var(--o-red) 0.71 calc(c * 1.25) calc(h - 14));
     }
 }
 
 /* Light colors (a palette with mode = "light"). */
 :root[data-mode="light"] {
-    --step-rail: 11%;
-    --step-list: 5%;
-    --step-well: 1.8%;
-    --step-field: 3.5%;
-    --lift-card: 4%;
-    --lift-card-2: 8%;
-    --lift-raised: 12%;
+    --step-rail: 10%;
+    --step-list: 4.5%;
+    --step-well: 2.5%;
+    --step-field: 3%;
+    --lift-card: 3.5%;
+    --lift-card-2: 7%;
+    --lift-raised: 11%;
     --lift-sheet: 0%;
-    --mute: 92%;
-    --faint-pct: 58%;
-    --wash-pct: 4%;
-    --row-on: color-mix(in oklab, var(--body) 15%, var(--bg));
-    --hover: color-mix(in srgb, var(--body) 7%, transparent);
-    --pressed: color-mix(in srgb, var(--body) 14%, transparent);
-    --lip: color-mix(in srgb, white 70%, transparent);
-    --sh: rgba(34, 38, 70, 0.2);
-    --scrim: color-mix(in srgb, var(--o-fg) 38%, transparent);
+    --mute: 88%;
+    --faint-pct: 56%;
+    --wash-pct: 4.5%;
+    --row-on: color-mix(in oklab, var(--body) 12%, var(--bg));
+    --hover: color-mix(in srgb, var(--body) 6%, transparent);
+    --pressed: color-mix(in srgb, var(--body) 12%, transparent);
+    --lip: color-mix(in srgb, white 75%, transparent);
+    --sh: rgba(16, 20, 32, 0.18);
+    --scrim: color-mix(in srgb, var(--o-fg) 36%, transparent);
+    --accent-fill-hover: color-mix(in oklab, var(--accent-fill), black 10%);
     --warn-soft: color-mix(in srgb, var(--warn) 12%, transparent);
     --warn: color-mix(in oklab, var(--o-yellow) 62%, var(--o-fg));
     --ok: color-mix(in oklab, var(--o-green) 78%, var(--o-fg));
@@ -203,9 +205,9 @@
 @supports (color: oklch(from red l c h)) {
     :root[data-mode="light"] {
         --accent-l: 0.49;
-        --accent-c: 1.3;
+        --accent-c: 1.25;
         --hue-l: 0.49;
-        --hue-c: 1.3;
+        --hue-c: 1.25;
         --warn: oklch(from var(--o-yellow) 0.48 calc(c * 1.1) h);
         --err: oklch(from var(--o-red) 0.5 calc(c * 1.1) h);
         --ok: oklch(from var(--o-green) 0.47 calc(c * 1.05) h);
@@ -214,30 +216,35 @@
 }
 
 :root[data-mode="light"][data-colors="pocket-neutral-light"] {
-    --step-rail: 5.5%;
-    --step-list: 2.8%;
-    --step-well: 1.6%;
+    --step-rail: 6%;
+    --step-list: 3%;
+    --step-well: 2.5%;
     --step-field: 0%;
-    --lift-card: 3%;
-    --lift-card-2: 6%;
-    --lift-raised: 10%;
-    --accent: #a44430;
+    --lift-card: 2.5%;
+    --lift-card-2: 5.5%;
+    --lift-raised: 9%;
+    --hue: #e05638;
+    --accent: #c9462b;
+    --accent-fill: #d94f34;
+    --accent-ink: #ffffff;
     --mute: 66%;
     --faint-pct: 56%;
-    --row-on: color-mix(in oklab, var(--body) 8%, var(--bg));
+    --row-on: color-mix(in oklab, var(--body) 7%, var(--bg));
     --hover: color-mix(in srgb, var(--body) 5%, transparent);
-    --pressed: color-mix(in srgb, var(--body) 11%, transparent);
-    --sh: rgba(0, 0, 0, 0.16);
+    --pressed: color-mix(in srgb, var(--body) 10%, transparent);
+    --sh: rgba(16, 20, 28, 0.14);
 }
 
 @supports (color: oklch(from red l c h)) {
     :root[data-mode="light"][data-colors="pocket-neutral-light"] {
-        --accent-l: 0.53;
-        --accent-c: 1;
-        --hue-l: 0.47;
-        --hue-c: 1.1;
+        --accent-l: 0.52;
+        --accent-c: 1.04;
+        --hue-l: 0.52;
+        --hue-c: 1.12;
         --accent: oklch(from var(--hue) var(--hue-l) calc(c * var(--hue-c)) h);
-        --err: oklch(from var(--o-red) 0.48 calc(c * 1.3) calc(h - 12));
+        --accent-fill: oklch(from var(--hue) 0.56 calc(c * 1.12) h);
+        --accent-ink: #ffffff;
+        --err: oklch(from var(--o-red) 0.48 calc(c * 1.25) calc(h - 14));
     }
 }
 
@@ -249,20 +256,43 @@
 
 /* ───────────────────────────── The rail and the session list ───────────────────────────── */
 
+@media (min-width: 960px) {
+    :root[data-tiling="on"] .layout {
+        --gap-out: 8px;
+        --window-border: color-mix(in srgb, var(--body) 6%, transparent);
+        --window-ring: 0 6px 24px -14px var(--sh);
+    }
+
+    :root[data-tiling="on"] .layout > .window {
+        border-radius: 16px;
+    }
+
+    :root[data-tiling="on"] .window:has(:focus-visible) {
+        --window-ring: 0 0 0 2px var(--focus-soft);
+    }
+}
+
 /* The rail is the darkest plane: its quiet text is measured against it. */
 .places-rail {
     --muted: color-mix(in oklab, var(--body) min(100%, var(--mute) + 8%), var(--desk));
-    background: var(--desk);
+    background: color-mix(in oklab, var(--panel) 36%, var(--desk));
     border-right: 0;
 }
 
-/* Only the side rail is spaced and sized here. The bar along the bottom of a phone keeps the app's own padding, which
-   clears a notch and the home bar, and its 44px buttons. */
 .places-rail.desktop-rail {
     --rail-gutter: 4px;
-    --rail-place-height: 52px;
-    gap: 8px;
-    padding-top: calc(env(safe-area-inset-top) + 10px);
+    --rail-place-height: 48px;
+    gap: calc(6px * var(--space-y));
+    padding-top: calc(env(safe-area-inset-top) + 5px);
+}
+
+/* A short folded rail needs room for the numbered sessions as well as Account. */
+@media (max-height: 520px) {
+    .places-rail.desktop-rail:has(.rail-tiles) {
+        --rail-place-height: 44px;
+        gap: 2px;
+        padding-block: calc(4px + env(safe-area-inset-top)) calc(4px + env(safe-area-inset-bottom));
+    }
 }
 
 /* Keep one pin reachable when the whole rail needs to scroll. */
@@ -275,16 +305,43 @@
     height: 44px;
     margin-bottom: 0;
     color: var(--brand);
+    font-size: 22px;
+}
+
+.rail-brand > span {
+    width: 31px;
+    height: 31px;
+    border-radius: 8px;
+    background: var(--accent-fill);
+    color: var(--accent-ink);
+    box-shadow: inset 0 1px 0 var(--lip);
+    font-weight: 700;
+}
+
+.rail-brand:is(:hover, :focus-visible) > span {
+    background: var(--accent-fill-hover);
 }
 
 .places-rail.desktop-rail .rail-place {
     min-height: var(--rail-place-height);
-    font-size: var(--text-xs, 0.72rem);
+    font-size: 11px;
+    gap: 2px;
+    border-radius: 7px;
+}
+
+.places-rail.desktop-rail .rail-place > .icon {
+    width: 19px;
+    height: 19px;
+}
+
+.places-rail .rail-place > .icon {
+    width: 22px;
+    height: 22px;
 }
 
 .places-rail .rail-place {
     gap: 3px;
-    border-radius: var(--r-card);
+    border-radius: 13px;
     font-weight: 500;
     transition:
         background-color var(--t-hover) var(--ease-out),
@@ -296,9 +353,64 @@
     transition: none;
 }
 
-/* The place you are in: its button lifts a plane and a 3px edge stands at the rail's edge. */
-.places-rail .rail-place.on {
-    background: var(--row-on);
+.places-rail .rail-edge {
+    background: color-mix(in oklab, var(--accent) 15%, var(--panel));
+    border-radius: 13px;
+}
+
+.desktop-rail .rail-edge {
+    left: var(--rail-gutter);
+    width: calc(100% - 2 * var(--rail-gutter));
+    height: var(--place-length);
+    border-radius: 7px;
+}
+
+.places-rail > .rail-place.on {
+    background: transparent;
+    color: var(--text);
+}
+
+@media (max-width: 959px) {
+    .places-rail.mobile-rail {
+        --bar-pad: 5px;
+        --bar-bottom: max(var(--bar-pad), env(safe-area-inset-bottom));
+        padding: var(--bar-pad) calc(6px + var(--inset-r)) var(--bar-bottom)
+            calc(6px + var(--inset-l));
+        gap: 2px;
+        background: var(--panel);
+        border-top: none;
+    }
+
+    .mobile-rail .rail-edge {
+        top: var(--bar-pad);
+        bottom: var(--bar-bottom);
+        height: auto;
+        width: var(--place-length);
+    }
+}
+
+@media (max-width: 959px) and (min-height: 501px) {
+    .places-rail.mobile-rail {
+        --bar-bottom: var(--bar-pad);
+        margin: 6px 9px max(8px, env(safe-area-inset-bottom));
+        width: calc(100% - 18px);
+        background: var(--card-2);
+        border-radius: 19px;
+        box-shadow:
+            inset 0 1px var(--lip),
+            0 4px 18px -10px var(--sh);
+    }
+
+    .mobile-rail .rail-edge {
+        background: color-mix(in oklab, var(--accent) 22%, var(--panel));
+    }
+
+    .mobile-rail .rail-place {
+        min-height: 48px;
+    }
+}
+
+.places-rail .rail-place.on > .icon {
     color: var(--accent);
 }
 
@@ -329,7 +441,6 @@
     padding-inline: 1px;
 }
 
-/* Keep the usual end inset when it fits. In narrow cells, use the space beside the 19px icon. */
 .mobile-rail .rail-count {
     left: calc(50% + 10px);
     width: max-content;
@@ -354,30 +465,79 @@
     color: var(--bg);
 }
 
-/* The list: a plane of its own. */
+.sidebar .sessions {
+    padding-top: calc(env(safe-area-inset-top) + 10px);
+    padding-inline: 8px;
+}
+
 .sessions-head {
-    height: 36px;
+    height: 34px;
     gap: 8px;
-    padding-left: 8px;
+    padding-left: 4px;
+}
+
+.sessions-summary {
+    min-width: 0;
 }
 
 .sessions-name {
-    font-size: var(--text-3xl, 19.2px);
+    font-size: var(--text-3xl, 19px);
     font-weight: 700;
-    letter-spacing: -0.01em;
-    line-height: 1.35;
+    letter-spacing: -0.035em;
+    line-height: 1.2;
 }
 
 .sessions-count:not(.offline) {
+    color: var(--body);
+    font: 550 12px/1.4 var(--sans);
+    font-variant-numeric: tabular-nums;
+}
+
+@container sessions (min-width: 260px) {
+    .sessions-count:not(.offline):not(:empty) {
+        min-width: 19px;
+        padding: 1px 5px;
+        text-align: center;
+        background: var(--hover);
+        border-radius: 5px;
+    }
+
+    .sessions-summary {
+        display: flex;
+        align-items: center;
+        gap: 9px;
+        flex: 1;
+    }
+}
+
+.sessions-empty.first-session {
+    align-items: center;
+    text-align: center;
+    padding-top: clamp(20px, 15vh, 132px);
     color: var(--muted);
+    font-size: 14px;
+}
+
+.first-session strong {
+    font-size: 18px;
+    letter-spacing: -0.02em;
+    color: var(--text);
+}
+
+.first-session p {
+    max-width: 26ch;
+    text-wrap: balance;
+    line-height: 1.5;
+    margin-bottom: 8px;
 }
 
 .new-button {
     height: 32px;
-    padding: 0 12px 0 10px;
-    border-radius: var(--r-control);
-    font-size: 13.5px;
-    font-weight: 600;
+    padding: 0 10px 0 8px;
+    border-radius: 7px;
+    font-size: 13px;
+    font-weight: 650;
+    box-shadow: inset 0 1px 0 var(--lip);
 }
 
 @media (hover: hover) {
@@ -395,7 +555,19 @@
 }
 
 .sessions .search {
-    margin-top: 12px;
+    margin-top: 9px;
+    background: color-mix(in oklab, var(--card-2) 72%, var(--panel));
+    border-radius: 7px;
+    box-shadow: inset 0 1px var(--lip);
+}
+
+:root[data-mode="light"] .sessions .search {
+    background: var(--field);
+    box-shadow: inset 0 0 0 1px var(--hair-2);
+}
+
+.sidebar .sessions .search {
+    padding-left: 9px;
 }
 
 @media (hover: hover) {
@@ -418,23 +590,77 @@
 }
 
 .sessions .search-keys {
-    border-color: var(--hair-2);
-    color: var(--muted);
+    border-color: transparent;
+    background: var(--panel);
+    color: var(--body);
+    border-radius: 6px;
 }
 
 .session-tabs {
-    margin-top: 10px;
-    padding: 3px;
+    margin-top: 8px;
+    padding: 2px;
+    border-radius: 7px;
+    background: var(--field);
+}
+
+.session-tabs .slide-x {
+    border-radius: 5px;
+    background: var(--raised);
+    box-shadow:
+        inset 0 1px 0 var(--lip),
+        0 2px 5px -3px var(--sh);
+}
+
+:root[data-mode="light"] .session-tabs {
+    background: var(--card-2);
+}
+
+:root[data-mode="light"] .session-tabs .slide-x {
     background: var(--field);
 }
 
 .session-tabs button {
+    border-radius: 5px;
     font-size: 13px;
     font-weight: 500;
 }
 
 .session-tabs button.on {
-    font-weight: 500;
+    color: var(--text);
+    font-weight: 600;
+}
+
+@media (max-width: 959px) and (min-height: 501px) {
+    .home-list .sessions-head {
+        padding-left: 5px;
+        height: 40px;
+    }
+    .home-list .sessions-name {
+        font-size: 26px;
+    }
+    .home-list .new-button {
+        height: 44px;
+        padding-inline: 12px;
+        font-size: 14px;
+    }
+    .home-list .sessions .search {
+        height: 44px;
+        margin-top: 14px;
+        padding-left: 13px;
+    }
+    .home-list .search > .icon {
+        width: 17px;
+        height: 17px;
+    }
+    .home-list .session-tabs button {
+        height: 40px;
+        font-size: 14px;
+    }
+
+    .home-list .session-time {
+        font: 450 12px/1.3 var(--sans);
+        font-variant-numeric: tabular-nums;
+    }
 }
 
 .slide-x {
@@ -451,11 +677,35 @@
     line-height: 1;
 }
 
-/* Find any session, Needs attention, Pinned & working: calm rows, 36px on a desktop. */
+@container sessions (min-width: 240px) {
+    .family-routes.index-shortcuts {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: space-between;
+    }
+    .index-shortcuts .family-index-link {
+        padding: 0 3px;
+        width: auto;
+        gap: 4px;
+        font-size: 12px;
+        font-weight: 500;
+    }
+    .index-shortcuts .family-index-link[data-family-open="attention"] {
+        color: var(--warn);
+    }
+    .index-shortcuts .family-index-link .icon:last-child {
+        display: none;
+    }
+}
+
+@container sessions (min-width: 240px) and (max-width: 329px) {
+    .index-shortcuts .family-index-link .icon:first-child {
+        display: none;
+    }
+}
+
 .family-routes {
-    margin: 8px 0 0;
-    padding-bottom: 4px;
-    border-bottom: 0;
+    margin: 0;
 }
 
 .family-index-link {
@@ -476,39 +726,46 @@
     .family-index-link {
         min-height: 36px;
     }
+
+    .sidebar .index-shortcuts .family-index-link {
+        min-height: 30px;
+    }
+
+    .sidebar .group-head {
+        min-height: 32px;
+        padding: 8px 6px 4px;
+    }
 }
 
-/* Group heads: air above, a quiet label, lined up with the state marks. Priority's are mono capitals. */
 .group-head {
-    padding: 15px 14px 8px;
+    padding: 12px 8px 6px;
     min-height: 44px;
-    font-size: 12px;
-    font-weight: 500;
+    gap: 7px;
+    font-size: 13px;
+    font-weight: 650;
     color: var(--muted);
 }
 
-.group-name,
-.group-count {
-    color: var(--muted);
+.group-name {
+    color: var(--body);
+}
+
+.session-group:not([data-key^="dir:"]) .group-name {
+    text-transform: uppercase;
+    font-size: 11px;
+    letter-spacing: 0.095em;
 }
 
 .group-count {
-    font-size: 12px;
+    padding: 0;
+    background: none;
+    font: 400 12px/1.4 var(--sans);
     font-variant-numeric: tabular-nums;
 }
 
-.session-group[data-group] .group-head,
-.group-bar .group-head {
-    font-family: var(--mono);
-    font-size: var(--label-size, 10.5px);
-    font-weight: 600;
-    letter-spacing: 0.06em;
-    text-transform: uppercase;
-}
-
-.session-group[data-group] .group-head .group-count {
-    font-size: 10.5px;
-    font-weight: 400;
+.group-head .icon {
+    width: 14px;
+    height: 14px;
 }
 
 .group-head.attn .group-name {
@@ -522,7 +779,6 @@
     }
 }
 
-/* A session's line: one line at 36px on a desktop (less when the density is tighter), a thumb's size on a touch screen. */
 .session-row {
     padding-block: 0;
 }
@@ -534,21 +790,22 @@
 }
 
 .session {
-    grid-template-columns: 10px minmax(0, 1fr) auto;
-    gap: 0 8px;
-    padding-left: 14px;
-    border-radius: var(--r-row);
+    grid-template-columns: 14px minmax(0, 1fr) auto;
+    gap: 0 7px;
+    padding-left: 7px;
+    border-radius: 6px;
+    transition-property: background-color, border-color;
 }
 
 .session-mark {
-    width: 10px;
-    height: 10px;
+    width: 14px;
+    height: 14px;
 }
 
 .session-title {
     font-size: 13.5px;
-    font-weight: 400;
-    color: var(--text);
+    font-weight: 500;
+    color: var(--body);
 }
 
 @media (pointer: fine) {
@@ -576,29 +833,69 @@
     }
 }
 
+/* Show the working folder without pushing the title behind a path. Keep the height
+   stable when a status or a hover action replaces the time. */
+@media (min-height: 501px) {
+    @container sessions (min-width: 240px) {
+        :root[data-density="comfortable"]
+            .sessions:not(.family-explorer)
+            .session-row:not(.with-chips, .needs-you, .lead-row) {
+            --row-line: 48px;
+            contain-intrinsic-size: auto var(--row-line);
+
+            & > .session {
+                height: var(--row-line);
+            }
+
+            & .session-title[data-project] {
+                display: grid;
+                grid-template-columns: auto minmax(0, 1fr);
+                row-gap: 3px;
+                letter-spacing: -0.01em;
+                white-space: nowrap;
+                line-height: 1.25;
+            }
+
+            & .session-title[data-project] .session-name {
+                grid-area: 1 / 1 / 2 / -1;
+            }
+
+            & .session-title[data-project] .session-draft {
+                grid-area: 2 / 1;
+                font-weight: 600;
+            }
+
+            & .session-title[data-project] .session-draft:not(:empty)::after {
+                content: "·" / "";
+                color: var(--muted);
+                margin-left: 7px;
+            }
+
+            & .session-title[data-project]::after {
+                content: attr(data-project) / "";
+                grid-area: 2 / 2;
+                color: var(--muted);
+                font: 450 12px/1.3 var(--sans);
+                letter-spacing: normal;
+                overflow: hidden;
+                text-overflow: ellipsis;
+            }
+        }
+    }
+}
+
 .session-row.active .session {
-    background: var(--row-on);
+    --muted: color-mix(in oklab, var(--body) min(100%, var(--mute) + 12%), var(--panel));
+    background: color-mix(in oklab, var(--accent) 13%, var(--panel));
 }
 
-.session-row.active::before {
-    content: "";
-    position: absolute;
-    left: 0;
-    top: 8px;
-    bottom: 8px;
-    width: var(--edge-w);
-    border-radius: 0 var(--r-mark) var(--r-mark) 0;
-    background: var(--accent);
-    z-index: 1;
-}
-
-.session-row.active .session-title {
-    font-weight: 400;
+.session-row.active .session-draft:not(:empty) {
+    color: color-mix(in oklab, var(--accent) 72%, var(--text));
 }
 
 .session-row.selected .session {
     background: var(--row-on);
-    border-color: var(--hair-2);
+    border-color: var(--edge);
 }
 
 .session-row.marked-unread .session-title,
@@ -607,7 +904,13 @@
 .session-row.needs-you .session-title,
 .session-row[data-state="waiting"] .session-title,
 .session-row[data-state="failed"] .session-title {
-    font-weight: 500;
+    color: var(--text);
+    font-weight: 600;
+}
+
+.session-row.active .session-title {
+    color: var(--text);
+    font-weight: 650;
 }
 
 /* The state mark: 10px, the shapes the app draws, the state's own color, and quiet when read. */
@@ -618,12 +921,25 @@
 }
 
 .state-mark.fresh {
-    color: var(--text);
+    color: var(--accent);
 }
 
 .state-mark.seen {
     color: var(--glyph);
     opacity: 1;
+}
+
+.session-mark .state-mark.seen:not(.failed) {
+    width: 15px;
+    height: 15px;
+    border-radius: 0;
+    box-shadow: none;
+    background: currentColor;
+    mask: url("conversation.svg") center / contain no-repeat;
+}
+
+.session-row.active .session-mark .state-mark.seen:not(.failed) {
+    color: var(--accent);
 }
 
 .state-mark.working {
@@ -663,6 +979,18 @@
     color: var(--err);
 }
 
+/* The quadrant or command count carries Working. The mark retains the accessible label.
+ * Selection replaces the mark, so keep the word then. */
+.session-row:not(.selected) .session-status.indicated {
+    display: none;
+}
+
+/* Reserve the same title space at rest and at work. */
+.session-row:not(.selected)
+    .session-side:not(:has(.session-status:not(.indicated), .session-limit)) {
+    width: auto;
+}
+
 /* What is on a row's right: one quiet item. */
 .session-side {
     gap: 6px;
@@ -687,8 +1015,17 @@
 }
 
 @media (pointer: coarse) {
+    .sessions:not(.family-explorer) .session-row {
+        --row-line: 44px;
+    }
+
+    .sessions .search {
+        min-height: 44px;
+    }
+
     :root[data-density="comfortable"] .session-row:not(.lead-row) .session-title {
-        font-weight: 500;
+        font-size: 14.5px;
+        letter-spacing: -0.01em;
     }
 }
 
@@ -719,21 +1056,25 @@
 
 .session-fork,
 .session-background {
-    padding-inline: 4px;
+    background: none;
+    padding-inline: 2px;
+    gap: 4px;
+    color: var(--body);
+}
+
+.session-side :is(.session-fork, .session-background) .icon {
+    width: 13px;
+    height: 13px;
 }
 
 .session-fork {
-    border-radius: var(--r-tag);
-    background: var(--hover);
-    color: var(--text);
+    color: var(--accent);
 }
 
 .session-fork.failed {
-    background: var(--err-soft);
     color: var(--err);
 }
 
-.session-background,
 .session-limit {
     border-radius: var(--r-tag);
 }
@@ -823,116 +1164,47 @@
     border-radius: var(--r-row);
 }
 
+.sidebar .session:focus-visible {
+    outline-offset: -2px;
+}
+
+.sidebar .session-tabs button {
+    min-height: 29px;
+    font-size: 12.5px;
+}
+
+.sidebar .session-time {
+    font: 400 12px/1.25 var(--sans);
+    font-variant-numeric: tabular-nums;
+}
+
+@container sessions (min-width: 336px) {
+    .sidebar .session-title {
+        font-size: 14px;
+    }
+
+    .sidebar .session-time {
+        min-width: 26px;
+    }
+}
+
 @media (min-width: 960px) and (pointer: fine) and (hover: hover) {
-    .places-rail.desktop-rail {
-        box-shadow: inset -1px 0 var(--hair);
-    }
-
-    .desktop-rail .rail-brand {
-        font-size: 26px;
-    }
-
-    .places-rail.desktop-rail .rail-place {
-        gap: 4px;
-        font-size: 11px;
-    }
-
     .desktop-rail .rail-count {
         top: 2px;
         right: 0;
         font-size: 10px;
     }
 
-    .desktop-rail .rail-place.on,
-    .sidebar .session-row.active .session {
-        background: var(--accent-soft);
-        color: var(--text);
-    }
-
-    .desktop-rail .rail-place.on:hover,
-    .sidebar .session-row.active > .session:hover {
+    .desktop-rail .rail-place.on:hover {
         box-shadow: inset 0 0 0 1px var(--accent-line);
     }
 
-    .sidebar .session-row.active .session {
-        --muted: color-mix(in oklab, var(--body) min(100%, var(--mute) + 10%), var(--panel));
-    }
-
-    .sidebar .session-row.selected .session {
-        background: var(--row-on);
-        border-color: var(--edge);
-    }
-
-    .sidebar .session:focus-visible {
-        outline-offset: -2px;
-    }
-
-    .sidebar .session-tabs {
-        padding: 0;
-        background: none;
-        border-radius: 0;
-        border-bottom: 1px solid var(--hair-2);
-    }
-
-    .sidebar .session-tabs .slide-x {
-        top: auto;
-        bottom: -1px;
-        height: 2px;
-        border-radius: 0;
-        background: var(--accent);
-        box-shadow: none;
-    }
-
-    .sidebar .session-tabs button {
-        height: 31px;
+    .sidebar .session-row.active > .session:hover {
+        background: color-mix(in oklab, var(--accent) 15%, var(--panel));
     }
 
     .sidebar .session-tabs button:hover {
         background: var(--hover);
-    }
-
-    .sidebar .group-head {
-        gap: 7px;
-        font-weight: 600;
-    }
-
-    .sidebar .group-head .icon {
-        width: 12px;
-        height: 12px;
-    }
-
-    .sidebar .group-count {
-        padding: 0;
-        background: none;
-        font-family: var(--sans);
-        font-weight: 400;
-    }
-
-    .sidebar .session-time {
-        font: 400 11.5px/1.25 var(--sans);
-        font-variant-numeric: tabular-nums;
-    }
-
-    @container sessions (min-width: 336px) {
-        .sidebar .sessions-head {
-            padding-inline-start: 14px;
-        }
-
-        .sidebar .sessions-name {
-            font-size: 18px;
-        }
-
-        .sidebar .session-title {
-            font-size: 14px;
-        }
-
-        .sidebar .session-row.active .session-title {
-            font-weight: 600;
-        }
-
-        .sidebar .session-time {
-            min-width: 26px;
-        }
     }
 
     .sidebar .session-quick {
@@ -961,47 +1233,361 @@
             margin-inline-start: 13px;
         }
     }
+}
 
-    @container topbar (min-width: 700px) {
-        .topbar .navigation-trigger {
-            min-height: 36px;
-        }
+/* ───────────────────────────── Chat top bar and file controls ───────────────────────────── */
 
-        .topbar .title {
-            flex-flow: row wrap;
-            align-content: center;
-            align-items: center;
-            gap: 1px 28px;
-            min-height: calc(42px + 8px * var(--space-y));
-        }
+.topbar {
+    background: color-mix(in oklab, var(--card) 64%, var(--bg));
+    border-bottom-color: transparent;
+    box-shadow:
+        inset 0 -1px 0 color-mix(in srgb, var(--body) 6%, transparent),
+        0 10px 26px -22px var(--sh);
+    gap: 6px;
+}
 
-        .topbar .title:has(.title-sub:not(:empty)) {
-            column-rule: 1px solid var(--hair-2);
-        }
+:root[data-mode="light"] .topbar {
+    background: color-mix(in oklab, var(--o-bg-light, var(--raised)) 84%, var(--bg));
+    box-shadow:
+        inset 0 -1px 0 var(--hair),
+        0 8px 20px -18px var(--sh);
+}
 
-        .title-main,
-        .title-sub {
-            flex: 0 0 100%;
-            max-width: 100%;
+.topbar > :last-child {
+    margin-right: 12px;
+}
+
+.topbar .title {
+    border-radius: var(--r-card);
+    padding: calc(5px * var(--space-y)) 10px;
+}
+
+.topbar .title-main {
+    font-weight: 650;
+    letter-spacing: -0.025em;
+    color: var(--text);
+}
+
+.topbar .title-sub {
+    color: var(--muted);
+}
+
+.topbar .title-folder {
+    font-weight: 500;
+    color: var(--body);
+}
+
+.topbar .changes-button {
+    gap: 7px;
+    height: 32px;
+    padding: 0 12px;
+    border-color: transparent;
+    border-radius: var(--r-pill);
+    background: color-mix(in oklab, var(--accent) 11%, var(--card-2));
+    box-shadow:
+        inset 0 1px 0 var(--lip),
+        inset 0 0 0 1px color-mix(in srgb, var(--accent) 22%, transparent);
+    color: var(--text);
+    font-weight: 550;
+    letter-spacing: -0.005em;
+    transition:
+        background-color var(--t-hover) var(--ease-out),
+        box-shadow var(--t-hover) var(--ease-out),
+        transform 140ms var(--ease-out);
+}
+
+.topbar .changes-button .changes-dot {
+    display: block;
+    order: -2;
+    flex: none;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--accent);
+}
+
+@media (hover: hover) {
+    .topbar .changes-button:hover:where(:not([data-touch-hover])) {
+        border-color: transparent;
+        background: color-mix(in oklab, var(--accent) 18%, var(--card-2));
+        box-shadow:
+            inset 0 1px 0 var(--lip),
+            inset 0 0 0 1px color-mix(in srgb, var(--accent) 34%, transparent);
+    }
+}
+
+:root:not([data-motion="reduced"]) .topbar .changes-button:active {
+    transform: scale(0.96);
+}
+
+@media (max-width: 959px) {
+    .topbar {
+        min-height: calc(52px + 8px * var(--space-y) + env(safe-area-inset-top));
+        gap: 4px;
+    }
+
+    .topbar > :first-child {
+        margin-left: 6px;
+    }
+
+    .topbar > :last-child {
+        margin-right: 8px;
+    }
+
+    .topbar > .topbar-back {
+        border-radius: var(--r-pill);
+        background: color-mix(in oklab, var(--card-2) 66%, transparent);
+        box-shadow: inset 0 1px 0 var(--lip);
+        transition:
+            background-color var(--t-hover) var(--ease-out),
+            transform 140ms var(--ease-out);
+    }
+
+    :root:not([data-motion="reduced"]) .topbar > .topbar-back:active {
+        transform: scale(0.93);
+    }
+
+    .topbar > .title {
+        margin-left: 0;
+        padding-inline: 6px;
+    }
+
+    .topbar .changes-button {
+        flex-wrap: nowrap;
+        white-space: nowrap;
+        gap: 6px;
+        height: 32px;
+        min-height: 32px;
+        padding: 0 11px;
+        margin-right: 2px;
+        font-size: 12px;
+    }
+
+    /* Move the 2px gap from the padded title to the count. Keep both hit areas. */
+    .topbar .jump:has(+ .changes-button) {
+        margin-inline: -2px 2px;
+        background-clip: padding-box;
+    }
+}
+
+.topbar .navigation-trigger {
+    border: 0;
+    border-radius: var(--r-pill);
+    background: color-mix(in oklab, var(--card-2) 86%, transparent);
+    box-shadow: inset 0 1px 0 var(--lip);
+    color: var(--text);
+    font-weight: 550;
+    padding: 0 14px 0 11px;
+    transition:
+        background-color var(--t-hover) var(--ease-out),
+        color var(--t-hover) var(--ease-out),
+        box-shadow var(--t-hover) var(--ease-out),
+        transform 140ms var(--ease-out);
+}
+
+.topbar .navigation-trigger[aria-expanded="false"] {
+    color: var(--text);
+}
+
+.topbar .navigation-trigger[aria-expanded="true"] {
+    border-color: transparent;
+    background: var(--accent-soft);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 36%, transparent);
+    color: var(--accent);
+}
+
+.topbar .navigation-trigger > .icon {
+    width: 18px;
+    height: 18px;
+    stroke-width: 2.6;
+}
+
+@media (hover: hover) {
+    .topbar .navigation-trigger:hover:where(:not([aria-expanded="true"], [data-touch-hover])) {
+        background: var(--raised);
+    }
+}
+
+:root:not([data-motion="reduced"]) .topbar .navigation-trigger:active {
+    transform: scale(0.95);
+}
+
+@container topbar (max-width: 477px) {
+    .topbar .navigation-trigger {
+        width: 44px;
+        min-height: 44px;
+        padding: 0;
+        border-radius: var(--r-pill);
+        background: color-mix(in oklab, var(--card-2) 66%, transparent);
+        box-shadow: inset 0 1px 0 var(--lip);
+    }
+}
+
+@media (min-width: 960px) and (not (pointer: coarse)) {
+    .topbar {
+        min-height: calc(54px + 8px * var(--space-y) + env(safe-area-inset-top));
+    }
+
+    .topbar .navigation-trigger {
+        min-height: 34px;
+        height: 34px;
+        margin-inline-start: 8px;
+    }
+}
+
+@container topbar (min-width: 700px) {
+    .topbar .top-toggle {
+        width: 34px;
+        height: 34px;
+        border-radius: var(--r-control);
+        background: color-mix(in oklab, var(--card-2) 78%, transparent);
+        box-shadow: inset 0 1px 0 var(--lip);
+        transition:
+            background-color var(--t-hover) var(--ease-out),
+            color var(--t-hover) var(--ease-out),
+            box-shadow var(--t-hover) var(--ease-out),
+            transform 140ms var(--ease-out);
+    }
+
+    .topbar .top-toggle:not(.on) {
+        color: var(--body);
+    }
+
+    .topbar .top-toggle.on {
+        background: var(--accent-soft);
+        color: var(--accent);
+        box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 34%, transparent);
+    }
+
+    @media (hover: hover) {
+        .topbar .top-toggle:not(.on):hover:where(:not([data-touch-hover])) {
+            background: var(--raised);
+            color: var(--text);
         }
     }
 
-    @container session-title (min-width: 760px) {
-        .topbar .title-main,
-        .topbar .title-sub {
-            flex-basis: auto;
-        }
+    :root:not([data-motion="reduced"]) .topbar .top-toggle:active {
+        transform: scale(0.94);
+    }
 
-        .topbar .title-main {
-            font-size: clamp(16px, 2cqi, 17px);
-            line-height: 21px;
-        }
+    .topbar .top-toggle .icon {
+        width: 18px;
+        height: 18px;
+    }
 
-        .title-sub > span.title-folder {
-            font-size: 14px;
-            font-weight: 500;
-            color: var(--body);
-        }
+    .topbar .changes-button {
+        height: 34px;
+        margin-inline-end: 8px;
+        font-size: 13px;
+    }
+
+    .topbar .title {
+        flex-flow: row wrap;
+        align-content: center;
+        align-items: center;
+        gap: 2px 12px;
+        min-height: calc(42px + 6px * var(--space-y));
+        margin-left: 14px;
+        column-rule: none;
+    }
+
+    .title-main,
+    .title-sub {
+        flex: 0 0 100%;
+        max-width: 100%;
+    }
+}
+
+@container session-title (min-width: 165px) {
+    .topbar .title-main {
+        font-size: 16px;
+        line-height: 20px;
+    }
+
+    .title-sub > .folder-mark {
+        width: 12px;
+        height: 10px;
+        border-radius: 2px;
+        clip-path: polygon(0 0, 36% 0, 53% 18%, 100% 18%, 100% 100%, 0 100%);
+    }
+}
+
+@container session-title (min-width: 500px) {
+    .topbar .title-main,
+    .topbar .title-sub {
+        flex-basis: auto;
+    }
+
+    .topbar .title-main {
+        font-size: 18px;
+        line-height: 22px;
+    }
+
+    .topbar .title-sub {
+        padding: 4px 11px 4px 9px;
+        border-radius: var(--r-pill);
+        background: color-mix(in oklab, var(--card-2) 82%, transparent);
+        box-shadow: inset 0 1px 0 var(--lip);
+        font-size: 12.5px;
+        line-height: 18px;
+        color: var(--body);
+    }
+
+    .title-sub > .folder-mark {
+        width: 13px;
+        height: 11px;
+    }
+}
+
+@media (forced-colors: active) {
+    .topbar {
+        border-bottom-color: CanvasText;
+        box-shadow: none;
+    }
+
+    .topbar .changes-button,
+    .topbar .top-toggle,
+    .topbar .navigation-trigger,
+    .topbar > .topbar-back {
+        border: 1px solid ButtonText;
+        box-shadow: none;
+    }
+
+    .topbar .changes-button .changes-dot {
+        forced-color-adjust: none;
+        background: Highlight;
+    }
+
+    .topbar .top-toggle.on,
+    .topbar .navigation-trigger[aria-expanded="true"] {
+        border-color: Highlight;
+        background: Highlight;
+        color: HighlightText;
+        forced-color-adjust: none;
+    }
+}
+
+@media (forced-colors: active) {
+    .sessions .search:has(input:focus) {
+        outline: 2px solid Highlight;
+    }
+
+    .session-row.active .session {
+        border-color: Highlight;
+    }
+
+    .rail-edge,
+    .places-rail .rail-pinned.on::before,
+    .session-tabs .slide-x {
+        forced-color-adjust: none;
+        background: Highlight;
+    }
+
+    .session-row .session-mark .state-mark,
+    .session-row.active .session-mark .state-mark.seen:not(.failed),
+    .places-rail .rail-place.on > .icon {
+        forced-color-adjust: none;
+        color: ButtonText;
     }
 }
 
@@ -1035,7 +1621,67 @@ a.list-item {
 }
 
 .reply {
+    --byline: 22px;
     color: var(--reply);
+}
+
+.reply > .md {
+    font-size: 1.1em;
+    letter-spacing: -0.008em;
+}
+
+:is(.reply > .md, .reply > .md > .md-part) > :is(p, h1, h2, h3, h4, ul, ol, blockquote) {
+    margin-inline-start: var(--byline);
+}
+
+/* Only the first text block, never another mark as streaming adds blocks. */
+:is(.reply > .md:first-child, .reply > .md:first-child > .md-part:first-child)
+    > :is(p, h1, h2, h3, h4, ul, ol):first-child {
+    position: relative;
+
+    &::before {
+        content: "π" / "";
+        position: absolute;
+        inset-inline-start: calc(-1 * var(--byline));
+        top: 0;
+        font:
+            600 22px / 1.05 Georgia,
+            "Times New Roman",
+            serif;
+        color: var(--accent);
+        pointer-events: none;
+        user-select: none;
+    }
+}
+
+.reply > .md li::marker {
+    color: color-mix(in oklab, var(--accent) 78%, var(--body));
+}
+
+.reply .answer-actions {
+    padding-inline-start: var(--byline);
+}
+
+.reply .answer-actions > time {
+    color: var(--muted);
+    padding-inline-end: 12px;
+    border-inline-end: 1px solid var(--hair-2);
+}
+
+@container (width < 480px) {
+    .reply {
+        --byline: 20px;
+    }
+    .reply > .md {
+        font-size: 1.067em;
+    }
+    .reply .answer-actions {
+        padding-inline-start: 0;
+    }
+    .reply .answer-actions > time {
+        padding-inline-end: 0;
+        border: 0;
+    }
 }
 
 .md strong,
@@ -1052,15 +1698,41 @@ a.list-item {
     color: var(--text);
 }
 
+/* Only human turns take the right edge. Reports and linked sessions keep the full measure. */
 .user-row > .prompt {
-    padding-block: calc(8px * var(--space-y));
-    border-radius: var(--r-window);
-    border-color: transparent;
-    background: var(--card-2);
+    width: fit-content;
+    max-width: min(84%, 52em);
+    margin-inline-start: auto;
+    gap: calc(6px * var(--space-y));
+    padding: calc(11px * var(--space-y)) calc(17px * var(--space-x)) calc(13px * var(--space-y));
+    border: none;
+    border-radius: 17px 17px 5px 17px;
+    background: color-mix(in oklab, var(--accent) 18%, var(--card));
+    box-shadow: inset 0 1px 0 var(--lip);
+}
+
+.user-row > .prompt:not(.single-line) {
+    max-width: 94%;
+}
+
+@media (hover: hover) {
+    .user-row > .prompt.tappable:hover {
+        background: color-mix(in oklab, var(--accent) 23%, var(--card));
+    }
+}
+
+.prompt-body {
+    padding-left: 0;
+    font-size: 1.04em;
 }
 
 .prompt-avatar {
-    color: color-mix(in oklab, var(--who) 80%, var(--text));
+    background: color-mix(in oklab, var(--who) 25%, var(--card));
+    color: color-mix(in oklab, var(--who) 42%, var(--text));
+}
+
+.prompt-time {
+    color: color-mix(in oklab, var(--body) 60%, var(--muted));
 }
 
 /* Keep the avatar beside a name that needs more than one line. */
@@ -1078,9 +1750,10 @@ a.list-item {
     color: color-mix(in oklab, var(--muted), var(--body));
 }
 
-@container (width < 360px) {
-    .prompt-body {
-        padding-left: 0;
+@container (width < 520px) {
+    .user-row > .prompt {
+        max-width: 88%;
+        padding-inline: calc(14px * var(--space-x));
     }
 }
 
@@ -1090,31 +1763,9 @@ a.list-item {
     }
 }
 
-@container (min-width: 600px) {
-    .user-row > .prompt.single-line {
-        flex-flow: row wrap;
-        align-items: center;
-        column-gap: 16px;
-        padding-block: calc(10px * var(--space-y));
-        /* Let the avatar hang to the left so a wrapped question starts under the name. */
-        padding-inline-start: calc(30px + 16px * var(--space-x));
-    }
-
-    .prompt.single-line > .prompt-head {
-        margin-inline-start: -30px;
-    }
-
-    .prompt.single-line > .prompt-body {
-        flex: 1 1 max-content;
-        padding-left: 0;
-        font-weight: 500;
-    }
-}
-
-.user-row + .reply,
-.user-row + .activity,
-.activity + .reply {
-    margin-block-start: calc(-4px * var(--space-y));
+.activity:not(.open) + .reply {
+    padding-block-start: 0;
+    margin-block-start: calc(-8px * var(--space-y));
 }
 
 /* An agent's or the app's message: a card edged in its tone (the second accent for an agent), no tinted fills. */
@@ -1175,18 +1826,118 @@ a.list-item {
     color: var(--tone);
 }
 
-.activity:not(.open) {
-    border-color: transparent;
+.activity {
+    border: 0;
+    border-radius: 14px;
+}
+
+.activity:not(.open) > .activity-head {
+    padding-inline-start: 0;
+    gap: 8px;
+}
+
+.activity:not(.open) .activity-summary {
+    flex: 0 1 auto;
+}
+
+.activity-head .chev {
+    width: 18px;
+    height: 18px;
+    color: var(--body);
 }
 
 .activity.open {
     background: var(--code-bg);
 }
 
+.activity.open > .activity-head {
+    background: var(--card-2);
+    border-bottom: none;
+    min-height: 44px;
+}
+
+@media (hover: hover) {
+    .activity.open > .activity-head:hover:where(:not([data-touch-hover])) {
+        background: var(--raised);
+    }
+}
+
+.activity.open > .activity-head:active {
+    background: var(--pressed);
+}
+
+.activity.open .activity-time:not(.live) {
+    color: color-mix(in oklab, var(--muted) 75%, var(--body));
+}
+
 .activity-summary {
     color: var(--body);
     font-size: 13.5px;
-    font-weight: 500;
+    font-weight: 550;
+}
+
+.activity-symbol,
+.single-edit .step-copy .icon {
+    display: block;
+}
+
+.activity-head .edit-icon {
+    color: var(--accent);
+}
+
+.activity-head:has(.activity-symbol) .chev {
+    order: 1;
+}
+
+.activity-head .edit-path {
+    font-weight: 600;
+}
+
+.single-edit .activity-head > .step-meta {
+    flex-shrink: 1;
+    font-weight: 600;
+}
+
+.single-edit .step-meta :is(.ok, .err) {
+    display: inline-block;
+    color: color-mix(in oklab, var(--ok) 75%, var(--text));
+    border-radius: 5px;
+    padding: 1px 6px;
+    background: var(--ok-soft);
+}
+
+.single-edit .step-meta .err {
+    color: color-mix(in oklab, var(--err) 75%, var(--text));
+    background: var(--err-soft);
+}
+
+.single-edit .step-toolbar {
+    justify-content: flex-end;
+    gap: 18px;
+}
+
+.single-edit .step-toolbar .step-copy {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    margin-inline-start: 0;
+}
+
+.single-edit .step-body {
+    gap: 0;
+}
+
+@container (width < 520px) {
+    .single-edit .activity-head {
+        gap: 6px;
+    }
+    .single-edit .step-toolbar {
+        justify-content: space-between;
+    }
+}
+
+.timeline::before {
+    background: color-mix(in oklab, var(--accent) 26%, var(--code-bg));
 }
 
 .activity-failed {
@@ -1299,8 +2050,30 @@ a.list-item {
 }
 
 .step-body .dv {
+    --dv-add: color-mix(in srgb, var(--ok) 12%, transparent);
+    --dv-del: color-mix(in srgb, var(--err) 11%, transparent);
     border: 0;
     border-radius: 0;
+}
+
+.step-body .dv-table {
+    font-size: clamp(12px, calc(var(--text-size, 15px) * 0.85), 16px);
+    line-height: 1.75;
+}
+
+@container (width < 520px) {
+    .step-body .dv-table {
+        font-size: clamp(12px, calc(var(--text-size, 15px) * 0.8), 16px);
+    }
+}
+
+.step-body .dv-hunk td {
+    padding-block: 2px 6px;
+    color: var(--muted);
+}
+
+.step-body .dv-n {
+    color: color-mix(in oklab, var(--muted) 82%, var(--body));
 }
 
 .dv-head {
@@ -1374,8 +2147,44 @@ a.list-item {
     background: var(--card);
 }
 
+.reply .code {
+    border: 0;
+    border-radius: 14px;
+}
+
 .reply .code-head {
-    background: var(--code-bg);
+    min-height: 36px;
+    background: var(--card-2);
+    border-bottom: 0;
+}
+
+.reply .code-head .code-lang {
+    color: color-mix(in oklab, var(--accent) 78%, var(--text));
+    font-weight: 650;
+}
+
+.reply .code-head .copy {
+    font-weight: 550;
+    color: var(--body);
+}
+
+.reply .md pre {
+    padding-inline: 16px;
+    line-height: 1.7;
+    letter-spacing: normal;
+}
+
+@container (min-width: 520px) {
+    .reply .md pre,
+    .reply .md pre code {
+        font-size: calc(var(--text-size, 15px) * 0.87);
+    }
+}
+
+.reply .md code[data-part="inline-code"] {
+    border-radius: 5px;
+    color: color-mix(in oklab, var(--accent) 58%, var(--text));
+    padding: 2px 5px;
 }
 
 .md pre,
@@ -1400,42 +2209,179 @@ a.list-item {
 /* ───────────────────────────── The message box and the status line ───────────────────────────── */
 
 .composer-edit > .composer {
-    background: var(--card);
-    border-radius: calc(var(--r-sheet) + 2px);
-    border-color: var(--glyph);
-    box-shadow: none;
+    background: color-mix(in oklab, var(--card-2) 86%, var(--bg));
+    border-radius: var(--r-float);
+    border-color: color-mix(in srgb, var(--body) 9%, transparent);
+    box-shadow:
+        inset 0 1px 0 var(--lip),
+        0 14px 36px -14px rgba(0, 0, 0, 0.62),
+        0 3px 10px -4px rgba(0, 0, 0, 0.42);
+    transition:
+        background-color var(--t-hover) var(--ease-out),
+        border-color var(--t-hover) var(--ease-out),
+        box-shadow 220ms var(--ease-out);
+}
+
+@media (hover: hover) {
+    .composer-edit > .composer:not(:focus-within):hover {
+        border-color: color-mix(in srgb, var(--body) 16%, transparent);
+        box-shadow:
+            inset 0 1px 0 color-mix(in srgb, white 9%, transparent),
+            0 16px 38px -14px rgba(0, 0, 0, 0.68),
+            0 4px 12px -4px rgba(0, 0, 0, 0.44);
+    }
+}
+
+.composer-edit textarea {
+    caret-color: var(--accent);
 }
 
 .composer-edit textarea::placeholder {
-    color: color-mix(in oklab, var(--muted) 76%, var(--body));
+    color: color-mix(in oklab, var(--muted) 74%, var(--body));
 }
 
 .composer-edit > .composer:has(textarea:focus) {
-    border-color: var(--focus-ring);
-    box-shadow: inset 0 0 0 var(--border) var(--focus-ring);
+    background: color-mix(in oklab, var(--raised) 48%, var(--card-2));
+    border-color: color-mix(in oklab, var(--accent) 56%, transparent);
+    box-shadow:
+        inset 0 1px 0 color-mix(in srgb, white 10%, transparent),
+        0 0 0 3px color-mix(in srgb, var(--accent) 16%, transparent),
+        0 20px 44px -14px rgba(0, 0, 0, 0.72),
+        0 4px 12px -4px rgba(0, 0, 0, 0.44);
+}
+
+:root[data-mode="light"] .composer-edit > .composer {
+    background: var(--o-bg-light, var(--raised));
+    border-color: color-mix(in srgb, var(--body) 10%, transparent);
+    box-shadow:
+        inset 0 1px 0 var(--lip),
+        0 12px 30px -14px rgba(16, 20, 28, 0.16),
+        0 2px 6px -2px rgba(16, 20, 28, 0.08);
+}
+
+:root[data-mode="light"] .composer-edit > .composer:has(textarea:focus) {
+    background: var(--o-bg-light, var(--raised));
+    border-color: color-mix(in oklab, var(--accent) 60%, transparent);
+    box-shadow:
+        inset 0 1px 0 var(--lip),
+        0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent),
+        0 16px 36px -14px rgba(16, 20, 28, 0.2),
+        0 3px 8px -2px rgba(16, 20, 28, 0.1);
 }
 
 .composer .files {
     padding-inline: calc(16px * var(--space-x));
+    gap: 6px;
+}
+
+.composer .files .chip {
+    border-color: transparent;
+    border-radius: var(--r-control);
+    background: color-mix(in oklab, var(--raised) 76%, var(--card));
+    box-shadow: inset 0 1px 0 var(--lip);
+    transition:
+        opacity var(--t-fade) var(--ease-out),
+        background-color var(--t-hover) var(--ease-out),
+        box-shadow var(--t-hover) var(--ease-out);
+}
+
+.composer .files .chip:has(.spinner) {
+    border-color: transparent;
+    box-shadow: inset 0 0 0 1px var(--accent-line);
+}
+
+.composer .files .chip.failed {
+    border-color: transparent;
+    box-shadow: inset 0 0 0 1px var(--err);
 }
 
 .composer.sending :is(textarea, .files) {
-    opacity: 0.8;
+    opacity: 0.72;
 }
 
 .composer.sending .send-button {
     background: var(--accent-soft);
     color: var(--accent);
+    box-shadow: inset 0 0 0 1px var(--accent-line);
+    transform: scale(0.96);
+}
+
+.composer-edit .composer-row {
+    gap: 6px;
+    box-shadow: inset 0 1px 0 color-mix(in srgb, var(--body) 6%, transparent);
+    background: color-mix(in oklab, var(--bg) 24%, transparent);
+    border-radius: 0 0 calc(var(--r-float) - 1px) calc(var(--r-float) - 1px);
+}
+
+:root[data-mode="light"] .composer-edit .composer-row {
+    background: color-mix(in oklab, var(--bg) 42%, transparent);
+    box-shadow: inset 0 1px 0 color-mix(in srgb, var(--body) 7%, transparent);
+}
+
+@media (min-height: 450px) {
+    .composer-edit textarea {
+        padding-bottom: 6px;
+    }
+
+    .composer-edit .composer-row {
+        padding: calc(7px * var(--space-y)) calc(12px * var(--space-x)) calc(8px * var(--space-y));
+    }
+}
+
+@media (max-width: 699px) and (min-height: 450px) {
+    .composer-edit .composer-row {
+        gap: 5px;
+        padding: calc(6px * var(--space-y)) calc(10px * var(--space-x)) calc(6px * var(--space-y));
+    }
+}
+
+.composer-row :is(.attach-button, .places-button, .more-button, .composer-mic) {
+    width: 34px;
+    height: 34px;
+    border-radius: var(--r-pill);
+    transition:
+        background-color var(--t-hover) var(--ease-out),
+        color var(--t-hover) var(--ease-out),
+        transform 140ms var(--ease-out);
+}
+
+:root:not([data-motion="reduced"])
+    .composer-row
+    :is(.attach-button, .places-button, .more-button, .composer-mic):active {
+    transform: scale(0.93);
 }
 
 .composer-row :is(.model-chip, .mode-pick-button, .plan-chip) {
     height: 32px;
-    border-radius: var(--r-control);
+    border-radius: var(--r-pill);
     font-weight: 500;
 }
 
 .composer-row .model-chip {
-    background: var(--hover);
+    padding: 0 11px 0 12px;
+    background: color-mix(in oklab, var(--raised) 80%, transparent);
+    box-shadow: inset 0 1px 0 var(--lip);
+    transition:
+        background-color var(--t-hover) var(--ease-out),
+        box-shadow var(--t-hover) var(--ease-out),
+        color var(--t-hover) var(--ease-out),
+        transform 140ms var(--ease-out);
+}
+
+.composer-row .mode-pick-button {
+    background: color-mix(in oklab, var(--raised) 80%, transparent);
+    box-shadow: inset 0 1px 0 var(--lip);
+}
+
+.composer-row .plan-chip {
+    border-color: transparent;
+    background: color-mix(in oklab, var(--body) 6%, transparent);
+    color: var(--muted);
+    transition:
+        background-color var(--t-hover) var(--ease-out),
+        box-shadow var(--t-hover) var(--ease-out),
+        color var(--t-hover) var(--ease-out),
+        transform 140ms var(--ease-out);
 }
 
 /* Give the thinking level the sparkle's room. In smaller boxes the level already folds;
@@ -1460,49 +2406,96 @@ a.list-item {
 @media (hover: hover) {
     .composer-row :is(.model-chip, .mode-pick-button):hover:where(:not([data-touch-hover])) {
         background: var(--raised);
+        box-shadow:
+            inset 0 1px 0 var(--lip),
+            0 2px 8px -4px var(--sh);
+    }
+
+    .composer-row .plan-chip:not(.on):hover:where(:not([data-touch-hover])) {
+        background: color-mix(in oklab, var(--body) 11%, transparent);
+        border-color: transparent;
+        color: var(--text);
     }
 }
 
 .composer-row .plan-chip.on {
-    border-color: var(--accent-line);
+    border-color: transparent;
     background: var(--accent-soft);
-    color: var(--text);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 36%, transparent);
+    color: var(--accent);
+    font-weight: 600;
 }
 
 .mode-switch {
-    border-radius: var(--r-control);
+    border-radius: var(--r-pill);
     background: var(--code-bg);
+    box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.28);
 }
 
 .mode-switch button {
-    border-radius: var(--r-seg);
+    border-radius: var(--r-pill);
 }
 
-.mode-switch button.on {
+.mode-switch:not(:has(.slide-x)) button.on,
+.mode-switch .slide-x {
     background: var(--raised);
-    box-shadow: var(--press-shadow, inset 0 0 0 var(--border) var(--edge));
+    box-shadow:
+        var(--press-shadow, inset 0 1px 0 var(--lip)),
+        0 1px 3px rgba(0, 0, 0, 0.22);
 }
 
 .stop-button,
 .send-button {
     width: 36px;
     height: 36px;
-    border-radius: var(--r-control);
+    border-radius: var(--r-pill);
 }
 
 .composer-row .send-button {
     border-radius: var(--r-pill);
+    background: color-mix(in oklab, var(--body) 8%, transparent);
+    color: var(--glyph);
+    box-shadow: none;
+    transition:
+        opacity var(--t-fade) var(--ease-out),
+        background-color var(--t-hover) var(--ease-out),
+        color var(--t-hover) var(--ease-out),
+        box-shadow 200ms var(--ease-out),
+        transform 160ms var(--ease-out);
+}
+
+.composer-row .send-button.ready {
+    background: var(--accent-fill);
+    color: var(--accent-ink);
+    box-shadow:
+        inset 0 1px 0 color-mix(in srgb, white 28%, transparent),
+        0 4px 16px -3px color-mix(in srgb, var(--accent-fill) 48%, transparent);
+}
+
+.composer-row .send-button.ready.interrupt {
+    background: var(--err);
+    box-shadow:
+        inset 0 1px 0 color-mix(in srgb, white 20%, transparent),
+        0 4px 14px -3px color-mix(in srgb, var(--err) 45%, transparent);
 }
 
 .composer-row .send-button .icon {
-    width: 20px;
-    height: 20px;
+    width: 19px;
+    height: 19px;
+}
+
+@media (max-width: 699px) and (min-height: 450px) {
+    .composer-row .send-button {
+        width: 38px;
+        height: 38px;
+    }
 }
 
 @container composer (min-width: 640px) {
     .composer-row .send-button {
-        width: 52px;
-        border-radius: var(--r-sheet);
+        width: 48px;
+        height: 36px;
+        border-radius: var(--r-pill);
     }
 
     .composer-row .stop-button {
@@ -1512,53 +2505,182 @@ a.list-item {
 
 .stop-button {
     background: var(--err-soft);
-    box-shadow: var(--press-shadow, inset 0 0 0 var(--border) var(--err-line));
+    box-shadow: var(
+        --press-shadow,
+        inset 0 0 0 1px color-mix(in srgb, var(--err) 34%, transparent)
+    );
 }
 
 @media (hover: hover) {
     .stop-button:hover:where(:not([data-touch-hover])) {
-        background: var(--err-line);
+        background: color-mix(in srgb, var(--err) 22%, transparent);
     }
+
     .send-button.ready:not(.interrupt):hover:where(:not([data-touch-hover])) {
         background: var(--accent-fill-hover);
+        box-shadow:
+            inset 0 1px 0 color-mix(in srgb, white 32%, transparent),
+            0 6px 20px -3px color-mix(in srgb, var(--accent-fill) 58%, transparent);
     }
+
+    :root:not([data-motion="reduced"]) .send-button.ready:hover:where(:not([data-touch-hover])) {
+        transform: translateY(-1px);
+    }
+}
+
+:root:not([data-motion="reduced"]) .send-button.ready:is(:active, [data-touch-press]) {
+    transform: scale(0.92);
+}
+
+.composer-wrap > .status-line {
+    padding-top: calc(5px + 4px * var(--space-y));
+    color: color-mix(in oklab, var(--muted) 88%, var(--body));
+    gap: 4px 14px;
+}
+
+.composer-wrap > .status-line .num {
+    color: var(--body);
+    font-weight: 550;
+}
+
+.composer-wrap > .status-line button.context {
+    border-radius: var(--r-pill);
+    padding-inline: 6px;
+    margin-inline: -6px;
 }
 
 @media (min-width: 700px) {
     .composer-wrap > .status-line {
-        padding-inline: clamp(0px, 50% - 300px, 1px + 16px * var(--space-x));
+        padding-inline: clamp(4px, 50% - 300px, 16px * var(--space-x));
         justify-content: flex-start;
+        gap: 4px 18px;
         font-size: 12px;
     }
 
     .composer-wrap > .status-line .num {
-        font-size: inherit;
+        font-size: 11.5px;
     }
 
     .composer-wrap > .status-line .guard {
         margin-inline-start: auto;
     }
+
+    .composer-wrap > .status-line .meter {
+        width: 44px;
+    }
+}
+
+.status-line .meter {
+    height: 4px;
+    border-radius: var(--r-pill);
+    background: color-mix(in srgb, var(--body) 12%, transparent);
+}
+
+.meter > span {
+    background: var(--accent);
+    border-radius: inherit;
+    transition: width 260ms var(--ease-out);
 }
 
 .status-line .guard,
 .status-line .background-now,
 .status-line .schedules-now {
-    border-radius: var(--r-tag);
+    border-radius: var(--r-pill);
+    padding: 2px 9px;
+}
+
+.status-line .guard {
+    box-shadow: none;
+}
+
+.status-line .guard.off {
+    box-shadow: none;
+}
+
+.status-line .schedules-now {
+    box-shadow: none;
+}
+
+.status-line .schedules-now.paused {
+    box-shadow: none;
 }
 
 .status-line .background-now {
     background: var(--hover);
     color: var(--text);
+    box-shadow: none;
 }
 
-.meter > span {
-    background: var(--accent);
+@media (hover: hover) {
+    .status-line .background-now:hover:where(:not([data-touch-hover])) {
+        background: var(--raised);
+    }
+
+    .status-line .schedules-now:hover:where(:not([data-touch-hover])) {
+        background: color-mix(in srgb, var(--spark) 20%, transparent);
+    }
+
+    .status-line .guard:hover:where(:not([data-touch-hover])) {
+        background: color-mix(in srgb, var(--ok) 20%, transparent);
+    }
 }
 
-/* Sheets, menus, and the launcher are the highest plane. */
+@media (forced-colors: active) {
+    .composer-edit > .composer,
+    :root[data-mode="light"] .composer-edit > .composer {
+        border-color: CanvasText;
+        box-shadow: none;
+    }
+
+    .composer-edit > .composer:has(textarea:focus),
+    :root[data-mode="light"] .composer-edit > .composer:has(textarea:focus) {
+        border-color: Highlight;
+        box-shadow: none;
+        transform: none;
+    }
+
+    .composer-edit .composer-row {
+        border-top: 1px solid CanvasText;
+        box-shadow: none;
+    }
+
+    .composer-row :is(.model-chip, .mode-pick-button, .plan-chip, .send-button) {
+        border: 1px solid ButtonText;
+        box-shadow: none;
+    }
+
+    .composer-row .send-button.ready {
+        background: Highlight;
+        color: HighlightText;
+        border-color: Highlight;
+        box-shadow: none;
+        forced-color-adjust: none;
+    }
+
+    .composer-row .plan-chip.on {
+        background: Highlight;
+        color: HighlightText;
+        border-color: Highlight;
+        box-shadow: none;
+        forced-color-adjust: none;
+    }
+
+    .status-line .meter {
+        border: 1px solid CanvasText;
+    }
+
+    .meter > span {
+        forced-color-adjust: none;
+        background: Highlight;
+    }
+}
+
 .sheet,
 .pop-menu,
-.launcher {
+.launcher,
+.pip-panel,
+.pip-bubble,
+.board-bar {
     background: var(--sheet);
 }
 
@@ -1573,7 +2695,9 @@ a.list-item {
 /* A lighter plane needs stronger quiet text for the same 4.5:1. */
 .sheet,
 .pop-menu,
-.launcher {
+.launcher,
+.pip-panel,
+.board-bar {
     --muted: color-mix(in oklab, var(--body) min(100%, var(--mute) + 12%), var(--sheet));
     --faint: color-mix(in oklab, var(--body) min(100%, var(--mute) + 7%), var(--sheet));
 }

@@ -5,6 +5,7 @@
 
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { canGoBack, goBack } from "./back.js";
+import { motionLevel } from "./theme.js";
 
 /** How far a finger moves before a drag takes it, or leaves it to scrolling. */
 const SLOP = 8;
@@ -91,7 +92,52 @@ export function useDragToClose(ref, { dir, onClose, enabled = true, scrim: scrim
         let ground = null;
         let start = null;
         let dragging = false;
+        let baseOffset = 0;
+        let fromSpring = false;
         let samples = [];
+        let springTimer = 0;
+        let fallbackTimer = 0;
+        let width = innerWidth;
+
+        const clearDrag = () => {
+            element.style.transform = "";
+            element.style.transition = "";
+            element.style.removeProperty("--drag-carry");
+            delete element.dataset.dragged;
+        };
+
+        // The drawer exits from the release point. A quick reopen reuses that same element.
+        if (!vertical && element.style.getPropertyValue("--drag-carry")) {
+            clearDrag();
+        }
+
+        const clearTimers = () => {
+            clearTimeout(springTimer);
+            clearTimeout(fallbackTimer);
+            springTimer = 0;
+            fallbackTimer = 0;
+        };
+
+        /** Live visual offset along `dir` (px >= 0), so grabbing mid-entrance or mid-springBack never snaps. */
+        const currentOffset = () => {
+            const raw = getComputedStyle(element).transform;
+
+            if (!raw || raw === "none" || typeof DOMMatrixReadOnly !== "function") {
+                return 0;
+            }
+
+            const matrix = new DOMMatrixReadOnly(raw);
+            const value =
+                dir === "down"
+                    ? matrix.m42
+                    : dir === "up"
+                      ? -matrix.m42
+                      : dir === "right"
+                        ? matrix.m41
+                        : -matrix.m41;
+
+            return Math.max(0, value);
+        };
 
         const size = () => (vertical ? element.offsetHeight : element.offsetWidth) || 1;
 
@@ -117,6 +163,19 @@ export function useDragToClose(ref, { dir, onClose, enabled = true, scrim: scrim
         };
 
         const springBack = () => {
+            clearTimers();
+            element.style.removeProperty("--drag-carry");
+
+            if (motionLevel() === "reduced") {
+                element.style.transition = "";
+                scrim.style.transition = "";
+                element.style.transform = "";
+                scrim.style.opacity = "";
+                scrim.style.backgroundColor = "";
+
+                return;
+            }
+
             const spring = `${SPRING_MS}ms var(--ease-out)`;
 
             // What fades as it goes may be the element itself (a notice): one transition for both.
@@ -128,10 +187,30 @@ export function useDragToClose(ref, { dir, onClose, enabled = true, scrim: scrim
             element.style.transform = "";
             scrim.style.opacity = "";
             scrim.style.backgroundColor = "";
-            setTimeout(() => {
+            springTimer = setTimeout(() => {
+                springTimer = 0;
                 element.style.transition = "";
                 scrim.style.transition = "";
             }, SPRING_MS);
+        };
+
+        const cancelDrag = () => {
+            if (dragging) {
+                springBack();
+            }
+
+            start = null;
+            dragging = false;
+            baseOffset = 0;
+            fromSpring = false;
+            samples = [];
+        };
+
+        const onResize = () => {
+            if (width !== innerWidth) {
+                width = innerWidth;
+                cancelDrag();
+            }
         };
 
         const onStart = (event) => {
@@ -142,10 +221,13 @@ export function useDragToClose(ref, { dir, onClose, enabled = true, scrim: scrim
                 springBack();
             }
 
+            // Cancelling springBack on touchstart would strand inline styles on a tap.
             ground = null;
+            element.style.removeProperty("--drag-carry");
 
             start =
                 event.touches.length === 1 &&
+                !element.closest(".leaving, [inert]") &&
                 !ownDrag(target) &&
                 !(vertical && scrollsFirst(target, element, dir))
                     ? {
@@ -155,6 +237,8 @@ export function useDragToClose(ref, { dir, onClose, enabled = true, scrim: scrim
                       }
                     : null;
             dragging = false;
+            baseOffset = 0;
+            fromSpring = false;
             samples = [];
         };
 
@@ -187,15 +271,21 @@ export function useDragToClose(ref, { dir, onClose, enabled = true, scrim: scrim
                     return;
                 }
 
+                // Sample live position before cancelling any running entrance or springBack animation.
+                baseOffset = currentOffset();
+                fromSpring = springTimer !== 0;
+                clearTimers();
                 dragging = true;
+                element.dataset.dragged = "true";
                 element.style.transition = "none";
                 scrim.style.transition = "none";
             }
 
             event.preventDefault();
-            const at = Math.max(0, offset - SLOP);
+            const delta = Math.max(0, offset - SLOP);
+            const at = baseOffset + delta;
 
-            samples.push({ offset: at, time: event.timeStamp });
+            samples.push({ offset: fromSpring ? at : delta, time: event.timeStamp });
             samples = samples.slice(-6);
             place(at);
         };
@@ -216,11 +306,26 @@ export function useDragToClose(ref, { dir, onClose, enabled = true, scrim: scrim
 
             start = null;
             dragging = false;
+            baseOffset = 0;
+            fromSpring = false;
 
-            if (at > size() * CLOSE_SHARE || (speed > CLOSE_SPEED && at > SLOP)) {
+            if (
+                speed >= -0.25 &&
+                (at > size() * CLOSE_SHARE || (speed > CLOSE_SPEED && at > SLOP))
+            ) {
+                const carry = Math.round(Math.min(56, Math.max(10, speed * 90)));
+
+                element.style.setProperty("--drag-carry", `${carry}px`);
                 close.current();
                 // Still here after its closing animation would have ended: it did not close after all.
-                setTimeout(() => element.isConnected && springBack(), 600);
+                clearTimers();
+                fallbackTimer = setTimeout(() => {
+                    fallbackTimer = 0;
+
+                    if (element.isConnected && !element.closest(".leaving, [inert]")) {
+                        springBack();
+                    }
+                }, 600);
             } else {
                 springBack();
             }
@@ -231,29 +336,31 @@ export function useDragToClose(ref, { dir, onClose, enabled = true, scrim: scrim
                 return;
             }
 
-            if (dragging) {
-                springBack();
-            }
-
-            start = null;
-            dragging = false;
+            cancelDrag();
         };
 
         element.addEventListener("touchstart", onStart, { passive: true });
         element.addEventListener("touchmove", onMove, { passive: false });
         element.addEventListener("touchend", onEnd);
         element.addEventListener("touchcancel", onCancel);
+        addEventListener("blur", cancelDrag);
+        addEventListener("popstate", cancelDrag);
+        addEventListener("resize", onResize);
 
         return () => {
+            const pendingSpring = springTimer !== 0;
+
+            clearTimers();
             element.removeEventListener("touchstart", onStart);
             element.removeEventListener("touchmove", onMove);
             element.removeEventListener("touchend", onEnd);
             element.removeEventListener("touchcancel", onCancel);
+            removeEventListener("blur", cancelDrag);
+            removeEventListener("popstate", cancelDrag);
+            removeEventListener("resize", onResize);
 
-            // Let go mid-drag (the element swapped, the drag turned off): it does not stay where the finger left it.
-            if (dragging) {
-                element.style.transform = "";
-                element.style.transition = "";
+            if (dragging || pendingSpring) {
+                clearDrag();
             }
 
             // The scrim may outlive the element: it never stays dimmed by a drag that closed it.
@@ -474,10 +581,18 @@ export function startSwipes(swipes) {
 
     const lean = (offset) => {
         if (swipe?.root) {
-            swipe.root.style.transition =
-                offset === 0 ? `transform ${SPRING_MS}ms var(--ease-out)` : "none";
-            swipe.root.style.transform =
-                offset === 0 ? "" : `translateX(${Math.max(-28, Math.min(28, offset * 0.18))}px)`;
+            const { style } = swipe.root;
+            const x = `${Math.max(-28, Math.min(28, offset * 0.18))}px`;
+
+            // Hand the same property back to Files on release. Its slide continues from the finger.
+            if (swipe.root.classList.contains("files-tile")) {
+                style.transition = offset === 0 ? "" : "none";
+                style.translate = offset === 0 ? "" : x;
+            } else {
+                style.transition =
+                    offset === 0 ? `transform ${SPRING_MS}ms var(--ease-out)` : "none";
+                style.transform = offset === 0 ? "" : `translateX(${x})`;
+            }
         }
     };
 
@@ -633,8 +748,13 @@ export function startSwipes(swipes) {
     );
 
     const ended = (event, act) => {
-        if (swipe && fingerOf(event.changedTouches, swipe.id)) {
-            stop(act);
+        const touch = swipe && fingerOf(event.changedTouches, swipe.id);
+
+        if (touch) {
+            // A quick reversal can end between two touchmove events.
+            const dx = (touch.clientX - swipe.x) * (swipe.dir === "left" ? -1 : 1);
+
+            stop(act && dx >= ARM && Math.abs(touch.clientY - swipe.y) <= DRIFT);
         }
     };
 

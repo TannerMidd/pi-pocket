@@ -37,6 +37,10 @@ services:
             PI_POCKET_BROWSER_ARGS: ${PI_POCKET_BROWSER_ARGS:---no-sandbox --disable-dev-shm-usage}
             # Uncomment to make Lancet Guard unavailable:
             # PI_POCKET_GUARD: off
+            # Optional: container path for an explicit parent folder for a private managed
+            # worktrees root when /data and /workspace are on separate mounts. Set this in
+            # .env or the shell and add an explicit writable bind mount for that target below:
+            PI_POCKET_WORKTREES_DIR: ${PI_POCKET_WORKTREES_DIR:-}
             #
             # Provider keys can go here instead of signing in from the app, for example:
             # ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
@@ -58,6 +62,9 @@ services:
             - ${PI_POCKET_PI_DIR:-./data/pi}:/home/node/.pi
             # Projects Pi works on. This is also where new sessions start.
             - ${PI_POCKET_WORKSPACE:-./data/workspace}:/workspace
+            # Optional: if you set PI_POCKET_WORKTREES_DIR above, add your own writable
+            # bind mount for that exact container path (no mount is created automatically):
+            # - /path/on/host/worktrees:/worktrees
 
         working_dir: /workspace
 

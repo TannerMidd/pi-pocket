@@ -16,7 +16,7 @@ A linked session is an ordinary session. The session list shows it under the ses
 
 `start(source, { title?, message, model?, thinking?, cwd?, worktree? }, key)` makes the session, and sends `message` to it as its first message. It returns `{ session, address }`: the id of the new session, and the source's address for it.
 
-- Since 0.33.0, `worktree: true` makes the session in a git worktree of its own, as a person's worktree session is made (`SessionCommands.inPlace`), and stores it in its session entry. The result then has `worktree: { path, branch }`. The first message gets one line that names the branch, says that ignored files (such as `node_modules`) are not there, and asks it to commit there before it answers. Its run-end reports say where its work is. A folder that is not in a git repository, a remote workspace, or a sandbox is refused (400). A start that fails before its session is made removes the worktree; once the session is made, the worktree is its own, and a repeat of the start delivers the first message again.
+- Since 0.33.0, `worktree: true` makes the session in a git worktree of its own, as a person's worktree session is made (`SessionCommands.inPlace`), and stores it in its session entry. The result then has `worktree: { path, branch }`. The first message gets one line that names the branch, says that ignored files (such as `node_modules`) are not there, and asks it to commit there before it answers. Its run-end reports say where its work is. A folder that is not in a git repository, a remote workspace, or a sandbox is refused (400). A start that fails before its session is made removes the worktree; once the session is made, the worktree is its own, and a repeat of the start delivers the first message again. Since 0.36.0, `worktree: true` also respects the owner's **Allow new worktrees** setting (403 when off), drive-aware placement, and space checks (409 on low space). When **Clean up finished workers' worktrees** is enabled at creation, newly created owner-owned linked workers (never parents/leads) can release their clean worktree after the owner's configured inactivity delay (default 2 hours; configurable in App settings → Worktrees) following explicit lead acceptance (`accept`, which leaves the worker visible and unarchived) or manual archive, skipping dirty checkouts, ignored files (including dependencies), running jobs, and waiting decisions; follow-up activity cancels a pending release and requires a new acceptance. The branch and frozen read-only transcript stay visible (not auto-archived), and resumed execution (`send`, `submit`, shell) in a released worker is refused (`409`) so continuation starts a new session or worker instead of falling back to a shared folder.
 
 - `cwd` selects an existing working folder using the same path rules as the folder picker (including `~`). Prefer an absolute path. A blank `cwd` counts as no `cwd`. A relative `cwd` resolves against the folder of the server process, not the folder of the source. The child loads that folder's project context and tools; the source stays in its own folder. A missing path or a file is rejected before a session is created. Since 0.19.0: an older Pi Pocket ignores `cwd` and uses the source's folder, so a gallery entry that needs it sets `minPocket` to `0.19.0`.
 - Without `title`, the title is the first line of the message.
@@ -83,8 +83,20 @@ A lead can turn this off with `host.linkedSessions.reports(lead, { take: false }
 `archive(source, { to, archived? }, key)` archives the linked session at the address `to`. With `archived: false`, it brings the session back. Without `archived`, it archives.
 
 - It returns `{ archived, repeating }`. `archived` says whether the session is archived now. `repeating` is how many of its repeating schedules keep running: an archive does not stop them.
+- It only changes visibility: `archive` does not initiate automatic worktree release on its own (use `accept` for explicit lead acceptance, or manual archival by a person in the app). Existing acceptance or already-archived manual/legacy handoffs are preserved on hide or no-op, while restoring (`archived: false`) still revokes archive-dependent release eligibility.
 - It needs the same access as `send`, and since 0.33.0 only the session that started it may archive it.
 - Since 0.28.0.
+
+## Accept a finished worktree worker
+
+`accept(source, { to }, key)` explicitly accepts an eligible direct worktree worker's result without archiving or hiding it.
+
+- Only the session that started it may call it, with owner authority and the same access as `archive`.
+- It refuses ineligible targets (ordinary or shared-folder sessions, legacy/unstamped or disqualified workers, non-owner workers, or workers that are busy, failed/stopped, have active background jobs/shell/schedules, or wait on a person's decision).
+- When **Clean up finished workers' worktrees** is enabled, it returns `{ accepted: true, scheduled: true, delayHours }` and schedules clean worktree release after the configured inactivity delay. When disabled, it returns `{ accepted: false, scheduled: false }` without scheduling release.
+- Follow-up activity cancels pending acceptance; a new acceptance is needed after follow-up work finishes. Manual archive stays independent of acceptance.
+- Once released after acceptance, the direct lead can page bounded visible text history (`team read` with `history: true`) through the durable accepted entry ceiling without waking the worker, enforcing current reset, edit, hidden-value, audience, and recipient-provider controls (siblings, legacy/archive-only releases, and active or idle workers are refused).
+- Since 0.36.0.
 
 ## List the sessions
 
@@ -93,6 +105,7 @@ A lead can turn this off with `host.linkedSessions.reports(lead, { take: false }
 - Each one has an `address` of the source's own, so no session's id goes into the source's transcript.
 - Each one has its title, folder, and state only when all the people who see the source also see it. Since 0.28.0 that state includes `failed`: why its last run gave up, the same short line the session list shows, and only while that failure stands. A later run clears it. A run that was stopped is not a failure.
 - Since 0.33.0 the state also has `stopped` (who or what stopped its last run, and when, while it is idle after it), `waiting` (it waits for a person), `queued` (messages in its queue), `jobs` (background jobs that run there), and, while it works, `since` (when its run started) and `doing` (what it waits on now, such as "its bash call").
+- Since 0.36.0 worktree workers also include `worktree: { branch, state, history? }` (`active`, `accepted`, `releasing`, or `released`, with `history: true` only for an authorized direct lead of a released lead-accepted worker) under the same audience check, so leads can tell released read-only workers apart from active ones.
 
 Addresses belong to the session that has them. A fork starts with none, so it leaves the team: the addresses in the history that it copied do not work there.
 

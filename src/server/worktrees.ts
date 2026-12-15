@@ -5,7 +5,16 @@
  * are: the last commit, uncommitted changes, and new files. Ignored files, such as node_modules, are not copied.
  */
 import { randomUUID } from "node:crypto";
-import { constants, existsSync, mkdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import {
+    constants,
+    existsSync,
+    lstatSync,
+    mkdirSync,
+    readFileSync,
+    realpathSync,
+    renameSync,
+    statSync,
+} from "node:fs";
 import { copyFile, lstat, mkdir, readFile, symlink } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { inflateSync } from "node:zlib";
@@ -33,9 +42,9 @@ export type Worktree = {
 };
 
 /** How many bytes of new files a new worktree gets, all together; any file that would go past it is left out. */
-const MAX_COPIED_BYTES = 50 * 1024 * 1024;
+export const MAX_COPIED_BYTES = 50 * 1024 * 1024;
 /** Maximum size of a repo-root `.worktreeinclude` manifest. */
-const MAX_INCLUDE_BYTES = 64 * 1024;
+export const MAX_INCLUDE_BYTES = 64 * 1024;
 /** Maximum parallel `git worktree add` commands per repository. */
 const MAX_CONCURRENT_WORKTREE_ADDS = 8;
 
@@ -138,6 +147,24 @@ type SourceSnapshot = {
 /** Singleflight map coalescing strictly overlapping source-repo snapshots for the same `cwd` (deleted on settlement). */
 const sourceSnapshots = new Map<string, Promise<SourceSnapshot>>();
 
+async function readTrackedChanges(root: string): Promise<string> {
+    // Only skip `stash create` when no-lock porcelain status positively confirms tracked files and submodules
+    // are clean, avoiding a Git 2.56.1 false exit 1 on stale index stat entries with unchanged bytes.
+    const tracked = await git(root, [
+        "status",
+        "--porcelain=v1",
+        "-z",
+        "-uno",
+        "--ignore-submodules=none",
+    ]);
+
+    if (tracked === "") {
+        return "";
+    }
+
+    return (await git(root, ["stash", "create"])).trim();
+}
+
 async function readSourceSnapshot(
     root: string,
     within: string,
@@ -146,8 +173,8 @@ async function readSourceSnapshot(
 ): Promise<SourceSnapshot> {
     try {
         // Uncommitted changes to tracked files (as a commit object) and untracked file list, read once per concurrent wave.
-        const [changesRaw, untrackedRaw] = await Promise.all([
-            git(root, ["stash", "create"]),
+        const [changes, untrackedRaw] = await Promise.all([
+            readTrackedChanges(root),
             git(root, ["ls-files", "--others", "--exclude-standard", "-z"]),
         ]);
 
@@ -156,7 +183,7 @@ async function readSourceSnapshot(
             within,
             gitDir,
             head,
-            changes: changesRaw.trim(),
+            changes,
             untracked: untrackedRaw.split("\0").filter((path) => path !== ""),
         };
     } catch (error) {
@@ -762,7 +789,22 @@ export async function createWorktree(
     folder: string,
     label: string,
     guard?: {
-        root(): void;
+        root?(): void;
+        beforeAdd?(tree: Worktree): void;
+        /**
+         * Gate inside the per-repo lock before root creation, pending record, or `git worktree add`.
+         * Returns the verified destination root and an optional reservation release held through file copies.
+         */
+        prepareAdd?(context: {
+            root: string;
+            gitDir: string;
+            head: string;
+            name: string;
+            worktree: Worktree;
+            prepared: boolean;
+        }):
+            | Promise<{ folder: string; release?: () => void }>
+            | { folder: string; release?: () => void };
         /** Before git makes it: a record that a crash in between leaves for the next start. */
         adding?(tree: Worktree): void;
         created(tree: Worktree): void;
@@ -791,23 +833,65 @@ export async function createWorktree(
         gitDir,
     };
 
-    if (guard === undefined) {
-        mkdirSync(folder, { recursive: true });
-    } else {
-        guard.root();
-        guard.adding?.(worktree);
-    }
-
     // `worktree add` runs alone in its repository: git writes `.git/worktrees/<id>/commondir` with no lock or
     // rename, and a parallel `worktree add` that reads it empty dies ("failed to read …/commondir") after it made its
     // branch. `stash apply` and the file copies still run in parallel, under the read gate, so `worktree remove` and
     // `branch -D` (which rewrite `.git/config`) cannot interleave with them. A lock race (another program's git)
     // gets one retry.
-    const addArgs = ["worktree", "add", "-b", worktree.branch, worktree.path, head];
+    let prepared = false;
+    let addAttempted = false;
     let added = false;
+    let releaseReservation: (() => void) | undefined;
+
+    const releaseNow = (): void => {
+        const fn = releaseReservation;
+
+        releaseReservation = undefined;
+        fn?.();
+    };
 
     const add = async (): Promise<void> => {
-        await git(root, addArgs);
+        guard?.beforeAdd?.(worktree);
+
+        if (guard?.prepareAdd !== undefined) {
+            releaseNow();
+            const prep = await guard.prepareAdd({
+                root,
+                gitDir,
+                head,
+                name,
+                worktree,
+                prepared,
+            });
+
+            releaseReservation = prep.release;
+
+            if (!prepared) {
+                worktree.path = join(prep.folder, name);
+            } else if (dirname(worktree.path) !== prep.folder) {
+                throw new HttpError(
+                    409,
+                    "The worktree destination changed while retrying creation. Try again.",
+                );
+            }
+        }
+
+        if (!prepared) {
+            if (guard === undefined) {
+                mkdirSync(folder, { recursive: true });
+            } else {
+                if (guard.prepareAdd === undefined) {
+                    guard.root?.();
+                }
+
+                guard.adding?.(worktree);
+            }
+
+            prepared = true;
+        }
+
+        addAttempted = true;
+        await git(root, ["worktree", "add", "-b", worktree.branch, worktree.path, head]);
         added = true;
         guard?.created(worktree);
     };
@@ -820,6 +904,9 @@ export async function createWorktree(
                 throw error;
             }
 
+            // Release the first attempt's reservation before waiting on the retry lock so retries
+            // never double-reserve and always recheck live policy, destination, and free space.
+            releaseNow();
             await withRepoLock(gitDir, async () => {
                 await dropNewBranch(root, worktree.branch, head);
                 await add();
@@ -838,9 +925,11 @@ export async function createWorktree(
     } catch (error) {
         if (!added) {
             // Git can make the branch and then fail: that branch, still where it started, goes too.
-            await withRepoLock(gitDir, () => dropNewBranch(root, worktree.branch, head)).catch(
-                () => undefined,
-            );
+            if (addAttempted) {
+                await withRepoLock(gitDir, () => dropNewBranch(root, worktree.branch, head)).catch(
+                    () => undefined,
+                );
+            }
 
             throw error;
         }
@@ -850,6 +939,8 @@ export async function createWorktree(
         );
 
         throw new HttpError(500, `The worktree could not be set up: ${describe(error)}`);
+    } finally {
+        releaseNow();
     }
 }
 
@@ -1022,6 +1113,189 @@ export async function removeWorktree(
         }
 
         await removeWorktreeLocked(root, worktree, force);
+    });
+}
+
+function wtAdminPointsAtPath(folder: string, expectedPath: string): boolean {
+    try {
+        const dotGitPath = join(folder, ".git");
+        const dotGitStat = lstatSync(dotGitPath, { throwIfNoEntry: false });
+
+        if (dotGitStat === undefined || dotGitStat.isSymbolicLink() || !dotGitStat.isFile()) {
+            return false;
+        }
+
+        const dotGit = readFileSync(dotGitPath, "utf8").trim();
+        const match = /^gitdir:\s*(.+)$/m.exec(dotGit);
+
+        if (match === null) {
+            return false;
+        }
+
+        const wtAdmin = resolve(folder, match[1]!.trim());
+        const wtAdminStat = lstatSync(wtAdmin, { throwIfNoEntry: false });
+
+        if (
+            wtAdminStat === undefined ||
+            wtAdminStat.isSymbolicLink() ||
+            !wtAdminStat.isDirectory()
+        ) {
+            return false;
+        }
+
+        const gitdirFile = join(wtAdmin, "gitdir");
+        const gitdirStat = lstatSync(gitdirFile, { throwIfNoEntry: false });
+
+        if (gitdirStat === undefined || gitdirStat.isSymbolicLink() || !gitdirStat.isFile()) {
+            return false;
+        }
+
+        const recorded = readFileSync(gitdirFile, "utf8").trim();
+
+        return (
+            recorded !== "" && real(resolve(wtAdmin, recorded)) === real(join(expectedPath, ".git"))
+        );
+    } catch {
+        return false;
+    }
+}
+
+async function withWorktreeLock(
+    worktree: Worktree,
+    fallbackPath: string | undefined,
+    runLocked: (rootOverride?: string) => Promise<void>,
+): Promise<void> {
+    const knownKey =
+        worktree.gitDir !== undefined
+            ? real(worktree.gitDir)
+            : (findGitCommonDirSync(worktree.source) ??
+              (fallbackPath === undefined ? undefined : findGitCommonDirSync(fallbackPath)));
+
+    if (knownKey !== undefined) {
+        await withRepoLock(knownKey, () => runLocked());
+
+        return;
+    }
+
+    const source = await liveSource(
+        fallbackPath === undefined ? worktree : { ...worktree, path: fallbackPath },
+    );
+    const root = source === undefined ? undefined : await repositoryOf(source);
+
+    if (root === undefined) {
+        throw new HttpError(409, `${worktree.source} is not in a git repository anymore.`);
+    }
+
+    const lockKey = (await gitCommonDirOf(root)) ?? real(root);
+
+    await withRepoLock(lockKey, () => runLocked(root));
+}
+
+/**
+ * Atomically isolate a verified worktree to a private unused sibling inside the same managed root via
+ * `git worktree move`, run final verification on the isolated folder, and remove it without `--force`.
+ * On any check failure, cancellation, or error before removal, reversibly moves the exact directory and Git
+ * registration back to `originalPath` (never overwriting a reoccupied original path).
+ */
+export async function isolateAndRemoveWorktree(
+    worktree: Worktree,
+    options: {
+        prepare: () => Promise<{ originalPath: string; isolatedPath: string }>;
+        checkBeforeMove: (originalPath: string, isolatedPath: string) => void;
+        verifyIsolated: (isolatedPath: string) => Promise<void>;
+        checkBeforeRemove: (isolatedPath: string) => void;
+        canRestore: (originalPath: string, isolatedPath: string) => boolean;
+        onRestored?: (originalPath: string) => void;
+    },
+): Promise<void> {
+    await withWorktreeLock(worktree, undefined, async (rootOverride) => {
+        const root =
+            rootOverride ??
+            (await (async () => {
+                const source = await liveSource(worktree);
+
+                return source === undefined ? undefined : await repositoryOf(source);
+            })());
+
+        if (root === undefined) {
+            throw new HttpError(409, `${worktree.source} is not in a git repository anymore.`);
+        }
+
+        const { originalPath, isolatedPath } = await options.prepare();
+
+        options.checkBeforeMove(originalPath, isolatedPath);
+
+        const restore = async (): Promise<void> => {
+            if (!options.canRestore(originalPath, isolatedPath)) {
+                return;
+            }
+
+            try {
+                await git(root, ["worktree", "move", isolatedPath, originalPath]);
+                options.onRestored?.(originalPath);
+            } catch {
+                // If `git worktree move` was cut off right after `rename` before updating `gitdir`,
+                // restore only when `gitdir` still points at `originalPath/.git` and `canRestore` still holds.
+                if (
+                    options.canRestore(originalPath, isolatedPath) &&
+                    wtAdminPointsAtPath(isolatedPath, originalPath)
+                ) {
+                    renameSync(isolatedPath, originalPath);
+                    options.onRestored?.(originalPath);
+                }
+            }
+        };
+
+        try {
+            await git(root, ["worktree", "move", originalPath, isolatedPath]);
+            await options.verifyIsolated(isolatedPath);
+            options.checkBeforeRemove(isolatedPath);
+            await removeWorktreeLocked(root, { ...worktree, path: isolatedPath }, false);
+        } catch (error) {
+            await restore().catch(() => {});
+
+            throw error;
+        }
+    });
+}
+
+/**
+ * Crash-recovery helper: move a verified isolated worktree folder back to `originalPath` via `git worktree move`
+ * (or exact same-volume rename only if `git worktree move` crashed after rename before updating `<wtAdmin>/gitdir`).
+ * Never forces, prunes, repairs, or overwrites an existing `originalPath`.
+ */
+export async function restoreIsolatedWorktree(
+    worktree: Worktree,
+    isolatedPath: string,
+    originalPath: string,
+    check: () => void,
+): Promise<void> {
+    check();
+
+    await withWorktreeLock(worktree, isolatedPath, async (rootOverride) => {
+        check();
+
+        if (wtAdminPointsAtPath(isolatedPath, originalPath)) {
+            check();
+            renameSync(isolatedPath, originalPath);
+
+            return;
+        }
+
+        const root =
+            rootOverride ??
+            (await (async () => {
+                const source = await liveSource({ ...worktree, path: isolatedPath });
+
+                return source === undefined ? undefined : await repositoryOf(source);
+            })());
+
+        if (root === undefined) {
+            throw new HttpError(409, `${worktree.source} is not in a git repository anymore.`);
+        }
+
+        check();
+        await git(root, ["worktree", "move", isolatedPath, originalPath]);
     });
 }
 

@@ -12,14 +12,18 @@ import { api, attempt, canSteer, navigate, notify, openSheet, store } from "./st
 import { motionLevel } from "./theme.js";
 import { openApproval } from "./transcript-approvals.js";
 import {
+    Collapse,
     formatClock,
     formatWhen,
     html,
     Icon,
     plainText,
     repeatText,
+    Slide,
     Spinner,
     splitAttachments,
+    usePresence,
+    useSlide,
 } from "./ui.js";
 import { linkedAddress, takeOutcome } from "./agent-messages.js";
 
@@ -33,6 +37,7 @@ const LISTED = 24;
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
+const NO_IDS = new Set();
 
 /** The timeline's ranges: how much it shows, the step between its ticks, and how wide an hour is at the least. */
 const RANGES = {
@@ -214,6 +219,22 @@ function span(ms) {
 }
 
 const relative = (at, now) => (at >= now ? `in ${span(at - now)}` : `${span(now - at)} ago`);
+
+function stepEta(eta, now) {
+    if (eta === undefined) {
+        return null;
+    }
+
+    const left = Math.round((eta - now) / MINUTE);
+
+    if (left >= 1) {
+        return { text: `~${left}m left`, over: false };
+    }
+
+    return left <= -2
+        ? { text: `+${Math.abs(left)}m over`, over: true }
+        : { text: "due now", over: false };
+}
 
 function clock(at, zone, now, { day = "auto" } = {}) {
     const time = formatClock(
@@ -623,16 +644,19 @@ export function RunningBoard() {
                 step.at >= session.runAt
             ) {
                 each.step = stepText(step.text);
+                each.stepEta = step.eta;
             }
         }
 
         return [...byId.values()].sort(
             (a, b) =>
                 (b.run?.approvals ?? 0) - (a.run?.approvals ?? 0) ||
+                Number(Boolean(b.run?.card)) - Number(Boolean(a.run?.card)) ||
                 Number(b.run?.busy ?? false) - Number(a.run?.busy ?? false) ||
-                (b.run?.tasks.length ?? 0) - (a.run?.tasks.length ?? 0) ||
+                Number((b.run?.tasks.length ?? 0) > 0) - Number((a.run?.tasks.length ?? 0) > 0) ||
                 (a.schedules.find((each) => each.paused === undefined)?.next ?? Infinity) -
-                    (b.schedules.find((each) => each.paused === undefined)?.next ?? Infinity),
+                    (b.schedules.find((each) => each.paused === undefined)?.next ?? Infinity) ||
+                a.id - b.id,
         );
     }, [board, sessions]);
 
@@ -656,6 +680,54 @@ export function RunningBoard() {
     );
     const schedules = board?.schedules ?? [];
     const chosen = schedules.find((each) => scheduleKey(each) === selected) ?? null;
+    const [barChosen, barLeaving] = usePresence(phone ? chosen : null, 180);
+    // Remember hidden and filtered rows too, or their arrival replays when they return.
+    const seenRows = useRef(null);
+    const arrival = useRef(null);
+
+    if (board !== null) {
+        if (seenRows.current === null) {
+            seenRows.current = new Set(rows.map((each) => each.id));
+            arrival.current = { rows, filter, needle, ids: NO_IDS };
+        } else if (arrival.current.filter !== filter || arrival.current.needle !== needle) {
+            for (const each of rows) {
+                seenRows.current.add(each.id);
+            }
+
+            arrival.current = { rows, filter, needle, ids: NO_IDS };
+        } else if (arrival.current.rows !== rows) {
+            let ids = NO_IDS;
+            const announce = filter === "all" && needle === "" && !document.hidden;
+
+            for (const each of rows) {
+                if (!seenRows.current.has(each.id)) {
+                    seenRows.current.add(each.id);
+
+                    if (announce) {
+                        if (ids === NO_IDS) {
+                            ids = new Set();
+                        }
+
+                        ids.add(each.id);
+                    }
+                }
+            }
+
+            arrival.current = { rows, filter, needle, ids };
+        }
+    }
+
+    useEffect(() => {
+        const onVisibility = () => {
+            if (document.hidden && arrival.current && arrival.current.ids.size > 0) {
+                arrival.current = { ...arrival.current, ids: NO_IDS };
+            }
+        };
+
+        document.addEventListener("visibilitychange", onVisibility);
+
+        return () => document.removeEventListener("visibilitychange", onVisibility);
+    }, []);
 
     useBack(chosen !== null, () => setSelected(null));
     const colorOf = (id) =>
@@ -843,7 +915,7 @@ export function RunningBoard() {
                 <${Search} query=${query} setQuery=${setQuery} />
             </div>`
         }
-        <div class=${`rb-scroll ${chosen && phone ? "with-bar" : ""}`}>
+        <div class=${`rb-scroll ${barChosen && phone ? "with-bar" : ""}`}>
             ${
                 board === null
                     ? !error && html`<div class="board-empty"><${Spinner} /> Looking…</div>`
@@ -855,19 +927,20 @@ export function RunningBoard() {
                               role="group"
                               aria-label="Filter sessions"
                           >
-                              ${FILTERS.map(
-                                  (each) => html`<button
-                                      class=${`board-filter ${filter === each.key ? "on" : ""}`}
-                                      aria-pressed=${filter === each.key}
-                                      onClick=${() =>
-                                          setFilter(filter === each.key ? "all" : each.key)}
+                              ${FILTERS.map((each) => {
+                                  const count = rows.filter(each.keep).length;
+                                  const active = filter === each.key;
+
+                                  return html`<button
+                                      class=${`board-filter ${active ? "on" : ""}`}
+                                      data-zero=${count === 0 && !active ? "true" : undefined}
+                                      aria-pressed=${active}
+                                      onClick=${() => setFilter(active ? "all" : each.key)}
                                   >
                                       ${each.label}
-                                      <span class="board-filter-count">
-                                          ${rows.filter(each.keep).length}
-                                      </span>
-                                  </button>`,
-                              )}
+                                      <span class="board-filter-count">${count}</span>
+                                  </button>`;
+                              })}
                           </div>`
                       }
                       <${Timeline}
@@ -886,88 +959,108 @@ export function RunningBoard() {
                               setSelected(null);
                           }}
                       />
-                      <div class="rb-body">
-                          <aside class="rb-side">
-                              ${
-                                  !phone &&
-                                  chosen &&
-                                  html`<div class="rb-panel" data-part="running-schedule">
-                                      <${Detail}
-                                          schedule=${chosen}
-                                          now=${now}
-                                          steer=${steer}
-                                          color=${colorOf(chosen.session)}
-                                          onClose=${() => setSelected(null)}
-                                          onOpen=${open}
-                                          onCancel=${cancel}
-                                          onPause=${pause}
-                                      />
-                                  </div>`
-                              }
-                              <${Needs}
-                                  needs=${needs}
-                                  colorOf=${colorOf}
-                                  onOpen=${open}
-                                  onPick=${pick}
-                              />
-                              ${
-                                  !phone &&
-                                  html`<${NextUp}
-                                      schedules=${upcoming}
-                                      now=${now}
-                                      colorOf=${colorOf}
-                                      onPick=${pick}
-                                  />`
-                              }
-                          </aside>
-                          <div class="rb-matrix" role="table" aria-label="Sessions">
-                              <div class="rb-thead" role="row">
-                                  <div role="columnheader">Session</div>
-                                  <div role="columnheader">Status</div>
-                                  <div role="columnheader">Now & schedule</div>
-                              </div>
-                              ${
-                                  shown.length === 0
-                                      ? html`<div class="board-empty rb-none">
-                                            ${
-                                                rows.length === 0
-                                                    ? "Nothing runs, and nothing is scheduled."
-                                                    : "Nothing matches."
-                                            }
-                                        </div>`
-                                      : shown.map(
-                                            (each) => html`<${Row}
-                                                key=${each.id}
-                                                row=${each}
-                                                depth=${each.depth}
-                                                team=${each.team}
+                      ${
+                          rows.length === 0
+                              ? html`<div class="board-empty rb-none board-empty-hero">
+                                    <span class="board-empty-mark" aria-hidden="true">
+                                        <${Icon} name="pulse" size=${20} />
+                                    </span>
+                                    <strong>All quiet</strong>
+                                    <span>Nothing runs, and nothing is scheduled.</span>
+                                </div>`
+                              : html`<div class="rb-body">
+                                    <aside class="rb-side">
+                                        <${Collapse}
+                                            open=${!phone && Boolean(chosen)}
+                                            ms=${160}
+                                            className="rb-detail-collapse"
+                                        >
+                                            ${() =>
+                                                chosen &&
+                                                html`<div
+                                                    class="rb-panel"
+                                                    data-part="running-schedule"
+                                                >
+                                                    <${Detail}
+                                                        schedule=${chosen}
+                                                        now=${now}
+                                                        steer=${steer}
+                                                        color=${colorOf(chosen.session)}
+                                                        onClose=${() => setSelected(null)}
+                                                        onOpen=${open}
+                                                        onCancel=${cancel}
+                                                        onPause=${pause}
+                                                    />
+                                                </div>`}
+                                        <//>
+                                        <${Needs}
+                                            needs=${needs}
+                                            colorOf=${colorOf}
+                                            onOpen=${open}
+                                            onPick=${pick}
+                                        />
+                                        ${
+                                            !phone &&
+                                            html`<${NextUp}
+                                                schedules=${upcoming}
                                                 now=${now}
-                                                steer=${steer}
-                                                phone=${phone}
-                                                color=${colorOf(each.id)}
-                                                lit=${row === each.id}
-                                                selected=${selected}
-                                                onOpen=${open}
+                                                colorOf=${colorOf}
                                                 onPick=${pick}
-                                                onStopTask=${stopTask}
-                                                onStopRun=${stopRun}
-                                            />`,
-                                        )
-                              }
-                          </div>
-                      </div>
+                                            />`
+                                        }
+                                    </aside>
+                                    <div class="rb-matrix" role="table" aria-label="Sessions">
+                                        <div class="rb-thead" role="row">
+                                            <div role="columnheader">Session</div>
+                                            <div role="columnheader">Status</div>
+                                            <div role="columnheader">Now & schedule</div>
+                                        </div>
+                                        ${
+                                            shown.length === 0
+                                                ? html`<div class="board-empty rb-none">
+                                                      Nothing matches.
+                                                  </div>`
+                                                : shown.map(
+                                                      (each) => html`<${Row}
+                                                          key=${each.id}
+                                                          row=${each}
+                                                          depth=${each.depth}
+                                                          team=${each.team}
+                                                          fresh=${Boolean(arrival.current?.ids.has(each.id))}
+                                                          now=${now}
+                                                          steer=${steer}
+                                                          phone=${phone}
+                                                          color=${colorOf(each.id)}
+                                                          lit=${row === each.id}
+                                                          selected=${selected}
+                                                          onOpen=${open}
+                                                          onPick=${pick}
+                                                          onStopTask=${stopTask}
+                                                          onStopRun=${stopRun}
+                                                      />`,
+                                                  )
+                                        }
+                                    </div>
+                                </div>`
+                      }
                   `
             }
         </div>
         ${
             phone &&
-            chosen &&
-            html`<div class="board-bar rb-bar" data-part="running-schedule">
+            barChosen &&
+            html`<div
+                class=${`board-bar rb-bar ${barLeaving ? "leaving" : ""}`}
+                data-part="running-schedule"
+                data-state=${barLeaving ? "closing" : "open"}
+                inert=${barLeaving || undefined}
+                aria-hidden=${barLeaving ? "true" : undefined}
+            >
                 <${Detail}
-                    schedule=${chosen}
+                    schedule=${barChosen}
                     now=${now}
                     steer=${steer}
-                    color=${colorOf(chosen.session)}
+                    color=${colorOf(barChosen.session)}
                     onClose=${() => setSelected(null)}
                     onOpen=${open}
                     onCancel=${cancel}
@@ -1013,11 +1106,14 @@ function Timeline({
     onRow,
 }) {
     const scroller = useRef(null);
+    const rangeRef = useRef(null);
     // The width it had when last shown: the first draw uses it rather than measuring, which would make the browser lay
     // the whole board out at once, then draw it again. The observer says when it differs, after the browser's layout.
     const [width, setWidth] = useState(lastWidth);
     const [tip, setTip] = useState(null);
     const [expanded, setExpanded] = useState(() => rows.length <= 4 && !!next);
+    const [gridMounted, gridLeaving] = usePresence(expanded ? true : null, 200);
+    const rangeSlide = useSlide(rangeRef, "button.on", "x", `${range}:${expanded}`);
     const r = RANGES[range];
 
     useEffect(() => {
@@ -1028,14 +1124,18 @@ function Timeline({
         }
 
         const watch = new ResizeObserver(([entry]) => {
-            lastWidth = Math.round(entry.contentRect.width);
-            setWidth(lastWidth);
+            const nextWidth = Math.round(entry.contentRect.width);
+
+            if (nextWidth > 0) {
+                lastWidth = nextWidth;
+                setWidth(lastWidth);
+            }
         });
 
         watch.observe(box);
 
         return () => watch.disconnect();
-    }, []);
+    }, [Boolean(gridMounted)]);
 
     const full = Math.max(width, Math.round((r.span / HOUR) * r.hourPx * (phone ? 1.6 : 1)));
     const t0 = now - r.span * PAST;
@@ -1046,10 +1146,10 @@ function Timeline({
     useLayoutEffect(() => {
         const box = scroller.current;
 
-        if (box && width > 0) {
+        if (box && width > 0 && expanded) {
             box.scrollLeft = Math.max(0, x(now) - width * PAST);
         }
-    }, [range, width > 0]);
+    }, [range, width > 0, expanded]);
 
     const ticks = [];
 
@@ -1074,7 +1174,7 @@ function Timeline({
         });
     }
 
-    const lanes = (expanded ? rows : []).map((each) => {
+    const lanes = (gridMounted ? rows : []).map((each) => {
         const marks = [];
         const run = each.run;
 
@@ -1228,77 +1328,97 @@ function Timeline({
                     ${next ? `${relative(next.next, now)} · ${next.text}` : "No upcoming runs"}
                 </span>
             </button>
-            ${!phone && legend}
-            <div class="segmented rb-range" role="group" aria-label="Range">
-                ${Object.entries(RANGES).map(
-                    ([key, each]) => html`<button
-                        class=${range === key ? "on" : ""}
-                        aria-pressed=${range === key}
-                        onClick=${() => setRange(key)}
-                    >
-                        ${each.label}
-                    </button>`,
-                )}
-            </div>
-        </div>
-        <div class="rb-tl-grid">
-            <div class="rb-tl-labels">
-                <div class="rb-axis"></div>
-                ${lanes.map(
-                    (lane) => html`<button
-                        key=${lane.id}
-                        class=${`rb-lane-label ${row === lane.id ? "on" : ""}`}
-                        title=${lane.title}
-                        onClick=${() => onRow(lane.id)}
-                    >
-                        <span class="folder-mark" style=${`--folder:${colorOf(lane.id)}`}></span>
-                        <span class="rb-ellipsis">${lane.title}</span>
-                    </button>`,
-                )}
-            </div>
-            <div class="rb-tl-scroll" ref=${scroller} onScroll=${() => setTip(null)}>
-                <div class="rb-tl-track" style=${`width:${full}px`}>
-                    <div class="rb-axis">
-                        ${ticks.map(
-                            (each) => html`<span
-                                key=${each.at}
-                                class=${`rb-tick ${each.day ? "day" : ""}`}
-                                style=${`left:${x(each.at)}px`}
-                            >
-                                ${each.label}
-                            </span>`,
-                        )}
-                    </div>
-                    ${ticks.map(
-                        (each) => html`<span
-                            key=${`g${each.at}`}
-                            class=${`rb-gridline ${each.day ? "day" : ""}`}
-                            style=${`left:${x(each.at)}px`}
-                        ></span>`,
-                    )}
-                    <div class="rb-past" style=${`width:${x(now)}px`}></div>
-                    ${lanes.map(
-                        (lane) => html`<div
-                            key=${lane.id}
-                            class=${`rb-lane ${row === lane.id ? "on" : ""}`}
+            ${!phone && expanded && legend}
+            ${
+                expanded &&
+                html`<div
+                    class="segmented rb-range has-slide"
+                    role="group"
+                    aria-label="Range"
+                    ref=${rangeRef}
+                >
+                    <${Slide} box=${rangeSlide} axis="x" />
+                    ${Object.entries(RANGES).map(
+                        ([key, each]) => html`<button
+                            class=${range === key ? "on" : ""}
+                            aria-pressed=${range === key}
+                            onClick=${() => setRange(key)}
                         >
-                            ${phone && html`<span class="rb-lane-name">${lane.title}</span>`}
-                            ${lane.marks}
-                        </div>`,
+                            ${each.label}
+                        </button>`,
                     )}
-                    <div class="rb-now" style=${`left:${x(now)}px`}>
-                        <span>
-                            ${clock(now, HERE, now, { day: "never" })}
-                        </span>
-                    </div>
-                    ${
-                        lanes.length === 0 &&
-                        html`<div class="rb-tl-empty">Nothing to show here.</div>`
-                    }
-                </div>
-            </div>
+                </div>`
+            }
         </div>
-        ${phone && legend}
+        ${
+            gridMounted &&
+            html`<div
+                class=${`inline-collapse ${gridLeaving ? "leaving" : ""}`}
+                inert=${gridLeaving || undefined}
+                aria-hidden=${gridLeaving ? "true" : undefined}
+            >
+                <div class="inline-collapse-clip">
+                    <div class="rb-tl-grid">
+                        <div class="rb-tl-labels">
+                            <div class="rb-axis"></div>
+                            ${lanes.map(
+                                (lane) => html`<button
+                                    key=${lane.id}
+                                    class=${`rb-lane-label ${row === lane.id ? "on" : ""}`}
+                                    title=${lane.title}
+                                    onClick=${() => onRow(lane.id)}
+                                >
+                                    <span class="folder-mark" style=${`--folder:${colorOf(lane.id)}`}></span>
+                                    <span class="rb-ellipsis">${lane.title}</span>
+                                </button>`,
+                            )}
+                        </div>
+                        <div class="rb-tl-scroll" ref=${scroller} onScroll=${() => setTip(null)}>
+                            <div class="rb-tl-track" style=${`width:${full}px`}>
+                                <div class="rb-axis">
+                                    ${ticks.map(
+                                        (each) => html`<span
+                                            key=${each.at}
+                                            class=${`rb-tick ${each.day ? "day" : ""}`}
+                                            style=${`left:${x(each.at)}px`}
+                                        >
+                                            ${each.label}
+                                        </span>`,
+                                    )}
+                                </div>
+                                ${ticks.map(
+                                    (each) => html`<span
+                                        key=${`g${each.at}`}
+                                        class=${`rb-gridline ${each.day ? "day" : ""}`}
+                                        style=${`left:${x(each.at)}px`}
+                                    ></span>`,
+                                )}
+                                <div class="rb-past" style=${`width:${x(now)}px`}></div>
+                                ${lanes.map(
+                                    (lane) => html`<div
+                                        key=${lane.id}
+                                        class=${`rb-lane ${row === lane.id ? "on" : ""}`}
+                                    >
+                                        ${phone && html`<span class="rb-lane-name">${lane.title}</span>`}
+                                        ${lane.marks}
+                                    </div>`,
+                                )}
+                                <div class="rb-now" style=${`left:${x(now)}px`}>
+                                    <span>
+                                        ${clock(now, HERE, now, { day: "never" })}
+                                    </span>
+                                </div>
+                                ${
+                                    lanes.length === 0 &&
+                                    html`<div class="rb-tl-empty">Nothing to show here.</div>`
+                                }
+                            </div>
+                        </div>
+                    </div>
+                    ${phone && legend}
+                </div>
+            </div>`
+        }
         ${
             tip &&
             html`<div
@@ -1377,6 +1497,7 @@ function Row({
     row,
     depth = 0,
     team = 0,
+    fresh = false,
     now,
     steer,
     phone,
@@ -1401,9 +1522,22 @@ function Row({
     const stalled = tasks.some((task) => task.stalled);
     const working = tasks.some((task) => task.status === "running");
     const scheduled = row.schedules.some((each) => each.paused === undefined);
+    const eta = row.step ? stepEta(row.stepEta, now) : null;
+    const confirmActive =
+        confirm !== null &&
+        (confirm.key === "run"
+            ? Boolean(run?.busy)
+            : tasks.some((task) => task.id === confirm.key));
+    const keptConfirm = useRef(confirm);
+
+    if (confirmActive) {
+        keptConfirm.current = confirm;
+    }
+
+    const shownConfirm = confirmActive ? confirm : keptConfirm.current;
 
     return html`<div
-        class=${`rb-row ${lit ? "on" : ""} ${depth > 0 ? "rb-kid" : ""}`}
+        class=${`rb-row ${lit ? "on" : ""} ${depth > 0 ? "rb-kid" : ""} ${fresh ? "rb-row-enter" : ""}`}
         role="row"
         data-row=${row.id}
         style=${depth > 0 ? `--rb-depth:${Math.min(depth, 3)}` : undefined}
@@ -1417,7 +1551,8 @@ function Row({
             ${
                 team > 0 &&
                 html`<span class="rb-lead" title="Linked sessions started by this session">
-                    leads ${team}
+                    <${Icon} name="fork" size=${11} />
+                    <span>leads ${team}</span>
                 </span>`
             }
         </div>
@@ -1484,7 +1619,19 @@ function Row({
             }
         </div>
         <div class="rb-cell" role="cell">
-            ${row.step && html`<div class="rb-step" title=${row.step}>${row.step}</div>`}
+            ${
+                row.step &&
+                html`<div class="rb-step" title=${row.step}>
+                    <span class="rb-step-badge" aria-hidden="true">Step</span>
+                    <span class="rb-step-text">${row.step}</span>
+                    ${
+                        eta &&
+                        html`<span class=${`rb-step-eta ${eta.over ? "over" : ""}`}>
+                            ${eta.text}
+                        </span>`
+                    }
+                </div>`
+            }
             ${
                 run && run.tasks.length > 0
                     ? html`${shownTasks.map((task) => {
@@ -1623,14 +1770,14 @@ function Row({
             }
         </div>
         ${
-            confirm &&
-            (confirm.key === "run" ? run?.busy : tasks.some((task) => task.id === confirm.key)) &&
-            html`<div class="rb-confirm" key=${confirm.key}>
+            shownConfirm &&
+            html`<div class="rb-confirm" key=${shownConfirm.key}>
                 <${Confirm}
-                    title=${confirm.title}
-                    text=${confirm.text}
+                    open=${confirmActive}
+                    title=${shownConfirm.title}
+                    text=${shownConfirm.text}
                     yes="Stop"
-                    onYes=${async () => (await confirm.stop()) && setConfirm(null)}
+                    onYes=${async () => (await shownConfirm.stop()) && setConfirm(null)}
                     onNo=${() => setConfirm(null)}
                 />
             </div>`
@@ -1641,10 +1788,11 @@ function Row({
 function Detail({ schedule, now, steer, color, onClose, onOpen, onCancel, onPause }) {
     const [confirming, setConfirming] = useState(false);
     const zone = zoneName(schedule.zone, schedule.next);
+    const key = scheduleKey(schedule);
 
     useEffect(() => setConfirming(false), [schedule.session, schedule.id]);
 
-    return html`<div class="rb-detail">
+    return html`<div class="rb-detail" key=${key}>
         <div class="rb-detail-head">
             <span class="folder-mark" style=${`--folder:${color}`}></span>
             <button class="rb-detail-title rb-ellipsis" onClick=${() => onOpen(schedule.session)}>
@@ -1710,35 +1858,34 @@ function Detail({ schedule, now, steer, color, onClose, onOpen, onCancel, onPaus
                     </div>`
             }
         </div>
-        ${
-            steer && confirming
-                ? html`<div class="rb-actions">
-                      <${Confirm}
-                          title="Delete this schedule?"
-                          text="It will not go out again."
-                          yes="Delete"
-                          onYes=${() => {
-                              setConfirming(false);
-                              onCancel(schedule);
-                          }}
-                          onNo=${() => setConfirming(false)}
-                      />
-                  </div>`
-                : html`<div class="rb-actions">
-                      <button class="button" onClick=${() => onOpen(schedule.session)}>
-                          Open session
-                      </button>
-                      ${
-                          steer &&
-                          html`<button class="button" onClick=${() => onPause(schedule)}>
-                                  ${schedule.paused === undefined ? "Pause" : "Resume"}
-                              </button>
-                              <button class="button danger" onClick=${() => setConfirming(true)}>
-                                  Delete
-                              </button>`
-                      }
-                  </div>`
-        }
+        <div class="rb-actions">
+            ${
+                !(steer && confirming) &&
+                html`<button class="button" onClick=${() => onOpen(schedule.session)}>
+                    Open session
+                </button>
+                ${
+                    steer &&
+                    html`<button class="button" onClick=${() => onPause(schedule)}>
+                            ${schedule.paused === undefined ? "Pause" : "Resume"}
+                        </button>
+                        <button class="button danger" onClick=${() => setConfirming(true)}>
+                            Delete
+                        </button>`
+                }`
+            }
+            <${Confirm}
+                open=${steer && confirming}
+                title="Delete this schedule?"
+                text="It will not go out again."
+                yes="Delete"
+                onYes=${() => {
+                    setConfirming(false);
+                    onCancel(schedule);
+                }}
+                onNo=${() => setConfirming(false)}
+            />
+        </div>
     </div>`;
 }
 

@@ -5,15 +5,20 @@
  * done part of its work, so its entry says it was cut off. The entry goes in as a write submission, which Pi Durable
  * queues while Pi works and places where a message can go.
  */
+import { realpathSync } from "node:fs";
 import type { Context } from "@earendil-works/chord/context";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { Message } from "@earendil-works/pi-ai";
 import {
+    type CommitPublication,
     type ConversationId,
+    type Cursor,
     defineTask,
     type EntryDraft,
+    type Storage,
     type Task,
     type TaskId,
+    type Tx,
 } from "@earendil-works/pi-durable";
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import type { PocketApp } from "./app.ts";
@@ -21,6 +26,7 @@ import type { User } from "./config.ts";
 import { ShellRequestsDoc } from "./docs.ts";
 import { SHELL_ENTRY, type ShellData } from "./entry-format.ts";
 import { describe, HttpError } from "./errors.ts";
+import { workspaceScheme } from "./paths.ts";
 import { ownRequest } from "./requests.ts";
 
 const TASK = "pocket.shell";
@@ -69,12 +75,42 @@ function shellMessage(data: ShellData, speaker: (text: string) => string): strin
 
 /** How many request ids of finished commands a conversation keeps, to run a retried `!` request once. A running command's is always kept. */
 const KEEP_REQUESTS = 100;
+const LIVE_SHELL_STATUSES = ["pending", "running", "waiting", "sleeping", "completing"] as const;
+
+export type LiveShellTaskState = "none" | "live" | "uncertain" | "interrupted";
+
+/** Capture a local folder's real path alongside the given path so symlink switches cannot hide an active checkout. */
+function trackedCwds(cwd: string): string[] {
+    if (cwd === "") {
+        return [];
+    }
+
+    if (workspaceScheme(cwd) !== undefined) {
+        return [cwd];
+    }
+
+    try {
+        const real = realpathSync.native(cwd);
+
+        return real === cwd ? [cwd] : [cwd, real];
+    } catch {
+        return [cwd];
+    }
+}
 
 export class Shell {
     readonly #app: PocketApp;
     readonly task: Task<ShellInput, { phase: "run" }, null, object>;
     /** What each running command printed so far, so a stopped one keeps it. Lost with a restart, as the command is. */
     readonly #tails = new Map<number, { output: string; clipped: boolean }>();
+    /** In-flight `start()` admissions between authorization and durable commit. */
+    readonly #starting = new Map<ConversationId, number>();
+    readonly #startingCwds = new Map<symbol, string[]>();
+    /** Non-terminal durable `pocket.shell` task ids per conversation, seeded on recovery and kept in sync by commits. */
+    readonly #live = new Map<ConversationId, Set<number>>();
+    readonly #executing = new Map<ConversationId, Set<number>>();
+    /** Actual execution working directories per running `pocket.shell` task id, kept until `finally`. */
+    readonly #executingCwds = new Map<number, string[]>();
 
     constructor(app: PocketApp) {
         this.#app = app;
@@ -85,40 +121,58 @@ export class Shell {
             phases: {
                 run: async (task, runtime, context) => {
                     const taskId = Number(task.id);
-                    const permitted = () =>
-                        app.steeringUser(runtime.conversationId, task.input.by) !== undefined;
 
-                    if (!permitted()) {
-                        return runtime.commit(() => finished, context);
-                    }
+                    this.#track(this.#executing, runtime.conversationId, taskId);
 
-                    // Set before the command starts: finding it set means a restart cut the command off.
-                    const started = await runtime.memo<number>("started", context);
-                    let data: ShellData;
-
-                    if (started !== undefined) {
-                        data = { ...task.input, output: "", status: "interrupted", taskId };
-                    } else {
-                        await runtime.memo("started", Date.now(), context);
-                        // A workspace URI whose provider is off has no environment: the command fails, as Pi's do.
-                        const env = await runtime.env(context).then(
-                            (found) => ({ found }),
-                            (error: unknown) => ({ error: describe(error) }),
-                        );
+                    try {
+                        const permitted = () =>
+                            app.steeringUser(runtime.conversationId, task.input.by) !== undefined &&
+                            app.releasedWorktreeMessage(runtime.conversationId) === undefined;
 
                         if (!permitted()) {
                             return runtime.commit(() => finished, context);
                         }
 
-                        data =
-                            "error" in env
-                                ? { ...task.input, output: env.error, status: "failed", taskId }
-                                : await this.#run(task.input, taskId, env.found, context);
-                    }
+                        this.#executingCwds.set(
+                            taskId,
+                            trackedCwds(app.cwdOf(runtime.conversationId)),
+                        );
 
-                    await this.#record(runtime.conversationId, data, context);
-                    this.#tails.delete(taskId);
-                    await runtime.commit(() => finished, context);
+                        // Set before the command starts: finding it set means a restart cut the command off.
+                        const started = await runtime.memo<number>("started", context);
+                        let data: ShellData;
+
+                        if (started !== undefined) {
+                            data = { ...task.input, output: "", status: "interrupted", taskId };
+                        } else {
+                            await runtime.memo("started", Date.now(), context);
+                            // A workspace URI whose provider is off has no environment: the command fails, as Pi's do.
+                            const env = await runtime.env(context).then(
+                                (found) => ({ found }),
+                                (error: unknown) => ({ error: describe(error) }),
+                            );
+
+                            if ("found" in env && env.found !== undefined) {
+                                this.#executingCwds.set(taskId, trackedCwds(env.found.cwd));
+                            }
+
+                            if (!permitted()) {
+                                return runtime.commit(() => finished, context);
+                            }
+
+                            data =
+                                "error" in env
+                                    ? { ...task.input, output: env.error, status: "failed", taskId }
+                                    : await this.#run(task.input, taskId, env.found, context);
+                        }
+
+                        await this.#record(runtime.conversationId, data, context);
+                        this.#tails.delete(taskId);
+                        await runtime.commit(() => finished, context);
+                    } finally {
+                        this.#executingCwds.delete(taskId);
+                        this.#untrack(this.#executing, runtime.conversationId, taskId);
+                    }
                 },
             },
             abort: async (task, runtime, context) => {
@@ -257,6 +311,8 @@ export class Shell {
 
         app.requireSee(user, id);
         await app.requireDriver(id, user);
+        app.requireWorktreeNotReleased(id);
+        app.sessionCleanup.autoWorktreeCleanup.cancelCompletionRelease(id);
         await app.conversation(id);
         const command = typeof request.command === "string" ? request.command.trim() : "";
 
@@ -277,74 +333,250 @@ export class Shell {
             );
         }
 
-        if (user.role !== "owner" && app.guardOn()) {
-            const judged = await app.guard.judge("bash", { command }, app.cwdOf(id));
+        const startToken = Symbol("shell-start");
 
-            if (judged !== undefined && judged.decision.action !== "allow") {
-                throw new HttpError(
-                    403,
-                    `Lancet Guard does not allow this command to run unasked: ${judged.decision.reason}. Ask Pi to run it instead.`,
+        this.#starting.set(id, (this.#starting.get(id) ?? 0) + 1);
+        this.#startingCwds.set(startToken, trackedCwds(app.cwdOf(id)));
+
+        try {
+            if (user.role !== "owner" && app.guardOn()) {
+                const judged = await app.guard.judge("bash", { command }, app.cwdOf(id));
+
+                if (judged !== undefined && judged.decision.action !== "allow") {
+                    throw new HttpError(
+                        403,
+                        `Lancet Guard does not allow this command to run unasked: ${judged.decision.reason}. Ask Pi to run it instead.`,
+                    );
+                }
+            }
+
+            const input: ShellInput = {
+                command,
+                by: user.id,
+                name: user.name,
+                context: request.context !== false,
+            };
+            // The command and its request id go in one commit: a request sent again finds its command, after a restart too.
+            const key =
+                typeof request.requestId === "string" && request.requestId !== ""
+                    ? `${user.id}:${request.requestId.slice(0, 64)}`
+                    : undefined;
+            const taskId = await app.harness.commit(async (tx) => {
+                await app.requireWorktreeNotReleasedInTx(tx, id);
+                const requests = await tx.doc(ShellRequestsDoc, id);
+                const known = key === undefined ? undefined : requests.items[key];
+
+                if (known !== undefined) {
+                    return known;
+                }
+
+                // Past the most kept, the oldest finished ones make room; a command still running keeps its request id,
+                // however many follow. Tasks are read before the new one is made: a commit reads tables before it writes.
+                const finished: string[] = [];
+                const extra =
+                    key === undefined ? 0 : Object.keys(requests.items).length + 1 - KEEP_REQUESTS;
+
+                for (const [old, oldTask] of Object.entries(requests.items)) {
+                    if (finished.length >= extra) {
+                        break;
+                    }
+
+                    const record = await tx.task(oldTask as unknown as TaskId);
+
+                    if (record === undefined || record.state.status === "terminal") {
+                        finished.push(old);
+                    }
+                }
+
+                const created = Number(
+                    await tx.createTask(this.task, input, {
+                        ownership: { kind: "conversation" },
+                        background: true,
+                        conversationId: id,
+                    }),
                 );
+
+                if (key !== undefined) {
+                    for (const old of finished) {
+                        delete requests.items[old];
+                    }
+
+                    requests.items[key] = created;
+                }
+
+                return created;
+            }, BACKGROUND_CONTEXT);
+
+            return { taskId };
+        } finally {
+            this.#startingCwds.delete(startToken);
+            const remaining = (this.#starting.get(id) ?? 1) - 1;
+
+            if (remaining <= 0) {
+                this.#starting.delete(id);
+            } else {
+                this.#starting.set(id, remaining);
+            }
+        }
+    }
+
+    #track(map: Map<ConversationId, Set<number>>, id: ConversationId, taskId: number): void {
+        let tasks = map.get(id);
+
+        if (tasks === undefined) {
+            tasks = new Set();
+            map.set(id, tasks);
+        }
+
+        tasks.add(taskId);
+    }
+
+    #untrack(map: Map<ConversationId, Set<number>>, id: ConversationId, taskId: number): void {
+        const tasks = map.get(id);
+
+        if (tasks === undefined) {
+            return;
+        }
+
+        tasks.delete(taskId);
+
+        if (tasks.size === 0) {
+            map.delete(id);
+        }
+    }
+
+    /** Seed live durable `pocket.shell` tasks at startup so synchronous barriers see recovered shells immediately. */
+    async recover(storage: Storage): Promise<void> {
+        this.#live.clear();
+
+        for (const status of LIVE_SHELL_STATUSES) {
+            let cursor: Cursor | undefined;
+
+            do {
+                const page = await storage.scanTasks(
+                    { kind: TASK, status },
+                    256,
+                    cursor,
+                    BACKGROUND_CONTEXT,
+                );
+
+                for (const record of page.items) {
+                    this.#track(this.#live, record.conversationId, Number(record.id));
+                }
+
+                cursor = page.next;
+            } while (cursor !== undefined);
+        }
+    }
+
+    observeCommit(publication: CommitPublication): void {
+        for (const change of publication.changes) {
+            if (change.type !== "task" || change.value.kind !== TASK) {
+                continue;
+            }
+
+            if (change.value.state.status === "terminal") {
+                this.#untrack(this.#live, change.value.conversationId, Number(change.value.id));
+            } else {
+                this.#track(this.#live, change.value.conversationId, Number(change.value.id));
+            }
+        }
+    }
+
+    hasActive(id: ConversationId): boolean {
+        for (const each of this.#app.conversationsOf(id)) {
+            if (
+                (this.#starting.get(each) ?? 0) > 0 ||
+                (this.#live.get(each)?.size ?? 0) > 0 ||
+                (this.#executing.get(each)?.size ?? 0) > 0
+            ) {
+                return true;
             }
         }
 
-        const input: ShellInput = {
-            command,
-            by: user.id,
-            name: user.name,
-            context: request.context !== false,
-        };
-        // The command and its request id go in one commit: a request sent again finds its command, after a restart too.
-        const key =
-            typeof request.requestId === "string" && request.requestId !== ""
-                ? `${user.id}:${request.requestId.slice(0, 64)}`
-                : undefined;
-        const taskId = await app.harness.commit(async (tx) => {
-            const requests = await tx.doc(ShellRequestsDoc, id);
-            const known = key === undefined ? undefined : requests.items[key];
+        return false;
+    }
 
-            if (known !== undefined) {
-                return known;
+    /** Working directories of starting, pending, or running Pocket shell commands (including original and resolved local execution folders after session moves or symlink switches). */
+    activeCwds(): string[] {
+        const cwds = new Set<string>();
+
+        for (const list of this.#startingCwds.values()) {
+            for (const cwd of list) {
+                cwds.add(cwd);
+            }
+        }
+
+        for (const list of this.#executingCwds.values()) {
+            for (const cwd of list) {
+                cwds.add(cwd);
+            }
+        }
+
+        for (const map of [this.#starting, this.#live, this.#executing]) {
+            for (const each of map.keys()) {
+                cwds.add(this.#app.cwdOf(each));
+            }
+        }
+
+        return [...cwds];
+    }
+
+    async hasLiveTaskInTx(tx: Tx, id: ConversationId): Promise<boolean> {
+        if (this.hasActive(id)) {
+            return true;
+        }
+
+        for (const each of this.#app.conversationsOf(id)) {
+            for (const status of LIVE_SHELL_STATUSES) {
+                const page = await tx.scanTasks({ conversationId: each, kind: TASK, status }, 1);
+
+                if (page.items.length > 0) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    async liveState(
+        id: ConversationId,
+        options: { interrupted?: () => boolean } = {},
+    ): Promise<LiveShellTaskState> {
+        if (options.interrupted?.() === true) {
+            return "interrupted";
+        }
+
+        if (this.hasActive(id)) {
+            return "live";
+        }
+
+        let graph;
+
+        try {
+            graph = await this.#app.harness.watchTaskGraph(BACKGROUND_CONTEXT);
+        } catch {
+            return options.interrupted?.() === true ? "interrupted" : "uncertain";
+        }
+
+        try {
+            if (options.interrupted?.() === true) {
+                return "interrupted";
             }
 
-            // Past the most kept, the oldest finished ones make room; a command still running keeps its request id,
-            // however many follow. Tasks are read before the new one is made: a commit reads tables before it writes.
-            const finished: string[] = [];
-            const extra =
-                key === undefined ? 0 : Object.keys(requests.items).length + 1 - KEEP_REQUESTS;
+            const treeIds = new Set(this.#app.conversationsOf(id).map(Number));
 
-            for (const [old, oldTask] of Object.entries(requests.items)) {
-                if (finished.length >= extra) {
-                    break;
-                }
-
-                const record = await tx.task(oldTask as unknown as TaskId);
-
-                if (record === undefined || record.state.status === "terminal") {
-                    finished.push(old);
+            for (const node of Object.values(graph.value.tasks)) {
+                if (node.kind === TASK && treeIds.has(Number(node.conversationId))) {
+                    return "live";
                 }
             }
 
-            const created = Number(
-                await tx.createTask(this.task, input, {
-                    ownership: { kind: "conversation" },
-                    background: true,
-                    conversationId: id,
-                }),
-            );
-
-            if (key !== undefined) {
-                for (const old of finished) {
-                    delete requests.items[old];
-                }
-
-                requests.items[key] = created;
-            }
-
-            return created;
-        }, BACKGROUND_CONTEXT);
-
-        return { taskId };
+            return "none";
+        } finally {
+            await graph.stop().catch(() => {});
+        }
     }
 
     /** Stop a command that is still running. Anyone who can steer may: stopping is the safe direction. */

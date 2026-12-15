@@ -3,7 +3,7 @@
 // covers the screen on phones. Alt+E, the menu's Files tile, the launcher, or /files show it (and the top bar's folder
 // button while it is open, or Alt+E, hides it); the top bar's count of changes opens it on Changes.
 
-import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { useBack } from "./back.js";
 import {
     DiffReview,
@@ -15,7 +15,14 @@ import {
 } from "./diff.js";
 import { loadFiles, suggestFiles } from "./files.js";
 import { FileView } from "./sheets/file.js";
-import { actions, canSteer, closePeople, panelsBeside, store } from "./store.js";
+import {
+    actions,
+    canSteer,
+    closePeople,
+    panelsBeside,
+    store,
+    worktreeReleasedOf,
+} from "./store.js";
 import {
     dragWidth,
     html,
@@ -25,8 +32,10 @@ import {
     revealAsked,
     revealFile,
     shortPath,
+    Slide,
     Spinner,
     usePresence,
+    useSlide,
 } from "./ui.js";
 
 const WIDTH_KEY = "pocket.filesWidth";
@@ -39,6 +48,7 @@ const isWorkspaceUri = (cwd) => /^[a-z][a-z0-9+.-]+:\/\//i.test(cwd ?? "");
 export const filesAvailable = () =>
     canSteer() &&
     store.state.conversationId !== null &&
+    !worktreeReleasedOf(store.state.conversationId) &&
     !isWorkspaceUri(store.state.view.agent?.cwd) &&
     !isWorkspaceUri(store.state.view.conversation?.cwd);
 
@@ -57,6 +67,7 @@ export function toggleFilesByKey() {
 /** A dock can hide its own button. Follow keyboard focus only when its control actually goes away. */
 function followDock(open) {
     const before = document.activeElement;
+    const coarse = matchMedia("(pointer: coarse)").matches;
     const opener = open ? null : dockOpeners.get(document.querySelector(".files-tile"));
     // Choosing a match removes its row. Focus can already be on the body by the next Alt+E.
     const returning = opener && (before === document.body || before?.closest(".files-tile"));
@@ -64,7 +75,7 @@ function followDock(open) {
         before?.matches(":focus-visible") && before.closest(open ? ".files-toggle" : ".files-tile");
 
     // A resize can turn the dock into a dialog: Alt+E still returns to its opener.
-    const resized = returning && !panelsBeside() && !matchMedia("(pointer: coarse)").matches;
+    const resized = returning && !panelsBeside() && !coarse;
 
     if (panelsBeside() ? !(returning || following) : !resized) {
         return;
@@ -73,23 +84,30 @@ function followDock(open) {
     const id = store.state.conversationId;
 
     requestAnimationFrame(() => {
+        // An inert dock can still have a rectangle and own focus until the next layout.
+        const stayed = !resized && !before?.closest("[inert]") && before?.getClientRects().length;
+
         if (
             store.state.conversationId !== id ||
             store.state.filesOpen !== open ||
             (!panelsBeside() && !resized) ||
             (document.activeElement !== document.body &&
-                (document.activeElement !== before || (!resized && before.getClientRects().length)))
+                (document.activeElement !== before || stayed))
         ) {
             return;
         }
 
-        const target = opener?.getClientRects().length
-            ? opener
-            : document.querySelector(open ? '.files-tabs [aria-selected="true"]' : ".files-toggle");
+        const keyboard = coarse && opener?.matches("input, textarea, [contenteditable]");
+        const target =
+            !keyboard && opener?.getClientRects().length
+                ? opener
+                : document.querySelector(
+                      open ? '.files-tabs [aria-selected="true"]' : ".files-toggle",
+                  );
 
         if (target?.getClientRects().length) {
             target.focus({ preventScroll: true });
-        } else if (!open && !matchMedia("(pointer: coarse)").matches) {
+        } else if (!open && !coarse) {
             document.querySelector(".composer textarea")?.focus({ preventScroll: true });
         }
     });
@@ -286,11 +304,11 @@ function Matches({ query, root, onPick }) {
     const found = suggestFiles(query);
 
     if (found.loading && found.items.length === 0) {
-        return html`<p class="muted small ft-note">Listing the folder…</p>`;
+        return html`<p class="muted small ft-note" role="status">Listing the folder…</p>`;
     }
 
     if (found.items.length === 0) {
-        return html`<p class="muted small ft-note">No file matches “${query}”.</p>`;
+        return html`<p class="muted small ft-note" role="status">No matching files.</p>`;
     }
 
     return html`<div class="ft-matches" role="listbox">
@@ -384,6 +402,8 @@ function FilesTab({ changes, covering }) {
     const [expanded, setExpanded] = useState(() => readExpanded(id));
     const [selected, setSelectedState] = useState(() => readOpen(id));
     const [query, setQuery] = useState("");
+    const treeScroll = useRef(0);
+    const revealTimer = useRef(0);
     const [version, setVersion] = useState(0);
     // Another branch has other files: the tree and the open file are read again when it changes.
     const head = JSON.stringify(view.branch);
@@ -413,9 +433,21 @@ function FilesTab({ changes, covering }) {
             return next;
         });
 
+    // A short result must not erase the tree's position. A pick can then reveal its own row.
+    useLayoutEffect(() => {
+        const tree = ref.current?.querySelector(".ft-tree");
+
+        if (tree) {
+            tree.scrollTop = query ? 0 : treeScroll.current;
+        }
+    }, [query]);
+    useEffect(() => () => clearTimeout(revealTimer.current), []);
+
     /** Scroll the tree to a path's row, once its folder has loaded, while the tile is open. */
     const scrollToRow = (path, tries = 12) => {
-        if (!ref.current) {
+        clearTimeout(revealTimer.current);
+
+        if (!ref.current || store.state.filesTab !== "files") {
             return;
         }
 
@@ -424,7 +456,7 @@ function FilesTab({ changes, covering }) {
         if (row) {
             row.scrollIntoView({ block: "nearest" });
         } else if (tries > 0) {
-            setTimeout(() => scrollToRow(path, tries - 1), 100);
+            revealTimer.current = setTimeout(() => scrollToRow(path, tries - 1), 100);
         }
     };
 
@@ -548,40 +580,54 @@ function FilesTab({ changes, covering }) {
         }
     };
 
-    const changed = new Map();
-    const changedDirs = new Set();
+    const treeActions = useRef({ toggle, pick });
 
-    if (changes?.repo) {
-        for (const file of changes.files) {
-            const full = `${changes.repo.root}/${file.path}`;
+    treeActions.current = { toggle, pick };
 
-            changed.set(full, file.kind);
+    const showTree = root !== "" && query === "";
+    const tree = useMemo(() => {
+        if (!showTree) {
+            return null;
+        }
 
-            for (let at = full.lastIndexOf("/"); at > 0; at = full.lastIndexOf("/", at - 1)) {
-                changedDirs.add(full.slice(0, at));
+        const changed = new Map();
+        const changedDirs = new Set();
+
+        if (changes?.repo) {
+            for (const file of changes.files) {
+                const full = `${changes.repo.root}/${file.path}`;
+
+                changed.set(full, file.kind);
+
+                for (let at = full.lastIndexOf("/"); at > 0; at = full.lastIndexOf("/", at - 1)) {
+                    changedDirs.add(full.slice(0, at));
+                }
             }
         }
-    }
 
-    const ctx = {
-        id,
-        expanded,
-        selected: selected?.path,
-        changed,
-        changedDirs,
-        version: `${version}:${head}`,
-        toggle,
-        pick,
-    };
+        const ctx = {
+            id,
+            expanded,
+            selected: selected?.path,
+            changed,
+            changedDirs,
+            version: `${version}:${head}`,
+            toggle: (path) => treeActions.current.toggle(path),
+            pick: (path, line, from) => treeActions.current.pick(path, line, from),
+        };
+
+        return html`<${TreeFolder} path=${root} depth=${0} ctx=${ctx} />`;
+    }, [showTree, id, root, expanded, selected?.path, changes, version, head]);
 
     // Where the file covers the tree, back goes back to the tree; the file slides away over it (kept a moment after).
-    useBack(covering && Boolean(selected) && width > 0 && !side, closeFile);
+    const active = store.state.filesTab === "files";
+
+    useBack(active && covering && Boolean(selected) && width > 0 && !side, closeFile);
     const [kept] = usePresence(selected, 240);
     const shown = selected ?? (side ? null : kept);
-    const covered = !side && Boolean(selected);
+    const covered = active && !side && Boolean(selected);
     const name = shown?.path.split("/").pop();
     const coveredNow = useRef(covered);
-    const dock = panelsBeside() && !matchMedia("(pointer: coarse)").matches;
 
     coveredNow.current = covered;
     // Wait for the measured width: a restored file can hide the tree and make its field inert.
@@ -670,12 +716,12 @@ function FilesTab({ changes, covering }) {
         const parent = display?.slice(0, display.lastIndexOf("/") + 1);
         const dot = name.lastIndexOf(".");
         const label =
-            dock && dot > 0
-                ? html`<span>${name.slice(0, dot)}</span><span>${name.slice(dot)}</span>`
+            dot > 0
+                ? html`<span>${treeLabel(name.slice(0, dot))}</span><span>${name.slice(dot)}</span>`
                 : name;
 
         // A header: `notices.js` keeps notices clear of it.
-        return html`<header class=${`ft-view-head ${controls ? "docked" : ""}`}>
+        return html`<header class="ft-view-head">
             ${
                 !side &&
                 html`<button
@@ -689,13 +735,10 @@ function FilesTab({ changes, covering }) {
             }
             <div class="ft-title" title=${shown.path}>
                 <strong class="ft-view-name">${label}</strong>
-                ${
-                    controls &&
-                    html`<div class="ft-info">
-                        ${parent && html`<span class="ft-folder"><bdi>${parent}</bdi></span>`}
-                        ${details && html`<span>${parent ? " · " : ""}${details}</span>`}
-                    </div>`
-                }
+                <div class="ft-info">
+                    ${parent && html`<span class="ft-folder"><bdi>${parent}</bdi></span>`}
+                    ${details && html`<span>${parent ? " · " : ""}${details}</span>`}
+                </div>
             </div>
             ${
                 side &&
@@ -715,7 +758,7 @@ function FilesTab({ changes, covering }) {
                     <${Icon} name="close" size=${16} />
                 </button>`
             }
-            ${controls && html`<div class="file-tools">${controls}</div>`}
+            <div class="file-tools">${controls}</div>
         </header>`;
     };
 
@@ -732,7 +775,14 @@ function FilesTab({ changes, covering }) {
                     aria-label="Go to file"
                     placeholder="Go to file"
                     value=${query}
-                    onInput=${(event) => setQuery(event.currentTarget.value)}
+                    onInput=${(event) => {
+                        if (!query) {
+                            clearTimeout(revealTimer.current);
+                            treeScroll.current = ref.current.querySelector(".ft-tree").scrollTop;
+                        }
+
+                        setQuery(event.currentTarget.value);
+                    }}
                     onKeyDown=${(event) => {
                         if (event.key === "Escape" && query !== "") {
                             event.stopPropagation();
@@ -773,7 +823,7 @@ function FilesTab({ changes, covering }) {
             <div class="ft-tree" role="tree" aria-label="Files" onKeyDown=${onTreeKey}>
                 ${
                     query === ""
-                        ? html`<${TreeFolder} path=${root} depth=${0} ctx=${ctx} />`
+                        ? tree
                         : html`<${Matches}
                               query=${query}
                               root=${root}
@@ -815,7 +865,6 @@ function FilesTab({ changes, covering }) {
                       <${FileView}
                           key=${`${shown.path}:${shown.line ?? ""}:${head}`}
                           header=${bar}
-                          inlineTools=${dock}
                           path=${shown.path}
                           line=${shown.line}
                           refresh=${shown.n}
@@ -825,8 +874,15 @@ function FilesTab({ changes, covering }) {
                   </div>`
                 : side &&
                   html`<div class="ft-view ft-empty">
-                      <${Icon} name="file" size=${26} />
-                      <p class="muted small">Pick a file to read it here.</p>
+                      <button
+                          type="button"
+                          class="panel-prompt"
+                          onClick=${() => ref.current?.querySelector(".ft-filter")?.focus()}
+                      >
+                          <${Icon} name="search" size=${20} />
+                          <span><strong>Find a file</strong>Search by name or path</span>
+                          <${Icon} name="chevron" size=${16} />
+                      </button>
                   </div>`
         }
     </div>`;
@@ -842,7 +898,10 @@ function FilesPanelContent({ leaving = false }) {
     const { changes } = useChanges(true);
     // Pi's edits git does not list count too: outside a repository, they are all there is.
     const count = changes ? changes.files.length + changes.piOnly.length : 0;
-
+    const tabs = useRef(null);
+    const marker = useSlide(tabs, "button.on", "x", `${filesTab}:${count}`);
+    const path = shortPath(root, server?.home);
+    const start = Math.max(0, path.lastIndexOf("/"), path.lastIndexOf("\\"));
     const beside = panelsBeside();
 
     // Over the conversation, back closes the tile.
@@ -872,7 +931,8 @@ function FilesPanelContent({ leaving = false }) {
                     <${Icon} name="back" size=${22} />
                 </button>`
             }
-            <div class="files-tabs" role="tablist">
+            <div class="files-tabs" role="tablist" aria-label="Workspace" ref=${tabs}>
+                <${Slide} box=${marker} axis="x" />
                 <button
                     type="button"
                     role="tab"
@@ -893,7 +953,9 @@ function FilesPanelContent({ leaving = false }) {
                     ${count > 0 && html`<span class="files-count">${count}</span>`}
                 </button>
             </div>
-            <span class="files-root" title=${root}>${shortPath(root, server?.home)}</span>
+            <span class="files-root" title=${root}>
+                <span>${path.slice(0, start)}</span><bdi>${path.slice(start)}</bdi>
+            </span>
             ${
                 beside &&
                 html`<button

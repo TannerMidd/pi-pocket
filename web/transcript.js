@@ -5,11 +5,13 @@ import { agyViewer } from "./agy-links.js";
 import { isAssistantOpen } from "./assistant-state.js";
 import { routeSliding } from "./back.js";
 import { markdownRevision } from "./markdown-ext.js";
+import { nameOf } from "./sheets/paths.js";
 import { slotKey } from "./slots.js";
 import { cardWaiting } from "./surfaces-model.js";
 import {
     actions,
     attempt,
+    canSteer,
     collab,
     isRow,
     loadEarlier,
@@ -21,7 +23,7 @@ import {
 } from "./store.js";
 import { motionLevel, prefs } from "./theme.js";
 import { itemsOf, rowsBefore, says, STOPPED } from "./turns.js";
-import { Boot, html, Icon, Spinner } from "./ui.js";
+import { Boot, html, Icon, shortPath, Spinner, usePresence } from "./ui.js";
 import { agentsKey, COARSE, Memo, settle } from "./transcript-shared.js";
 import { ApprovalCard, pendingLabel } from "./transcript-approvals.js";
 import {
@@ -35,6 +37,25 @@ import {
 import { EntryView, PENDING_MS, PendingShells, Reply, TurnRecovery } from "./transcript-entries.js";
 import { LiveLine, runStart } from "./transcript-live.js";
 export { LESSON_CARDS } from "./transcript-activity.js";
+
+function EmptyHint({ view }) {
+    const { conversation, agent } = view;
+    const path = shortPath(agent?.cwd ?? conversation.cwd, store.state.server?.home);
+
+    return html`<div class="empty hint">
+        <div class="pi" aria-hidden="true">π</div>
+        ${
+            conversation.kind !== "session" || !path
+                ? html`<p>No messages yet.</p>`
+                : html`<h2>Session in <bdi>${nameOf(path)}</bdi></h2>
+                    ${
+                        store.state.me &&
+                        canSteer() &&
+                        html`<p class="file-hint">Type <strong>@</strong> to mention a file or folder.</p>`
+                    }`
+        }
+    </div>`;
+}
 
 const HISTORY_PAGE = 400;
 
@@ -568,7 +589,13 @@ function glideLeft(glide, column) {
  */
 function endOf(element, column, glide, base) {
     if (glide?.playState !== "running" || base === null || column === null) {
-        return element.scrollHeight - element.clientHeight;
+        // The entrance adds 8px to scrollHeight, then removes it. Following that temporary
+        // bottom would cancel the rise and can leave a false jump cue when motion changes.
+        const height = column?.matches(".rising:not([data-arrived])")
+            ? column.offsetHeight
+            : element.scrollHeight;
+
+        return height - element.clientHeight;
     }
 
     return base.top + (column.offsetHeight - base.height) - (element.clientHeight - base.client);
@@ -576,7 +603,9 @@ function endOf(element, column, glide, base) {
 
 /** What the column holds that is not a row of the session: it comes and goes, so nothing is measured by it. */
 const passing = (element) =>
-    element.matches(".live-line, .live-thought, .approval, .shell-row.pending, .divider");
+    element.matches(
+        ".live-line, .live-thought, .turn-exit, .approval, .shell-row.pending, .divider",
+    );
 
 /**
  * Where the row the reader looks at is, before a draw changes the rows: at the bottom, the last row's lower edge; else
@@ -587,24 +616,48 @@ function anchorOf(scroller, column, bottom) {
         return null;
     }
 
-    const box = column.getBoundingClientRect();
-    const at = (y) => column.offsetTop + (y - box.top) - scroller.scrollTop;
-    const rows = [...column.children];
+    const rows = column.children;
+    const top = scroller.scrollTop;
 
     if (bottom) {
-        const last = rows.findLast((row) => !passing(row));
+        const row = [...rows].findLast((each) => !passing(each) && each.offsetHeight);
 
-        // The rows there were, too: if the draw replaces the last one, what is new is what was not there.
-        return last
-            ? { row: last, bottom, at: at(last.getBoundingClientRect().bottom), had: new Set(rows) }
+        // If the draw replaces the last row, measure what was not there before.
+        return row
+            ? {
+                  row,
+                  bottom,
+                  at: layoutTop(row, scroller) + row.offsetHeight - top,
+                  had: new Set(rows),
+              }
             : null;
     }
 
-    for (const row of rows) {
-        const { top, bottom: end } = row.getBoundingClientRect();
+    // Search layout edges, not painted ones: an opening step can overlap the next reply.
+    // A zero-height marker has a position, but a row hidden with display:none does not.
+    let low = 0;
+    let high = rows.length;
 
-        if (!passing(row) && at(end) > 1) {
-            return { row, bottom, at: at(top) };
+    while (low < high) {
+        const mid = Math.floor((low + high) / 2);
+        let i = mid;
+
+        while (i < high && !rows[i].offsetParent) {
+            i++;
+        }
+
+        if (i === high || layoutTop(rows[i], scroller) + rows[i].offsetHeight > top + 1) {
+            high = mid;
+        } else {
+            low = i + 1;
+        }
+    }
+
+    for (let i = low; i < rows.length; i++) {
+        const row = rows[i];
+
+        if (row.offsetHeight && !passing(row)) {
+            return { row, bottom, at: layoutTop(row, scroller) - top };
         }
     }
 
@@ -631,18 +684,68 @@ function addedBelow(column, anchor) {
     return height;
 }
 
-/** The same row's place now, as `anchorOf` measured it, or null when it is gone. */
-function placeOf(scroller, column, anchor) {
-    if (!anchor.row.isConnected) {
+// A bar opening above the draft shortens the scroller by exactly the space it takes.
+// Do not chase the caret, the keyboard, a filtering list or a new pane size.
+function composerMovement(element) {
+    let last;
+
+    return (column) => {
+        const old = last;
+        const pane = element.parentElement;
+        const footer = pane.querySelector(":scope > .composer-wrap");
+        const box = footer?.querySelector(".composer textarea");
+
+        last = box &&
+            !footer.querySelector(".commands") &&
+            !pane.hasAttribute("data-short-dock") && {
+                width: element.clientWidth,
+                height: element.clientHeight,
+                bars: footer.offsetHeight - box.offsetHeight,
+            };
+
+        if (!old?.height || !last?.height || old.width !== last.width) {
+            return 0;
+        }
+
+        const change = old.height - last.height;
+
+        if (
+            !change ||
+            Math.abs(change) > Math.min(160, last.height / 2) ||
+            Math.abs(last.bars - old.bars - change) > 1
+        ) {
+            return 0;
+        }
+
+        const height = column.offsetHeight;
+
+        return Math.max(0, height - last.height) - Math.max(0, height - old.height);
+    };
+}
+
+// A row (even a single paragraph) can span several screens. Keep the same words in view
+// when a dock changes the line breaks, without changing the selection or the saved session.
+function readingLine(element, column) {
+    const box = column.getBoundingClientRect();
+    const x = box.left + box.width / 3;
+    const y = element.getBoundingClientRect().top + 12;
+    const caret = document.caretPositionFromPoint?.(x, y);
+    const range = caret ? null : document.caretRangeFromPoint?.(x, y);
+    const node = caret?.offsetNode ?? range?.startContainer;
+
+    if (node?.nodeType !== Node.TEXT_NODE || !column.contains(node)) {
         return null;
     }
 
-    const box = column.getBoundingClientRect();
-    const row = anchor.row.getBoundingClientRect();
+    const top = () => {
+        const rect = caret ? caret.getClientRect() : range.getBoundingClientRect();
 
-    return (
-        column.offsetTop + ((anchor.bottom ? row.bottom : row.top) - box.top) - scroller.scrollTop
-    );
+        return rect?.height ? rect.top - element.getBoundingClientRect().top : null;
+    };
+
+    const at = top();
+
+    return at === null ? null : () => (node.isConnected ? (top() ?? at) - at : 0);
 }
 
 const FOLLOW_DISTANCE = 60;
@@ -699,7 +802,7 @@ function landed({ target, animationName }) {
     }
 }
 
-export function Transcript() {
+export function Transcript({ jumpSlot }) {
     const { view, missing, history, transcriptFrom, holding } = store.state;
     const me = store.state.me?.id;
     // A kept session that changed while the tab was away, behind the loading screen until its changes come.
@@ -725,6 +828,7 @@ export function Transcript() {
     // The last synced row and connection, updated after positioning (see replyStatus).
     const observed = useRef(null);
     const shifting = useRef(null);
+    const recovering = useRef(null);
     const stopShift = () => shifting.current?.cancel();
     const [showJump, setShowJump] = useState(() => store.state.transcriptPlace !== null);
     const [newWhileAway, setNewWhileAway] = useState(false);
@@ -759,6 +863,23 @@ export function Transcript() {
     /** The catch-up's glide that runs, if one does, and where the scroller and the column were as it started. */
     const glide = useRef(null);
     const glideBase = useRef(null);
+
+    // When the reader takes over, convert the remaining translation to a real scroll position.
+    // Just cancelling would move the line under the finger by as much as two screens.
+    function interruptGlide(element) {
+        if (!glide.current || !column.current) {
+            return;
+        }
+
+        const top = element.scrollTop - glideLeft(glide.current, column.current);
+
+        // Do not reveal an unfinished desktop entrance under the cancelled glide.
+        column.current.dataset.arrived = "";
+        glide.current.cancel();
+        glide.current = null;
+        glideBase.current = null;
+        element.scrollTop = top;
+    }
 
     // On open or resize, leave room below for a step. Use it up before moving words, and never
     // move them back down as a draft shrinks or a tool folds. Padding counts in the saved position.
@@ -809,8 +930,14 @@ export function Transcript() {
         }
 
         const selection = getSelection();
+        const active = document.activeElement;
 
-        if (selection && !selection.isCollapsed && element.contains(selection.anchorNode)) {
+        // A new reply must not scroll an answer being typed or an open preview out of reach.
+        if (
+            (selection && !selection.isCollapsed && element.contains(selection.anchorNode)) ||
+            (element.contains(active) &&
+                active.closest(".surf-field, .surf-confirm, .inline-artifact"))
+        ) {
             readPosition(element);
 
             return;
@@ -854,16 +981,14 @@ export function Transcript() {
 
         if ((store.state.transcriptPlace?.keep ?? null) !== keepNow) {
             const top = keepNow === null ? null : anchorOf(element, column.current, false);
-            const row = top?.row.id
-                ? { id: top.row.id, at: layoutTop(top.row, element) - element.scrollTop }
-                : null;
+            const row = top?.row.id ? { id: top.row.id, at: top.at } : null;
 
             store.note({ transcriptPlace: keepNow === null ? null : { keep: keepNow, row } });
         }
     }
 
     // Opening a step can leave the bottom without a scroll event. Treat that the same as scrolling up.
-    function readPosition(element) {
+    function readPosition(element, scrolled = false) {
         if (!element.clientHeight) {
             return;
         }
@@ -877,21 +1002,31 @@ export function Transcript() {
         previewTop.current = null;
         element.style.removeProperty("overflow-anchor");
 
+        // The scroll from toEnd can arrive after a row or bar grew but before ResizeObserver
+        // caught up. A larger gap alone is not a reader scrolling back.
+        const following = scrolled && stick.current && element.scrollTop >= lastTop.current;
         // A scroll up ends the follow, also a small one near the end; not the end that came down to a taller view.
         const up =
             element.scrollTop < lastTop.current - 0.5 &&
             element.scrollHeight - element.clientHeight - element.scrollTop > 1;
 
+        // Only scrolling toward the end gets the near-bottom tolerance. Opening a
+        // live step can add less than one line of controls before the diff arrives.
+        const distance = scrolled && element.scrollTop > lastTop.current ? FOLLOW_DISTANCE : 1;
+
         lastTop.current = element.scrollTop;
         // Not what a catch-up's glide has still to go: the reader is at the bottom it glides to.
         const atBottom =
-            !up &&
-            endOf(element, column.current, glide.current, glideBase.current) - element.scrollTop <
-                FOLLOW_DISTANCE;
+            following ||
+            (!up &&
+                endOf(element, column.current, glide.current, glideBase.current) -
+                    element.scrollTop <
+                    distance);
 
         stick.current = atBottom && !jumping.current;
 
         if (!stick.current) {
+            interruptGlide(element);
             stopShift();
         }
 
@@ -909,12 +1044,13 @@ export function Transcript() {
         const view = element.getBoundingClientRect();
 
         return [...(column.current?.querySelectorAll("img") ?? [])].some((image) => {
+            if (image.complete) {
+                return false;
+            }
+
             const { top, bottom } = image.getBoundingClientRect();
 
-            return (
-                !image.complete &&
-                (row?.contains(image) || (bottom >= view.top && top < view.bottom))
-            );
+            return row?.contains(image) || (bottom >= view.top && top < view.bottom);
         });
     }
 
@@ -1110,28 +1246,26 @@ export function Transcript() {
             return;
         }
 
-        const placed = placeOf(element, column.current, before);
-
-        if (placed === null && !before.bottom) {
-            return;
-        }
-
-        // The row measured from was drawn again (or folded away): the glide goes by what came below, from where the end
-        // of the column was. It also goes by that when the row is still there and rows came after it, which a bottom
-        // anchor's own edge does not include. Without this a catch-up jumped there in one frame.
-        const now =
-            placed === null || (before.bottom && addedBelow(column.current, before) > 0)
-                ? before.at - addedBelow(column.current, before)
-                : placed;
+        const { row } = before;
 
         if (!before.bottom) {
-            // A browser that keeps the row in place by itself (scroll anchoring) has: then this moves nothing.
-            if (!stick.current && Math.abs(now - before.at) >= 1) {
-                element.scrollTop += now - before.at;
+            if (!stick.current && row.isConnected) {
+                const top = layoutTop(row, element) - before.at;
+
+                if (Math.abs(top - element.scrollTop) >= 1) {
+                    element.scrollTop = top;
+                }
             }
 
             return;
         }
+
+        // If the old row folded away or new rows followed it, glide by what was added below.
+        const added = addedBelow(column.current, before);
+        const now =
+            added || !row.isConnected
+                ? before.at - added
+                : layoutTop(row, element) + row.offsetHeight - element.scrollTop;
 
         // Up from where it was, by what came below it: the column starts that far down, and glides up into place. What
         // a glide still running had left to go goes on with this one.
@@ -1248,8 +1382,26 @@ export function Transcript() {
             }
         };
 
+        let width = element.clientWidth;
+        let line = null;
+        let adjusted;
+
+        const remember = () => {
+            line =
+                !stick.current && element.scrollTop > 0 && column.current
+                    ? readingLine(element, column.current)
+                    : null;
+        };
+
         const scrolled = () => {
             moved = performance.now();
+
+            // Keep the original word across successive resize frames, including browser anchoring.
+            if (element.scrollTop !== adjusted && width === element.clientWidth) {
+                remember();
+            }
+
+            adjusted = undefined;
         };
 
         const gliding = () =>
@@ -1261,12 +1413,31 @@ export function Transcript() {
         const disclose = (event) => {
             if (
                 event.target.closest?.(
-                    ".activity-head, .step-head, .timeline-earlier, .code [data-more]",
+                    ".activity-head, .step-head, .timeline-earlier, .code [data-more], .inline-artifact :is(.rich-tabs button, .rich-run)",
                 )
             ) {
+                const group = event.target.closest(".activity");
+                const shift =
+                    group?.parentElement === column.current && motionLevel() !== "reduced"
+                        ? activityShift(column.current, shifting.current, { group })
+                        : null;
+
                 stick.current = false;
                 cancelAnimationFrame(frame);
-                frame = requestAnimationFrame(() => readPosition(element));
+                frame = requestAnimationFrame(() => {
+                    readPosition(element);
+
+                    if (
+                        shift &&
+                        group.isConnected &&
+                        !touching.current &&
+                        !document.hidden &&
+                        motionLevel() !== "reduced"
+                    ) {
+                        stopShift();
+                        shifting.current = shift();
+                    }
+                });
             }
         };
 
@@ -1274,6 +1445,7 @@ export function Transcript() {
         let pressed = -Infinity;
 
         const press = () => {
+            interruptGlide(element);
             stopShift();
             pressed = performance.now();
         };
@@ -1283,6 +1455,7 @@ export function Transcript() {
             stopShift();
 
             if (event.deltaY < 0 && !event.ctrlKey && element.scrollTop > 0) {
+                interruptGlide(element);
                 stick.current = false;
             }
         };
@@ -1290,10 +1463,28 @@ export function Transcript() {
         const opened = (changes) =>
             performance.now() - pressed < OPENED_MS &&
             changes.every((change) => change.target !== element);
+        const barShift = composerMovement(element);
         const observer = new ResizeObserver((changes) => {
             const pane = changes.find((change) => change.target === element);
+            const bars = pane && column.current && barShift(column.current);
 
             if (pane) {
+                const next = element.clientWidth;
+
+                if (
+                    next &&
+                    next !== width &&
+                    !stick.current &&
+                    keep.current === null &&
+                    !gliding() &&
+                    getSelection()?.isCollapsed &&
+                    line
+                ) {
+                    element.scrollTop += line();
+                    adjusted = element.scrollTop;
+                }
+
+                width = next || width;
                 hiddenPane.current = pane.contentRect.height === 0;
 
                 if (hiddenPane.current) {
@@ -1304,13 +1495,46 @@ export function Transcript() {
             if (keep.current !== null) {
                 restore(element);
             } else if (stick.current && !gliding() && !opened(changes)) {
+                // Continue can take more room than the live line it replaces, especially on touch screens.
+                const before = !pane && recovering.current ? element.scrollTop : null;
+
                 toEnd(element);
+                const offset = before === null ? bars : element.scrollTop - before;
+
+                if (
+                    offset &&
+                    changes.length === 1 &&
+                    !document.hidden &&
+                    !element.hasAttribute("data-approval") &&
+                    !isAssistantOpen() &&
+                    !catching() &&
+                    getSelection()?.isCollapsed &&
+                    motionLevel() !== "reduced"
+                ) {
+                    const shift = activityShift(column.current, shifting.current, { offset });
+
+                    stopShift();
+                    shifting.current = shift();
+                }
             } else if (!stick.current) {
+                if (pane && !line) {
+                    remember();
+                }
+
                 // What grew below the reader: they are that much further from the bottom (`transcriptPlace`).
                 place(element);
             }
         });
 
+        // Web Animations do not follow CSS when the app or system motion setting changes.
+        const motion = new MutationObserver(() => {
+            if (motionLevel() === "reduced") {
+                stopShift();
+                glide.current?.finish();
+            }
+        });
+
+        motion.observe(document.documentElement, { attributeFilter: ["data-motion"] });
         document.addEventListener("visibilitychange", stopShift);
         element.addEventListener("click", disclose, true);
         element.addEventListener("touchstart", down, { passive: true });
@@ -1328,6 +1552,7 @@ export function Transcript() {
 
         return () => {
             stopShift();
+            motion.disconnect();
             document.removeEventListener("visibilitychange", stopShift);
             observer.disconnect();
             cancelAnimationFrame(frame);
@@ -1409,7 +1634,13 @@ export function Transcript() {
 
     settle(arriving ? conversationId : null);
 
-    // Only measure on a change of group or step, not on each chunk of text or output.
+    // Measure a sent message or a change of group or step, never a chunk of text or output.
+    const appended = rows[counted.current];
+    const sent =
+        appended?.kind === "user" &&
+        me &&
+        view.authors?.[appended.id] === me &&
+        rows[counted.current - 1]?.id === previous?.id;
     const tail = items.at(-1);
     const steps = tail?.type === "activity" ? tail.steps.length : 0;
     const handoff =
@@ -1422,9 +1653,9 @@ export function Transcript() {
         !touching.current &&
         !catching() &&
         !view.approvals?.length &&
-        (steps !== previous.steps || (steps && previous.approval) || handoff) &&
+        (sent || steps !== previous.steps || (steps && previous.approval) || handoff) &&
         getSelection()?.isCollapsed &&
-        activityShift(column.current, shifting.current);
+        activityShift(column.current, shifting.current, { sent });
 
     // Only a new final reply, never streamed words or history.
     const replyStatus = useRef(null);
@@ -1487,9 +1718,11 @@ export function Transcript() {
         }
 
         if (lastRowId !== undefined && lastRowId !== seenRowId.current) {
+            const grew = lastRowId > seenRowId.current;
+
             seenRowId.current = lastRowId;
 
-            if (showJump && !stick.current) {
+            if (grew && showJump && !stick.current) {
                 setNewWhileAway(true);
             }
         }
@@ -1508,7 +1741,55 @@ export function Transcript() {
         }
     }, [shells]);
 
-    const onScroll = () => readPosition(scroller.current);
+    const onScroll = () => readPosition(scroller.current, true);
+    const newest = entries.at(-1);
+    // Stopping before the first answer drops busy before the session list reports the stop.
+    // Hold one line for the handoff, never the status or its buttons.
+    const [ending, leaving] = usePresence(
+        view.live.busy && newest?.kind === "user" && motionLevel() !== "reduced" ? newest.id : null,
+        450,
+    );
+
+    const jumpToBottom = (event) => {
+        const element = scroller.current;
+
+        keep.current = null;
+        jumping.current = false;
+        stick.current = true;
+        toBottom(element);
+        setShowJump(false);
+        setNewWhileAway(false);
+
+        if (event.detail === 0) {
+            element.focus({ preventScroll: true });
+        }
+    };
+
+    const approvals = view.approvals ?? [];
+    const busy = view.live.busy;
+    const offer = showJump && conversationId != null && !missing && !held && !approvals.length;
+
+    // Outside the scrollport: never cover a control or a selection, or move the bottom we measure.
+    useLayoutEffect(() => {
+        if (!offer) {
+            return;
+        }
+
+        const show = jumpSlot.current;
+        const label = newWhileAway ? "New messages, jump to bottom" : "To the bottom";
+
+        show(html`<button
+            class=${`jump ${newWhileAway ? "jump-new" : ""}`}
+            aria-label=${label}
+            title=${label}
+            onClick=${jumpToBottom}
+        >
+            <${Icon} name="down" />
+            ${(busy || newWhileAway) && html`<span class=${`jump-dot ${busy ? "pulse" : ""}`} aria-hidden="true"></span>`}
+        </button>`);
+
+        return () => show(null);
+    }, [offer, busy, newWhileAway]);
 
     if (missing) {
         return html`<main class="scroller">
@@ -1579,17 +1860,7 @@ export function Transcript() {
         }).finally(() => setFetching(false));
     };
 
-    const jumpToBottom = () => {
-        keep.current = null;
-        stick.current = true;
-        toBottom(scroller.current);
-        setShowJump(false);
-        setNewWhileAway(false);
-    };
-
-    const approvals = view.approvals ?? [];
     const first = entries[0];
-    const busy = view.live.busy;
     const compacting = (view.live.compactions ?? []).length > 0;
     const conversation = view.conversation;
     const started = runStart(conversation.id, entries, busy);
@@ -1606,7 +1877,6 @@ export function Transcript() {
         busy || said
             ? undefined
             : sessions.find((each) => each.id === conversation.id && each.failed === true)?.failure;
-    const newest = entries.at(-1);
     const stoppedAt = sessions.find((each) => each.id === conversation.id)?.stopped?.at;
     const stoppedEarly =
         !busy &&
@@ -1616,6 +1886,7 @@ export function Transcript() {
 
     return html`<main
         class="scroller"
+        tabindex="0"
         data-approval=${approvals.length ? "pending" : undefined}
         ref=${scroller}
         onScroll=${onScroll}
@@ -1655,16 +1926,7 @@ export function Transcript() {
                           conversationId=${conversation.id}
                       />`
             }
-            ${
-                entries.length === 0 &&
-                !view.live.busy &&
-                html`<div class="empty hint">
-                    <div class="pi">π</div>
-                    <p>
-                        ${conversation.kind === "subagent" ? "No messages yet." : "Pi works in this session’s folder."}
-                    </p>
-                </div>`
-            }
+            ${entries.length === 0 && !view.live.busy && html`<${EmptyHint} view=${view} />`}
             <${Items}
                 items=${items}
                 results=${results}
@@ -1685,9 +1947,18 @@ export function Transcript() {
                 </div>`
             }
             ${
+                leaving &&
+                ending === newest?.id &&
+                !failure &&
+                !stoppedEarly &&
+                !compacting &&
+                html`<div class="turn-exit" aria-hidden="true"><span class="live-dot"></span></div>`
+            }
+            ${
                 stoppedEarly &&
                 html`<div class="reply" data-part="reply">
-                    <div class="stopped-end">
+                    <div class=${`stopped-end ${ending === newest.id ? "arriving" : ""}`}
+                        ref=${ending === newest.id ? recovering : undefined}>
                         <span class="muted small">Stopped.</span>
                         <${TurnRecovery} kind="stopped" />
                     </div>
@@ -1705,21 +1976,6 @@ export function Transcript() {
                 />`
             }
         </div>
-        ${
-            showJump &&
-            approvals.length === 0 &&
-            html`<button
-                class=${`jump ${busy ? "jump-busy" : ""} ${newWhileAway ? "jump-new" : ""}`}
-                aria-label=${newWhileAway ? "New messages, jump to bottom" : "To the bottom"}
-                onClick=${jumpToBottom}
-            >
-                <${Icon} name="down" />
-                ${
-                    (busy || newWhileAway) &&
-                    html`<span class=${`jump-dot ${busy ? "pulse" : ""}`} aria-hidden="true"></span>`
-                }
-            </button>`
-        }
     </main>
     ${
         showJump &&

@@ -734,6 +734,20 @@ Since 0.28.0 · Experimental
 
 Archives the linked session at the address `to`. With `archived: false`, it brings the session back. Without `archived`, it archives. `archived` in the result says whether the session is archived now. `repeating` is how many of its repeating schedules keep running: an archive does not stop them. It needs the same access as `send`, and since 0.33.0 only the session that started it may. An older Pi Pocket has no `archive`.
 
+#### `linkedSessions.accept`
+
+```ts
+accept?(
+    source: ConversationId,
+    request: { to: string },
+    key: string,
+): Promise<{ accepted: boolean; scheduled: boolean; delayHours?: number }>;
+```
+
+Since 0.36.0 · Experimental
+
+Explicitly accepts an eligible direct worktree worker's result without archiving or hiding it, scheduling clean worktree release after the owner's configured inactivity delay (`delayHours`, default 2). Only the session that started it may call it, and it requires the owner's authority plus the same access as `archive`. Returns `{ accepted: false, scheduled: false }` when the owner disabled finished-worker worktree cleanup. Follow-up activity cancels the pending release and requires a new acceptance. An older Pi Pocket has no `accept`: check for it.
+
 #### `linkedSessions.reports`
 
 ```ts
@@ -768,6 +782,11 @@ interface LinkedSession {
     busy?: boolean;
     archived?: boolean;
     failed?: string;
+    worktree?: {
+        branch: string;
+        state: "active" | "accepted" | "releasing" | "released";
+        history?: true;
+    };
 }
 ```
 
@@ -776,8 +795,9 @@ Since 0.14.0 · Experimental
 A linked session, as `list` gives it.
 
 - `address`: the address that the asking session uses for it. It is never the session's id.
-- `title`, `cwd` (its folder), `busy` (Pi works in it now), `archived`, and `failed`: these are there only when all the people who see the asking session see this session too.
+- `title`, `cwd` (its folder), `busy` (Pi works in it now), `archived`, `failed`, and `worktree`: these are there only when all the people who see the asking session see this session too.
 - `failed` (since 0.28.0): why its last run gave up, the same short line the session list shows. It is there only while that failure stands. A later run clears it, and a run that was stopped leaves none.
+- `worktree` (since 0.36.0): the worker's Pocket branch and worktree lifecycle state (`active`, `accepted`, `releasing`, or `released`), when it has or had a Pocket worktree. `history` is `true` only for an authorized direct lead of a genuinely released, previously lead-accepted worker whose bounded history can be paged.
 
 ## Types for events
 
@@ -1086,4 +1106,5 @@ The host has more members, for Pi Pocket's built-in modules only. They are not i
 - `linkedSessions.changed` (since 0.33.0): for the same-file note of Agent Teams. It records a change of a file by a team member, and returns the other member that changed it in the last hour, once for each file and pair.
 - `linkedSessions.role` (since 0.33.0): for the prompt of Agent Teams. It says what a session is in its team: `worker` when another session started it, `isolated` in a sandbox (where `team` is refused), else `lead`.
 - `linkedSessions.read`: for `team read`. It returns a bounded slice of a linked peer's latest finished assistant answer without waking it, checking both requester and audience visibility.
+- `linkedSessions.readHistory`: for lead-only `team read` with `history: true`. It pages bounded visible text history (human, linked/automated input, and assistant text only, newest first) of a genuinely released, previously lead-accepted direct worktree worker through its durable accepted ceiling without waking it, enforcing direct-parent, requester, whole-audience, reset, omit/replace, both-session hidden-value, and recipient-provider controls and failing closed when controls are unavailable or capped.
 - `updates`: updates of Pi Pocket itself, for the Updates module's routes. Its status says how the copy was installed (`installKind`: `git`, `npm-global`, `npm-local`, `npx`, or `unknown`) and what stands in the way of an update from the app.

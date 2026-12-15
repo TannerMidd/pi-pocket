@@ -156,14 +156,12 @@
                 </figure>
             </section>
 
-            <nav class="release wrap" aria-label="In 0.35">
-                <strong>In 0.35</strong>
-                <a href="#teams">Linked sessions</a>
-                <a href="#pip">PiP Board</a>
-                <a href="#worktrees">Worktree cleanup</a>
-                <a href="https://github.com/TannerMidd/pi-pocket/pull/603"
-                    >Release notes <span aria-hidden="true">↗</span></a
-                >
+            <nav class="release wrap" aria-label="In 0.36.0">
+                <strong>In 0.36.0</strong>
+                <a href="#teams">Sessions</a>
+                <a href="#conversation">Chat</a>
+                <a href="#changes">Changes</a>
+                <a href="docs/releases/">Release guide <span aria-hidden="true">→</span></a>
             </nav>
 
             <section id="features" class="wrap chapter split">
@@ -253,7 +251,19 @@
                         While you work on a fix, ask Pi to start a linked session for the tests in a
                         separate Git worktree. Open it to steer the work, or wait for the report in
                         the original chat. In Recent or Folders, expand the lead session to see its
-                        workers.
+                        workers. The narrower Sessions sidebar shows the project below the title
+                        when there’s room. To limit motion as groups open and close, choose
+                        Appearance → Motion → Reduced.
+                    </p>
+                    <h3 id="conversation">Read a reply while Pi works</h3>
+                    <p>
+                        The Pocket theme puts your messages on the right and Pi’s replies on the
+                        left. Open a tool result without losing your place in the conversation.
+                    </p>
+                    <h3 id="changes">Review a diff on your phone</h3>
+                    <p>
+                        Changes keeps the same line in view when you rotate your phone. Clear a
+                        temporary filter to return to the file you were reading.
                     </p>
                     <h3 id="pip">Ask PiP what needs you</h3>
                     <p>
@@ -264,8 +274,13 @@
                     <h3 id="worktrees">Clean up idle worktrees</h3>
                     <p>
                         Owners can check disk use and remove eligible worktrees by hand. Automatic
-                        cleanup is off by default. It removes only clean worktrees from their own
-                        archived sessions after a wait they choose. Sessions and branches stay.
+                        cleanup of idle archived sessions is off by default; it removes only clean
+                        worktrees from their own archived sessions after a chosen wait, keeping
+                        sessions and branches. Separately, finished-worker cleanup is on by default
+                        for newly created linked workers: after explicit lead acceptance or manual
+                        archive, a clean worktree is released after 2 hours of inactivity unless the
+                        owner changes the delay. Completion, agent archive, or idleness alone do not
+                        start release. The branch and read-only history stay.
                     </p>
                     <h3 id="antigravity">Follow Antigravity runs</h3>
                     <p>

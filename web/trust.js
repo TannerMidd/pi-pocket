@@ -2,11 +2,20 @@
 // session's project has either and nobody decided yet; /trust shows and changes the decision shared with Pi's CLI.
 // Trusting model defaults affects only later new sessions, never the open session.
 import { useEffect } from "preact/hooks";
-import { actions, attempt, closeSheet, notify, openSheet, store } from "./store.js";
+import {
+    actions,
+    attempt,
+    closeSheet,
+    notify,
+    openSheet,
+    store,
+    worktreeReleasedOf,
+} from "./store.js";
 import { html, Icon, Loader, Sheet, shortPath } from "./ui.js";
 
 /** Only the owner decides which projects Pi trusts: the answer goes into Pi's own settings. */
-export const trustAvailable = () => store.state.me?.role === "owner";
+export const trustAvailable = () =>
+    store.state.me?.role === "owner" && !worktreeReleasedOf(store.state.conversationId);
 
 /** The folders whose question the owner put off in this tab ("Not now"): the sheet and `/trust` still answer it. */
 const LATER_KEY = "pocket.trustLater";

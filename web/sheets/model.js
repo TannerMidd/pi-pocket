@@ -1,6 +1,6 @@
 // The model picker: a menu over the model chip, searchable once there are many models; and the same menu for the model
 // and thinking level new sessions start with.
-import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { useContext, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { actions, api, attempt, closeSheet, openSheet, store } from "../store.js";
 import { favoriteModels, setModelFavorite } from "../model-favorites.js";
 import { openUsage, serverNow, sessionUsage, UsageMeter } from "./usage.js";
@@ -13,16 +13,16 @@ import {
     MODEL_SEARCH_AT,
     popAnchor,
     scrimPress,
+    SheetInfo,
     Spinner,
     usePicker,
 } from "../ui.js";
 
 /** Over the message box the picker is 330px wide; on a phone, the width `popAnchor` gives. */
-const widthOf = (anchor) =>
-    matchMedia("(min-width: 700px)").matches ? Math.min(anchor.width, 330) : anchor.width;
+const modelWidth = () => (matchMedia("(min-width: 700px)").matches ? 330 : 420);
 
 /** Where the picker opens: above the message box's model chip (`popAnchor`). */
-const modelAnchor = (selector = ".model-chip") => popAnchor(selector);
+const modelAnchor = (selector = ".model-chip") => popAnchor(selector, modelWidth());
 
 const optionId = (model) => `model-option-${encodeURIComponent(`${model.provider}/${model.id}`)}`;
 
@@ -113,6 +113,7 @@ function UsageRow() {
  * and thinking level new sessions start with instead, and stays open for both.
  */
 export function ModelPicker() {
+    const info = useContext(SheetInfo);
     const { models, server, me, sheet } = store.state;
     const [pipId] = useState(() => store.state.sheet?.pipId);
     const [fromBoard] = useState(() => store.state.sheet?.pipBoard === true);
@@ -332,7 +333,8 @@ export function ModelPicker() {
     >
         <section
             class=${`pop-menu model-menu ${anchor ? (anchor.down ? "down" : "") : "free"}`}
-            style=${anchorStyle(anchor && { ...anchor, width: widthOf(anchor) })}
+            data-state=${info?.closing ? "closing" : undefined}
+            style=${anchorStyle(anchor)}
             ref=${box}
             role="dialog"
             aria-modal="true"

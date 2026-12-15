@@ -851,7 +851,12 @@ kbd {
     :root:not([data-motion="full"], [data-motion="fluid"]) .agents-dot.working,
     :root:not([data-motion="full"], [data-motion="fluid"]) .agents-dot.waiting,
     :root:not([data-motion="full"], [data-motion="fluid"]) .jump-dot.pulse,
-    :root:not([data-motion="full"], [data-motion="fluid"]) .session-placeholder span {
+    :root:not([data-motion="full"], [data-motion="fluid"]) .session-placeholder span,
+    :root:not([data-motion="full"], [data-motion="fluid"]) .pip-mark.working .icon,
+    :root:not([data-motion="full"], [data-motion="fluid"]) .pip-bubble.busy .icon,
+    :root:not([data-motion="full"], [data-motion="fluid"]) .rail-pip.lit .icon,
+    :root:not([data-motion="full"], [data-motion="fluid"]) .board-cell.working .board-cell-core,
+    :root:not([data-motion="full"], [data-motion="fluid"]) .typing-dots span {
         animation: none !important;
     }
 }
@@ -882,6 +887,8 @@ kbd {
 .layout {
     display: flex;
     height: var(--keyboard-viewport, 100dvh);
+    /* A sliding dock must not create a scrollbar and resize the workspace as it enters. */
+    overflow-x: clip;
     background: var(--bg);
 }
 
@@ -1312,7 +1319,8 @@ kbd {
 
 .tabstrip-tab {
     position: relative;
-    flex: 1 0 40px;
+    flex: 1 0 96px;
+    min-width: 0;
     min-height: 24px;
     padding: 0;
     display: flex;
@@ -1341,7 +1349,6 @@ kbd {
     color: var(--text);
 }
 
-/* The segment: a track, and its fill, which grows from the left to the open one. */
 .tabstrip-bar {
     position: relative;
     height: 3px;
@@ -1361,8 +1368,20 @@ kbd {
     transition: transform var(--t-in) var(--ease-out);
 }
 
+.tabstrip-tab:has(~ .on) .tabstrip-bar::after {
+    transform-origin: right;
+}
+
 .tabstrip-tab.on .tabstrip-bar::after {
     transform: scaleX(1);
+    /* Keep the starting edge until the segment is full. */
+    transition:
+        transform var(--t-in) var(--ease-out),
+        transform-origin 0s var(--t-in);
+}
+
+.tabstrip-tab.on .tabstrip-name {
+    font-weight: 600;
 }
 
 @media (hover: hover) {
@@ -1417,37 +1436,35 @@ kbd {
     background: repeating-linear-gradient(90deg, var(--err) 0 6px, transparent 6px 9px);
 }
 
+/* A dock can narrow the strip on a large monitor too. Fade only the edges with more tabs. */
+.tabstrip[data-more] {
+    mask-image: linear-gradient(
+        to right,
+        transparent,
+        #000 var(--fade-start, 0px),
+        #000 calc(100% - var(--fade-end, 0px)),
+        transparent
+    );
+}
+
+.tabstrip[data-more~="start"] {
+    --fade-start: 32px;
+}
+
+.tabstrip[data-more~="end"] {
+    --fade-end: 32px;
+}
+
 @media (max-width: 699px) {
     .tabstrip {
-        --fade-start: 0px;
-        --fade-end: 0px;
         gap: 6px;
         padding-inline: calc(var(--inset-l) + 12px) calc(var(--inset-r) + 12px);
         scroll-padding-inline: calc(var(--inset-l) + 12px) calc(var(--inset-r) + 12px);
         scroll-snap-type: x mandatory;
     }
 
-    .tabstrip[data-more] {
-        mask-image: linear-gradient(
-            to right,
-            transparent,
-            #000 var(--fade-start),
-            #000 calc(100% - var(--fade-end)),
-            transparent
-        );
-    }
-
-    .tabstrip[data-more~="start"] {
-        --fade-start: 32px;
-    }
-
-    .tabstrip[data-more~="end"] {
-        --fade-end: 32px;
-    }
-
     .tabstrip-tab {
         flex: 1 0 calc((100% - 12px) / 3);
-        min-width: 0;
         scroll-snap-align: start;
     }
 
@@ -1885,6 +1902,10 @@ kbd {
     }
 }
 
+.changes-button .changes-dot {
+    display: none;
+}
+
 .changes-button .added,
 .changes-button .removed {
     font-family: var(--mono);
@@ -2078,6 +2099,17 @@ button.pop-menu-row.on[data-touch-press] {
     animation: rise-in 0.36s var(--ease-out);
 }
 
+/* Follow uses the layout bottom. Do not let the scroller anchor a moving row instead. */
+.scroller:has(> .transcript.rising:not([data-arrived])) {
+    overflow-anchor: none;
+}
+
+/* Prepending a prompt can change the first reply's margin. Even the reduced 1ms transition
+ * would apply that spacing after the reader's place was restored. */
+:root[data-motion="reduced"] :is(.transcript, .history) > :is(.reply, .activity) {
+    transition-property: none;
+}
+
 /* Turns stand apart: 10px more before each message or report (less at a tighter density). */
 .transcript > .user-row:not(:first-child) {
     margin-top: calc(10px * var(--space-y));
@@ -2113,6 +2145,75 @@ button.pop-menu-row.on[data-touch-press] {
 .empty .pi {
     font-size: 3.2rem;
     opacity: 0.8;
+}
+
+.scroller > .empty:only-child {
+    min-height: 100%;
+    align-content: center;
+    gap: 16px;
+    padding-block: 16px;
+    & p {
+        margin: 0;
+        color: var(--text);
+        font-size: 18px;
+        font-weight: 600;
+        text-wrap: balance;
+        overflow-wrap: anywhere;
+    }
+}
+
+/* Use the available pane, not the full window behind the keyboard. */
+.transcript:has(> .empty.hint:only-child) {
+    min-height: 100%;
+    justify-content: flex-end;
+    padding-block: 8px;
+}
+.transcript > .empty.hint {
+    gap: 6px;
+    padding: 0 8px min(10vh, 108px);
+    line-height: 1.5;
+    & .pi {
+        position: relative;
+        font-size: 48px;
+        line-height: 1.2;
+        margin-bottom: 6px;
+        opacity: 1;
+    }
+    & .pi::before {
+        content: "";
+        position: absolute;
+        inset: -35px -65px;
+        background: radial-gradient(ellipse, var(--accent-soft), transparent 70%);
+        pointer-events: none;
+    }
+    & h2 {
+        margin: 0;
+        color: var(--text);
+        font-size: clamp(20px, 4.8cqi, 24px);
+        font-weight: 600;
+        letter-spacing: -0.025em;
+        line-height: 1.3;
+        max-width: 100%;
+        overflow: hidden;
+        white-space: nowrap;
+        text-overflow: ellipsis;
+    }
+    & p {
+        margin: 0;
+        font-size: 14px;
+    }
+    & strong {
+        color: var(--accent);
+    }
+}
+.pane:not(:has(> .composer-wrap > .composer-edit)) .file-hint {
+    display: none;
+}
+.pane:has(> .composer-wrap > .composer-edit[data-tight]) .empty.hint {
+    padding-block: 8px;
+    & .pi {
+        display: none;
+    }
 }
 
 .breadcrumb {
@@ -2244,8 +2345,8 @@ button.pop-menu-row.on[data-touch-press] {
 
 .prompt-author {
     overflow-wrap: anywhere;
-    font-size: 13px;
-    font-weight: 600;
+    font-size: 13.5px;
+    font-weight: 650;
     color: var(--text);
 }
 
@@ -2254,6 +2355,10 @@ button.pop-menu-row.on[data-touch-press] {
     color: var(--muted);
     font-size: 12px;
     font-variant-numeric: tabular-nums;
+}
+
+.prompt-author + .prompt-time:last-child {
+    margin-inline-start: auto;
 }
 
 .prompt-body {
@@ -2824,7 +2929,17 @@ button.pop-menu-row.on[data-touch-press] {
 .reply > .md {
     display: flex;
     flex-direction: column;
-    gap: calc(12px * var(--space-y));
+    gap: calc(14px * var(--space-y));
+    font-size: 1.067em;
+}
+
+.reply > .md:first-child > p:first-child,
+.reply > .md:first-child > .md-part:first-child > p:first-child {
+    color: var(--text);
+}
+
+.activity + .reply {
+    padding-block-start: calc(6px * var(--space-y));
 }
 
 .reply > .md > *,
@@ -2873,7 +2988,7 @@ button.pop-menu-row.on[data-touch-press] {
     text-wrap: pretty;
 }
 
-@media (min-width: 960px) and (pointer: fine) and (hover: hover) {
+@media (min-width: 960px) {
     :root[data-theme="pocket"][data-width="comfortable"]
         .transcript
         :is(.reply > .md, .reply > .md > .md-part, .acard-body > .md)
@@ -3163,62 +3278,19 @@ button.pop-menu-row.on[data-touch-press] {
     font-size: calc(var(--text-size, 15px) * 5 / 6);
 }
 
-/* A reply can arrive whole. Its controls can also arrive later, as the stream ends. */
 [data-reply-arrive] {
     animation: reply-arrive var(--t-fade) var(--ease-out);
 }
 
 .md[data-reply-arrive] {
-    animation-duration: 280ms;
-    animation-timing-function: cubic-bezier(0.25, 0.42, 0.34, 1);
+    --reply-from: 0.8;
 }
 
 @keyframes reply-arrive {
     from {
-        opacity: 0.35;
+        opacity: var(--reply-from, 0.35);
         translate: 0 2px;
     }
-}
-
-/* Resolve currentColor on the text, not the highlight, to preserve link and syntax colors. */
-@property --reply-ink {
-    syntax: "<color>";
-    inherits: false;
-    initial-value: currentColor;
-}
-
-::highlight(reply-ink) {
-    color: var(--reply-ink);
-}
-
-@property --reply-ink-1 {
-    syntax: "<color>";
-    inherits: false;
-    initial-value: currentColor;
-}
-
-::highlight(reply-ink-1) {
-    color: var(--reply-ink-1);
-}
-
-@property --reply-ink-2 {
-    syntax: "<color>";
-    inherits: false;
-    initial-value: currentColor;
-}
-
-::highlight(reply-ink-2) {
-    color: var(--reply-ink-2);
-}
-
-@property --reply-ink-3 {
-    syntax: "<color>";
-    inherits: false;
-    initial-value: currentColor;
-}
-
-::highlight(reply-ink-3) {
-    color: var(--reply-ink-3);
 }
 
 /* Chevrons turn instead of swapping: closed points right, open points down. */
@@ -3252,8 +3324,17 @@ button.pop-menu-row.on[data-touch-press] {
     line-height: 1.6;
 }
 
-.answer-actions > .reaction + :not(.reaction) {
-    margin-inline-start: 6px;
+.answer-reactions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: inherit;
+    margin-inline-end: 6px;
+}
+
+@container (width < 480px) {
+    .answer-reactions {
+        flex-basis: 100%;
+    }
 }
 
 .reply > .answer-actions:not(:first-child) {
@@ -3261,7 +3342,7 @@ button.pop-menu-row.on[data-touch-press] {
 }
 
 .answer-actions > time {
-    margin-inline-end: 4px;
+    margin-inline-end: 8px;
 }
 
 .reaction {
@@ -3315,13 +3396,24 @@ button.pop-menu-row.on[data-touch-press] {
         background-color var(--t-hover) var(--ease-out);
 }
 
-.answer-actions > button.answer-pin[aria-pressed="true"] {
-    color: var(--body);
-    font-weight: 600;
+.answer-actions > .answer-pin[aria-pressed="true"],
+.answer-actions .reaction.add[aria-expanded="true"] {
+    color: var(--accent);
+}
+
+.answer-pin[aria-pressed="true"] .icon {
+    fill: currentColor;
 }
 
 .answer-actions button:focus-visible {
+    color: var(--text);
+    background: var(--hover);
     outline-offset: -2px;
+}
+
+.answer-actions > button.answer-tool.answer-copy {
+    min-width: 6.25em;
+    gap: 6px;
 }
 
 @media (hover: hover) {
@@ -3332,8 +3424,19 @@ button.pop-menu-row.on[data-touch-press] {
     }
 }
 
-.answer-actions .answer-mouse {
-    display: none;
+.answer-actions > button[data-copied] {
+    color: var(--ok);
+}
+
+@container (width < 380px) {
+    .answer-more > span {
+        display: none;
+    }
+}
+
+.answer-actions button:is(:disabled, [aria-disabled="true"]) {
+    opacity: 0.5;
+    background: none;
 }
 
 .reaction-host {
@@ -3341,11 +3444,8 @@ button.pop-menu-row.on[data-touch-press] {
     display: inline-flex;
 }
 
-/* The six emoji, in a popover over the button. */
 .reaction-picker {
     position: absolute;
-    bottom: calc(100% + 6px);
-    left: 0;
     z-index: 5;
     display: flex;
     gap: 2px;
@@ -3353,7 +3453,29 @@ button.pop-menu-row.on[data-touch-press] {
     border-radius: var(--r-card);
     background: var(--panel);
     box-shadow: var(--pop);
-    animation: pop 0.2s var(--ease-out);
+    transform-origin: 18% bottom;
+    transition:
+        opacity var(--t-fade) var(--ease-out),
+        scale var(--t-fade) var(--ease-out);
+
+    @starting-style {
+        opacity: 0.25;
+        scale: 0.96;
+    }
+}
+
+.reaction-picker[data-placement="below"] {
+    transform-origin: 18% top;
+}
+
+.reaction-picker[data-placement="beside"] {
+    transform-origin: left center;
+}
+
+.reaction-picker[inert] {
+    opacity: 0;
+    scale: 0.96;
+    transition-duration: var(--t-hover);
 }
 
 .reaction-picker button {
@@ -3393,20 +3515,16 @@ button.pop-menu-row.on[data-touch-press] {
         min-height: 44px;
     }
 
-    .answer-actions > .reaction {
+    .answer-reactions > .reaction {
         position: relative;
         min-width: 44px;
         margin-inline-end: 4px;
     }
 
-    .answer-actions > .reaction::after {
+    .answer-reactions > .reaction::after {
         content: "";
         position: absolute;
         inset: -10px 0;
-    }
-
-    .reaction-picker {
-        bottom: calc(100% + 12px);
     }
 
     .reaction-picker button {
@@ -3429,108 +3547,28 @@ button.pop-menu-row.on[data-touch-press] {
     }
 }
 
-/* Leave room for Pinned so that Copy and More stay put when the pin changes. */
-.answer-actions > button.answer-pin {
-    min-width: 6em;
-}
-
-/* Keep a 12-hour time and all five controls on one row at 320px, including Pinned. */
+/* Keep all five actions in reach, even beside a 12-hour clock on a 320px phone. */
 @container (width < 360px) {
     .answer-actions > time {
         margin-inline-end: 0;
     }
 
-    .answer-actions > button.answer-tool {
-        padding-inline: 3px;
+    .answer-actions > button.answer-tool.answer-copy {
+        min-width: 44px;
+        justify-content: center;
     }
 
-    .answer-actions > button.answer-pin {
-        min-width: 4em;
-    }
-
-    .answer-actions > .answer-pin .icon {
-        display: none;
+    .answer-copy > span {
+        position: absolute;
+        clip-path: inset(50%);
     }
 }
 
 @media (hover: hover) and (pointer: fine) and (not (any-pointer: coarse)) {
-    .answer-actions .answer-mouse {
-        display: inline;
-    }
-
-    .answer-actions .answer-caption {
-        display: none;
-    }
-
-    .answer-actions > button.answer-pin {
-        min-width: 30px;
-    }
-
-    .answer-actions > .answer-pin .icon {
-        display: block;
-        width: 18px;
-        height: 18px;
-    }
-
-    .answer-actions > button.answer-copy {
-        gap: 6px;
-    }
-
-    @container (min-width: 452px) {
-        .answer-actions > button.answer-tool > .answer-caption {
-            display: inline;
-        }
-
-        .answer-actions > button.answer-pin {
-            min-width: 6.5em;
-            justify-content: flex-start;
-        }
-    }
-
-    @container (452px <= width < 520px) {
-        .answer-actions > button.answer-tool > .answer-mouse.icon {
-            display: none;
-        }
-    }
-
-    @container (320px <= width < 400px) {
-        .answer-actions .answer-copy .icon {
-            display: none;
-        }
-    }
-
-    @container (width < 320px) {
-        .answer-actions .answer-copy > span {
-            display: none;
-        }
-
-        .answer-actions > button.answer-tool,
-        .answer-actions .reaction.add {
-            min-width: 24px;
-            padding-inline: 3px;
-        }
-    }
-
     .reply:not(:hover, :focus-within)
         > .answer-actions:not(.latest, .picking)
         :is(button.answer-tool, .reaction.add):not(.ext-reply-action, [aria-pressed="true"]) {
         color: var(--muted);
-    }
-
-    .answer-actions > button.answer-pin[aria-pressed="true"]:not(:hover),
-    .answer-actions .reaction.add[aria-expanded="true"]:not(:hover) {
-        background: var(--accent-soft);
-        color: var(--accent);
-    }
-
-    .answer-pin[aria-pressed="true"] .icon {
-        color: var(--accent);
-        fill: currentColor;
-    }
-
-    .answer-actions button:is(:disabled, [aria-disabled="true"]) {
-        opacity: 0.5;
-        background: none;
     }
 }
 
@@ -3545,26 +3583,6 @@ button.pop-menu-row.on[data-touch-press] {
         max-width: max-content;
         line-height: 1.25;
         text-wrap: balance;
-    }
-
-    .reaction-host {
-        position: static;
-    }
-
-    .reaction-picker {
-        max-width: 100%;
-    }
-}
-
-/* On a short phone use the space beside React, unless a key took focus to another action. */
-@media (max-height: 420px) and (any-pointer: coarse) {
-    @container (460px <= width <= 760px) {
-        .answer-actions:not(:has(> button:focus-visible))
-            > .reaction-host:is(:first-child, time:first-child + *)
-            .reaction-picker {
-            inset: 50% 0 auto auto;
-            translate: 0 -50%;
-        }
     }
 }
 
@@ -3593,7 +3611,7 @@ button.pop-menu-row.on[data-touch-press] {
     }
 }
 
-:is(.live-line, .live-thought, .approval, .step).arriving:not([data-arrived]),
+:is(.live-line, .live-thought, .approval, .step, .stopped-end).arriving:not([data-arrived]),
 .step.changed .ask-answers:not([data-arrived]) {
     animation: work-in var(--t-fade) var(--ease-out);
 }
@@ -3605,6 +3623,12 @@ button.pop-menu-row.on[data-touch-press] {
     border: 1px solid var(--hair);
     border-radius: var(--r-card);
     overflow: hidden;
+}
+
+.activity:has(> .activity-head:is(:focus, :active)) {
+    transition:
+        background-color var(--t-fade) var(--ease-out),
+        border-color var(--t-fade) var(--ease-out);
 }
 
 .entry-anchor {
@@ -3665,12 +3689,67 @@ button.pop-menu-row.on[data-touch-press] {
     outline-offset: -2px;
 }
 
+.activity-symbol,
+.single-edit .step-copy .icon {
+    display: none;
+}
+
 .activity-summary {
     flex: 1;
     min-width: 0;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+}
+
+.activity-summary.edit-summary {
+    display: flex;
+    gap: 8px;
+    align-items: baseline;
+}
+
+.edit-path {
+    text-align: left;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    color: var(--text);
+    font: 500 13px var(--mono);
+}
+
+.single-edit .timeline {
+    padding: 0;
+}
+
+.single-edit .timeline::before {
+    content: none;
+}
+
+.single-edit .step-body {
+    margin: 0 14px 10px;
+}
+
+.single-edit .step-toolbar {
+    min-height: 36px;
+    margin: 0;
+}
+
+.step-toolbar .tool-open {
+    align-self: center;
+    max-width: 100%;
+    overflow-wrap: anywhere;
+}
+
+@media (any-pointer: coarse) {
+    .single-edit .activity-head,
+    .step-toolbar button.link.small {
+        min-height: 44px;
+    }
+}
+
+@container (width < 520px) {
+    .single-edit .step-body > .dv-block {
+        margin-inline: -10px;
+    }
 }
 
 .activity-failed {
@@ -3705,8 +3784,17 @@ button.pop-menu-row.on[data-touch-press] {
     padding: calc(10px * var(--space-y)) calc(12px * var(--space-x)) calc(12px * var(--space-y));
 }
 
-:is(.timeline, .activity-thought, .step-body).unrolling {
-    animation: work-in var(--t-fade) var(--ease-out);
+/* Local feedback even when a large disclosure cannot move the rows below it. */
+:root:not([data-motion="reduced"])
+    :is(.timeline, .activity-thought, .step-body).unrolling:not([data-arrived]) {
+    animation: detail-in var(--t-fade) var(--ease-out);
+}
+
+@keyframes detail-in {
+    from {
+        opacity: 0.45;
+        translate: 0 -4px;
+    }
 }
 
 /* Above a long group's newest steps: it shows the rest, from the rule's left. */
@@ -3849,6 +3937,10 @@ button.pop-menu-row.on[data-touch-press] {
     text-overflow: ellipsis;
 }
 
+.step[data-status="done"] .step-label:has(+ .step-subject:not(:empty)) {
+    color: var(--muted);
+}
+
 .step-meta {
     flex: none;
     max-width: 40%;
@@ -3959,6 +4051,22 @@ button.pop-menu-row.on[data-touch-press] {
     overflow: hidden;
     font-size: 0.76rem;
     line-height: 1.6;
+}
+
+@container (width < 520px) {
+    .step-body:has(> .dv-block) {
+        gap: 2px;
+    }
+    .step-body > .dv-block {
+        position: relative;
+        margin-inline: calc(
+                4px - var(--timeline-x) - var(--step-mark-size) / 2 - var(--step-gap)
+            ) -10px;
+        border-block: 1px solid var(--hair);
+    }
+    .step-body .dv-table.unified .dv-code {
+        padding-right: 4px;
+    }
 }
 
 pre.output,
@@ -4083,17 +4191,31 @@ pre.diff .del {
     max-width: 100%;
 }
 
-@media (orientation: landscape) and (max-height: 500px) {
-    .approval:not(.ask):has(> pre.cmd) {
-        display: grid;
-        grid-template-columns: minmax(0, 1fr) auto;
-        align-items: center;
-        gap: 8px 12px;
-        padding: 12px;
-    }
+/* A keyboard can leave only a few lines above the editor. Keep the command and answers together. */
+.pane:has(> .composer-wrap > .composer-edit[data-tight]) .transcript:has(> .approval > pre.cmd) {
+    padding-bottom: 3px;
 
-    .approval:not(.ask):has(> pre.cmd) > :not(pre.cmd, .approval-actions) {
-        grid-column: 1 / -1;
+    & .approval:has(> pre.cmd) {
+        gap: 6px;
+        padding: 6px 10px;
+
+        & + .live-line.waiting {
+            margin-top: calc(-8px * var(--space-y));
+        }
+
+        @container (width >= 370px) {
+            display: grid;
+            grid-template-columns: minmax(0, 1fr) auto;
+            align-items: center;
+
+            & > :not(pre.cmd, .approval-actions) {
+                grid-column: 1 / -1;
+            }
+            & .approval-actions .button {
+                padding-inline: 9px;
+                min-width: 54px;
+            }
+        }
     }
 }
 
@@ -4457,7 +4579,8 @@ pre.diff .del {
 }
 
 /* The live turn's last line: what Pi does now, for how long, and how to stop it. */
-.live-line {
+.live-line,
+.turn-exit {
     display: flex;
     align-items: center;
     gap: 9px;
@@ -4466,6 +4589,11 @@ pre.diff .del {
     font-size: 13px;
     line-height: 1.5;
     color: var(--muted);
+}
+
+.turn-exit {
+    min-height: calc(1lh + 2px);
+    animation: fade-out var(--t-out) var(--ease-out) forwards;
 }
 
 /* A dot with a soft ring, pulsing; the warning color while a call waits for an approval. */
@@ -4498,6 +4626,7 @@ pre.diff .del {
 
 .live-state {
     flex: none;
+    font-weight: 500;
     color: var(--accent);
     transition: color var(--t-fade) var(--ease-out);
 }
@@ -4717,18 +4846,9 @@ pre.diff .del {
     }
 }
 
-/* The way back to the newest message: right above the end of the message box, beside the conversation's rows, not at
- * the far edge of a wide pane. A margin's percentage is of the scroller's width, as the column's width is. */
 .jump {
-    position: sticky;
-    bottom: 0.8rem;
-    left: 100%;
-    /* The button overlays the column. It must not move the bottom that decides when to show it. */
-    margin-top: -40px;
-    margin-right: max(
-        0.8rem,
-        calc((100% - min(100%, var(--composer-width))) / 2 + 24px * var(--space-x))
-    );
+    position: relative;
+    flex: none;
     width: 40px;
     height: 40px;
     border: 1px solid var(--hair-2);
@@ -4738,7 +4858,6 @@ pre.diff .del {
     color: var(--body);
     display: grid;
     place-items: center;
-    float: right;
     animation: popin var(--t-in) var(--ease-out);
     transition:
         border-color var(--t-hover) var(--ease-out),
@@ -4746,11 +4865,26 @@ pre.diff .del {
         transform 90ms var(--ease-out);
 }
 
-/* A narrow pane: the message box spans it, and the button keeps to its edge. */
-@media (max-width: 699px) {
-    .jump {
-        margin-right: 0.8rem;
+.topbar .jump {
+    color: var(--accent);
+    border-color: transparent;
+    background: var(--accent-soft);
+    box-shadow: none;
+}
+
+.topbar .jump-new {
+    border-color: var(--accent-line);
+}
+
+@media (pointer: coarse) {
+    .topbar .jump {
+        width: 44px;
+        height: 44px;
     }
+}
+
+.scroller:focus-visible {
+    outline-offset: -2px;
 }
 
 @media (hover: hover) {
@@ -4825,11 +4959,13 @@ pre.diff .del {
 }
 
 /* Little room for the conversation: each bar keeps one line, its words cut short, its buttons whole. */
-.dock[data-compact] > :is(.plan-bar, .goal-bar, .watch-bar, .trust-bar) {
+.dock[data-compact] > :is(.plan-bar, .goal-bar, .watch-bar, .trust-bar, .worktree-released-bar) {
     flex-wrap: nowrap;
 }
 
-.dock[data-compact] > :is(.plan-bar, .goal-bar, .watch-bar, .trust-bar) > .grow {
+.dock[data-compact]
+    > :is(.plan-bar, .goal-bar, .watch-bar, .trust-bar, .worktree-released-bar)
+    > .grow {
     flex: 1 1 0;
     min-width: 0;
     white-space: nowrap;
@@ -4837,7 +4973,9 @@ pre.diff .del {
     text-overflow: ellipsis;
 }
 
-.dock[data-compact] > :is(.plan-bar, .goal-bar, .watch-bar, .trust-bar) > :not(.grow) {
+.dock[data-compact]
+    > :is(.plan-bar, .goal-bar, .watch-bar, .trust-bar, .worktree-released-bar)
+    > :not(.grow) {
     flex: none;
     white-space: nowrap;
 }
@@ -4998,6 +5136,7 @@ pre.diff .del {
 
 /* Leave room for the top bar, status and chat, but keep one line of text and one row per list. */
 .composer-edit {
+    position: relative;
     /* As the field top and both toolbar edges regain padding, reserve it here too.
      * Otherwise the buttons can stick out below the box, under the status line. */
     --minimum-box: calc(
@@ -5015,14 +5154,14 @@ pre.diff .del {
 
 /* The phone's rail of places takes room from the window too: left out of the ceiling, the top bar scrolls off. */
 @media (max-width: 959px) {
-    .layout:has(> .mobile-rail) .composer-edit {
+    .layout.has-mobile-rail .composer-edit {
         --rail-room: calc(
             49px + max(4px, env(safe-area-inset-bottom)) - env(safe-area-inset-bottom)
         );
     }
 }
 
-.composer-edit:has(> .commands) {
+.composer-edit:has(> .commands:not([data-floating], [inert])) {
     --option-padding: clamp(0px, var(--compose-height) - 235px, 4px);
     --option-gap: clamp(2px, var(--compose-height) - 235px, 6px);
     --option-row: calc(44px + 2 * var(--option-padding) + var(--option-gap));
@@ -5040,7 +5179,7 @@ pre.diff .del {
     --quote-row: 48px;
 }
 
-.commands ~ .composer {
+.commands:not([data-floating], [inert]) ~ .composer {
     min-height: var(--minimum-box);
 }
 
@@ -5056,23 +5195,103 @@ pre.diff .del {
         padding-top: min(4px, var(--spare));
     }
 
-    .composer-wrap:has(> .composer-edit > .commands) {
+    .composer-wrap:has(> .composer-edit > .commands:not([data-floating], [inert])) {
         --spare: max(0px, var(--compose-height) - 295px);
     }
 
-    .composer-edit:has(> .commands):has(.files) {
+    .composer-edit:has(> .commands:not([data-floating], [inert])):has(.files) {
         --file-row: clamp(36px, var(--compose-height) - 199px, 50px);
     }
 
+    /* Keep short attachment drafts on whole lines. Use the available space for
+     * text rather than extra padding around the controls. */
+    .composer-wrap:has(> .composer-edit[data-tight] .files) {
+        --spare: max(0px, var(--compose-height) - 280px);
+    }
+
+    .composer-edit[data-tight] .composer:has(> .files),
+    .composer-wrap:has(> .composer-edit[data-tight] .files + .quote-strips) {
+        --spare: 0px;
+    }
+
+    .composer-edit[data-side-extras]:has(> .command-hint.muted:not(.wraps) + .composer > .files) {
+        --hint-row: calc(1lh + 6px);
+    }
+
+    .composer-edit[data-side-extras]:has(.files + .quote-strips) {
+        --quote-row: 0px;
+    }
+
+    .composer-edit[data-side-extras] .composer:has(> .files + .quote-strips) {
+        display: grid;
+        grid-template-columns: fit-content(40%) minmax(0, 1fr);
+        grid-template-rows: var(--file-row) minmax(0, 1fr) auto;
+
+        & .files {
+            min-width: 0;
+            padding-right: 0;
+        }
+
+        & .quote-strips {
+            min-height: 0;
+        }
+
+        & .quote-strip-text {
+            -webkit-line-clamp: 1;
+        }
+
+        & :is(textarea, .composer-row) {
+            grid-column: 1 / -1;
+        }
+
+        & textarea {
+            max-height: min(100%, var(--compose-height) * 0.4);
+        }
+    }
+
+    .pane[data-short-dock]:has(
+            > .composer-wrap > .dock:empty + .composer-edit[data-side-extras] .files + .quote-strips
+        )
+        > .scroller:not([data-approval]) {
+        min-height: 2rem;
+    }
+
+    /* An approval needs room for the command and its buttons. Keep one full suggestion. */
+    .pane:has(> .scroller[data-approval])
+        > .composer-wrap:has(
+            > .composer-edit[data-tight]:not([data-side-options]) > .commands:not([inert])
+        ) {
+        --spare: 0px;
+        & .composer-edit {
+            --option-padding: 1px;
+            --option-gap: 3px;
+        }
+        & .commands {
+            max-height: 48px;
+        }
+        & .slash-options .command {
+            flex-wrap: nowrap;
+            align-items: center;
+        }
+        & .slash-options .command-description {
+            display: block;
+            flex: auto;
+            white-space: nowrap;
+        }
+    }
+
     /* With the keyboard open, even one option may not fit above the field. */
-    .composer-edit[data-side-options]:focus-within:has(> .commands:first-child + .composer) {
+    .composer-edit[data-side-options]:focus-within:has(
+            > .commands:first-child:not([inert]) + .composer
+        ) {
         display: grid;
         grid-template-columns: minmax(112px, 1fr) minmax(0, max(310px, 60%));
         grid-template-rows: var(--minimum-box);
         gap: 6px;
     }
 
-    .composer-edit[data-side-options]:focus-within > .commands:first-child:has(+ .composer) {
+    .composer-edit[data-side-options]:focus-within
+        > .commands:first-child:not([inert]):has(+ .composer) {
         margin-bottom: 0;
         max-height: none;
     }
@@ -5108,9 +5327,9 @@ pre.diff .del {
 
 /* Reserve the rail, status, top bar and 6rem for chat. A hint can use part of that 6rem. */
 @media (pointer: coarse) and (300px <= height <= 360px) {
-    .layout:has(> .mobile-rail)
+    .layout.has-mobile-rail
         .pane:has(> .composer-wrap > .dock:empty + .composer-edit):not(
-            :has(.composer-edit :is(.commands, .files, .quote-strips, .quote-count))
+            :has(.composer-edit :is(.commands:not([inert]), .files, .quote-strips, .quote-count))
         ) {
         & > .composer-wrap {
             --spare: 0px;
@@ -5198,9 +5417,38 @@ pre.diff .del {
     border: 1px solid var(--hair);
     border-radius: var(--r-card);
     min-height: calc(44px + 2 * var(--option-padding));
-    max-height: calc(var(--compose-height) * 0.4);
+    max-height: min(calc(var(--compose-height) * 0.4), var(--options-room, 100dvh));
     overflow-y: auto;
-    animation: rise-in 0.3s var(--ease-out);
+    overscroll-behavior: contain;
+    transition:
+        opacity var(--t-fade) var(--ease-out),
+        translate var(--t-fade) var(--ease-out);
+
+    @starting-style {
+        opacity: 0.35;
+    }
+}
+
+.commands[data-floating] {
+    --option-padding: 4px;
+    --option-gap: 6px;
+    position: absolute;
+    bottom: 100%;
+    inset-inline: 0;
+    z-index: 8;
+    background: var(--panel);
+    border-color: var(--hair-2);
+    box-shadow: var(--pop);
+}
+
+.commands[data-floating][inert] {
+    opacity: 0;
+    translate: 0 5px;
+    transition-duration: var(--t-hover);
+}
+
+.commands:not([data-floating])[inert] {
+    display: none;
 }
 
 .command {
@@ -5339,7 +5587,9 @@ pre.diff .del {
     border: 1px solid var(--hair-2);
     border-radius: var(--r-sheet);
     box-shadow: var(--shadow);
-    transition: border-color var(--t-hover) var(--ease-out);
+    transition:
+        border-color var(--t-hover) var(--ease-out),
+        box-shadow var(--t-hover) var(--ease-out);
 }
 
 .composer:focus-within {
@@ -5371,6 +5621,24 @@ pre.diff .del {
     color: var(--text);
 }
 
+/* Fit the spinner in the size's place so a completed upload never rewraps the row. */
+.composer .chip-size {
+    display: grid;
+    place-items: center;
+
+    & > * {
+        grid-area: 1 / 1;
+    }
+
+    & > [aria-hidden="true"] {
+        visibility: hidden;
+    }
+}
+
+.composer .files .chip:has(.spinner) {
+    border-color: var(--accent-line);
+}
+
 .composer .files .chip.failed {
     border-color: var(--err);
 }
@@ -5381,6 +5649,7 @@ pre.diff .del {
 
 .chip-retry {
     flex: none;
+    min-height: 24px;
 }
 
 .composer .files .chip button:focus-visible {
@@ -5392,6 +5661,16 @@ pre.diff .del {
         --chip-size: min(42px, var(--file-row));
         padding-top: min(8px * var(--space-y), var(--file-row) - var(--chip-size));
         min-height: var(--file-row);
+    }
+
+    .composer-edit[data-tight] .composer .files {
+        max-height: var(--file-row);
+        padding-block: calc((var(--file-row) - var(--chip-size)) / 2);
+        scroll-snap-type: y mandatory;
+
+        & .chip {
+            scroll-snap-align: center;
+        }
     }
 
     .composer .files .chip {
@@ -5428,15 +5707,81 @@ pre.diff .del {
     field-sizing: content;
 }
 
-/* Delay the spinner to avoid a flash between arrow states on a short send. */
+/* The dock and the editor measure their rows, including while a keyboard opens. Keep their
+ * geometry and hit areas final, even on the first frame. A live row changes in place. */
+:root:not([data-motion="reduced"]) .composer-wrap {
+    & .composer :is(textarea, .files) {
+        transition: opacity var(--t-fade) var(--ease-out);
+    }
+
+    & :is(.command-hint, .quote-strip, .quote-count, .queued-actions, .held-list, .mode-switch),
+    &
+        .dock
+        > :is(
+            .plan-bar,
+            .goal-bar,
+            .watch-bar,
+            .held-bar,
+            .trust-bar,
+            .driver-bar,
+            .worktree-released-bar
+        ),
+    & .inbox > .queued,
+    & .composer .files .chip {
+        transition: opacity var(--t-fade) var(--ease-out);
+
+        @starting-style {
+            opacity: 0.35;
+        }
+    }
+
+    & .composer .files .chip {
+        transition-property: opacity, border-color;
+    }
+
+    & .mode-pick-label {
+        transition:
+            opacity var(--t-fade) var(--ease-out),
+            translate var(--t-fade) var(--ease-out);
+
+        @starting-style {
+            opacity: 0.4;
+            translate: 0 3px;
+        }
+    }
+
+    & :is(.more-dot, .stop-square, .composer-mic > .icon) {
+        transition: scale var(--t-fade) var(--ease-out);
+
+        @starting-style {
+            scale: 0.6;
+        }
+    }
+
+    @starting-style {
+        & :is(.mode-pick-button, .stop-button, .send-button) {
+            opacity: 0.45;
+        }
+    }
+}
+
 .composer.sending textarea,
 .composer.sending .files {
     opacity: 0.65;
-    transition: opacity var(--t-fade) var(--ease-out);
 }
 
 .composer.sending .files button {
     pointer-events: none;
+}
+
+/* Cross-fade in the same cell. A fast receipt reverses the arrow before it disappears. */
+.composer .send-button > :is(.icon, .spinner) {
+    grid-area: 1 / 1;
+}
+
+.composer.sending .send-button .icon {
+    opacity: 0;
+    scale: 0.8;
 }
 
 :root:not([data-motion="reduced"]) .composer.sending .send-button .spinner {
@@ -5445,10 +5790,6 @@ pre.diff .del {
 
 .composer-edit.released {
     justify-content: flex-end;
-}
-
-:root:not([data-motion="reduced"]) .composer-edit.released .send-button .icon {
-    animation: arrive var(--t-fade) var(--ease-out);
 }
 
 :root:not([data-motion="reduced"]) .composer-edit.released textarea:placeholder-shown {
@@ -5792,6 +6133,7 @@ pre.diff .del {
 
 /* While Pi works: whether a message steers the run or waits for its end. */
 .mode-switch {
+    position: relative;
     flex: none;
     display: flex;
     padding: 2px;
@@ -5799,16 +6141,20 @@ pre.diff .del {
     background: var(--hover);
 }
 
+.mode-switch .slide-x {
+    inset-block: 2px;
+    pointer-events: none;
+}
+
 .mode-switch button {
+    position: relative;
     height: 28px;
     padding: 0 10px;
     border-radius: var(--r-pill);
     font-size: 12.5px;
     font-weight: 500;
     color: var(--muted);
-    transition:
-        color var(--t-hover) var(--ease-out),
-        background-color var(--t-hover) var(--ease-out);
+    transition: color var(--t-hover) var(--ease-out);
 }
 
 @media (hover: hover) {
@@ -5819,6 +6165,9 @@ pre.diff .del {
 
 .mode-switch button.on {
     color: var(--text);
+}
+
+.mode-switch:not(:has(.slide-x)) button.on {
     background: var(--raised);
 }
 
@@ -5855,7 +6204,10 @@ pre.diff .del {
     font-weight: 500;
     color: var(--text);
     white-space: nowrap;
-    transition: background-color var(--t-hover) var(--ease-out);
+    transition:
+        opacity var(--t-fade) var(--ease-out),
+        color var(--t-hover) var(--ease-out),
+        background-color var(--t-hover) var(--ease-out);
 }
 
 .mode-pick-button[aria-expanded="true"] {
@@ -5879,6 +6231,11 @@ pre.diff .del {
 .mode-pick-caret {
     color: var(--faint);
     transform: rotate(90deg);
+    transition: transform var(--t-fade) var(--ease-out);
+}
+
+.mode-pick-button[aria-expanded="true"] .mode-pick-caret {
+    transform: rotate(-90deg);
 }
 
 /* Up from the button, at its right edge (`.pop-menu` alone is fixed in place). */
@@ -5889,6 +6246,7 @@ pre.diff .del {
     z-index: 2;
     min-width: 220px;
     max-height: max(80px, calc(var(--compose-height) - 152px - env(safe-area-inset-bottom)));
+    transform-origin: 85% 100%;
 }
 
 /* The mode button can sit too far left to anchor the menu and its tips inside the composer. */
@@ -5923,6 +6281,7 @@ pre.diff .del {
     display: grid;
     place-items: center;
     transition:
+        opacity var(--t-fade) var(--ease-out),
         background-color var(--t-hover) var(--ease-out),
         color var(--t-hover) var(--ease-out),
         box-shadow var(--t-hover) var(--ease-out);
@@ -5969,8 +6328,9 @@ pre.diff .del {
     }
 }
 
-.send-button.ready .icon {
+.send-button .icon {
     transition:
+        opacity var(--t-hover) var(--ease-out),
         transform var(--t-in) var(--ease-out),
         scale var(--t-hover) var(--ease-out);
 }
@@ -6096,19 +6456,24 @@ pre.diff .del {
 .status-line .num {
     font: 500 11px var(--mono);
     font-variant-numeric: tabular-nums;
+    color: color-mix(in oklab, var(--body) 84%, var(--muted));
+}
+
+.status-line :is(.guard, .background-now, .schedules-now, .usage-now, .warn, .ext-status) .num {
+    color: inherit;
 }
 
 /* Keep the meter and its neighbours still when a percentage gains a second digit. */
 .status-line:not([data-short~="context"]) :is(.context, .cache) .num {
     display: inline-block;
     min-width: 3ch;
-    text-align: right;
+    text-align: left;
 }
 
 .status-line .context {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
+    gap: 5px;
 }
 
 .status-line .context .num {
@@ -6117,6 +6482,8 @@ pre.diff .del {
 
 .status-line .meter {
     width: 36px;
+    border-radius: var(--r-pill);
+    background: var(--line);
 }
 
 /* Lancet Guard: a pill that opens Extensions, green while it guards and yellow while it does not. */
@@ -6124,11 +6491,14 @@ pre.diff .del {
     display: inline-flex;
     align-items: center;
     gap: 4px;
-    padding: 2px 8px;
+    padding: 2px 7px;
     border-radius: var(--r-pill);
     background: var(--ok-soft);
     color: var(--ok);
     font: inherit;
+    transition:
+        background-color var(--t-hover) var(--ease-out),
+        color var(--t-hover) var(--ease-out);
 }
 
 .status-line .guard.off {
@@ -6141,11 +6511,14 @@ pre.diff .del {
     display: inline-flex;
     align-items: center;
     gap: 5px;
-    padding: 2px 8px;
+    padding: 2px 7px;
     border-radius: var(--r-pill);
     background: var(--accent-soft);
     color: var(--accent);
     font: inherit;
+    transition:
+        background-color var(--t-hover) var(--ease-out),
+        color var(--t-hover) var(--ease-out);
 }
 
 .status-line .background-now .dot {
@@ -6164,11 +6537,14 @@ pre.diff .del {
     display: inline-flex;
     align-items: center;
     gap: 5px;
-    padding: 2px 8px;
+    padding: 2px 7px;
     border-radius: var(--r-pill);
     background: color-mix(in srgb, var(--spark) 14%, transparent);
     color: var(--spark);
     font: inherit;
+    transition:
+        background-color var(--t-hover) var(--ease-out),
+        color var(--t-hover) var(--ease-out);
 }
 
 .status-line .schedules-now.paused {
@@ -6530,6 +6906,10 @@ pre.diff .del {
     min-height: 0;
 }
 
+.pop-menu.usage-pop:not(.free) {
+    transform-origin: 50% 100%;
+}
+
 .pop-menu.usage-pop.free {
     width: min(440px, calc(100vw - 16px));
 }
@@ -6567,7 +6947,7 @@ pre.diff .del {
 }
 
 @media (prefers-reduced-motion: reduce) {
-    .usage-refresh.spinning svg {
+    :root:not([data-motion="full"], [data-motion="fluid"]) .usage-refresh.spinning svg {
         animation: none;
     }
 }
@@ -6949,6 +7329,172 @@ pre.diff .del {
 .notifications-sheet .extension,
 .message-worktree {
     align-items: center;
+}
+
+.message-worktree-box .wt-preview {
+    margin: 0;
+    border: 0;
+    border-top: 1px solid var(--hair);
+    border-radius: 0;
+}
+
+.wt-sheet-section {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.wt-sheet-section p {
+    margin: 0;
+}
+
+.wt-settings {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.wt-sheet-section + .wt-settings {
+    margin-top: 12px;
+    padding-top: 12px;
+    border-top: 1px solid var(--hair);
+}
+
+.wt-settings .group-title {
+    margin: 0;
+}
+
+.wt-saving {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    margin: 0;
+}
+
+.wt-preview {
+    flex: 1 0 100%;
+    min-width: 0;
+    box-sizing: border-box;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 9px 12px;
+    border: 1px solid var(--hair-2);
+    border-radius: var(--r-card);
+    background: var(--card);
+    font-size: 12.5px;
+    line-height: 1.4;
+    color: var(--body);
+}
+
+.wt-preview.compact {
+    padding: 8px 10px;
+}
+
+.wt-preview.warn {
+    border-color: var(--warn-line);
+    background: var(--warn-soft);
+}
+
+.wt-preview.err {
+    border-color: var(--err-line);
+    background: var(--err-soft);
+    color: var(--err);
+}
+
+.wt-preview-loading {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--muted);
+}
+
+.wt-preview-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+}
+
+.wt-preview-head > .button {
+    margin-left: auto;
+}
+
+.wt-preview-dest {
+    color: var(--text);
+    font-weight: 500;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.wt-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 7px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--accent);
+    background: var(--accent-soft);
+    border: 1px solid var(--accent-line);
+    white-space: nowrap;
+}
+
+.wt-badge.muted-badge {
+    color: var(--muted);
+    background: var(--card-2);
+    border-color: var(--hair-2);
+}
+
+.wt-preview-path {
+    font-size: 11.5px;
+    color: var(--muted);
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.wt-preview-metrics {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px 12px;
+    min-width: 0;
+}
+
+.wt-preview-warn {
+    margin: 0;
+    color: var(--warn);
+    font-weight: 500;
+}
+
+.wt-preview-reason {
+    margin: 0;
+    overflow-wrap: anywhere;
+}
+
+.wt-preview-note {
+    margin: 0;
+    color: var(--muted);
+    font-size: 11.5px;
+    overflow-wrap: anywhere;
+}
+
+.wt-preview.err .wt-preview-note {
+    color: var(--body);
+}
+
+.wt-preview-guidance {
+    margin: 2px 0 0;
+    padding-left: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    color: var(--body);
+}
+
+.fp-options .check.disabled {
+    opacity: 0.65;
+    cursor: default;
 }
 
 .notifications-sheet .notify-kinds-idle {
@@ -7653,6 +8199,14 @@ pre.diff .del {
     .search-launcher {
         display: grid;
     }
+    .search-launcher::before {
+        content: "";
+        position: absolute;
+        left: 0;
+        height: 16px;
+        width: 1px;
+        background: var(--hair-2);
+    }
     .sessions .search {
         height: 40px;
         padding-right: 0;
@@ -7798,6 +8352,23 @@ pre.diff .del {
 
 .session-items:focus-visible {
     outline-offset: -2px;
+}
+
+/* Move the scroller as one, not each row. Its position is restored independently for each tab. */
+.session-items[data-switch="left"] {
+    --switch-from: -10px;
+}
+
+.session-items[data-switch="right"] {
+    --switch-from: 10px;
+}
+
+.session-items[data-switch="filter"] {
+    --switch-from: 0 5px;
+}
+
+:root:not([data-motion="reduced"]) .session-items[data-switch] {
+    animation: switch-view 240ms var(--ease-out);
 }
 
 /* A bar that slides from item to item: the folded rail's open session. */
@@ -8048,7 +8619,7 @@ pre.diff .del {
     margin-top: 4px;
     padding: 0 3px;
     margin-right: -3px;
-    border-radius: var(--r-tag);
+    border-radius: var(--r-mark);
 }
 
 /* The room for the count, in the row's side where the age would be. */
@@ -8180,6 +8751,40 @@ pre.diff .del {
 .session-row.pressing .session {
     background: var(--pressed);
     transition: none;
+}
+
+.sessions:not(.family-explorer) .session-row + .session-row:where(:not(.family-more-row))::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    inset-inline-start: calc(var(--linked-depth, 0) * 14px + 10px);
+    inset-inline-end: 10px;
+    border-top: 1px solid var(--hair);
+    pointer-events: none;
+    transition: opacity var(--t-hover) var(--ease-out);
+}
+
+.sessions:not(.family-explorer)
+    :is(
+        .session-row + .session-row:is(.active, .selected, .asking, .pressing),
+        .session-row:is(.active, .selected, .asking, .pressing) + .session-row
+    )::before {
+    opacity: 0;
+}
+
+.sessions:not(.family-explorer)
+    :is(
+        .session-row + .session-row:has(:focus-visible),
+        .session-row:has(:focus-visible) + .session-row
+    )::before {
+    opacity: 0;
+}
+
+@media (hover: hover) {
+    .sessions:not(.family-explorer)
+        :is(.session-row + .session-row:hover, .session-row:hover + .session-row)::before {
+        opacity: 0;
+    }
 }
 
 .session-mark {
@@ -9541,17 +10146,17 @@ div.group-head {
 
 /* ─── The home screen on wide screens: a fastfetch for Pi Pocket ─── */
 
-/* Leave the top right clear for the menu, even with the column scrolled to its start. */
+/* Keep the actions where a full list puts them, even while the sessions are on their way. */
 .splash {
     container: splash / inline-size;
     flex: 1;
     min-height: 0;
     overflow-y: auto;
+    scrollbar-gutter: stable both-edges;
     align-items: center;
-    justify-content: safe center;
     flex-direction: column;
     gap: clamp(8px, 8vh - 50px, 12px + 12px * var(--space-y));
-    padding: calc(64px + env(safe-area-inset-top)) 24px clamp(8px, 20vh - 136px, 64px);
+    padding: max(64px + env(safe-area-inset-top), 50vh - 380px) 24px clamp(8px, 20vh - 136px, 64px);
     position: relative;
 }
 
@@ -9560,8 +10165,13 @@ div.group-head {
     flex: none;
 }
 
-.splash:not(:has(.splash-recent)) > * {
-    max-width: 840px;
+/* Home already offers New. Keep the list's button everywhere else, including on a phone. */
+.layout:has(> .pane > .splash) .sidebar .first-session .button {
+    display: none;
+}
+
+:root:not([data-motion="reduced"]) .splash > :is(.splash-actions, .splash-recent, .fetch) {
+    animation: rise-in 0.36s var(--ease-out);
 }
 
 /* The menu (App items only, with no session open), where a session's top bar keeps it. */
@@ -9584,7 +10194,8 @@ div.group-head {
 }
 
 .splash-actions + .fetch {
-    order: -1;
+    max-width: 840px;
+    margin-block: auto;
 }
 
 .fetch-logo {
@@ -9991,25 +10602,26 @@ div.group-head {
     }
 }
 
-/* Closing: Hyprland's windowsOut, short and linear. */
 .leaving {
     pointer-events: none;
 }
 
 .leaving .overlay {
-    animation: fade-out var(--t-out) linear forwards;
+    animation: fade-out var(--t-out) var(--ease-exit) forwards;
 }
 
 .leaving .sheet {
-    animation: sheet-down 0.2s var(--ease-in-out) forwards;
+    animation: sheet-down 190ms var(--ease-exit) forwards;
 }
 
 @media (min-width: 700px) {
     .overlay {
         align-items: flex-start;
-        /* A sheet keeps 16px from the sides, and clear of a notch. */
-        padding: max(7vh, env(safe-area-inset-top)) max(16px, var(--inset-r)) 16px
-            max(16px, var(--inset-l));
+        padding: max(clamp(16px, 6.5vh, 72px), env(safe-area-inset-top)) max(16px, var(--inset-r))
+            16px max(16px, var(--inset-l));
+    }
+    .overlay[data-for="sheet"] > .sheet.dialog[data-size="small"] {
+        margin-block: auto;
     }
     /* The drawer keeps its place, and its rail clears the notch itself (below). It fills the room inside the margins,
        not the whole screen's height, which would put its foot below the screen (a phone on its side). */
@@ -10035,7 +10647,7 @@ div.group-head {
         min-height: min(86dvh, 100%);
     }
     .leaving .sheet {
-        animation: pop-out var(--t-out) linear forwards;
+        animation: pop-out var(--t-out) var(--ease-exit) forwards;
     }
 }
 
@@ -10161,9 +10773,73 @@ div.group-head {
     }
 }
 
-.sheet-host[data-swapped]:not(.leaving) .overlay[data-for="sheet"],
-.sheet-host[data-swapped]:not(.leaving) .overlay[data-for="sheet"] > .sheet {
+@keyframes sheet-handoff {
+    from {
+        opacity: 0;
+        transform: var(--handoff-from, translateY(6px));
+    }
+}
+
+/* Scrim stays calm whenever a modal scrim is already on screen (sheet->sheet or launcher->sheet).
+ * The outer sheet shell stays grounded only on sheet->sheet swaps; launcher->sheet lets the new sheet enter cleanly. */
+.sheet-host[data-scrim="keep"]:not(.leaving) .overlay[data-for="sheet"],
+.sheet-host[data-swapped][data-scrim="keep"]:not(.leaving) .overlay[data-for="sheet"] > .sheet {
     animation: none;
+}
+
+.sheet-host:not(.leaving, [data-navigation="sidebar"], [data-navigation="beside"])
+    .overlay
+    > :is(.sheet, .pop-menu) {
+    transition:
+        transform 200ms var(--ease-out),
+        opacity 180ms var(--ease-out);
+}
+
+.sheet-host[data-under-launcher]:not(
+        .leaving,
+        [data-navigation="sidebar"],
+        [data-navigation="beside"]
+    )
+    .overlay
+    > :is(.sheet, .pop-menu) {
+    transform: scale(0.985);
+    opacity: 0.62;
+}
+
+.sheet-host[data-under-launcher]:not(
+        .leaving,
+        [data-navigation="sidebar"],
+        [data-navigation="beside"]
+    )
+    .overlay
+    > .pop-menu {
+    opacity: 0.45;
+}
+
+@media (max-width: 699px) {
+    .sheet-host[data-under-launcher]:not(.leaving) .overlay > .sheet {
+        transform-origin: 50% 100%;
+    }
+}
+
+.sheet-host[data-transition="forward"] {
+    --handoff-from: translateX(12px);
+}
+
+.sheet-host[data-transition="back"] {
+    --handoff-from: translateX(-12px);
+}
+
+.sheet-host[data-scrim="keep"][data-transition]:not(
+        [data-transition="open"],
+        .leaving,
+        [data-navigation="sidebar"],
+        [data-navigation="beside"]
+    )
+    .overlay[data-for="sheet"]
+    > .sheet
+    > .sheet-body {
+    animation: sheet-handoff var(--t-handoff, 180ms) var(--ease-out);
 }
 
 /* The drawer: the session list sliding in from the left on narrow screens. Over `.overlay`'s place for sheets. */
@@ -10232,7 +10908,8 @@ div.group-head {
     box-shadow: var(--pop);
     overflow: hidden;
     outline: none;
-    animation: pop 0.25s var(--ease-out);
+    transform-origin: 24% 100%;
+    animation: pop 0.22s var(--ease-out);
 }
 
 .session-menu {
@@ -10243,7 +10920,7 @@ div.group-head {
     overflow-y: auto;
     padding: 4px;
     border-radius: var(--r-card);
-    animation-duration: 0.15s;
+    animation-duration: 0.16s;
 }
 
 .draft-preview:empty {
@@ -10282,7 +10959,8 @@ div.group-head {
 }
 
 .session-menu-item:focus-visible {
-    outline: none;
+    outline: 2px solid var(--focus-ring);
+    outline-offset: -2px;
     background: var(--hover);
 }
 
@@ -10316,32 +10994,42 @@ div.group-head {
     width: min(420px, calc(100vw - 16px));
     max-height: min(80dvh, 100%);
     margin: auto;
+    transform-origin: center;
 }
 
-.leaving .pop-menu {
-    animation: pop-out var(--t-out) linear forwards;
+.leaving .pop-menu,
+.pop-menu.leaving {
+    pointer-events: none;
+    animation: pop-out var(--t-out) var(--ease-exit) forwards;
+}
+
+.leaving .session-menu,
+.session-menu.leaving {
+    animation-duration: 120ms;
 }
 
 /* A menu down from a control near the top (the branch in the top bar): it comes and goes from above. */
 .pop-menu.down {
+    transform-origin: 24% 0;
     animation-name: pop-menu-down;
 }
 
-.leaving .pop-menu.down {
-    animation: pop-menu-up var(--t-out) linear forwards;
+.leaving .pop-menu.down,
+.pop-menu.down.leaving {
+    animation: pop-menu-up var(--t-out) var(--ease-exit) forwards;
 }
 
 @keyframes pop-menu-down {
     from {
         opacity: 0;
-        transform: translateY(-8px);
+        transform: translateY(-6px) scale(0.98);
     }
 }
 
 @keyframes pop-menu-up {
     to {
         opacity: 0;
-        transform: translateY(-8px);
+        transform: translateY(-6px) scale(0.98);
     }
 }
 
@@ -10453,6 +11141,15 @@ div.group-head {
     min-height: 60px;
     overscroll-behavior-y: auto;
     outline-offset: -2px;
+}
+
+/* When keyboard focus lives on the listbox (aria-activedescendant), highlight the active row rather than boxing the whole list. */
+:is(.model-menu, .branch-picker) > .pop-menu-list:focus-visible:has(.pop-menu-row.on) {
+    outline: none;
+}
+
+:is(.model-menu, .branch-picker) > .pop-menu-list:focus-visible .pop-menu-row.on {
+    box-shadow: inset 0 0 0 1.5px var(--focus-ring);
 }
 
 :is(.model-menu, .branch-picker) > .pop-menu-list:has(> :nth-child(3)) {
@@ -10934,6 +11631,112 @@ div.group-head {
     font-size: 12px;
 }
 
+/* Delay inline sheet spinners briefly so fast local loads never flash a 1-frame loader. */
+.sheet-body .loader {
+    animation: fade 180ms var(--ease-out) 90ms backwards;
+}
+
+.inline-collapse {
+    display: grid;
+    grid-template-rows: 1fr;
+    animation: inline-collapse-open var(--t-collapse, 200ms) var(--ease-out);
+}
+
+.inline-collapse.settled {
+    animation: none;
+}
+
+.inline-collapse.leaving {
+    grid-template-rows: 0fr;
+    opacity: 0;
+    pointer-events: none;
+    animation: inline-collapse-close 130ms var(--ease-exit) forwards;
+}
+
+.inline-collapse-clip {
+    min-height: 0;
+    overflow: hidden;
+}
+
+@keyframes inline-collapse-open {
+    from {
+        grid-template-rows: 0fr;
+        opacity: 0;
+        transform: translateY(-3px);
+    }
+}
+
+@keyframes inline-collapse-close {
+    from {
+        grid-template-rows: 1fr;
+        opacity: 1;
+        transform: translateY(0);
+    }
+    to {
+        grid-template-rows: 0fr;
+        opacity: 0;
+        transform: translateY(-2px);
+    }
+}
+
+@supports (interpolate-size: allow-keywords) {
+    .sheet details {
+        interpolate-size: allow-keywords;
+    }
+
+    .sheet details::details-content {
+        block-size: 0;
+        opacity: 0;
+        overflow-y: clip;
+        transition:
+            block-size 210ms var(--ease-out),
+            opacity 160ms var(--ease-out),
+            content-visibility 210ms allow-discrete;
+    }
+
+    .sheet details[open]::details-content {
+        block-size: auto;
+        opacity: 1;
+    }
+
+    :root[data-motion="reduced"] .sheet details::details-content {
+        transition: none;
+    }
+}
+
+@supports not (interpolate-size: allow-keywords) {
+    @keyframes disclosure-in {
+        from {
+            opacity: 0;
+            transform: translateY(-4px);
+        }
+    }
+
+    .sheet details[open] > :not(summary) {
+        animation: disclosure-in 180ms var(--ease-out);
+    }
+}
+
+.sheet details > summary {
+    transition: color var(--t-hover) var(--ease-out);
+}
+
+@media (hover: hover) {
+    .sheet details > summary:hover {
+        color: var(--text);
+    }
+}
+
+:root[data-motion="reduced"]
+    :is(
+        .sheet-body .loader,
+        .inline-collapse,
+        .inline-collapse.leaving,
+        .sheet details[open] > :not(summary)
+    ) {
+    animation: none;
+}
+
 .sheet-list {
     overflow: hidden;
     border: 1px solid var(--hair);
@@ -11218,6 +12021,7 @@ div.group-head {
     padding: 3px;
     border-radius: var(--r-control);
     background: var(--card);
+    box-shadow: inset 0 0 0 1px var(--hair);
 }
 
 .segmented button {
@@ -11253,6 +12057,25 @@ div.group-head {
     box-shadow:
         inset 0 0 0 1px var(--faint),
         var(--press-shadow, 0 0 transparent);
+}
+
+.segmented.has-slide {
+    position: relative;
+}
+
+.segmented.has-slide > button {
+    position: relative;
+    z-index: 1;
+}
+
+.segmented.has-slide:has(.slide-x) button.on {
+    background: transparent;
+    box-shadow: none;
+}
+
+:root[data-mode="light"] .segmented.has-slide .slide-x {
+    background: var(--bg);
+    box-shadow: inset 0 0 0 1px var(--faint);
 }
 
 /* Neighboring segments meet with no gap. The ring belongs to just one of them. */
@@ -11428,7 +12251,7 @@ div.group-head {
 /* Places beside the folders, as in a file dialog's sidebar. */
 .fp-main {
     flex: 1;
-    min-height: 0;
+    min-height: 128px;
     display: flex;
     gap: 12px;
     overflow: hidden;
@@ -11655,6 +12478,7 @@ div.group-head {
 
 .fp-target .mono {
     min-width: 0;
+    direction: rtl;
     overflow: hidden;
     text-overflow: ellipsis;
     color: var(--text);
@@ -11720,9 +12544,24 @@ div.group-head {
     .fp-places {
         width: 8.5rem;
     }
+}
+
+@media (max-width: 699px), (pointer: coarse) {
     .fp-row,
     .fp-place {
         min-height: 40px;
+    }
+}
+
+/* Short landscape screens: keep folder choices usable when the worktree preview expands. */
+@media (max-height: 540px) {
+    .sheet.folder-sheet {
+        height: min(94dvh, 100%);
+        max-height: min(94dvh, 100%);
+    }
+    .folder-sheet .fp-places,
+    .folder-sheet .fp-list {
+        overscroll-behavior: auto;
     }
 }
 
@@ -11836,6 +12675,22 @@ div.group-head {
     flex-wrap: wrap;
     align-items: center;
     gap: 6px;
+}
+
+@media (max-width: 999px) {
+    .providers-jumps {
+        flex-wrap: nowrap;
+        overflow-x: auto;
+        scrollbar-width: none;
+        padding-bottom: 2px;
+    }
+    .providers-jumps::-webkit-scrollbar {
+        display: none;
+    }
+    .providers-jumps > * {
+        flex: none;
+        white-space: nowrap;
+    }
 }
 
 .providers-settings {
@@ -12041,9 +12896,9 @@ div.group-head {
 }
 
 @media (prefers-reduced-motion: reduce) {
-    .provider,
-    .provider-panel,
-    .provider-panel.closing {
+    :root:not([data-motion="full"], [data-motion="fluid"]) .provider,
+    :root:not([data-motion="full"], [data-motion="fluid"]) .provider-panel,
+    :root:not([data-motion="full"], [data-motion="fluid"]) .provider-panel.closing {
         transition: none;
         animation: none;
     }
@@ -12214,7 +13069,9 @@ div.group-head {
 }
 
 @media (prefers-reduced-motion: reduce) {
-    .model-refresh-button[aria-busy="true"] svg {
+    :root:not([data-motion="full"], [data-motion="fluid"])
+        .model-refresh-button[aria-busy="true"]
+        svg {
         animation: none;
     }
 }
@@ -12473,6 +13330,16 @@ div.group-head {
     .sheet[data-sheet="invite"] > .sheet-body > .dialog-bar {
         order: 1;
     }
+}
+
+.invite-appear {
+    animation: rise-in 190ms var(--ease-out);
+}
+
+.invite-fields-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
 }
 
 .invite-ready {
@@ -12913,7 +13780,7 @@ div.group-head {
 }
 
 .lightbox > img {
-    animation: pop var(--t-in) var(--ease-out);
+    animation: pop 0.28s var(--ease-out);
 }
 
 .lightbox img {
@@ -12936,6 +13803,7 @@ div.group-head {
         0.4rem calc(0.9rem + env(safe-area-inset-left));
     background: linear-gradient(color-mix(in srgb, var(--desk) 80%, transparent), transparent);
     cursor: default;
+    animation: toast-in 0.22s var(--ease-out);
 }
 
 .lightbox-title {
@@ -12970,12 +13838,35 @@ div.group-head {
 }
 
 .notices[data-below] {
+    --toast-dir: -1;
     top: auto;
     bottom: calc(env(safe-area-inset-bottom) + 10px);
 }
 
 .notices[data-waiting] {
     visibility: hidden;
+}
+
+.notice-stack {
+    position: absolute;
+    inset: 5px 10px -5px;
+    border-radius: var(--r-card);
+    background: var(--card);
+    border: 1px solid var(--hair);
+    box-shadow: 0 2px 10px color-mix(in srgb, var(--bg) 28%, transparent);
+    pointer-events: none;
+    z-index: 0;
+    transition:
+        opacity var(--t-hover) var(--ease-out),
+        transform var(--t-hover) var(--ease-out);
+}
+
+.notices[data-below] .notice-stack {
+    inset: -5px 10px 5px;
+}
+
+.notices[data-waiting] .notice-stack {
+    opacity: 0;
 }
 
 :root:is([data-assistant], [data-account-check]) .notices,
@@ -12988,6 +13879,7 @@ div.group-head {
 .notice {
     --level: var(--accent);
     position: relative;
+    z-index: 1;
     display: grid;
     grid-template-columns: auto minmax(0, 1fr) auto;
     align-items: start;
@@ -13120,12 +14012,12 @@ div.group-head {
     }
 }
 
-/* Like the popovers' pop, but from above: the notice hangs from the top edge. `translate`, not `transform`, so one
- * swiped away goes on up from where the finger left it. */
+/* Like the popovers' pop, but from above (or below when `data-below` flips `--toast-dir` to -1).
+ * `translate`, not `transform`, so one swiped away goes on off-edge from where the finger left it. */
 @keyframes toast-in {
     from {
         opacity: 0;
-        translate: 0 -8px;
+        translate: 0 calc(-8px * var(--toast-dir, 1));
         scale: 0.97;
     }
 }
@@ -13133,14 +14025,36 @@ div.group-head {
 @keyframes toast-out {
     to {
         opacity: 0;
-        translate: 0 -8px;
+        translate: 0 calc(var(--drag-carry, 8px) * -1 * var(--toast-dir, 1));
         scale: 0.97;
     }
 }
 
+@keyframes toast-promote {
+    from {
+        opacity: 0.55;
+        translate: 0 calc(6px * var(--toast-dir, 1));
+        scale: 0.975;
+    }
+}
+
+.notice[data-promoted="true"] {
+    animation: toast-promote var(--t-promote, 220ms) var(--ease-out);
+}
+
+.notice.replacing {
+    position: absolute;
+    inset: 0 0 auto 0;
+    z-index: 2;
+}
+
+.notices[data-below] .notice.replacing {
+    inset: auto 0 0 0;
+}
+
 .notice.leaving {
     pointer-events: none;
-    animation: toast-out var(--t-out) linear forwards;
+    animation: toast-out var(--t-out) var(--ease-exit) forwards;
 }
 
 :root[data-account-check] body > :not(.account-cover) {
@@ -13342,6 +14256,12 @@ body.plain-page {
     font-size: 12px;
     color: var(--muted);
     padding: 0 0.2rem 0.3rem;
+    animation: fade 150ms var(--ease-out);
+}
+
+.typing-line.leaving {
+    animation: fade-out 130ms var(--ease-exit) forwards;
+    pointer-events: none;
 }
 
 .typing-dots {
@@ -13613,6 +14533,19 @@ body.plain-page {
     }
 }
 
+.chat-msg.chat-fresh,
+.chat-event.chat-fresh {
+    animation: rise-in 200ms var(--ease-out);
+}
+
+.chat-actions-wrap {
+    align-self: stretch;
+}
+
+.chat-msg.mine .chat-actions {
+    justify-content: flex-end;
+}
+
 .chat-actions {
     display: flex;
     flex-wrap: wrap;
@@ -13760,6 +14693,7 @@ textarea.notes {
 .goal-bar,
 .watch-bar,
 .trust-bar,
+.worktree-released-bar,
 .view-only {
     --tone: var(--warn);
     display: flex;
@@ -13775,12 +14709,69 @@ textarea.notes {
     line-height: 1.4;
 }
 
+.released-draft {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 6px 10px 6px 14px;
+    margin-bottom: 5px;
+    background: var(--card);
+    border: 1px solid var(--hair);
+    border-radius: var(--r-card);
+    font-size: 13px;
+    line-height: 1.4;
+}
+
+.released-draft-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px 10px;
+}
+
+.released-draft-body {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.released-draft-text {
+    margin: 0;
+    padding: 8px 10px;
+    max-height: 160px;
+    overflow-y: auto;
+    background: var(--bg);
+    border: 1px solid var(--hair);
+    border-radius: var(--r-row);
+    color: var(--text);
+    font-family: inherit;
+    font-size: 13.5px;
+    line-height: 1.45;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    user-select: text;
+    -webkit-user-select: text;
+}
+
+.released-draft-note {
+    margin: 0;
+}
+
+.released-draft-controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+}
+
 .driver-bar::before,
 .plan-bar::before,
 .held-bar::before,
 .goal-bar::before,
 .watch-bar::before,
 .trust-bar::before,
+.worktree-released-bar::before,
 .view-only::before {
     content: "";
     flex: none;
@@ -13970,25 +14961,58 @@ textarea.notes {
     background: var(--accent);
 }
 
+.people-group-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.people-list-count {
+    padding: 0 6px;
+    border-radius: var(--r-pill);
+    background: var(--hover);
+    font: 500 11px/18px var(--mono);
+    font-variant-numeric: tabular-nums;
+    color: var(--muted);
+}
+
 .person-row {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 12px;
+    gap: 10px 12px;
     padding: 12px 14px;
+    transition: background-color var(--t-hover) var(--ease-out);
 }
 
-@media (max-width: 480px) {
-    .person-row {
-        flex-wrap: wrap;
+@media (hover: hover) {
+    .person-row:hover {
+        background: color-mix(in srgb, var(--hover) 60%, transparent);
     }
-    .person-actions {
-        flex-basis: 100%;
-    }
+}
+
+.person-name {
+    display: flex;
+    align-items: baseline;
+    gap: 5px;
+    font-weight: 500;
+    color: var(--text);
+}
+
+.person-status {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 6px;
+    margin-top: 3px;
+}
+
+.person-sep {
+    opacity: 0.55;
 }
 
 .person-main {
-    flex: 1 1 160px;
+    flex: 1 1 180px;
     min-width: 0;
 }
 
@@ -13996,8 +15020,32 @@ textarea.notes {
     display: flex;
     flex-wrap: wrap;
     justify-content: flex-end;
-    gap: 0.3rem;
+    gap: 6px;
     margin-left: auto;
+}
+
+.person-actions.multi {
+    flex-basis: 100%;
+    justify-content: flex-start;
+    margin-left: 0;
+    padding-inline-start: 44px;
+}
+
+@media (hover: hover) {
+    .person-remove:hover:where(:not(:disabled, [aria-disabled="true"], [data-touch-hover])) {
+        background: var(--err-soft);
+        border-color: var(--err-line);
+        color: var(--err);
+    }
+}
+
+@media (max-width: 520px) {
+    .person-actions {
+        flex-basis: 100%;
+        justify-content: flex-start;
+        margin-left: 0;
+        padding-inline-start: 44px;
+    }
 }
 
 @container dialog (min-width: 720px) {
@@ -14006,15 +15054,19 @@ textarea.notes {
         align-self: flex-end;
     }
     .sheet.dialog .person-row {
-        padding-block: 9px;
-        grid-template-columns: auto minmax(0, 1fr) minmax(0, 1fr) 240px;
+        padding-block: 10px;
+        grid-template-columns: auto minmax(0, 1fr) minmax(0, 1fr) auto;
         overflow-wrap: anywhere;
     }
     .person-row .person-main {
         display: contents;
     }
-    .person-row .person-actions {
+    .person-row .person-actions,
+    .person-row .person-actions.multi {
+        flex-basis: auto;
+        justify-content: flex-end;
         margin-left: 0;
+        padding-inline-start: 0;
     }
 }
 
@@ -14060,13 +15112,8 @@ textarea.notes {
     overflow-wrap: anywhere;
 }
 
-.person-status {
-    margin-top: 3px;
-}
-
 .person-role {
     display: inline-block;
-    margin-right: 4px;
     padding: 0 7px;
     border: 1px solid var(--hair-2);
     border-radius: var(--r-pill);
@@ -14081,8 +15128,18 @@ textarea.notes {
     color: var(--accent);
 }
 
+:where(.flash) {
+    border-radius: var(--r-window);
+}
+
 .flash {
     animation: flash 1.6s ease-out;
+}
+
+/* Reduced motion keeps a static, temporary target cue with no fade sweep or leftover highlight. */
+:root[data-motion="reduced"] .flash {
+    animation-duration: 1.6s !important;
+    animation-timing-function: steps(1, end) !important;
 }
 
 @keyframes flash {
@@ -14150,10 +15207,19 @@ textarea.notes {
     justify-content: space-between;
     gap: 12px;
     padding: 12px 14px;
+    border: 1px solid color-mix(in srgb, var(--sched) 22%, transparent);
     border-radius: var(--r-card);
     background: var(--sched-soft);
     color: var(--text);
     font-size: 13.5px;
+}
+
+.sched-counts {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 2px 10px;
+    min-width: 0;
 }
 
 .sched-summary b {
@@ -14212,6 +15278,7 @@ textarea.notes {
 .sched-empty p {
     margin: 0;
     max-width: 34ch;
+    text-wrap: balance;
 }
 
 .sched-list {
@@ -14254,9 +15321,15 @@ textarea.notes {
     color: var(--muted);
     font-size: 11px;
     transition:
+        opacity var(--t-hover) var(--ease-out),
         background-color var(--t-hover) var(--ease-out),
         border-color var(--t-hover) var(--ease-out),
         color var(--t-hover) var(--ease-out);
+}
+
+.sched-pause:disabled {
+    opacity: 0.55;
+    cursor: progress;
 }
 
 .sched-item.paused .sched-pause {
@@ -14383,6 +15456,11 @@ textarea.notes {
     border: 1px solid var(--sched-line);
     border-radius: var(--r-card);
     background: var(--card);
+    animation: inline-collapse-open 200ms var(--ease-out);
+}
+
+:root[data-motion="reduced"] .sched-editor {
+    animation: none;
 }
 
 .sched-fields {
@@ -14506,6 +15584,10 @@ textarea.notes {
     font-size: 12px;
 }
 
+.sched-why:empty {
+    display: none;
+}
+
 .sched-archived {
     margin: 0;
 }
@@ -14601,12 +15683,22 @@ textarea.notes {
         display: grid;
         grid-template-columns: repeat(2, minmax(0, 1fr));
     }
-    .sched-actions .grow {
-        display: none;
+    .sched-actions .sched-why {
+        grid-column: 1 / -1;
+        text-align: center;
     }
     .sched-actions .button {
         padding-inline: 8px;
         white-space: normal;
+    }
+}
+
+@media (max-height: 500px) {
+    .sched-editor {
+        padding: 10px 12px;
+    }
+    .sched-editor textarea {
+        min-height: 76px;
     }
 }
 
@@ -14622,6 +15714,9 @@ textarea.notes {
 }
 
 @media (pointer: coarse) {
+    .sched-editor:focus {
+        outline: none;
+    }
     .sched-day {
         min-width: 0;
         min-height: 40px;
@@ -14666,6 +15761,7 @@ textarea.notes {
     .sched-sheet .sched-summary {
         flex: 1 1 0;
         padding: 0;
+        border: 0;
         background: none;
     }
     .sched-sheet .sched-add {
@@ -14701,7 +15797,7 @@ textarea.notes {
         align-items: center;
         padding-right: 10px;
     }
-    .sched-item:hover {
+    .sched-item:has(.sched-card:not(:disabled)):hover {
         background: var(--hover);
     }
     .sched-card,
@@ -14713,10 +15809,20 @@ textarea.notes {
         border: 0;
         border-radius: 0;
     }
+    .sched-list .sched-card:focus-visible,
+    .sched-list > .sched-editor:focus-visible {
+        outline-offset: -2px;
+    }
+    .sched-list:not(:has(.sched-pause)) {
+        grid-template-columns: auto minmax(0, 1fr) fit-content(40%) auto;
+    }
     .sheet.dialog .sched-card {
         grid-column: 1 / 5;
         grid-template-columns: subgrid;
         padding: 10px 14px;
+    }
+    .sheet.dialog .sched-list:not(:has(.sched-pause)) .sched-card {
+        grid-column: 1 / -1;
     }
     .sched-main {
         display: grid;
@@ -14727,6 +15833,7 @@ textarea.notes {
     }
     .sched-main > :nth-child(n + 3) {
         grid-column: 1 / -1;
+        white-space: normal;
     }
     .sched-text,
     .sched-meta {
@@ -14751,6 +15858,15 @@ textarea.notes {
     }
     .sched-item:not(.paused, :hover, :focus-within) .sched-pause {
         opacity: 0;
+    }
+    @media (hover: none), (pointer: coarse) {
+        .sched-pause {
+            width: 40px;
+            height: 40px;
+        }
+        .sched-item:not(.paused, :hover, :focus-within) .sched-pause {
+            opacity: 1;
+        }
     }
 }
 
@@ -15087,6 +16203,7 @@ textarea.notes {
     background: var(--warn-soft);
     color: var(--text);
     font-size: 12.5px;
+    animation: rise-in 170ms var(--ease-out);
 }
 
 .rb-stale > svg {
@@ -15099,7 +16216,12 @@ textarea.notes {
     min-width: 0;
 }
 
-.rb-scroll > .board-empty {
+.rb-scroll:has(> .board-empty-hero) {
+    display: flex;
+    flex-direction: column;
+}
+
+.rb-scroll > .board-empty:not(.board-empty-hero) {
     display: flex;
     align-items: center;
     gap: 8px;
@@ -15149,10 +16271,6 @@ textarea.notes {
     padding-inline: 14px 10px;
 }
 
-.rb-timeline.folded :is(.rb-legend, .rb-range, .rb-tl-grid) {
-    display: none;
-}
-
 .rb-disclosure {
     display: flex;
     align-items: center;
@@ -15164,6 +16282,11 @@ textarea.notes {
     font-weight: 600;
     color: var(--text);
     text-align: left;
+    transition: color var(--t-hover) var(--ease-out);
+}
+
+.rb-disclosure .icon {
+    transition: transform var(--t-in) var(--ease-out);
 }
 
 .rb-disclosure[aria-expanded="true"] .icon {
@@ -15340,7 +16463,7 @@ textarea.notes {
 
 .rb-now {
     position: absolute;
-    top: 0;
+    top: 26px;
     bottom: 0;
     z-index: 1;
     width: 2px;
@@ -15351,13 +16474,16 @@ textarea.notes {
 
 .rb-now span {
     position: absolute;
-    top: 5px;
+    top: -22px;
     left: 1px;
+    z-index: 2;
     transform: translateX(-50%);
-    padding: 0 3px;
-    border-radius: 3px;
+    padding: 0 5px;
+    border: 1px solid color-mix(in srgb, var(--accent-line) 50%, transparent);
+    border-radius: var(--r-tag);
     background: var(--card);
-    font: 600 10px/16px var(--mono);
+    font: 600 10px/17px var(--mono);
+    font-variant-numeric: tabular-nums;
     color: var(--accent);
     white-space: nowrap;
 }
@@ -15583,9 +16709,29 @@ textarea.notes {
     border-left: 1px solid var(--hair);
 }
 
+.rb-filters .board-filter[data-zero="true"] {
+    opacity: 0.56;
+}
+
+@media (hover: hover) {
+    .rb-filters .board-filter[data-zero="true"]:hover {
+        opacity: 0.92;
+    }
+}
+
 .rb-row {
     border-bottom: 1px solid var(--hair);
     transition: background-color var(--t-hover) var(--ease-out);
+}
+
+.rb-row.rb-row-enter {
+    animation: rise-in 200ms var(--ease-out);
+}
+
+@media (hover: hover) {
+    .rb-row:not(.on):hover {
+        background: color-mix(in srgb, var(--hover) 48%, transparent);
+    }
 }
 
 .rb-row:last-child {
@@ -15608,6 +16754,11 @@ textarea.notes {
 .rb-row > .rb-confirm {
     grid-column: 1 / -1;
     margin: 0 14px 12px;
+}
+
+.rb-row > .rb-confirm:empty {
+    display: none;
+    margin: 0;
 }
 
 .rb-who {
@@ -15636,12 +16787,6 @@ textarea.notes {
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
-}
-
-.rb-lead {
-    padding-inline-start: 16px;
-    font-size: 12px;
-    color: var(--muted);
 }
 
 .rb-who-meta {
@@ -15690,13 +16835,6 @@ textarea.notes {
     }
 }
 
-.rb-step {
-    font-size: 13.5px;
-    font-weight: 500;
-    color: var(--text);
-    margin-bottom: 4px;
-}
-
 .rb-task {
     display: flex;
     flex-wrap: wrap;
@@ -15723,7 +16861,6 @@ textarea.notes {
 }
 
 .rb-task-label,
-.rb-step,
 .rb-who-title .rb-ellipsis,
 .rb-sched-text {
     display: -webkit-box;
@@ -15961,6 +17098,18 @@ textarea.notes {
     color: var(--muted);
 }
 
+.rb-detail {
+    animation: fade 150ms var(--ease-out);
+}
+
+.rb-detail-collapse > .inline-collapse-clip {
+    overflow: visible;
+}
+
+.rb-detail-collapse.leaving > .inline-collapse-clip {
+    overflow: hidden;
+}
+
 .rb-detail-head {
     display: flex;
     align-items: center;
@@ -16061,6 +17210,24 @@ textarea.notes {
     }
     .rb-side > [data-part="running-next"] {
         order: 1;
+    }
+}
+
+@media (max-height: 500px) {
+    .running-board .board-head {
+        min-height: 46px;
+    }
+    .running-board .rb-filters {
+        padding-top: 8px;
+    }
+    .running-board .rb-timeline {
+        margin-top: 8px;
+    }
+    .running-board .rb-disclosure {
+        min-height: 36px;
+    }
+    .running-board .rb-body {
+        padding-top: 8px;
     }
 }
 
@@ -16248,10 +17415,37 @@ textarea.notes {
     overflow-wrap: anywhere;
 }
 
+.job-status[open] {
+    max-height: min(32dvh, 260px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+}
+
 .job-status summary {
     cursor: pointer;
-    padding: 10px 0;
+    padding: 8px 0;
     font-weight: 600;
+    color: var(--text);
+}
+
+.background-empty {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+    padding: 24px 12px;
+    color: var(--muted);
+    text-align: center;
+}
+
+.background-empty > .icon {
+    color: var(--accent);
+}
+
+.background-empty p {
+    margin: 0;
+    max-width: 34ch;
+    text-wrap: balance;
 }
 
 .job-status h3 {
@@ -16315,14 +17509,37 @@ textarea.notes {
     color: var(--muted);
     font: inherit;
     font-size: 12px;
+    transition:
+        background-color var(--t-hover) var(--ease-out),
+        border-color var(--t-hover) var(--ease-out),
+        color var(--t-hover) var(--ease-out);
 }
 
-.background-task .mark {
+@media (hover: hover) {
+    .background-task:not(.on):hover {
+        background: var(--hover);
+        border-color: var(--line);
+    }
+}
+
+:is(.background-task, .background-said) .mark {
     flex: none;
     width: 6px;
     height: 6px;
     border-radius: 50%;
     background: var(--line);
+}
+
+:is(.background-task, .background-said) .mark.ok {
+    background: var(--ok);
+}
+
+:is(.background-task, .background-said) .mark.warn {
+    background: var(--warn);
+}
+
+:is(.background-task, .background-said) .mark.err {
+    background: var(--err);
 }
 
 .background-task .mono {
@@ -16346,6 +17563,15 @@ textarea.notes {
 
 .background-task.on .mono {
     color: inherit;
+}
+
+.background-task.err {
+    border-color: var(--err-line, var(--err));
+}
+
+.background-task.on.err {
+    background: var(--err-soft);
+    color: var(--err);
 }
 
 @media (max-width: 699px) {
@@ -16392,7 +17618,45 @@ textarea.notes {
 }
 
 .background-said {
-    margin-top: -4px;
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    margin-top: -2px;
+}
+
+.background-said .mono {
+    font-variant-numeric: tabular-nums;
+}
+
+.background-said.err {
+    color: var(--err);
+}
+
+.background-said.warn {
+    color: var(--warn);
+}
+
+@media (pointer: coarse) {
+    .background-task {
+        min-height: 40px;
+    }
+    .job-status summary {
+        padding-block: 10px;
+        line-height: 20px;
+    }
+}
+
+@media (max-height: 500px) {
+    .job-status[open] {
+        max-height: min(28dvh, 140px);
+    }
+    .background-head .mono {
+        max-height: 3em;
+    }
+    .background-log {
+        max-height: min(44dvh, 190px);
+    }
 }
 
 .background-log {
@@ -16599,8 +17863,15 @@ textarea.notes {
 }
 
 @media (max-width: 480px) {
+    .spend-row {
+        gap: 6px 10px;
+    }
     .spend-row > .grow {
-        flex-basis: calc(100% - 180px);
+        flex-basis: calc(100% - 160px);
+        min-width: 84px;
+    }
+    .spend-row > .mono {
+        width: auto;
     }
     .spend-row > .muted {
         width: auto;
@@ -16660,10 +17931,15 @@ textarea.notes {
     display: flex;
     justify-content: center;
     align-items: flex-start;
-    padding: calc(env(safe-area-inset-top) + 11vh) max(10px, var(--inset-r)) 10px
-        max(10px, var(--inset-l));
+    padding: calc(env(safe-area-inset-top) + clamp(16px, 9.5vh, 108px)) max(10px, var(--inset-r))
+        10px max(10px, var(--inset-l));
     background: var(--scrim);
     animation: fade var(--t-fade) var(--ease-almost);
+}
+
+/* Over an existing modal sheet, avoid double-darkening the viewport; the sheet below recedes instead. */
+.launcher-overlay[data-over="sheet"] {
+    background: color-mix(in srgb, var(--scrim) 36%, transparent);
 }
 
 .launcher {
@@ -16680,12 +17956,12 @@ textarea.notes {
 }
 
 .leaving.launcher-overlay {
-    animation: fade-out var(--t-out) linear forwards;
+    animation: fade-out var(--t-out) var(--ease-exit) forwards;
     pointer-events: none;
 }
 
 .leaving .launcher {
-    animation: pop-out var(--t-out) linear forwards;
+    animation: pop-out var(--t-out) var(--ease-exit) forwards;
 }
 
 .launcher kbd {
@@ -17134,7 +18410,7 @@ textarea.notes {
         animation: sheet-up var(--t-in) var(--ease-out);
     }
     .leaving .launcher {
-        animation: sheet-down var(--t-out) var(--ease-in-out) forwards;
+        animation: sheet-down var(--t-out) var(--ease-exit) forwards;
     }
     .launcher-input {
         height: 68px;
@@ -17388,6 +18664,7 @@ textarea.notes {
     min-width: 0;
     display: flex;
     flex-direction: column;
+    gap: 2px;
 }
 
 .setting-row .setting-text span:first-child {
@@ -17396,6 +18673,8 @@ textarea.notes {
 
 .setting-row .setting-text span + span {
     font-size: 12px;
+    line-height: 1.4;
+    text-wrap: pretty;
     color: var(--muted);
 }
 
@@ -17531,13 +18810,26 @@ textarea.notes {
     border-radius: var(--r-card);
     background: var(--card);
     border: 1px solid var(--hair-2);
-    transition: border-color var(--t-hover) var(--ease-out);
+    transition:
+        border-color var(--t-hover) var(--ease-out),
+        box-shadow var(--t-hover) var(--ease-out),
+        background-color var(--t-hover) var(--ease-out);
 }
 
 @media (hover: hover) {
     .look-card:not(:disabled):hover {
         border-color: var(--accent-line);
+        background: var(--card-2);
     }
+}
+
+.look-card:not(:disabled):active {
+    transform: scale(0.985);
+}
+
+:root[data-motion="reduced"] .look-card:not(:disabled):active,
+:root[data-motion="reduced"] .theme-card:active {
+    transform: none;
 }
 
 .look-card.on {
@@ -17745,8 +19037,16 @@ textarea.notes {
 }
 
 .leaving .viewer,
+.leaving .lightbox > img {
+    animation: pop-out var(--t-out) var(--ease-exit) forwards;
+}
+
 .leaving .lightbox {
-    animation: fade-out var(--t-out) linear forwards;
+    animation: fade-out var(--t-out) var(--ease-exit) forwards;
+}
+
+.leaving .lightbox-bar {
+    animation: toast-out var(--t-out) var(--ease-exit) forwards;
 }
 
 .viewer {
@@ -17796,10 +19096,6 @@ textarea.notes {
     animation: popin var(--t-in) var(--ease-out);
 }
 
-.empty.hint .pi {
-    animation: boot-breathe 3s var(--ease-in-out) infinite;
-}
-
 /* ─── People panel ─────────────────────────────────────────── */
 
 /* Wide screens: the chat, pinned, and notes in a window beside the conversation, sliding in from the right. Narrower
@@ -17809,29 +19105,6 @@ textarea.notes {
     height: 100dvh;
     border-left: 1px solid var(--hair);
     background: var(--bg);
-}
-
-/* Past the tiled windows' pop-in, which would otherwise win. */
-:root .layout > .people.window {
-    animation: people-in var(--t-in) var(--ease-out) backwards;
-}
-
-:root .layout > .people.window.leaving {
-    animation: people-out var(--t-out) linear forwards;
-}
-
-@keyframes people-in {
-    from {
-        opacity: 0;
-        transform: translateX(48px);
-    }
-}
-
-@keyframes people-out {
-    to {
-        opacity: 0;
-        transform: translateX(48px);
-    }
 }
 
 .people-head {
@@ -17852,9 +19125,14 @@ textarea.notes {
 }
 
 .people-count {
-    flex: 1;
-    font: 11px var(--mono);
-    color: var(--faint);
+    flex: none;
+    margin-right: auto;
+    padding: 0 7px;
+    border-radius: var(--r-pill);
+    background: var(--hover);
+    font: 500 11px/18px var(--mono);
+    font-variant-numeric: tabular-nums;
+    color: var(--muted);
 }
 
 .people-head .icon-button {
@@ -17889,8 +19167,41 @@ textarea.notes {
     overflow-y: auto;
 }
 
-.people-content > :not(.chat-log, .pin-list, .notes) {
+.people-content > :not(.chat-log, .pin-list, .notes, .people-tab-stage),
+.people-tab-stage > :not(.chat-log, .pin-list, .notes) {
     flex-shrink: 0;
+}
+
+.people-tab-stage {
+    display: contents;
+}
+
+.people-tab-stage.switched > * {
+    animation: rise-in 170ms var(--ease-out);
+}
+
+.people-empty {
+    margin: auto 0;
+    padding: 24px 16px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+    text-align: center;
+    color: var(--text);
+    font-size: 13px;
+    font-weight: 500;
+}
+
+.people-empty .icon {
+    color: var(--faint);
+    margin-bottom: 2px;
+}
+
+.people-empty p {
+    margin: 0;
+    max-width: 26ch;
+    font-weight: 400;
 }
 
 .people-roster {
@@ -17913,6 +19224,11 @@ textarea.notes {
     display: contents;
 }
 
+.people-fold-slot,
+.people-fold-clip {
+    display: contents;
+}
+
 .people-fold > * {
     flex-shrink: 0;
 }
@@ -17925,11 +19241,15 @@ textarea.notes {
         min-height: 44px;
         margin: 0 2px;
         padding: 6px 10px 6px 8px;
+        border: 1px solid var(--hair);
         border-radius: calc(var(--r-control) + 1px);
         background: var(--card);
         color: var(--body);
         font-size: 13px;
         text-align: left;
+        transition:
+            background-color var(--t-hover) var(--ease-out),
+            border-color var(--t-hover) var(--ease-out);
     }
 
     .people-stack {
@@ -17955,6 +19275,7 @@ textarea.notes {
         text-overflow: ellipsis;
         white-space: nowrap;
         color: var(--text);
+        font-weight: 500;
     }
 
     .people-summary-hint {
@@ -17967,23 +19288,48 @@ textarea.notes {
         flex: none;
         color: var(--muted);
         transform: rotate(90deg);
-        transition: transform var(--t-hover) var(--ease-out);
+        transition: transform var(--t-in) var(--ease-out);
     }
 
     .people-summary[aria-expanded="true"] .people-summary-caret {
         transform: rotate(-90deg);
     }
 
-    .people-fold:not(.open) > .people-roster,
-    .people-fold:not(.open) > .people-turns:not(.on) {
-        display: none;
+    .people-fold {
+        display: flex;
+        flex-direction: column;
     }
 
-    .people-fold:not(.open) > .people-turns.on {
+    .people-fold-slot {
+        display: grid;
+        grid-template-rows: 1fr;
+        opacity: 1;
+        transition:
+            grid-template-rows 200ms var(--ease-out),
+            opacity 160ms var(--ease-out),
+            visibility 160ms;
+    }
+
+    .people-fold-clip {
+        display: block;
+        min-height: 0;
+        overflow: hidden;
+    }
+
+    .people-fold:not(.open) > .people-fold-roster,
+    .people-fold:not(.open) > .people-fold-turns:not(.on) {
+        grid-template-rows: 0fr;
+        opacity: 0;
+        visibility: hidden;
+        interactivity: inert;
+        pointer-events: none;
+    }
+
+    .people-fold:not(.open) > .people-fold-turns.on .people-turns {
         padding-block: 6px;
     }
 
-    .people-fold:not(.open) > .people-turns.on .people-turns-hint {
+    .people-fold:not(.open) > .people-fold-turns.on .people-turns-hint {
         display: none;
     }
 
@@ -17999,12 +19345,58 @@ textarea.notes {
 @media (hover: hover) {
     .people-summary:hover {
         background: var(--hover);
+        border-color: var(--line);
     }
 }
 
 @media (max-height: 500px) {
+    .people-sheet {
+        height: 94dvh;
+    }
+    .people-sheet .people-content {
+        padding: 6px 10px 8px;
+        gap: 4px;
+    }
+    .people-sheet .people-summary {
+        min-height: 32px;
+        padding: 3px 10px 3px 8px;
+        font-size: 12.5px;
+    }
+    .people-sheet .people-roster {
+        max-height: 68px;
+    }
+    .people-sheet .people-person {
+        padding: 3px 6px;
+    }
+    .people-sheet .people-turns {
+        padding: 5px 10px;
+        gap: 4px 8px;
+    }
+    .people-sheet .people-turns .button {
+        min-height: 30px;
+    }
+    .people-sheet .chat-log {
+        min-height: 44px;
+    }
     .people-content .people-pin {
         display: none;
+    }
+}
+
+@media (min-width: 720px) and (max-height: 500px) {
+    .sheet.people-sheet {
+        width: min(796px, calc(100vw - 24px));
+        max-width: none;
+        container: dialog / inline-size;
+    }
+    .people-sheet .people-fold {
+        gap: 6px;
+        padding: 8px 10px;
+    }
+    .people-sheet .people-content {
+        overflow: hidden;
+        padding: 8px 12px;
+        gap: 6px;
     }
 }
 
@@ -18023,12 +19415,22 @@ textarea.notes {
     .people-sheet .people-fold {
         display: flex;
         flex-direction: column;
+        gap: 8px;
         position: absolute;
         inset: 0 auto 0 0;
         width: 272px;
         padding: 12px;
         border-right: 1px solid var(--hair-2);
         overflow-y: auto;
+    }
+    .people-sheet .people-fold-slot,
+    .people-sheet .people-fold:not(.open) > .people-fold-roster,
+    .people-sheet .people-fold:not(.open) > .people-fold-turns:not(.on) {
+        grid-template-rows: 1fr;
+        opacity: 1;
+        visibility: visible;
+        interactivity: auto;
+        pointer-events: auto;
     }
     .people-sheet .people-fold .people-roster {
         display: block;
@@ -18045,6 +19447,13 @@ textarea.notes {
     gap: 10px;
     padding: 6px;
     border-radius: var(--r-row);
+    transition: background-color var(--t-hover) var(--ease-out);
+}
+
+@media (hover: hover) {
+    .people-person:hover {
+        background: color-mix(in srgb, var(--hover) 65%, transparent);
+    }
 }
 
 .people-person-info {
@@ -18079,12 +19488,37 @@ textarea.notes {
 
 .people-turns {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    gap: 10px;
-    margin: 0 2px 2px;
+    gap: 8px 10px;
+    margin: 2px;
     padding: 10px 12px;
+    border: 1px solid var(--hair);
     border-radius: calc(var(--r-control) + 1px);
     background: var(--card);
+    transition:
+        border-color var(--t-hover) var(--ease-out),
+        background-color var(--t-hover) var(--ease-out);
+}
+
+.people-turns.on {
+    border-inline-start: 2px solid var(--accent);
+}
+
+.people-turns:has(.people-turns-ask) {
+    border-inline-start-color: var(--warn);
+}
+
+.people-turns > .grow {
+    min-width: 140px;
+}
+
+.people-turns-actions {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    margin-left: auto;
 }
 
 .people-turns-title,
@@ -18208,14 +19642,6 @@ textarea.notes {
     min-height: 0;
     border-left: 1px solid var(--hair);
     background: var(--panel);
-}
-
-:root .layout > .peeks.window {
-    animation: people-in var(--t-in) var(--ease-out) backwards;
-}
-
-:root .layout > .peeks.window.leaving {
-    animation: people-out var(--t-out) linear forwards;
 }
 
 /* Turned on with nothing to show yet: what will show here. */
@@ -19219,6 +20645,11 @@ textarea.notes {
     width: var(--dv-n);
 }
 
+/* Even a 1ms gutter transition makes Changes measure the reading line before the code wraps. */
+:root[data-motion="reduced"] .dr .dv-col-n {
+    transition-property: none;
+}
+
 .dv-n {
     padding: 0 8px 0 0;
     text-align: right;
@@ -19626,6 +21057,12 @@ textarea.notes {
     background: var(--card);
     max-height: 40vh;
     overflow: auto;
+    overscroll-behavior: contain;
+}
+
+.dr.wide .dr-row {
+    font: 13.5px/1.35 var(--sans);
+    gap: 5px;
 }
 
 .dr.wide .dr-tree {
@@ -19664,7 +21101,8 @@ textarea.notes {
 .dr-row.on,
 .ft-row.on {
     background: var(--accent-soft);
-    color: var(--accent);
+    box-shadow: inset 3px 0 var(--accent);
+    color: var(--text);
 }
 
 .dr-row.dir,
@@ -19746,6 +21184,20 @@ button.ft-row:active {
 
 .dr-file {
     scroll-margin-top: 0.3rem;
+    content-visibility: auto;
+    contain-intrinsic-block-size: auto 140px;
+}
+
+.dr-file[data-restoring] {
+    content-visibility: visible;
+}
+
+.dr-file .dv-head {
+    transition: box-shadow var(--t-fade) var(--ease-out);
+}
+
+.dr-file[aria-current] .dv-head {
+    box-shadow: inset 3px 0 var(--accent);
 }
 
 /* Leave room for the sticky header when moving through the line numbers and expansion buttons. */
@@ -19789,7 +21241,6 @@ button.ft-row:active {
     display: flex;
     flex-direction: column;
     background: var(--bg);
-    animation: popin var(--t-in) var(--ease-out);
 }
 
 .files-resize {
@@ -19806,21 +21257,21 @@ button.ft-row:active {
 }
 
 @media (min-width: 1100px) {
-    /* At the breakpoint allow 40vw for the sidebar, two gaps and the Files minimum, even after a resize. */
-    .layout.filing > .pane {
-        min-width: min(368px, 100% - 40vw - 4 * var(--gap-in) - 320px);
+    /* A wide dock or a saved width must leave the conversation usable on a smaller display. */
+    .layout:is(.filing, .browsing, .paneling) > .pane {
+        min-width: min(368px, 100% - var(--sidebar-limit) - 4 * var(--gap-in) - 320px);
     }
     .layout.filing .files-tile {
         position: relative;
         inset: auto;
         z-index: auto;
-        flex: 0 1 var(--files-w, 44%);
+        /* Favor a two-column file view (600px) before giving extra room to the conversation. */
+        flex: 0 1 var(--files-w, min(44%, max(600px, 39%)));
         min-width: 320px;
         max-width: calc(100% - 440px);
         height: 100dvh;
         border-left: 1px solid var(--hair);
         padding-inline: 0 var(--inset-r);
-        animation-delay: 90ms;
     }
     :root[data-tiling="on"] .layout.filing .files-tile {
         height: auto;
@@ -19864,7 +21315,6 @@ button.ft-row:active {
     display: flex;
     flex-direction: column;
     background: var(--bg);
-    animation: popin var(--t-in) var(--ease-out);
 }
 
 @media (max-width: 1099px) {
@@ -19880,12 +21330,12 @@ button.ft-row:active {
         position: relative;
         inset: auto;
         z-index: auto;
-        flex: 0 0 var(--ext-panel-w, 400px);
+        flex: 0 1 var(--ext-panel-w, 400px);
+        min-width: 320px;
         max-width: calc(100% - 440px);
         height: 100dvh;
         border-left: 1px solid var(--hair);
         padding-inline: 0 var(--inset-r);
-        animation-delay: 90ms;
     }
     .layout.paneling .ext-panel.wide {
         --ext-panel-w: 44%;
@@ -19974,13 +21424,24 @@ button.ft-row:active {
 }
 
 .files-root {
+    display: flex;
     flex: 1;
     min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
     white-space: nowrap;
     color: var(--faint);
     font: 11.5px var(--mono);
+}
+
+.files-root > * {
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.files-root bdi {
+    flex: none;
+    max-width: 100%;
+    color: var(--text);
+    font-weight: 600;
 }
 
 /* The switch between Files and Changes, and the review's layout: a track with the chosen one raised. */
@@ -20016,7 +21477,19 @@ button.ft-row:active {
     }
 }
 
-.files-tabs button.on,
+.files-tabs,
+.files-tabs button {
+    position: relative;
+}
+
+.files-tabs button.on {
+    color: var(--text);
+}
+
+.files-tabs :is(button:focus-visible, button.on) {
+    outline-offset: -2px;
+}
+
 .dr-layout button.on {
     background: var(--raised);
     color: var(--text);
@@ -20060,6 +21533,22 @@ button.ft-row:active {
 
 .files-body[hidden] {
     display: none;
+}
+
+/* Only the inner views move. The tile remains the containing block for the full-screen file. */
+:root:not([data-motion="reduced"]) .files-body:not([hidden]) :is(.ft-pane, .dr) {
+    animation: switch-view 240ms var(--ease-out);
+}
+
+.files-body .ft-pane {
+    --switch-from: -12px;
+}
+
+@keyframes switch-view {
+    from {
+        translate: var(--switch-from, 12px);
+        opacity: 0.65;
+    }
 }
 
 /* Files: the tree, and the open file beside it when the tile is wide enough, or instead of it when not. */
@@ -20182,9 +21671,11 @@ button.ft-row:active {
 
 .ft-note {
     padding: 0.5rem 0.8rem;
+    overflow-wrap: anywhere;
 }
 
 .ft-view {
+    container-type: inline-size;
     flex: 1;
     display: flex;
     flex-direction: column;
@@ -20199,10 +21690,11 @@ button.ft-row:active {
     z-index: 3;
     display: flex;
     align-items: center;
-    gap: 8px;
+    flex-wrap: wrap;
+    gap: 4px 8px;
     flex: none;
     min-height: 42px;
-    padding: 0 10px 0 14px;
+    padding: 6px 10px 6px 14px;
     background: var(--bg);
     border-bottom: 1px solid var(--hair);
 }
@@ -20238,8 +21730,51 @@ button.ft-row:active {
     margin: 10px 14px;
 }
 
-.ft-view .file-tools {
-    padding: 6px 10px 6px 14px;
+.ft-view-name:has(span) {
+    display: flex;
+}
+
+.ft-view-name span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.ft-view-name span + span {
+    flex: none;
+    max-width: 50%;
+}
+
+.ft-info {
+    display: flex;
+    overflow: hidden;
+    color: var(--muted);
+    font: 12px/1.5 var(--mono);
+    white-space: pre;
+}
+
+.ft-folder {
+    direction: rtl;
+    text-align: left;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.ft-view-head .file-tools {
+    padding: 0;
+    gap: 4px;
+    justify-content: flex-end;
+}
+
+@container (min-width: 540px) {
+    .ft-close {
+        order: 1;
+    }
+}
+
+@container (width < 540px) {
+    .ft-view-head .file-tools {
+        flex-basis: 100%;
+    }
 }
 
 .ft-view .file-view {
@@ -20251,8 +21786,50 @@ button.ft-row:active {
 .ft-empty {
     align-items: center;
     justify-content: center;
-    gap: 0.4rem;
-    color: var(--faint);
+    padding: 16px;
+}
+
+.panel-prompt {
+    display: flex;
+    align-items: center;
+    text-align: left;
+    gap: 14px;
+    padding: 14px 16px;
+    max-width: 100%;
+    border-radius: var(--r-card);
+    border: 1px solid var(--hair);
+    color: var(--muted);
+    background: var(--panel);
+    font-size: 13px;
+    line-height: 1.5;
+    transition:
+        background var(--t-hover),
+        border-color var(--t-hover);
+}
+
+.panel-prompt strong {
+    display: block;
+    color: var(--text);
+    font-size: 15px;
+    font-weight: 600;
+}
+
+.panel-prompt .icon:first-child {
+    color: var(--accent);
+}
+
+.panel-prompt .icon:last-child {
+    margin-left: auto;
+    transition: translate var(--t-fade) var(--ease-out);
+}
+
+.panel-prompt:is(:hover, :focus-visible) {
+    background: var(--hover);
+    border-color: var(--accent);
+}
+
+.panel-prompt:is(:hover, :focus-visible) .icon:last-child {
+    translate: 3px;
 }
 
 /* The file viewer, in the tile and the sheet: a bar of what the file is and what can be done with it, then the file. */
@@ -20348,10 +21925,6 @@ button.ft-row:active {
         height: 14px;
         color: var(--muted);
     }
-    .ft-row.on {
-        color: var(--text);
-        box-shadow: inset 3px 0 var(--accent);
-    }
     .ft-kind {
         padding-left: 0;
         font-size: 11px;
@@ -20360,56 +21933,13 @@ button.ft-row:active {
         font-size: 12px;
         color: var(--muted);
     }
-    .ft-view {
-        container-type: inline-size;
-    }
-    .ft-view-head.docked {
+    .ft-view-head {
         min-height: 60px;
         padding: 8px 10px 8px 16px;
-        flex-wrap: wrap;
-        gap: 4px 8px;
     }
     .ft-view-name {
         font-size: 14px;
         line-height: 1.5;
-    }
-    .ft-view-name:has(span) {
-        display: flex;
-    }
-    .ft-view-name span {
-        overflow: hidden;
-        text-overflow: ellipsis;
-    }
-    .ft-view-name span + span {
-        flex: none;
-        max-width: 50%;
-    }
-    .ft-info {
-        display: flex;
-        color: var(--muted);
-        font: 12px/1.5 var(--mono);
-        white-space: pre;
-    }
-    .ft-folder {
-        direction: rtl;
-        text-align: left;
-        overflow: hidden;
-        text-overflow: ellipsis;
-    }
-    .ft-view-head .file-tools {
-        padding: 0;
-        gap: 4px;
-        justify-content: flex-end;
-    }
-    @container (min-width: 540px) {
-        .ft-close {
-            order: 1;
-        }
-    }
-    @container (width < 540px) {
-        .ft-view-head .file-tools {
-            flex-basis: 100%;
-        }
     }
     .ft-view .file-view {
         font-size: 13.5px;
@@ -20450,7 +21980,6 @@ button.ft-row:active {
     display: flex;
     flex-direction: column;
     background: var(--bg);
-    animation: popin var(--t-in) var(--ease-out);
 }
 
 .browser-resize {
@@ -20471,12 +22000,12 @@ button.ft-row:active {
         position: relative;
         inset: auto;
         z-index: auto;
-        flex: 0 0 var(--browser-w, clamp(420px, 36vw, 520px));
+        flex: 0 1 var(--browser-w, clamp(420px, 36vw, 520px));
+        min-width: 320px;
         max-width: calc(100% - 440px);
         height: 100dvh;
         border-left: 1px solid var(--line);
         padding-inline: 0 var(--inset-r);
-        animation-delay: 90ms;
     }
     :root[data-tiling="on"] .layout.browsing .browser {
         height: auto;
@@ -20709,9 +22238,9 @@ button.ft-row:active {
     display: flex;
     flex-direction: column;
     align-items: stretch;
-    justify-content: center;
-    gap: 14px;
-    padding: 24px;
+    justify-content: safe center;
+    gap: 18px;
+    padding: 20px;
     overflow-y: auto;
     text-align: left;
     color: var(--muted);
@@ -20802,24 +22331,39 @@ button.ft-row:active {
 }
 
 /* Typing on touch screens: a field of the app's own, whose keyboard sends text to the page. */
+.browser-keys {
+    display: grid;
+    grid-template-rows: 1fr;
+    transition: grid-template-rows 220ms var(--ease-out);
+}
+
+.browser-keys:has(.hidden) {
+    grid-template-rows: 0fr;
+}
+
 .browser-type {
     display: flex;
+    min-height: 0;
     align-items: center;
     gap: 0.3rem;
     padding: 0.4rem 0.4rem calc(env(safe-area-inset-bottom) + 0.4rem);
-    border-top: 1px solid var(--line);
+    box-shadow: inset 0 1px var(--line);
     background: var(--panel);
+    overflow: clip;
+    transition:
+        padding-block 220ms var(--ease-out),
+        opacity var(--t-fade);
 }
 
 /* Hidden, it stays focusable (not display: none), so the tap that shows it can open the phone's keyboard. */
 .browser-type.hidden {
-    position: absolute;
-    left: 0;
-    right: 0;
-    bottom: 0;
+    padding-block: 0;
     opacity: 0;
     pointer-events: none;
-    transform: translateY(100%);
+}
+
+.browser-type.hidden button {
+    visibility: hidden;
 }
 
 .browser-type input {
@@ -20846,9 +22390,20 @@ button.ft-row:active {
     height: min(42%, 320px);
     display: flex;
     flex-direction: column;
-    border-top: 1px solid var(--line);
+    overflow: clip;
+    box-shadow: inset 0 1px var(--line);
     background: var(--panel);
-    animation: fade var(--t-fade) var(--ease-almost);
+    transition: height 220ms var(--ease-out);
+}
+
+.browser-console.closing {
+    height: 0;
+}
+
+@starting-style {
+    .browser .browser-console {
+        height: 0;
+    }
 }
 
 .browser-console header {
@@ -20874,16 +22429,21 @@ button.ft-row:active {
     min-height: 0;
     overflow: auto;
     padding: 6px 0;
-    font-size: 11.5px;
-    line-height: 1.7;
+    font-size: 12px;
+    line-height: 1.55;
+    overscroll-behavior: contain;
+}
+
+.browser-console-lines > .muted {
+    padding: 4px 12px;
 }
 
 .console-line {
     display: flex;
     gap: 0.6rem;
-    padding: 0 12px;
+    padding: 3px 12px;
     white-space: pre-wrap;
-    word-break: break-word;
+    overflow-wrap: anywhere;
 }
 
 .console-text {
@@ -20893,7 +22453,10 @@ button.ft-row:active {
 
 .console-source {
     flex: none;
-    max-width: 40%;
+    max-width: 30%;
+    direction: rtl;
+    text-align: right;
+    font-size: 11px;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -20919,10 +22482,11 @@ button.ft-row:active {
 }
 
 .console-nav {
-    margin-top: 4px;
-    padding: 2px 12px;
+    padding: 4px 12px 6px;
+    margin-bottom: 4px;
+    overflow-wrap: anywhere;
     border-bottom: 1px solid var(--hair);
-    color: var(--faint);
+    color: var(--muted);
     font-size: 11px;
 }
 
@@ -20975,6 +22539,9 @@ button.ft-row:active {
     }
     .browser-console {
         height: min(45%, 320px);
+    }
+    .browser:has(.browser-type:not(.hidden)) .browser-console:not(.closing) {
+        height: min(32%, 240px);
     }
 }
 
@@ -21249,6 +22816,9 @@ button.ft-row:active {
         grid-template-columns: minmax(0, 30%) minmax(0, 1fr);
         grid-template-rows: auto minmax(200px, 1fr);
     }
+    .sheet.dialog .sheet-body:has(> .background-tasks) > p[role="alert"] {
+        grid-column: 1 / -1;
+    }
     .sheet.dialog .job-status {
         grid-column: 1 / -1;
         max-height: 28dvh;
@@ -21296,6 +22866,38 @@ button.ft-row:active {
     overflow-wrap: anywhere;
 }
 
+/* Keep the bottom-anchored phone Find sheet's top edge pinned as results change, matching Launcher. */
+@media (max-width: 699px) {
+    .sheet[data-sheet="find"] {
+        height: min(86dvh, 100%);
+    }
+}
+
+@media (max-width: 699px) and (max-height: 500px) {
+    .sheet[data-sheet="find"] {
+        height: min(94dvh, 100%);
+        max-height: min(94dvh, 100%);
+    }
+    .sheet[data-sheet="find"] > .sheet-head {
+        min-height: 48px;
+        padding-top: 10px;
+    }
+    .sheet[data-sheet="find"] > .sheet-body {
+        padding-block: 10px 12px;
+        gap: 10px;
+    }
+}
+
+.sheet[data-sheet="find"] > .sheet-body {
+    overflow: hidden;
+}
+
+.find-search {
+    flex: none;
+    gap: 6px;
+    padding: 0 8px 0 12px;
+}
+
 .find-input {
     width: 100%;
     min-height: 42px;
@@ -21306,18 +22908,90 @@ button.ft-row:active {
     min-height: 40px;
 }
 
+.find-search .find-input::-webkit-search-cancel-button,
+.find-search .find-input::-webkit-search-decoration {
+    -webkit-appearance: none;
+    appearance: none;
+}
+
+.find-clear {
+    width: 28px;
+    height: 28px;
+    border-radius: calc(var(--r-control) - 2px);
+}
+
 .find-count {
     color: var(--muted);
     font-size: 12px;
+    font-variant-numeric: tabular-nums;
     white-space: nowrap;
+    padding: 0 2px;
+}
+
+@media (pointer: coarse) {
+    .find-clear {
+        width: 36px;
+        height: 36px;
+    }
+}
+
+@media (max-width: 360px) {
+    .find-search {
+        gap: 4px;
+        padding: 0 6px 0 10px;
+    }
+    .find-clear {
+        width: 32px;
+        height: 32px;
+    }
+}
+
+.find-note {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin: 0;
+}
+
+.find-empty {
+    flex: 1 1 auto;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: 20px 16px;
+    text-align: center;
+}
+
+.find-empty strong {
+    max-width: 100%;
+    color: var(--text);
+    font-size: 14px;
+    overflow-wrap: anywhere;
+}
+
+.find-empty p {
+    margin: 0;
 }
 
 .sheet-body > .find-results {
-    flex-shrink: 1;
+    flex: 1 1 auto;
+    min-height: 0;
     display: flex;
     flex-direction: column;
     gap: 2px;
     overflow-y: auto;
+    overscroll-behavior-y: contain;
+    scroll-padding-block: 6px;
+    padding-inline-end: 4px;
+    margin-inline-end: -4px;
+}
+
+.find-results:empty {
+    display: none;
 }
 
 .find-results:not(:empty) {
@@ -21336,13 +23010,44 @@ button.ft-row:active {
     transition: background-color var(--t-hover) var(--ease-out);
 }
 
+.find-meta {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 0.5rem;
+    width: 100%;
+    min-width: 0;
+}
+
+.find-who {
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    min-width: 0;
+}
+
+.find-time {
+    flex: none;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
 @container dialog (min-width: 720px) {
     .sheet.dialog .find-result {
         grid-template-columns: 96px minmax(0, 1fr) auto;
-        min-height: 44px;
+        align-items: start;
+        min-height: 40px;
     }
     .find-result .find-meta {
         display: contents;
+    }
+    .sheet.dialog .find-who,
+    .sheet.dialog .find-time {
+        line-height: 1.45;
+        padding-top: 1px;
     }
     .find-time {
         grid-column: 3;
@@ -21369,13 +23074,9 @@ button.ft-row:active {
     }
 }
 
-.find-who {
-    font-size: 12px;
-    color: var(--muted);
-}
-
 .find-snippet {
     font-size: 13.5px;
+    line-height: 1.45;
     overflow-wrap: anywhere;
     display: -webkit-box;
     -webkit-line-clamp: 2;
@@ -21384,10 +23085,32 @@ button.ft-row:active {
 }
 
 .find-snippet mark {
-    padding: 0 2px;
+    padding: 0 3px;
     border-radius: var(--r-mark);
     background: var(--accent-soft);
-    color: var(--accent);
+    color: var(--text);
+    font-weight: 500;
+}
+
+.find-result.on .find-snippet mark {
+    background: color-mix(in srgb, var(--accent) 28%, transparent);
+    color: var(--text);
+    font-weight: 600;
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 42%, transparent);
+}
+
+@media (forced-colors: active) {
+    .find-result.on {
+        outline: 2px solid Highlight;
+        outline-offset: -2px;
+        box-shadow: none;
+    }
+    .find-snippet mark,
+    .find-result.on .find-snippet mark {
+        background: Mark;
+        color: MarkText;
+        box-shadow: none;
+    }
 }
 
 /* Ctrl+R: messages sent before. */
@@ -21881,21 +23604,59 @@ button.ft-row:active {
     outline: none;
 }
 
-/*
- * Where they cover the conversation, the Files tile and the Browser panel are screens pushed over it: they slide in
- * from the right, as a phone's screens do. So does a file opened in the tile over its tree.
- */
-@media (max-width: 1099px) {
-    /* Past the tiled windows' pop-in, which would otherwise win. */
-    :root .layout > .files-tile.window,
-    :root .layout > .browser.window,
-    :root .layout > .ext-panel.window {
-        animation: push-in 0.36s var(--ease-out);
+/* A covering panel pushes in. A dock already has its room: settle into it without scaling text
+ * or exposing a blank tile. Transitions reverse at the current position, including on a quick Back. */
+:root .layout > :is(.files-tile, .browser, .ext-panel, .people, .peeks).window {
+    --panel-travel: 100%;
+    --panel-start: 1;
+    --panel-time: 360ms;
+    --panel-curve: var(--ease-out);
+    animation: none;
+    transition:
+        translate var(--panel-time) var(--panel-curve),
+        opacity var(--t-fade) var(--ease-out),
+        border-color var(--t-border) var(--ease-out),
+        box-shadow var(--t-border) var(--ease-out);
+}
+
+@starting-style {
+    :root:not([data-motion="reduced"])
+        .layout
+        > :is(.files-tile, .browser, .ext-panel, .people, .peeks).window {
+        translate: var(--panel-travel);
+        opacity: var(--panel-start);
     }
-    :root .layout > .files-tile.window.leaving,
-    :root .layout > .browser.window.leaving,
-    :root .layout > .ext-panel.window.leaving {
-        animation: push-out 0.24s var(--ease-in-out) forwards;
+}
+
+:root .layout > :is(.files-tile, .browser, .ext-panel, .people, .peeks).window.leaving {
+    --panel-time: 220ms;
+    --panel-curve: var(--ease-in-out);
+    translate: var(--panel-travel);
+}
+
+@media (min-width: 1100px) {
+    :root .layout > :is(.files-tile, .browser, .ext-panel, .people, .peeks).window {
+        --panel-travel: 28px;
+        --panel-start: 0.7;
+        --panel-time: 280ms;
+    }
+    :root .layout > :is(.files-tile, .browser, .ext-panel, .people, .peeks).window.leaving {
+        --panel-time: var(--t-out);
+        --panel-curve: var(--ease-exit);
+        opacity: 0;
+        transition:
+            translate var(--panel-time) var(--panel-curve),
+            opacity var(--panel-time) var(--ease-in-out);
+    }
+    /* These docks float over the expanding transcript. Slide the edge away instead of
+     * cross-fading the file tree (or a web page) through the reader's text. */
+    :root .layout > :is(.files-tile, .browser, .ext-panel).window.leaving {
+        --panel-travel: 100%;
+        --panel-curve: var(--ease-in-out);
+        opacity: 1;
+        inset: var(--dock-inset, 0 0 0 100%);
+        padding-inline: 0 var(--inset-r);
+        border-left: 1px solid var(--hair);
     }
 }
 
@@ -21940,13 +23701,13 @@ button.ft-row:active {
         padding-bottom: env(safe-area-inset-bottom);
     }
     .ft:not(.side) > .ft-view > .ft-view-head {
-        padding-top: env(safe-area-inset-top);
+        padding-top: calc(6px + env(safe-area-inset-top));
     }
 }
 
 /* Docked beside the conversation, the tile keeps its tabs and its close button above the file. */
 @media (min-width: 1100px) {
-    .layout.filing .ft {
+    .files-tile .ft {
         position: relative;
     }
 }
@@ -21969,6 +23730,13 @@ button.ft-row:active {
     }
     .ft-view-name {
         font-size: 14px;
+    }
+    .ft-view-head .ft-view-name {
+        display: -webkit-box;
+        -webkit-box-orient: vertical;
+        -webkit-line-clamp: 2;
+        white-space: normal;
+        overflow-wrap: anywhere;
     }
     .ft-filter {
         min-height: 42px;
@@ -22223,9 +23991,6 @@ button.ft-row:active {
         }
     }
     /* Steer and Queue too, taller only: side by side, their layers must not take each other's taps. */
-    .mode-switch button {
-        position: relative;
-    }
     .mode-switch button::before {
         content: "";
         position: absolute;
@@ -22284,10 +24049,6 @@ button.ft-row:active {
         content: "";
         position: absolute;
         inset: -8px 0;
-    }
-    /* Over them, as they scroll by: the way to the bottom keeps its taps. */
-    .jump {
-        z-index: 2;
     }
     .code-head .copy::after,
     .rich-tabs button::after,
@@ -22375,8 +24136,8 @@ button.ft-row:active {
 }
 
 /*
- * A narrow diff (phone or dock) gives the name its own line. The first line is the fold, the kind,
- * the name, and Viewed; the counts and the file's tools take the second, which a break between the two keeps.
+ * A narrow diff (phone or dock) gives the name its own line. The break keeps the counts,
+ * Viewed and the file's tools together below it.
  */
 @container (max-width: 520px) {
     .dv-head {
@@ -22398,8 +24159,11 @@ button.ft-row:active {
         order: 1;
         flex: 0 0 100%;
     }
-    .dv-head > :is(.dv-chip, .dv-counts, .dv-tool) {
+    .dv-head > :is(.dv-chip, .dv-counts) {
         order: 2;
+    }
+    .dv-head > :is(.dv-viewed, .dv-tool) {
+        order: 3;
     }
     /* Under the name: the first of them starts where the kind's tile does. */
     .dv-head > :is(.dv-chip, .dv-counts) {
@@ -23064,7 +24828,49 @@ button.ft-row:active {
     display: flex;
     flex-direction: column;
     background: var(--bg);
-    animation: fade var(--t-fade) var(--ease-almost);
+    animation: board-in 200ms var(--ease-out);
+}
+
+@keyframes board-in {
+    from {
+        opacity: 0;
+        transform: translateY(5px);
+    }
+}
+
+.board-empty-hero {
+    margin: auto;
+    padding: 48px 24px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+    text-align: center;
+    max-width: 38ch;
+}
+
+.board-empty-mark {
+    width: 40px;
+    height: 40px;
+    margin-bottom: 4px;
+    display: grid;
+    place-items: center;
+    border: 1px solid var(--hair-2);
+    border-radius: var(--r-card);
+    background: var(--card);
+    color: var(--muted);
+}
+
+.board-empty-hero strong {
+    font-size: 15px;
+    font-weight: 600;
+    color: var(--text);
+}
+
+.board-empty-hero > span:last-child {
+    font-size: 13px;
+    line-height: 1.5;
+    color: var(--muted);
 }
 
 .board-head {
@@ -23432,13 +25238,14 @@ button.ft-row:active {
 }
 
 .board-live .agent-tile.working:not(.on) {
-    background: transparent;
-    border-color: transparent;
+    background: var(--card);
+    border-color: var(--hair);
 }
 
 @media (hover: hover) {
     .board-live .agent-tile.working:not(.on):hover {
-        background: var(--hover);
+        background: var(--card-2);
+        border-color: var(--line);
     }
 }
 
@@ -23689,11 +25496,17 @@ button.ft-row:active {
 .board-detail {
     display: flex;
     flex-direction: column;
-    gap: 14px;
     padding: 16px;
     border: 1px solid var(--hair);
     border-radius: var(--r-window);
     background: var(--card);
+}
+
+.board-detail-swap {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    animation: fade 150ms var(--ease-out);
 }
 
 .board-detail-head {
@@ -23942,6 +25755,8 @@ button.ft-row:active {
     right: calc(8px + var(--inset-r));
     bottom: 8px;
     z-index: 5;
+    max-height: calc(100dvh - 84px);
+    overflow-y: auto;
     display: flex;
     flex-direction: column;
     gap: 8px;
@@ -23950,7 +25765,33 @@ button.ft-row:active {
     border-radius: var(--r-sheet);
     background: var(--bg);
     box-shadow: var(--pop);
-    animation: pop var(--t-in) var(--ease-out);
+    animation: board-bar-in 210ms var(--ease-out);
+}
+
+.board-bar.leaving {
+    animation: board-bar-out 160ms var(--ease-exit) forwards;
+    pointer-events: none;
+}
+
+.board-bar-swap {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    animation: fade 140ms var(--ease-out);
+}
+
+@keyframes board-bar-in {
+    from {
+        opacity: 0;
+        transform: translateY(14px);
+    }
+}
+
+@keyframes board-bar-out {
+    to {
+        opacity: 0;
+        transform: translateY(12px);
+    }
 }
 
 .board-bar-head {
@@ -24033,8 +25874,29 @@ button.ft-row:active {
     width: 96px;
 }
 
-/* A short landscape phone has no list left below the filters. Scroll the header with the list. */
 @media (max-height: 500px) {
+    .board[data-part="subagents-board"]:not(.phone) .board-head {
+        min-height: 46px;
+    }
+
+    .board[data-part="subagents-board"]:not(.phone) .board-summary-bar {
+        padding-top: 8px;
+        gap: 6px;
+    }
+
+    .board[data-part="subagents-board"]:not(.phone) .board-body {
+        padding-block: 8px 10px;
+        gap: 10px;
+    }
+
+    .board[data-part="subagents-board"]:not(.phone) .board-detail {
+        padding: 10px 12px;
+    }
+
+    .board[data-part="subagents-board"]:not(.phone) .board-detail-swap {
+        gap: 8px;
+    }
+
     .board.phone[data-part="subagents-board"] {
         overflow-y: auto;
         scroll-padding-bottom: 190px;
@@ -24100,22 +25962,31 @@ button.ft-row:active {
     box-shadow: var(--pop);
     font: 14.5px/1.6 var(--sans);
     transform-origin: bottom right;
-    animation: pip-in 0.32s var(--ease-out);
+    transition: border-color var(--t-hover) var(--ease-out);
+    animation: pip-in 260ms var(--ease-out);
 }
 
 @keyframes pip-in {
     from {
         opacity: 0;
-        transform: scale(0.92);
+        transform: translateY(8px) scale(0.95);
     }
 }
 
+@keyframes pip-out {
+    to {
+        opacity: 0;
+        transform: translateY(6px) scale(0.96);
+    }
+}
+
+.pip-panel:focus,
 .pip-panel:focus-visible {
-    outline-offset: -3px;
+    outline: none;
 }
 
 .pip-panel.leaving {
-    animation: pop-out var(--t-out) linear forwards;
+    animation: pip-out var(--t-out) var(--ease-exit) forwards;
 }
 
 .pip-resize {
@@ -24175,6 +26046,9 @@ button.ft-row:active {
         border-width: 2px 0 0 2px;
         border-radius: var(--r-float) 0 0;
         opacity: 0;
+        transition:
+            opacity var(--t-hover) var(--ease-out),
+            border-color var(--t-hover) var(--ease-out);
     }
 }
 
@@ -24221,7 +26095,13 @@ button.ft-row:active {
 
 .pip-fresh-ask {
     flex: none;
-    padding: 8px 12px;
+}
+
+.pip-fresh-ask .models-confirm {
+    margin: 8px 12px;
+}
+
+.pip-fresh-ask:has(.inline-collapse:not(.leaving)) {
     border-bottom: 1px solid var(--hair);
 }
 
@@ -24263,11 +26143,14 @@ button.ft-row:active {
 
 .pip-head .pip-model {
     display: flex;
+    align-items: center;
     gap: 4px;
-    width: 100%;
+    width: fit-content;
+    max-width: 100%;
     min-width: 0;
     height: 22px;
-    padding: 0;
+    padding: 0 5px;
+    margin-inline: -5px;
     position: relative;
     border: 0;
     border-radius: var(--r-tag);
@@ -24276,6 +26159,9 @@ button.ft-row:active {
     color: var(--body);
     text-align: left;
     white-space: nowrap;
+    transition:
+        color var(--t-hover) var(--ease-out),
+        background-color var(--t-hover) var(--ease-out);
 }
 
 .pip-head .pip-model:disabled {
@@ -24290,6 +26176,7 @@ button.ft-row:active {
 @media (hover: hover) {
     .pip-head .pip-model:not(:disabled):hover:where(:not([data-touch-hover])) {
         color: var(--accent);
+        background: var(--hover);
     }
 }
 
@@ -24353,6 +26240,15 @@ button.ft-row:active {
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+    transition: color var(--t-fade) var(--ease-out);
+}
+
+.pip-status[data-tone="busy"] {
+    color: var(--accent);
+}
+
+.pip-status[data-tone="warn"] {
+    color: var(--warn);
 }
 
 /* How full PiP's context is, as a session's status line shows it. */
@@ -24378,6 +26274,7 @@ button.ft-row:active {
     height: 30px;
     border-radius: 50%;
     background: var(--accent-soft);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 24%, transparent);
     color: var(--accent);
 }
 
@@ -24494,19 +26391,24 @@ button.ft-row:active {
     border: 1px solid var(--hair);
     border-radius: var(--r-window);
     color: var(--body);
+    transition:
+        border-color var(--t-hover) var(--ease-out),
+        background-color var(--t-hover) var(--ease-out);
 }
 
 .pip-report-head {
     display: flex;
     align-items: center;
     gap: 7px;
-    width: 100%;
+    width: calc(100% + 12px);
     min-height: 28px;
-    margin-bottom: 6px;
+    padding: 4px 6px;
+    margin: -4px -6px 6px;
     border-radius: var(--r-row);
     color: var(--accent);
     font-size: 13px;
     font-weight: 500;
+    transition: background-color var(--t-hover) var(--ease-out);
 }
 
 .pip-report-head span {
@@ -24583,14 +26485,6 @@ button.ft-row:active {
     color: var(--warn);
 }
 
-.pip-report:not(.open) .pip-report-outcome {
-    display: none;
-}
-
-.pip-report:not(.open) .pip-report-data {
-    display: none;
-}
-
 .pip-report:not(.open) .pip-report-text {
     display: -webkit-box;
     -webkit-line-clamp: 3;
@@ -24610,6 +26504,7 @@ button.ft-row:active {
     margin: 0;
     font-size: 17px;
     font-weight: 600;
+    letter-spacing: -0.015em;
     color: var(--text);
 }
 
@@ -24637,9 +26532,14 @@ button.ft-row:active {
     padding: 8px 12px;
     border: 1px solid var(--hair-2);
     border-radius: var(--r-card);
+    background: var(--card);
     color: var(--text);
     font-size: 13px;
     text-align: left;
+    transition:
+        border-color var(--t-hover) var(--ease-out),
+        background-color var(--t-hover) var(--ease-out),
+        transform var(--t-hover) var(--ease-out);
 }
 
 .pip-chip:disabled {
@@ -24915,6 +26815,9 @@ button.ft-row:active {
     border: 1px solid var(--hair-2);
     border-radius: calc(var(--r-float) + 4px);
     background: var(--card);
+    transition:
+        border-color var(--t-hover) var(--ease-out),
+        box-shadow var(--t-hover) var(--ease-out);
 }
 
 .pip-composer:focus-within {
@@ -24948,6 +26851,10 @@ button.ft-row:active {
 .pip-composer .pip-send {
     background-color: var(--card-2);
     color: var(--faint);
+    transition:
+        background-color var(--t-hover) var(--ease-out),
+        color var(--t-hover) var(--ease-out),
+        opacity var(--t-hover) var(--ease-out);
 }
 
 /* iOS zooms into a text field smaller than 16px as it takes focus: PiP's box keeps the app's touch size. */
@@ -25006,8 +26913,9 @@ button.ft-row:active {
     user-select: none;
     -webkit-user-select: none;
     -webkit-touch-callout: none;
-    animation: pip-in 0.32s var(--ease-out);
+    animation: pip-in 260ms var(--ease-out);
     transition:
+        bottom var(--t-fade) var(--ease-out),
         transform var(--t-hover) var(--ease-out),
         background-color var(--t-hover) var(--ease-out),
         border-color var(--t-hover) var(--ease-out);
@@ -25020,7 +26928,7 @@ button.ft-row:active {
 }
 
 .pip-bubble.leaving {
-    animation: popout var(--t-out) linear forwards;
+    animation: popout var(--t-out) var(--ease-exit) forwards;
 }
 
 .pip-dot {
@@ -25081,8 +26989,7 @@ button.ft-row:active {
         display: block;
     }
 
-    /* Above the message box and the jump to the newest message, both at the bottom right. The message box grows with
-     * what it holds (a held-messages bar, a queue): its height is measured, and the mark keeps above it. */
+    /* The message box grows with what it holds (a held-messages bar, a queue). Keep the mark above it. */
     .pip-bubble {
         bottom: max(
             calc(176px + env(safe-area-inset-bottom)),
@@ -26117,6 +28024,11 @@ button.ft-row:active {
     animation: fade var(--t-fade) var(--ease-almost);
 }
 
+.ext-dialog-scrim.leaving {
+    pointer-events: none;
+    animation: fade-out var(--t-out) var(--ease-exit) forwards;
+}
+
 .ext-dialog {
     display: flex;
     flex-direction: column;
@@ -26129,6 +28041,11 @@ button.ft-row:active {
     border-radius: var(--r-window);
     background: var(--card);
     box-shadow: var(--pop);
+    animation: pop 0.22s var(--ease-out);
+}
+
+.ext-dialog-scrim.leaving > .ext-dialog {
+    animation: pop-out var(--t-out) var(--ease-exit) forwards;
 }
 
 .ext-dialog h3 {
@@ -26404,7 +28321,8 @@ button.ft-row:active {
 }
 
 @media (prefers-reduced-motion: reduce) {
-    .ext-dialog-scrim {
+    :root:not([data-motion="full"], [data-motion="fluid"]) .ext-dialog-scrim,
+    :root:not([data-motion="full"], [data-motion="fluid"]) .ext-dialog {
         animation: none;
     }
 }
@@ -26750,8 +28668,11 @@ button.ft-row:active {
 }
 .ext-inspector > .error-box,
 .ext-inspector > .warn,
-.ext-inspector > .ext-confirm {
+.ext-inspector > .ext-confirm-wrap {
     margin-block: 12px;
+}
+.ext-confirm-wrap .guard-confirm {
+    margin-top: 0;
 }
 .ext-inspector-details {
     border-top: 1px solid var(--hair-2);
@@ -27124,6 +29045,9 @@ pre.gallery-code {
  */
 :root[data-motion="fluid"] {
     --ease-out: var(--ease-glide);
+    --t-handoff: 220ms;
+    --t-collapse: 240ms;
+    --t-promote: 280ms;
 }
 
 @supports not (animation-timing-function: linear(0, 1)) {
@@ -27166,81 +29090,145 @@ pre.gallery-code {
     }
 }
 
+@keyframes fluid-sheet-rise {
+    0% {
+        opacity: 0.48;
+        transform: translateY(6px);
+    }
+    40% {
+        opacity: 1;
+    }
+}
+
 /* The scrim: a soft frost over the app as it dims. Its blur stays still; only its opacity moves, quickly, since what
- * it holds fades with it. */
-:root[data-motion="fluid"] .overlay:not(.pop-overlay),
-:root[data-motion="fluid"] .launcher-overlay {
+ * it holds fades with it. Docked navigation panels keep no floating scrim or blur. */
+:root[data-motion="fluid"]
+    .sheet-host:not([data-navigation="sidebar"], [data-navigation="beside"])
+    .overlay:not(.pop-overlay),
+:root[data-motion="fluid"] .overlay:not(.pop-overlay):not(.sheet-host *),
+:root[data-motion="fluid"] .launcher-overlay,
+:root[data-motion="fluid"] .pip-scrim,
+:root[data-motion="fluid"] .ext-dialog-scrim {
     -webkit-backdrop-filter: blur(3px);
     backdrop-filter: blur(3px);
     animation: fluid-fade var(--t-fade) var(--ease-glide);
 }
 
-:root[data-motion="fluid"] .leaving .overlay:not(.pop-overlay),
-:root[data-motion="fluid"] .leaving.launcher-overlay {
+:root[data-motion="fluid"]
+    .sheet-host.leaving:not([data-navigation="sidebar"], [data-navigation="beside"])
+    .overlay:not(.pop-overlay),
+:root[data-motion="fluid"] .leaving .overlay:not(.pop-overlay):not(.sheet-host *),
+:root[data-motion="fluid"] .leaving.launcher-overlay,
+:root[data-motion="fluid"] .pip-scrim.leaving,
+:root[data-motion="fluid"] .ext-dialog-scrim.leaving {
     animation: fluid-fade-out var(--t-exit) var(--ease-exit) forwards;
 }
 
 /* Phones: a sheet glides up from the bottom edge. A spring would lift it off the edge, so it slows to rest. */
-:root[data-motion="fluid"] .sheet {
+:root[data-motion="fluid"]
+    .sheet-host:not([data-navigation="sidebar"], [data-navigation="beside"])
+    .sheet {
     animation: sheet-up var(--t-glide) var(--ease-glide);
 }
 
-:root[data-motion="fluid"] .leaving .sheet {
+:root[data-motion="fluid"]
+    .sheet-host.leaving:not([data-navigation="sidebar"], [data-navigation="beside"])
+    .sheet {
     animation: sheet-down 190ms var(--ease-exit) forwards;
 }
 
-/* What a sheet holds rises behind it, the first eight parts a step apart. */
-:root[data-motion="fluid"] .sheet-body:not(.sheet-host[data-swapped] *) > :nth-child(-n + 8),
-:root[data-motion="fluid"] .nav-menu .places:not(.sheet-host[data-swapped] *) > :nth-child(-n + 9) {
-    animation: fluid-rise var(--t-glide) var(--ease-glide) backwards;
-    animation-delay: calc(50ms + var(--fluid-i, 0) * var(--stagger));
+:root[data-motion="fluid"]
+    .sheet-body:not(.sheet-host[data-swapped][data-scrim="keep"] *):not(
+        .sheet-host[data-navigation="sidebar"] *,
+        .sheet-host[data-navigation="beside"] *
+    )
+    > :nth-child(-n + 8),
+:root[data-motion="fluid"]
+    .nav-menu
+    .places:not(.sheet-host[data-swapped][data-scrim="keep"] *):not(
+        .sheet-host[data-navigation="sidebar"] *,
+        .sheet-host[data-navigation="beside"] *
+    )
+    > :nth-child(-n + 9) {
+    animation: fluid-sheet-rise 260ms var(--ease-glide) backwards;
+    animation-delay: calc(var(--fluid-i, 0) * 14ms);
 }
 
-:root[data-motion="fluid"] :is(.sheet-body, .places) > :nth-child(2) {
+@supports (interpolate-size: allow-keywords) {
+    :root[data-motion="fluid"] .sheet details::details-content {
+        transition:
+            block-size 260ms var(--ease-glide),
+            opacity 180ms var(--ease-glide),
+            content-visibility 260ms allow-discrete;
+    }
+}
+
+:root[data-motion="fluid"] :is(.sheet-body, .places, .pip-chips) > :nth-child(2) {
     --fluid-i: 1;
 }
 
-:root[data-motion="fluid"] :is(.sheet-body, .places) > :nth-child(3) {
+:root[data-motion="fluid"] :is(.sheet-body, .places, .pip-chips) > :nth-child(3) {
     --fluid-i: 2;
 }
 
-:root[data-motion="fluid"] :is(.sheet-body, .places) > :nth-child(4) {
+:root[data-motion="fluid"] :is(.sheet-body, .places, .pip-chips) > :nth-child(4) {
     --fluid-i: 3;
 }
 
-:root[data-motion="fluid"] :is(.sheet-body, .places) > :nth-child(5) {
+:root[data-motion="fluid"] :is(.sheet-body, .places, .pip-chips) > :nth-child(5) {
     --fluid-i: 4;
 }
 
-:root[data-motion="fluid"] :is(.sheet-body, .places) > :nth-child(6) {
+:root[data-motion="fluid"] :is(.sheet-body, .places, .pip-chips) > :nth-child(6) {
     --fluid-i: 5;
 }
 
-:root[data-motion="fluid"] :is(.sheet-body, .places) > :nth-child(7) {
+:root[data-motion="fluid"] :is(.sheet-body, .places, .pip-chips) > :nth-child(7) {
     --fluid-i: 6;
 }
 
-:root[data-motion="fluid"] :is(.sheet-body, .places) > :nth-child(8) {
+:root[data-motion="fluid"] :is(.sheet-body, .places, .pip-chips) > :nth-child(8) {
     --fluid-i: 7;
 }
 
-:root[data-motion="fluid"] :is(.sheet-body, .places) > :nth-child(9) {
+:root[data-motion="fluid"] :is(.sheet-body, .places, .pip-chips) > :nth-child(9) {
     --fluid-i: 8;
+}
+
+/* Side-by-side multi-column sheets settle both panes in unison so neither column looks empty mid-entrance. */
+@media (min-width: 1000px) {
+    :root[data-motion="fluid"] .appearance-sheet .sheet-body > :nth-child(n),
+    :root[data-motion="fluid"] .providers-sheet.with-side .sheet-body > :nth-child(n),
+    :root[data-motion="fluid"] .extension-hub > .sheet-body > :nth-child(n) {
+        --fluid-i: 0;
+    }
 }
 
 /* Wide screens: a sheet floats in on the spring, and the menu grows from its corner by the button. */
 @media (min-width: 700px) {
-    :root[data-motion="fluid"] .sheet {
+    :root[data-motion="fluid"]
+        .sheet-host:not([data-navigation="sidebar"], [data-navigation="beside"])
+        .sheet {
         animation:
             fluid-fade var(--t-fade) var(--ease-glide),
             fluid-float-in var(--t-spring) var(--ease-spring);
     }
-    :root[data-motion="fluid"] .leaving .sheet {
+    :root[data-motion="fluid"]
+        .sheet-host.leaving:not([data-navigation="sidebar"], [data-navigation="beside"])
+        .sheet {
         animation: fluid-float-out var(--t-exit) var(--ease-exit) forwards;
     }
     :root[data-motion="fluid"] .nav-menu {
         transform-origin: 85% 0;
     }
+}
+
+:root[data-motion="fluid"] .sheet-host[data-scrim="keep"]:not(.leaving) .overlay[data-for="sheet"],
+:root[data-motion="fluid"]
+    .sheet-host[data-swapped][data-scrim="keep"]:not(.leaving)
+    .overlay[data-for="sheet"]
+    > .sheet {
+    animation: none;
 }
 
 /* The launcher: from just above, as if it dropped into place; its results follow. */
@@ -27252,11 +29240,16 @@ pre.gallery-code {
 }
 
 :root[data-motion="fluid"] .launcher-list {
-    animation: fluid-rise var(--t-glide) var(--ease-glide) 40ms backwards;
+    animation: fluid-sheet-rise 240ms var(--ease-glide) 16ms backwards;
 }
 
 :root[data-motion="fluid"] .leaving .launcher {
     animation: fluid-float-out 140ms var(--ease-exit) forwards;
+}
+
+:root[data-motion="fluid"] .launcher-overlay[data-over="sheet"] {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
 }
 
 /* Phones: the launcher is a sheet from the bottom edge, so it glides up as sheets do. */
@@ -27269,24 +29262,103 @@ pre.gallery-code {
     }
 }
 
-/* Menus up from a control (the model, the branch): from the control's side. */
-:root[data-motion="fluid"] .pop-menu {
-    transform-origin: 30% 100%;
+@keyframes fluid-pop-down-out {
+    to {
+        opacity: 0;
+        transform: translateY(-6px) scale(0.97);
+    }
+}
+
+:root[data-motion="fluid"] .pop-menu:not(.session-menu),
+:root[data-motion="fluid"] .viewer,
+:root[data-motion="fluid"] .lightbox > img,
+:root[data-motion="fluid"] .ext-dialog,
+:root[data-motion="fluid"] .pip-panel,
+:root[data-motion="fluid"] .pip-bubble {
     animation:
         fluid-fade var(--t-fade) var(--ease-glide),
         fluid-float-in var(--t-spring) var(--ease-spring);
 }
 
-:root[data-motion="fluid"] .pop-menu.down {
-    transform-origin: 30% 0;
+:root[data-motion="fluid"] .pop-menu.down:not(.session-menu) {
     animation:
         fluid-fade var(--t-fade) var(--ease-glide),
         pop-menu-down var(--t-spring) var(--ease-spring);
 }
 
+:root[data-motion="fluid"] .pop-menu.session-menu {
+    animation:
+        fluid-fade 120ms var(--ease-glide),
+        pop 200ms var(--ease-glide);
+}
+
 :root[data-motion="fluid"] .leaving .pop-menu,
-:root[data-motion="fluid"] .leaving .pop-menu.down {
+:root[data-motion="fluid"] .pop-menu.leaving,
+:root[data-motion="fluid"] .leaving .viewer,
+:root[data-motion="fluid"] .leaving .lightbox > img,
+:root[data-motion="fluid"] .ext-dialog-scrim.leaving > .ext-dialog,
+:root[data-motion="fluid"] .pip-bubble.leaving {
     animation: fluid-float-out var(--t-exit) var(--ease-exit) forwards;
+}
+
+:root[data-motion="fluid"] .leaving .pop-menu.down,
+:root[data-motion="fluid"] .pop-menu.down.leaving {
+    animation: fluid-pop-down-out var(--t-exit) var(--ease-exit) forwards;
+}
+
+:root[data-motion="fluid"] .leaving .session-menu,
+:root[data-motion="fluid"] .session-menu.leaving {
+    animation: fluid-float-out 120ms var(--ease-exit) forwards;
+}
+
+:root[data-motion="fluid"] .quote-reply-button {
+    animation:
+        fluid-fade 130ms var(--ease-glide),
+        fluid-float-in 320ms var(--ease-spring);
+}
+
+:root[data-motion="fluid"] .quote-reply-button[data-placement="below"] {
+    animation:
+        fluid-fade 130ms var(--ease-glide),
+        pop-menu-down 320ms var(--ease-spring);
+}
+
+:root[data-motion="fluid"] .quote-reply-button.leaving {
+    animation: fluid-float-out 130ms var(--ease-exit) forwards;
+}
+
+:root[data-motion="fluid"] .quote-reply-button[data-placement="below"].leaving {
+    animation: fluid-pop-down-out 130ms var(--ease-exit) forwards;
+}
+
+:root[data-motion="fluid"] .pip-panel.leaving {
+    animation: pip-out var(--t-exit) var(--ease-exit) forwards;
+}
+
+:root[data-motion="fluid"] .pip-welcome .pip-chip {
+    animation: fluid-sheet-rise 240ms var(--ease-glide) backwards;
+    animation-delay: calc(var(--fluid-i, 0) * 16ms);
+}
+
+@media (max-width: 699px) {
+    :root[data-motion="fluid"] .pip-panel {
+        animation: sheet-up var(--t-glide) var(--ease-glide);
+    }
+
+    :root[data-motion="fluid"] .pip-panel.leaving {
+        animation: sheet-down 190ms var(--ease-exit) forwards;
+    }
+}
+
+/* Hand off immediately when a touch drag grabs an entering surface so inline transform leads on frame 1. */
+:root
+    .sheet-host:not(.leaving)
+    .overlay
+    > :is(.sheet, .pop-menu)[data-dragged]:not([data-state="closing"]),
+:root .launcher-overlay:not(.leaving) > .launcher[data-dragged]:not([data-state="closing"]),
+:root .pip-panel[data-dragged]:not([data-state="closing"]),
+:root .notice[data-dragged]:not(.leaving) {
+    animation: none;
 }
 
 /* The drawer glides in; the list in it follows a little behind, as if pulled. */
@@ -27315,13 +29387,17 @@ pre.gallery-code {
         fluid-toast-in var(--t-spring) var(--ease-spring);
 }
 
+:root[data-motion="fluid"] .notice[data-promoted="true"] {
+    animation: toast-promote var(--t-promote) var(--ease-glide);
+}
+
 :root[data-motion="fluid"] .notice.leaving {
     animation: fluid-toast-out var(--t-exit) var(--ease-exit) forwards;
 }
 
 @keyframes fluid-toast-in {
     from {
-        translate: 0 -10px;
+        translate: 0 calc(-10px * var(--toast-dir, 1));
         scale: 0.98;
     }
 }
@@ -27329,7 +29405,7 @@ pre.gallery-code {
 @keyframes fluid-toast-out {
     to {
         opacity: 0;
-        translate: 0 -8px;
+        translate: 0 calc(var(--drag-carry, 8px) * -1 * var(--toast-dir, 1));
         scale: 0.98;
     }
 }
@@ -27349,8 +29425,32 @@ pre.gallery-code {
 }
 
 /* Chevrons and the sliding tabs' thumb turn and slide on the spring. */
-:root[data-motion="fluid"] :is(.chev, .agents-chevron) {
+:root[data-motion="fluid"]
+    :is(.chev, .agents-chevron, .rb-disclosure .icon, .people-summary-caret) {
     transition: transform var(--t-spring) var(--ease-spring);
+}
+
+:root[data-motion="fluid"] .board {
+    animation: board-in var(--t-glide) var(--ease-glide);
+}
+
+:root[data-motion="fluid"] .board-bar {
+    animation: sheet-up var(--t-glide) var(--ease-glide);
+}
+
+:root[data-motion="fluid"] .board-bar.leaving {
+    animation: board-bar-out 170ms var(--ease-exit) forwards;
+}
+
+:root[data-motion="fluid"] .people-tab-stage.switched > * {
+    animation: rise-in 210ms var(--ease-glide);
+}
+
+:root[data-motion="fluid"] .people-fold-slot {
+    transition:
+        grid-template-rows 250ms var(--ease-glide),
+        opacity 180ms var(--ease-glide),
+        visibility 180ms;
 }
 
 :root[data-motion="fluid"] .slide-x {
@@ -27375,7 +29475,7 @@ pre.gallery-code {
 }
 
 /* Send lights up: its arrow pops in on the spring. */
-:root[data-motion="fluid"] .send-button.ready .icon {
+:root[data-motion="fluid"] :is(.send-button, .pip-send).ready .icon {
     transition:
         transform var(--t-in) var(--ease-out),
         scale var(--t-spring) var(--ease-spring);
@@ -27390,7 +29490,7 @@ pre.gallery-code {
 }
 
 /* The message box: a soft ring of the accent grows around it while it has the focus. */
-:root[data-motion="fluid"] .composer {
+:root[data-motion="fluid"] :is(.composer, .pip-composer) {
     transition:
         border-color var(--t-border) var(--ease-glide),
         box-shadow var(--t-border) var(--ease-glide);
@@ -27402,15 +29502,8 @@ pre.gallery-code {
         0 0 0 4px color-mix(in srgb, var(--accent) 9%, transparent);
 }
 
-/* Panels beside the conversation, and screens pushed over it on phones: in on the spring or the glide. */
-:root[data-motion="fluid"] .layout > .people.window {
-    animation:
-        fluid-fade var(--t-fade) var(--ease-glide),
-        people-in var(--t-spring) var(--ease-spring) backwards;
-}
-
-:root[data-motion="fluid"] .layout > .people.window.leaving {
-    animation: people-out var(--t-exit) var(--ease-exit) forwards;
+:root[data-motion="fluid"] .pip-composer:focus-within {
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 12%, transparent);
 }
 
 @media (max-width: 959px) {
@@ -27423,13 +29516,11 @@ pre.gallery-code {
     }
 }
 
-@media (max-width: 1099px) {
-    :root[data-motion="fluid"] .layout > :is(.files-tile, .browser, .ext-panel).window {
-        animation: push-in var(--t-glide) var(--ease-glide);
-    }
-    :root[data-motion="fluid"] .layout > :is(.files-tile, .browser, .ext-panel).window.leaving {
-        animation: push-out 220ms var(--ease-exit) forwards;
-    }
+:root[data-motion="fluid"]
+    .layout
+    > :is(.files-tile, .browser, .ext-panel, .people, .peeks).window:not(.leaving) {
+    --panel-time: var(--t-glide);
+    --panel-curve: var(--ease-glide);
 }
 
 /*
@@ -27521,17 +29612,22 @@ pre.gallery-code {
     white-space: nowrap;
 }
 
-/* On a phone the bar has two lines: the name, then the buttons. */
+.inline-artifact .rich-run {
+    min-width: 4.6em;
+}
+
+/* On a phone keep all five actions on one line, even when Run changes to Stop. */
 @media (max-width: 699px) {
     .inline-artifact .code-head {
         flex-wrap: wrap;
         height: auto;
-        row-gap: 2px;
-        padding-block: 4px;
+        gap: 2px 4px;
+        padding: 4px 6px;
     }
 
     .inline-artifact .code-lang {
         flex: 1 0 100%;
+        padding-left: 6px;
     }
 
     .inline-artifact .rich-tabs {
@@ -27539,10 +29635,25 @@ pre.gallery-code {
     }
 }
 
-/* Over a selection in Pi's answer: a small popover, like the reaction picker. */
+/* The two tabs touch. Expand the tap targets vertically only, inside the toolbar. */
+@media (pointer: coarse) {
+    .inline-artifact .code-head {
+        min-height: 44px;
+    }
+
+    .inline-artifact .code-head button::after {
+        inset: -11px 0;
+    }
+
+    .inline-artifact .code-head .copy::after {
+        inset: -4px 0;
+    }
+}
+
+/* Over a selection in Pi's answer: a small popover, below modal sheets and the launcher. */
 .quote-reply-button {
     position: fixed;
-    z-index: 70;
+    z-index: 19;
     display: inline-flex;
     align-items: stretch;
     height: 32px;
@@ -27554,7 +29665,22 @@ pre.gallery-code {
     box-shadow: var(--pop);
     -webkit-user-select: none;
     user-select: none;
-    animation: pop 0.2s var(--ease-out);
+    transform-origin: 50% 100%;
+    animation: pop 0.18s var(--ease-out);
+}
+
+.quote-reply-button[data-placement="below"] {
+    transform-origin: 50% 0;
+    animation: pop-menu-down 0.18s var(--ease-out);
+}
+
+.quote-reply-button.leaving {
+    pointer-events: none;
+    animation: pop-out 130ms var(--ease-exit) forwards;
+}
+
+.quote-reply-button[data-placement="below"].leaving {
+    animation: pop-menu-up 130ms var(--ease-exit) forwards;
 }
 
 /* Reply, and PiP's orb beside it while PiP is on. */
@@ -27664,6 +29790,18 @@ pre.gallery-code {
     flex: none;
     min-width: 0;
     margin: 0;
+    background: var(--hover);
+}
+
+.quote-strips .quote-strip > .icon,
+.quote-count > .icon {
+    color: var(--accent);
+}
+
+@media (pointer: coarse) {
+    .quote-strips .quote-strip {
+        min-height: 40px;
+    }
 }
 
 .quote-strips-clear {
@@ -28330,15 +30468,33 @@ textarea.surf-input {
 }
 
 .surf-option {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
     min-height: 40px;
     max-width: 100%;
-    padding: 0 14px;
+    padding: 0 10px;
     border: 1px solid var(--line-strong);
     border-radius: var(--r-control);
     background: var(--bg);
     color: var(--text);
     font-size: 14px;
     overflow-wrap: anywhere;
+    transition:
+        border-color var(--t-hover) var(--ease-out),
+        background-color var(--t-hover) var(--ease-out);
+}
+
+/* Reserve the radio mark so another option never wraps when the selection changes. */
+.surf-option::before {
+    content: "";
+    flex: none;
+    box-sizing: border-box;
+    width: 14px;
+    height: 14px;
+    padding: 2px;
+    border: 1.5px solid var(--muted);
+    border-radius: 50%;
 }
 
 .surf-option[aria-checked="true"] {
@@ -28347,10 +30503,122 @@ textarea.surf-input {
     box-shadow: inset 0 0 0 1px var(--accent);
 }
 
-/* The chosen one shows in a mark too, not by color alone. */
 .surf-option[aria-checked="true"]::before {
-    content: "✓ ";
-    color: var(--accent);
+    border-color: var(--accent);
+    background: var(--accent) content-box;
+}
+
+@media (forced-colors: active) {
+    .surf-option[aria-checked="true"]::before {
+        padding: 0;
+        border-width: 5px;
+    }
+
+    .composer {
+        border: 1px solid CanvasText;
+    }
+
+    .composer:focus-within {
+        border-color: Highlight;
+        outline: 2px solid Highlight;
+        outline-offset: 1px;
+    }
+
+    .composer-row :is(.model-chip, .mode-pick-button, .mode-switch, .stop-button, .send-button) {
+        border: 1px solid ButtonBorder;
+    }
+
+    .composer-row :is(.plan-chip.on, .mode-switch button.on, .send-button.ready) {
+        border-color: Highlight;
+        background: Highlight;
+        color: HighlightText;
+        forced-color-adjust: none;
+    }
+
+    .composer-row .stop-button .stop-square {
+        background: CanvasText;
+        forced-color-adjust: none;
+    }
+
+    .meter,
+    .usage-meter {
+        border: 1px solid CanvasText;
+        background: Canvas;
+        forced-color-adjust: none;
+    }
+
+    .meter > span,
+    .usage-meter > i {
+        background: Highlight;
+        forced-color-adjust: none;
+    }
+
+    .status-line :is(.guard, .background-now, .schedules-now, button.context, .usage-now) {
+        border: 1px solid ButtonBorder;
+    }
+
+    :is(.sheet, .pop-menu, .launcher, .pip-panel, .pip-bubble, .board-bar, .ext-dialog) {
+        border: 1px solid CanvasText;
+    }
+
+    :is(.launcher-item.on, .pop-menu-row.on, .look-card.on, .theme-card.on) {
+        border-color: Highlight;
+        outline: 2px solid Highlight;
+        outline-offset: -2px;
+        box-shadow: none;
+    }
+
+    .segmented {
+        border: 1px solid ButtonBorder;
+    }
+
+    .segmented.has-slide .slide-x {
+        display: none;
+    }
+
+    .launcher-types button[aria-pressed="true"],
+    .segmented button.on,
+    .segmented.has-slide:has(.slide-x) button.on {
+        border-color: Highlight;
+        background: Highlight;
+        color: HighlightText;
+        forced-color-adjust: none;
+    }
+
+    .switch,
+    .sched-row .switch,
+    .appearance-sheet .switch {
+        height: 22px;
+        margin-block: 1px;
+        border: 1px solid ButtonBorder;
+        background: Canvas;
+        background-clip: border-box;
+        forced-color-adjust: none;
+    }
+
+    .switch span {
+        top: 2px;
+        left: 2px;
+        background: CanvasText;
+        box-shadow: none;
+    }
+
+    .switch.on,
+    .sched-row .switch.on,
+    .appearance-sheet .switch.on {
+        border-color: Highlight;
+        background: Highlight;
+    }
+
+    .switch.on span {
+        background: HighlightText;
+    }
+}
+
+@media (pointer: coarse) {
+    .surf :is(.surf-option, .surf-btn, .surf-input, .surf-check) {
+        min-height: 44px;
+    }
 }
 
 .surf-option:disabled {
@@ -28660,11 +30928,15 @@ textarea.surf-input {
 .status-line button.context {
     border: 0;
     background: transparent;
-    padding: 0 2px;
+    padding: 0 4px;
+    margin-inline: -4px;
     font: inherit;
     color: inherit;
     cursor: pointer;
-    border-radius: var(--r-mark);
+    border-radius: var(--r-tag);
+    transition:
+        background-color var(--t-hover) var(--ease-out),
+        color var(--t-hover) var(--ease-out);
 }
 
 /* Keep the row in place. Only the last shortening step can have another row beside it. */
@@ -28693,7 +30965,15 @@ textarea.surf-input {
 
 .context-menu {
     position: fixed;
-    z-index: 60;
+    z-index: 25;
+}
+
+.context-menu.free {
+    position: fixed;
+    inset: 0;
+    margin: auto;
+    height: fit-content;
+    max-width: min(300px, calc(100vw - 16px));
 }
 
 .context-pop-body {
@@ -28783,7 +31063,29 @@ textarea.surf-input {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 0.5rem;
+    padding-inline: 2px;
+    gap: 9px;
+}
+.stopped-end > .muted {
+    display: inline-flex;
+    align-items: center;
+    gap: 9px;
+    font-size: 13px;
+    line-height: 1.5;
+}
+.stopped-end > .muted::before {
+    content: "";
+    width: 8px;
+    height: 8px;
+    margin-inline: 4px;
+    border-radius: var(--r-mark);
+    background: currentColor;
+    box-shadow: 0 0 0 4px var(--hover);
+}
+.stopped-end .button {
+    color: var(--accent);
+    background: var(--accent-soft);
+    font-size: 13px;
 }
 
 .stopped-end .turn-recovery {
@@ -28816,6 +31118,10 @@ button.live-why.open {
     margin-bottom: 0.35rem;
 }
 
+.step-toolbar .tool-open + .step-copy {
+    margin-inline-start: auto;
+}
+
 @media (pointer: coarse) {
     .step-toolbar {
         row-gap: 0;
@@ -28827,10 +31133,6 @@ button.live-why.open {
         margin-block: 0;
         padding-block: 4px;
     }
-}
-
-.jump {
-    position: sticky;
 }
 
 .jump.jump-pill {
@@ -28859,12 +31161,17 @@ button.live-why.open {
 }
 
 .jump.jump-approval {
-    position: relative;
-    inset: auto;
-    margin-top: 0;
+    margin-right: max(
+        0.8rem,
+        calc((100% - min(100%, var(--composer-width))) / 2 + 24px * var(--space-x))
+    );
     border-color: var(--warn);
     color: var(--warn);
     background: color-mix(in srgb, var(--warn) 12%, var(--bg));
+
+    @media (max-width: 699px) {
+        margin-right: 0.8rem;
+    }
 }
 
 .jump-dot {
@@ -28886,6 +31193,38 @@ button.live-why.open {
     align-self: center;
     margin: 0.25rem 0;
     border-radius: var(--r-pill);
+    animation: rise-in 170ms var(--ease-out);
+}
+
+.chat-jump.leaving {
+    animation: fade-out 130ms var(--ease-exit) forwards;
+    pointer-events: none;
+}
+
+:root[data-motion="reduced"]
+    :is(
+        .board,
+        .board-bar,
+        .board-bar.leaving,
+        .board-detail-swap,
+        .board-bar-swap,
+        .rb-detail,
+        .rb-row.rb-row-enter,
+        .rb-stale,
+        .invite-appear,
+        .people-tab-stage.switched > *,
+        .chat-msg.chat-fresh,
+        .chat-event.chat-fresh,
+        .typing-line,
+        .typing-line.leaving,
+        .chat-jump,
+        .chat-jump.leaving
+    ) {
+    animation: none;
+}
+
+:root[data-motion="reduced"] :is(.people-fold-slot, .rb-disclosure .icon, .people-summary-caret) {
+    transition: none;
 }
 
 .mention-list .list-item.on {
@@ -28931,18 +31270,6 @@ button.live-why.open {
     border-radius: var(--r-row);
     color: var(--text);
     background: var(--card);
-}
-
-.find-meta {
-    display: flex;
-    align-items: baseline;
-    justify-content: space-between;
-    gap: 0.5rem;
-    width: 100%;
-}
-
-.find-time {
-    flex: none;
 }
 
 .message-branching {
@@ -29021,23 +31348,6 @@ button.live-why.open {
     margin-top: 2px;
     font-size: 12px;
     color: var(--warn);
-}
-
-/* BackgroundSheet finished task tab status tones & exit code */
-.background-task .mark.ok {
-    background: var(--ok);
-}
-
-.background-task .mark.warn {
-    background: var(--warn);
-}
-
-.background-task .mark.err {
-    background: var(--err);
-}
-
-.background-task.err {
-    border-color: var(--err-line, var(--err));
 }
 
 .background-code {

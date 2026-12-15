@@ -1,6 +1,6 @@
 // The message box: send, steer or queue while busy, attach files, mention files with @, run commands with !, recall
 // what was sent before (↑, Ctrl+R), fold long pastes, pick the model, stop.
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { boxKey, keyBox } from "./box-keys.js";
 import { chatUnread, TypingLine } from "./chat.js";
 import {
@@ -43,10 +43,12 @@ import {
     takeInsert,
     typing,
     uid,
+    worktreeReleasedOf,
 } from "./store.js";
 import { useDock } from "./dock.js";
 import { ComposerRow } from "./composer-more.js";
 import { defineItem } from "./slots.js";
+import { ReleasedDraft } from "./session-draft.js";
 import { TeamBar } from "./team-bar.js";
 import { TrustBar } from "./trust.js";
 import { StatusLine } from "./status-line.js";
@@ -104,7 +106,10 @@ import {
     Marked,
     modelLabel,
     shortModelName,
+    Slide,
     Spinner,
+    usePresence,
+    useSlide,
 } from "./ui.js";
 
 export { StatusLine };
@@ -114,6 +119,115 @@ const coarse = matchMedia("(pointer: coarse)").matches;
 let openedByAlt = null;
 
 export const openingByAlt = (id) => (openedByAlt = APPLE ? id : null);
+
+const OPTION_LABELS = { history: "Sent before", file: "Files", slash: "Slash commands" };
+
+function Options({ kind, pick, count, onCancel, children }) {
+    const [shown, leaving] = usePresence(kind, 140);
+    const rows = useRef(null);
+    const list = useRef(null);
+
+    // Scroll only the list. During rotation, scrollIntoView can also move the short pane and
+    // leave Send behind the rail after the keyboard settles. Divide out any ancestor transform
+    // scale (such as desktop window popin) because rects are visual while scrollTop is layout px.
+    const showPick = () => {
+        const menu = list.current;
+        const option = menu && !menu.inert && menu.querySelector(".command.on");
+
+        if (!option) {
+            return;
+        }
+
+        const box = menu.getBoundingClientRect();
+        const scale = menu.offsetHeight > 0 ? box.height / menu.offsetHeight : 0;
+
+        if (!(scale > 0)) {
+            return;
+        }
+
+        const row = option.getBoundingClientRect();
+        const top = box.top + menu.clientTop * scale;
+        const bottom = top + menu.clientHeight * scale;
+
+        if (row.top < top) {
+            menu.scrollTop += (row.top - top) / scale;
+        } else if (row.bottom > bottom) {
+            menu.scrollTop += (row.bottom - bottom) / scale;
+        }
+    };
+
+    if (!leaving) {
+        rows.current = kind ? children : null;
+    }
+
+    useLayoutEffect(() => {
+        if (!kind) {
+            return;
+        }
+
+        const menu = list.current;
+        const editor = menu.parentElement;
+        const pane = menu.closest(".pane");
+        const chat = pane.querySelector(":scope > .scroller");
+        const dock = pane.querySelector(":scope > .composer-wrap > .dock");
+        const box = editor.querySelector(".composer");
+
+        if (!chat || !dock) {
+            return;
+        }
+
+        const place = () => {
+            const room =
+                Math.floor(
+                    box.getBoundingClientRect().top - Math.max(0, chat.getBoundingClientRect().top),
+                ) - 16;
+            const floating =
+                room >= 112 &&
+                dock.matches(":empty") &&
+                !chat.hasAttribute("data-approval") &&
+                !editor.hasAttribute("data-side-options") &&
+                !editor.querySelector(".command-hint");
+
+            menu.toggleAttribute("data-floating", floating);
+            menu.style.setProperty("--options-room", floating ? `${room}px` : "");
+        };
+
+        // An approval, rotation or keyboard can shrink the list without resizing the input.
+        const observer = new ResizeObserver(place);
+        const selection = new ResizeObserver(showPick);
+
+        place();
+        selection.observe(menu);
+        observer.observe(pane);
+        observer.observe(chat);
+        observer.observe(editor);
+        observer.observe(dock);
+        const approval = new MutationObserver(place);
+
+        approval.observe(chat, { attributes: true, attributeFilter: ["data-approval"] });
+
+        return () => {
+            observer.disconnect();
+            approval.disconnect();
+            selection.disconnect();
+        };
+    }, [kind]);
+    useLayoutEffect(showPick, [pick, count, kind]);
+
+    return (
+        shown &&
+        html`<div
+        id=${leaving ? undefined : "composer-options"}
+        class=${`commands ${shown}-options`}
+        role="listbox"
+        aria-label=${OPTION_LABELS[shown]}
+        onCancel=${onCancel}
+        data-state=${leaving ? "closing" : undefined}
+        inert=${leaving}
+        ref=${list}
+    >${rows.current}</div>`
+    );
+}
 
 function wordHits(line, query) {
     const lower = line.toLowerCase();
@@ -310,28 +424,6 @@ export function Composer({ focusOnOpen = true }) {
     const boxText = searchQuery ?? text;
     const [inlineFiles, setInlineFiles] = useState(() => localStorage.getItem(INLINE_KEY) === "1");
     const box = useRef(null);
-    const list = useRef(null);
-
-    // Scroll only the list. During rotation, scrollIntoView can also move the short pane and
-    // leave Send behind the rail after the keyboard settles.
-    const showPick = () => {
-        const menu = list.current;
-        const option = menu?.querySelector(".command.on");
-
-        if (!option) {
-            return;
-        }
-
-        const row = option.getBoundingClientRect();
-        const top = menu.getBoundingClientRect().top + menu.clientTop;
-        const bottom = top + menu.clientHeight;
-
-        if (row.top < top) {
-            menu.scrollTop += row.top - top;
-        } else if (row.bottom > bottom) {
-            menu.scrollTop += row.bottom - bottom;
-        }
-    };
 
     // While the box makes an edit of its own (`rewrite`), its `beforeinput` is not checked again.
     const rewriting = useRef(false);
@@ -362,8 +454,7 @@ export function Composer({ focusOnOpen = true }) {
                 height &&
                 following &&
                 document.activeElement === element &&
-                element.selectionStart === element.value.length &&
-                !atEnd(element)
+                element.selectionStart === element.value.length
             ) {
                 element.scrollTop = element.scrollHeight;
             }
@@ -392,13 +483,7 @@ export function Composer({ focusOnOpen = true }) {
 
             if (element.clientWidth !== width) {
                 width = element.clientWidth;
-                requestAnimationFrame(() => {
-                    fitBox(box.current);
-
-                    if (coarse && document.activeElement === box.current) {
-                        showPick();
-                    }
-                });
+                requestAnimationFrame(() => fitBox(box.current));
             }
         });
 
@@ -409,8 +494,6 @@ export function Composer({ focusOnOpen = true }) {
         let paneHeight = 0;
         let editorWidth = 0;
         const room = new ResizeObserver((entries) => {
-            const previous = paneHeight;
-
             for (const { target, contentRect } of entries) {
                 if (target.matches(".pane")) {
                     paneHeight = contentRect.height;
@@ -419,14 +502,12 @@ export function Composer({ focusOnOpen = true }) {
                 }
             }
 
-            box.current
-                ?.closest(".composer-edit")
-                ?.toggleAttribute("data-side-options", paneHeight < 146 && editorWidth >= 404);
+            const edit = box.current?.closest(".composer-edit");
 
-            // A shorter list can lose the active option even if the text field stays as wide.
-            if (paneHeight < previous && list.current && document.activeElement === box.current) {
-                requestAnimationFrame(showPick);
-            }
+            edit?.toggleAttribute("data-side-options", paneHeight < 146 && editorWidth >= 404);
+            // On a short screen keep at least a column of 180px for files and the rest for the quote.
+            edit?.toggleAttribute("data-tight", paneHeight < 380);
+            edit?.toggleAttribute("data-side-extras", paneHeight < 380 && editorWidth >= 460);
         });
 
         return (element) => {
@@ -902,6 +983,13 @@ export function Composer({ focusOnOpen = true }) {
     const matches = found?.items ?? [];
     const chosenFile = matches[Math.min(pick, matches.length - 1)];
     const optionCount = recalled.length || suggestions.length || matches.length;
+    const optionKind = searching
+        ? "history"
+        : suggestions.length
+          ? "slash"
+          : matches.length || found?.loading
+            ? "file"
+            : null;
 
     // A new mention checks the folder's list again, in the background; a hidden one shows again once it is gone.
     useEffect(() => {
@@ -914,8 +1002,6 @@ export function Composer({ focusOnOpen = true }) {
             setHiddenMention(null);
         }
     }, [typed === null]);
-    // Arrowing through a long list keeps the highlighted one in view.
-    useEffect(showPick, [pick]);
 
     const focusEnd = () =>
         requestAnimationFrame(() => {
@@ -999,6 +1085,34 @@ export function Composer({ focusOnOpen = true }) {
     // Something in the box: on a phone while Pi works, Send takes the mic's place (style.css).
     const filled = boxText.trim() !== "" || strips.length > 0 || files.length > 0;
     const uploading = files.some((file) => file.state === "uploading");
+    const failed = files.find((file) => file.state === "failed");
+    const fileList = useRef(null);
+
+    // A short keyboard viewport can show just one row. Reveal a new file there,
+    // or the first failed upload that prevents sending.
+    const showFile = () => {
+        const list = fileList.current;
+        const chip = list?.querySelector(".chip.failed") ?? list?.lastElementChild;
+
+        if (chip && list.scrollHeight > list.clientHeight) {
+            // Scroll only the chips. Moving the pane here could hide the keyboard's text field.
+            const row = chip.getBoundingClientRect();
+            const view = list.getBoundingClientRect();
+
+            list.scrollTop +=
+                Math.min(0, row.top - view.top) + Math.max(0, row.bottom - view.bottom);
+        }
+    };
+
+    useLayoutEffect(() => {
+        if (
+            (failed || files.at(-1)?.state === "uploading") &&
+            !fileList.current?.contains(document.activeElement)
+        ) {
+            showFile();
+        }
+    }, [failed, files.length]);
+
     const canSend =
         store.state.me != null &&
         !sending &&
@@ -1066,9 +1180,8 @@ export function Composer({ focusOnOpen = true }) {
             return;
         }
 
-        const failed = files.find((file) => file.state === "failed");
-
         if (failed) {
+            showFile();
             notify("error", `${failed.name} did not upload. Retry it or remove it first.`);
 
             return;
@@ -1887,9 +2000,11 @@ export function Composer({ focusOnOpen = true }) {
 
     useDock(dock);
     const unavailable = view.workspaceUnavailable ?? null;
-    // View only now, unavailable workspace, or someone else took the wheel: the box goes, and dictation with it.
+    const releasedWorktree = worktreeReleasedOf(conversationId);
+    // View only now, unavailable workspace, released worktree, or someone else took the wheel: the box goes, and dictation with it.
     const writes =
         unavailable === null &&
+        releasedWorktree === null &&
         (!collab() || (canSteer() && !(view.turns?.on && view.turns.driver !== me?.id)));
 
     useEffect(() => {
@@ -1925,6 +2040,34 @@ export function Composer({ focusOnOpen = true }) {
                     </button>`
                 }
             </div>
+            <${StatusLine} />
+        </footer>`;
+    }
+
+    if (releasedWorktree !== null) {
+        return html`<footer class="composer-wrap" data-part="composer">
+            <div class="dock" data-part="dock" ref=${dock}>
+                <${TypingLine} where="pi" />
+                <${TeamBar} />
+            </div>
+            <${ParentSessionButton} />
+            <div
+                class="view-only worktree-released-bar"
+                role="status"
+                data-part="worktree-released"
+            >
+                <span>
+                    <strong>Read-only · Worktree released.</strong> Branch <span class="mono">${releasedWorktree.branch}</span> and this conversation stay in history. Start a new session or worker to continue.
+                </span>
+                ${
+                    collab() &&
+                    !canSteer() &&
+                    html`<button class="button small" onClick=${() => openSheet({ type: "chat" })}>
+                        <${Icon} name="chat" size=${15} /> Chat
+                    </button>`
+                }
+            </div>
+            <${ReleasedDraft} conversationId=${conversationId} />
             <${StatusLine} />
         </footer>`;
     }
@@ -2127,15 +2270,21 @@ export function Composer({ focusOnOpen = true }) {
                     class=${`composer-edit ${released ? "released" : ""}`}
                     style=${reserve ? { height: `${release.height}px` } : undefined}
                 >
-                ${
-                    searching &&
-                    html`<div
-                          id="composer-options"
-                          class="commands history-options"
-                          role="listbox"
-                          aria-label="Sent before"
-                          ref=${list}
-                      >
+                <${Options}
+                    kind=${optionKind}
+                    pick=${pick}
+                    count=${optionCount}
+                    onCancel=${() => {
+                        if (optionKind === "slash") {
+                            setHideCommands(true);
+                        } else if (optionKind === "file") {
+                            setHiddenMention(mention.start);
+                        }
+                    }}
+                >
+                    ${
+                        optionKind === "history" &&
+                        html`
                           <div class="file-note">
                               ${
                                   searchQuery.trim()
@@ -2166,8 +2315,67 @@ export function Composer({ focusOnOpen = true }) {
                                   No matching messages from this browser.
                               </div>`
                           }
-                      </div>`
-                }
+                    `
+                    }
+                    ${
+                        optionKind === "file" &&
+                        html`
+                        ${matches.map(
+                            (item, index) => html`<button
+                                key=${item.path}
+                                id=${`composer-option-${index}`}
+                                class=${`command file-option ${item === chosenFile ? "on" : ""}`}
+                                role="option"
+                                aria-selected=${item === chosenFile}
+                                onMouseDown=${(event) => event.preventDefault()}
+                                onClick=${() => chooseFile(item)}
+                            >
+                                <${Icon}
+                                    name=${item.dir ? "folder" : "file"}
+                                    size=${14}
+                                    class="file-icon"
+                                />
+                                <span class="file-name">
+                                    <${Marked} text=${item.name} hits=${item.nameHits} />
+                                    ${item.dir ? "/" : ""}
+                                </span>
+                                <span class="command-description">
+                                    <${Marked} text=${item.parent} hits=${item.parentHits} />
+                                </span>
+                            </button>`,
+                        )}
+                        ${matches.length === 0 && html`<div class="file-note">Finding files…</div>`}
+                        ${
+                            found.truncated &&
+                            html`<div class="file-note">
+                                Large folder — incomplete list, favoring files nearer the project root.
+                            </div>`
+                        }
+                    `
+                    }
+                    ${
+                        optionKind === "slash" &&
+                        html`
+                        ${suggestions.map(
+                            (command, index) => html`<button
+                                id=${`composer-option-${index}`}
+                                class=${`command ${command === chosen ? "on" : ""}`}
+                                role="option"
+                                aria-selected=${command === chosen}
+                                onMouseDown=${(event) => event.preventDefault()}
+                                onClick=${() => choose(command)}
+                            >
+                                <span class="command-name">/${command.name}</span>
+                                ${
+                                    command.args &&
+                                    html`<span class="command-args">${command.args}</span>`
+                                }
+                                <span class="command-description">${command.description}</span>
+                            </button>`,
+                        )}
+                    `
+                    }
+                <//>
                 ${
                     browsing !== null &&
                     !searching &&
@@ -2244,77 +2452,6 @@ export function Composer({ focusOnOpen = true }) {
                     </div>`
                 }
                 ${
-                    mention &&
-                    (matches.length > 0 || found.loading) &&
-                    html`<div
-                        id="composer-options"
-                        class="commands file-options"
-                        role="listbox"
-                        aria-label="Files"
-                        ref=${list}
-                    >
-                        ${matches.map(
-                            (item, index) => html`<button
-                                key=${item.path}
-                                id=${`composer-option-${index}`}
-                                class=${`command file-option ${item === chosenFile ? "on" : ""}`}
-                                role="option"
-                                aria-selected=${item === chosenFile}
-                                onMouseDown=${(event) => event.preventDefault()}
-                                onClick=${() => chooseFile(item)}
-                            >
-                                <${Icon}
-                                    name=${item.dir ? "folder" : "file"}
-                                    size=${14}
-                                    class="file-icon"
-                                />
-                                <span class="file-name">
-                                    <${Marked} text=${item.name} hits=${item.nameHits} />
-                                    ${item.dir ? "/" : ""}
-                                </span>
-                                <span class="command-description">
-                                    <${Marked} text=${item.parent} hits=${item.parentHits} />
-                                </span>
-                            </button>`,
-                        )}
-                        ${matches.length === 0 && html`<div class="file-note">Finding files…</div>`}
-                        ${
-                            found.truncated &&
-                            html`<div class="file-note">
-                                Large folder — incomplete list, favoring files nearer the project root.
-                            </div>`
-                        }
-                    </div>`
-                }
-                ${
-                    suggestions.length > 0 &&
-                    html`<div
-                        id="composer-options"
-                        class="commands slash-options"
-                        role="listbox"
-                        aria-label="Slash commands"
-                        ref=${list}
-                    >
-                        ${suggestions.map(
-                            (command, index) => html`<button
-                                id=${`composer-option-${index}`}
-                                class=${`command ${command === chosen ? "on" : ""}`}
-                                role="option"
-                                aria-selected=${command === chosen}
-                                onMouseDown=${(event) => event.preventDefault()}
-                                onClick=${() => choose(command)}
-                            >
-                                <span class="command-name">/${command.name}</span>
-                                ${
-                                    command.args &&
-                                    html`<span class="command-args">${command.args}</span>`
-                                }
-                                <span class="command-description">${command.description}</span>
-                            </button>`,
-                        )}
-                    </div>`
-                }
-                ${
                     suggestions.length === 0 &&
                     parsed &&
                     html`<div class="command-hint">
@@ -2367,12 +2504,26 @@ export function Composer({ focusOnOpen = true }) {
                 >
                     ${
                         files.length > 0 &&
-                        html`<div class="files" data-no-swipe aria-busy=${uploading}>
+                        html`<div
+                            class="files"
+                            ref=${fileList}
+                            data-no-swipe
+                            aria-busy=${uploading}
+                            onClickCapture=${(event) => {
+                                // Retry and Remove can detach the focused button before the click bubbles.
+                                if (
+                                    event.detail === 0 &&
+                                    event.currentTarget.contains(document.activeElement)
+                                ) {
+                                    box.current?.focus({ preventScroll: true });
+                                }
+                            }}
+                        >
                             ${files.map(
                                 (file) => html`<span
                                     key=${file.key}
                                     class=${`chip ${file.preview ? "with-thumb" : ""} ${file.state === "failed" ? "failed" : ""}`}
-                                    title=${file.state === "failed" ? `${file.name} did not upload: ${file.error}` : undefined}
+                                    title=${file.state === "failed" ? `${file.name} did not upload: ${file.error}` : file.state === "uploading" ? `Uploading ${file.name}…` : undefined}
                                 >
                                     ${
                                         file.preview &&
@@ -2395,7 +2546,7 @@ export function Composer({ focusOnOpen = true }) {
                                             }}
                                         />`
                                     }
-                                    ${file.state === "uploading" ? html`<${Spinner} />` : file.preview ? "" : html`<${Icon} name="clip" size=${13} />`}
+                                    ${!file.preview && html`<${Icon} name="clip" size=${13} />`}
                                     <span class="chip-name" title=${file.name}>${file.name}</span>
                                     ${
                                         file.state === "failed"
@@ -2408,9 +2559,10 @@ export function Composer({ focusOnOpen = true }) {
                                                   >
                                                       Retry
                                                   </button>`
-                                            : file.state === "uploading"
-                                              ? html`<span class="muted">Uploading…</span>`
-                                              : html`<span class="muted">${formatBytes(file.size)}</span>`
+                                            : html`<span class="chip-size muted">
+                                                  <span aria-hidden=${file.state === "uploading"}>${formatBytes(file.size)}</span>
+                                                  ${file.state === "uploading" && html`<${Spinner} label="Uploading" />`}
+                                              </span>`
                                     }
                                     <button
                                         class="icon-button small"
@@ -2539,7 +2691,7 @@ export function Composer({ focusOnOpen = true }) {
                         context=${{ picker, agent, level, view, dictation, busy, filled }}
                         fits=${`${busy}|${filled}|${dictation.listening}|${sendMode}|${shortModel(agent)}|${level}|${agent?.available}`}
                     >
-                        <input
+                        ${(narrow) => html`<input
                             ref=${picker}
                             type="file"
                             multiple
@@ -2550,49 +2702,9 @@ export function Composer({ focusOnOpen = true }) {
                             }}
                         />
                         <span class="grow"></span>
-                        ${
-                            busy &&
-                            html`<div
-                                class="mode-switch"
-                                data-part="composer-button mode-switch"
-                                role="radiogroup"
-                                aria-label="Send as"
-                                onKeyDown=${(event) => {
-                                    // Arrows move between them, as in any group of radio buttons.
-                                    if (/^Arrow(Left|Right|Up|Down)$/.test(event.key)) {
-                                        const group = event.currentTarget;
-                                        const modes = SEND_MODES.map(([value]) => value);
-                                        const step = /^Arrow(Left|Up)$/.test(event.key) ? -1 : 1;
-
-                                        event.preventDefault();
-                                        setSendMode(
-                                            modes[
-                                                (modes.indexOf(sendMode) + step + modes.length) %
-                                                    modes.length
-                                            ],
-                                        );
-                                        requestAnimationFrame(() =>
-                                            group.querySelector('[aria-checked="true"]')?.focus(),
-                                        );
-                                    }
-                                }}
-                            >
-                                ${SEND_MODES.map(
-                                    ([value, label, tip]) => html`<button
-                                        role="radio"
-                                        aria-checked=${sendMode === value ? "true" : "false"}
-                                        tabindex=${sendMode === value ? "0" : "-1"}
-                                        class=${`${sendMode === value ? "on" : ""} ${value === "interrupt" ? "interrupt" : ""}`}
-                                        title=${tip}
-                                        onMouseDown=${(event) => event.preventDefault()}
-                                        onClick=${() => setSendMode(value)}
-                                    >
-                                        ${label}
-                                    </button>`,
-                                )}
-                            </div>`
-                        }
+                        ${busy && html`<${ModeSwitch} mode=${sendMode} onPick=${setSendMode} />`}
                         ${busy && html`<${ModePick} mode=${sendMode} onPick=${setSendMode} />`}
+                        ${busy && !narrow && html`<${StopButton} />`}
                         <${MicButton}
                             dictation=${dictation}
                             class="composer-mic"
@@ -2608,15 +2720,15 @@ export function Composer({ focusOnOpen = true }) {
                             disabled=${!canSend}
                             onClick=${send}
                         >
-                            ${
-                                sending
-                                    ? html`<${Spinner} />`
-                                    : shell
-                                      ? html`<${Icon} name="terminal" size=${16} stroke=${2.2} />`
-                                      : html`<${Icon} name="send" size=${16} stroke=${2.4} />`
-                            }
+                            <${Icon}
+                                key=${shell ? "terminal" : "send"}
+                                name=${shell ? "terminal" : "send"}
+                                size=${16}
+                                stroke=${shell ? 2.2 : 2.4}
+                            />
+                            ${sending && html`<${Spinner} />`}
                         </button>
-                        ${busy && html`<${StopButton} />`}
+                        ${busy && narrow && html`<${StopButton} />`}`}
                     <//>
                 </div>
             </div>`
@@ -2727,6 +2839,49 @@ function fitBox(element) {
 
 /** A model's short name for the message box: "opus 4.5" for "Claude Opus 4.5". */
 export const shortModel = (agent) => shortModelName(modelLabel(agent));
+
+function ModeSwitch({ mode, onPick }) {
+    const group = useRef(null);
+    const thumb = useSlide(group, "button.on", "x", mode);
+
+    const onKey = (event) => {
+        if (!/^Arrow(Left|Right|Up|Down)$/.test(event.key)) {
+            return;
+        }
+
+        const step = /^Arrow(Left|Up)$/.test(event.key) ? -1 : 1;
+        const index = SEND_MODES.findIndex(([value]) => value === mode);
+        const next = (index + step + SEND_MODES.length) % SEND_MODES.length;
+
+        event.preventDefault();
+        onPick(SEND_MODES[next][0]);
+        group.current.querySelectorAll("button")[next].focus({ preventScroll: true });
+    };
+
+    return html`<div
+        ref=${group}
+        class="mode-switch"
+        data-part="composer-button mode-switch"
+        role="radiogroup"
+        aria-label="Send as"
+        onKeyDown=${onKey}
+    >
+        ${thumb?.size > 0 && html`<${Slide} box=${thumb} axis="x" />`}
+        ${SEND_MODES.map(
+            ([value, label, tip]) => html`<button
+                role="radio"
+                aria-checked=${mode === value ? "true" : "false"}
+                tabindex=${mode === value ? "0" : "-1"}
+                class=${`${mode === value ? "on" : ""} ${value === "interrupt" ? "interrupt" : ""}`}
+                title=${tip}
+                onMouseDown=${(event) => event.preventDefault()}
+                onClick=${() => onPick(value)}
+            >
+                ${label}
+            </button>`,
+        )}
+    </div>`;
+}
 
 /** Stop the run: a square in the failure color. */
 function StopButton() {

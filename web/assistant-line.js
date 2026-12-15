@@ -55,7 +55,7 @@ const reduceQuery =
     typeof matchMedia === "function" ? matchMedia("(prefers-reduced-motion: reduce)") : null;
 
 function isReducedMotion() {
-    return motionLevel() === "reduced" || Boolean(reduceQuery?.matches);
+    return motionLevel() === "reduced";
 }
 
 /** Gentle synthetic speech cadence when a speech provider does not report live output levels via `onlevel`. */

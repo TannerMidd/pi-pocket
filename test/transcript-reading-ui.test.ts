@@ -93,8 +93,9 @@ test(
             const toolbar = scroller.querySelector(".step-toolbar");
             const held = step.getBoundingClientRect().top;
             const open = bottom();
-            const jump = scroller.querySelector(".jump");
+            const jump = document.querySelector(".topbar .jump");
 
+            jump?.focus();
             jump?.click();
             await frame();
             await frame();
@@ -102,6 +103,7 @@ test(
                 drift: held - before,
                 clipped: toolbar.scrollWidth > toolbar.clientWidth,
                 offered: !!jump,
+                focused: document.activeElement === scroller,
                 movedBottom: bottom() - open,
                 remaining: bottom() - scroller.scrollTop,
             });
@@ -111,6 +113,7 @@ test(
             drift: 0,
             clipped: false,
             offered: true,
+            focused: true,
             movedBottom: 0,
             remaining: 0,
         });
@@ -192,7 +195,7 @@ test(
         const positions = await page.evaluate(`
             const { store } = await import("/store.js");
             const scroller = document.querySelector(".scroller");
-            const position = () => [scroller.scrollTop, !!scroller.querySelector(".jump")];
+            const position = () => [scroller.scrollTop, !!document.querySelector(".topbar .jump")];
             const frame = () => new Promise(requestAnimationFrame);
             await document.fonts.ready;
             await frame();
@@ -225,6 +228,64 @@ test(
             restored: [expected, true],
             remote: [expected, true],
             sent: [end, false],
+        });
+
+        const controls = await page.evaluate(`
+            const { setPrefs } = await import("/theme.js");
+            setPrefs({ motion: "full" });
+            const frame = () => new Promise(requestAnimationFrame);
+            const chat = document.querySelector(".scroller");
+            const place = async (button) => {
+                chat.scrollTop += button.getBoundingClientRect().top - chat.getBoundingClientRect().top - 8;
+                button.focus({ preventScroll: true });
+                await frame();
+            };
+            const react = chat.querySelector(".reaction.add");
+            await place(react);
+            react.click();
+            await frame();
+            const menu = chat.querySelector(".reaction-picker");
+            const choices = [...menu.querySelectorAll("button")];
+            const visible = choices.every(button => {
+                const r = button.getBoundingClientRect();
+                return button.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+            });
+            choices[0].focus();
+            choices[0].dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "Escape" }));
+            await frame();
+            const restored = menu.inert && document.activeElement === react;
+            const head = chat.querySelector(".activity-head");
+            const column = chat.querySelector(".transcript");
+            await place(head);
+            const top = head.getBoundingClientRect().top;
+            head.click();
+            await frame();
+            const moving = column.hasAttribute("data-shifting");
+            chat.dispatchEvent(new WheelEvent("wheel", { deltaY: -20 }));
+            const stopped = !column.hasAttribute("data-shifting");
+            head.click();
+            await frame();
+            const closing = column.hasAttribute("data-shifting");
+            setPrefs({ motion: "reduced" });
+            await frame();
+            const interrupted = !column.hasAttribute("data-shifting");
+            setPrefs({ motion: "full" });
+            head.click();
+            setPrefs({ motion: "reduced" });
+            await frame();
+            return JSON.stringify({ visible, restored, moving, stopped, closing, interrupted,
+                skipped: !column.hasAttribute("data-shifting"), drift: head.getBoundingClientRect().top - top });
+        `);
+
+        assert.deepEqual(JSON.parse(controls), {
+            visible: true,
+            restored: true,
+            moving: true,
+            stopped: true,
+            closing: true,
+            interrupted: true,
+            skipped: true,
+            drift: 0,
         });
     },
 );

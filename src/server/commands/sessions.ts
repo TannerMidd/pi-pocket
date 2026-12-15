@@ -3,16 +3,19 @@
  * its own, one of Pi's terminal sessions continued here, a rename or an archive, and a session's worktree removed. Also
  * the model a new session starts with.
  */
+import { randomBytes } from "node:crypto";
 import {
     existsSync,
+    lstatSync,
     mkdirSync,
     readdirSync,
     readFileSync,
+    realpathSync,
     renameSync,
     rmSync,
     writeFileSync,
 } from "node:fs";
-import { basename, join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { clampThinkingLevel, type ModelThinkingLevel } from "@earendil-works/pi-ai";
 import {
@@ -25,17 +28,39 @@ import {
 import type { PocketApp } from "../app.ts";
 import { liveBackgroundTaskState } from "../background.ts";
 import type { User } from "../config.ts";
-import { DeletedDoc, SessionsDoc } from "../docs.ts";
+import { DeletedDoc, SessionsDoc, type WorktreeReleaseRecord } from "../docs.ts";
 import { describe, HttpError, optionalText } from "../errors.ts";
-import { homePath } from "../paths.ts";
+import { isPrivateManagedWorktreePath } from "../file-policy.ts";
+import type { ManagedFolderProof } from "../managed-storage.ts";
+import { expandHome, homePath } from "../paths.ts";
 import { writePiSession } from "../pi-sessions.ts";
 import { globalModelSettings, projectModelDefault, rememberedLevel } from "../project-model.ts";
+import { canonicalOrResolved } from "../worktree-inventory.ts";
+import {
+    estimateWorktreeBytes,
+    formatWorktreePreviewForClient,
+    pendingWorktreeStem,
+    type PlacementBlockCode,
+    previewWorktreePlacement,
+    readVolumeInfo,
+    requiredHeadroomBytes,
+    resolveWorktreeProject,
+    safeWorktreeReason,
+    selectWorktreeRoot,
+    WORKTREES_DISABLED_MESSAGE,
+    worktreeErrorStatus,
+    type WorktreePlacementPreview,
+    type WorktreePreviewView,
+    type WorktreeRootMode,
+} from "../worktree-storage.ts";
 import {
     createWorktree,
     discardHalfMade,
     discardWorktree,
     inWorktree,
+    isolateAndRemoveWorktree,
     removeWorktree,
+    restoreIsolatedWorktree,
     sourceFolders,
     type Worktree,
     worktreeLeftovers,
@@ -104,8 +129,25 @@ export class SessionCommands {
         app.requireWorkspaceOwner(user, requested);
         const remote = app.workspaceScheme(requested) !== undefined;
 
+        if (request.worktree === true) {
+            this.#requireWorktreeCreationAllowed();
+        }
+
         if (remote && request.worktree === true) {
             throw new HttpError(400, "Remote workspaces do not support worktrees.");
+        }
+
+        if (
+            request.worktree === true &&
+            !remote &&
+            user.role !== "owner" &&
+            isPrivateManagedWorktreePath(resolve(expandHome(requested.trim() || "~")), {
+                canonicalDataDir: app.canonicalDataDir,
+                managedStorage: app.managedStorage,
+                worktreesDir: app.worktreesDir,
+            })
+        ) {
+            throw new HttpError(403, "That folder is private to the owner.");
         }
 
         const folder = await app.resolveCwd(requested);
@@ -156,6 +198,7 @@ export class SessionCommands {
 
                 return { id: conversation.id };
             },
+            { isOwner: user.role === "owner" },
         );
     }
 
@@ -213,18 +256,281 @@ export class SessionCommands {
     }
 
     #checkWorktree(worktree: Worktree): void {
-        const app = this.#app;
-        const name = basename(worktree.path);
-        const root = app.managedStorage.root("worktrees");
-
-        if (
-            worktree.path !== join(app.dataDir, "worktrees", name) &&
-            worktree.path !== join(root, name)
-        ) {
+        try {
+            this.#app.managedStorage.worktreeFolder(worktree.path);
+        } catch {
             throw new HttpError(409, "That worktree is outside the managed folder.");
         }
+    }
 
-        app.managedStorage.folder("worktrees", name);
+    #requireWorktreeCreationAllowed(): void {
+        this.#app.requireWorktreesEnabled();
+    }
+
+    #placementError(
+        code: PlacementBlockCode,
+        isOwner: boolean,
+        detail?: string,
+        inFlightReservedBytes?: number,
+    ): HttpError {
+        if (detail !== undefined && code !== "not-git-repo" && code !== "no-commits") {
+            this.#app.log(`worktree placement refused (${code}): ${detail}`);
+        }
+
+        return new HttpError(
+            worktreeErrorStatus(code),
+            safeWorktreeReason(code, { isOwner, inFlightReservedBytes }),
+        );
+    }
+
+    #isSelectedRootPinnedOk(mode: WorktreeRootMode, rootPath: string, exists: boolean): boolean {
+        const storage = this.#app.managedStorage;
+        const defaultRoot = join(storage.canonicalDataDir, "worktrees");
+
+        if (mode === "data-dir" || rootPath === defaultRoot) {
+            try {
+                return storage.root("worktrees") === defaultRoot;
+            } catch {
+                return false;
+            }
+        }
+
+        if (!exists) {
+            return true;
+        }
+
+        return (
+            storage.worktreeRoots().find((entry) => entry.path === rootPath)?.state === "verified"
+        );
+    }
+
+    async previewWorktree(
+        user: User,
+        cwd?: string,
+        signal?: AbortSignal,
+    ): Promise<WorktreePreviewView> {
+        const app = this.#app;
+
+        app.requireSteer(user);
+
+        if (user.sessions !== undefined) {
+            throw new HttpError(403, "You were invited to one session and cannot start new ones.");
+        }
+
+        const given = optionalText(cwd, "cwd")?.trim();
+        const requested = given === undefined || given === "" ? app.defaultCwd : given;
+
+        if (requested.includes("\0")) {
+            throw new HttpError(400, "cwd must be a valid folder path.");
+        }
+
+        app.requireWorkspaceOwner(user, requested);
+        const isOwner = user.role === "owner";
+        const early = this.#staticPreview(isOwner, app.workspaceScheme(requested) !== undefined);
+
+        if (early !== undefined) {
+            return early;
+        }
+
+        const privateCheck = isOwner
+            ? undefined
+            : {
+                  canonicalDataDir: app.canonicalDataDir,
+                  managedStorage: app.managedStorage,
+                  worktreesDir: app.worktreesDir,
+              };
+
+        if (
+            privateCheck !== undefined &&
+            isPrivateManagedWorktreePath(resolve(expandHome(requested)), privateCheck)
+        ) {
+            throw new HttpError(403, "That folder is private to the owner.");
+        }
+
+        const folder = app.workspace.checkDirectory(requested);
+
+        if (privateCheck !== undefined && isPrivateManagedWorktreePath(folder, privateCheck)) {
+            throw new HttpError(403, "That folder is private to the owner.");
+        }
+
+        return this.#previewFolder(folder, isOwner, signal);
+    }
+
+    async previewConversationWorktree(
+        id: ConversationId,
+        user: User,
+        signal?: AbortSignal,
+    ): Promise<WorktreePreviewView> {
+        const app = this.#app;
+
+        app.requireSee(user, id);
+        app.requireSteer(user);
+
+        if (user.sessions !== undefined) {
+            throw new HttpError(403, "You were invited to one session and cannot start new ones.");
+        }
+
+        const meta = app.sessionMeta(id);
+
+        if (meta === undefined) {
+            throw new HttpError(400, "Only sessions can be forked");
+        }
+
+        const source = await app.agentState(id);
+        const sourceCwd = source?.cwd ?? meta.cwd;
+
+        app.requireWorkspaceOwner(user, sourceCwd);
+
+        if (meta.pip !== undefined) {
+            throw new HttpError(400, "PiP's conversation cannot be forked. Start fresh instead.");
+        }
+
+        const isOwner = user.role === "owner";
+        const early = this.#staticPreview(
+            isOwner,
+            app.workspaceScheme(sourceCwd) !== undefined || app.isIsolatedConversation(id),
+        );
+
+        if (early !== undefined) {
+            return early;
+        }
+
+        return this.#previewFolder(sourceCwd, isOwner, signal);
+    }
+
+    #formatPreview(preview: WorktreePlacementPreview, isOwner: boolean): WorktreePreviewView {
+        return formatWorktreePreviewForClient(preview, { isOwner, formatOwnerPath: homePath });
+    }
+
+    #staticPreview(isOwner: boolean, remote: boolean): WorktreePreviewView | undefined {
+        if (!this.#app.config.worktreesEnabled) {
+            return this.#formatPreview(
+                {
+                    ok: false,
+                    status: "disabled",
+                    code: "worktrees-disabled",
+                    reason: WORKTREES_DISABLED_MESSAGE,
+                },
+                isOwner,
+            );
+        }
+
+        if (remote) {
+            return this.#formatPreview(
+                {
+                    ok: false,
+                    status: "remote",
+                    code: "remote-workspace",
+                },
+                isOwner,
+            );
+        }
+
+        return undefined;
+    }
+
+    async #previewFolder(
+        folder: string,
+        isOwner: boolean,
+        signal?: AbortSignal,
+    ): Promise<WorktreePreviewView> {
+        const app = this.#app;
+        const raw = await previewWorktreePlacement({
+            cwd: folder,
+            dataDir: app.canonicalDataDir,
+            worktreesEnabled: app.config.worktreesEnabled,
+            overrideDir: app.worktreesDir,
+            registry: app.managedStorage.worktreeRootRegistry(),
+            allowCreateExternalRoot: isOwner,
+            ledger: app.worktreeSpaceLedger,
+            fsOps: app.worktreeFsOps,
+            ...(signal === undefined ? {} : { estimateOptions: { signal } }),
+        });
+
+        if (
+            raw.placement !== undefined &&
+            !this.#isSelectedRootPinnedOk(
+                raw.placement.mode,
+                raw.placement.rootPath,
+                raw.placement.exists,
+            )
+        ) {
+            return this.#formatPreview(
+                {
+                    ok: false,
+                    status: "blocked",
+                    code: "untrusted-existing-root",
+                },
+                isOwner,
+            );
+        }
+
+        return this.#formatPreview(raw, isOwner);
+    }
+
+    #selectRootForProject(
+        project: Parameters<typeof selectWorktreeRoot>[0]["project"],
+        isOwner: boolean,
+    ) {
+        const app = this.#app;
+        const selection = selectWorktreeRoot({
+            dataDir: app.canonicalDataDir,
+            project,
+            overrideDir: app.worktreesDir,
+            registry: app.managedStorage.worktreeRootRegistry(),
+            allowCreateExternalRoot: isOwner,
+            fsOps: app.worktreeFsOps,
+        });
+
+        if (!selection.ok) {
+            throw this.#placementError(selection.code, isOwner, selection.reason);
+        }
+
+        return selection;
+    }
+
+    async #estimateBytesOrThrow(
+        project: Parameters<typeof estimateWorktreeBytes>[0],
+        allocUnit: number,
+        isOwner: boolean,
+    ) {
+        try {
+            return await estimateWorktreeBytes(project, { allocUnit });
+        } catch (error) {
+            throw this.#placementError("estimate-failed", isOwner, describe(error));
+        }
+    }
+
+    async #commitWorktreeReleased(
+        id: ConversationId,
+        worktree: Worktree,
+        at: number,
+    ): Promise<void> {
+        await this.#app.harness.commit(async (tx) => {
+            const meta = (await tx.doc(SessionsDoc)).items[String(id)];
+
+            if (meta !== undefined) {
+                const trigger = meta.worktreeReleased?.trigger;
+                const lastEntryId =
+                    meta.worktreeReleased?.lastEntryId !== undefined &&
+                    Number.isSafeInteger(meta.worktreeReleased.lastEntryId) &&
+                    meta.worktreeReleased.lastEntryId > 0
+                        ? meta.worktreeReleased.lastEntryId
+                        : undefined;
+
+                delete meta.worktree;
+                delete meta.worktreeAutoRelease;
+                delete meta.worktreeReleaseHandoff;
+                meta.worktreeReleased = {
+                    branch: meta.worktreeReleased?.branch ?? worktree.branch,
+                    source: meta.worktreeReleased?.source ?? worktree.source,
+                    at: meta.worktreeReleased?.at ?? at,
+                    state: "released",
+                    ...(trigger === undefined ? {} : { trigger }),
+                    ...(lastEntryId === undefined ? {} : { lastEntryId }),
+                };
+            }
+        }, context);
     }
 
     /**
@@ -236,6 +542,7 @@ export class SessionCommands {
         isolated: boolean,
         label: string,
         create: (place: Place) => Promise<T>,
+        options: { isOwner?: boolean } = {},
     ): Promise<T> {
         // A session made in a worktree while it is removed would work in a folder that is gone, and a worktree made from
         // one would run git there.
@@ -261,34 +568,218 @@ export class SessionCommands {
             }
         }
 
-        const storage = this.#app.managedStorage;
+        this.#requireWorktreeCreationAllowed();
+
+        const app = this.#app;
+        const isOwner = options.isOwner === true;
+
+        if (app.workspaceScheme(cwd) !== undefined) {
+            throw new HttpError(400, "Remote workspaces do not support worktrees.");
+        }
+
+        const storage = app.managedStorage;
+        const defaultRoot = join(app.canonicalDataDir, "worktrees");
+
         let pending: { file: string; tree: Worktree } | undefined;
         let made: Place & { worktree: Worktree };
 
-        // A worktree made from a folder runs git there: a Remove worktree of the folder is refused until it is made.
+        // A worktree made from a folder runs git there: exclude concurrent removal from the start of
+        // preflight (before any await) through creation, and release on all errors/retries.
         this.#placing.push(cwd);
 
         try {
-            made = await createWorktree(cwd, join(this.#app.dataDir, "worktrees"), label, {
-                root: () => storage.root("worktrees"),
-                adding: (worktree) => {
-                    pending = { file: this.#pending(worktree), tree: worktree };
-                },
-                created: (worktree) => storage.recordWorktree(basename(worktree.path)),
-                check: (worktree) => this.#checkWorktree(worktree),
-                log: (line) => this.#app.log(line),
-            });
-        } catch (error) {
-            // createWorktree undid its work, or tried: the record stays while anything of it is left.
-            const left = pending;
+            // Pre-flight check before `snapshotSource` (`git stash create`) so blocked/low-space requests
+            // never create Git objects, directories, pending records, or branches.
+            const preResolved = await resolveWorktreeProject(cwd);
 
-            if (left !== undefined && !(await worktreeLeftovers(left.tree).catch(() => true))) {
-                this.#settled(left.file);
+            if (!preResolved.ok) {
+                throw this.#placementError(preResolved.code, isOwner, preResolved.reason);
             }
 
-            throw error;
+            const preSelection = this.#selectRootForProject(preResolved.project, isOwner);
+
+            if (
+                !this.#isSelectedRootPinnedOk(
+                    preSelection.mode,
+                    preSelection.rootPath,
+                    preSelection.exists,
+                )
+            ) {
+                throw this.#placementError(
+                    "untrusted-existing-root",
+                    isOwner,
+                    "Managed worktree root pin verification failed.",
+                );
+            }
+
+            const preEstimate = await this.#estimateBytesOrThrow(
+                preResolved.project,
+                preSelection.volume.allocUnit,
+                isOwner,
+            );
+
+            const preReserved = app.worktreeSpaceLedger.reservedBytes(
+                preSelection.volume.volumeKey,
+            );
+            const preRequired =
+                preEstimate.estimatedBytes + requiredHeadroomBytes(preEstimate.estimatedBytes);
+            const preEffective = Math.max(0, preSelection.volume.availableBytes - preReserved);
+
+            if (preEffective < preRequired) {
+                throw this.#placementError("insufficient-space", isOwner, undefined, preReserved);
+            }
+
+            try {
+                made = await createWorktree(cwd, preSelection.rootPath, label, {
+                    prepareAdd: async (gate) => {
+                        this.#requireWorktreeCreationAllowed();
+
+                        const liveResolved = await resolveWorktreeProject(cwd);
+
+                        if (!liveResolved.ok) {
+                            throw this.#placementError(
+                                liveResolved.code,
+                                isOwner,
+                                liveResolved.reason,
+                            );
+                        }
+
+                        let canonicalSnapshotRoot: string | undefined;
+
+                        try {
+                            canonicalSnapshotRoot = realpathSync.native(gate.root);
+                        } catch {
+                            canonicalSnapshotRoot = undefined;
+                        }
+
+                        if (
+                            canonicalSnapshotRoot !== liveResolved.project.sourceTop ||
+                            gate.gitDir !== liveResolved.project.commonDir ||
+                            gate.head !== liveResolved.project.head
+                        ) {
+                            throw new HttpError(
+                                409,
+                                "The repository changed while preparing the worktree. Try again.",
+                            );
+                        }
+
+                        const gatePreSelect = this.#selectRootForProject(
+                            liveResolved.project,
+                            isOwner,
+                        );
+                        const gateEstimate = await this.#estimateBytesOrThrow(
+                            liveResolved.project,
+                            gatePreSelect.volume.allocUnit,
+                            isOwner,
+                        );
+
+                        // Strictly synchronous atomic gate: recheck policy, live registry/ownership,
+                        // destination volume identity, available space, ledger reservation, and root setup.
+                        this.#requireWorktreeCreationAllowed();
+
+                        const finalSelection = this.#selectRootForProject(
+                            liveResolved.project,
+                            isOwner,
+                        );
+
+                        if (finalSelection.volume.allocUnit !== gatePreSelect.volume.allocUnit) {
+                            throw new HttpError(
+                                409,
+                                "The destination volume changed while preparing the worktree. Try again.",
+                            );
+                        }
+
+                        const isBuiltInDefault =
+                            finalSelection.mode === "data-dir" ||
+                            finalSelection.rootPath === defaultRoot;
+                        const targetFolder = isBuiltInDefault
+                            ? join(app.dataDir, "worktrees")
+                            : finalSelection.rootPath;
+
+                        if (gate.prepared && dirname(gate.worktree.path) !== targetFolder) {
+                            throw new HttpError(
+                                409,
+                                "The worktree destination changed while retrying creation. Try again.",
+                            );
+                        }
+
+                        const probePath = finalSelection.exists
+                            ? finalSelection.rootPath
+                            : finalSelection.parentPath;
+                        const liveVolume = readVolumeInfo(probePath, app.worktreeFsOps);
+
+                        if (
+                            liveVolume === undefined ||
+                            liveVolume.volumeKey !== finalSelection.volume.volumeKey ||
+                            liveVolume.dev !== finalSelection.volume.dev
+                        ) {
+                            throw this.#placementError("unverified-volume", isOwner);
+                        }
+
+                        const reserved = app.worktreeSpaceLedger.tryReserve({
+                            volumeKey: liveVolume.volumeKey,
+                            availableBytes: liveVolume.availableBytes,
+                            estimatedBytes: gateEstimate.estimatedBytes,
+                        });
+
+                        if (!reserved.ok) {
+                            throw this.#placementError(
+                                "insufficient-space",
+                                isOwner,
+                                undefined,
+                                reserved.reservedBytes,
+                            );
+                        }
+
+                        try {
+                            if (
+                                finalSelection.mode === "data-dir" ||
+                                finalSelection.rootPath === defaultRoot
+                            ) {
+                                storage.root("worktrees");
+                            } else {
+                                storage.ensureExternalWorktreeRoot({
+                                    rootPath: finalSelection.rootPath,
+                                    kind: finalSelection.mode,
+                                    expectedDev: liveVolume.dev,
+                                    allowCreate: finalSelection.mode === "override" || isOwner,
+                                });
+                            }
+                        } catch (error) {
+                            reserved.release();
+
+                            throw this.#placementError(
+                                "untrusted-existing-root",
+                                isOwner,
+                                describe(error),
+                            );
+                        }
+
+                        return { folder: targetFolder, release: reserved.release };
+                    },
+                    adding: (worktree) => {
+                        pending = { file: this.#pending(worktree), tree: worktree };
+                    },
+                    created: (worktree) => storage.recordWorktree(worktree.path),
+                    check: (worktree) => this.#checkWorktree(worktree),
+                    log: (line) => this.#app.log(line),
+                });
+            } catch (error) {
+                // createWorktree undid its work, or tried: the record stays while anything of it is left.
+                const left = pending;
+
+                if (left !== undefined && !(await worktreeLeftovers(left.tree).catch(() => true))) {
+                    this.#settled(left.file);
+                }
+
+                throw error;
+            }
         } finally {
-            this.#placing.splice(this.#placing.indexOf(cwd), 1);
+            const index = this.#placing.lastIndexOf(cwd);
+
+            if (index !== -1) {
+                this.#placing.splice(index, 1);
+            }
         }
 
         let result: T;
@@ -320,12 +811,26 @@ export class SessionCommands {
 
     /** Record a worktree about to be made, whole or not at all (written aside, then renamed). */
     #pending(worktree: Worktree): string {
-        const name = basename(worktree.path);
-        const file = join(this.#pendingFolder, `${name}.json`);
-        const aside = join(this.#pendingFolder, `.${name}.tmp`);
+        const resolved = this.#app.managedStorage.resolveWorktreePath(worktree.path);
+
+        if (resolved === undefined) {
+            throw new HttpError(409, "That worktree is outside the managed folder.");
+        }
+
+        const defaultRoot = join(this.#app.managedStorage.canonicalDataDir, "worktrees");
+        const stem = resolved.external
+            ? pendingWorktreeStem(join(resolved.rootPath, resolved.name), defaultRoot)
+            : resolved.name;
+        const file = join(this.#pendingFolder, `${stem}.json`);
+        const aside = join(this.#pendingFolder, `.${stem}.tmp`);
 
         mkdirSync(this.#pendingFolder, { recursive: true, mode: 0o700 });
-        writeFileSync(aside, JSON.stringify(worktree), { mode: 0o600, flush: true });
+
+        if (existsSync(file)) {
+            throw new HttpError(409, "A worktree with that name is already being created.");
+        }
+
+        writeFileSync(aside, JSON.stringify(worktree), { mode: 0o600, flag: "wx", flush: true });
         renameSync(aside, file);
 
         return file;
@@ -346,10 +851,12 @@ export class SessionCommands {
     /** Why a recorded worktree is someone's: a session has it, a removal holds it, or a session works in it. */
     async #ownerOf(worktree: Worktree): Promise<string | undefined> {
         const app = this.#app;
-        const name = basename(worktree.path);
+        const canonicalTarget = canonicalOrResolved(worktree.path);
         const same = (other: Worktree | undefined) =>
             other !== undefined &&
-            (basename(other.path) === name || inWorktree(other, worktree.path));
+            (canonicalOrResolved(other.path) === canonicalTarget ||
+                inWorktree(other, worktree.path) ||
+                inWorktree(worktree, other.path));
 
         for (const session of app.sessions()) {
             const id = session.id as unknown as ConversationId;
@@ -396,6 +903,8 @@ export class SessionCommands {
             return;
         }
 
+        const defaultRoot = join(app.managedStorage.canonicalDataDir, "worktrees");
+
         for (const name of files) {
             const file = join(this.#pendingFolder, name);
 
@@ -408,9 +917,20 @@ export class SessionCommands {
                     typeof tree.source !== "string" ||
                     typeof tree.base !== "string" ||
                     !/^[0-9a-f]{40,64}$/i.test(tree.base) ||
-                    `${basename(tree.path)}.json` !== name ||
                     tree.branch !== `pocket/${basename(tree.path)}`
                 ) {
+                    throw new Error("The record is not one Pocket wrote.");
+                }
+
+                const resolved = app.managedStorage.resolveWorktreePath(tree.path);
+                const expectedFile =
+                    resolved === undefined
+                        ? undefined
+                        : resolved.external
+                          ? `${pendingWorktreeStem(join(resolved.rootPath, resolved.name), defaultRoot)}.json`
+                          : `${resolved.name}.json`;
+
+                if (expectedFile === undefined || expectedFile !== name) {
                     throw new Error("The record is not one Pocket wrote.");
                 }
 
@@ -491,7 +1011,18 @@ export class SessionCommands {
 
         app.requireSee(user, id);
         await app.requireDriver(id, user);
-        const worktree = app.sessionMeta(id)?.worktree;
+        const meta = app.sessionMeta(id);
+        const worktree = meta?.worktree;
+
+        if (
+            meta?.worktreeReleased?.state === "releasing" ||
+            (worktree !== undefined && meta?.worktreeReleased !== undefined)
+        ) {
+            throw new HttpError(
+                409,
+                "This worktree is awaiting automatic release recovery. Restart the server or wait for recovery before removing it.",
+            );
+        }
 
         if (app.workspaceScheme(app.cwdOf(id)) !== undefined) {
             throw new HttpError(400, "Remote workspaces do not support worktrees.");
@@ -553,6 +1084,15 @@ export class SessionCommands {
         };
 
         const cwd = await this.whileRemoving(worktree, async () => {
+            if (app.sessionMeta(id)?.worktreeReleased !== undefined) {
+                throw new HttpError(
+                    409,
+                    "This worktree is awaiting automatic release recovery. Restart the server or wait for recovery before removing it.",
+                );
+            }
+
+            app.sessionCleanup.autoWorktreeCleanup.cancelCompletionRelease(id);
+
             if (options?.skipBackgroundCheck !== true) {
                 await assertNoLiveBackground();
             }
@@ -714,6 +1254,12 @@ export class SessionCommands {
 
         return app.harness.commit(async (tx) => {
             const sessions = await tx.doc(SessionsDoc);
+            const meta = sessions.items[String(id)];
+
+            if (meta?.worktreeReleased !== undefined) {
+                throw new HttpError(409, "This worktree is awaiting automatic release recovery.");
+            }
+
             const currentCwd = async (each: ConversationId): Promise<string> =>
                 (await tx.doc(AgentDoc, each)).cwd ??
                 sessions.items[String(each)]?.cwd ??
@@ -726,10 +1272,11 @@ export class SessionCommands {
             }
 
             const cwd = await currentCwd(id);
-            const meta = sessions.items[String(id)];
 
             if (meta !== undefined) {
                 delete meta.worktree;
+                delete meta.worktreeAutoRelease;
+                delete meta.worktreeReleaseHandoff;
                 meta.cwd = cwd;
             }
 
@@ -738,17 +1285,504 @@ export class SessionCommands {
     }
 
     /**
+     * Release a completed linked worker's verified worktree without switching `cwd` back to `worktree.source`.
+     * Records durable two-phase intent + folder identity proof BEFORE moving the worktree to a private unused sibling
+     * on the same verified volume (`git worktree move`), revalidates the isolated checkout, and removes it without
+     * `--force`. On any change, cancellation, or uncertainty, restores the exact directory and Git registration back
+     * to its original path (never overwriting a reoccupied path).
+     */
+    async releaseCompletedWorktree(
+        id: ConversationId,
+        worktree: Worktree,
+        options: {
+            handoffToken: string;
+            policyGen: number;
+            beforeRemove: () => Promise<{
+                folder: string;
+                expectedHead: string;
+                wtAdmin: string;
+                commonDir: string;
+            }>;
+            verifyIsolated: (
+                isolatedPath: string,
+                proof: ManagedFolderProof,
+                expectedHead: string,
+            ) => Promise<{ wtAdmin: string; commonDir: string }>;
+            check: (
+                phase: "pre" | "post-mark",
+                state?: {
+                    isolatedPath: string;
+                    proof: ManagedFolderProof;
+                    wtAdmin: string;
+                    commonDir: string;
+                },
+            ) => void;
+        },
+    ): Promise<void> {
+        const app = this.#app;
+
+        await this.whileRemoving(worktree, async () => {
+            let markedReleasing = false;
+            let restored = false;
+            let recordedOriginal: string | undefined;
+            let recordedIsolated: string | undefined;
+            let recordedProof: ManagedFolderProof | undefined;
+            let recordedHead: string | undefined;
+            let isolatedWtAdmin: string | undefined;
+            let isolatedCommonDir: string | undefined;
+            const releasedAt = app.now();
+
+            const finalizeReleased = () => this.#commitWorktreeReleased(id, worktree, releasedAt);
+
+            const clearReleasing = async (): Promise<void> => {
+                await app.harness.commit(async (tx) => {
+                    const meta = (await tx.doc(SessionsDoc)).items[String(id)];
+
+                    if (
+                        meta?.worktreeReleased?.state === "releasing" &&
+                        meta.worktreeReleased.handoffToken === options.handoffToken
+                    ) {
+                        delete meta.worktreeReleased;
+                    }
+                }, context);
+            };
+
+            try {
+                await isolateAndRemoveWorktree(worktree, {
+                    prepare: async () => {
+                        const prepared = await options.beforeRemove();
+
+                        options.check("pre");
+                        const proof = app.managedStorage.captureWorktree(worktree.path);
+
+                        if (proof.state !== "verified") {
+                            throw new HttpError(
+                                409,
+                                "Worktree folder identity could not be verified safely.",
+                            );
+                        }
+
+                        if (
+                            app.managedStorage.verifyWorktreeAt(prepared.folder, proof) !==
+                            prepared.folder
+                        ) {
+                            throw new HttpError(
+                                409,
+                                "Worktree folder identity changed before isolation.",
+                            );
+                        }
+
+                        const resolved = app.managedStorage.resolveWorktreePath(worktree.path);
+
+                        if (resolved === undefined) {
+                            throw new HttpError(
+                                409,
+                                "That worktree is outside the managed folder.",
+                            );
+                        }
+
+                        let isolatedPath: string | undefined;
+
+                        for (let attempt = 0; attempt < 4; attempt++) {
+                            const candidate = join(
+                                resolved.rootPath,
+                                `.releasing-${resolved.name}-${randomBytes(6).toString("hex")}`,
+                            );
+
+                            if (lstatSync(candidate, { throwIfNoEntry: false }) === undefined) {
+                                isolatedPath = candidate;
+                                break;
+                            }
+                        }
+
+                        if (isolatedPath === undefined) {
+                            throw new HttpError(
+                                409,
+                                "Could not allocate an unused isolation path for worktree release.",
+                            );
+                        }
+
+                        // Persist intent + identity proof before moving so crashes recover fail-closed.
+                        await app.harness.commit(async (tx) => {
+                            const sessions = await tx.doc(SessionsDoc);
+                            const meta = sessions.items[String(id)];
+
+                            if (
+                                meta === undefined ||
+                                (meta.worktreeReleaseHandoff?.trigger !== "accept" &&
+                                    meta.archived !== true) ||
+                                meta.linkedFrom === undefined ||
+                                meta.worktreeAutoRelease !== true ||
+                                meta.worktreeAutoReleaseDisqualified === true ||
+                                meta.worktreeReleased !== undefined ||
+                                meta.worktree === undefined ||
+                                meta.worktree.path !== worktree.path ||
+                                meta.worktree.branch !== worktree.branch ||
+                                meta.worktree.source !== worktree.source ||
+                                meta.worktreeReleaseHandoff?.token !== options.handoffToken ||
+                                meta.worktreeReleaseHandoff.policyGen !== options.policyGen ||
+                                !app.config.worktreeCleanupOnComplete ||
+                                app.config.worktreeCleanupOnCompleteGeneration !== options.policyGen
+                            ) {
+                                throw new HttpError(409, "Worktree state changed before release.");
+                            }
+
+                            if (await app.shell.hasLiveTaskInTx(tx, id)) {
+                                throw new HttpError(
+                                    409,
+                                    "Session has active Pocket shell commands.",
+                                );
+                            }
+
+                            const trigger = meta.worktreeReleaseHandoff.trigger;
+                            const lastEntryId =
+                                Number.isSafeInteger(meta.worktreeReleaseHandoff.lastEntryId) &&
+                                meta.worktreeReleaseHandoff.lastEntryId > 0
+                                    ? meta.worktreeReleaseHandoff.lastEntryId
+                                    : undefined;
+
+                            meta.worktreeReleased = {
+                                branch: worktree.branch,
+                                source: worktree.source,
+                                at: releasedAt,
+                                state: "releasing",
+                                ...(trigger === undefined ? {} : { trigger }),
+                                ...(lastEntryId === undefined ? {} : { lastEntryId }),
+                                isolatedPath,
+                                proof,
+                                handoffToken: options.handoffToken,
+                                expectedHead: prepared.expectedHead,
+                            };
+                        }, context);
+
+                        markedReleasing = true;
+                        recordedOriginal = prepared.folder;
+                        recordedIsolated = isolatedPath;
+                        recordedProof = proof;
+                        recordedHead = prepared.expectedHead;
+
+                        return { originalPath: prepared.folder, isolatedPath };
+                    },
+                    checkBeforeMove: (originalPath, isolatedPath) => {
+                        this.#checkWorktree(worktree);
+
+                        if (
+                            app.managedStorage.verifyWorktreeAt(originalPath, recordedProof) !==
+                            originalPath
+                        ) {
+                            throw new HttpError(
+                                409,
+                                "Worktree folder identity changed before isolation.",
+                            );
+                        }
+
+                        if (lstatSync(isolatedPath, { throwIfNoEntry: false }) !== undefined) {
+                            throw new HttpError(409, "Isolation path became occupied before move.");
+                        }
+
+                        options.check("post-mark");
+                    },
+                    verifyIsolated: async (isolatedPath) => {
+                        const verified = await options.verifyIsolated(
+                            isolatedPath,
+                            recordedProof!,
+                            recordedHead!,
+                        );
+
+                        isolatedWtAdmin = verified.wtAdmin;
+                        isolatedCommonDir = verified.commonDir;
+                    },
+                    checkBeforeRemove: (isolatedPath) => {
+                        this.#checkWorktree(worktree);
+
+                        if (
+                            isolatedWtAdmin === undefined ||
+                            isolatedCommonDir === undefined ||
+                            recordedProof === undefined
+                        ) {
+                            throw new HttpError(
+                                409,
+                                "Isolated worktree verification state is incomplete.",
+                            );
+                        }
+
+                        options.check("post-mark", {
+                            isolatedPath,
+                            proof: recordedProof,
+                            wtAdmin: isolatedWtAdmin,
+                            commonDir: isolatedCommonDir,
+                        });
+                    },
+                    canRestore: (originalPath, isolatedPath) => {
+                        try {
+                            return (
+                                app.managedStorage.verifyWorktreeAt(isolatedPath, recordedProof) ===
+                                    isolatedPath &&
+                                lstatSync(originalPath, { throwIfNoEntry: false }) === undefined
+                            );
+                        } catch {
+                            return false;
+                        }
+                    },
+                    onRestored: (originalPath) => {
+                        try {
+                            if (
+                                app.managedStorage.verifyWorktreeAt(originalPath, recordedProof) ===
+                                originalPath
+                            ) {
+                                restored = true;
+                            }
+                        } catch {
+                            restored = false;
+                        }
+                    },
+                });
+            } catch (error) {
+                if (
+                    markedReleasing &&
+                    recordedOriginal !== undefined &&
+                    recordedIsolated !== undefined &&
+                    recordedProof !== undefined
+                ) {
+                    const probeState = (target: string): "present" | "absent" | "error" => {
+                        try {
+                            return app.managedStorage.verifyWorktreeAt(target, recordedProof) ===
+                                target
+                                ? "present"
+                                : "absent";
+                        } catch {
+                            return "error";
+                        }
+                    };
+
+                    const origState = probeState(recordedOriginal);
+                    const isoState = probeState(recordedIsolated);
+
+                    if ((restored || origState === "present") && isoState === "absent") {
+                        await clearReleasing().catch(() => {});
+                    } else if (origState === "absent" && isoState === "absent") {
+                        await finalizeReleased().catch(() => {});
+                    } else {
+                        app.log(
+                            `session ${String(id)}: kept completion release in releasing state after rollback (orig=${origState}, iso=${isoState})`,
+                        );
+                    }
+                }
+
+                throw error;
+            }
+
+            // Confirm BOTH original and isolated paths are genuinely absent on the STILL-VERIFIED managed root
+            // before recording `state: "released"` (never treat an offline drive as successful release).
+            if (
+                recordedOriginal === undefined ||
+                recordedIsolated === undefined ||
+                recordedProof === undefined ||
+                app.managedStorage.verifyWorktreeAt(recordedOriginal, recordedProof) !==
+                    undefined ||
+                app.managedStorage.verifyWorktreeAt(recordedIsolated, recordedProof) !== undefined
+            ) {
+                throw new HttpError(
+                    500,
+                    "Could not confirm worktree removal on a verified managed root.",
+                );
+            }
+
+            // Keep `cwd` off `worktree.source` so resumed execution fails closed.
+            await finalizeReleased();
+        });
+    }
+
+    async #recoverCompletedWorktreeRelease(
+        id: ConversationId,
+        worktree: Worktree,
+        record: WorktreeReleaseRecord,
+    ): Promise<void> {
+        const app = this.#app;
+        const rootState = app.managedStorage.worktreeRootState(worktree.path);
+
+        if (rootState?.state !== "verified") {
+            app.log(
+                `session ${String(id)}: skipping completed worker worktree release recovery while root is ${rootState?.state ?? "unknown"} (${rootState?.reason ?? "unverified"})`,
+            );
+
+            return;
+        }
+
+        const finalizeReleased = async (): Promise<void> => {
+            await this.#commitWorktreeReleased(id, worktree, app.now());
+            app.log(
+                `session ${String(id)}: finalized completed worker worktree release for ${worktree.path} without falling back to source`,
+            );
+        };
+
+        const clearReleasing = async (): Promise<void> => {
+            await app.harness.commit(async (tx) => {
+                const current = (await tx.doc(SessionsDoc)).items[String(id)];
+
+                if (current?.worktreeReleased?.state === "releasing") {
+                    if (
+                        record.handoffToken !== undefined &&
+                        current.worktreeReleaseHandoff?.token === record.handoffToken
+                    ) {
+                        delete current.worktreeReleaseHandoff;
+                    }
+
+                    delete current.worktreeReleased;
+                }
+            }, context);
+        };
+
+        if (record.state === "released") {
+            const existing = app.managedStorage.worktreeFolder(worktree.path);
+
+            if (existing === undefined) {
+                await finalizeReleased();
+            }
+
+            return;
+        }
+
+        const resolved = app.managedStorage.resolveWorktreePath(worktree.path);
+
+        if (resolved === undefined) {
+            return;
+        }
+
+        const canonicalOriginal = join(resolved.rootPath, resolved.name);
+
+        if (record.proof !== undefined) {
+            if (record.isolatedPath !== undefined) {
+                const isolatedVerified = app.managedStorage.verifyWorktreeAt(
+                    record.isolatedPath,
+                    record.proof,
+                );
+
+                if (isolatedVerified !== undefined) {
+                    if (
+                        lstatSync(canonicalOriginal, { throwIfNoEntry: false }) !== undefined ||
+                        lstatSync(worktree.path, { throwIfNoEntry: false }) !== undefined
+                    ) {
+                        app.log(
+                            `session ${String(id)}: cannot restore isolated worktree ${isolatedVerified} because original path ${canonicalOriginal} is occupied; keeping both safely`,
+                        );
+
+                        return;
+                    }
+
+                    await restoreIsolatedWorktree(
+                        worktree,
+                        isolatedVerified,
+                        canonicalOriginal,
+                        () => {
+                            if (
+                                app.managedStorage.verifyWorktreeAt(
+                                    isolatedVerified,
+                                    record.proof,
+                                ) !== isolatedVerified
+                            ) {
+                                throw new HttpError(
+                                    409,
+                                    "Isolated worktree identity changed during recovery.",
+                                );
+                            }
+
+                            if (
+                                lstatSync(canonicalOriginal, { throwIfNoEntry: false }) !==
+                                    undefined ||
+                                lstatSync(worktree.path, { throwIfNoEntry: false }) !== undefined
+                            ) {
+                                throw new HttpError(
+                                    409,
+                                    "Original worktree path became occupied during recovery.",
+                                );
+                            }
+                        },
+                    );
+
+                    if (
+                        app.managedStorage.verifyWorktreeAt(canonicalOriginal, record.proof) !==
+                        canonicalOriginal
+                    ) {
+                        throw new HttpError(
+                            500,
+                            "Restored worktree folder identity could not be verified.",
+                        );
+                    }
+
+                    app.managedStorage.recordWorktree(canonicalOriginal);
+                    await clearReleasing();
+                    app.log(
+                        `session ${String(id)}: restored interrupted completion-release worktree back to ${canonicalOriginal}`,
+                    );
+
+                    return;
+                }
+            }
+
+            const originalVerified = app.managedStorage.verifyWorktreeAt(
+                canonicalOriginal,
+                record.proof,
+            );
+
+            if (originalVerified !== undefined) {
+                await clearReleasing();
+                app.log(
+                    `session ${String(id)}: cleared interrupted completion-release intent; original worktree ${canonicalOriginal} stays intact`,
+                );
+
+                return;
+            }
+
+            await finalizeReleased();
+
+            return;
+        }
+
+        // Legacy `state: "releasing"` without proof/isolatedPath: still requires a verified root & child pin.
+        const existing = app.managedStorage.worktreeFolder(worktree.path);
+
+        if (existing === undefined) {
+            await finalizeReleased();
+        } else {
+            await clearReleasing();
+        }
+    }
+
+    /**
      * At start: a Remove worktree that a stop cut off after git removed the folder goes on, so no session keeps a
-     * worktree that is gone or works in its folder.
+     * worktree that is gone or works in its folder. A completed linked-worker release cut off mid-flight never falls
+     * back to `worktree.source` and never treats absence on an offline or untrusted root as removed.
      */
     async finishWorktreeRemovals(): Promise<void> {
         const app = this.#app;
 
         for (const session of app.sessions()) {
             const id = session.id as unknown as ConversationId;
-            const worktree = app.sessionMeta(id)?.worktree;
+            const meta = app.sessionMeta(id);
+            const worktree = meta?.worktree;
 
-            if (worktree === undefined || existsSync(worktree.path)) {
+            if (worktree === undefined) {
+                continue;
+            }
+
+            if (meta?.worktreeReleased !== undefined) {
+                try {
+                    await this.#recoverCompletedWorktreeRelease(
+                        id,
+                        worktree,
+                        meta.worktreeReleased,
+                    );
+                } catch (error) {
+                    app.log(
+                        `session ${String(id)}: completed worker worktree release recovery failed: ${describe(error)}`,
+                    );
+                }
+
+                continue;
+            }
+
+            if (existsSync(worktree.path)) {
                 continue;
             }
 
@@ -878,8 +1912,11 @@ export class SessionCommands {
         }
 
         const before = app.sessionMeta(id);
+        const autoCleanup = app.sessionCleanup.autoWorktreeCleanup;
+        const lastEntryId =
+            patch.archived === true ? await autoCleanup.latestEntryIdForHandoff(id) : undefined;
 
-        await app.harness.commit(async (tx) => {
+        const handoffToken = await app.harness.commit(async (tx) => {
             const sessions = await tx.doc(SessionsDoc);
             const meta = sessions.items[String(id)];
 
@@ -895,7 +1932,16 @@ export class SessionCommands {
 
             if (patch.archived !== undefined) {
                 meta.archived = patch.archived;
+
+                return autoCleanup.applyArchiveHandoff(
+                    meta,
+                    patch.archived,
+                    lastEntryId,
+                    user.role,
+                );
             }
+
+            return undefined;
         }, context);
         const title = patch.title === undefined ? undefined : oneLine(patch.title);
 
@@ -911,6 +1957,22 @@ export class SessionCommands {
                     ? "archived the session"
                     : "brought the session back from the archive",
             );
+        }
+
+        if (patch.archived === true) {
+            if (handoffToken !== undefined) {
+                autoCleanup.scheduleCompletionRelease(id, handoffToken);
+            } else {
+                autoCleanup.cancelCompletionRelease(id);
+            }
+        } else if (patch.archived === false) {
+            if (handoffToken !== undefined) {
+                autoCleanup.scheduleCompletionRelease(id, handoffToken);
+            } else {
+                autoCleanup.cancelCompletionRelease(id, {
+                    unarchived: true,
+                });
+            }
         }
 
         // Archiving leaves its repeating schedules running: the person is told how many.

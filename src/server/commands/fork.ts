@@ -98,6 +98,10 @@ export class Forks {
     ): Promise<{ id: ConversationId }> {
         this.#requireForkable(id, user);
 
+        if (request.worktree === true) {
+            this.#app.requireWorktreesEnabled();
+        }
+
         if (request.entryId === undefined) {
             return {
                 id: await this.#branch(id, user, {
@@ -146,6 +150,11 @@ export class Forks {
         const app = this.#app;
 
         this.#requireForkable(id, user);
+
+        if (request.worktree === true) {
+            app.requireWorktreesEnabled();
+        }
+
         const entryId = entryIdOf(request.entryId);
         const edited = optionalText(request.text, "text")?.trim();
         const asked = request.model as { provider?: unknown; modelId?: unknown } | undefined;
@@ -346,8 +355,12 @@ export class Forks {
             throw new HttpError(400, "Remote workspaces do not support worktrees.");
         }
 
-        return this.#sessions.inPlace(sourceCwd, branch.worktree, title, (place) =>
-            this.#fork(id, user, { ...branch, title, sourceTitle, place }),
+        return this.#sessions.inPlace(
+            sourceCwd,
+            branch.worktree,
+            title,
+            (place) => this.#fork(id, user, { ...branch, title, sourceTitle, place }),
+            { isOwner: user.role === "owner" },
         );
     }
 

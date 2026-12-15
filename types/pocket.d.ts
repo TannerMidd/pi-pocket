@@ -1267,6 +1267,18 @@ export interface LinkedSessions {
         key: string,
     ): Promise<{ archived: boolean; repeating: number }>;
     /**
+     * Explicitly accepts an eligible direct worktree worker's result without archiving or hiding it, scheduling
+     * clean worktree release after the owner's configured inactivity delay. Only the session that started it may call
+     * it, and follow-up activity cancels the pending release.
+     * @since 0.36.0
+     * @experimental
+     */
+    accept?(
+        source: ConversationId,
+        request: { to: string },
+        key: string,
+    ): Promise<{ accepted: boolean; scheduled: boolean; delayHours?: number }>;
+    /**
      * Sets whether `source`, as a lead, takes the final answers of the sessions it started when their runs end.
      * `take: false` turns them off for every one: old, new, archived. Then `send` from `source` returns
      * `answers: false`, and its message asks the target to send the answer. `take: true` turns them back on, the
@@ -1419,6 +1431,18 @@ export interface LinkedSession {
      * @experimental
      */
     doing?: string;
+    /**
+     * Worktree lifecycle state for a worktree worker (`active`, `accepted`, `releasing`, or `released`), with the
+     * same audience condition as `title`. `history` is true only for an authorized direct lead of a released
+     * lead-accepted worker whose bounded history can be read.
+     * @since 0.36.0
+     * @experimental
+     */
+    worktree?: {
+        branch: string;
+        state: "active" | "accepted" | "releasing" | "released";
+        history?: true;
+    };
 }
 
 /**

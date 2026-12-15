@@ -124,6 +124,7 @@
 .assistant-overlay.leaving {
     pointer-events: none;
     opacity: 0;
+    transition: opacity 200ms var(--ease-exit);
     transition-delay: 0ms;
 }
 
@@ -193,14 +194,30 @@
     justify-content: space-between;
     gap: calc(12px * var(--space-x));
     padding: calc(env(safe-area-inset-top) + 8px * var(--space-y))
-        calc(env(safe-area-inset-right) + 8px * var(--space-x)) 0
+        calc(env(safe-area-inset-right) + 8px * var(--space-x)) 8px
         calc(env(safe-area-inset-left) + var(--assistant-pad-x));
+    transform: translateY(-6px);
     opacity: 0;
-    transition: opacity var(--t-glide) var(--ease-out);
+    transition:
+        opacity var(--t-glide) var(--ease-out),
+        transform var(--t-glide) var(--ease-glide);
+}
+
+@media (min-width: 700px) and (min-height: 541px) {
+    .assistant-top {
+        padding-top: calc(env(safe-area-inset-top) + 14px * var(--space-y));
+    }
 }
 
 .assistant-overlay.is-open .assistant-top {
+    transform: none;
     opacity: 1;
+}
+
+.assistant-overlay.leaving .assistant-top {
+    transition:
+        opacity 160ms var(--ease-exit),
+        transform 160ms var(--ease-exit);
 }
 
 .assistant-who {
@@ -226,6 +243,19 @@
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+    transition: color var(--t-fade) var(--ease-out);
+}
+
+.assistant-overlay[data-visual-state="listening"] .assistant-state-label,
+.assistant-overlay[data-visual-state="transcribing"] .assistant-state-label,
+.assistant-overlay[data-visual-state="thinking"] .assistant-state-label,
+.assistant-overlay[data-visual-state="answering"] .assistant-state-label,
+.assistant-overlay[data-visual-state="speaking"] .assistant-state-label {
+    color: var(--assistant-accent-text);
+}
+
+.assistant-overlay[data-visual-state="error"] .assistant-state-label {
+    color: var(--err);
 }
 
 .assistant-state-label::before {
@@ -240,6 +270,20 @@
     flex: none;
 }
 
+@keyframes assistant-chip-in {
+    from {
+        opacity: 0;
+        transform: translateY(3px) scale(0.96);
+    }
+}
+
+@keyframes assistant-chip-out {
+    to {
+        opacity: 0;
+        transform: scale(0.94);
+    }
+}
+
 .assistant-top-action {
     display: inline-flex;
     align-items: center;
@@ -250,6 +294,7 @@
     font-size: 13px;
     font-weight: 500;
     color: var(--muted);
+    animation: assistant-chip-in 200ms var(--ease-out);
     transition:
         background-color var(--t-hover) var(--ease-out),
         color var(--t-hover) var(--ease-out);
@@ -258,6 +303,11 @@
 .assistant-top-action:hover {
     background: var(--hover);
     color: var(--text);
+}
+
+.assistant-top-action:active,
+.assistant-close:active {
+    background: var(--pressed);
 }
 
 .assistant-close {
@@ -704,6 +754,11 @@ canvas.assistant-line {
     }
 }
 
+.assistant-answer-enter,
+.assistant-notice {
+    animation: rise-in var(--t-fade) var(--ease-out);
+}
+
 .assistant-notice {
     max-width: 56ch;
     display: flex;
@@ -755,6 +810,7 @@ canvas.assistant-line {
     align-items: center;
     gap: var(--gap-out);
     font-size: 13px;
+    animation: rise-in var(--t-fade) var(--ease-out);
 }
 
 .assistant-approval .button {
@@ -780,6 +836,14 @@ canvas.assistant-line {
 .assistant-overlay.is-open .assistant-foot {
     transform: none;
     opacity: 1;
+}
+
+.assistant-overlay.leaving .assistant-foot {
+    transform: translateY(10px);
+    opacity: 0;
+    transition:
+        opacity 180ms var(--ease-exit),
+        transform 180ms var(--ease-exit);
 }
 
 .assistant-foot-controls {
@@ -823,7 +887,9 @@ canvas.assistant-line {
     border-radius: var(--r-pill);
     background: var(--card);
     color: var(--text);
-    box-shadow: 0 0 0 calc(var(--lvl) * 12px) var(--accent-soft);
+    box-shadow:
+        var(--shadow),
+        0 0 0 calc(var(--lvl) * 14px) var(--accent-soft);
     cursor: pointer;
     touch-action: none;
     user-select: none;
@@ -835,13 +901,23 @@ canvas.assistant-line {
         transform var(--t-hover) var(--ease-out);
 }
 
+:root[data-motion="fluid"] .assistant-hold {
+    transition:
+        background-color var(--t-hover) var(--ease-glide),
+        border-color var(--t-hover) var(--ease-glide),
+        transform var(--t-spring) var(--ease-spring);
+}
+
 .assistant-hold .icon {
     width: 24px;
     height: 24px;
 }
 
-.assistant-hold:hover:not([aria-disabled="true"]) {
-    background: var(--raised);
+@media (hover: hover) {
+    .assistant-hold:hover:not([aria-disabled="true"]) {
+        background: var(--raised);
+        border-color: var(--accent-line);
+    }
 }
 
 .assistant-hold:active:not([aria-disabled="true"]),
@@ -877,13 +953,26 @@ canvas.assistant-line {
     color: var(--text);
     font-size: 13px;
     font-weight: 500;
+    animation: assistant-chip-in 200ms var(--ease-out);
     transition:
         background-color var(--t-hover) var(--ease-out),
         border-color var(--t-hover) var(--ease-out);
 }
 
-.assistant-stop:hover {
-    background: var(--raised);
+.assistant-stop.leaving {
+    pointer-events: none;
+    animation: assistant-chip-out 140ms var(--ease-exit) forwards;
+}
+
+@media (hover: hover) {
+    .assistant-stop:hover:not(:disabled) {
+        background: var(--raised);
+        border-color: var(--line-strong);
+    }
+}
+
+.assistant-stop:active:not(:disabled) {
+    background: var(--pressed);
 }
 
 @media (min-width: 700px) {
@@ -917,152 +1006,37 @@ canvas.assistant-line {
     }
 }
 
-/* ─── Reduced motion (OS preference + Appearance data-motion="reduced") ─── */
+/* Explicit Full and Fluid override the system’s reduced-motion preference. */
 
-@media (prefers-reduced-motion: reduce) {
-    :root[data-assistant="open"] .layout .rail,
-    :root[data-assistant="open"] .layout .sidebar,
-    :root[data-assistant="open"] .layout .sidebar-clip > :not(.rail),
-    :root[data-assistant="open"] .layout > .pane,
-    :root[data-assistant="open"] .layout > .peeks,
-    :root[data-assistant="open"] .layout > .browser,
-    :root[data-assistant="open"] .layout > .files-tile,
-    :root[data-assistant="open"] .layout > .ext-panel,
-    :root[data-assistant="open"] .layout > .people,
-    :root[data-assistant="open"] .layout > .pip-panel,
-    :root[data-assistant="open"] .layout > .sheet-host,
-    :root[data-assistant="open"] .layout > .drawer,
-    :root[data-assistant="open"] .layout > .quote-reply,
-    :root[data-assistant="closing"] .layout .rail,
-    :root[data-assistant="closing"] .layout .sidebar,
-    :root[data-assistant="closing"] .layout .sidebar-clip > :not(.rail),
-    :root[data-assistant="closing"] .layout > .pane,
-    :root[data-assistant="closing"] .layout > .peeks,
-    :root[data-assistant="closing"] .layout > .browser,
-    :root[data-assistant="closing"] .layout > .files-tile,
-    :root[data-assistant="closing"] .layout > .ext-panel,
-    :root[data-assistant="closing"] .layout > .people,
-    :root[data-assistant="closing"] .layout > .pip-panel,
-    :root[data-assistant="closing"] .layout > .sheet-host,
-    :root[data-assistant="closing"] .layout > .drawer,
-    :root[data-assistant="closing"] .layout > .quote-reply {
-        transform: none;
-        transition: opacity var(--t-fade) linear;
-        transition-delay: 0ms;
-    }
-
-    .assistant-overlay,
-    .assistant-top {
-        transition: opacity var(--t-fade) linear;
-        transition-delay: 0ms;
-    }
-
-    .assistant-foot {
-        transform: none;
-        transition: opacity var(--t-fade) linear;
-    }
-
-    .assistant-spacer,
-    .assistant-question {
-        transition: none;
-    }
-
-    .assistant-word {
-        animation: none;
-        transition:
-            opacity var(--t-fade) linear,
-            color var(--t-fade) linear;
-    }
-
-    canvas.assistant-line {
-        transition: opacity var(--t-fade) linear;
-    }
-
-    .assistant-activity .shimmer {
-        animation: none;
-        background: none;
-        color: var(--muted);
-    }
-
-    .assistant-answer.is-streaming .md > :last-child::after,
-    .assistant-answer.is-streaming .md > .md-part:last-child > :last-child::after,
-    .assistant-answer.is-streaming .md > :is(ul, ol):last-child > li:last-child::after,
-    .assistant-answer.is-streaming
-        .md
-        > .md-part:last-child
-        > :is(ul, ol):last-child
-        > li:last-child::after,
-    .assistant-answer.is-streaming
-        .md
-        > :is(ul, ol):last-child
-        > li:last-child
-        > p:last-child::after,
-    .assistant-answer.is-streaming
-        .md
-        > .md-part:last-child
-        > :is(ul, ol):last-child
-        > li:last-child
-        > p:last-child::after {
-        animation: none;
-    }
-
-    .assistant-hold {
-        transition: none;
-        box-shadow: none;
-    }
-
-    .assistant-hold:active:not([aria-disabled="true"]),
-    .assistant-hold.active,
-    .assistant-hold.pressed,
-    .assistant-overlay.is-listening .assistant-hold {
-        transform: none;
-    }
-}
-
-:root[data-motion="reduced"][data-assistant="open"] .layout .rail,
-:root[data-motion="reduced"][data-assistant="open"] .layout .sidebar,
-:root[data-motion="reduced"][data-assistant="open"] .layout .sidebar-clip > :not(.rail),
-:root[data-motion="reduced"][data-assistant="open"] .layout > .pane,
-:root[data-motion="reduced"][data-assistant="open"] .layout > .peeks,
-:root[data-motion="reduced"][data-assistant="open"] .layout > .browser,
-:root[data-motion="reduced"][data-assistant="open"] .layout > .files-tile,
-:root[data-motion="reduced"][data-assistant="open"] .layout > .ext-panel,
-:root[data-motion="reduced"][data-assistant="open"] .layout > .people,
-:root[data-motion="reduced"][data-assistant="open"] .layout > .pip-panel,
-:root[data-motion="reduced"][data-assistant="open"] .layout > .sheet-host,
-:root[data-motion="reduced"][data-assistant="open"] .layout > .drawer,
-:root[data-motion="reduced"][data-assistant="open"] .layout > .quote-reply,
-:root[data-motion="reduced"][data-assistant="closing"] .layout .rail,
-:root[data-motion="reduced"][data-assistant="closing"] .layout .sidebar,
-:root[data-motion="reduced"][data-assistant="closing"] .layout .sidebar-clip > :not(.rail),
-:root[data-motion="reduced"][data-assistant="closing"] .layout > .pane,
-:root[data-motion="reduced"][data-assistant="closing"] .layout > .peeks,
-:root[data-motion="reduced"][data-assistant="closing"] .layout > .browser,
-:root[data-motion="reduced"][data-assistant="closing"] .layout > .files-tile,
-:root[data-motion="reduced"][data-assistant="closing"] .layout > .ext-panel,
-:root[data-motion="reduced"][data-assistant="closing"] .layout > .people,
-:root[data-motion="reduced"][data-assistant="closing"] .layout > .pip-panel,
-:root[data-motion="reduced"][data-assistant="closing"] .layout > .sheet-host,
-:root[data-motion="reduced"][data-assistant="closing"] .layout > .drawer,
-:root[data-motion="reduced"][data-assistant="closing"] .layout > .quote-reply {
+:root[data-motion="reduced"]:is([data-assistant="open"], [data-assistant="closing"])
+    .layout
+    :is(
+        .rail,
+        .sidebar,
+        .sidebar-clip > :not(.rail),
+        > .pane,
+        > .peeks,
+        > .browser,
+        > .files-tile,
+        > .ext-panel,
+        > .people,
+        > .pip-panel,
+        > .sheet-host,
+        > .drawer,
+        > .quote-reply
+    ) {
     transform: none;
     transition: opacity var(--t-fade) linear;
     transition-delay: 0ms;
 }
 
-:root[data-motion="reduced"] .assistant-overlay,
-:root[data-motion="reduced"] .assistant-top {
+:root[data-motion="reduced"] :is(.assistant-overlay, .assistant-top, .assistant-foot) {
+    transform: none;
     transition: opacity var(--t-fade) linear;
     transition-delay: 0ms;
 }
 
-:root[data-motion="reduced"] .assistant-foot {
-    transform: none;
-    transition: opacity var(--t-fade) linear;
-}
-
-:root[data-motion="reduced"] .assistant-spacer,
-:root[data-motion="reduced"] .assistant-question {
+:root[data-motion="reduced"] :is(.assistant-spacer, .assistant-question) {
     transition: none;
 }
 
@@ -1071,6 +1045,18 @@ canvas.assistant-line {
     transition:
         opacity var(--t-fade) linear,
         color var(--t-fade) linear;
+}
+
+:root[data-motion="reduced"]
+    :is(
+        .assistant-top-action,
+        .assistant-answer-enter,
+        .assistant-notice,
+        .assistant-approval,
+        .assistant-stop,
+        .assistant-stop.leaving
+    ) {
+    animation: none;
 }
 
 :root[data-motion="reduced"] canvas.assistant-line {
@@ -1083,36 +1069,17 @@ canvas.assistant-line {
     color: var(--muted);
 }
 
-:root[data-motion="reduced"] .assistant-answer.is-streaming .md > :last-child::after,
 :root[data-motion="reduced"]
     .assistant-answer.is-streaming
     .md
-    > .md-part:last-child
-    > :last-child::after,
-:root[data-motion="reduced"]
-    .assistant-answer.is-streaming
-    .md
-    > :is(ul, ol):last-child
-    > li:last-child::after,
-:root[data-motion="reduced"]
-    .assistant-answer.is-streaming
-    .md
-    > .md-part:last-child
-    > :is(ul, ol):last-child
-    > li:last-child::after,
-:root[data-motion="reduced"]
-    .assistant-answer.is-streaming
-    .md
-    > :is(ul, ol):last-child
-    > li:last-child
-    > p:last-child::after,
-:root[data-motion="reduced"]
-    .assistant-answer.is-streaming
-    .md
-    > .md-part:last-child
-    > :is(ul, ol):last-child
-    > li:last-child
-    > p:last-child::after {
+    :is(
+        > :last-child,
+        > .md-part:last-child > :last-child,
+        > :is(ul, ol):last-child > li:last-child,
+        > .md-part:last-child > :is(ul, ol):last-child > li:last-child,
+        > :is(ul, ol):last-child > li:last-child > p:last-child,
+        > .md-part:last-child > :is(ul, ol):last-child > li:last-child > p:last-child
+    )::after {
     animation: none;
 }
 
@@ -1121,9 +1088,76 @@ canvas.assistant-line {
     box-shadow: none;
 }
 
-:root[data-motion="reduced"] .assistant-hold:active:not([aria-disabled="true"]),
-:root[data-motion="reduced"] .assistant-hold.active,
-:root[data-motion="reduced"] .assistant-hold.pressed,
-:root[data-motion="reduced"] .assistant-overlay.is-listening .assistant-hold {
+:root[data-motion="reduced"]
+    :is(
+        .assistant-hold:active:not([aria-disabled="true"]),
+        .assistant-hold.active,
+        .assistant-hold.pressed,
+        .assistant-overlay.is-listening .assistant-hold
+    ) {
     transform: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    :root:not([data-motion="full"], [data-motion="fluid"]):is(
+            [data-assistant="open"],
+            [data-assistant="closing"]
+        )
+        .layout
+        :is(
+            .rail,
+            .sidebar,
+            .sidebar-clip > :not(.rail),
+            > .pane,
+            > .peeks,
+            > .browser,
+            > .files-tile,
+            > .ext-panel,
+            > .people,
+            > .pip-panel,
+            > .sheet-host,
+            > .drawer,
+            > .quote-reply
+        ) {
+        transform: none;
+        transition: opacity var(--t-fade) linear;
+        transition-delay: 0ms;
+    }
+
+    :root:not([data-motion="full"], [data-motion="fluid"])
+        :is(.assistant-overlay, .assistant-top, .assistant-foot) {
+        transform: none;
+        transition: opacity var(--t-fade) linear;
+        transition-delay: 0ms;
+    }
+
+    :root:not([data-motion="full"], [data-motion="fluid"])
+        :is(.assistant-spacer, .assistant-question) {
+        transition: none;
+    }
+
+    :root:not([data-motion="full"], [data-motion="fluid"])
+        :is(
+            .assistant-word,
+            .assistant-top-action,
+            .assistant-answer-enter,
+            .assistant-notice,
+            .assistant-approval,
+            .assistant-stop,
+            .assistant-stop.leaving
+        ) {
+        animation: none;
+    }
+
+    :root:not([data-motion="full"], [data-motion="fluid"]) .assistant-activity .shimmer {
+        animation: none;
+        background: none;
+        color: var(--muted);
+    }
+
+    :root:not([data-motion="full"], [data-motion="fluid"]) .assistant-hold {
+        transition: none;
+        box-shadow: none;
+        transform: none;
+    }
 }

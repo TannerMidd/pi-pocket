@@ -11,13 +11,25 @@ import {
     scriptedModel,
 } from "./helpers.ts";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import childProcess, { execFileSync } from "node:child_process";
+import {
+    chmodSync,
+    existsSync,
+    mkdirSync,
+    readdirSync,
+    realpathSync,
+    rmSync,
+    symlinkSync,
+    writeFileSync,
+} from "node:fs";
+import fsp from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import type { FauxResponseStep } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import type { ConversationId } from "@earendil-works/pi-durable";
+import { changesIn } from "../src/server/changes.ts";
 
 /** The model edits one file and writes another, as asked. */
 const route: FauxResponseStep = (request) => {
@@ -267,4 +279,343 @@ test("each look finds Pi's edits since the last one, in a fork too", async () =>
     assert.deepEqual(await byPi(fork), ["keep.txt", "notes/todo.md"]);
     await say(app, fork, "write outside");
     assert.deepEqual(await byPi(fork), ["keep.txt", "notes/todo.md", "../outside.txt"]);
+});
+
+const gitAt = (cwd: string, ...args: string[]) =>
+    execFileSync("git", args, { cwd, encoding: "utf8" });
+
+async function countSpawns<T>(fn: () => Promise<T>): Promise<{ result: T; spawns: number }> {
+    const original = childProcess.execFile;
+    let spawns = 0;
+
+    (childProcess as { execFile: typeof original }).execFile = ((
+        ...args: Parameters<typeof original>
+    ) => {
+        spawns++;
+
+        return original(...args);
+    }) as typeof original;
+    syncBuiltinESMExports();
+
+    try {
+        return { result: await fn(), spawns };
+    } finally {
+        (childProcess as { execFile: typeof original }).execFile = original;
+        syncBuiltinESMExports();
+    }
+}
+
+test("untracked counts stay O(1) git processes and preserve Git semantics across edge cases", async () => {
+    const folder = repository("batched", {
+        "tracked.txt": "old\n",
+        ".gitattributes": "*.fakebin binary\n*.faketext diff\n*.crlf eol=crlf\n",
+    });
+
+    writeFileSync(join(folder, "tracked.txt"), "new\nline2\n");
+
+    for (let index = 0; index < 45; index++) {
+        writeFileSync(join(folder, `u-${String(index).padStart(2, "0")}.txt`), "a\nb\nc\n");
+    }
+
+    const cases: [string, string | Buffer, number | undefined][] = [
+        ["no-eol.txt", "a\nb", 2],
+        ["empty.txt", "", 0],
+        ["crlf.txt", "a\r\nb\r\n", 2],
+        ["attr.crlf", "a\r\nb\r\nc\r\n", 3],
+        ["bin.bin", Buffer.from([0, 1, 2, 10]), undefined],
+        ["text.fakebin", "one\ntwo\n", undefined],
+        ["bin.faketext", Buffer.from([0, 65, 10, 66, 10]), 2],
+        ["space name.txt", "hi\n", 1],
+        ["-dash.txt", "d1\n", 1],
+        ["café.txt", "u1\nu2\n", 2],
+        ["oversized.txt", "x".repeat(2_000_001), undefined],
+    ];
+
+    for (const [name, content] of cases) {
+        writeFileSync(join(folder, name), content);
+    }
+
+    const posix = process.platform !== "win32";
+    const nonRootPosix = posix && process.getuid?.() !== 0;
+
+    if (posix) {
+        const externalSecret = join(root, "batched-external-secret.txt");
+
+        writeFileSync(externalSecret, "s1\ns2\ns3\ns4\ns5\n");
+        writeFileSync(join(folder, "tab\tname.txt"), "t1\nt2\n");
+        writeFileSync(join(folder, "glob*.txt"), "g1\n");
+        writeFileSync(join(folder, ":(top)magic.txt"), "m1\nm2\n");
+        mkdirSync(join(folder, "sub"), { recursive: true });
+        symlinkSync("tracked.txt", join(folder, "link-in"));
+        symlinkSync(externalSecret, join(folder, "link-secret"));
+        symlinkSync("missing-target", join(folder, "link-dangling"));
+        symlinkSync("sub", join(folder, "link-dir"));
+    }
+
+    if (nonRootPosix) {
+        writeFileSync(join(folder, "unreadable.txt"), "secret\n");
+        chmodSync(join(folder, "unreadable.txt"), 0o000);
+        chmodSync(join(folder, ".git", "objects"), 0o555);
+        chmodSync(join(folder, ".git"), 0o555);
+    }
+
+    try {
+        const { result, spawns } = await countSpawns(() => changesIn(folder, []));
+        const byPath = new Map(result.files.map((file) => [file.path, file]));
+
+        assert.ok(spawns <= 8, `expected O(1) git spawns, got ${spawns}`);
+        assert.equal(byPath.get("tracked.txt")?.added, 2);
+        assert.equal(byPath.get("tracked.txt")?.removed, 1);
+        assert.equal(byPath.get("u-00.txt")?.added, 3);
+        assert.equal(byPath.get("u-44.txt")?.added, 3);
+
+        for (const [name, , expected] of cases) {
+            assert.equal(byPath.get(name)?.added, expected, name);
+        }
+
+        assert.equal(byPath.get("oversized.txt")?.kind, "new");
+
+        if (posix) {
+            assert.equal(byPath.get("tab\tname.txt")?.added, 2);
+            assert.equal(byPath.get("glob*.txt")?.added, 1);
+            assert.equal(byPath.get(":(top)magic.txt")?.added, 2);
+            // Symlinks count their target string (1 line), never dereferencing external targets.
+            assert.equal(byPath.get("link-in")?.added, 1);
+            assert.equal(byPath.get("link-secret")?.added, 1);
+            assert.equal(byPath.get("link-dangling")?.added, 1);
+            assert.equal(byPath.get("link-dir")?.added, 1);
+        }
+
+        if (nonRootPosix) {
+            assert.equal(byPath.get("unreadable.txt")?.kind, "new");
+            assert.equal(byPath.get("unreadable.txt")?.added, undefined);
+        }
+    } finally {
+        if (nonRootPosix) {
+            chmodSync(join(folder, ".git"), 0o755);
+            chmodSync(join(folder, ".git", "objects"), 0o755);
+            chmodSync(join(folder, "unreadable.txt"), 0o644);
+        }
+    }
+
+    const unborn = join(root, "unborn");
+
+    mkdirSync(unborn, { recursive: true });
+    gitAt(unborn, "init", "-q");
+    writeFileSync(join(unborn, "staged.txt"), "one\ntwo\n");
+    gitAt(unborn, "add", "staged.txt");
+    writeFileSync(join(unborn, "fresh.txt"), "three");
+
+    const unbornRun = await countSpawns(() => changesIn(unborn, []));
+    const unbornByPath = new Map(unbornRun.result.files.map((file) => [file.path, file]));
+
+    assert.ok(
+        unbornRun.spawns <= 8,
+        `expected O(1) git spawns for unborn repo, got ${unbornRun.spawns}`,
+    );
+    assert.equal(unbornByPath.get("staged.txt")?.added, 2);
+    assert.equal(unbornByPath.get("fresh.txt")?.added, 1);
+
+    const worktree = join(root, "batched-wt");
+
+    gitAt(folder, "worktree", "add", "-q", "-b", "wt-test", worktree);
+    writeFileSync(join(worktree, "wt-new.txt"), "x\ny\n");
+
+    const wtChanges = await changesIn(worktree, []);
+
+    assert.equal(wtChanges.files.find((file) => file.path === "wt-new.txt")?.added, 2);
+    assert.equal(gitAt(worktree, "status", "--porcelain=v1").trim(), "?? wt-new.txt");
+});
+
+test("concurrent sessions in one folder coalesce repo git scans without crossing permission scopes", async () => {
+    const shared = repository("coalesce", {
+        "public/keep.txt": "a\nb\n",
+        "private/secret.txt": "top\n",
+    });
+
+    for (let index = 0; index < 30; index++) {
+        writeFileSync(join(shared, "public", `u-${index}.txt`), "1\n2\n");
+    }
+
+    writeFileSync(join(shared, "private", "new-secret.txt"), "hidden\n");
+
+    const pubDir = join(shared, "public");
+    const s1 = await newSession(app, pubDir);
+    const s2 = await newSession(app, pubDir);
+    const s3 = await newSession(app, pubDir);
+
+    await say(app, s1, "edit it");
+
+    const {
+        result: [c1, c2, c3],
+        spawns,
+    } = await countSpawns(() =>
+        Promise.all([
+            app.workspace.changes(s1, owner(app)),
+            app.workspace.changes(s2, owner(app)),
+            app.workspace.changes(s3, owner(app)),
+        ]),
+    );
+
+    assert.ok(spawns <= 8, `expected coalesced O(1) git spawns across 3 sessions, got ${spawns}`);
+    assert.equal(c1.files.find((file) => file.path === "public/keep.txt")?.byPi, true);
+    assert.equal(c2.files.find((file) => file.path === "public/keep.txt")?.byPi, false);
+    assert.equal(c3.files.find((file) => file.path === "public/u-0.txt")?.added, 2);
+
+    const guest = app.config.addUser("ScopedRace", "guest", [String(s2)]).user;
+    const [ownerRes, guestRes] = await Promise.all([
+        app.workspace.changes(s1, owner(app)),
+        app.workspace.changes(s2, guest),
+    ]);
+
+    assert.ok(ownerRes.files.some((file) => file.path === "private/new-secret.txt"));
+    assert.ok(!guestRes.files.some((file) => file.path.startsWith("private/")));
+    assert.ok(guestRes.files.some((file) => file.path === "public/u-0.txt"));
+});
+
+test("untracked counts do not run post-index-change hooks or write split-index files", async () => {
+    const marker = join(root, "post-index-change.marker");
+    const hook = `#!/bin/sh\necho ran >> ${JSON.stringify(marker)}\n`;
+
+    const addHook = (dir: string) => {
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(join(dir, "post-index-change"), hook, { mode: 0o755 });
+    };
+
+    const shared = (dir: string) =>
+        readdirSync(join(dir, ".git")).filter((name) => name.startsWith("sharedindex."));
+    const hooksDir = join(root, "iso-hooks");
+    const committed = repository("iso-split", { "keep.txt": "a\n" });
+    const unborn = join(root, "iso-unborn");
+
+    addHook(hooksDir);
+    gitAt(committed, "config", "core.splitIndex", "true");
+    gitAt(committed, "update-index", "--split-index");
+    gitAt(committed, "config", "core.hooksPath", hooksDir);
+    writeFileSync(join(committed, "fresh.txt"), "a\nb\nc\n");
+    mkdirSync(unborn, { recursive: true });
+    gitAt(unborn, "init", "-q");
+    gitAt(unborn, "config", "core.splitIndex", "true");
+    addHook(join(unborn, ".git", "hooks"));
+    writeFileSync(join(unborn, "fresh.txt"), "x\ny\n");
+
+    const beforeShared = shared(committed);
+    const [committedRes, unbornRes] = await Promise.all([
+        changesIn(committed, []),
+        changesIn(unborn, []),
+    ]);
+
+    assert.equal(beforeShared.length, 1);
+    assert.equal(committedRes.files.find((file) => file.path === "fresh.txt")?.added, 3);
+    assert.equal(unbornRes.files.find((file) => file.path === "fresh.txt")?.added, 2);
+    assert.deepEqual(
+        { committed: shared(committed), unborn: shared(unborn), hookRan: existsSync(marker) },
+        { committed: beforeShared, unborn: [], hookRan: false },
+    );
+});
+
+test("a scan past git status does not coalesce with later same-folder changes requests", async () => {
+    const folder = repository("overlap", { "before.txt": "1\n" });
+    const s1 = await newSession(app, folder);
+    const s2 = await newSession(app, folder);
+    const original = childProcess.execFile;
+    const gate = Promise.withResolvers<() => void>();
+    let paused = false;
+
+    (childProcess as { execFile: typeof original }).execFile = ((
+        file: string,
+        args: readonly string[],
+        options: unknown,
+        callback: (...result: unknown[]) => void,
+    ) => {
+        if (file === "git" && Array.isArray(args) && args.includes("status") && !paused) {
+            paused = true;
+
+            return original(
+                file,
+                args as string[],
+                options as never,
+                ((...result: unknown[]) => {
+                    gate.resolve(() => callback(...result));
+                }) as never,
+            );
+        }
+
+        return original(file, args as string[], options as never, callback as never);
+    }) as typeof original;
+    syncBuiltinESMExports();
+
+    try {
+        const first = app.workspace.changes(s1, owner(app));
+        const release = await gate.promise;
+
+        writeFileSync(join(folder, "after.txt"), "2\n");
+
+        const later = app.workspace.changes(s2, owner(app));
+
+        release();
+        const [firstRes, laterRes] = await Promise.all([first, later]);
+
+        assert.deepEqual(
+            {
+                first: firstRes.files.map((file) => file.path),
+                later: laterRes.files.map((file) => file.path),
+            },
+            { first: [], later: ["after.txt"] },
+        );
+    } finally {
+        (childProcess as { execFile: typeof original }).execFile = original;
+        syncBuiltinESMExports();
+    }
+});
+
+test("temp directory failure keeps tracked counts and all rows without leaking temp dirs", async () => {
+    const folder = repository("temp-fail", { "tracked.txt": "1\n" });
+    const tmpBase = join(root, "temp-fail-tmp");
+    const saved = (["TMPDIR", "TEMP", "TMP"] as const).map(
+        (key) => [key, process.env[key]] as const,
+    );
+    const expected = [
+        ["tracked.txt", 1],
+        ["fresh.txt", undefined],
+    ];
+    const rows = (result: Awaited<ReturnType<typeof changesIn>>) =>
+        result.files.map((file) => [file.path, file.added]);
+    const originalMkdir = fsp.mkdir;
+
+    mkdirSync(tmpBase, { recursive: true });
+    writeFileSync(join(folder, "tracked.txt"), "1\n2\n");
+    writeFileSync(join(folder, "fresh.txt"), "x\n");
+
+    try {
+        process.env.TMPDIR = process.env.TEMP = process.env.TMP = join(tmpBase, "absent");
+        assert.deepEqual(rows(await changesIn(folder, [])), expected);
+
+        process.env.TMPDIR = process.env.TEMP = process.env.TMP = tmpBase;
+        (fsp as { mkdir: typeof originalMkdir }).mkdir = (async (
+            path: Parameters<typeof originalMkdir>[0],
+            ...rest: unknown[]
+        ) => {
+            if (String(path).startsWith(tmpBase) && String(path).endsWith("objects")) {
+                throw Object.assign(new Error("synthetic no space"), { code: "ENOSPC" });
+            }
+
+            return originalMkdir(path, ...(rest as [never]));
+        }) as typeof originalMkdir;
+        syncBuiltinESMExports();
+
+        assert.deepEqual(rows(await changesIn(folder, [])), expected);
+        assert.deepEqual(readdirSync(tmpBase), []);
+    } finally {
+        (fsp as { mkdir: typeof originalMkdir }).mkdir = originalMkdir;
+        syncBuiltinESMExports();
+
+        for (const [key, value] of saved) {
+            if (value === undefined) {
+                delete process.env[key];
+            } else {
+                process.env[key] = value;
+            }
+        }
+    }
 });

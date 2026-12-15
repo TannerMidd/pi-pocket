@@ -395,6 +395,8 @@ export class RunQueue {
         }
 
         app.spend.check(user, id);
+        app.requireWorktreeNotReleased(id);
+        app.sessionCleanup.autoWorktreeCleanup.cancelCompletionRelease(id);
         await this.stopped(id);
         const conversation = await app.conversation(id);
         const held = (await app.harness.snapshot(HeldDoc, id, context))?.items ?? [];
@@ -415,6 +417,7 @@ export class RunQueue {
                         await this.gate(tx, id);
                         // The wheel may have moved since the first check, or between two of these.
                         await app.requireDriver(id, user, tx);
+                        await app.requireWorktreeNotReleasedInTx(tx, id);
 
                         app.spend.check(this.requireRequester(id, user.id), id);
                         const allowed = canRequeue(id, item.requestId, this.#canSteer);
@@ -701,7 +704,9 @@ export class RunQueue {
             { content: UserInput; entry?: InputEntry } | { submissionId: number }
         ),
         admissionContext: Context = context,
-    ): Promise<{ submissionId: SubmissionId } | { task: TaskId; started: boolean }> {
+    ): Promise<
+        { submissionId: SubmissionId; known?: boolean } | { task: TaskId; started: boolean }
+    > {
         const app = this.#app;
         const conversation = await app.conversation(id);
 
@@ -720,7 +725,7 @@ export class RunQueue {
                     // The task is the receipt until the actual submission exists. Two concurrent POSTs, and a retry after
                     // a restart between stop and send, find that same handoff rather than stopping a newer run.
                     if (known !== undefined) {
-                        return { submissionId: known.id };
+                        return { submissionId: known.id, known: true };
                     }
 
                     if (pending !== undefined) {
@@ -755,6 +760,7 @@ export class RunQueue {
 
                     if (live.run === undefined && "content" in input) {
                         check();
+                        await app.requireWorktreeNotReleasedInTx(tx, id);
 
                         return {
                             submissionId: await conversation.admit(tx, {
@@ -831,6 +837,7 @@ export class RunQueue {
                     }
 
                     check();
+                    await app.requireWorktreeNotReleasedInTx(tx, id);
 
                     if (item !== undefined) {
                         tx.settleSubmission(item.id, { status: "unanswered", reason: "aborted" });

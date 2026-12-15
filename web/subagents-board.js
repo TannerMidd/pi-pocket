@@ -22,7 +22,7 @@ import {
     stateOf,
     unresolved,
 } from "./subagents.js";
-import { html, Icon, timeAgo } from "./ui.js";
+import { html, Icon, timeAgo, usePresence } from "./ui.js";
 
 /** The states, most urgent first: the order of the bar, the legend, the squares, and the sessions' summaries. */
 const STATES = ["waiting", "failed", "working", "stopped", "done"];
@@ -295,48 +295,50 @@ function Detail({ agent, title }) {
     const now = live(state);
 
     return html`<div class="board-detail" data-peek=${agent.conversationId}>
-        <div class="board-detail-head">
-            <${Mark} state=${state} glyph=${needsYou(agent)} />
-            <span class="board-detail-name">${agent.name}</span>
-            <span class=${`board-detail-state ${state}`}>${labelOf(agent)}</span>
-        </div>
-        <div class="board-facts">
-            <span>Session</span>
-            <button class="board-link" onClick=${() => openSession(agent.id)}>${title}</button>
-            ${
-                agent.runsOn &&
-                html`<span>Model</span>
-                    <span class="board-model">${modelText(agent)}</span>`
-            }
-            <span>${now ? "Running" : "Ended"}</span>
-            <span class="board-when">${whenOf(agent) || "—"}</span>
-            ${
-                agent.asked &&
-                html`<span>Asked</span>
-                    <span class="board-asked">${agent.asked}</span>`
-            }
-            ${
-                now &&
-                html`<span>Now</span>
-                    <span class=${`board-now ${state}`}>${nowOf(agent)}</span>`
-            }
-            ${
-                state === "failed" &&
-                agent.error &&
-                html`<span>Error</span><span class="board-error">${agent.error}</span>`
-            }
-        </div>
-        ${agent.reporting && html`<span class="agent-chip">report on its way to Pi</span>`}
-        <div class="board-actions">
-            <button class="button primary" onClick=${() => open(agent)}>
-                ${state === "waiting" && canSteer() ? "Review approval" : "Open"}
-            </button>
-            ${
-                now &&
-                canSteer() &&
-                html`<button class="button board-stop" onClick=${() => stop(agent)}>Stop</button>`
-            }
-            <${Dismiss} agent=${agent} />
+        <div class="board-detail-swap" key=${agent.conversationId}>
+            <div class="board-detail-head">
+                <${Mark} state=${state} glyph=${needsYou(agent)} />
+                <span class="board-detail-name">${agent.name}</span>
+                <span class=${`board-detail-state ${state}`}>${labelOf(agent)}</span>
+            </div>
+            <div class="board-facts">
+                <span>Session</span>
+                <button class="board-link" onClick=${() => openSession(agent.id)}>${title}</button>
+                ${
+                    agent.runsOn &&
+                    html`<span>Model</span>
+                        <span class="board-model">${modelText(agent)}</span>`
+                }
+                <span>${now ? "Running" : "Ended"}</span>
+                <span class="board-when">${whenOf(agent) || "—"}</span>
+                ${
+                    agent.asked &&
+                    html`<span>Asked</span>
+                        <span class="board-asked">${agent.asked}</span>`
+                }
+                ${
+                    now &&
+                    html`<span>Now</span>
+                        <span class=${`board-now ${state}`}>${nowOf(agent)}</span>`
+                }
+                ${
+                    state === "failed" &&
+                    agent.error &&
+                    html`<span>Error</span><span class="board-error">${agent.error}</span>`
+                }
+            </div>
+            ${agent.reporting && html`<span class="agent-chip">report on its way to Pi</span>`}
+            <div class="board-actions">
+                <button class="button primary" onClick=${() => open(agent)}>
+                    ${state === "waiting" && canSteer() ? "Review approval" : "Open"}
+                </button>
+                ${
+                    now &&
+                    canSteer() &&
+                    html`<button class="button board-stop" onClick=${() => stop(agent)}>Stop</button>`
+                }
+                <${Dismiss} key=${agent.conversationId} agent=${agent} />
+            </div>
         </div>
     </div>`;
 }
@@ -367,33 +369,40 @@ function StatusLine({ agent }) {
 }
 
 /** The selected subagent on a phone: a bar at the bottom, over the list. */
-function DetailBar({ agent, title, onClose }) {
+function DetailBar({ agent, title, leaving = false, onClose }) {
     const state = boardState(agent);
 
-    return html`<div class="board-bar" data-peek=${agent.conversationId}>
-        <div class="board-bar-head">
-            <${Mark} state=${state} glyph=${needsYou(agent)} />
-            <span class="board-detail-name">${agent.name}</span>
-            <span class=${`board-detail-state ${state}`}>${labelOf(agent)}</span>
-            <span class="board-bar-when">${whenOf(agent)}</span>
-            <button class="board-bar-close" aria-label="Close" onClick=${onClose}>
-                <${Icon} name="close" size=${16} />
-            </button>
-        </div>
-        <div class="board-bar-session">
-            ${title}${agent.runsOn && html`<span class="board-model"> · ${modelText(agent)}</span>`}
-        </div>
-        <div class=${`board-bar-line ${state}`}>${lineOf(agent)}</div>
-        <div class="board-bar-actions">
-            <button class="button primary" onClick=${() => open(agent)}>
-                ${state === "waiting" && canSteer() ? "Review approval" : "Open"}
-            </button>
-            ${
-                live(state) &&
-                canSteer() &&
-                html`<button class="button" onClick=${() => stop(agent)}>Stop</button>`
-            }
-            <${Dismiss} agent=${agent} />
+    return html`<div
+        class=${`board-bar ${leaving ? "leaving" : ""}`}
+        data-state=${leaving ? "closing" : "open"}
+        inert=${leaving || undefined}
+        aria-hidden=${leaving ? "true" : undefined}
+    >
+        <div class="board-bar-swap" data-peek=${agent.conversationId} key=${agent.conversationId}>
+            <div class="board-bar-head">
+                <${Mark} state=${state} glyph=${needsYou(agent)} />
+                <span class="board-detail-name">${agent.name}</span>
+                <span class=${`board-detail-state ${state}`}>${labelOf(agent)}</span>
+                <span class="board-bar-when">${whenOf(agent)}</span>
+                <button class="board-bar-close" aria-label="Close" onClick=${onClose}>
+                    <${Icon} name="close" size=${16} />
+                </button>
+            </div>
+            <div class="board-bar-session">
+                ${title}${agent.runsOn && html`<span class="board-model"> · ${modelText(agent)}</span>`}
+            </div>
+            <div class=${`board-bar-line ${state}`}>${lineOf(agent)}</div>
+            <div class="board-bar-actions">
+                <button class="button primary" onClick=${() => open(agent)}>
+                    ${state === "waiting" && canSteer() ? "Review approval" : "Open"}
+                </button>
+                ${
+                    live(state) &&
+                    canSteer() &&
+                    html`<button class="button" onClick=${() => stop(agent)}>Stop</button>`
+                }
+                <${Dismiss} key=${agent.conversationId} agent=${agent} />
+            </div>
         </div>
     </div>`;
 }
@@ -479,7 +488,12 @@ export function SubagentsBoard() {
             // Failures nobody dealt with always show, so the squares say whether one needs you.
             needs: list.some(needsYou),
         }))
-        .sort((a, b) => Number(b.needs) - Number(a.needs) || b.counts.working - a.counts.working);
+        .sort(
+            (a, b) =>
+                Number(b.needs) - Number(a.needs) ||
+                b.counts.working - a.counts.working ||
+                a.id - b.id,
+        );
     const grid = rows.map((row) => row.list.map((agent) => agent.conversationId));
     const byId = new Map(agents.map((agent) => [agent.conversationId, agent]));
     // Every state's count, older finished subagents left off the board included.
@@ -493,6 +507,7 @@ export function SubagentsBoard() {
         .filter((agent) => needsYou(agent) && matches(agent))
         .sort((a, b) => STATES.indexOf(boardState(a)) - STATES.indexOf(boardState(b)));
     const chosen = byId.get(selected) ?? null;
+    const [barChosen, barLeaving] = usePresence(phone ? chosen : null, 180);
     const shown = byId.get(hovered) ?? chosen;
     const working = agents.some((agent) => live(boardState(agent)));
 
@@ -780,8 +795,14 @@ export function SubagentsBoard() {
         boardAgents === null
             ? html`<div class="board-empty">Loading subagents…</div>`
             : agents.length === 0
-              ? html`<div class="board-empty">
-                    Subagents that Pi starts in any session show here, while they work and after.
+              ? html`<div class="board-empty board-empty-hero">
+                    <span class="board-empty-mark" aria-hidden="true">
+                        <${Icon} name="fork" size=${20} />
+                    </span>
+                    <strong>No subagents yet</strong>
+                    <span>
+                        Subagents that Pi starts in any session show here, while they work and after.
+                    </span>
                 </div>`
               : filtering && !agents.some(matches)
                 ? html`<div class="board-empty">No matching subagents on this board.</div>`
@@ -856,7 +877,7 @@ export function SubagentsBoard() {
         }
         ${
             phone
-                ? html`<div class=${`board-list ${chosen ? "with-bar" : ""}`}>
+                ? html`<div class=${`board-list ${barChosen ? "with-bar" : ""}`}>
                       ${empty}
                       ${
                           needs.length > 0 &&
@@ -870,38 +891,40 @@ export function SubagentsBoard() {
                       ${sessionRows}
                   </div>
                   ${
-                      chosen &&
+                      barChosen &&
                       html`<${DetailBar}
-                          key=${chosen.conversationId}
-                          agent=${chosen}
-                          title=${titles.get(chosen.id) ?? ""}
+                          agent=${barChosen}
+                          title=${titles.get(barChosen.id) ?? ""}
+                          leaving=${barLeaving}
                           onClose=${() => setSelected(null)}
                       />`
                   }`
                 : html`<div class="board-body">
                       <div class="board-main">
                           <div class="board-map">${empty}${sessionRows}</div>
-                          <${StatusLine} agent=${shown} />
+                          ${agents.length > 0 && html`<${StatusLine} agent=${shown} />`}
                       </div>
-                      <aside class="board-side">
-                          ${
-                              needs.length > 0 &&
-                              html`<${NeedsYou}
-                                  needs=${needs}
-                                  titles=${titles}
-                                  selected=${selected}
-                                  onPick=${pick}
-                              />`
-                          }
-                          ${
-                              chosen &&
-                              html`<${Detail}
-                                  key=${chosen.conversationId}
-                                  agent=${chosen}
-                                  title=${titles.get(chosen.id) ?? ""}
-                              />`
-                          }
-                      </aside>
+                      ${
+                          (needs.length > 0 || chosen) &&
+                          html`<aside class="board-side">
+                              ${
+                                  needs.length > 0 &&
+                                  html`<${NeedsYou}
+                                      needs=${needs}
+                                      titles=${titles}
+                                      selected=${selected}
+                                      onPick=${pick}
+                                  />`
+                              }
+                              ${
+                                  chosen &&
+                                  html`<${Detail}
+                                      agent=${chosen}
+                                      title=${titles.get(chosen.id) ?? ""}
+                                  />`
+                              }
+                          </aside>`
+                      }
                   </div>`
         }
     </section>`;

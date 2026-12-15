@@ -20,6 +20,8 @@ Usage: pi-pocket [options]
   -p, --port N        Port (default 8787)
       --cwd DIR       Folder for new sessions (default: the current folder)
       --data DIR      Data folder (default ~/.pi-pocket)
+      --worktrees DIR Parent folder for a private managed worktrees leaf (default: same-drive data
+                      folder or project-drive sibling; no fallback to another drive)
       --host HOST     Listen on this address instead of choosing an access mode; it overrides the
                       address a named mode would pick, except with --access tailscale-serve, which
                       always listens on 127.0.0.1
@@ -32,8 +34,8 @@ Usage: pi-pocket [options]
                       access choice is not saved
   -h, --help          Show this help
 
-Environment: PI_POCKET_ACCESS, PI_POCKET_PORT, PI_POCKET_DIR, PI_POCKET_HOST, PI_POCKET_SOCKET,
-PI_POCKET_GUARD=off`;
+Environment: PI_POCKET_ACCESS, PI_POCKET_PORT, PI_POCKET_DIR, PI_POCKET_WORKTREES_DIR,
+PI_POCKET_HOST, PI_POCKET_SOCKET, PI_POCKET_GUARD=off`;
 
 export interface Options {
     access: AccessMode | undefined;
@@ -43,12 +45,14 @@ export interface Options {
     socket: string | undefined;
     cwd: string;
     data: string;
+    worktreesDir: string | undefined;
     rotateToken: boolean;
     desktop: boolean;
 }
 
 export function parseArgs(argv: string[]): Options {
     const envAccess = process.env.PI_POCKET_ACCESS;
+    const envWorktrees = process.env.PI_POCKET_WORKTREES_DIR?.trim();
     const options: Options = {
         access: isAccessMode(envAccess) ? envAccess : undefined,
         yes: false,
@@ -57,6 +61,7 @@ export function parseArgs(argv: string[]): Options {
         socket: process.env.PI_POCKET_SOCKET,
         cwd: process.cwd(),
         data: resolve(process.env.PI_POCKET_DIR ?? join(homedir(), ".pi-pocket")),
+        worktreesDir: envWorktrees ? resolve(envWorktrees) : undefined,
         rotateToken: false,
         desktop: false,
     };
@@ -109,6 +114,14 @@ export function parseArgs(argv: string[]): Options {
             options.cwd = resolve(value());
         } else if (arg === "--data") {
             options.data = resolve(value());
+        } else if (arg === "--worktrees") {
+            const dir = value().trim();
+
+            if (dir === "") {
+                fail("--worktrees needs a folder path");
+            }
+
+            options.worktreesDir = resolve(dir);
         } else if (arg === "--rotate-token") {
             options.rotateToken = true;
         } else if (arg === "--desktop") {

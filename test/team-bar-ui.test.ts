@@ -167,6 +167,67 @@ test(
             `return JSON.stringify(document.querySelector('.rb-row.rb-kid[data-row="${worker}"]') !== null && /leads 1/.test(document.querySelector('.rb-row[data-row="${lead}"]')?.textContent ?? ""))`,
             "the worker under its idle lead on the board",
         );
+        assert.equal(
+            await text(`.rb-row.rb-kid[data-row="${worker}"] .rb-step-text`),
+            "Counting the files",
+        );
+        assert.match(
+            (await text(`.rb-row.rb-kid[data-row="${worker}"] .rb-step-eta`)) ?? "",
+            /^~[45]m left$/,
+        );
+
+        const lateSession = await newSession(app);
+
+        await app.commands.submit(lateSession, owner(app), {
+            text: "HOLD late session",
+            requestId: "late-session-1",
+        });
+        await until(() => app.isBusy(lateSession), "late session busy");
+        await see(
+            `return JSON.stringify(document.querySelector('.rb-row[data-row="${lateSession}"]') !== null)`,
+            "late session visible on Running now",
+        );
+        const replayCheck = await inPage<{
+            afterFilter: number;
+            afterSearch: number;
+            afterHidden: number;
+            stillPresent: boolean;
+        }>(`
+            const filters = [...document.querySelectorAll(".rb-filters .board-filter")];
+            filters.find((b) => b.textContent.includes("Paused"))?.click();
+            await new Promise((r) => requestAnimationFrame(r));
+            filters.find((b) => b.textContent.includes("All"))?.click();
+            await new Promise((r) => requestAnimationFrame(r));
+            const afterFilter = document.querySelectorAll(".rb-row-enter").length;
+            const search = document.querySelector(".board-search input");
+            if (search) {
+                search.value = "zzz-none";
+                search.dispatchEvent(new Event("input", { bubbles: true }));
+                await new Promise((r) => requestAnimationFrame(r));
+                search.value = "";
+                search.dispatchEvent(new Event("input", { bubbles: true }));
+                await new Promise((r) => requestAnimationFrame(r));
+            }
+            const afterSearch = document.querySelectorAll(".rb-row-enter").length;
+            Object.defineProperty(document, "hidden", { value: true, configurable: true });
+            document.dispatchEvent(new Event("visibilitychange"));
+            Object.defineProperty(document, "hidden", { value: false, configurable: true });
+            document.dispatchEvent(new Event("visibilitychange"));
+            await new Promise((r) => requestAnimationFrame(r));
+            const afterHidden = document.querySelectorAll(".rb-row-enter").length;
+            const stillPresent = document.querySelector('.rb-row[data-row="${lateSession}"]') !== null;
+            return JSON.stringify({ afterFilter, afterSearch, afterHidden, stillPresent });
+        `);
+
+        assert.deepEqual(replayCheck, {
+            afterFilter: 0,
+            afterSearch: 0,
+            afterHidden: 0,
+            stillPresent: true,
+        });
+        await app.commands.abort(lateSession, owner(app));
+        await until(() => !app.isBusy(lateSession), "late session stopped");
+
         await inPage(`(await import("/store.js")).store.set({ board: false }); return "null"`);
         await see(
             `return JSON.stringify(document.querySelector(".team-bar .agents-summary") !== null)`,

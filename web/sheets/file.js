@@ -53,16 +53,7 @@ function useLines(file, path) {
  * folder to browse, under a bar with its path and the viewer's buttons (copy, mention, preview). `line` scrolls to and
  * marks that line. `onOpen` opens an entry of a folder. `refresh` changes when the same file is asked for again.
  */
-export function FileView({
-    path,
-    line,
-    refresh,
-    onOpen = openFile,
-    onLoad,
-    afterMention,
-    header,
-    inlineTools,
-}) {
+export function FileView({ path, line, refresh, onOpen = openFile, onLoad, afterMention, header }) {
     const [file, setFile] = useState(null);
     const [error, setError] = useState(null);
     const markdown = isMarkdown(path);
@@ -169,10 +160,10 @@ export function FileView({
         onRun=${setRunning}
     />`;
 
-    return html`${header?.(shown, details, inlineTools ? controls : null)}
+    return html`${header?.(shown, details, controls)}
     <div class="file-viewer">
         ${
-            !inlineTools &&
+            !header &&
             html`<header class="file-tools">
                 <span class="muted small mono file-path" title=${file?.path ?? path}>
                     ${shown}${details ? ` · ${details}` : ""}

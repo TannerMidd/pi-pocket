@@ -5,7 +5,7 @@
 // each in Pi's models.json, and its key in Pi's sign-ins.
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { api, attempt, notify, store } from "../store.js";
-import { formatTokens, html, Icon, MODEL_SEARCH_AT } from "../ui.js";
+import { Collapse, formatTokens, html, Icon, MODEL_SEARCH_AT } from "../ui.js";
 
 /** Pi's thinking levels, in order, with their names in the app. */
 const LEVELS = [
@@ -617,24 +617,20 @@ export function EndpointForm({ editing, onDone, onCancel }) {
                                         </div>`
                                     }
                                 </div>
-                                ${
-                                    on &&
-                                    open === thinkingPanel &&
-                                    html`<${ThinkingLevels}
+                                <${Collapse} open=${on && open === thinkingPanel} ms=${150}>
+                                    ${() => html`<${ThinkingLevels}
                                         id=${id}
                                         thinking=${thinking}
                                         onChange=${(next) => setCap(id, { thinking: next })}
-                                    />`
-                                }
-                                ${
-                                    on &&
-                                    open === limitsPanel &&
-                                    html`<${ModelLimits}
+                                    />`}
+                                <//>
+                                <${Collapse} open=${on && open === limitsPanel} ms=${150}>
+                                    ${() => html`<${ModelLimits}
                                         id=${id}
                                         limits=${model}
                                         onChange=${(patch) => setCap(id, patch)}
-                                    />`
-                                }
+                                    />`}
+                                <//>
                             </div>`;
                         })}
                         <${Note} text=${matching.length === 0 ? "No model matches." : ""} />

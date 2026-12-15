@@ -31,6 +31,7 @@ import {
     Icon,
     popAnchor,
     useMinute,
+    usePresence,
     useSecond,
 } from "./ui.js";
 
@@ -224,7 +225,7 @@ defineItem("status", {
             class=${`here ${here === 1 ? "alone" : ""}`}
             title=${`${(view.viewers ?? []).join(", ")}${view.clients > here ? ` · ${view.clients} tabs` : ""}`}
         >
-            ${here} here
+            <span class="num">${here}</span> here
         </span>`;
     },
 });
@@ -304,6 +305,7 @@ function ContextItem() {
     const fill = contextFill();
     const { view, me, server } = store.state;
     const [open, setOpen] = useState(false);
+    const [shown, leaving] = usePresence(open ? true : null, 150);
     const [anchor, setAnchor] = useState(null);
     const [draft, setDraft] = useState("");
     const [saving, setSaving] = useState(false);
@@ -315,7 +317,13 @@ function ContextItem() {
     const canEditThreshold =
         !isPip && me?.role === "owner" && Boolean(model) && (view.agent?.contextWindow ?? 0) > 0;
 
-    const close = () => setOpen(false);
+    const close = () => {
+        if (wrap.current?.querySelector(".context-menu")?.contains(document.activeElement)) {
+            wrap.current?.querySelector("button.context")?.focus({ preventScroll: true });
+        }
+
+        setOpen(false);
+    };
 
     useBack(open, close);
     useEffect(() => {
@@ -329,7 +337,7 @@ function ContextItem() {
             return;
         }
 
-        const place = () => setAnchor(popAnchor(".status-line .context"));
+        const place = () => setAnchor(popAnchor(".status-line .context", 300));
 
         place();
 
@@ -418,10 +426,12 @@ function ContextItem() {
             <span class="num">${fill.about}${fill.percent}%</span>
         </button>
         ${
-            open &&
+            shown &&
             html`<div
-                class=${`pop-menu context-menu ${anchor ? (anchor.down ? "down" : "") : "free"}`}
-                style=${anchorStyle(anchor && { ...anchor, width: Math.min(anchor.width, 300) })}
+                class=${`pop-menu context-menu ${anchor ? (anchor.down ? "down" : "") : "free"} ${leaving ? "leaving" : ""}`}
+                data-state=${leaving ? "closing" : undefined}
+                inert=${leaving}
+                style=${anchorStyle(anchor)}
                 role="dialog"
                 aria-label="Context usage"
             >

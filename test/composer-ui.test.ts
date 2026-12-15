@@ -53,6 +53,259 @@ async function withComposer(check: (page: BrowserPage) => Promise<void>) {
     }
 }
 
+test("send mode changes keep focus and tap targets in place", real, async () => {
+    await withComposer(async (page) => {
+        await until(
+            async () =>
+                (await page.evaluate(`
+                const { store, viewSynced } = await import("/store.js");
+                return viewSynced(store.state.conversationId);
+            `)) === "true",
+            "the live conversation",
+        );
+        await page.evaluate(`
+            (await import("/theme.js")).setPrefs({ motion: "fluid" });
+            const { store } = await import("/store.js");
+            const { view } = store.state;
+            window.sendLeft = document.querySelector(".send-button").getBoundingClientRect().left;
+            store.set({ view: { ...view, live: { ...view.live, busy: true } } });
+        `);
+        assert.ok(await page.waitFor({ selector: ".mode-switch .slide-x" }));
+        const before = await page.evaluate(`
+            const group = document.querySelector(".mode-switch");
+            const current = group.querySelector("button.on");
+            const thumb = group.querySelector(".slide-x");
+            const fill = getComputedStyle(thumb).backgroundColor;
+            thumb.remove();
+            const fallback = getComputedStyle(current).backgroundColor;
+            group.prepend(thumb);
+            current.focus();
+            return fill === fallback && fill !== "rgba(0, 0, 0, 0)" &&
+                document.querySelector(".send-button").getBoundingClientRect().left === window.sendLeft;
+        `);
+
+        assert.equal(before, "true", "Send stays put and the same choice shows before measurement");
+        await page.press("ArrowLeft");
+        await page.press("ArrowRight");
+        await page.press("ArrowRight");
+        const aligned = () =>
+            page.evaluate(`
+            const group = document.querySelector(".mode-switch");
+            const current = group.querySelector('button.on[aria-checked="true"][tabindex="0"]');
+            const thumb = group.querySelector(".slide-x");
+            const r = current.getBoundingClientRect();
+            const t = thumb.getBoundingClientRect();
+            return document.activeElement === current &&
+                document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2) === current &&
+                Math.abs(t.x - r.x) < 1 && Math.abs(t.width - r.width) < 1 &&
+                getComputedStyle(thumb).backgroundColor !== "rgba(0, 0, 0, 0)";
+        `);
+
+        assert.ok(await page.waitFor({ selector: ".mode-switch button:nth-of-type(2).on:focus" }));
+        await until(async () => (await aligned()) === "true", "Queue after reversing the slide");
+        await page.evaluate(`(await import("/theme.js")).setPrefs({ motion: "reduced" });`);
+        await page.press("ArrowRight");
+        assert.ok(await page.waitFor({ selector: ".mode-switch button.interrupt.on:focus" }));
+        await until(async () => (await aligned()) === "true", "Interrupt without motion");
+        await page.setViewport({ ...landscape(844), width: 390 });
+        await page.evaluate(`document.querySelector(".mode-pick-button").focus()`);
+        await page.press("ArrowDown");
+        assert.ok(
+            await page.waitFor({
+                selector: '.mode-menu [aria-checked="true"].interrupt:focus',
+            }),
+        );
+        await page.press("Escape");
+        assert.ok(
+            await page.waitFor({ selector: '.mode-pick-button[aria-expanded="false"]:focus' }),
+        );
+        assert.ok(await page.waitFor({ selector: ".mode-pick:not(:has(.mode-menu))" }));
+    });
+});
+
+test("a quote moves a following transcript, not a reader or the editor", real, async () => {
+    await withComposer(async (page) => {
+        await page.setViewport({ ...landscape(844), width: 390 });
+        await page.evaluate(`
+            (await import("/theme.js")).setPrefs({ motion: "full", quoteStyle: "separate" });
+            const box = document.querySelector(".composer textarea");
+            box.value = "Show me the walking route and the next stop. ".repeat(38);
+            box.dispatchEvent(new InputEvent("input", { bubbles: true }));
+        `);
+        assert.ok(await page.waitFor({ selector: ".send-button.ready" }));
+        await page.evaluate(`document.querySelector(".send-button").click()`);
+        assert.ok(await page.waitFor({ selector: ".reply .md" }));
+        assert.ok(await page.waitFor({ selector: ".composer:not(.busy)" }));
+        await page.type({ selector: ".composer textarea" }, "This draft stays put.");
+        const result = await page.evaluate(`
+            const frame = () => new Promise(requestAnimationFrame);
+            const { quoteReply } = await import("/store.js");
+            const scroller = document.querySelector(".pane > .scroller");
+            const column = scroller.querySelector(".transcript");
+            const box = document.querySelector(".composer textarea");
+            await document.fonts.ready;
+            scroller.scrollTop = scroller.scrollHeight;
+            await frame();
+            await frame();
+            const editor = box.getBoundingClientRect().top;
+            const gap = () => scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
+            // A scroll from following the answer arrives after a resize, before the observer.
+            const answer = column.querySelector(".reply");
+            answer.style.marginBottom = "160px";
+            scroller.dispatchEvent(new Event("scroll"));
+            await frame();
+            await frame();
+            const delayed = gap();
+            answer.style.removeProperty("margin-bottom");
+            await frame();
+            await frame();
+            quoteReply("The next stop.");
+            for (let i = 0; i < 10 && !column.hasAttribute("data-shifting"); i++) await frame();
+            const moving = column.hasAttribute("data-shifting");
+            const follow = gap();
+            const drift = box.getBoundingClientRect().top - editor;
+            scroller.dispatchEvent(new WheelEvent("wheel", { deltaY: -80 }));
+            const interrupted = !column.hasAttribute("data-shifting");
+            scroller.scrollTop -= 220;
+            await frame();
+            await frame();
+            const top = scroller.scrollTop;
+            document.querySelector(".quote-strip button").click();
+            await frame();
+            await frame();
+            return JSON.stringify({ moving, delayed, follow, drift, interrupted,
+                still: top > 0 && scroller.scrollTop === top && !column.hasAttribute("data-shifting"),
+                focused: box === document.activeElement, text: box.value });
+        `);
+
+        assert.deepEqual(JSON.parse(result), {
+            moving: true,
+            delayed: 0,
+            follow: 0,
+            drift: 0,
+            interrupted: true,
+            still: true,
+            focused: true,
+            text: "This draft stays put.",
+        });
+    });
+});
+
+test("filtering commands holds the conversation and a dismissal can reverse", real, async () => {
+    await withComposer(async (page) => {
+        await page.setViewport({ ...landscape(844), width: 390 });
+        const result = await page.evaluate(`
+            (await import("/theme.js")).setPrefs({ motion: "full" });
+            const box = document.querySelector(".composer textarea");
+            const chat = document.querySelector(".pane > .scroller");
+            const frame = () => new Promise(requestAnimationFrame);
+            const type = async text => {
+                box.value = text;
+                box.dispatchEvent(new InputEvent("input", { bubbles: true }));
+                await frame();
+                return chat.clientHeight;
+            };
+            box.focus();
+            await frame();
+            await frame();
+            const initial = chat.clientHeight;
+            const all = await type("/");
+            const one = await type("/mo");
+            const list = document.getElementById(box.getAttribute("aria-controls"));
+            box.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+            await frame();
+            const closed = list.inert && !box.hasAttribute("aria-activedescendant");
+            await type("");
+            await type("/");
+            const active = document.getElementById(box.getAttribute("aria-activedescendant"));
+            return JSON.stringify({ stable: initial === all && one === all, closed,
+                open: !list.inert && list.contains(active) && document.activeElement === box });
+        `);
+
+        assert.deepEqual(JSON.parse(result), { stable: true, closed: true, open: true });
+    });
+});
+
+test("a file and a quote share the landscape row without covering Back or Send", real, async () => {
+    await withComposer(async (page) => {
+        await page.evaluate(`
+            (await import("/theme.js")).setPrefs({ quoteStyle: "separate" });
+            const files = new DataTransfer();
+            files.items.add(new File(["Times"], "timetable-for-the-long-journey.csv", { type: "text/csv" }));
+            document.querySelector(".composer").dispatchEvent(new DragEvent("drop", { dataTransfer: files, bubbles: true }));
+            (await import("/store.js")).quoteReply("The next stop is Central.");
+        `);
+        assert.ok(await page.waitFor({ selector: ".composer .files + .quote-strips" }));
+        assert.ok(await page.waitFor({ selector: ".send-button.ready" }));
+        await page.setViewport(landscape(320));
+        const hits = await page.evaluate(`
+            await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+            return [".topbar-back", ".files .chip button", ".quote-strip button", ".composer textarea", ".send-button"]
+                .every(selector => {
+                    const button = document.querySelector(selector);
+                    const r = button.getBoundingClientRect();
+                    return r.top >= 0 && button.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+                });
+        `);
+
+        assert.equal(hits, "true");
+    });
+});
+
+test("a failed upload stays reachable and retry keeps the draft in focus", real, async () => {
+    await withComposer(async (page) => {
+        await page.setViewport({ width: 390, height: 350, scale: 1, mobile: true });
+        await page.evaluate(`document.querySelector(".composer textarea").focus()`);
+        await page.type(
+            undefined,
+            "Line one\nLine two\nLine three\nThe bridge closes at four.\nWhich way?\n",
+        );
+        await page.evaluate(`
+            const paste = new DataTransfer();
+            paste.setData("text/plain", "Platform times\\n".repeat(24));
+            document.activeElement.dispatchEvent(new ClipboardEvent("paste", { clipboardData: paste, bubbles: true }));
+            const { actions } = await import("/store.js");
+            const upload = actions.upload;
+            actions.upload = async file => {
+                if (file.name === "notes.txt") {
+                    actions.upload = upload;
+                    throw new Error("Interrupted");
+                }
+                return upload(file);
+            };
+            const files = new DataTransfer();
+            for (const name of ["train-times-for-the-whole-week.csv", "notes.txt"]) {
+                files.items.add(new File(["North Park"], name, { type: "text/plain" }));
+            }
+            document.querySelector(".composer").dispatchEvent(new DragEvent("drop", { dataTransfer: files }));
+        `);
+        assert.ok(await page.waitFor({ selector: '.files[aria-busy="false"] .chip-retry' }));
+        const shown = await page.evaluate(`
+            const retry = document.querySelector(".chip-retry");
+            const r = retry.getBoundingClientRect();
+            const visible = retry.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+            const chip = retry.closest(".chip").getBoundingClientRect();
+            const list = retry.closest(".files").getBoundingClientRect();
+            const box = document.querySelector(".composer textarea");
+            const style = getComputedStyle(box);
+            const line = parseFloat(style.lineHeight);
+            const bridge = parseFloat(style.paddingTop) + 3 * line - box.scrollTop;
+            const caret = box.selectionStart === box.value.length && box.scrollHeight - box.scrollTop <= box.clientHeight + 1;
+            retry.focus();
+            return JSON.stringify([visible, chip.top > list.top && chip.bottom < list.bottom,
+                bridge >= -1 && bridge + line <= box.clientHeight, caret]);
+        `);
+
+        assert.deepEqual(JSON.parse(shown), [true, true, true, true]);
+        await page.press("Enter");
+        assert.ok(await page.waitFor({ selector: ".send-button.ready" }));
+        assert.equal(
+            await page.evaluate(`return document.activeElement.matches(".composer textarea")`),
+            "true",
+        );
+    });
+});
+
 test("the landscape keyboard leaves commands and Send reachable", real, async () => {
     await withComposer(async (page) => {
         await page.setViewport(landscape(290));
@@ -77,6 +330,24 @@ test("the landscape keyboard leaves commands and Send reachable", real, async ()
                 `)) === "true",
             "the active command in the named list",
         );
+        // An approval can leave just one row at the same window size, before any further keystroke.
+        await page.setViewport(landscape(390));
+        await page.press("ArrowDown");
+        const kept = await page.evaluate(`
+            await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+            const chat = document.querySelector(".pane > .scroller");
+            const box = document.activeElement;
+            const selected = document.getElementById(box.getAttribute("aria-activedescendant"));
+            chat.dataset.approval = "pending";
+            await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+            const r = selected.getBoundingClientRect();
+            const visible = [1, r.height - 1].every(dy =>
+                selected.contains(document.elementFromPoint(r.x + r.width / 2, r.top + dy)));
+            delete chat.dataset.approval;
+            return String(visible && document.activeElement === box);
+        `);
+
+        assert.equal(kept, "true", "the approval must not hide the selected command");
         await page.setViewport(landscape(170));
         await until(
             async () =>

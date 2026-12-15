@@ -190,6 +190,24 @@ type Control = {
     writing: number | undefined;
 };
 
+export type HistoryControls =
+    | {
+          readonly status: "ready";
+          readonly liveTail: number;
+          readonly effectiveResetId: number;
+          readonly resolveEffective: (
+              entry: EntryRecord,
+          ) => Promise<{ edit: ContextEdit | undefined; messages: readonly Message[] }>;
+          readonly resolveProvider: (
+              entry: EntryRecord,
+              messages: readonly Message[],
+              fallbackProvider: string | undefined,
+          ) => string | undefined;
+      }
+    | { readonly status: "incomplete"; readonly retryable: boolean }
+    | { readonly status: "limit_exceeded"; readonly reason: string }
+    | { readonly status: "unavailable"; readonly reason: string };
+
 type ControlIndexResult = {
     readonly complete: boolean;
     readonly limitExceeded?: true;
@@ -572,7 +590,7 @@ function resolveEntryProvider(
         : (next?.provider ?? prev?.provider ?? currentProvider);
 }
 
-function rawEntryChars(messages: readonly Message[]): number {
+export function rawEntryChars(messages: readonly Message[]): number {
     let chars = 0;
 
     for (const message of messages) {
@@ -975,6 +993,11 @@ export class TranscriptRecall {
 
     crossProviderEnabled(): boolean {
         return this.enabled() && this.#setting("crossProviderRecall") !== false;
+    }
+
+    /** Whether cross-provider historical excerpts are allowed by owner setting, independent of Recall's toggle. */
+    crossProviderSettingEnabled(): boolean {
+        return this.#setting("crossProviderRecall") !== false;
     }
 
     #storage(): Storage {
@@ -2681,5 +2704,128 @@ export class TranscriptRecall {
         }
 
         return { valid, latestResetId: effectiveResetId, epochs };
+    }
+
+    /** Build verified controls against the live tail; when Recall is off, scan ephemerally with no cache/doc writes and always fail closed. */
+    async inspectHistoryControls(
+        id: ConversationId,
+        options?: { readonly signal?: AbortSignal },
+    ): Promise<HistoryControls> {
+        const signal = options?.signal;
+
+        signal?.throwIfAborted();
+
+        if (!this.#isEligibleConversation(id) || this.#app.durableStorage() === undefined) {
+            return { status: "unavailable", reason: "Conversation or storage is unavailable." };
+        }
+
+        const callContext = signal === undefined ? background : withAbortSignal(signal, background);
+        const conversation = await this.#app.harness.conversation(id, callContext);
+
+        if (conversation === undefined) {
+            return { status: "unavailable", reason: "Conversation history is unavailable." };
+        }
+
+        const liveTail = await this.#captureSnapshotTail(conversation, undefined, callContext);
+
+        if (!this.#isEligibleConversation(id)) {
+            return { status: "unavailable", reason: "Conversation is no longer eligible." };
+        }
+
+        if (liveTail === 0) {
+            return {
+                status: "ready",
+                liveTail: 0,
+                effectiveResetId: 0,
+                resolveEffective: async (entry) => ({
+                    edit: undefined,
+                    messages: entry.model ?? [],
+                }),
+                resolveProvider: (_entry, _messages, fallbackProvider) => fallbackProvider,
+            };
+        }
+
+        const headInfo = await this.#scanHeadMarkers(id, liveTail, callContext);
+        const limitExceeded = (limitReason: RecallControlLimitReason): HistoryControls => ({
+            status: "limit_exceeded",
+            reason: formatLimitReason(limitReason),
+        });
+
+        if (!headInfo.complete) {
+            return limitExceeded("head_markers");
+        }
+
+        let state: RecallIndexState;
+        let effectiveResetId: number;
+
+        if (this.enabled()) {
+            const indexResult = await this.#ensureControlIndex(
+                id,
+                conversation,
+                liveTail,
+                headInfo,
+                callContext,
+                { persistOnComplete: false },
+            );
+
+            if (!indexResult.complete) {
+                if (indexResult.limitExceeded === true) {
+                    return limitExceeded(indexResult.limitReason ?? "control_metadata");
+                }
+
+                return !this.enabled() || !this.#isEligibleConversation(id)
+                    ? {
+                          status: "unavailable",
+                          reason: "History controls became unavailable while indexing.",
+                      }
+                    : { status: "incomplete", retryable: true };
+            }
+
+            state = indexResult.state;
+            effectiveResetId = indexResult.effectiveResetId;
+        } else {
+            state = {
+                ...emptyIndexState(Number(id)),
+                latestResetId: headInfo.latestResetId,
+                watermark: headInfo.latestResetId,
+            };
+            await this.#scanIntoState(conversation, state, liveTail, callContext, () =>
+                this.#isEligibleConversation(id),
+            );
+
+            if (!this.#isEligibleConversation(id)) {
+                return { status: "unavailable", reason: "Conversation is no longer eligible." };
+            }
+
+            if (state.overflowed === true) {
+                return limitExceeded(inferOverflowReason(state));
+            }
+
+            if (state.watermark < liveTail) {
+                return { status: "incomplete", retryable: false };
+            }
+
+            effectiveResetId = Math.max(headInfo.latestResetId, state.latestResetId);
+        }
+
+        const editMap = effectiveEditMapAt(state.edits, liveTail);
+        const editEntryCache = new Map<number, EntryRecord | null>();
+
+        return {
+            status: "ready",
+            liveTail,
+            effectiveResetId,
+            resolveEffective: (entry) =>
+                this.#effective(id, entry, editMap, editEntryCache, callContext),
+            resolveProvider: (entry, messages, fallbackProvider) =>
+                resolveEntryProvider(
+                    entry,
+                    messages,
+                    state.providers,
+                    editMap,
+                    liveTail,
+                    fallbackProvider,
+                ),
+        };
     }
 }

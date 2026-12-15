@@ -10,6 +10,7 @@ import {
     openSheet,
     scoped,
     store,
+    worktreeReleasedOf,
 } from "../store.js";
 import {
     copyText,
@@ -32,6 +33,7 @@ import {
     resendable,
 } from "../entry-presentation.js";
 import { parseAgentMessage } from "../agent-messages.js";
+import { useWorktreePreview, WorktreePreview } from "../worktree-preview.js";
 import { memoryAvailable } from "./memory.js";
 
 // A session switch can unmount the editor without its close handler: keep the change at input time.
@@ -110,7 +112,7 @@ function useFocus(ref, shown) {
 }
 
 /** Send a message to Pi again in a fork: with this session's model, or another one. */
-function SendAgain({ prompt, worktree, branching, onBranch }) {
+function SendAgain({ prompt, worktree, branching, blocked = false, onBranch }) {
     const { models, view } = store.state;
     const [choosing, setChoosing] = useState(false);
     const [query, setQuery] = useState("");
@@ -125,9 +127,10 @@ function SendAgain({ prompt, worktree, branching, onBranch }) {
             (needle === "" ||
                 `${model.provider}/${model.id} ${model.name}`.toLowerCase().includes(needle)),
     );
+    const disabled = branching || blocked;
 
     return html`<div class="group-title">Send again in a new session</div>
-    ${actionItem(`With ${modelLabel(view.agent)}`, () => onBranch(() => actions.resend(prompt.id, { worktree })), "same model", branching)}
+    ${actionItem(`With ${modelLabel(view.agent)}`, () => onBranch(() => actions.resend(prompt.id, { worktree })), "same model", disabled)}
     ${
         choosing
             ? html`<div class="message-model-search">
@@ -153,7 +156,7 @@ function SendAgain({ prompt, worktree, branching, onBranch }) {
                             }),
                         ),
                     html`<span class="mono">${model.provider}</span>`,
-                    branching,
+                    disabled,
                 ),
             )}
             ${
@@ -162,13 +165,46 @@ function SendAgain({ prompt, worktree, branching, onBranch }) {
                     ${needle === "" ? "No other models." : `No models match “${query.trim()}”.`}
                 </p>`
             }`
-            : actionItem("With another model…", () => setChoosing(true), undefined, branching)
+            : actionItem("With another model…", () => setChoosing(true), undefined, disabled)
     }`;
+}
+
+function MessageWorktreeChoice({
+    worktree,
+    worktreesEnabled,
+    branching,
+    preview,
+    owner,
+    onToggle,
+}) {
+    const toggleDisabled = branching || (!worktreesEnabled && !worktree);
+
+    return html`<div class="sheet-list message-worktree-box">
+        <div class="extension message-worktree">
+            <div class="extension-main">
+                <div>New sessions get a git worktree of their own</div>
+                ${
+                    !worktreesEnabled &&
+                    !worktree &&
+                    html`<div class="muted small">New worktrees are turned off by the owner.</div>`
+                }
+            </div>
+            <${Switch}
+                on=${worktree}
+                disabled=${toggleDisabled}
+                label="New sessions get a git worktree of their own"
+                onChange=${onToggle}
+            />
+        </div>
+        <${WorktreePreview} active=${worktree} state=${preview} owner=${owner} compact=${true} />
+    </div>`;
 }
 
 /** What can be done with one message: fork from it, edit it, send it again, or copy it. */
 export function MessageSheet({ entryId }) {
-    const { view, conversationId, me } = store.state;
+    const { view, conversationId, me, server } = store.state;
+    const owner = me?.role === "owner";
+    const worktreesEnabled = server?.worktreesEnabled !== false;
     const entry =
         view.entries.get(entryId) ?? store.state.history?.find((each) => each.id === entryId);
     const [draft, setDraft] = useState(null);
@@ -179,6 +215,23 @@ export function MessageSheet({ entryId }) {
     const field = useRef(null);
     const alive = useRef(true);
     const clipped = entry?.kind === "user" && entry.presentation?.clipped !== undefined;
+    const releasedWorktree = Boolean(worktreeReleasedOf(conversationId));
+    // Forks are new sessions: who may start one may fork.
+    const canBranch =
+        canSteer() && !scoped() && view.conversation?.kind === "session" && !releasedWorktree;
+    const sourceCwd =
+        view.conversation?.id === conversationId
+            ? (view.agent?.cwd ?? view.conversation?.cwd ?? null)
+            : null;
+    const previewKey =
+        sourceCwd !== null ? `${sourceCwd}\0${view.conversation?.inRepository ? "1" : "0"}` : null;
+    const worktreePreview = useWorktreePreview({
+        enabled: canBranch && worktree && view.conversation?.id === conversationId,
+        endpoint: conversationId !== null ? `c/${conversationId}/worktree-preview` : null,
+        key: previewKey,
+        worktreesEnabled,
+    });
+    const worktreeBlocked = worktree && !worktreePreview.ready;
 
     useEffect(() => {
         alive.current = true;
@@ -217,7 +270,7 @@ export function MessageSheet({ entryId }) {
     }, [draft !== null, branching]);
 
     const openBranch = (run) => {
-        if (branching) {
+        if (branching || worktreeBlocked) {
             return;
         }
 
@@ -261,8 +314,6 @@ export function MessageSheet({ entryId }) {
         <//>`;
     }
 
-    // Forks are new sessions: who may start one may fork.
-    const canBranch = canSteer() && !scoped() && view.conversation?.kind === "session";
     // A message to Pi (from anyone), or one of its replies.
     const toPi = entry.kind === "user";
     // An input a module stored as its own kind is shown, copied, and remembered, never sent again.
@@ -313,8 +364,18 @@ export function MessageSheet({ entryId }) {
         setDraft(text);
     };
 
+    const renderWorktreeChoice = (preview) =>
+        html`<${MessageWorktreeChoice}
+            worktree=${worktree}
+            worktreesEnabled=${worktreesEnabled}
+            branching=${branching}
+            preview=${preview}
+            owner=${owner}
+            onToggle=${() => setWorktree(!worktree)}
+        />`;
+
     if (canEdit && (draft === text || (resume && draft === saved.value))) {
-        const canSubmit = draft.trim() !== "" && !branching;
+        const canSubmit = draft.trim() !== "" && !branching && !worktreeBlocked;
 
         const edit = (value) => {
             edits.delete(key);
@@ -372,6 +433,7 @@ export function MessageSheet({ entryId }) {
                     }
                 }}
             ></textarea>
+            ${(view.conversation.inRepository || worktree) && renderWorktreeChoice(worktreePreview)}
             <div class="row dialog-bar">
                 <button class="button" disabled=${branching} onClick=${() => setDraft(null)}>
                     Back
@@ -411,19 +473,18 @@ export function MessageSheet({ entryId }) {
             html`<${PresentationChoice} presentation=${entry.presentation} />`
         }
         ${
+            releasedWorktree &&
+            canSteer() &&
+            !scoped() &&
+            view.conversation?.kind === "session" &&
+            html`<p class="muted small">
+                Worktree released. Start a new session or worker to continue.
+            </p>`
+        }
+        ${
             canBranch &&
-            view.conversation.inRepository &&
-            html`<div class="sheet-list">
-                <div class="extension message-worktree">
-                    <div class="extension-main">New sessions get a git worktree of their own</div>
-                    <${Switch}
-                        on=${worktree}
-                        disabled=${branching}
-                        label="New sessions get a git worktree of their own"
-                        onChange=${() => setWorktree(!worktree)}
-                    />
-                </div>
-            </div>`
+            (view.conversation.inRepository || worktree) &&
+            renderWorktreeChoice(worktreePreview)
         }
         ${
             branching &&
@@ -433,7 +494,7 @@ export function MessageSheet({ entryId }) {
         }
         <div class="sheet-list message-actions">
             ${canBranch && !toPi && html`<div class="group-title">Fork into a new session</div>`}
-            ${canBranch && !toPi && actionItem("Fork from here", () => openBranch(() => actions.fork(entry.id, { worktree })), "keeps the original", branching)}
+            ${canBranch && !toPi && actionItem("Fork from here", () => openBranch(() => actions.fork(entry.id, { worktree })), "keeps the original", branching || worktreeBlocked)}
             ${
                 canEdit &&
                 actionItem(
@@ -443,7 +504,7 @@ export function MessageSheet({ entryId }) {
                     branching,
                 )
             }
-            ${canBranch && again && prompt && html`<${SendAgain} prompt=${prompt} worktree=${worktree} branching=${branching} onBranch=${openBranch} />`}
+            ${canBranch && again && prompt && html`<${SendAgain} prompt=${prompt} worktree=${worktree} branching=${branching} blocked=${worktreeBlocked} onBranch=${openBranch} />`}
             ${!filesAlone && !noWords && !waiting && html`<div class="group-title">This text</div>`}
             ${
                 memoryAvailable() &&

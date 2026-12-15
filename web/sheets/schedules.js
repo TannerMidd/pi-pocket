@@ -632,16 +632,14 @@ function ScheduleEditor({ schedule, onDone }) {
                 Set in ${schedule.zone}. Changing the time uses ${deviceZone()}.
             </p>`
         }
-        ${
-            confirmDelete &&
-            html`<${Confirm}
-                title="Delete this schedule?"
-                text="It will not go out again."
-                yes="Delete"
-                onYes=${remove}
-                onNo=${() => setConfirmDelete(false)}
-            />`
-        }
+        <${Confirm}
+            open=${confirmDelete}
+            title="Delete this schedule?"
+            text="It will not go out again."
+            yes="Delete"
+            onYes=${remove}
+            onNo=${() => setConfirmDelete(false)}
+        />
         <div class="sched-actions" hidden=${confirmDelete}>
             ${
                 schedule !== undefined &&
@@ -709,6 +707,7 @@ const togglePause = (schedule) => {
  * button pauses it or resumes it, so stopping one takes a tap and asks Pi nothing.
  */
 function ScheduleRow({ schedule, now, setBy, steer, onEdit }) {
+    const [busy, setBusy] = useState(false);
     const repeat = schedule.repeat !== undefined;
     const repeatWords = repeat ? repeatText(schedule) : undefined;
     const paused = schedule.paused !== undefined;
@@ -768,7 +767,18 @@ function ScheduleRow({ schedule, now, setBy, steer, onEdit }) {
                 data-part="schedule-pause"
                 aria-label=${paused ? `Resume “${schedule.text}”` : `Pause “${schedule.text}”`}
                 title=${paused ? "Resume" : "Pause"}
-                onClick=${() => togglePause(schedule)}
+                disabled=${busy}
+                aria-busy=${busy || undefined}
+                onClick=${() => {
+                    const pending = togglePause(schedule);
+
+                    if (!pending) {
+                        return;
+                    }
+
+                    setBusy(true);
+                    pending.finally(() => setBusy(false));
+                }}
             >
                 <${Icon} name=${paused ? "play" : "pause"} size=${15} />
                 <span>${paused ? "Resume" : "Pause"}</span>
@@ -842,10 +852,10 @@ export function SchedulesSheet() {
         size="list"
     >
         <div class="sched-summary" data-part="schedules-summary">
-            <div>
+            <div class="sched-counts">
                 <span class="sched-phrase"><b>${active.length}</b>${" scheduled"}</span>
-                ${repeats > 0 ? html`<span class="muted sched-phrase"> · ${repeats} repeating</span>` : ""}
-                ${pausedCount > 0 ? html`<span class="muted sched-phrase"> · ${pausedCount} paused</span>` : ""}
+                ${repeats > 0 ? html`<span class="muted sched-phrase">${repeats} repeating</span>` : ""}
+                ${pausedCount > 0 ? html`<span class="muted sched-phrase">${pausedCount} paused</span>` : ""}
             </div>
             ${
                 next !== undefined &&

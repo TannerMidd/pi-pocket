@@ -6,6 +6,8 @@ const LABELS = {
     start: "start session",
     send: "message session",
     list: "list sessions",
+    read: "read session",
+    accept: "accept worker",
     stop: "stop session",
     step: "set step",
 };
@@ -13,6 +15,8 @@ const LABELS = {
 const SUMMARIES = {
     start: { verb: "started", noun: "session" },
     send: { verb: "messaged", noun: "session", by: "to" },
+    read: { verb: "read", noun: "session" },
+    accept: { verb: "accepted", noun: "worker" },
     stop: { verb: "stopped", noun: "session" },
     step: { verb: "set its step" },
 };
@@ -23,7 +27,10 @@ export default function setup(pocket) {
     pocket.toolCall({
         tool: "team",
         icon: "fork",
-        label: (args) => LABELS[args.action] ?? "linked sessions",
+        label: (args) =>
+            args.action === "read" && args.history === true
+                ? "read worker history"
+                : (LABELS[args.action] ?? "linked sessions"),
         subject: (args) =>
             [
                 args.action === "start" ? text(args.title) : "",

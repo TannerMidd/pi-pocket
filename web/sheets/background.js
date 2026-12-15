@@ -247,6 +247,7 @@ export function BackgroundSheet({ conversationId, task: opened, job }) {
 
         from.current = undefined;
         setLog(null);
+        setFollow(true);
 
         const load = () => {
             if (ended || looking) {
@@ -276,6 +277,37 @@ export function BackgroundSheet({ conversationId, task: opened, job }) {
                             skipped: (was?.attempt === selected ? was.skipped : 0) + data.skipped,
                             item: data.item,
                         }));
+
+                        if (data.item) {
+                            setTasks((list) => {
+                                if (!list) {
+                                    return list;
+                                }
+
+                                const index = list.findIndex((each) => each.id === selected);
+
+                                if (index === -1) {
+                                    return list;
+                                }
+
+                                const prev = list[index];
+
+                                if (
+                                    prev.status === data.item.status &&
+                                    prev.code === data.item.code &&
+                                    prev.outcome === data.item.outcome &&
+                                    prev.endedAt === data.item.endedAt
+                                ) {
+                                    return list;
+                                }
+
+                                const next = [...list];
+
+                                next[index] = { ...prev, ...data.item };
+
+                                return next;
+                            });
+                        }
                     },
                     (failure) => {
                         if (open) {
@@ -354,7 +386,10 @@ export function BackgroundSheet({ conversationId, task: opened, job }) {
     }, [log.text, follow]);
 
     const task = tasks?.find((each) => each.id === selected) ?? null;
-    const live = isLive(log.item ?? task ?? {});
+    const current = log.item ?? task;
+    const live = isLive(current ?? {});
+    const currentTone = current ? taskTone(current) : "";
+    const loadingLog = selected !== null && received?.attempt !== selected;
 
     const onScroll = (event) => {
         const node = event.currentTarget;
@@ -381,7 +416,13 @@ export function BackgroundSheet({ conversationId, task: opened, job }) {
         ${!job && html`<${JobStatus} conversationId=${conversationId} />`}
         ${error && html`<p role="alert">${error}</p>`}
         ${!error && tasks === null && html`<${Loader} label="Looking" />`}
-        ${tasks?.length === 0 && html`<p class="muted">No background commands in this session.</p>`}
+        ${
+            tasks?.length === 0 &&
+            html`<div class="background-empty">
+                <${Icon} name="terminal" size=${22} />
+                <p>No background commands in this session.</p>
+            </div>`
+        }
         ${
             chips &&
             html`<div
@@ -409,9 +450,13 @@ export function BackgroundSheet({ conversationId, task: opened, job }) {
                         title=${`${each.command} — ${each.outcome}`}
                         onClick=${() => setSelected(each.id)}
                         onKeyDown=${(event) => {
-                            const next = { ArrowDown: 1, ArrowUp: -1 }[event.key];
+                            const next = (
+                                DESKTOP.matches
+                                    ? { ArrowDown: 1, ArrowUp: -1 }
+                                    : { ArrowRight: 1, ArrowLeft: -1 }
+                            )[event.key];
 
-                            if (DESKTOP.matches && next) {
+                            if (next) {
                                 event.preventDefault();
                                 const at = tasks.indexOf(each);
                                 const target = (at + next + tasks.length) % tasks.length;
@@ -458,8 +503,15 @@ export function BackgroundSheet({ conversationId, task: opened, job }) {
                         </button>
                     </div>`
                 }
-                <div class="muted small background-said">
-                    ${log.item?.outcome ?? task.outcome} · ${took(log.item ?? task)}
+                <div class=${`muted small background-said ${currentTone}`}>
+                    ${
+                        live
+                            ? html`<${Spinner} hidden=${true} />`
+                            : html`<span class=${`mark ${currentTone}`} aria-hidden="true"></span>`
+                    }
+                    <span>${current.outcome}</span>
+                    <span aria-hidden="true">·</span>
+                    <span class="mono">${took(current)}</span>
                 </div>
                 <div class="background-log" ref=${box} onScroll=${onScroll} tabindex="0">
                     ${
@@ -469,14 +521,20 @@ export function BackgroundSheet({ conversationId, task: opened, job }) {
                         </p>`
                     }
                     ${
-                        log.text === ""
-                            ? html`<p class="muted small">No output yet.</p>`
-                            : html`<pre>${log.text}</pre>`
+                        loadingLog
+                            ? html`<${Loader} label="Loading output" />`
+                            : log.text === ""
+                              ? html`<p class="muted small">No output yet.</p>`
+                              : html`<pre>${log.text}</pre>`
                     }
                 </div>
                 ${
                     !follow &&
-                    html`<button class="link small background-end" onClick=${() => setFollow(true)}>
+                    html`<button
+                        type="button"
+                        class="button small ghost background-end"
+                        onClick=${() => setFollow(true)}
+                    >
                         Jump to the end
                     </button>`
                 }

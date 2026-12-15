@@ -606,6 +606,7 @@
     min-height: 26px;
     color: var(--accent);
     cursor: pointer;
+    transition: color var(--t-hover) var(--ease-out);
 }
 
 .models-confirm {

@@ -27,7 +27,7 @@ Each save shows at once in every tab that uses the theme. The page does not relo
 
 You can also edit the folder yourself: `~/.pi-pocket/themes/<id>/` (or `themes/` in `PI_POCKET_DIR`). It is the one place in the data folder, with `extensions/`, that you edit by hand. **Remove** moves a theme's folder to `themes/.removed/`, so you can get it back from there. Pi Pocket never deletes what is in `.removed/`, so it grows: delete the folders there you no longer want.
 
-A copy of Pocket starts with Pocket's own `theme.css`, the look as it is when you copy it: its tokens (planes, text, status colors, corners, space) and the rules for the parts that make it "C · Bold". Change a token's value, or add rules of your own. The copy keeps the look it was copied with; the app's updates change Pocket's, not yours. A token the file does not set follows the app.
+A copy of Pocket starts with Pocket's own `theme.css`. Change a token's value, or add rules for the app's parts. Updates change Pocket's files, not yours. For example, a copy of the “C · Bold” look from 0.31.0 keeps its own corner sizes. A token the file does not set follows the app.
 
 ## The folder
 
@@ -198,7 +198,10 @@ To share one of your own themes, choose it in Appearance and tap **Share…**. P
 
 ## Themes that come with Pi Pocket
 
-Two come with it: **Pocket**, the app's own look (since 0.31.0 "C · Bold": near-black neutral planes that rise by tone, sharp corners of 2 to 8 px, 1px hairlines at about 9% and 16%, one quiet well for what Pi did, an accent (coral in Pocket neutral, the palette's own accent in other colors) for the place you are in and the primary button, with blue only for links and the keyboard's focus, a 2px red edge and the word "Failed" for a failed step, diffs tinted at about 5%, and the amber approval as the strongest state; `web/themes/pocket/theme.css`; its planes, text, and status colors are made from the colors in use, so it follows any palette), and **Lantern**, a calm, warm dark theme with colors of its own (`web/themes/lantern/`: `frame.css` is its frame, `direction.css` and `colors.toml` its turns and palette). Built-in themes are folders in `web/themes/<id>/`, in the same format. They cannot be edited or removed from the app: duplicate one to change it. A change to one is a change to Pi Pocket's code ([self-editing.md](../self-editing.md)).
+- **Pocket** (`web/themes/pocket/theme.css`) uses the selected palette for its backgrounds, text, and status colors. With Pocket neutral, coral marks the active place and primary action. Blue marks links and keyboard focus. Since 0.36.0, Pocket sets `--r-card` to 12 px, `--r-window` to 14 px, and `--r-sheet` to 16 px. Tiled windows on wide screens use a 16 px radius instead of `--r-window`. The message box floats below the conversation.
+- **Lantern** is a warm dark theme with colors of its own. In `web/themes/lantern/`, `frame.css` sets the layout, `direction.css` styles the turns, and `colors.toml` sets the palette.
+
+Built-in themes are folders in `web/themes/<id>/`, in the same format. They cannot be edited or removed from the app: duplicate one to change it. A change to one is a change to Pi Pocket's code ([self-editing.md](../self-editing.md)).
 
 ## Stability
 

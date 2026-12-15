@@ -353,3 +353,35 @@ export function workspaceOrder(state = store.state) {
 }
 
 let ordered = {};
+
+/**
+ * Authoritative released-worktree state for session `id` (or a session list entry), combining the
+ * open conversation view (which arrives ahead of the coalesced session list on live release) and
+ * the session list (which can arrive ahead of a fresh or cached view on navigation or coalesced
+ * updates).
+ */
+export function worktreeReleasedOf(target, state = store.state) {
+    if (target == null) {
+        return null;
+    }
+
+    const fromList = typeof target === "object";
+    const id = fromList ? target.id : target;
+
+    if (id == null) {
+        return null;
+    }
+
+    const viewReleased =
+        state.view.conversation?.id === id
+            ? (state.view.conversation.worktreeReleased ?? null)
+            : null;
+
+    if (viewReleased !== null) {
+        return viewReleased;
+    }
+
+    const entry = fromList ? target : state.sessions.find((session) => session.id === id);
+
+    return entry?.worktreeReleased ?? null;
+}

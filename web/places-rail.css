@@ -4,6 +4,7 @@
 
 .places-rail {
     --rail-gutter: calc(6px * var(--space-x));
+    position: relative;
     width: var(--place-rail-width);
     gap: calc(4px * var(--space-y));
     padding-inline: var(--rail-gutter);
@@ -18,6 +19,27 @@
     font:
         22px/1 Georgia,
         serif;
+}
+
+.rail-brand > span {
+    display: grid;
+    place-items: center;
+    width: 32px;
+    height: 32px;
+    border-radius: var(--r-card);
+    background: var(--panel);
+    box-shadow: inset 0 0 0 1px var(--accent-line);
+    transition:
+        background-color var(--t-hover) var(--ease-out),
+        scale var(--t-fade) var(--ease-out);
+}
+
+.rail-brand:is(:hover, :focus-visible) > span {
+    background: var(--accent-soft);
+}
+
+.rail-brand:active > span {
+    scale: 0.94;
 }
 
 @media (pointer: coarse) {
@@ -46,14 +68,57 @@
     background: var(--accent-soft);
 }
 
-.places-rail .rail-place.on::before {
+.places-rail .rail-place.on > .rail-label {
+    font-weight: 600;
+}
+
+.places-rail .rail-place > :is(.icon, .avatar) {
+    transition: scale var(--t-fade) var(--ease-out);
+}
+
+.places-rail .rail-place.on > .icon {
+    scale: 1.08;
+}
+
+.places-rail .rail-place:is(:active, [data-touch-press]) > :is(.icon, .avatar) {
+    scale: 0.92;
+    transition-duration: 0s;
+}
+
+.rail-edge,
+.places-rail .rail-pinned.on::before {
     content: "";
     position: absolute;
-    left: calc(-1 * var(--rail-gutter));
-    height: 16px;
-    width: 3px;
-    border-radius: 0 var(--r-pill) var(--r-pill) 0;
+    left: 0;
+    height: 24px;
+    width: var(--edge-w, 3px);
+    border-radius: 0 var(--r-mark) var(--r-mark) 0;
     background: var(--accent);
+    pointer-events: none;
+}
+
+.places-rail .rail-pinned.on::before {
+    left: calc(-1 * var(--rail-gutter));
+}
+
+.rail-edge {
+    top: 0;
+    transform: translateY(calc(var(--center) - 50%));
+}
+
+:root[data-motion="full"] .rail-edge:not(.instant) {
+    transition: transform 260ms var(--ease-out);
+}
+
+:root[data-motion="fluid"] .rail-edge:not(.instant) {
+    transition: transform var(--t-glide) var(--ease-glide);
+}
+
+:root[data-motion="fluid"]
+    .places-rail
+    .rail-place:not(:active, [data-touch-press])
+    > :is(.icon, .avatar) {
+    transition: scale var(--t-spring) var(--ease-spring);
 }
 
 .places-rail .rail-account {
@@ -77,9 +142,16 @@
 }
 
 @media (min-width: 960px) {
+    /* Reserve room for a conversation and a dock at laptop widths, even before the dock opens. */
+    .layout {
+        --sidebar-limit: clamp(336px, 100vw - 816px, 40vw);
+    }
+
     .sidebar {
         --folded-width: calc(var(--place-rail-width) + 1px + env(safe-area-inset-left));
-        width: min(var(--sidebar-w, 432px), max(432px, 40vw));
+        --open-width: min(var(--sidebar-w, 376px), var(--sidebar-limit));
+        width: var(--open-width);
+        max-width: var(--sidebar-limit);
     }
 
     /* With tiling, the layout already clears the inset. */
@@ -87,13 +159,29 @@
         --folded-width: calc(var(--place-rail-width) + 2 * var(--border));
     }
 
-    .sidebar-clip > .sessions {
-        min-width: min(204px, calc(var(--sidebar-w, 432px) - var(--folded-width)));
+    /* Match SidebarList's hold. Do not squeeze the rows (or switch their container
+     * queries) as the edge crosses them. A drag still lays out at the live width. */
+    :root:not(.layout-vt) .sidebar.window:not(.resizing) {
+        transition:
+            width 240ms var(--ease-out),
+            border-color var(--t-border) var(--ease-out),
+            box-shadow var(--t-border) var(--ease-out);
+    }
+
+    .sidebar:not(.resizing) .sidebar-clip > .sessions {
+        min-width: calc(var(--open-width) - var(--folded-width));
     }
 
     :root[data-rail="on"] .sidebar,
     :root[data-tiling="on"][data-rail="on"] .sidebar {
         width: var(--folded-width);
+    }
+}
+
+/* Keep Account in reach on a short folded rail. The numbered sessions can scroll on their own. */
+@media (min-width: 960px) and (max-height: 520px) {
+    .desktop-rail .rail-tiles {
+        min-height: 86px;
     }
 }
 
@@ -126,11 +214,11 @@
 }
 
 @media (max-width: 959px) {
-    .layout:has(> .mobile-rail) {
+    .layout.has-mobile-rail {
         flex-direction: column;
     }
 
-    .layout:has(> .mobile-rail) > .pane {
+    .layout.has-mobile-rail > .pane {
         height: auto;
         min-height: 0;
     }
@@ -139,19 +227,19 @@
      * The mobile rail sits below the pane and reserves `env(safe-area-inset-bottom)` for the home indicator, so
      * surfaces inside the pane no longer touch the bottom edge of the screen and must not reserve it a second time.
      */
-    .layout:has(> .mobile-rail) .composer-wrap {
+    .layout.has-mobile-rail .composer-wrap {
         padding-bottom: calc(12px * var(--space-y));
     }
 
-    .layout:has(> .mobile-rail) > .pane .sessions {
+    .layout.has-mobile-rail > .pane .sessions {
         padding-bottom: 10px;
     }
 
-    .layout:has(> .mobile-rail) > .pane .ext-page-body {
+    .layout.has-mobile-rail > .pane .ext-page-body {
         padding-bottom: 1rem;
     }
 
-    .layout:has(> .mobile-rail) > .pane .board-bar {
+    .layout.has-mobile-rail > .pane .board-bar {
         padding-bottom: 14px;
     }
 
@@ -208,20 +296,18 @@
     }
 
     .mobile-rail .rail-label {
+        max-width: 100%;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
         font-size: clamp(11px, 3.2vw, 12px);
         line-height: 1.2;
     }
-    .mobile-rail .rail-place.on::before {
-        display: none;
-    }
-    .mobile-rail .rail-place.on::after {
-        content: "";
-        position: absolute;
-        top: 0;
-        width: 20px;
-        height: 2px;
-        border-radius: var(--r-mark);
-        background: var(--accent);
+    .mobile-rail .rail-edge {
+        width: 28px;
+        height: 3px;
+        border-radius: 0 0 var(--r-mark) var(--r-mark);
+        transform: translateX(calc(var(--center) - 50%));
     }
     .mobile-rail .rail-place:not(.rail-assistant):active {
         background: var(--pressed);
@@ -234,9 +320,16 @@
     }
 }
 
+@media (max-width: 959px) and (max-height: 500px) and (min-width: 600px) {
+    .places-rail.mobile-rail .rail-place {
+        flex-direction: row;
+        gap: 7px;
+    }
+}
+
 @media (max-width: 959px) and (pointer: coarse) {
     /* The status line's own room below it is enough; the mobile rail already holds the bottom safe area. */
-    .layout:has(> .mobile-rail) .composer-wrap {
+    .layout.has-mobile-rail .composer-wrap {
         padding-bottom: 2px;
     }
 }

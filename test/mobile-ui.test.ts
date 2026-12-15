@@ -1,6 +1,7 @@
 import {
     type App,
     cleanUp,
+    lastText,
     newSession,
     openApp,
     owner,
@@ -12,10 +13,12 @@ import {
 } from "./helpers.ts";
 import { clickNavigation } from "./navigation-click.ts";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
+import { fauxAssistantMessage, fauxText } from "@earendil-works/pi-ai/providers/faux";
 import type { ConversationId } from "@earendil-works/pi-durable";
 import { Browsers } from "../src/server/browser.ts";
 import { findBrowser } from "../src/server/browser/discovery.ts";
@@ -138,7 +141,19 @@ before(async () => {
     }
 
     writeFileSync(join(work, "README.md"), "# Hello\n\nA file to read.\n");
-    app = await openApp(scriptedModel());
+    app = await openApp(
+        scriptedModel((context) => {
+            const text = lastText(context as never).text;
+
+            return fauxAssistantMessage([
+                fauxText(
+                    text === "stream-500"
+                        ? `StreamBegin. ${"Inspect the batch of records. ".repeat(3200)}`
+                        : `echo: ${text}`,
+                ),
+            ]);
+        }),
+    );
     server = createServer(
         createHandler({ app, listen: { host: "127.0.0.1", port: 0 }, restart: () => {} }),
     );
@@ -182,6 +197,26 @@ test("the served SVG icon decodes as an image", real, async () => {
     `);
 
     assert.ok(width > 0 && height > 0, "the icon has image dimensions");
+});
+
+test("Home keeps New in place while sessions arrive", real, async () => {
+    await fresh();
+    await page.setViewport(VIEWPORTS.desktop);
+    assert.ok(await page.waitFor({ selector: ".splash-recent" }));
+    const positions = await inPage<number[][]>(`
+        const { store } = await import("/store.js");
+        const { sessions } = store.state;
+        const at = async (rows, loaded) => {
+            store.set({ sessions: rows, sessionsLoaded: loaded });
+            await new Promise(requestAnimationFrame);
+            const bar = document.querySelector(".splash-actions");
+            return [bar.offsetLeft, bar.offsetTop];
+        };
+        return JSON.stringify([await at([], false), await at([], true), await at(sessions, true)]);
+    `);
+
+    assert.deepEqual(positions[0], positions[1]);
+    assert.deepEqual(positions[1], positions[2]);
 });
 
 test("a sheet enters once per opening, not on a new level or Back", real, async () => {
@@ -282,6 +317,416 @@ test("back closes the open file, then the Files tile, then leaves the session", 
     await reach({ path: "/" }, "back to the list");
 });
 
+test("Escape from a short file search returns to the same part of the tree", real, async () => {
+    const dir = mkdtempSync(join(work, "survey-"));
+
+    for (let i = 0; i < 48; i++) {
+        writeFileSync(join(dir, `station-${i}.ts`), "");
+    }
+
+    const id = await newSession(app, dir);
+    const last = '.ft-row[data-path$="/station-47.ts"]';
+    const offset = `return document.querySelector(".ft-tree").scrollTop`;
+
+    await fresh();
+    await tap(row(id));
+    await reach({ path: `/s/${id}` }, "the survey");
+    await openFiles();
+    assert.ok(await page.waitFor({ selector: last }));
+    await page.evaluate('document.querySelector(".ft-tree").scrollTop = 420');
+    assert.equal(await page.evaluate(offset), "420");
+    await page.type({ selector: ".ft-filter" }, "station-23");
+    assert.ok(await page.waitFor({ selector: ".ft-row.match" }));
+    assert.equal(await page.evaluate(offset), "0");
+    await page.press("Escape");
+    assert.ok(await page.waitFor({ selector: last }));
+    assert.equal(await page.evaluate(offset), "420");
+    await back();
+    await reach({ files: false, layers: 0 }, "back to the survey");
+});
+
+test("clearing a Changes filter restores the file and its reading offset", real, async () => {
+    const cwd = mkdtempSync(join(work, "review-"));
+
+    execFileSync("git", ["init", "-q"], { cwd });
+
+    for (const name of ["first", "second", "third"]) {
+        writeFileSync(join(cwd, `${name}.txt`), "Station notes\n".repeat(42));
+    }
+
+    const id = await newSession(app, cwd);
+    const second = '.dr-file[data-path="second.txt"]';
+    const read = `
+        const file = document.querySelector('${second}');
+        const box = file.closest('.files-body');
+    `;
+    const offset = `return Math.round(file.getBoundingClientRect().top - box.getBoundingClientRect().top)`;
+
+    await fresh();
+    await tap(row(id));
+    await reach({ path: `/s/${id}` }, "the review session");
+    await page.evaluate(`(await import("/files-panel.js")).setFilesOpen(true, "changes")`);
+    assert.ok(await page.waitFor({ selector: `${second} .dv-row` }));
+    const before = await page.evaluate(`
+        ${read}
+        file.scrollIntoView({ block: 'start', behavior: 'instant' });
+        box.scrollBy(0, 140);
+        await new Promise(requestAnimationFrame);
+        ${offset}
+    `);
+
+    assert.ok(Number(before) < 0, `start ${before}`);
+    await page.type({ selector: ".dr-filter" }, "absent");
+    assert.ok(await page.waitFor({ selector: ".dr [role=status]" }));
+    await page.press("Escape");
+    assert.ok(await page.waitFor({ selector: second }));
+    assert.equal(await page.evaluate(read + offset), before);
+    await back();
+    await reach({ files: false, layers: 0 }, "back to the session");
+});
+
+test("Changes keeps the reading line on wrap, split and rotation", real, async () => {
+    const cwd = mkdtempSync(join(work, "reflow-"));
+    const text = "Follow the path from the dry dock to the old ferry landing. ".repeat(3);
+
+    execFileSync("git", ["init", "-q"], { cwd });
+    writeFileSync(
+        join(cwd, "harbor.md"),
+        Array.from({ length: 100 }, (_, i) => `${i}. ${text}\n`).join(""),
+    );
+
+    const id = await newSession(app, cwd);
+    const read = `
+        const file = document.querySelector('.dr-file');
+        const box = file.closest('.files-body');
+        const line = file.querySelector('.dv-go[data-n="60"]');
+        const offset = () => Math.round(line.closest('tr').getBoundingClientRect().top -
+            box.getBoundingClientRect().top - file.querySelector('.dv-head').offsetHeight);
+        const settle = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    `;
+
+    const check = async () => {
+        const top = Number(await page.evaluate(`${read} await settle(); return offset()`));
+
+        assert.ok(Math.abs(top - 3) <= 2, `line 60 at ${top}`);
+    };
+
+    await fresh();
+    await goTo(id);
+    await reach({ path: `/s/${id}` }, "the review session");
+    await page.evaluate(`(await import("/files-panel.js")).setFilesOpen(true, "changes")`);
+    assert.ok(await page.waitFor({ selector: '.dr .dv-go[data-n="60"]' }));
+    await page.evaluate(`${read}
+        await document.fonts.ready;
+        await settle();
+        box.scrollTop += offset() - 3;
+        line.focus({ preventScroll: true });
+        await settle();
+    `);
+    await page.press("w");
+    await check();
+    await page.press("w");
+    await page.press("s");
+    assert.ok(await page.waitFor({ selector: ".dr .dv-table.split" }));
+    assert.equal(await page.evaluate("return document.activeElement.dataset.n"), "60");
+    await check();
+    await page.press("s");
+    await page.press("s");
+    await page.setViewport({ ...VIEWPORTS.mobile, width: 844, height: 390 });
+    await check();
+    await page.type({ selector: ".dr-filter" }, "absent");
+    assert.ok(await page.waitFor({ selector: ".dr [role=status]" }));
+    await page.setViewport(VIEWPORTS.mobile);
+    await page.press("Escape");
+    assert.ok(await page.waitFor({ selector: '.dr .dv-go[data-n="60"]' }));
+    await check();
+    await back();
+    await reach({ files: false, layers: 0 }, "back to the session");
+});
+
+test(
+    "500-file Changes paints diffs while streaming and restores deep filter offsets",
+    real,
+    async () => {
+        const cwd = mkdtempSync(join(work, "stream500-"));
+        const note = (tag: string) => `${tag}\n`.repeat(40);
+        const git = (...args: string[]) => execFileSync("git", args, { cwd });
+
+        git("init", "-q");
+        writeFileSync(join(cwd, "a-note.txt"), note("SEED_LINE"));
+        git("add", "a-note.txt");
+        git("-c", "user.name=T", "-c", "user.email=t@example.invalid", "commit", "-qm", "init");
+        writeFileSync(join(cwd, "a-note.txt"), note("LIVE_DIFF_V1"));
+
+        for (let i = 0; i < 500; i++) {
+            writeFileSync(join(cwd, `filler${String(i).padStart(3, "0")}.txt`), `Filler ${i}\n`);
+        }
+
+        const id = await newSession(app, cwd);
+
+        const bounded = <T>(label: string, script: string) => {
+            let timer: ReturnType<typeof setTimeout> | undefined;
+
+            return Promise.race([
+                inPage<T>(script),
+                new Promise<never>((_, rej) => {
+                    timer = setTimeout(() => rej(new Error(`stalled: ${label}`)), 4000);
+                }),
+            ]).finally(() => clearTimeout(timer));
+        };
+
+        const readState = (label: string) =>
+            bounded<{ diff: string; busy: boolean; text: string }>(
+                label,
+                `
+                const { store } = await import("/store.js");
+                return JSON.stringify({
+                    diff: document.querySelector('.dr-file[data-path="a-note.txt"] .dv-row.add')?.textContent ?? "",
+                    busy: store.state.view.live?.busy === true,
+                    text: document.querySelector(".transcript")?.innerText ?? "",
+                });
+            `,
+            );
+        const noteTop = (label: string) =>
+            bounded<number>(
+                label,
+                `
+                await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+                const el = document.querySelector('.dr-file[data-path="a-note.txt"]');
+                return JSON.stringify(Math.round(el.getBoundingClientRect().top - el.closest(".files-body").getBoundingClientRect().top));
+            `,
+            );
+
+        await fresh();
+        await goTo(id);
+        await reach({ path: `/s/${id}` }, "the 500-file session");
+        assert.ok(await page.waitFor({ selector: ".changes-button" }));
+
+        let closed = false;
+
+        try {
+            await app.commands.submit(id, owner(app), {
+                text: "stream-500",
+                requestId: crypto.randomUUID(),
+            });
+            await until(
+                async () => (await readState("stream")).text.includes("StreamBegin."),
+                "stream",
+                5000,
+            );
+            await tap(".changes-button");
+            let snap = { diff: "", busy: false, text: "" };
+
+            await until(
+                async () => (snap = await readState("live diff")).diff.includes("LIVE_DIFF_V1"),
+                "live diff",
+                5000,
+            );
+            assert.equal(snap.busy, true, "diff must paint before stream completes");
+            await until(
+                async () => (await readState("advances")).text.length > snap.text.length,
+                "advances",
+                4000,
+            );
+            await page.evaluate(`
+                const el = document.querySelector('.dr-file[data-path="a-note.txt"]');
+                el.scrollIntoView({ block: "start", behavior: "instant" });
+                el.closest(".files-body").scrollBy(0, 240);
+            `);
+            const beforeTop = await noteTop("before filter");
+
+            assert.ok(beforeTop < -180, `deep scroll ${beforeTop}`);
+            await page.type({ selector: ".dr-filter" }, "absent");
+            assert.ok(await page.waitFor({ selector: ".dr [role=status]" }));
+            await page.press("Escape");
+            assert.ok(await page.waitFor({ selector: '.dr-file[data-path="a-note.txt"]' }));
+            assert.ok(
+                Math.abs((await noteTop("after filter")) - beforeTop) <= 2,
+                "deep filter restore",
+            );
+            writeFileSync(join(cwd, "a-note.txt"), note("LIVE_DIFF_V2"));
+            await tap('.dr-actions [aria-label="Refresh"]');
+            await until(
+                async () => (await readState("refresh")).diff.includes("LIVE_DIFF_V2"),
+                "refresh",
+                5000,
+            );
+            await back();
+            await reach({ files: false, layers: 0 }, "back from 500-file Changes");
+            closed = true;
+        } finally {
+            await app.commands.abort(id, owner(app)).catch(() => undefined);
+
+            if (!closed) {
+                await page
+                    .evaluate(`(await import("/files-panel.js")).setFilesOpen(false)`)
+                    .catch(() => undefined);
+            }
+        }
+    },
+);
+
+test(
+    "Changes updates the wide tree when a viewed file changes or matches again",
+    real,
+    async (t) => {
+        const cwd = mkdtempSync(join(work, "viewed-tree-"));
+
+        const write = (name: string, edition: number) => {
+            const path = join(cwd, name);
+
+            writeFileSync(path, `edition ${edition} of note\n`);
+            utimesSync(path, 1_700_000_000, 1_700_000_000);
+        };
+
+        execFileSync("git", ["init", "-q"], { cwd });
+        write("apple.txt", 1);
+        write("berry.txt", 1);
+
+        const id = await newSession(app, cwd);
+
+        type FileState = {
+            seen: boolean;
+            tail: string;
+            checked: boolean;
+            stale: boolean;
+            folded: boolean;
+            text: string;
+        };
+
+        const flags = ({ seen, tail, checked, stale, folded }: FileState) => ({
+            seen,
+            tail,
+            checked,
+            stale,
+            folded,
+        });
+        const snapshot = () =>
+            inPage<{ summary: string; apple: FileState; berry: FileState }>(`
+                const read = (name) => {
+                    const card = document.querySelector(\`.dr-file[data-path="\${name}"]\`);
+                    const row = document.querySelector(\`.dr.wide .dr-row[title="\${name}"]\`);
+
+                    return {
+                        seen: row?.classList.contains("seen") ?? false,
+                        tail: row?.querySelector(".dr-tail")?.textContent ?? "",
+                        checked: card?.querySelector(".dv-viewed input")?.checked ?? false,
+                        stale: card?.querySelector(".dv-chip.warn") !== null,
+                        folded: card?.querySelector(".dv.folded") !== null,
+                        text: card?.querySelector(".dv-table")?.textContent ?? "",
+                    };
+                };
+
+                return JSON.stringify({
+                    summary: document.querySelector(".dr-viewed")?.textContent ?? "",
+                    apple: read("apple.txt"),
+                    berry: read("berry.txt"),
+                });
+            `);
+
+        await fresh();
+        await page.setViewport(VIEWPORTS.tablet);
+        await goTo(id);
+        await reach({ path: `/s/${id}` }, "the viewed-tree session");
+        let closed = false;
+
+        t.after(async () => {
+            if (!closed) {
+                await page
+                    .evaluate(`(await import("/files-panel.js")).setFilesOpen(false)`)
+                    .catch(() => undefined);
+            }
+        });
+        await page.evaluate(`(await import("/files-panel.js")).setFilesOpen(true, "changes")`);
+        assert.ok(await page.waitFor({ selector: '.dr.wide .dr-row[title="apple.txt"]' }));
+        assert.ok(await page.waitFor({ selector: '.dr-file[data-path="berry.txt"] .dv-row' }));
+
+        await tap('.dr-file[data-path="apple.txt"] .dv-viewed');
+        await tap('.dr-file[data-path="berry.txt"] .dv-viewed');
+        await until(
+            async () => (await snapshot()).summary === "2 of 2 viewed",
+            "both files marked viewed",
+        );
+
+        let state = await snapshot();
+
+        assert.equal(state.apple.seen, true);
+        assert.equal(state.berry.seen, true);
+
+        // Replace apple.txt with equal-size text and the same mtime, then Refresh (no new entry).
+        write("apple.txt", 2);
+        await tap('.dr-actions [aria-label="Refresh"]');
+        await until(
+            async () => (await snapshot()).apple.text.includes("edition 2"),
+            "apple.txt reloaded with edition 2",
+        );
+        state = await snapshot();
+        assert.equal(state.summary, "1 of 2 viewed");
+        assert.deepEqual(
+            flags(state.apple),
+            { seen: false, tail: "+1", checked: false, stale: true, folded: false },
+            "changed file clears its tree checkmark and reopens as changed",
+        );
+        assert.equal(state.berry.seen, true);
+
+        write("apple.txt", 1);
+        write("berry.txt", 2);
+        await tap('.dr-actions [aria-label="Refresh"]');
+        await until(async () => {
+            const next = await snapshot();
+
+            return next.berry.text.includes("edition 2") && next.apple.folded;
+        }, "swapped editions reloaded");
+        state = await snapshot();
+        assert.equal(state.summary, "1 of 2 viewed", "totals stay equal across the swap");
+        assert.deepEqual(
+            flags(state.apple),
+            { seen: true, tail: "", checked: true, stale: false, folded: true },
+            "reverted file regains its tree checkmark from the preserved mark",
+        );
+        assert.deepEqual(
+            flags(state.berry),
+            { seen: false, tail: "+1", checked: false, stale: true, folded: false },
+            "newly stale file clears its tree checkmark even when totals stay equal",
+        );
+
+        writeFileSync(join(cwd, "apple.txt"), "edition 1 of note\nsecond line\n");
+        await say(app, id, "automatic update");
+        await until(
+            async () => (await snapshot()).apple.text.includes("second line"),
+            "apple.txt reloaded automatically",
+        );
+        state = await snapshot();
+        assert.equal(state.summary, "0 of 2 viewed");
+        assert.deepEqual(
+            flags(state.apple),
+            { seen: false, tail: "+2", checked: false, stale: true, folded: false },
+            "automatic update clears the tree checkmark and shows the updated line count",
+        );
+        await back();
+        await reach({ files: false, layers: 0 }, "back from viewed-tree Changes");
+        closed = true;
+    },
+);
+
+function focusedField() {
+    return inPage(`
+        const box = document.activeElement;
+
+        return JSON.stringify([box.value, box.selectionStart, box.selectionEnd]);
+    `);
+}
+
+function waitPanePopin() {
+    return page.evaluate(`
+        await new Promise(requestAnimationFrame);
+        const pane = document.querySelector(".pane");
+        const popins = (pane?.getAnimations() ?? []).filter((each) => each.animationName === "popin");
+
+        await Promise.allSettled(popins.map((each) => each.finished));
+    `);
+}
+
 test("Alt+E sends typing to Go to file and returns to the selected draft", real, async () => {
     const id = await newSession(app);
     const draft = "Compare these steps";
@@ -291,6 +736,7 @@ test("Alt+E sends typing to Go to file and returns to the selected draft", real,
     await reach({ path: `/s/${id}` }, "the session");
     await page.setViewport(VIEWPORTS.desktop);
     assert.ok(await page.waitFor({ selector: ".composer textarea" }));
+    await waitPanePopin();
     await page.type({ selector: ".composer textarea" }, draft);
     await page.evaluate(`document.activeElement.setSelectionRange(8, 13)`);
     await page.press("Alt+E");
@@ -300,13 +746,194 @@ test("Alt+E sends typing to Go to file and returns to the selected draft", real,
     assert.ok(await page.waitFor({ selector: '.ft-row.match[title="README.md"]' }));
     await page.press("Alt+E");
     await reach({ files: false }, "back to the draft");
-    const restored = await inPage(`
-        const box = document.activeElement;
+    assert.deepEqual(await focusedField(), [draft, 8, 13]);
+});
 
-        return JSON.stringify([box.value, box.selectionStart, box.selectionEnd]);
+test(
+    "resizing Files keeps typing in its filter until Alt+E returns to the draft",
+    real,
+    async () => {
+        const id = await newSession(app);
+        const resize = (width: number) => page.setViewport({ ...VIEWPORTS.desktop, width });
+
+        await fresh();
+        await tap(row(id));
+        await resize(1099);
+        assert.ok(await page.waitFor({ selector: ".composer textarea" }));
+        await waitPanePopin();
+        await page.type({ selector: ".composer textarea" }, "Keep this draft");
+        await page.evaluate(`document.activeElement.setSelectionRange(5, 9)`);
+        await page.press("Alt+E");
+        await reach({ files: true, layers: 1 }, "Files over the draft");
+        await page.type(undefined, "fe", { append: true });
+        await page.press("ArrowLeft");
+        await resize(1100);
+        await reach({ files: true, layers: 0 }, "Files beside the draft");
+        await page.type(undefined, "i", { append: true });
+        assert.deepEqual(await focusedField(), ["fie", 2, 2]);
+        await resize(1099);
+        await reach({ files: true, layers: 1 }, "Files over the draft again");
+        await page.type(undefined, "l", { append: true });
+        assert.deepEqual(await focusedField(), ["file", 3, 3]);
+        await page.press("Alt+E");
+        await reach({ files: false, layers: 0 }, "the selected draft");
+        assert.deepEqual(await focusedField(), ["Keep this draft", 5, 9]);
+    },
+);
+
+test("a docked menu does not become a closing modal when Files replaces it", real, async () => {
+    await fresh();
+    await tap(row(first));
+    await reach({ path: `/s/${first}` }, "the session");
+    await page.setViewport({ ...VIEWPORTS.desktop, width: 1199 });
+    await tap('.topbar [aria-label="Menu"]');
+    const menu = '.sheet-host[data-navigation="beside"] .sheet[role="region"]';
+
+    assert.ok(
+        await page.waitFor({
+            selector: '.sheet-host[data-navigation="over"] .sheet[role="dialog"]',
+        }),
+    );
+    await page.setViewport({ ...VIEWPORTS.desktop, width: 1200 });
+    assert.ok(await page.waitFor({ selector: menu }));
+    const replaced = await inPage(`
+        document.querySelector('.sheet-host [data-place="files"]').click();
+        await new Promise(requestAnimationFrame);
+
+        return JSON.stringify(!!document.querySelector('.files-tile') && !document.querySelector('.sheet-host'));
     `);
 
-    assert.deepEqual(restored, [draft, 8, 13]);
+    assert.equal(replaced, true);
+    await page.evaluate(`(await import("/files-panel.js")).setFilesOpen(false)`);
+});
+
+test("a swipe reversed at lift leaves Files open", real, async () => {
+    await fresh();
+    await tap(row(first));
+    await reach({ path: `/s/${first}` }, "the session");
+    await openFiles();
+    await reach({ files: true, layers: 1 }, "the Files tile");
+    const state = await inPage(`
+        const target = document.querySelector(".files-tile");
+        const fire = (type, clientX) => {
+            const finger = new Touch({ target, identifier: 1, clientX, clientY: 310 });
+
+            target.dispatchEvent(new TouchEvent(type, {
+                bubbles: true,
+                changedTouches: [finger],
+                touches: type === "touchend" ? [] : [finger],
+            }));
+        };
+
+        fire("touchstart", 70);
+        fire("touchmove", 190);
+        const moved = target.style.translate !== "";
+
+        // The browser can send the last position only with touchend.
+        fire("touchend", 83);
+        await new Promise(requestAnimationFrame);
+
+        return JSON.stringify([moved, target.style.translate, target.isConnected && !target.inert]);
+    `);
+
+    assert.deepEqual(state, [true, "", true]);
+    await back();
+    await reach({ files: false, layers: 0 }, "the conversation");
+});
+
+test("the Files dock releases its space and reverses in place", real, async () => {
+    await fresh();
+    await tap(row(first));
+    await reach({ path: `/s/${first}` }, "the session");
+    await page.setViewport({ ...VIEWPORTS.desktop, width: 1100, height: 560 });
+    assert.ok(await page.waitFor({ selector: ".composer textarea" }));
+    const checks = await inPage(`
+        const { setFilesOpen } = await import("/files-panel.js");
+        const { setPrefs, prefs } = await import("/theme.js");
+        const { motion } = prefs();
+        const frame = () => new Promise(requestAnimationFrame);
+        const pane = document.querySelector(".pane");
+        const wide = pane.offsetWidth;
+
+        try {
+            setPrefs({ motion: "full" });
+            setFilesOpen(true, "files");
+            await frame();
+            await frame();
+            const dock = document.querySelector(".files-tile");
+            const tree = dock.querySelector(".ft-pane");
+            const width = dock.offsetWidth;
+            const fits = pane.offsetWidth >= 320 && dock.offsetLeft + width <= innerWidth;
+
+            setFilesOpen(false);
+            await frame();
+            const floats = dock.isConnected && dock.inert && dock.offsetWidth === width;
+            const released = pane.offsetWidth === wide;
+
+            setFilesOpen(true);
+            await frame();
+            const reversed = tree.isConnected && !dock.inert && pane.offsetWidth < wide;
+
+            setPrefs({ motion: "reduced" });
+            setFilesOpen(false);
+            await frame();
+
+            return JSON.stringify({ fits, floats, released, reversed, gone: !dock.isConnected });
+        } finally {
+            setFilesOpen(false);
+            setPrefs({ motion });
+        }
+    `);
+
+    assert.deepEqual(checks, {
+        fits: true,
+        floats: true,
+        released: true,
+        reversed: true,
+        gone: true,
+    });
+});
+
+test("Files keeps the reading line in a paragraph taller than the screen", real, async () => {
+    const id = await newSession(app);
+
+    await say(app, id, "Describe the coast.");
+    await fresh();
+    await page.setViewport({ ...VIEWPORTS.desktop, width: 1460, height: 760 });
+    await goTo(id);
+    assert.ok(await page.waitFor({ selector: ".reply .md p" }));
+    const positions = await inPage<number[]>(`
+        const { setFilesOpen } = await import("/files-panel.js");
+        const frame = () => new Promise(requestAnimationFrame);
+        const pane = document.querySelector(".scroller");
+        const paragraph = pane.querySelector(".reply .md p");
+        const text = "A headland of pale sandstone separates the beaches. ".repeat(120);
+        paragraph.textContent = text + text;
+        const word = document.createRange();
+        word.setStart(paragraph.firstChild, text.length);
+        word.collapse(true);
+        const line = () => Math.round(word.getBoundingClientRect().top - pane.getBoundingClientRect().top);
+        await document.fonts.ready;
+        await frame();
+        await frame();
+        pane.scrollTop += line() - 4;
+        await frame();
+        await frame();
+        const before = line();
+        setFilesOpen(true, "files");
+        await frame();
+        await frame();
+        const during = line();
+        setFilesOpen(false);
+        await frame();
+        await frame();
+        return JSON.stringify([before, during, line()]);
+    `);
+
+    assert.ok(
+        positions.every((y) => Math.abs(y - 4) <= 25),
+        positions.join(", "),
+    );
 });
 
 test("Mention returns from the file and tree to the visible draft", real, async () => {
@@ -651,6 +1278,46 @@ test("a session no longer shared is not kept, whatever the tab hears first", rea
         page = owners;
         app.config.removeUser(guest.user.id);
     }
+});
+
+test("finishing streamed Markdown keeps a selection across unchanged blocks", real, async () => {
+    await fresh();
+    await goTo(first);
+    const kept = await inPage<boolean[]>(`
+        const { h, render } = await import("preact");
+        const { Markdown } = await import("/ui.js");
+        const box = document.body.appendChild(document.createElement("div"));
+        const selection = getSelection();
+        const draw = (text, cache, conversationId = 1) =>
+            render(h(Markdown, { text, cache, conversationId }), box);
+        const text = "Take the **ridge**.\\n\\nUse the *boardwalk*.\\n\\nReturn by";
+        const results = [];
+        for (const backwards of [false, true]) {
+            draw(text, false);
+            const start = box.querySelector("strong").firstChild;
+            const end = box.querySelector("em").firstChild;
+            const [anchor, focus] = backwards ? [end, start] : [start, end];
+            selection.setBaseAndExtent(anchor, 1, focus, 3);
+            const selected = selection.toString();
+            draw(text + " noon.", true);
+            results.push(selected.length > 0 && selection.toString() === selected &&
+                selection.anchorNode === anchor && selection.focusNode === focus &&
+                box.textContent.includes("noon."));
+        }
+        draw("See [map][link].", false);
+        selection.selectAllChildren(box.querySelector("p"));
+        draw("See [map][link].\\n\\n[link]: https://example.org/", true);
+        results.push(box.querySelector("a")?.textContent === "map");
+        draw(text, false);
+        selection.selectAllChildren(box.querySelector("strong"));
+        draw(text, true, 2);
+        results.push(selection.isCollapsed && !box.querySelector(".md-part"));
+        render(null, box);
+        box.remove();
+        return JSON.stringify(results);
+    `);
+
+    assert.deepEqual(kept, [true, true, true, true]);
 });
 
 test("the sanitizer still takes out what is unsafe, every time", real, async () => {

@@ -44,6 +44,7 @@
 .cleanup-stays li {
     display: flex;
     align-items: baseline;
+    flex-shrink: 0;
     gap: 10px;
     min-height: 36px;
     padding: 8px 4px;
@@ -148,6 +149,14 @@
 
 .cleanup-pill.on {
     color: var(--accent);
+}
+
+.cleanup-pill.warn {
+    color: var(--warn);
+}
+
+.cleanup-pill.err {
+    color: var(--err);
 }
 
 .cleanup-inv-body {

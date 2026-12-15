@@ -28,6 +28,7 @@ import {
     transport,
     uid,
     workspaceOrder,
+    worktreeReleasedOf,
 } from "./store-state.js";
 import { api, changingAccount, stopRequests } from "./api-client.js";
 import { attempt, chatNotices, dismiss, holdNotice, notify } from "./notices.js";
@@ -154,6 +155,7 @@ export {
     uid,
     viewSynced,
     workspaceOrder,
+    worktreeReleasedOf,
 };
 
 // The modules above reach the connection through `transport`: they cannot import this module.
@@ -333,6 +335,12 @@ window.addEventListener("online", () => {
  * that. Undefined for a hello the server sends of itself, or after a stream reconnects by itself.
  */
 let helloAsked;
+/** Monotonic count of accepted server `hello` snapshots, incremented even when `keptServer` retains identity. */
+let helloSeq = 0;
+
+export function helloRevision() {
+    return helloSeq;
+}
 
 /** Who hears extensions' events: `extension-ui.js`, which imports this module and so cannot be imported here. */
 const extensionListeners = new Set();
@@ -362,6 +370,7 @@ const handlers = {
             return;
         }
 
+        helloSeq++;
         const state = store.state;
         // Only a new connection's first hello answers this tab's asking; any later one, the server sent of itself.
         const asked = helloAsked;
@@ -1327,6 +1336,7 @@ export async function start() {
             return;
         }
 
+        helloSeq++;
         store.set({
             me: hello.user,
             users: hello.users,

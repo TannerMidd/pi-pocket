@@ -17,6 +17,7 @@ import {
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import {
+    chmodSync,
     existsSync,
     lstatSync,
     mkdirSync,
@@ -24,7 +25,9 @@ import {
     readFileSync,
     realpathSync,
     rmSync,
+    statSync,
     symlinkSync,
+    utimesSync,
     writeFileSync,
 } from "node:fs";
 import { basename, join, sep } from "node:path";
@@ -43,6 +46,7 @@ import {
     type WorktreeDestProbe,
     worktreeReportFacts,
 } from "../src/server/worktrees.ts";
+import { canEnforcePosixPermissions, initWorktreeRepo } from "./worktree-helpers.ts";
 
 /** Asked to, the model writes a file in its folder. */
 const route: FauxResponseStep = (request) => {
@@ -2013,6 +2017,88 @@ test("worktree add runs one at a time per repository, and a branch git made befo
         await assert.rejects(createWorktree(repo, outDir, "dies"), /commondir/);
         assert.notEqual(branch, "");
         assert.equal(gitIn(repo, "branch", "--list", branch), "", "the branch it made went");
+    } finally {
+        setWorktreeGitForTest();
+    }
+});
+
+test("clean snapshot skips stash create without writing index (shifted mtime), while dirty, MM, and failed status still run or fail closed", async () => {
+    const clean = initWorktreeRepo(join(root, "snapshot-clean"), { "tracked.txt": "fixed\n" });
+    const outDir = join(root, "snapshot-clean-out");
+    const tracked = join(clean, "tracked.txt");
+    const indexPath = join(clean, ".git", "index");
+
+    let stashCreates = 0;
+    let failStatus = false;
+
+    setWorktreeGitForTest(async (cwd, args, options) => {
+        if (args[0] === "status" && failStatus) {
+            throw new GitError("simulated tracked status failure", 128);
+        }
+
+        if (args[0] === "stash" && args[1] === "create") {
+            stashCreates++;
+        }
+
+        return runGit(cwd, args, options);
+    });
+
+    try {
+        writeFileSync(join(clean, "new.txt"), "untracked\n");
+        const indexBefore = readFileSync(indexPath);
+        const shiftedSec = statSync(tracked).mtimeMs / 1000 - 1;
+
+        utimesSync(tracked, shiftedSec, shiftedSec);
+        const m1 = await createWorktree(clean, outDir, "shifted");
+
+        assert.equal(stashCreates, 0, "tracked-clean snapshot must skip git stash create");
+        assert.equal(
+            readFileSync(indexPath).equals(indexBefore),
+            true,
+            "tracked-clean preflight must not rewrite .git/index",
+        );
+        assert.equal(readFileSync(join(m1.worktree.path, "tracked.txt"), "utf8"), "fixed\n");
+        assert.equal(readFileSync(join(m1.worktree.path, "new.txt"), "utf8"), "untracked\n");
+        await discardWorktree(m1.worktree);
+
+        writeFileSync(tracked, "staged\n");
+        gitIn(clean, "add", "tracked.txt");
+        writeFileSync(tracked, "fixed\n");
+        const m2 = await createWorktree(clean, outDir, "mm");
+
+        assert.equal(
+            stashCreates,
+            1,
+            "MM staged reversal must not take the tracked-clean shortcut",
+        );
+        await discardWorktree(m2.worktree);
+        gitIn(clean, "reset", "-q", "HEAD", "--", "tracked.txt");
+
+        writeFileSync(tracked, "FIXED\n");
+        utimesSync(tracked, shiftedSec, shiftedSec);
+        const m3 = await createWorktree(clean, outDir, "dirty");
+
+        assert.equal(stashCreates, 2);
+        assert.equal(readFileSync(join(m3.worktree.path, "tracked.txt"), "utf8"), "FIXED\n");
+        await discardWorktree(m3.worktree);
+        writeFileSync(tracked, "fixed\n");
+
+        failStatus = true;
+        await assert.rejects(createWorktree(clean, outDir, "status-fail"), {
+            status: 500,
+            message: /simulated tracked status failure/,
+        });
+        failStatus = false;
+
+        if (canEnforcePosixPermissions()) {
+            chmodSync(tracked, 0o000);
+
+            try {
+                await assert.rejects(createWorktree(clean, outDir, "unreadable"), { status: 500 });
+            } finally {
+                chmodSync(tracked, 0o644);
+            }
+        }
     } finally {
         setWorktreeGitForTest();
     }

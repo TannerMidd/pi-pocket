@@ -158,6 +158,10 @@ test(
         rmSync(missingTree.path, { recursive: true, force: true });
         gitIn(repo, "branch", "pocket/ui-orphan-branch");
 
+        for (let i = 1; i <= 6; i++) {
+            gitIn(repo, "branch", `pocket/ui-retained-branch-${i}`);
+        }
+
         const orphanDir = join(app.managedStorage.root("worktrees"), "ui-orphan-folder");
 
         mkdirSync(orphanDir, { recursive: true });
@@ -268,6 +272,9 @@ test(
         );
         assert.equal(app.config.worktreeAutoCleanup.enabled, false);
 
+        await click('[data-section="retained-branches"] summary');
+        await waitForSelector('[data-section="retained-branches"][open] ul li');
+
         for (const [label, viewport] of [
             ["desktop 1280x800", { width: 1280, height: 800, scale: 1, mobile: false }],
             ["phone 390x844", { width: 390, height: 844, scale: 2, mobile: true }],
@@ -278,16 +285,28 @@ test(
                 docOverflow: number;
                 sheetOverflow: number;
                 minButtonHeight: number;
+                branches: Record<string, boolean>;
             }>(`
             const sheet = document.querySelector(".cleanup-sheet");
             const buttons = [...document.querySelectorAll(".cleanup-sheet .button")]
                 .map((b) => b.getBoundingClientRect().height)
                 .filter((h) => h > 0);
+            const ul = document.querySelector('[data-section="retained-branches"] ul');
+            const rows = [...(ul?.querySelectorAll("li") ?? [])].map((el) => {
+                const kids = [...el.children].map((c) => c.getBoundingClientRect());
+                return { h: el.getBoundingClientRect().height, sh: el.scrollHeight, top: Math.min(...kids.map((r) => r.top)), bot: Math.max(...kids.map((r) => r.bottom)) };
+            });
 
             return JSON.stringify({
                 docOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
                 sheetOverflow: sheet ? sheet.scrollWidth - sheet.clientWidth : 0,
                 minButtonHeight: buttons.length ? Math.min(...buttons) : 0,
+                branches: {
+                    enough: rows.length >= 8,
+                    scrollable: Boolean(ul && ul.scrollHeight > ul.clientHeight),
+                    intrinsic: rows.every((r) => r.sh - r.h <= 2),
+                    clear: rows.every((r, i) => !rows[i + 1] || r.bot <= rows[i + 1].top + 1),
+                },
             });
         `);
 
@@ -298,6 +317,11 @@ test(
             assert.ok(
                 metrics.sheetOverflow <= 1,
                 `${label}: cleanup sheet must not overflow horizontally (overflow=${metrics.sheetOverflow})`,
+            );
+            assert.deepEqual(
+                metrics.branches,
+                { enough: true, scrollable: true, intrinsic: true, clear: true },
+                `${label}: retained branch rows must keep intrinsic height, not overlap, and scroll`,
             );
 
             if (viewport.mobile) {

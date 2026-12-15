@@ -5,7 +5,16 @@ import { branchAvailable } from "./sheets/branch.js";
 import { memoryAvailable, remember } from "./sheets/memory.js";
 import { togglePeeks } from "./peeks.js";
 import { askPip, openPip, pipAvailable } from "./pip.js";
-import { actions, collab, navigate, notify, openSheet, scoped, store } from "./store.js";
+import {
+    actions,
+    collab,
+    navigate,
+    notify,
+    openSheet,
+    scoped,
+    store,
+    worktreeReleasedOf,
+} from "./store.js";
 import {
     BASE_LOOK,
     chooseLook,
@@ -33,7 +42,10 @@ const goalsAvailable = () =>
 export const triggersOn = () =>
     store.state.server?.extensions?.includes("pocket-triggers") === true;
 export const watchAvailable = () =>
-    isSession() && !store.state.view.conversation?.pip && triggersOn();
+    isSession() &&
+    !store.state.view.conversation?.pip &&
+    !worktreeReleasedOf(store.state.conversationId) &&
+    triggersOn();
 
 /** Watch this session's pull request (its branch's, or `pr`), and say what that means. */
 export async function watchPr(pr) {
@@ -175,6 +187,10 @@ async function setThinking(arg) {
 }
 
 async function newSession(arg) {
+    if (arg === "" && worktreeReleasedOf(store.state.conversationId)) {
+        return openSheet({ type: "cwd", mode: "new" });
+    }
+
     const cwd = arg === "" ? agent()?.cwd : pathFrom(arg);
     const created = await actions.createSession(cwd);
 

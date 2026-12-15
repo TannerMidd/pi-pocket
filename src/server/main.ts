@@ -2,7 +2,7 @@
 /**
  * Pi Pocket server. Run it through `bin/pi-pocket.js`, which restarts it when the app asks to (exit code 75).
  *
- *   node bin/pi-pocket.js [--host 127.0.0.1] [--port 8787 | --socket PATH] [--cwd DIR] [--data DIR] [--rotate-token]
+ *   node bin/pi-pocket.js [--host 127.0.0.1] [--port 8787 | --socket PATH] [--cwd DIR] [--data DIR] [--worktrees DIR] [--rotate-token]
  *
  * Under the launcher (PI_POCKET_LAUNCHER=1 with an IPC channel) the server reports `ready` instead of printing its
  * sign-in links, and takes `access` messages that say how other devices reach it (a tunnel's public URL).
@@ -36,12 +36,14 @@ const CONFIG_ERROR_CODE = 78;
 const launcher = process.env.PI_POCKET_LAUNCHER === "1" && typeof process.send === "function";
 
 function parseArgs(argv: string[]) {
+    const envWorktrees = process.env.PI_POCKET_WORKTREES_DIR?.trim();
     const options = {
         host: process.env.PI_POCKET_HOST ?? "127.0.0.1",
         port: Number(process.env.PI_POCKET_PORT ?? 8787),
         socket: process.env.PI_POCKET_SOCKET as string | undefined,
         cwd: process.cwd(),
         data: dataDir(),
+        worktreesDir: envWorktrees ? resolve(envWorktrees) : undefined,
         rotateToken: false,
         keepAliveSeconds: Number(process.env.PI_POCKET_KEEPALIVE_SECONDS?.trim() || 5),
     };
@@ -72,11 +74,19 @@ function parseArgs(argv: string[]) {
             options.cwd = resolve(value());
         } else if (arg === "--data") {
             options.data = resolve(value());
+        } else if (arg === "--worktrees") {
+            const dir = value().trim();
+
+            if (dir === "") {
+                throw new Error("--worktrees needs a folder path");
+            }
+
+            options.worktreesDir = resolve(dir);
         } else if (arg === "--rotate-token") {
             options.rotateToken = true;
         } else if (arg === "--help" || arg === "-h") {
             console.log(
-                "pi-pocket [--host 127.0.0.1] [--port 8787 | --socket PATH] [--cwd DIR] [--data DIR] [--rotate-token]",
+                "pi-pocket [--host 127.0.0.1] [--port 8787 | --socket PATH] [--cwd DIR] [--data DIR] [--worktrees DIR] [--rotate-token]",
             );
             process.exit(0);
         } else {
@@ -266,6 +276,7 @@ const [{ PocketApp: App }, { createHandler: makeHandler }] = await Promise.all([
 const opened = await App.open({
     dataDir: options.data,
     defaultCwd: options.cwd,
+    ...(options.worktreesDir === undefined ? {} : { worktreesDir: options.worktreesDir }),
     supervised: process.env.PI_POCKET_SUPERVISED === "1",
     rotateOwnerToken: options.rotateToken,
     // For updates of Pi Pocket itself, which restart the server once the new version is in place.

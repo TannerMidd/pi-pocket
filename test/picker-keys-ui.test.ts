@@ -65,8 +65,101 @@ test("Find and Model expose the visible arrow choice without moving focus", real
         `);
 
         assert.equal(visible, "true");
+        const jumpedMatch = await page.evaluate(
+            `return document.querySelector(".find-result.on")?.id ?? ""`,
+        );
+
+        await page.press("Enter");
+        await ready(`!document.querySelector(".find-input")`);
+        await page.evaluate(`(await import("/store.js")).openSheet({ type: "find" })`);
+        await ready(`document.activeElement.matches(".find-input")`);
+        const restored = await page.evaluate(`
+            const input = document.querySelector(".find-input");
+            const active = document.querySelector(".find-result.on");
+            const clears = document.querySelectorAll('.sheet[data-sheet="find"] button[aria-label="Clear search"]');
+            const steps = document.querySelectorAll(".find-step");
+
+            return JSON.stringify({
+                query: input?.value ?? "",
+                activeId: active?.id ?? "",
+                clears: clears.length,
+                steps: steps.length,
+            });
+        `);
+
+        assert.deepEqual(JSON.parse(restored), {
+            query: "match",
+            activeId: jumpedMatch,
+            clears: 1,
+            steps: 0,
+        });
+        await page.evaluate(`document.querySelector(".find-clear")?.click()`);
+        await ready(
+            `document.querySelector(".find-input")?.value === "" && document.activeElement.matches(".find-input")`,
+        );
         await page.press("Escape");
         await ready(`!document.querySelector(".find-input")`);
+
+        await page.evaluate(`(await import("/theme.js")).setPrefs({ motion: "reduced" })`);
+        await page.evaluate(
+            `(await import("/store.js")).openSheet({ type: "find", query: "match" })`,
+        );
+        await ready(
+            `document.activeElement.matches(".find-input") && document.querySelectorAll(".find-result").length >= 2`,
+        );
+        await page.press("Enter");
+        await ready(`!document.querySelector(".find-input") && !!document.querySelector(".flash")`);
+        const reducedCue = JSON.parse(
+            await page.evaluate(`
+                const el = document.querySelector(".flash");
+                const cs = getComputedStyle(el);
+
+                return JSON.stringify({
+                    id: el.id,
+                    bg: cs.backgroundColor,
+                    outline: cs.outlineStyle,
+                    timing: cs.animationTimingFunction,
+                });
+            `),
+        );
+
+        assert.notEqual(reducedCue.bg, "rgba(0, 0, 0, 0)");
+        assert.equal(reducedCue.outline, "solid");
+        assert.ok(reducedCue.timing.startsWith("steps(1"));
+
+        await page.evaluate(
+            `(await import("/store.js")).openSheet({ type: "find", query: "match" })`,
+        );
+        await ready(
+            `document.activeElement.matches(".find-input") && document.querySelectorAll(".find-result").length >= 2`,
+        );
+        const beforeStep = await page.evaluate(
+            `return document.querySelector(".find-result.on")?.id ?? ""`,
+        );
+
+        await page.press("ArrowDown");
+        await ready(
+            `document.querySelector(".find-result.on")?.id !== ${JSON.stringify(beforeStep)}`,
+        );
+        await page.press("Enter");
+        await ready(
+            `!document.querySelector(".find-input") && document.querySelector(".flash")?.id !== ${JSON.stringify(reducedCue.id)}`,
+        );
+        assert.equal(
+            await page.evaluate(`return String(document.querySelectorAll(".flash").length)`),
+            "1",
+        );
+        await until(
+            async () =>
+                (await page.evaluate(`
+                    const el = document.querySelector(".flash");
+                    const cs = el ? getComputedStyle(el) : null;
+
+                    return String(cs?.backgroundColor === "rgba(0, 0, 0, 0)" && cs?.outlineStyle === "none");
+                `)) === "true",
+            "reduced-motion flash clears with no residue",
+        );
+        await page.evaluate(`(await import("/theme.js")).setPrefs({ motion: "full" })`);
 
         for (const query of ["", "faux"]) {
             await page.evaluate(`

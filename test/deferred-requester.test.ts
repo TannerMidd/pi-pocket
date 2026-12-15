@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import { ScheduleDoc } from "../src/server/docs.ts";
+import { ScheduleDoc, SessionsDoc } from "../src/server/docs.ts";
 import createSubagents from "../src/server/extensions/subagents.ts";
 import { Schedules } from "../src/server/schedules.ts";
 import { Shell } from "../src/server/shell.ts";
@@ -82,9 +82,12 @@ for (const who of ["allowed", "revoked before commit", "missing"] as const) {
         let allowed = true;
         const service = new Schedules({
             config: { userById: () => person },
+            rootOf: (id: unknown) => id,
             steeringUser: (_id: unknown, by: string | undefined) =>
                 allowed && by === person.id ? person : undefined,
             sessionMeta: () => ({}),
+            releasedWorktreeMessage: () => undefined,
+            sessionCleanup: { autoWorktreeCleanup: { cancelCompletionRelease: () => {} } },
             spend: { heldBack: () => undefined },
             // No Stop under way: the gate lets the message in (`RunQueue.gate`).
             commands: { gate: async () => {} },
@@ -111,7 +114,12 @@ for (const who of ["allowed", "revoked before commit", "missing"] as const) {
                 allowed = who !== "revoked before commit";
 
                 return run({
-                    doc: (doc: unknown) => (doc === ScheduleDoc ? { items } : { messages: [] }),
+                    doc: (doc: unknown) =>
+                        doc === ScheduleDoc
+                            ? { items }
+                            : doc === SessionsDoc
+                              ? { items: {} }
+                              : { messages: [] },
                 });
             },
         };

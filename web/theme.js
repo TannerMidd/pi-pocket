@@ -36,7 +36,7 @@ export function textSizeOf(value) {
     return Math.min(MAX_TEXT, Math.max(MIN_TEXT, Math.round(size / STEP_TEXT) * STEP_TEXT));
 }
 
-export const SIDEBAR_WIDTH = 432;
+const SIDEBAR_WIDTH = 376;
 
 const DEFAULTS = {
     /**
@@ -67,8 +67,6 @@ const DEFAULTS = {
     width: "comfortable",
     /** The sidebar on wide screens: "open", or "rail" (icons and numbered sessions only). */
     sidebar: "open",
-    /** A labeled rail and a readable session list. A saved width still wins. */
-    sidebarWidth: SIDEBAR_WIDTH,
     /**
      * How sessions are switched: false for the sidebar's list; true for tabs, a strip of the numbered sessions above the
      * conversation (`session-tabs.js`), which Appearance pairs with the folded sidebar.
@@ -146,13 +144,10 @@ const lightQuery = matchMedia("(prefers-color-scheme: light)");
 
 /** Set once this browser's saved look has the sidebar's width for the rail beside the list. */
 const RAIL_KEY = "pocket.railBeside";
-/** Set once this browser's saved look has the soft tiles' text size and sidebar. */
+/** Version 1 moved to soft tiles, 2 retired the Places width, 3 saves only explicit resizes. */
 const SOFT_KEY = "pocket.softTiles";
 
-/**
- * What this browser saved. The sidebar's usual width was 300 before the rail went beside the list, then 324, and is
- * was 312 with soft tiles. The text size was the whole app's, 12 to 16; it is now the conversation's, a step larger.
- */
+/** What this browser saved. Earlier versions stored the default width even without a resize. */
 function savedPrefs() {
     const saved = readJson(KEY, {});
 
@@ -162,25 +157,39 @@ function savedPrefs() {
         localStorage.setItem(KEY, JSON.stringify(saved));
     }
 
-    if (localStorage.getItem(SOFT_KEY) !== null) {
+    const version = localStorage.getItem(SOFT_KEY);
+
+    if (version === "3") {
         return saved;
     }
 
-    // Either usual width, the one from before the rail went beside the list too.
-    const usual =
-        saved.sidebarWidth === 324 ||
-        (saved.sidebarWidth === 300 && !localStorage.getItem(RAIL_KEY));
-    const next = {
-        ...saved,
-        ...(usual && { sidebarWidth: DEFAULTS.sidebarWidth }),
-        ...(typeof saved.text === "number" && { text: saved.text + 1 }),
-    };
+    if (version === null) {
+        if (
+            saved.sidebarWidth === 324 ||
+            (saved.sidebarWidth === 300 && !localStorage.getItem(RAIL_KEY))
+        ) {
+            delete saved.sidebarWidth;
+        }
 
-    localStorage.setItem(RAIL_KEY, "1");
-    localStorage.setItem(SOFT_KEY, "1");
-    localStorage.setItem(KEY, JSON.stringify(next));
+        if (typeof saved.text === "number") {
+            saved.text += 1;
+        }
 
-    return next;
+        localStorage.setItem(RAIL_KEY, "1");
+    }
+
+    // A width that was the default in a different version is a deliberate choice here.
+    if (
+        (version === "1" && saved.sidebarWidth === 432) ||
+        (version === "2" && saved.sidebarWidth === 344)
+    ) {
+        delete saved.sidebarWidth;
+    }
+
+    localStorage.setItem(KEY, JSON.stringify(saved));
+    localStorage.setItem(SOFT_KEY, "3");
+
+    return saved;
 }
 
 /**
@@ -223,6 +232,7 @@ function inForce() {
 
     return {
         ...own,
+        sidebarWidth: own.sidebarWidth ?? SIDEBAR_WIDTH,
         ...(fallback && !chosen.look ? { look: fallback.look } : {}),
         // Colors nobody chose are the owner's default, or else the app's: what this browser saved before it chose none
         // (the desktop's colors, once the default) does not stand.

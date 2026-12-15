@@ -6,6 +6,7 @@ import { folderColor } from "./avatar.js";
 import { finishedUnseen } from "./seen.js";
 import { isUnread, navigate, openId, store, workspaceOrder } from "./store.js";
 import { TAB_MAX, tabSessions, tabState } from "./tab-order.js";
+import { motionLevel } from "./theme.js";
 import { drawnFor, html } from "./ui.js";
 
 const STATE_WORDS = {
@@ -22,12 +23,17 @@ function Tabs() {
     const order = workspaceOrder();
     const tabs = tabSessions(order, conversationId, TAB_MAX, store.state.sessions);
     const strip = useRef(null);
+    const previous = useRef(conversationId);
 
-    // A strip that scrolls (a phone, many tabs) keeps the open one in view.
     useEffect(() => {
-        strip.current
-            ?.querySelector('[aria-current="page"]')
-            ?.scrollIntoView({ inline: "center", block: "nearest" });
+        const smooth = previous.current !== conversationId && motionLevel() !== "reduced";
+
+        previous.current = conversationId;
+        strip.current?.querySelector('[aria-current="page"]')?.scrollIntoView({
+            inline: "center",
+            block: "nearest",
+            behavior: smooth ? "smooth" : "instant",
+        });
         edges();
     }, [conversationId, tabs.length > 0]);
 
@@ -51,7 +57,20 @@ function Tabs() {
     };
 
     useEffect(() => {
-        const resized = new ResizeObserver(edges);
+        const resized = new ResizeObserver(() => {
+            const box = strip.current;
+
+            // Opening a dock can put the selected tab outside a previously full-width strip.
+            if (box && box.scrollWidth > box.clientWidth) {
+                box.querySelector('[aria-current="page"]')?.scrollIntoView({
+                    inline: "nearest",
+                    block: "nearest",
+                    behavior: "instant",
+                });
+            }
+
+            edges();
+        });
 
         resized.observe(strip.current);
 

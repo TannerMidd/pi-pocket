@@ -15,9 +15,11 @@ import {
     openSheet,
     scoped,
     store,
+    worktreeReleasedOf,
 } from "../store.js";
 import { sessionStarted } from "../extension-ui.js";
 import { APPLE, html, Icon, Sheet, shortPath } from "../ui.js";
+import { useWorktreePreview, WorktreePreview } from "../worktree-preview.js";
 import { crumbsOf, joined, nameOf, notThere, typedPath } from "./paths.js";
 import { piSessionsAvailable } from "./pi-sessions.js";
 
@@ -91,15 +93,18 @@ function LineInput({ value, placeholder, label, onSubmit, onCancel, class: class
 }
 
 export function CwdSheet({ mode, fromList = false }) {
-    const { view, server, folderFavorites: favorites } = store.state;
+    const { view, server, me, folderFavorites: favorites, conversationId } = store.state;
     const changing = mode === "change";
+    const owner = me?.role === "owner";
+    const worktreesEnabled = server?.worktreesEnabled !== false;
     const [alwaysDefault, setAlwaysDefault] = useState(
         () => localStorage.getItem(ALWAYS_DEFAULT_KEY) === "1",
     );
-    // Where it opens: default workspace if pinned, else the folder of the session you are in (Issue #96).
+    // Where it opens: default workspace if pinned (or if the open session's worktree was released), else the folder of
+    // the session you are in (Issue #96).
     const initial =
-        !changing && alwaysDefault && server?.defaultCwd
-            ? server.defaultCwd
+        worktreeReleasedOf(conversationId) || (!changing && alwaysDefault && server?.defaultCwd)
+            ? (server?.defaultCwd ?? "~")
             : (view.agent?.cwd ?? server?.defaultCwd ?? "~");
     const [listing, setListing] = useState(null);
     const [failed, setFailed] = useState(null);
@@ -123,11 +128,24 @@ export function CwdSheet({ mode, fromList = false }) {
     const asked = useRef(0);
     // Letters typed in the list jump to the folder they start; they add up for a moment.
     const typed = useRef({ text: "", at: 0 });
+    // Event-time snapshot so keyboard shortcuts and Open never read stale opt-in or target state.
+    const live = useRef(null);
     const home = listing?.home ?? server?.home;
     const folder = listing?.path ?? null;
     const dirs = listing?.dirs ?? [];
     const target = selected ?? folder;
     const here = changing && target !== null && target === view.agent?.cwd;
+    const previewEndpoint =
+        !changing && worktree && target !== null
+            ? `worktree-preview?cwd=${encodeURIComponent(target)}`
+            : null;
+    const worktreePreview = useWorktreePreview({
+        enabled: !changing && worktree,
+        endpoint: previewEndpoint,
+        worktreesEnabled,
+        debounceMs: 120,
+    });
+    const worktreeBlocked = !changing && worktree && !worktreePreview.ready;
 
     /** Show a folder; `select`, a folder in it to select (the one stepped up from, with a mouse). */
     const load = (path, { showHidden = hidden, select = null } = {}) => {
@@ -139,9 +157,17 @@ export function CwdSheet({ mode, fromList = false }) {
                     return;
                 }
 
+                const nextSelected = touch ? null : select;
+                const nextTarget = nextSelected ?? result.path;
+
+                if (live.current && nextTarget !== live.current.target) {
+                    live.current.target = nextTarget;
+                    live.current.ready = false;
+                }
+
                 setListing(result);
                 setFailed(null);
-                setSelected(touch ? null : select);
+                setSelected(nextSelected);
                 setMissing(null);
                 setEditing(null);
                 setNaming(false);
@@ -212,9 +238,40 @@ export function CwdSheet({ mode, fromList = false }) {
         }
     };
 
+    const selectFolder = (next) => {
+        const nextTarget = next ?? folder;
+
+        if (live.current && nextTarget !== live.current.target) {
+            live.current.target = nextTarget;
+            live.current.ready = false;
+        }
+
+        setSelected(next);
+    };
+
+    const toggleWorktree = (checked) => {
+        if (live.current) {
+            live.current.worktree = checked;
+
+            if (checked) {
+                live.current.ready = false;
+            }
+        }
+
+        setWorktree(checked);
+    };
+
     /** Start the session in the folder Open names (or a favorite's), or move this one there. */
-    const use = async (path = target) => {
-        if (path === null || starting.current || (changing && path === view.agent?.cwd)) {
+    const use = async (path) => {
+        const current = live.current;
+        const chosen = path === undefined ? current.target : path;
+
+        if (
+            chosen === null ||
+            starting.current ||
+            (changing && chosen === store.state.view.agent?.cwd) ||
+            (!changing && current.worktree && (!current.ready || chosen !== current.target))
+        ) {
             return;
         }
 
@@ -223,10 +280,12 @@ export function CwdSheet({ mode, fromList = false }) {
 
         try {
             if (changing) {
-                await actions.configure({ cwd: path });
+                await actions.configure({ cwd: chosen });
                 closeSheet();
             } else {
-                const created = await actions.createSession(path, { worktree });
+                const created = await actions.createSession(chosen, {
+                    worktree: current.worktree,
+                });
 
                 navigate(created.id);
 
@@ -241,6 +300,15 @@ export function CwdSheet({ mode, fromList = false }) {
             starting.current = false;
             setBusy(false);
         }
+    };
+
+    live.current = {
+        favorites,
+        worktree,
+        target,
+        ready: worktreePreview.ready,
+        load,
+        use,
     };
 
     const mayStar = canSteer() && !scoped();
@@ -268,16 +336,17 @@ export function CwdSheet({ mode, fromList = false }) {
 
     // Ctrl/⌘+1…9 starts a session in a favorite, while this is the New session picker on top. Caught before the
     // app's own keys; Alt+1…9 (sessions) has Alt, so it never gets here.
-    useEffect(() => {
+    useLayoutEffect(() => {
         if (changing) {
             return;
         }
 
         const shortcut = (event) => {
+            const current = live.current;
             const sheet = store.state.sheet;
             const mod = APPLE ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
             const digit = /^Digit([1-9])$/.exec(event.code);
-            const favorite = digit && favorites[Number(digit[1]) - 1];
+            const favorite = digit && current.favorites[Number(digit[1]) - 1];
 
             if (
                 !mod ||
@@ -296,14 +365,22 @@ export function CwdSheet({ mode, fromList = false }) {
             event.stopImmediatePropagation();
 
             if (!event.repeat) {
-                use(favorite);
+                if (current.worktree) {
+                    if (favorite !== current.target) {
+                        current.load(favorite);
+                    } else if (current.ready) {
+                        current.use(favorite);
+                    }
+                } else {
+                    current.use(favorite);
+                }
             }
         };
 
         addEventListener("keydown", shortcut, true);
 
         return () => removeEventListener("keydown", shortcut, true);
-    }, [changing, favorites, worktree]);
+    }, [changing]);
 
     const toggleHidden = () => {
         const next = !hidden;
@@ -354,10 +431,10 @@ export function CwdSheet({ mode, fromList = false }) {
                           Math.min(dirs.length - 1, at + (event.key === "ArrowDown" ? 1 : -1)),
                       );
 
-            setSelected(dirs[next]?.path ?? null);
+            selectFolder(dirs[next]?.path ?? null);
         } else if (event.key === "Home" || event.key === "End") {
             event.preventDefault();
-            setSelected(dirs[event.key === "Home" ? 0 : dirs.length - 1]?.path ?? null);
+            selectFolder(dirs[event.key === "Home" ? 0 : dirs.length - 1]?.path ?? null);
         } else if (event.key === "Enter") {
             event.preventDefault();
 
@@ -384,13 +461,22 @@ export function CwdSheet({ mode, fromList = false }) {
             typed.current = { text, at: now };
 
             if (found) {
-                setSelected(found.path);
+                selectFolder(found.path);
             }
         }
     };
 
     const crumbs = folder === null ? [] : crumbsOf(folder, home);
-    const recent = (listing?.recent ?? []).filter((path) => !favorites.includes(path));
+    const liveCwds = new Set();
+    const releasedCwds = new Set();
+
+    for (const session of store.state.sessions) {
+        (worktreeReleasedOf(session) ? releasedCwds : liveCwds).add(session.cwd);
+    }
+
+    const recent = (listing?.recent ?? []).filter(
+        (path) => !favorites.includes(path) && (!releasedCwds.has(path) || liveCwds.has(path)),
+    );
     const favoriteLabels = recentLabels(favorites, home);
     const labels = recentLabels(recent, home);
     const drives = listing?.drives ?? [];
@@ -634,7 +720,7 @@ export function CwdSheet({ mode, fromList = false }) {
                             }
 
                             // The list keeps the keys: a click gives the row the focus, which the list's keys ignore.
-                            setSelected(dir.path);
+                            selectFolder(dir.path);
                             list.current?.focus({ preventScroll: true });
                         }}
                         onDblClick=${() => !touch && load(dir.path)}
@@ -650,7 +736,7 @@ export function CwdSheet({ mode, fromList = false }) {
         <div class="fp-foot">
             <div class="fp-target" title=${target ? shortPath(target, home) : ""}>
                 <span class="muted">Folder:</span>
-                <span class="mono">${target ? shortPath(target, home) : "…"}</span>
+                <span class="mono"><bdi>${target ? shortPath(target, home) : "…"}</bdi></span>
                 ${
                     mayStar &&
                     target !== null &&
@@ -667,19 +753,37 @@ export function CwdSheet({ mode, fromList = false }) {
                     </button>`
                 }
             </div>
+            ${
+                !changing &&
+                html`<${WorktreePreview}
+                    active=${worktree}
+                    state=${worktreePreview}
+                    owner=${owner}
+                    compact=${true}
+                />`
+            }
             <div class="fp-options">
                 ${
                     !changing &&
                     html`<label
-                        class="check"
-                        title="The session gets a branch of its own, apart from this folder"
+                        class=${`check${!worktreesEnabled && !worktree ? " disabled" : ""}`}
+                        title=${
+                            !worktreesEnabled && !worktree
+                                ? "New worktrees are turned off by the owner"
+                                : "The session gets a branch of its own, apart from this folder"
+                        }
                     >
                         <input
                             type="checkbox"
                             checked=${worktree}
-                            onChange=${(event) => setWorktree(event.currentTarget.checked)}
+                            disabled=${!worktreesEnabled && !worktree}
+                            onChange=${(event) => toggleWorktree(event.currentTarget.checked)}
                         />
-                        Own git worktree
+                        Own git worktree${
+                            !worktreesEnabled && !worktree
+                                ? html` <span class="muted small">(turned off)</span>`
+                                : ""
+                        }
                     </label>`
                 }
                 <label class="check">
@@ -692,7 +796,7 @@ export function CwdSheet({ mode, fromList = false }) {
                     type="button"
                     class="button primary"
                     title=${touch ? undefined : "Ctrl+Enter"}
-                    disabled=${target === null || busy || here}
+                    disabled=${target === null || busy || here || worktreeBlocked}
                     onClick=${() => use()}
                 >
                     ${here ? "Already here" : changing ? "Move here" : "Open"}

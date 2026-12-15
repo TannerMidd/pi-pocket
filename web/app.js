@@ -1,6 +1,13 @@
 // Pi Pocket web app. No build step: edit a file under web/ and every open browser reloads.
 import { render } from "preact";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
+import {
+    useEffect,
+    useImperativeHandle,
+    useLayoutEffect,
+    useMemo,
+    useRef,
+    useState,
+} from "preact/hooks";
 import {
     AssistantHost,
     assistantEnabled,
@@ -59,7 +66,7 @@ import "./rich.js";
 import { takeShare } from "./share.js";
 import { QuoteReplyButton } from "./quote-reply.js";
 import { PinnedRailShortcuts } from "./rail-pins.js";
-import { isRailNavigation, Sheets, SidebarNavigation } from "./sheets.js";
+import { isRailNavigation, sheetScrimState, Sheets, SidebarNavigation } from "./sheets.js";
 import { defineItem, slotItems } from "./slots.js";
 import { branchAvailable, headLabel } from "./sheets/branch.js";
 import { nameOf } from "./sheets/paths.js";
@@ -87,8 +94,9 @@ import {
     toggleNavigation,
     viewSynced,
     workspaceOrder,
+    worktreeReleasedOf,
 } from "./store.js";
-import { prefs, setPrefs, startTheme, thinkingName, toggleThinking } from "./theme.js";
+import { motionLevel, prefs, setPrefs, startTheme, thinkingName, toggleThinking } from "./theme.js";
 import { Transcript } from "./transcript.js";
 import { useOpeningAsk } from "./transcript-approvals.js";
 import {
@@ -129,6 +137,7 @@ function ChangesButton() {
         aria-label=${`Changes: ${counted}${lines ? `, ${added} lines added and ${removed} removed` : ""}`}
         onClick=${() => setFilesOpen(true, "changes")}
     >
+        <span class="changes-dot" aria-hidden="true"></span>
         ${added > 0 && html`<span class="added">+${added}</span>`}
         ${removed > 0 && html`<span class="removed">−${removed}</span>`}
         <span class=${lines ? "changes-files" : ""}>
@@ -250,14 +259,20 @@ defineItem("topbar", {
         </button>`,
 });
 
-function Topbar() {
+function Topbar({ jumpSlot }) {
+    const [jump, setJump] = useState(null);
+
+    useImperativeHandle(jumpSlot, () => setJump, []);
+
     const { view, server, me, sessions, conversationId, fromIndex } = store.state;
     const conversation = view.conversation;
     const cwd = view.agent?.cwd ?? conversation?.cwd;
     const sandboxMatch = String(cwd ?? "").match(/^gondolin:\/\/([^/]+)(?:\/(.*))?$/);
     const folder = sandboxMatch ? `sandbox · ${sandboxMatch[1]}` : cwd && nameOf(cwd, server?.home);
-    const source = me?.role === "owner" && conversation?.worktree?.source;
-    const branch = headLabel(view.branch) || conversation?.worktree?.branch;
+    const releasedWorktree = worktreeReleasedOf(conversationId);
+    const activeWorktree = releasedWorktree ? null : conversation?.worktree;
+    const source = me?.role === "owner" && activeWorktree?.source;
+    const branch = headLabel(view.branch) || activeWorktree?.branch;
     // The top bar draws with each update of the conversation, as an answer streams: the session list is looked
     // through again only when it changes.
     const { listed, waiting, forYou } = useMemo(() => {
@@ -357,7 +372,7 @@ function Topbar() {
                                     </span>`)
                           }
                           ${
-                              conversation?.worktree &&
+                              activeWorktree &&
                               html`<button
                                   class="title-worktree"
                                   title=${
@@ -376,6 +391,7 @@ function Topbar() {
                 }
             </span>
         </div>
+        ${jump}
         ${slotItems("topbar").map(({ node }) => node)}
     </header>`;
 }
@@ -385,7 +401,17 @@ const NOTICE_SIGNS = {
     warning: { word: "Warning", path: "M12 4l9 16H3zM12 10v4M12 17v.01" },
 };
 
-function Notice({ notice, leaving, queued, visible, more, hold }) {
+function Notice({
+    notice,
+    leaving,
+    replacing = false,
+    promoted = false,
+    below = false,
+    queued,
+    visible,
+    more,
+    hold,
+}) {
     const ref = useRef(null);
     const [pointed, setPointed] = useState(false);
     const [focused, setFocused] = useState(false);
@@ -413,19 +439,22 @@ function Notice({ notice, leaving, queued, visible, more, hold }) {
     }, [visible, queued, held, leaving]);
 
     useDragToClose(ref, {
-        dir: "up",
+        dir: below ? "down" : "up",
         onClose: () => dismiss(notice.id),
-        enabled: BOTTOM_SHEETS.matches,
+        enabled: true,
         // It fades as it goes, not the stack behind it.
         scrim: ref,
     });
 
     return html`<button
         ref=${ref}
-        class=${`notice ${notice.level} ${notice.action ? "acts" : ""} ${held ? "held" : ""} ${leaving ? "leaving" : ""}`}
+        class=${`notice ${notice.level} ${notice.action ? "acts" : ""} ${held ? "held" : ""} ${leaving ? "leaving" : ""} ${replacing ? "replacing" : ""}`}
         data-part="notice"
+        data-promoted=${promoted ? "true" : undefined}
         hidden=${queued}
         disabled=${leaving}
+        inert=${leaving || undefined}
+        aria-hidden=${leaving ? "true" : undefined}
         style=${`--life:${notice.life}ms`}
         onPointerEnter=${() => setPointed(true)}
         onPointerLeave=${() => setPointed(false)}
@@ -433,6 +462,10 @@ function Notice({ notice, leaving, queued, visible, more, hold }) {
         onFocus=${() => setFocused(true)}
         onBlur=${() => setFocused(false)}
         onClick=${() => {
+            if (leaving) {
+                return;
+            }
+
             dismiss(notice.id);
             notice.action?.();
         }}
@@ -460,12 +493,58 @@ function Notices() {
     const ref = useRef(null);
     const [held, hold] = useState(null);
     const [shown, show] = useState(null);
+    const [below, setBelow] = useState(false);
     // An Undo comes first, but never replace a button under a pointer or keyboard focus.
     const next = notices.includes(held)
         ? held
         : (notices.find((notice) => notice.label) ?? notices[0]);
     const [front, leaving] = usePresence(next ?? null, 160);
     const visible = shown === front;
+    const prevFront = useRef(front);
+    const swap = useRef(null);
+    const swapTimer = useRef(0);
+    const [, setSwapTick] = useState(0);
+    const reduced = motionLevel() === "reduced";
+
+    // A swipe must keep moving the same notice node while the next notice takes its place.
+    const prev = prevFront.current;
+
+    if (reduced) {
+        swap.current = null;
+    } else if (
+        prev &&
+        front &&
+        !leaving &&
+        prev.id !== front.id &&
+        !notices.some((each) => each.id === prev.id)
+    ) {
+        swap.current = { leaving: prev, promotedId: front.id };
+    } else if (
+        swap.current &&
+        (!front || leaving || notices.some((each) => each.id === swap.current.leaving.id))
+    ) {
+        swap.current = null;
+    }
+
+    prevFront.current = leaving ? null : front;
+    const activeSwap = swap.current;
+    const swapId = activeSwap?.leaving.id ?? null;
+
+    useEffect(() => {
+        clearTimeout(swapTimer.current);
+        swapTimer.current = 0;
+
+        if (swapId === null) {
+            return;
+        }
+
+        swapTimer.current = setTimeout(() => {
+            swapTimer.current = 0;
+            swap.current = null;
+            setSwapTick((n) => n + 1);
+        }, 160);
+    }, [swapId]);
+    useEffect(() => () => clearTimeout(swapTimer.current), []);
 
     useLayoutEffect(() => {
         const row = ref.current;
@@ -489,8 +568,10 @@ function Notices() {
 
             // offsetTop is where the sheet will rest, even while it is sliding in.
             const above = (modal?.offsetTop ?? 0) + top;
+            const isBelow = Boolean(modal && above < row.offsetHeight + 8);
 
-            row.toggleAttribute("data-below", Boolean(modal && above < row.offsetHeight + 8));
+            row.toggleAttribute("data-below", isBelow);
+            setBelow(isBelow);
 
             const box = row.getBoundingClientRect();
             const clear = !modal || box.bottom <= above || box.top >= above + modal.offsetHeight;
@@ -525,33 +606,44 @@ function Notices() {
         return null;
     }
 
+    const stacked = !leaving && notices.length > 1;
+    const items = [
+        ...(activeSwap ? [{ notice: activeSwap.leaving, replacing: true }] : []),
+        ...(leaving ? [front] : notices).map((notice) => ({ notice, replacing: false })),
+    ];
+
     return html`<div
         ref=${ref}
         class="notices"
         data-waiting=${!visible || undefined}
+        data-stacked=${stacked || undefined}
         data-part="notices"
         role="status"
         aria-live="polite"
     >
-        ${(leaving ? [front] : notices).map(
-            (notice) =>
+        ${items.map(
+            ({ notice, replacing }) =>
                 html`<${Notice}
                     key=${notice.id}
                     notice=${notice}
                     hold=${hold}
-                    more=${notices.length - 1}
-                    queued=${notice !== front}
+                    more=${replacing ? notices.length : notices.length - 1}
+                    below=${below}
+                    promoted=${!replacing && activeSwap?.promotedId === notice.id}
+                    queued=${!replacing && notice !== front}
                     visible=${visible}
-                    leaving=${leaving}
+                    leaving=${replacing || leaving}
+                    replacing=${replacing}
                 />`,
         )}
+        ${stacked && html`<span class="notice-stack" aria-hidden="true"></span>`}
     </div>`;
 }
 
-/** The launcher, kept on screen a moment after it closes so it can fade out. */
-function LauncherHost() {
+function LauncherHost({ sideOccupied, sidebarOpen }) {
     const [opening, setOpening] = useState({ n: 0, returnTo: document.activeElement });
     const wasOpen = useRef(Boolean(store.state.launcher));
+    const lastOver = useRef(null);
 
     // Observe logical openings before batched renders: even a close/reopen in one task gets a fresh launcher.
     // Issue #62, reported by @arunsathiya: a retained, inert launcher must not reopen without its input focused.
@@ -565,10 +657,11 @@ function LauncherHost() {
 
                     setOpening((previous) => ({
                         n: previous.n + 1,
-                        returnTo:
-                            target === document.body || target?.closest(".launcher-overlay")
-                                ? previous.returnTo
-                                : target,
+                        returnTo: target?.closest(".launcher-overlay")
+                            ? previous.returnTo
+                            : target && target !== document.body
+                              ? target
+                              : null,
                     }));
                 }
 
@@ -577,12 +670,28 @@ function LauncherHost() {
         [],
     );
 
-    const [open, leaving] = usePresence(store.state.launcher ? opening : null, 150);
+    const isOpen = Boolean(store.state.launcher);
+    const surface = sheetScrimState(store.state.sheet, { sideOccupied, sidebarOpen });
+    const liveOver = surface === "modal" ? "sheet" : surface === "pop" ? "pop" : null;
 
-    useBack(Boolean(store.state.launcher), () => store.set({ launcher: false }));
+    if (isOpen) {
+        lastOver.current = liveOver;
+    }
+
+    // Drop the launcher immediately on a scrim handoff so both cards never appear together.
+    const handoffToSheet = !isOpen && surface === "modal" && lastOver.current !== "sheet";
+    const [open, leaving] = usePresence(isOpen ? opening : null, handoffToSheet ? 0 : 150);
+    const over = isOpen ? liveOver : lastOver.current;
+
+    useBack(isOpen, () => store.set({ launcher: false }));
 
     return open
-        ? html`<${Launcher} key=${open.n} leaving=${leaving} returnTo=${open.returnTo} />`
+        ? html`<${Launcher}
+              key=${open.n}
+              leaving=${leaving}
+              returnTo=${open.returnTo}
+              over=${over}
+          />`
         : null;
 }
 
@@ -600,53 +709,86 @@ function PeopleHost({ shown, replaced }) {
     return html`<${PeoplePanel} leaving=${leaving} />`;
 }
 
-/**
- * The Browser panel or the Files tile. Where it covers the conversation it is a screen pushed over it, kept a moment
- * after it closes so it can slide away; beside the conversation it goes at once.
- */
-function PanelHost({ shown, panel }) {
-    const [kept, leaving] = usePresence(shown || null, 240);
-    const covering = shown && !panelsBeside();
+const PANELS = { files: FilesPanel, browser: BrowserPanel, extension: ExtensionPanel };
+const activePanel = ".layout > :is(.files-tile, .browser, .ext-panel):not(.leaving)";
 
-    // Over the conversation, keys go to the panel (a dialog then, with Tab kept in it), unless something in it already
-    // took them; when it goes, they go back to what had them before, unless something else took them meanwhile.
+function PanelHost({ shown }) {
+    const [kept, leaving] = usePresence(shown, 240);
+    const docked = panelsBeside() ? shown : null;
+    const covering = docked ? null : shown;
+
+    // The dock can be dragged, clamped by the conversation, or moved by a theme. Remember its actual
+    // edges, not its preferred width. An exit floats there, so the transcript reflows only once.
     useLayoutEffect(() => {
-        if (!covering) {
-            return undefined;
+        const box = docked && document.querySelector(activePanel);
+
+        if (!box) {
+            return;
         }
 
-        const opener = document.activeElement;
-        const box = document.querySelector(
-            ".layout > :is(.files-tile, .browser, .ext-panel):not(.leaving)",
-        );
+        let inset;
+        const observer = new ResizeObserver(() => {
+            const { offsetLeft: x, offsetTop: y, offsetWidth: w, offsetHeight: h } = box;
 
-        if (box && !box.contains(opener)) {
-            box.focus({ preventScroll: true });
-        }
+            inset = `${y}px ${innerWidth - x - w}px ${innerHeight - y - h}px ${x}px`;
+        });
+
+        observer.observe(box);
+        observer.observe(box.parentElement);
 
         return () => {
-            const active = document.activeElement;
+            observer.disconnect();
 
-            // Not into a text field on touch screens, where its keyboard would pop up.
-            if (
-                (active === null || active === document.body || box?.contains(active)) &&
-                opener?.isConnected &&
-                !box?.contains(opener) &&
-                !(
-                    matchMedia("(pointer: coarse)").matches &&
-                    opener.matches("input, textarea, [contenteditable]")
-                )
-            ) {
-                opener.focus({ preventScroll: true });
+            if (inset && box.classList.contains("leaving")) {
+                box.style.setProperty("--dock-inset", inset);
             }
         };
+    }, [docked]);
+
+    // Docking is not dismissal. Keep the keys in a focused panel control until the panel closes.
+    const returnTo = useRef(null);
+
+    const restore = () => {
+        if (!returnTo.current) {
+            return;
+        }
+
+        const { box, opener } = returnTo.current;
+        const active = document.activeElement;
+
+        returnTo.current = null;
+
+        if (
+            (!active || active === document.body || box.contains(active)) &&
+            opener?.isConnected &&
+            !(
+                matchMedia("(pointer: coarse)").matches &&
+                opener.matches("input, textarea, [contenteditable]")
+            )
+        ) {
+            opener.focus({ preventScroll: true });
+        }
+    };
+
+    useLayoutEffect(() => restore, [shown]);
+    useLayoutEffect(() => {
+        const opener = document.activeElement;
+        const box = covering && document.querySelector(activePanel);
+
+        if (box && !box.contains(opener)) {
+            returnTo.current = { box, opener };
+            box.focus({ preventScroll: true });
+        } else if (!covering && returnTo.current?.box === opener) {
+            // Only the dialog itself took focus, not a control in it.
+            restore();
+        }
     }, [covering]);
 
-    if (kept === null || (leaving && panelsBeside())) {
+    if (kept === null) {
         return null;
     }
 
-    return html`<${panel} leaving=${leaving} />`;
+    return html`<${PANELS[kept]} leaving=${leaving} />`;
 }
 
 // `/s/abc`: neither a session (`/s/12`) nor the index (`/s/index/…`).
@@ -661,9 +803,17 @@ function NotFound() {
     </main>`;
 }
 
+// Keep one list behind the folding edge. A reversal reveals the same rows and search field.
+function SidebarList({ folded, canFind }) {
+    const [shown, leaving] = usePresence(folded ? null : true, 240);
+
+    return shown && html`<${SessionList} inert=${leaving} canFind=${canFind} />`;
+}
+
 function App() {
     const state = store.state;
     const boardOver = useRef(null);
+    const jumpSlot = useRef(null);
     const openingAsk = useOpeningAsk();
     const ready = state.view.conversation != null;
 
@@ -698,6 +848,7 @@ function App() {
     // The sidebar and the splash show only on wide screens (style.css): narrower, they are not drawn at all. A phone
     // drew the sidebar's session list beside its own, hidden, on each change and each Back.
     const sidebar = WIDE.matches;
+    const mobileRail = !sidebar;
     const sidebarNav = sidebar && !rail && isRailNavigation(state.sheet);
     // The subagents board, or an extension's page, takes the conversation's place, and the panels beside it give it
     // their room.
@@ -715,9 +866,10 @@ function App() {
     // The column takes the place beside the conversation when Browser and People leave it free; otherwise a strip,
     // which only shows when there are tiles.
     const peekColumn = peeking && PEEK_WIDE.matches && !browsing && !filing && !paneling && !people;
+    const panel = browsing ? "browser" : filing ? "files" : paneling ? "extension" : null;
 
     return html`<div
-        class=${`layout ${inConversation || placed ? "" : "home"} ${browsing ? "browsing" : ""} ${filing ? "filing" : ""} ${paneling ? "paneling" : ""}`}
+        class=${`layout ${inConversation || placed ? "" : "home"} ${browsing ? "browsing" : ""} ${filing ? "filing" : ""} ${paneling ? "paneling" : ""} ${mobileRail ? "has-mobile-rail" : ""}`}
         data-part="app"
     >
         <aside class="sidebar window" data-part="sidebar">
@@ -726,12 +878,12 @@ function App() {
                 html`<div class="sidebar-clip">
                         <${RailNav} folded=${rail} />
                         ${
-                            !rail &&
-                            (sidebarNav
+                            sidebarNav
                                 ? html`<${SidebarNavigation} />`
-                                : html`<${SessionList}
+                                : html`<${SidebarList}
+                                      folded=${rail}
                                       canFind=${!placed && !state.missing && Boolean(state.view.conversation)}
-                                  />`)
+                                  />`
                         }
                     </div>
                     ${!rail && html`<${ResizeHandle} />`}`
@@ -752,7 +904,7 @@ function App() {
                             />`
                           : inConversation
                             ? html`${prefs().sessionTabs && html`<${SessionTabs} />`}
-                    <${Topbar} />
+                    <${Topbar} jumpSlot=${jumpSlot} />
                     <${Notices} />
                     <${LinkedSessions} />
                     ${
@@ -761,7 +913,7 @@ function App() {
                         !peekColumn &&
                         html`<${PeekStrip} tiles=${tiles} />`
                     }
-                    <${Transcript} key=${state.conversationId} />
+                    <${Transcript} key=${state.conversationId} jumpSlot=${jumpSlot} />
                     ${
                         state.view.conversation &&
                         !state.missing &&
@@ -794,25 +946,21 @@ function App() {
             html`<${PeekHost}
                 shown=${peekColumn}
                 tiles=${tiles}
-                replaced=${browsing || filing || paneling || people}
+                replaced=${panel || people || placed || !PEEK_WIDE.matches}
             />`
         }
-        <${PanelHost}
-            key=${`browser:${state.conversationId}`}
-            shown=${browsing}
-            panel=${BrowserPanel}
-        />
-        <${PanelHost} key=${`files:${state.conversationId}`} shown=${filing} panel=${FilesPanel} />
-        <${PanelHost}
-            key=${`ext:${state.conversationId}`}
-            shown=${paneling}
-            panel=${ExtensionPanel}
-        />
+        ${
+            !placed &&
+            !people &&
+            !peekColumn &&
+            !state.missing &&
+            html`<${PanelHost} key=${state.conversationId} shown=${panel} />`
+        }
         ${
             inConversation &&
-            html`<${PeopleHost} shown=${people} replaced=${browsing || filing || paneling} />`
+            html`<${PeopleHost} shown=${people} replaced=${panel || peekColumn || placed || !panelsBeside()} />`
         }
-        ${!sidebar && html`<${RailNav} mobile=${true} />`}
+        ${mobileRail && html`<${RailNav} mobile=${true} />`}
         <${Drawer} />
         <${PipHost} />
         <${Sheets}
@@ -820,7 +968,10 @@ function App() {
             sidebarOpen=${sidebar && !rail}
         />
         <${QuoteReplyButton} />
-        <${LauncherHost} />
+        <${LauncherHost}
+            sideOccupied=${browsing || filing || paneling || people || peekColumn || state.pipOpen}
+            sidebarOpen=${sidebar && !rail}
+        />
     </div>
     <${AssistantHost} />`;
 }
@@ -1304,26 +1455,98 @@ startSwipes((where) => {
         up: () => openSheet({ type: "places" }),
     };
 });
+
+function viewOnlyChanged(before, after) {
+    if (before === after || before.view === after.view) {
+        return false;
+    }
+
+    for (const key in after) {
+        if (key !== "view" && !Object.is(before[key], after[key])) {
+            return false;
+        }
+    }
+
+    for (const key in before) {
+        if (!(key in after)) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+// Coalesce view-only paints into a macrotask while streaming in Changes so buffered SSE deltas
+// yield to input, paint, and diff fetches without altering store updates or event ordering.
+function canCoalesceStreamPaint(before, after) {
+    return (
+        viewOnlyChanged(before, after) &&
+        filesShown(after) &&
+        after.filesTab === "changes" &&
+        !after.board &&
+        after.page === null &&
+        !after.family &&
+        after.conversationId !== null &&
+        before.view.conversation?.id === after.conversationId &&
+        after.view.conversation?.id === after.conversationId &&
+        before.view.live?.busy === true &&
+        after.view.live?.busy === true &&
+        before.view.entries === after.view.entries &&
+        before.view.order === after.view.order &&
+        before.view.branch === after.view.branch &&
+        before.view.agent?.cwd === after.view.agent?.cwd &&
+        (before.view.approvals?.length ?? 0) === 0 &&
+        (after.view.approvals?.length ?? 0) === 0
+    );
+}
+
 const root = document.getElementById("app");
 let queued = false;
+let delayed = 0;
+let lastState = store.state;
 let chatLaunch = null;
+
+const draw = () => {
+    queued = false;
+
+    if (delayed !== 0) {
+        clearTimeout(delayed);
+        delayed = 0;
+    }
+
+    render(html`<${App} />`, root);
+};
 
 startKeyboardViewport(root);
 
-store.subscribe(() => {
+store.subscribe((state) => {
+    const previous = lastState;
+
+    lastState = state;
+
     if (queued) {
         return;
     }
 
+    if (canCoalesceStreamPaint(previous, state)) {
+        if (delayed === 0) {
+            delayed = setTimeout(draw, 0);
+        }
+
+        return;
+    }
+
+    if (delayed !== 0) {
+        clearTimeout(delayed);
+        delayed = 0;
+    }
+
     queued = true;
-    queueMicrotask(() => {
-        queued = false;
-        render(html`<${App} />`, root);
-    });
+    queueMicrotask(draw);
 });
 render(html`<${App} />`, root);
 // Back or forward between two addresses with no session changes nothing in the store.
-addEventListener("popstate", () => queueMicrotask(() => render(html`<${App} />`, root)));
+addEventListener("popstate", () => queueMicrotask(draw));
 
 // Wait for the server's view, after the initial panel layout. A cached conversation can appear first:
 // do not put the caret in Pi's box, or take it back from someone who already chose another destination.

@@ -93,6 +93,15 @@ test("linked sessions are the default for handed-off work, subagents only for re
     );
     assert.match(text!, /If unsure, start a linked session\./);
     assert.match(text!, /brief it fully \(goal, paths, what is known, limits, the checks to run\)/);
+    assert.match(
+        text!,
+        /use team accept \(keeps it visible; releases its clean worktree after inactivity\)/,
+    );
+    assert.match(text!, /team read history=true/);
+    assert.doesNotMatch(
+        text!,
+        /After accepting a worktree worker's result with no follow-up, use team archive\./,
+    );
 });
 
 test("a worker gets the worker's part: no lead part, no hand-off guide, no models", async () => {

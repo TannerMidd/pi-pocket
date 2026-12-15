@@ -28,6 +28,7 @@ import {
     scoped,
     setUnread,
     store,
+    worktreeReleasedOf,
 } from "../store.js";
 import { defineItem, slotItems } from "../slots.js";
 import { moduleDictationAvailable } from "../voice.js";
@@ -532,28 +533,46 @@ function overview(places) {
     ];
 }
 
+function worktreesHint(server) {
+    if (server?.worktreesEnabled === false) {
+        return "off";
+    }
+
+    if (server?.worktreeCleanupOnComplete === false) {
+        return "on · worker cleanup off";
+    }
+
+    return typeof server?.worktreeCleanupDelayHours === "number"
+        ? `on · ${server.worktreeCleanupDelayHours}h`
+        : "on";
+}
+
 function workspaceGroups() {
-    const { server, view } = store.state;
+    const { server, view, conversationId } = store.state;
     const { conversation, session, steer, driving } = sessionAccess();
     const { turns } = view;
+    const releasedWorktree = worktreeReleasedOf(conversationId);
 
     return [
         menuGroup("Workspace", [
-            conversation?.worktree && steer
+            !releasedWorktree && conversation?.worktree && steer
                 ? item(
                       "Worktree",
                       () => openSheet({ type: "worktree" }),
                       conversation.worktree.branch,
                   )
-                : conversation &&
-                  steer &&
-                  driving &&
-                  !scoped() &&
-                  item(
-                      "Working directory",
-                      () => openSheet({ type: "cwd", mode: "change" }),
-                      shortPath(view.agent?.cwd, server?.home),
-                  ),
+                : releasedWorktree && steer
+                  ? item("Worktree", () => openSheet({ type: "worktree" }), "released")
+                  : conversation &&
+                    steer &&
+                    driving &&
+                    !scoped() &&
+                    !releasedWorktree &&
+                    item(
+                        "Working directory",
+                        () => openSheet({ type: "cwd", mode: "change" }),
+                        shortPath(view.agent?.cwd, server?.home),
+                    ),
             conversation &&
                 trustAvailable() &&
                 item("Project trust", () => openSheet({ type: "trust" }), trustHint()),
@@ -911,6 +930,8 @@ function settings() {
                 : item("Sign in another device", () => openSheet({ type: "invite" })),
             item("Spend", () => openSheet({ type: "spend" }), owner ? "" : "yours"),
             owner && item("Providers", () => openSheet({ type: "providers" })),
+            owner &&
+                item("Worktrees", () => openSheet({ type: "worktree" }), worktreesHint(server)),
             item("Pocket Models", () => openSheet({ type: "models" }), "local models"),
             modelRefreshAvailable() &&
                 item(

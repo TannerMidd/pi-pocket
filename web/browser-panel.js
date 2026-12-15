@@ -15,7 +15,7 @@ import {
     toggleBrowser,
 } from "./browser.js";
 import { api, attempt, canSteer, notify, panelsBeside, store } from "./store.js";
-import { APPLE, dragWidth, html, Icon, Spinner } from "./ui.js";
+import { APPLE, dragWidth, html, Icon, Spinner, usePresence } from "./ui.js";
 import { VIEWPORT_SIZES } from "./viewport-sizes.js";
 
 const WIDTH_KEY = "pocket.browserWidth";
@@ -474,6 +474,13 @@ function Screen({ frame, interactive, send }) {
     />`;
 }
 
+const dismissOnEscape = (close) => (event) => {
+    if (event.key === "Escape" && !event.isComposing && !event.defaultPrevented) {
+        event.preventDefault();
+        close();
+    }
+};
+
 /**
  * Text for the page on touch screens, whose keyboards only open for a text field of the app's own. It stays in the page
  * while hidden: iOS opens the keyboard only for a field focused during the tap that shows it.
@@ -493,6 +500,7 @@ function TypeBar({ send, onClose, input, shown }) {
     return html`<form
         class=${`browser-type ${shown ? "" : "hidden"}`}
         aria-hidden=${shown ? "false" : "true"}
+        onKeyDown=${dismissOnEscape(onClose)}
         onSubmit=${submit}
     >
         <input
@@ -546,8 +554,9 @@ function TypeBar({ send, onClose, input, shown }) {
 }
 
 /** The page's console: logs, errors, failed loads, and dialogs, with a line where each page began. */
-function ConsolePane({ conversationId, logs, steer, onClose }) {
-    const [entries, setEntries] = useState(null);
+function ConsolePane({ conversationId, logs, steer, onClose, leaving }) {
+    const [entries, setEntries] = useState();
+    const following = useRef(true);
     const list = useRef(null);
     const pending = useRef(null);
     const mounted = useRef(true);
@@ -570,22 +579,33 @@ function ConsolePane({ conversationId, logs, steer, onClose }) {
                 pending.current = null;
                 api(`c/${conversationId}/browser/console`).then(
                     (data) => mounted.current && setEntries(data.entries),
-                    () => mounted.current && setEntries([]),
+                    () => mounted.current && setEntries(null),
                 );
             },
-            entries === null ? 0 : 400,
+            entries === undefined ? 0 : 400,
         );
     }, [conversationId, logs]);
     useEffect(() => {
         const element = list.current;
 
-        if (element) {
+        if (element && following.current) {
             element.scrollTop = element.scrollHeight;
         }
     }, [entries]);
     const source = (text) => text?.replace(/^https?:\/\/[^/]+/, "");
+    const status =
+        entries === undefined
+            ? "Loading…"
+            : entries === null
+              ? "Could not read the console."
+              : "No console output yet.";
 
-    return html`<section class="browser-console" aria-label="Console">
+    return html`<section
+        class=${`browser-console ${leaving ? "closing" : ""}`}
+        inert=${leaving}
+        aria-label="Console"
+        onKeyDown=${dismissOnEscape(onClose)}
+    >
         <header>
             <strong>Console</strong>
             <span class="muted small">
@@ -602,27 +622,31 @@ function ConsolePane({ conversationId, logs, steer, onClose }) {
                 <${Icon} name="close" size=${14} />
             </button>
         </header>
-        <div class="browser-console-lines mono" ref=${list}>
+        <div
+            class="browser-console-lines mono"
+            ref=${list}
+            onScroll=${({ currentTarget: box }) => {
+                following.current = box.scrollHeight - box.clientHeight - box.scrollTop < 12;
+            }}
+        >
             ${
-                entries === null
-                    ? html`<div class="muted small">Loading…</div>`
-                    : entries.length === 0
-                      ? html`<div class="muted small">No console output yet.</div>`
-                      : entries.map((entry) =>
-                            entry.level === "nav"
-                                ? html`<div key=${entry.seq} class="console-nav">
+                !entries?.length
+                    ? html`<div class="muted small" role="status">${status}</div>`
+                    : entries.map((entry) =>
+                          entry.level === "nav"
+                              ? html`<div key=${entry.seq} class="console-nav">
                                     ${displayUrl(entry.text) || entry.text}
                                 </div>`
-                                : html`<div key=${entry.seq} class=${`console-line ${entry.level}`}>
+                              : html`<div key=${entry.seq} class=${`console-line ${entry.level}`}>
                                     <span class="console-text">${entry.text}</span>
                                     ${
                                         entry.source &&
-                                        html`<span class="console-source">
-                                            ${source(entry.source)}
+                                        html`<span class="console-source" title=${entry.source}>
+                                            <bdi>${source(entry.source)}</bdi>
                                         </span>`
                                     }
                                 </div>`,
-                        )
+                      )
             }
         </div>
     </section>`;
@@ -644,11 +668,23 @@ function StartScreen({ steer }) {
         );
     }, []);
 
+    const enterAddress = (event) => {
+        const panel = event.currentTarget.closest(".browser");
+
+        panel.querySelector(".browser-address input").focus();
+    };
+
     return html`<div class="browser-start">
-        <h2>Browser</h2>
-        <p>
-            ${steer ? "Enter an address above or ask Pi to open a page." : "Nothing open yet. Someone who can steer can open a page."}
-        </p>
+        ${
+            steer
+                ? html`<button type="button" class="panel-prompt" onClick=${enterAddress}>
+                      <${Icon} name="globe" size=${20} />
+                      <span><strong>Open a page</strong>Enter an address or ask Pi to browse</span>
+                      <${Icon} name="chevron" size=${16} />
+                  </button>`
+                : html`<h2>Browser</h2>
+                      <p>Nothing open yet. Someone who can steer can open a page.</p>`
+        }
         ${owner && servers === null && html`<${Spinner} label="Looking for servers" />`}
         ${
             servers?.length > 0 &&
@@ -731,6 +767,9 @@ export function BrowserPanel({ leaving = false }) {
     const [address, setAddress] = useState(null);
     const [showConsole, setShowConsole] = useState(false);
     const [typing, setTyping] = useState(false);
+    const [consoleVisible, consoleClosing] = usePresence(showConsole || null, 220);
+    const consoleButton = useRef(null);
+    const typeButton = useRef(null);
     const [problem, setProblem] = useState(null);
     const [tries, setTries] = useState(0);
     const opened = useRef(0);
@@ -741,8 +780,22 @@ export function BrowserPanel({ leaving = false }) {
     const fittedHere = useRef(null);
     const beside = panelsBeside();
 
-    // Over the conversation, back closes the panel.
-    useBack(!beside && !leaving, () => setBrowserOpen(false));
+    const closeConsole = () => {
+        setShowConsole(false);
+        consoleButton.current?.focus({ preventScroll: true });
+    };
+
+    const closeType = () => {
+        setTyping(false);
+        typeButton.current?.focus({ preventScroll: true });
+    };
+
+    const touch = matchMedia("(pointer: coarse)").matches;
+    const covering = !beside && !leaving;
+
+    useBack(covering, () => setBrowserOpen(false));
+    useBack(covering && showConsole, closeConsole);
+    useBack(covering && typing && touch && steer && open, closeType);
 
     if (open) {
         wasOpen.current = true;
@@ -868,7 +921,6 @@ export function BrowserPanel({ leaving = false }) {
     }, [fitted, conversationId]);
 
     const blank = open && (state.url === "" || state.url === "about:blank");
-    const touch = matchMedia("(pointer: coarse)").matches;
     const why = problem ?? state?.problem;
 
     let stage;
@@ -986,7 +1038,7 @@ export function BrowserPanel({ leaving = false }) {
                 <input
                     aria-label="Address"
                     value=${address ?? displayUrl(state?.url)}
-                    placeholder=${steer ? "Address, such as localhost:5173" : ""}
+                    placeholder=${steer ? "Address or localhost:5173" : ""}
                     title=${state?.title || state?.url || ""}
                     readonly=${!steer}
                     autocapitalize="off"
@@ -1000,7 +1052,15 @@ export function BrowserPanel({ leaving = false }) {
                         event.currentTarget.select();
                     }}
                     onInput=${(event) => setAddress(event.currentTarget.value)}
-                    onBlur=${() => setTimeout(() => setAddress(null), 150)}
+                    onBlur=${(event) => {
+                        const input = event.currentTarget;
+
+                        setTimeout(() => {
+                            if (document.activeElement !== input) {
+                                setAddress(null);
+                            }
+                        }, 150);
+                    }}
                     onKeyDown=${(event) => {
                         if (event.key === "Escape") {
                             event.preventDefault();
@@ -1020,9 +1080,12 @@ export function BrowserPanel({ leaving = false }) {
             </button>
             <button
                 class=${`icon-button badge-host ${showConsole ? "on" : ""}`}
+                ref=${consoleButton}
                 aria-label="Console"
+                aria-expanded=${String(showConsole)}
                 title="Console"
                 onClick=${() => setShowConsole(!showConsole)}
+                onKeyDown=${showConsole ? dismissOnEscape(closeConsole) : undefined}
             >
                 <${Icon} name="terminal" size=${18} />
                 ${
@@ -1036,7 +1099,9 @@ export function BrowserPanel({ leaving = false }) {
                 open &&
                 html`<button
                     class=${`icon-button ${typing ? "on" : ""}`}
+                    ref=${typeButton}
                     aria-label="Type into the page"
+                    aria-expanded=${String(typing)}
                     title="Type into the page"
                     onClick=${() => {
                         setTyping(!typing);
@@ -1070,23 +1135,23 @@ export function BrowserPanel({ leaving = false }) {
             steer &&
             touch &&
             open &&
-            html`<${TypeBar}
-                send=${send}
-                input=${typeInput}
-                shown=${typing}
-                onClose=${() => {
-                    typeInput.current?.blur();
-                    setTyping(false);
-                }}
-            />`
+            html`<div class="browser-keys">
+                <${TypeBar}
+                    send=${send}
+                    input=${typeInput}
+                    shown=${typing}
+                    onClose=${closeType}
+                />
+            </div>`
         }
         ${
-            showConsole &&
+            consoleVisible &&
             html`<${ConsolePane}
+                leaving=${consoleClosing}
                 conversationId=${conversationId}
                 logs=${state?.logs ?? 0}
                 steer=${steer}
-                onClose=${() => setShowConsole(false)}
+                onClose=${closeConsole}
             />`
         }
         ${

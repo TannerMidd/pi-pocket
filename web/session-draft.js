@@ -1,9 +1,16 @@
 // The list and launcher show the shape of a local draft, never its words or filenames.
-import { useLayoutEffect, useRef, useState } from "preact/hooks";
-import { draftChanged, draftListeners } from "./composer-state.js";
+import { useId, useLayoutEffect, useRef, useState } from "preact/hooks";
+import {
+    expandPastes,
+    saveAttached,
+    savePastes,
+    savePieces,
+    saveStrips,
+} from "./composer-drafts.js";
+import { draftChanged, draftListeners, drafts } from "./composer-state.js";
 import { personStorage } from "./person-storage.js";
-import { canSteer, store } from "./store.js";
-import { html } from "./ui.js";
+import { canSteer, notify, store, worktreeReleasedOf } from "./store.js";
+import { copyText, html } from "./ui.js";
 
 function summary(id, untitled, person) {
     const get = (part) => personStorage.get(`${part}.${id}`, person);
@@ -55,7 +62,7 @@ addEventListener("storage", ({ key }) => {
     } else if (key === null) {
         draftChanged();
     } else {
-        const match = /:(?:draft|attached|quoteStrips)\.(\d+)$/.exec(key);
+        const match = /:(?:draft|pastes|attached|quoteStrips)\.(\d+)$/.exec(key);
 
         if (match) {
             draftChanged(Number(match[1]));
@@ -64,12 +71,12 @@ addEventListener("storage", ({ key }) => {
 });
 
 /** Only visible titles read their own keys. Changes in a box do not redraw the whole session list. */
-export function DraftLabel({ session, labelId }) {
+export function DraftLabel({ session, labelId, released = Boolean(worktreeReleasedOf(session)) }) {
     const ref = useRef(null);
     const [label, setLabel] = useState("");
     const { id } = session;
     const untitled = session.title == null;
-    const person = canSteer() && store.state.me?.id;
+    const person = !released && canSteer() && store.state.me?.id;
 
     useLayoutEffect(() => {
         if (!person || signedOut) {
@@ -127,8 +134,9 @@ export function DraftLabel({ session, labelId }) {
         };
     }, [id, person, untitled]);
 
-    const counted = typeof label === "number";
-    const hint = counted ? `Draft · ${label} ${label === 1 ? "word" : "words"}` : label;
+    const shown = person && !signedOut ? label : "";
+    const counted = typeof shown === "number";
+    const hint = counted ? `Draft · ${shown} ${shown === 1 ? "word" : "words"}` : shown;
 
     return html`<span
         ref=${ref}
@@ -270,4 +278,240 @@ export function DraftPreview({ session, menu }) {
         <span class=${menu ? "session-menu-hint" : "muted small"}>this browser</span>
     </button>
     <div class="draft-preview" dir="auto" translate="no" ref=${snippet}></div>`;
+}
+
+function readLocalJson(key, person, fallback) {
+    try {
+        return JSON.parse(personStorage.get(key, person) ?? "null") ?? fallback;
+    } catch {
+        return fallback;
+    }
+}
+
+function readReleasedDraft(id, person) {
+    const raw = personStorage.get(`draft.${id}`, person) ?? "";
+    const pastes = readLocalJson(`pastes.${id}`, person, {});
+    const expanded = raw && pastes && typeof pastes === "object" ? expandPastes(raw, pastes) : raw;
+    const rawStrips = readLocalJson(`quoteStrips.${id}`, person, []);
+    const strips = Array.isArray(rawStrips)
+        ? rawStrips.filter((each) => typeof each === "string" && each.trim() !== "")
+        : [];
+    const rawAttached = readLocalJson(`attached.${id}`, person, []);
+    const attachments = Array.isArray(rawAttached) ? rawAttached.length : 0;
+    const parts = [
+        ...strips.map((quote) =>
+            quote
+                .split("\n")
+                .map((line) => `> ${line}`)
+                .join("\n"),
+        ),
+        ...(expanded.trim() !== "" ? [expanded] : []),
+    ];
+
+    return {
+        hasDraft: raw.trim() !== "" || strips.length > 0 || attachments > 0,
+        text: parts.join("\n\n"),
+        attachments,
+    };
+}
+
+/**
+ * Local-only read-only view of an unsent draft left in a released worktree worker.
+ * Stays collapsed until the person opens it, never activates or sends, and clears on sign-out.
+ */
+export function ReleasedDraft({ conversationId }) {
+    const person = !signedOut && canSteer() ? (store.state.me?.id ?? null) : null;
+    const allowed = (state = store.state) =>
+        !signedOut &&
+        person !== null &&
+        state.me?.id === person &&
+        canSteer() &&
+        (!state.me?.sessions || state.me.sessions.includes(conversationId));
+    const savedExists = () => summary(conversationId, false, person) !== "";
+    const [hasDraft, setHasDraft] = useState(() => (allowed() ? savedExists() : false));
+    const [open, setOpen] = useState(false);
+    const [confirming, setConfirming] = useState(false);
+    const [, setRev] = useState(0);
+    const panelId = useId();
+
+    const collapse = () => {
+        setOpen(false);
+        setConfirming(false);
+    };
+
+    const clear = () => {
+        collapse();
+        setHasDraft(false);
+    };
+
+    useLayoutEffect(() => {
+        collapse();
+
+        if (!allowed()) {
+            setHasDraft(false);
+
+            return;
+        }
+
+        setHasDraft(savedExists());
+
+        const sync = () => {
+            if (!allowed()) {
+                clear();
+
+                return;
+            }
+
+            const next = savedExists();
+
+            setHasDraft(next);
+
+            if (!next) {
+                collapse();
+            } else {
+                setRev((value) => value + 1);
+            }
+        };
+
+        const changed = (target) => {
+            if (target === conversationId || target === undefined) {
+                sync();
+            }
+        };
+
+        const stopStore = store.subscribe((state) => {
+            if (!allowed(state)) {
+                clear();
+            }
+        });
+
+        draftListeners.add(changed);
+        addEventListener("pagehide", collapse);
+
+        return () => {
+            draftListeners.delete(changed);
+            stopStore();
+            removeEventListener("pagehide", collapse);
+        };
+    }, [conversationId, person]);
+
+    if (!hasDraft || !allowed()) {
+        return null;
+    }
+
+    const saved = open ? readReleasedDraft(conversationId, person) : null;
+
+    if (open && !saved?.hasDraft) {
+        return null;
+    }
+
+    const toggle = () => {
+        if (!allowed()) {
+            clear();
+
+            return;
+        }
+
+        setOpen((was) => !was);
+        setConfirming(false);
+    };
+
+    const copy = () => {
+        if (!allowed()) {
+            return;
+        }
+
+        const current = readReleasedDraft(conversationId, person);
+
+        if (current.text === "") {
+            return;
+        }
+
+        copyText(current.text).then(
+            () => notify("info", "Copied saved draft."),
+            () => notify("error", "Could not copy the saved draft."),
+        );
+    };
+
+    const discard = () => {
+        if (!allowed()) {
+            return;
+        }
+
+        drafts.set(conversationId, "");
+        savePastes(conversationId, {});
+        savePieces(conversationId, []);
+        saveStrips(conversationId, []);
+        saveAttached(conversationId, []);
+        clear();
+        notify("info", "Discarded saved draft.");
+    };
+
+    return html`<div
+        class="released-draft"
+        data-part="released-draft"
+        data-open=${open ? "true" : "false"}
+    >
+        <div class="released-draft-head">
+            <span class="released-draft-label muted small">
+                Saved draft · this browser only · read-only
+            </span>
+            <button
+                type="button"
+                class="button small ghost"
+                aria-expanded=${open ? "true" : "false"}
+                aria-controls=${panelId}
+                onClick=${toggle}
+            >
+                ${open ? "Hide" : "Show saved draft"}
+            </button>
+        </div>
+        ${
+            open &&
+            html`<div id=${panelId} class="released-draft-body">
+                ${
+                    saved.text !== "" &&
+                    html`<pre class="released-draft-text" dir="auto" translate="no">${saved.text}</pre>`
+                }
+                ${
+                    saved.attachments > 0 &&
+                    html`<p class="muted small released-draft-note">
+                        ${saved.attachments} unsent ${saved.attachments === 1 ? "attachment" : "attachments"} staged in this browser.
+                    </p>`
+                }
+                <div class="released-draft-controls">
+                    ${
+                        saved.text !== "" &&
+                        html`<button type="button" class="button small" onClick=${copy}>
+                            Copy draft
+                        </button>`
+                    }
+                    ${
+                        confirming
+                            ? html`<button
+                                      type="button"
+                                      class="button small danger"
+                                      onClick=${discard}
+                                  >
+                                      Confirm discard
+                                  </button>
+                                  <button
+                                      type="button"
+                                      class="button small ghost"
+                                      onClick=${() => setConfirming(false)}
+                                  >
+                                      Cancel
+                                  </button>`
+                            : html`<button
+                                  type="button"
+                                  class="button small ghost"
+                                  onClick=${() => setConfirming(true)}
+                              >
+                                  Discard
+                              </button>`
+                    }
+                </div>
+            </div>`
+        }
+    </div>`;
 }

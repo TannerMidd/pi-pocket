@@ -1681,6 +1681,269 @@ test("CE-05 unit (mocked): LinkedSessions.read re-checks requester, family, and 
     }
 });
 
+test("CE-05 unit (mocked): LinkedSessions.readHistory enforces post-await requester/audience/state checks (even on empty pages), fail-closed controls, and bounded scan pagination", async () => {
+    const sourceId = 10 as unknown as ConversationId;
+    const targetId = 20 as unknown as ConversationId;
+    const makeUser = (id: string, role: User["role"], sessions?: string[]): User => ({
+        id,
+        name: id,
+        role,
+        tokenHash: "mock-hash",
+        createdAt: 0,
+        ...(sessions === undefined ? {} : { sessions }),
+    });
+
+    type HistoryMockHooks = {
+        controlsStatus?: "ready" | "incomplete" | "limit_exceeded" | "unavailable" | "missing";
+        entries?: { id: number; kind: string; model?: Message[] }[];
+        onFinalAgentState?: () => void;
+        ceilingEntryId?: number;
+    };
+
+    const controlFailures = {
+        incomplete: { status: "incomplete" as const, retryable: true },
+        limit_exceeded: { status: "limit_exceeded" as const, reason: "edit ceiling reached" },
+        unavailable: { status: "unavailable" as const, reason: "storage offline" },
+    };
+
+    const createHistoryHarness = (hooks: HistoryMockHooks = {}) => {
+        const users: User[] = [
+            makeUser("u-guest", "guest", ["10", "20"]),
+            makeUser("u-owner", "owner"),
+        ];
+        let requesterId: string | undefined = "u-guest";
+        const metas: Record<number, Partial<SessionMeta> | undefined> = {
+            10: {},
+            20: {
+                linkedFrom: { id: 10 },
+                worktreeReleased: {
+                    branch: "pocket/w-mock",
+                    source: "/repo",
+                    at: 1,
+                    state: "released",
+                    trigger: "accept",
+                    lastEntryId: hooks.ceilingEntryId ?? 600,
+                },
+            },
+        };
+        const counts = { entries: 0, agentState: 0 };
+        const storedEntries = (hooks.entries ?? []).sort((a, b) => b.id - a.id);
+
+        const canSee = (user: User, id: ConversationId): boolean => {
+            const meta = metas[Number(id)];
+
+            if (meta === undefined) {
+                return false;
+            }
+
+            if (meta.pip !== undefined && meta.pip !== user.id) {
+                return false;
+            }
+
+            return user.sessions === undefined || user.sessions.includes(String(id));
+        };
+
+        const fakeApp = {
+            config: {
+                get users() {
+                    return users;
+                },
+                userById: (id: string) => users.find((each) => each.id === id),
+            },
+            attribution: {
+                requesterOf: (id: ConversationId) =>
+                    Number(id) === Number(sourceId) ? requesterId : undefined,
+            },
+            sessionMeta: (id: ConversationId) => metas[Number(id)],
+            isIsolatedConversation: () => false,
+            canSee,
+            requireSee: (user: User, id: ConversationId) => {
+                if (!canSee(user, id)) {
+                    throw new HttpError(404, "This session is not shared with you.");
+                }
+            },
+            steeringUser: (id: ConversationId, personId: string | undefined) => {
+                const person = personId ? users.find((each) => each.id === personId) : undefined;
+
+                return person !== undefined &&
+                    (person.role === "owner" || person.role === "guest") &&
+                    metas[Number(id)] !== undefined &&
+                    canSee(person, id)
+                    ? person
+                    : undefined;
+            },
+            linkedFamilyIds: () => [10, 20],
+            hidden: { replaceMany: (text: string) => text },
+            secrets: { sync: () => {} },
+            transcriptRecall:
+                hooks.controlsStatus === "missing"
+                    ? undefined
+                    : {
+                          crossProviderSettingEnabled: () => true,
+                          inspectHistoryControls: async () =>
+                              hooks.controlsStatus !== undefined &&
+                              hooks.controlsStatus !== "ready" &&
+                              hooks.controlsStatus !== "missing"
+                                  ? controlFailures[hooks.controlsStatus]
+                                  : {
+                                        status: "ready" as const,
+                                        liveTail: 600,
+                                        effectiveResetId: 0,
+                                        resolveEffective: async (entry: { model?: Message[] }) => ({
+                                            edit: undefined,
+                                            messages: entry.model ?? [],
+                                        }),
+                                        resolveProvider: () => "faux",
+                                    },
+                      },
+            agentState: async (id: ConversationId) => {
+                counts.agentState++;
+
+                // The final await in readHistory is `app.agentState(source)` (3rd call: target, initial source, final source).
+                if (Number(id) === Number(sourceId) && counts.agentState >= 3) {
+                    hooks.onFinalAgentState?.();
+                }
+
+                return { model: { provider: "faux", modelId: "faux-1" } };
+            },
+            harness: {
+                snapshot: async (doc: { definition?: { kind?: string } }) => {
+                    if (doc.definition?.kind === "pocket.authors") {
+                        return { entries: { "1": "u-owner" } };
+                    }
+
+                    return { peers: { "session-worker": Number(targetId) } };
+                },
+            },
+            conversation: async () => ({
+                entries: async (
+                    filter: { minEntryId?: number; maxEntryId?: number },
+                    limit: number,
+                    cursor?: number,
+                ) => {
+                    counts.entries++;
+                    const min = Number(filter.minEntryId ?? 1);
+                    const max = Number(filter.maxEntryId ?? 999999);
+                    const filtered = storedEntries.filter(
+                        (e) =>
+                            e.id >= min && e.id <= max && (cursor === undefined || e.id < cursor),
+                    );
+                    const slice = filtered.slice(0, limit);
+                    const hasNext = filtered.length > limit;
+
+                    return {
+                        items: slice.map((e) => ({ ...e, conversationId: targetId })),
+                        next: hasNext ? slice[slice.length - 1]!.id : undefined,
+                    };
+                },
+            }),
+        };
+
+        return {
+            linked: new LinkedSessions(fakeApp as never),
+            users,
+            metas,
+            counts,
+            setRequester: (next: string | undefined) => {
+                requesterId = next;
+            },
+        };
+    };
+
+    for (const status of ["missing", "unavailable", "incomplete", "limit_exceeded"] as const) {
+        const h = createHistoryHarness({
+            controlsStatus: status,
+            entries: [
+                {
+                    id: 1,
+                    kind: "pi.user",
+                    model: [{ role: "user", content: "RAW_SHOULD_NOT_LEAK", timestamp: 1 }],
+                },
+            ],
+        });
+        const res = await h.linked.readHistory(sourceId, { to: "session-worker" });
+
+        assert.equal(res.status, status === "missing" ? "unavailable" : status);
+        assert.deepEqual(res.items, []);
+        assert.equal(res.more, false);
+        assert.equal(h.counts.entries, 0, `${status} must never fall back to raw entries`);
+    }
+
+    for (const mutate of [
+        (h: ReturnType<typeof createHistoryHarness>) => {
+            h.users.push(makeUser("u-late-viewer", "viewer", ["10"]));
+        },
+        (h: ReturnType<typeof createHistoryHarness>) => {
+            h.setRequester("u-owner");
+        },
+        (h: ReturnType<typeof createHistoryHarness>) => {
+            h.metas[20] = { linkedFrom: { id: 10 } };
+        },
+    ]) {
+        const h = createHistoryHarness({
+            entries: [],
+            onFinalAgentState: () => mutate(h),
+        });
+
+        await assert.rejects(
+            h.linked.readHistory(sourceId, { to: "session-worker" }),
+            (err: unknown) =>
+                err instanceof HttpError && (err.status === 403 || err.status === 409),
+        );
+    }
+
+    {
+        const manyEntries: { id: number; kind: string; model?: Message[] }[] = [
+            {
+                id: 1,
+                kind: "pi.user",
+                model: [
+                    { role: "user", content: "EARLY_CORRECTION_BEHIND_520_TOOLS", timestamp: 1 },
+                ],
+            },
+            ...Array.from({ length: 520 }, (_, index) => {
+                const id = index + 2;
+
+                return {
+                    id,
+                    kind: "pi.tool-result",
+                    model: [
+                        {
+                            role: "toolResult" as const,
+                            toolCallId: `tc-${String(id)}`,
+                            toolName: "bash",
+                            content: [{ type: "text" as const, text: "tool output" }],
+                            isError: false,
+                            timestamp: id,
+                        },
+                    ],
+                };
+            }),
+        ];
+
+        const h = createHistoryHarness({ entries: manyEntries, ceilingEntryId: 521 });
+        const page1 = await h.linked.readHistory(sourceId, { to: "session-worker" });
+
+        assert.equal(page1.status, "ok");
+        assert.deepEqual(page1.items, []);
+        assert.equal(page1.more, true);
+        assert.equal(page1.scanTruncated, true);
+        assert.ok(page1.nextBefore !== undefined && page1.nextBefore > 1);
+
+        const page2 = await h.linked.readHistory(sourceId, {
+            to: "session-worker",
+            before: page1.nextBefore,
+        });
+
+        assert.equal(page2.status, "ok");
+        assert.equal(page2.items.length, 1);
+        assert.equal(page2.items[0]!.entryId, 1);
+        assert.equal(page2.items[0]!.role, "human");
+        assert.equal(page2.items[0]!.text, "EARLY_CORRECTION_BEHIND_520_TOOLS");
+        assert.equal(page2.more, false);
+    }
+});
+
 test("CE-07 integrated: clean chat & restricted subagents omit unused sections, schedules.relevant is O(1) without context scan, and one-shot delivery survives restart", async () => {
     const captured = new Map<string, Record<string, string | null>>();
     let phase = "clean";
