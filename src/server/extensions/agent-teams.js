@@ -6,6 +6,7 @@ const LABELS = {
     start: "start session",
     send: "message session",
     list: "list sessions",
+    accept: "accept worker",
     stop: "stop session",
     step: "set step",
 };
@@ -13,6 +14,7 @@ const LABELS = {
 const SUMMARIES = {
     start: { verb: "started", noun: "session" },
     send: { verb: "messaged", noun: "session", by: "to" },
+    accept: { verb: "accepted", noun: "worker" },
     stop: { verb: "stopped", noun: "session" },
     step: { verb: "set its step" },
 };

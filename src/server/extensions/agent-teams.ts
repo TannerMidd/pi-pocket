@@ -40,7 +40,7 @@ import {
 import { literal } from "../tool-schema.ts";
 
 /** How a session that can start linked sessions hands work to them. */
-const GUIDE = `When you hand work off, use team start by default: builds, fixes, investigations, research, parallel parts, or work to watch, steer, or resume. Use a subagent only for a review, a second opinion, or a small single task (search, one test, summary). If unsure, start a linked session. Each runs in this folder; for parallel same-file edits, use worktree: true (merge after) or run in turn. No shared history: brief it fully (goal, paths, what is known, limits, the checks to run). End your turn and wait: final answers, failures, or stops wake you; do not poll or ask for routine reports. Before treating silence as a stall or duplicating the work, check team list once; "working" proves neither progress nor failure. Ask the worker for the missing fact only if you still need it. After accepting a worktree worker's result with no follow-up, use team archive.`;
+const GUIDE = `When you hand work off, use team start by default: builds, fixes, investigations, research, parallel parts, or work to watch, steer, or resume. Use a subagent only for a review, a second opinion, or a small single task (search, one test, summary). If unsure, start a linked session. Each runs in this folder; for parallel same-file edits, use worktree: true (merge after) or run in turn. No shared history: brief it fully (goal, paths, what is known, limits, the checks to run). End your turn and wait: final answers, failures, or stops wake you; do not poll or ask for routine reports. Before treating silence as a stall or duplicating the work, check team list once; "working" proves neither progress nor failure. Ask the worker for the missing fact only if you still need it. When finished with a worktree worker and no follow-up is needed, use team accept (keeps it visible; releases its clean worktree after inactivity) rather than team archive.`;
 
 /** A worker's part, for a session that another session started: it cannot start sessions. */
 const WORKER = `Do the task your lead gives you (its newest message wins), and run the checks it names (if it names none, the ones that cover your change); run one again only after a change it covers. Add no review, audit, or test run of your own. For a decision that only the person can make (publish, delete, spend money), ask the person with ask: do not send it through the lead. At the start of each long phase, call team step with one line and, if you know it, the minutes left (eta). You cannot start sessions: use a subagent if you need a helper. Send one short update when a blocker, handoff, or changed expectation affects the lead's next decision; no routine progress or acknowledgments. Only your lead gets your final answer automatically; if another session asks for an answer, send it once.`;
@@ -1009,7 +1009,7 @@ export default function createAgentTeams(host: PocketHost, web?: ExtensionWeb) {
         description:
             "Linked sessions (default for delegated work). start: title+message; list: addresses; " +
             "send: message (answers auto-return); read: clipped answer; " +
-            "stop: end run/queue/jobs; archive: hide/restore; step: status+eta.",
+            "accept: finish worktree worker (no archive); stop: end run/queue/jobs; archive: hide/restore; step: status+eta.",
         parameters: obj(
             {
                 action: union([
@@ -1017,6 +1017,7 @@ export default function createAgentTeams(host: PocketHost, web?: ExtensionWeb) {
                     literal("list"),
                     literal("send"),
                     literal("read"),
+                    literal("accept"),
                     literal("stop"),
                     literal("archive"),
                     literal("step"),
@@ -1033,7 +1034,7 @@ export default function createAgentTeams(host: PocketHost, web?: ExtensionWeb) {
                 ),
                 worktree: opt(bool({ description: "start: git worktree" })),
                 cwd: opt(str({ description: "start: folder" })),
-                to: opt(str({ description: "send/read/stop/archive: address" })),
+                to: opt(str({ description: "send/read/accept/stop/archive: address" })),
                 report: opt(str({ description: "read: report ref" })),
                 from: opt(num({ description: "read: char offset" })),
                 limit: opt(num({ description: "read: max chars (<=12000)" })),
@@ -1072,6 +1073,17 @@ export default function createAgentTeams(host: PocketHost, web?: ExtensionWeb) {
                                   ? []
                                   : [
                                         `${plural(each.jobs, "background job runs", "background jobs run")}`,
+                                    ]),
+                              ...(each.worktree === undefined
+                                  ? []
+                                  : [
+                                        each.worktree.state === "released"
+                                            ? `worktree released (${text.quoted(each.worktree.branch)}) · read-only`
+                                            : each.worktree.state === "releasing"
+                                              ? `worktree releasing (${text.quoted(each.worktree.branch)}) · read-only`
+                                              : each.worktree.state === "accepted"
+                                                ? `worktree accepted (${text.quoted(each.worktree.branch)})`
+                                                : `worktree ${text.quoted(each.worktree.branch)}`,
                                     ]),
                               ...(each.archived ? ["archived"] : []),
                               text.quoted(each.cwd ?? ""),
@@ -1124,6 +1136,39 @@ export default function createAgentTeams(host: PocketHost, web?: ExtensionWeb) {
                         end: slice.end,
                         more: slice.more,
                         ...(slice.superseded === true ? { superseded: true } : {}),
+                    },
+                );
+            }
+
+            if (args.action === "accept") {
+                if (args.to === undefined) {
+                    throw new Error("accept needs an address, from list or from a message.");
+                }
+
+                if (typeof linked.accept !== "function") {
+                    throw new Error(
+                        "Accepting linked workers needs a server restart: tell the person.",
+                    );
+                }
+
+                const result = await linked.accept(api.conversationId, { to: args.to }, key);
+                const delayLabel =
+                    result.delayHours === undefined
+                        ? "inactivity"
+                        : result.delayHours === 1
+                          ? "1 hour of inactivity"
+                          : `${String(result.delayHours)} hours of inactivity`;
+
+                return reply(
+                    result.scheduled
+                        ? `Accepted ${args.to}. Kept visible (not archived); its clean worktree will be released after ${delayLabel}. Follow-up activity cancels release.`
+                        : `Worktree cleanup for finished workers is off in settings; ${args.to} stays visible with its worktree.`,
+                    {
+                        accepted: result.accepted,
+                        scheduled: result.scheduled,
+                        ...(result.delayHours === undefined
+                            ? {}
+                            : { delayHours: result.delayHours }),
                     },
                 );
             }
@@ -1319,6 +1364,12 @@ export default function createAgentTeams(host: PocketHost, web?: ExtensionWeb) {
 
                 if (/Only the session that started/i.test(detail)) {
                     throw new Error(detail);
+                }
+
+                if (status === 409 && /worktree was released/i.test(detail)) {
+                    throw new Error(
+                        "The message was not taken: that worker's worktree was released and the session is read-only. Start a new session or worker to continue.",
+                    );
                 }
 
                 throw new Error(
