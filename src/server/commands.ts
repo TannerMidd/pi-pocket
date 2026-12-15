@@ -274,7 +274,6 @@ export class Commands {
         user = this.#queue.requireRequester(id, user.id);
         await app.requireDriver(id, user);
         app.requireWorktreeNotReleased(id);
-        app.sessionCleanup.autoWorktreeCleanup.cancelCompletionRelease(id);
 
         // PiP turned off takes nothing, from its person either: it would run without its rules, and be compacted without
         // its own summary (`pip-compact.ts`). What else goes to it (reports, schedules, watches) waits meanwhile.
@@ -439,6 +438,7 @@ export class Commands {
 
         if ("task" in admitted) {
             if (admitted.started) {
+                app.sessionCleanup.autoWorktreeCleanup.cancelCompletionRelease(id);
                 await app.collab.activity(id, user, "interrupted the run");
             }
 
@@ -458,6 +458,10 @@ export class Commands {
 
             if ("known" in admitted && admitted.known === true) {
                 known = true;
+            }
+
+            if (!known) {
+                app.sessionCleanup.autoWorktreeCleanup.cancelCompletionRelease(id);
             }
         }
 
@@ -512,18 +516,23 @@ export class Commands {
             );
         };
 
+        let notedAdmitted = false;
+
         // In the commit that admits it, a Stop under way sends the message after it (`RunQueue.gate`), and the wheel is
         // checked again: it may have moved while the message was made ready.
         const gated = async (tx: Tx) => {
+            notedAdmitted = false;
             await this.#queue.gate(tx, conversation.id);
             await app.requireDriver(conversation.id, user, tx);
             await app.requireWorktreeNotReleasedInTx(tx, conversation.id);
             await checkPolicy?.(tx);
+            notedAdmitted = true;
         };
 
         check();
 
         return afterStops(async () => {
+            notedAdmitted = false;
             const noted =
                 !known && app.pip.ownerOf(conversation.id) === undefined
                     ? await app.turnNotes.submit(
@@ -542,7 +551,7 @@ export class Commands {
                     : undefined;
 
             if (noted !== undefined) {
-                return { submissionId: noted };
+                return { submissionId: noted, known: !notedAdmitted };
             }
 
             return app.harness.commit(async (tx) => {

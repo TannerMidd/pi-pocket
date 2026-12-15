@@ -704,7 +704,9 @@ export class RunQueue {
             { content: UserInput; entry?: InputEntry } | { submissionId: number }
         ),
         admissionContext: Context = context,
-    ): Promise<{ submissionId: SubmissionId } | { task: TaskId; started: boolean }> {
+    ): Promise<
+        { submissionId: SubmissionId; known?: boolean } | { task: TaskId; started: boolean }
+    > {
         const app = this.#app;
         const conversation = await app.conversation(id);
 
@@ -723,7 +725,7 @@ export class RunQueue {
                     // The task is the receipt until the actual submission exists. Two concurrent POSTs, and a retry after
                     // a restart between stop and send, find that same handoff rather than stopping a newer run.
                     if (known !== undefined) {
-                        return { submissionId: known.id };
+                        return { submissionId: known.id, known: true };
                     }
 
                     if (pending !== undefined) {
@@ -835,6 +837,7 @@ export class RunQueue {
                     }
 
                     check();
+                    await app.requireWorktreeNotReleasedInTx(tx, id);
 
                     if (item !== undefined) {
                         tx.settleSubmission(item.id, { status: "unanswered", reason: "aborted" });

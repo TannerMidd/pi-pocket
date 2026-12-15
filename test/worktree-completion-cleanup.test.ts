@@ -34,6 +34,7 @@ import {
     lastText,
     modelTexts,
     owner,
+    recordCost,
     say,
     scriptedModel,
     until,
@@ -2681,4 +2682,155 @@ test("linkedSessions.archive is visibility-only: never initiates new release, pr
     assert.equal(app.sessionMeta(manualUndo.session)?.worktreeReleased, undefined);
     assert.equal(existsSync(dormantTree.path), true);
     assert.equal(app.sessionMeta(dormantBeta1.session)?.worktreeReleased, undefined);
+});
+
+test("rejected and replayed human submissions preserve accepted completion timers while admitted follow-ups cancel and protect in-flight release", async (t) => {
+    const { app, lead } = await setupSuite(t, "pp-b2-t5-submit-", { graceMs: 140 });
+    const rejectedWorker = await startFinishedWorker(app, lead.id, "Rejected Submit", "b2-t5-w1");
+    const replayWorker = await startFinishedWorker(app, lead.id, "Replay Submit", "b2-t5-w2");
+    const followUpWorker = await startFinishedWorker(app, lead.id, "FollowUp Submit", "b2-t5-w3");
+    const isoWorker = await startFinishedWorker(app, lead.id, "Isolated Submit", "b2-t5-w4");
+
+    const rejectedTree = app.sessionMeta(rejectedWorker.session)!.worktree!;
+    const replayTree = app.sessionMeta(replayWorker.session)!.worktree!;
+    const followUpTree = app.sessionMeta(followUpWorker.session)!.worktree!;
+    const isoTree = app.sessionMeta(isoWorker.session)!.worktree!;
+
+    // 1. Parent spend limit blocks an ordinary human submission (409) and blank submission (400):
+    // transcript, durable handoff, and live timer must stay intact so the worker releases without restart.
+    await recordCost(app, lead.id, 2);
+    await app.linkedSessions.accept(lead.id, { to: rejectedWorker.address }, "b2-t5-acc-1");
+    const rejectedHandoff = {
+        ...app.sessionMeta(rejectedWorker.session)!.worktreeReleaseHandoff!,
+    };
+    const rejectedTextsBefore = await modelTexts(app, rejectedWorker.session);
+
+    await app.spend.setSessionBudget(owner(app), lead.id, 1);
+    await assert.rejects(
+        app.commands.submit(rejectedWorker.session, owner(app), {
+            text: "Please review the result.",
+            requestId: "b2-t5-spend-409",
+        }),
+        expectHttpStatus(409, /spend limit/i),
+    );
+    await app.spend.setSessionBudget(owner(app), lead.id, null);
+    await assert.rejects(
+        app.commands.submit(rejectedWorker.session, owner(app), {
+            text: "   ",
+            requestId: "b2-t5-blank-400",
+        }),
+        expectHttpStatus(400, /Nothing to send/i),
+    );
+    assert.deepEqual(await modelTexts(app, rejectedWorker.session), rejectedTextsBefore);
+    assert.deepEqual(
+        app.sessionMeta(rejectedWorker.session)?.worktreeReleaseHandoff,
+        rejectedHandoff,
+    );
+    assert.equal(app.isBusy(rejectedWorker.session), false);
+    assert.equal(app.inboxCount(rejectedWorker.session), 0);
+
+    // 2. Replaying an already-admitted human requestId (ordinary, interrupt, and with turn-note annotator)
+    // must not revoke the durable handoff or cancel the live acceptance timer.
+    const firstHuman = await app.commands.submit(replayWorker.session, owner(app), {
+        text: "human turn before accept",
+        requestId: "b2-t5-human-req",
+    });
+
+    await waitWorkerIdle(app, replayWorker.session, "replay worker idle after human turn");
+    await app.linkedSessions.accept(lead.id, { to: replayWorker.address }, "b2-t5-acc-2");
+    const replayHandoff = { ...app.sessionMeta(replayWorker.session)!.worktreeReleaseHandoff! };
+    const replayTextsBefore = await modelTexts(app, replayWorker.session);
+
+    const replayOrdinary = await app.commands.submit(replayWorker.session, owner(app), {
+        text: "human turn before accept",
+        requestId: "b2-t5-human-req",
+    });
+    const replayInterrupt = await app.commands.submit(replayWorker.session, owner(app), {
+        text: "human turn before accept",
+        mode: "interrupt",
+        requestId: "b2-t5-human-req",
+    });
+    const stopAnnotator = app.turnNotes.add("b2t5.note", () => "extra note");
+    const replayNoted = await app.commands.submit(replayWorker.session, owner(app), {
+        text: "human turn before accept",
+        requestId: "b2-t5-human-req",
+    });
+
+    stopAnnotator();
+    assert.equal(replayOrdinary.submissionId, firstHuman.submissionId);
+    assert.equal(replayInterrupt.submissionId, firstHuman.submissionId);
+    assert.equal(replayNoted.submissionId, firstHuman.submissionId);
+    assert.deepEqual(await modelTexts(app, replayWorker.session), replayTextsBefore);
+    assert.deepEqual(app.sessionMeta(replayWorker.session)?.worktreeReleaseHandoff, replayHandoff);
+
+    // Both rejectedWorker and replayWorker must release on timer without restart.
+    await until(
+        () => app.sessionMeta(rejectedWorker.session)?.worktreeReleased?.state === "released",
+        "rejected-submit worker released on timer without restart",
+        3_000,
+    );
+    await until(
+        () => app.sessionMeta(replayWorker.session)?.worktreeReleased?.state === "released",
+        "replayed-submit worker released on timer without restart",
+        3_000,
+    );
+    assert.equal(existsSync(rejectedTree.path), false);
+    assert.equal(existsSync(replayTree.path), false);
+    assert.equal(app.sessionMeta(rejectedWorker.session)?.worktreeReleased?.trigger, "accept");
+    assert.equal(app.sessionMeta(replayWorker.session)?.worktreeReleased?.trigger, "accept");
+
+    // 3. A genuine admitted human follow-up during in-flight pre-isolation release cancels eligibility,
+    // revokes the durable handoff, and keeps the checkout intact.
+    const gate = createGate();
+
+    app.sessionCleanup.autoWorktreeCleanup.setBeforeRevalidateHookForTest(async (sessionId) => {
+        if (sessionId === Number(followUpWorker.session)) {
+            await gate.hold();
+        }
+    });
+
+    await app.linkedSessions.accept(lead.id, { to: followUpWorker.address }, "b2-t5-acc-3");
+    await gate.entered;
+    await app.commands.submit(followUpWorker.session, owner(app), {
+        text: "genuine human follow-up during release",
+        requestId: "b2-t5-real-hu",
+    });
+    assert.equal(app.sessionMeta(followUpWorker.session)?.worktreeReleaseHandoff, undefined);
+    gate.release();
+    app.sessionCleanup.autoWorktreeCleanup.setBeforeRevalidateHookForTest(undefined);
+    await waitWorkerIdle(app, followUpWorker.session, "follow-up worker finished");
+    await sleep(200);
+    assert.equal(existsSync(followUpTree.path), true);
+    assert.equal(app.sessionMeta(followUpWorker.session)?.worktreeReleased, undefined);
+
+    // 4. Once isolation is active (state: "releasing"), a human submission fails closed (409) without
+    // corrupting or cancelling the in-flight release.
+    let isoChecked = false;
+
+    app.sessionCleanup.autoWorktreeCleanup.setAfterIsolateHookForTest(async (sessionId) => {
+        if (sessionId !== Number(isoWorker.session) || isoChecked) {
+            return;
+        }
+
+        isoChecked = true;
+        await assert.rejects(
+            app.commands.submit(isoWorker.session, owner(app), {
+                text: "too late during isolation",
+                requestId: "b2-t5-iso-409",
+            }),
+            expectHttpStatus(409, /worktree was released/i),
+        );
+    });
+
+    await app.linkedSessions.accept(lead.id, { to: isoWorker.address }, "b2-t5-acc-4");
+    await until(
+        () =>
+            isoChecked &&
+            app.sessionMeta(isoWorker.session)?.worktreeReleased?.state === "released",
+        "isolated worker failed closed for late submit and finished release",
+        3_000,
+    );
+    app.sessionCleanup.autoWorktreeCleanup.setAfterIsolateHookForTest(undefined);
+    assert.equal(existsSync(isoTree.path), false);
+    assert.equal(app.sessionMeta(isoWorker.session)?.worktreeReleased?.trigger, "accept");
 });
