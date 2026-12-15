@@ -727,21 +727,24 @@ export class WorktreeAutoCleanup {
 
     /**
      * Update `meta.worktreeReleaseHandoff` inside an archive/unarchive commit.
-     * Keeps manual archive independent of explicit lead acceptance: preserves a still-valid `"accept"` handoff
-     * across archive/unarchive toggles, issues an `"archive"` handoff when archiving an eligible linked worker
-     * without an active acceptance, and clears archive/legacy handoffs on unarchive, when disabled, or when ineligible.
+     * Keeps archival independent of explicit lead acceptance: preserves a still-valid `"accept"` handoff across
+     * archive/unarchive toggles; when `options.issueNew !== false` (manual archival by a person), issues an `"archive"`
+     * handoff for eligible linked workers without an active acceptance; when `options.issueNew === false`
+     * (visibility-only `linkedSessions.archive`), never initiates a new completion handoff while preserving an existing
+     * valid person/legacy archive handoff on a no-op (`wasArchived === true`); and revokes archive/legacy handoffs on
+     * unarchive.
      */
     applyArchiveHandoff(
         meta: SessionMeta,
         archived: boolean,
         lastEntryId: number | undefined,
         actorRole: "owner" | "guest" | "viewer",
+        options: { issueNew?: boolean; wasArchived?: boolean } = {},
     ): string | undefined {
         const policyGen = this.#app.config.worktreeCleanupOnCompleteGeneration;
         const existing = meta.worktreeReleaseHandoff;
-        const keepActiveAccept =
+        const validExisting =
             existing !== undefined &&
-            existing.trigger === "accept" &&
             this.#app.config.worktreeCleanupOnComplete &&
             policyGen >= 0 &&
             existing.policyGen === policyGen &&
@@ -750,6 +753,7 @@ export class WorktreeAutoCleanup {
             Number.isSafeInteger(existing.lastEntryId) &&
             existing.lastEntryId > 0 &&
             (lastEntryId === undefined || existing.lastEntryId === lastEntryId);
+        const keepActiveAccept = validExisting && existing.trigger === "accept";
 
         if (!archived) {
             if (keepActiveAccept) {
@@ -765,6 +769,22 @@ export class WorktreeAutoCleanup {
             return existing.token;
         }
 
+        if (options.issueNew === false) {
+            if (options.wasArchived === true && validExisting && existing.trigger !== "accept") {
+                return existing.token;
+            }
+
+            if (
+                options.wasArchived !== true &&
+                existing !== undefined &&
+                existing.trigger !== "accept"
+            ) {
+                delete meta.worktreeReleaseHandoff;
+            }
+
+            return undefined;
+        }
+
         if (
             actorRole !== "owner" ||
             !this.#app.config.worktreeCleanupOnComplete ||
@@ -777,13 +797,7 @@ export class WorktreeAutoCleanup {
             return undefined;
         }
 
-        if (
-            existing !== undefined &&
-            existing.trigger !== "accept" &&
-            existing.policyGen === policyGen &&
-            existing.lastEntryId === lastEntryId &&
-            hasValidHandoffTimestamp(existing)
-        ) {
+        if (validExisting && existing.trigger !== "accept") {
             return existing.token;
         }
 

@@ -83,6 +83,7 @@ A lead can turn this off with `host.linkedSessions.reports(lead, { take: false }
 `archive(source, { to, archived? }, key)` archives the linked session at the address `to`. With `archived: false`, it brings the session back. Without `archived`, it archives.
 
 - It returns `{ archived, repeating }`. `archived` says whether the session is archived now. `repeating` is how many of its repeating schedules keep running: an archive does not stop them.
+- It only changes visibility: `archive` does not initiate automatic worktree release on its own (use `accept` for explicit lead acceptance, or manual archival by a person in the app). Existing acceptance or already-archived manual/legacy handoffs are preserved on hide or no-op, while restoring (`archived: false`) still revokes archive-dependent release eligibility.
 - It needs the same access as `send`, and since 0.33.0 only the session that started it may archive it.
 - Since 0.28.0.
 

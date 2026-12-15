@@ -3221,7 +3221,7 @@ export class LinkedSessions implements LinkedSessionsApi {
 
         // The archive and its receipt are one commit: a crash leaves neither, and a key for another session is refused
         // before this one changes. The activity line follows, as it does for a person's own archive.
-        const { result, changed, handoffToken } = await app.harness.commit(async (tx) => {
+        const { result, changed, replayed, handoffToken } = await app.harness.commit(async (tx) => {
             const record = recordOf(await tx.doc(LinkedSessionCallsDoc, source), token, app.now());
 
             if (record.conversationId !== undefined && record.conversationId !== Number(id)) {
@@ -3239,6 +3239,7 @@ export class LinkedSessions implements LinkedSessionsApi {
                         repeating: record.result.repeating,
                     },
                     changed: false,
+                    replayed: true,
                     handoffToken: undefined,
                 };
             }
@@ -3253,7 +3254,10 @@ export class LinkedSessions implements LinkedSessionsApi {
             const before = meta.archived === true;
 
             meta.archived = archived;
-            const issued = autoCleanup.applyArchiveHandoff(meta, archived, lastEntryId, user.role);
+            const issued = autoCleanup.applyArchiveHandoff(meta, archived, lastEntryId, user.role, {
+                issueNew: false,
+                wasArchived: before,
+            });
 
             record.conversationId = Number(id);
             record.by ??= user.id;
@@ -3262,9 +3266,14 @@ export class LinkedSessions implements LinkedSessionsApi {
             return {
                 result: { archived, repeating },
                 changed: archived !== before,
+                replayed: false,
                 handoffToken: issued,
             };
         }, context);
+
+        if (replayed) {
+            return result;
+        }
 
         if (changed) {
             await app.collab.activity(
@@ -3277,8 +3286,6 @@ export class LinkedSessions implements LinkedSessionsApi {
         if (archived) {
             if (handoffToken !== undefined) {
                 autoCleanup.scheduleCompletionRelease(id, handoffToken);
-            } else {
-                autoCleanup.cancelCompletionRelease(id);
             }
         } else if (handoffToken !== undefined) {
             autoCleanup.scheduleCompletionRelease(id, handoffToken);
