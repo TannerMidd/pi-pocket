@@ -67,12 +67,6 @@ function hasPendingWorktreeRelease(meta: SessionMeta): boolean {
     );
 }
 
-function assignInheritedWorktree(target: SessionMeta, worktree: Worktree): void {
-    target.worktree = { ...worktree };
-    delete target.worktreeAutoRelease;
-    delete target.worktreeReleaseHandoff;
-}
-
 /** The most files a size counts in one folder tree: a huge one shows as at least that much. */
 const MAX_COUNTED = 200_000;
 
@@ -1295,7 +1289,9 @@ export class SessionCleanup {
                     throw new HttpError(409, NO_ELIGIBLE_HEIR);
                 }
 
-                assignInheritedWorktree(heir[1], own);
+                heir[1].worktree = { ...own };
+                delete heir[1].worktreeAutoRelease;
+                delete heir[1].worktreeReleaseHandoff;
                 heirs.push({ id: Number(heir[0]), worktree: { ...own } });
             }
 
@@ -1582,7 +1578,9 @@ export class SessionCleanup {
                 );
             }
 
-            assignInheritedWorktree(next[1], tree);
+            next[1].worktree = { ...tree };
+            delete next[1].worktreeAutoRelease;
+            delete next[1].worktreeReleaseHandoff;
             heir = Number(next[0]);
             const item = (await tx.doc(DeletedDoc)).items[String(id)];
 

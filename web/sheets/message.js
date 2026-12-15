@@ -361,13 +361,12 @@ export function MessageSheet({ entryId }) {
         setDraft(text);
     };
 
-    const renderWorktreeChoice = () =>
-        (view.conversation.inRepository || worktree) &&
+    const renderWorktreeChoice = (preview) =>
         html`<${MessageWorktreeChoice}
             worktree=${worktree}
             worktreesEnabled=${worktreesEnabled}
             branching=${branching}
-            preview=${worktreePreview}
+            preview=${preview}
             owner=${owner}
             onToggle=${() => setWorktree(!worktree)}
         />`;
@@ -431,7 +430,7 @@ export function MessageSheet({ entryId }) {
                     }
                 }}
             ></textarea>
-            ${renderWorktreeChoice()}
+            ${(view.conversation.inRepository || worktree) && renderWorktreeChoice(worktreePreview)}
             <div class="row dialog-bar">
                 <button class="button" disabled=${branching} onClick=${() => setDraft(null)}>
                     Back
@@ -470,7 +469,11 @@ export function MessageSheet({ entryId }) {
             entry.presentation &&
             html`<${PresentationChoice} presentation=${entry.presentation} />`
         }
-        ${canBranch && renderWorktreeChoice()}
+        ${
+            canBranch &&
+            (view.conversation.inRepository || worktree) &&
+            renderWorktreeChoice(worktreePreview)
+        }
         ${
             branching &&
             html`<p class="muted small message-branching" role="status">
