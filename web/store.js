@@ -336,7 +336,6 @@ let helloAsked;
 /** Monotonic count of accepted server `hello` snapshots, incremented even when `keptServer` retains identity. */
 let helloSeq = 0;
 
-/** How many server `hello` snapshots this tab has accepted so far. */
 export function helloRevision() {
     return helloSeq;
 }

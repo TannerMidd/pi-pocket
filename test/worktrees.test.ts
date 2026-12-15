@@ -2044,7 +2044,6 @@ test("clean snapshot skips stash create without writing index (shifted mtime), w
     });
 
     try {
-        // 1. Clean tracked bytes with a shifted mtime + untracked file: skips stash create and leaves index intact.
         writeFileSync(join(clean, "new.txt"), "untracked\n");
         const indexBefore = readFileSync(indexPath);
         const shiftedSec = statSync(tracked).mtimeMs / 1000 - 1;
@@ -2062,7 +2061,6 @@ test("clean snapshot skips stash create without writing index (shifted mtime), w
         assert.equal(readFileSync(join(m1.worktree.path, "new.txt"), "utf8"), "untracked\n");
         await discardWorktree(m1.worktree);
 
-        // 2. Staged-then-reverted (MM, zero net diff against HEAD) still runs stash create.
         writeFileSync(tracked, "staged\n");
         gitIn(clean, "add", "tracked.txt");
         writeFileSync(tracked, "fixed\n");
@@ -2076,7 +2074,6 @@ test("clean snapshot skips stash create without writing index (shifted mtime), w
         await discardWorktree(m2.worktree);
         gitIn(clean, "reset", "-q", "HEAD", "--", "tracked.txt");
 
-        // 3. Genuine dirty unstaged edit (same size, shifted mtime) runs stash create and preserves bytes.
         writeFileSync(tracked, "FIXED\n");
         utimesSync(tracked, shiftedSec, shiftedSec);
         const m3 = await createWorktree(clean, outDir, "dirty");
@@ -2086,7 +2083,6 @@ test("clean snapshot skips stash create without writing index (shifted mtime), w
         await discardWorktree(m3.worktree);
         writeFileSync(tracked, "fixed\n");
 
-        // 4. Failed tracked status fails closed and never falls through to a clean worktree.
         failStatus = true;
         await assert.rejects(createWorktree(clean, outDir, "status-fail"), {
             status: 500,
@@ -2094,7 +2090,6 @@ test("clean snapshot skips stash create without writing index (shifted mtime), w
         });
         failStatus = false;
 
-        // 5. Unreadable tracked file fails closed on POSIX non-root.
         if (canEnforcePosixPermissions()) {
             chmodSync(tracked, 0o000);
 

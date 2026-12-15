@@ -105,11 +105,9 @@ export class Shell {
     readonly #tails = new Map<number, { output: string; clipped: boolean }>();
     /** In-flight `start()` admissions between authorization and durable commit. */
     readonly #starting = new Map<ConversationId, number>();
-    /** Starting working directories for in-flight `start()` admissions. */
     readonly #startingCwds = new Map<symbol, string[]>();
     /** Non-terminal durable `pocket.shell` task ids per conversation, seeded on recovery and kept in sync by commits. */
     readonly #live = new Map<ConversationId, Set<number>>();
-    /** Currently executing `pocket.shell` `run` phase task ids per conversation. */
     readonly #executing = new Map<ConversationId, Set<number>>();
     /** Actual execution working directories per running `pocket.shell` task id, kept until `finally`. */
     readonly #executingCwds = new Map<number, string[]>();
@@ -471,7 +469,6 @@ export class Shell {
         }
     }
 
-    /** Track durable `pocket.shell` task lifecycle transitions from Session commit publications. */
     observeCommit(publication: CommitPublication): void {
         for (const change of publication.changes) {
             if (change.type !== "task" || change.value.kind !== TASK) {
@@ -486,7 +483,6 @@ export class Shell {
         }
     }
 
-    /** Synchronous check for starting, pending, or running Pocket shell commands in `id` or its subagents. */
     hasActive(id: ConversationId): boolean {
         for (const each of this.#app.conversationsOf(id)) {
             if (
@@ -526,7 +522,6 @@ export class Shell {
         return [...cwds];
     }
 
-    /** Transaction-scoped check for any live durable `pocket.shell` task in `id` or its subagents. */
     async hasLiveTaskInTx(tx: Tx, id: ConversationId): Promise<boolean> {
         if (this.hasActive(id)) {
             return true;
@@ -545,7 +540,6 @@ export class Shell {
         return false;
     }
 
-    /** Durable fail-closed check for active Pocket shell commands in `id` or its subagents. */
     async liveState(
         id: ConversationId,
         options: { interrupted?: () => boolean } = {},
