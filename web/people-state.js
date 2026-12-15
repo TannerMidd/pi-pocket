@@ -97,7 +97,6 @@ export function markChatRead() {
     setChatReadAt(conversationId, last);
 }
 
-// Live chat message ids arrived via delta (`!data.full`) while a visible chat log is mounted.
 let liveChat = { conversationId: null, ids: new Set() };
 
 export function isLiveChat(conversationId, messageId) {

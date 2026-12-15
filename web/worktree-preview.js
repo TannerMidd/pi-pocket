@@ -32,11 +32,6 @@ const IDLE_STATE = { key: null, phase: "idle", preview: null, error: null };
 const DISABLED_STATE = { key: null, phase: "disabled", preview: null, error: null };
 const LOADING_STATE = { key: null, phase: "loading", preview: null, error: null };
 
-/**
- * Fetch the read-only worktree placement preview only while a worktree is requested.
- * Invalidates displayed state synchronously on input identity changes, aborts in-flight requests,
- * and ignores stale answers.
- */
 export function useWorktreePreview({
     enabled,
     endpoint,
