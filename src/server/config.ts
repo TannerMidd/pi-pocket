@@ -495,7 +495,6 @@ export class ConfigStore {
         this.save();
     }
 
-    /** Whether Pocket may create new managed git worktrees (default true when absent; non-boolean fails closed). */
     get worktreesEnabled(): boolean {
         const raw = this.#config.worktreesEnabled;
 
@@ -512,7 +511,6 @@ export class ConfigStore {
         this.save();
     }
 
-    /** Whether new owner-controlled linked-worker worktrees release on completion archive (default true; non-boolean fails closed). */
     get worktreeCleanupOnComplete(): boolean {
         const raw = this.#config.worktreeCleanupOnComplete;
 
@@ -543,7 +541,6 @@ export class ConfigStore {
         this.save();
     }
 
-    /** Hours of inactivity before releasing a clean accepted/archived linked worker's worktree (default 2). */
     get worktreeCleanupDelayHours(): number {
         const raw = this.#config.worktreeCleanupDelayHours;
 
