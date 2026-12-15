@@ -6,14 +6,17 @@ import { createHash, randomUUID } from "node:crypto";
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import type { Context } from "@earendil-works/chord/context";
-import type { AssistantMessage, ModelThinkingLevel } from "@earendil-works/pi-ai";
+import type { AssistantMessage, Message, ModelThinkingLevel } from "@earendil-works/pi-ai";
 import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
 import {
     AgentDoc,
     type AgentState,
     AssistantEntry,
+    type ContextEdit,
     type ConversationId,
+    type Cursor,
     type EntryId,
+    type EntryRecord,
     InboxDoc,
     LiveDoc,
     type LiveRun,
@@ -23,15 +26,19 @@ import {
 } from "@earendil-works/pi-durable";
 import type { PocketApp } from "./app.ts";
 import { liveBackgroundTaskState } from "./background.ts";
+import { detectClippedSource } from "./compaction-evidence.ts";
 import type { User } from "./config.ts";
 import type {
     HumanLinkedSessions,
     LinkedActivity,
+    LinkedHistoryItem,
+    LinkedHistoryResult,
     LinkedSession,
     LinkedSessionsApi,
 } from "./host.ts";
 import type { RequestActor } from "./extension-request.ts";
 import {
+    AuthorsDoc,
     type BackgroundTask,
     HeldDoc,
     LinkedSessionCallsDoc,
@@ -43,7 +50,13 @@ import {
     TurnsDoc,
 } from "./docs.ts";
 import { ChooseModelError, describe, HttpError } from "./errors.ts";
-import { UPLOAD_INPUT } from "./entry-format.ts";
+import {
+    CONTEXT_BLOCK,
+    FILE_BLOCK,
+    FROM_PREFIX,
+    splitAttachments,
+    UPLOAD_INPUT,
+} from "./entry-format.ts";
 import { defang, INVISIBLE_CLASS, quoted } from "./fence.ts";
 import { isPrivateManagedWorktreePath } from "./file-policy.ts";
 import { isThinkingLevel, levelFor, resolveModel, THINKING_LEVELS } from "./models.ts";
@@ -51,6 +64,7 @@ import { snippet } from "./projection.ts";
 import { requestFor, requestPerson } from "./requests.ts";
 import { afterStops } from "./resend.ts";
 import { callTimeoutMs, progressOf, recentWork, waitingOn } from "./stall-facts.ts";
+import { rawEntryChars } from "./transcript-recall.ts";
 import { inWorktree, worktreeReportFacts } from "./worktrees.ts";
 
 const context = BACKGROUND_CONTEXT;
@@ -118,7 +132,187 @@ const REPORT_HEAD = 3_000;
 const REPORT_TAIL = MAX_REPORT - REPORT_HEAD;
 /** Maximum characters returned by one read-only `linkedSessions.read` page. */
 const MAX_READ_SLICE = 12_000;
+/** Bounded limits for direct-parent released-worker history paging (`linkedSessions.readHistory`). */
+const MIN_HISTORY_SLICE = 200;
+const MAX_HISTORY_SLICE = 8_000;
+const HISTORY_SCAN_PAGE_SIZE = 64;
+const MAX_HISTORY_SCAN_ENTRIES = 512;
+const MAX_HISTORY_SCAN_CHARS = 2_000_000;
+const MAX_HISTORY_ITEMS = 20;
+const MIN_HISTORY_CHUNK = 160;
+const HISTORY_LINE_FROM_PREFIX = /^([ \t]*)\[from:\s*([^\]\n]{1,60})\]/gm;
+const HISTORY_VISIBLE_KINDS: ReadonlySet<string> = new Set([
+    "pi.user",
+    UPLOAD_INPUT,
+    "pi.assistant",
+]);
+const HISTORY_EXCLUDED_STOP_REASONS: ReadonlySet<string> = new Set([
+    "aborted",
+    "error",
+    "deferred",
+]);
 const INVISIBLE = new RegExp(`[${INVISIBLE_CLASS}]`, "gu");
+
+type ExtractedHistoryEntry = {
+    entryId: number;
+    role: "human" | "automated" | "assistant";
+    author?: string;
+    at?: number;
+    text: string;
+    edited: boolean;
+    storageClipped: boolean;
+};
+
+/** Extract strictly whitelisted visible text from a user or assistant entry (never thinking, tools, files, images, or model-only context). */
+function extractVisibleHistoryEntry(
+    entry: EntryRecord,
+    edit: ContextEdit | undefined,
+    effectiveMessages: readonly Message[],
+    authorsEntries: Readonly<Record<string, string>>,
+): ExtractedHistoryEntry | undefined {
+    if (edit?.action === "omit" || !HISTORY_VISIBLE_KINDS.has(entry.kind)) {
+        return undefined;
+    }
+
+    if (effectiveMessages.length === 0) {
+        return undefined;
+    }
+
+    const entryId = Number(entry.id);
+    let role: "human" | "automated" | "assistant" | undefined;
+    let author: string | undefined;
+    let at: number | undefined;
+    const segments: string[] = [];
+
+    for (const message of effectiveMessages) {
+        if (message.role === "user") {
+            let raw = "";
+
+            if (typeof message.content === "string") {
+                raw = message.content;
+            } else if (Array.isArray(message.content)) {
+                const parts: string[] = [];
+
+                for (const [index, part] of message.content.entries()) {
+                    if (part.type !== "text" || typeof part.text !== "string") {
+                        continue;
+                    }
+
+                    if (
+                        index > 0 &&
+                        (part.text.startsWith(FILE_BLOCK) || part.text.startsWith(CONTEXT_BLOCK))
+                    ) {
+                        continue;
+                    }
+
+                    if (part.text !== "") {
+                        parts.push(part.text);
+                    }
+                }
+
+                raw = parts.join("\n");
+            }
+
+            let body = splitAttachments(raw)[0];
+            const from = FROM_PREFIX.exec(body);
+
+            if (from !== null) {
+                author ??= from[1]!;
+                body = body.slice(from[0].length);
+            }
+
+            if (body.trim() === "") {
+                continue;
+            }
+
+            const isHuman = edit === undefined && Object.hasOwn(authorsEntries, String(entryId));
+
+            role ??= isHuman ? "human" : "automated";
+
+            if (
+                at === undefined &&
+                typeof message.timestamp === "number" &&
+                message.timestamp > 0
+            ) {
+                at = message.timestamp;
+            }
+
+            segments.push(body.replace(HISTORY_LINE_FROM_PREFIX, "$1[quoted-from: $2]"));
+        } else if (message.role === "assistant") {
+            if (HISTORY_EXCLUDED_STOP_REASONS.has(message.stopReason)) {
+                continue;
+            }
+
+            if (!Array.isArray(message.content)) {
+                continue;
+            }
+
+            const parts: string[] = [];
+
+            for (const part of message.content) {
+                if (part.type === "text" && typeof part.text === "string" && part.text !== "") {
+                    parts.push(part.text);
+                }
+            }
+
+            const body = parts.join("\n");
+
+            if (body.trim() === "") {
+                continue;
+            }
+
+            role ??= "assistant";
+
+            if (
+                at === undefined &&
+                typeof message.timestamp === "number" &&
+                message.timestamp > 0
+            ) {
+                at = message.timestamp;
+            }
+
+            segments.push(body.replace(HISTORY_LINE_FROM_PREFIX, "$1[quoted-from: $2]"));
+        }
+    }
+
+    if (role === undefined || segments.length === 0) {
+        return undefined;
+    }
+
+    const text = segments.join("\n\n").trim();
+
+    if (text === "") {
+        return undefined;
+    }
+
+    const { clipped: storageClipped } = detectClippedSource(entry, text);
+
+    return {
+        entryId,
+        role,
+        ...(author === undefined ? {} : { author }),
+        ...(at !== undefined && Number.isFinite(at) ? { at } : {}),
+        text,
+        edited: edit?.action === "replace",
+        storageClipped,
+    };
+}
+
+function isHistoryProviderWithheld(
+    entryProvider: string | undefined,
+    recipientProvider: string | undefined,
+    crossProvider: boolean,
+): boolean {
+    if (crossProvider) {
+        return false;
+    }
+
+    return (
+        recipientProvider === undefined ||
+        entryProvider === undefined ||
+        entryProvider !== recipientProvider
+    );
+}
 
 function tooLong(message: string): void {
     if (message.length > MAX_MESSAGE) {
@@ -1740,7 +1934,7 @@ export class LinkedSessions implements LinkedSessionsApi {
                               busy: each.busy,
                               archived: each.archived,
                               ...(each.failed === undefined ? {} : { failed: each.failed }),
-                              ...(await this.#state(id, each)),
+                              ...(await this.#state(source, id, each)),
                           }
                         : {}),
                 };
@@ -1750,6 +1944,7 @@ export class LinkedSessions implements LinkedSessionsApi {
 
     /** What a lead reads of a team member's state beyond busy and failed: why it stopped, what waits, what runs. */
     async #state(
+        source: ConversationId,
         id: ConversationId,
         each: { busy?: boolean; waiting?: boolean; jobs?: number },
     ): Promise<Partial<LinkedSession>> {
@@ -1762,9 +1957,12 @@ export class LinkedSessions implements LinkedSessionsApi {
         let worktree: LinkedSession["worktree"];
 
         if (meta?.worktreeReleased !== undefined) {
+            const historyReadable = this.#frozenHistoryMeta(source, Number(id)) !== undefined;
+
             worktree = {
                 branch: meta.worktreeReleased.branch,
                 state: meta.worktreeReleased.state,
+                ...(historyReadable ? { history: true as const } : {}),
             };
         } else if (meta?.worktree !== undefined) {
             const handoff = meta.worktreeReleaseHandoff;
@@ -1905,6 +2103,532 @@ export class LinkedSessions implements LinkedSessionsApi {
         }
 
         return user;
+    }
+
+    /**
+     * Returns durable released-history metadata ONLY when `target` is a genuinely released, previously lead-accepted
+     * direct worktree worker of non-isolated `source` with a valid durable reviewed entry ceiling.
+     */
+    #frozenHistoryMeta(
+        source: ConversationId,
+        target: number,
+    ): { branch: string; ceilingEntryId: number } | undefined {
+        const app = this.#app;
+
+        if (
+            typeof app.isIsolatedConversation === "function" &&
+            app.isIsolatedConversation(source)
+        ) {
+            return undefined;
+        }
+
+        const meta = app.sessionMeta(target as unknown as ConversationId);
+        const released = meta?.worktreeReleased;
+
+        if (
+            meta === undefined ||
+            meta.pip !== undefined ||
+            meta.linkedFrom?.id !== Number(source) ||
+            meta.worktree !== undefined ||
+            meta.worktreeAutoReleaseDisqualified === true ||
+            released?.state !== "released" ||
+            released.trigger !== "accept" ||
+            released.lastEntryId === undefined ||
+            !Number.isSafeInteger(released.lastEntryId) ||
+            released.lastEntryId <= 0
+        ) {
+            return undefined;
+        }
+
+        return { branch: released.branch, ceilingEntryId: released.lastEntryId };
+    }
+
+    /**
+     * Synchronously check that `source` is authorized to page `target`'s frozen worker history right now:
+     * all `#requireReadAccess` checks (live requester, steering, both visible, no PiP, whole-audience match)
+     * plus non-isolated direct parent and genuinely released lead-accepted worktree worker with durable ceiling.
+     */
+    #requireHistoryReadAccess(
+        source: ConversationId,
+        target: number,
+        expectedRequesterId: string,
+    ): { user: User; branch: string; ceilingEntryId: number } {
+        const user = this.#requireReadAccess(source, target, expectedRequesterId);
+        const app = this.#app;
+
+        if (
+            typeof app.isIsolatedConversation === "function" &&
+            app.isIsolatedConversation(source)
+        ) {
+            throw new HttpError(403, "Isolated sessions cannot read linked worker history.");
+        }
+
+        const targetMeta = app.sessionMeta(target as unknown as ConversationId);
+
+        if (targetMeta?.linkedFrom?.id !== Number(source)) {
+            throw new HttpError(
+                403,
+                "Only the direct parent session can read a released worker's history.",
+            );
+        }
+
+        const frozen = this.#frozenHistoryMeta(source, target);
+
+        if (frozen === undefined) {
+            throw new HttpError(
+                409,
+                "History reading is only available for direct worktree workers that were lead-accepted and released.",
+            );
+        }
+
+        return { user, ...frozen };
+    }
+
+    #redactBoth(text: string, target: ConversationId, source: ConversationId): string {
+        if (typeof this.#app.hidden?.replaceMany === "function") {
+            return this.#app.hidden.replaceMany(text, [target, source]);
+        }
+
+        if (typeof this.#app.hidden?.replace === "function") {
+            return this.#app.hidden.replace(this.#app.hidden.replace(text, target), source);
+        }
+
+        return text;
+    }
+
+    /**
+     * Page bounded visible text history (human, linked/automated input, and assistant text only, newest first)
+     * of a genuinely released, previously lead-accepted direct worktree worker through its durable accepted ceiling,
+     * without waking it. Enforces current reset, omit/replace edits, both sessions' hidden values, and the receiving
+     * parent's provider restrictions, failing closed when controls are unavailable, incomplete, or capped.
+     */
+    async readHistory(
+        source: ConversationId,
+        request: { to: string; before?: number; from?: number; limit?: number },
+    ): Promise<LinkedHistoryResult> {
+        const app = this.#app;
+        const requesterId = app.attribution.requesterOf(source);
+
+        if (requesterId === undefined) {
+            throw new HttpError(403, "Linked sessions need a session where Pi works for someone.");
+        }
+
+        const initialUser = this.#person(source, requesterId);
+
+        if (initialUser.id !== requesterId) {
+            throw new HttpError(403, "Linked sessions need a session where Pi works for someone.");
+        }
+
+        if (
+            request.before !== undefined &&
+            (typeof request.before !== "number" ||
+                !Number.isSafeInteger(request.before) ||
+                request.before < 1)
+        ) {
+            throw new HttpError(400, "before must be a positive integer entry ID.");
+        }
+
+        if (
+            request.from !== undefined &&
+            (typeof request.from !== "number" || !Number.isFinite(request.from) || request.from < 0)
+        ) {
+            throw new HttpError(400, "from must be a non-negative integer.");
+        }
+
+        if (
+            request.limit !== undefined &&
+            (typeof request.limit !== "number" ||
+                !Number.isFinite(request.limit) ||
+                request.limit < 1)
+        ) {
+            throw new HttpError(400, "limit must be a positive number.");
+        }
+
+        const limit =
+            request.limit === undefined
+                ? MAX_HISTORY_SLICE
+                : Math.max(
+                      MIN_HISTORY_SLICE,
+                      Math.min(MAX_HISTORY_SLICE, Math.floor(request.limit)),
+                  );
+        const requestedFrom = request.from === undefined ? 0 : Math.trunc(request.from);
+
+        const peers =
+            (await app.harness.snapshot(LinkedSessionPeersDoc, source, context))?.peers ?? {};
+        const target = Object.hasOwn(peers, request.to) ? peers[request.to] : undefined;
+
+        if (target === undefined || target === Number(source)) {
+            throw new HttpError(404, "No linked session has that address here.");
+        }
+
+        const initialAccess = this.#requireHistoryReadAccess(source, target, requesterId);
+        const { branch, ceilingEntryId } = initialAccess;
+        const id = target as unknown as ConversationId;
+        const recall = app.transcriptRecall;
+
+        if (
+            recall === undefined ||
+            typeof recall.inspectHistoryControls !== "function" ||
+            typeof recall.crossProviderSettingEnabled !== "function"
+        ) {
+            this.#requireHistoryReadAccess(source, target, requesterId);
+
+            return {
+                status: "unavailable",
+                branch,
+                ceilingEntryId,
+                items: [],
+                more: false,
+                reason: "Transcript history controls are unavailable.",
+            };
+        }
+
+        const controls = await recall.inspectHistoryControls(id);
+
+        this.#requireHistoryReadAccess(source, target, requesterId);
+
+        if (controls.status !== "ready") {
+            return {
+                status: controls.status,
+                branch,
+                ceilingEntryId,
+                items: [],
+                more: false,
+                ...(controls.status === "incomplete" ? { retryable: controls.retryable } : {}),
+                ...(controls.status === "limit_exceeded" || controls.status === "unavailable"
+                    ? { reason: controls.reason }
+                    : {}),
+            };
+        }
+
+        const [conversation, authorsDoc, targetAgent, initialSourceAgent] = await Promise.all([
+            app.conversation(id),
+            app.harness.snapshot(AuthorsDoc, id, context),
+            app.agentState(id),
+            app.agentState(source),
+        ]);
+
+        this.#requireHistoryReadAccess(source, target, requesterId);
+        app.secrets?.sync?.();
+
+        const authorsEntries = authorsDoc?.entries ?? {};
+        const targetProvider = targetAgent?.model?.provider;
+        const initialRecipientProvider = initialSourceAgent?.model?.provider;
+        const initialCrossProvider = recall.crossProviderSettingEnabled();
+
+        const effectiveCeiling = Math.min(ceilingEntryId, controls.liveTail);
+        const minEntryId = controls.effectiveResetId + 1;
+        const maxEntryId =
+            request.before === undefined
+                ? effectiveCeiling
+                : Math.min(effectiveCeiling, request.before - 1);
+        const resumeEntryId =
+            requestedFrom > 0 &&
+            request.before !== undefined &&
+            request.before - 1 <= effectiveCeiling
+                ? request.before - 1
+                : undefined;
+
+        type Candidate = {
+            entryId: number;
+            role: "human" | "automated" | "assistant";
+            author?: string;
+            at?: number;
+            fullText: string;
+            from: number;
+            end: number;
+            clipped: boolean;
+            edited: boolean;
+            storageClipped: boolean;
+            provider: string | undefined;
+        };
+
+        const candidates: Candidate[] = [];
+        let pendingFrom = requestedFrom;
+        let usedChars = 0;
+        let rawEntriesScanned = 0;
+        let rawCharsScanned = 0;
+        let more = false;
+        let nextBefore: number | undefined;
+        let nextFrom: number | undefined;
+        let scanTruncated = false;
+        let providerWithheld = false;
+        let hasOlderUnscanned = false;
+
+        if (effectiveCeiling > 0 && maxEntryId >= minEntryId) {
+            let cursor: Cursor | undefined;
+            let done = false;
+
+            while (!done) {
+                this.#requireHistoryReadAccess(source, target, requesterId);
+
+                const page = await conversation.entries(
+                    {
+                        minEntryId: minEntryId as unknown as EntryId,
+                        maxEntryId: maxEntryId as unknown as EntryId,
+                        order: "descending",
+                    },
+                    HISTORY_SCAN_PAGE_SIZE,
+                    cursor,
+                    context,
+                );
+
+                for (let i = 0; i < page.items.length; i++) {
+                    const entry = page.items[i]!;
+                    const entryId = Number(entry.id);
+                    const rawSize = entry.model === undefined ? 0 : rawEntryChars(entry.model);
+
+                    if (
+                        rawEntriesScanned >= MAX_HISTORY_SCAN_ENTRIES ||
+                        (rawEntriesScanned > 0 &&
+                            rawCharsScanned + rawSize > MAX_HISTORY_SCAN_CHARS)
+                    ) {
+                        more = true;
+                        scanTruncated = true;
+                        nextBefore = entryId + 1;
+                        nextFrom = undefined;
+                        hasOlderUnscanned = true;
+                        done = true;
+                        break;
+                    }
+
+                    rawEntriesScanned++;
+                    rawCharsScanned += rawSize;
+
+                    if (entry.kind === "pi.reset") {
+                        more = false;
+                        nextBefore = undefined;
+                        nextFrom = undefined;
+                        done = true;
+                        break;
+                    }
+
+                    if (!HISTORY_VISIBLE_KINDS.has(entry.kind)) {
+                        continue;
+                    }
+
+                    const { edit, messages } = await controls.resolveEffective(entry);
+                    const extracted = extractVisibleHistoryEntry(
+                        entry,
+                        edit,
+                        messages,
+                        authorsEntries,
+                    );
+
+                    if (extracted === undefined) {
+                        continue;
+                    }
+
+                    const entryProvider = controls.resolveProvider(entry, messages, targetProvider);
+
+                    if (
+                        isHistoryProviderWithheld(
+                            entryProvider,
+                            initialRecipientProvider,
+                            initialCrossProvider,
+                        )
+                    ) {
+                        providerWithheld = true;
+                        continue;
+                    }
+
+                    const redactedText = this.#redactBoth(extracted.text, id, source);
+                    const redactedAuthor =
+                        extracted.author === undefined
+                            ? undefined
+                            : this.#redactBoth(extracted.author, id, source);
+                    let entryOffset = 0;
+
+                    if (pendingFrom > 0) {
+                        if (resumeEntryId !== undefined) {
+                            if (entryId === resumeEntryId) {
+                                entryOffset = pendingFrom;
+                                pendingFrom = 0;
+                            } else if (entryId < resumeEntryId) {
+                                entryOffset = 0;
+                                pendingFrom = 0;
+                            }
+                        } else {
+                            entryOffset = pendingFrom;
+                            pendingFrom = 0;
+                        }
+                    }
+
+                    if (entryOffset >= redactedText.length) {
+                        continue;
+                    }
+
+                    if (candidates.length >= MAX_HISTORY_ITEMS) {
+                        more = true;
+                        nextBefore = entryId + 1;
+                        nextFrom = undefined;
+                        hasOlderUnscanned = true;
+                        done = true;
+                        break;
+                    }
+
+                    const remaining = limit - usedChars;
+                    const restLen = redactedText.length - entryOffset;
+
+                    if (
+                        candidates.length > 0 &&
+                        restLen > remaining &&
+                        remaining < MIN_HISTORY_CHUNK
+                    ) {
+                        more = true;
+                        nextBefore = entryId + 1;
+                        nextFrom = undefined;
+                        hasOlderUnscanned = true;
+                        done = true;
+                        break;
+                    }
+
+                    const take = Math.min(restLen, Math.max(1, remaining));
+                    const end = entryOffset + take;
+                    const clipped = end < redactedText.length;
+
+                    candidates.push({
+                        entryId,
+                        role: extracted.role,
+                        ...(redactedAuthor === undefined ? {} : { author: redactedAuthor }),
+                        ...(extracted.at === undefined ? {} : { at: extracted.at }),
+                        fullText: redactedText,
+                        from: entryOffset,
+                        end,
+                        clipped,
+                        edited: extracted.edited,
+                        storageClipped: extracted.storageClipped,
+                        provider: entryProvider,
+                    });
+                    usedChars += take;
+
+                    const hasMoreInStorage = i + 1 < page.items.length || page.next !== undefined;
+
+                    if (clipped) {
+                        more = true;
+                        nextBefore = entryId + 1;
+                        nextFrom = end;
+                        hasOlderUnscanned = hasMoreInStorage && entryId > minEntryId;
+                        done = true;
+                        break;
+                    }
+
+                    if (usedChars >= limit || candidates.length >= MAX_HISTORY_ITEMS) {
+                        if (hasMoreInStorage && entryId > minEntryId) {
+                            more = true;
+                            nextBefore = entryId;
+                            nextFrom = undefined;
+                            hasOlderUnscanned = true;
+                        }
+
+                        done = true;
+                        break;
+                    }
+                }
+
+                if (done) {
+                    break;
+                }
+
+                cursor = page.next;
+
+                if (cursor === undefined) {
+                    break;
+                }
+            }
+        }
+
+        // Final async read for recipient provider, followed immediately by synchronous
+        // authorization, audience, state, secrets, and provider enforcement before returning.
+        const finalSourceAgent = await app.agentState(source);
+        const finalAccess = this.#requireHistoryReadAccess(source, target, requesterId);
+
+        if (finalAccess.ceilingEntryId !== ceilingEntryId || finalAccess.branch !== branch) {
+            throw new HttpError(409, "Worker release state changed during history read.");
+        }
+
+        app.secrets?.sync?.();
+        const finalCrossProvider = recall.crossProviderSettingEnabled();
+        const finalRecipientProvider = finalSourceAgent?.model?.provider;
+        const items: LinkedHistoryItem[] = [];
+
+        for (const candidate of candidates) {
+            if (
+                isHistoryProviderWithheld(
+                    candidate.provider,
+                    finalRecipientProvider,
+                    finalCrossProvider,
+                )
+            ) {
+                providerWithheld = true;
+
+                if (candidate.clipped) {
+                    nextFrom = undefined;
+
+                    if (hasOlderUnscanned && candidate.entryId > minEntryId) {
+                        nextBefore = candidate.entryId;
+                        more = true;
+                    } else {
+                        nextBefore = undefined;
+                        more = false;
+                    }
+                }
+
+                continue;
+            }
+
+            // Re-redact full entry text before slicing so values hidden mid-read cannot split across slices.
+            const finalFull = this.#redactBoth(candidate.fullText, id, source);
+            const finalAuthor =
+                candidate.author === undefined
+                    ? undefined
+                    : this.#redactBoth(candidate.author, id, source);
+            const start = Math.min(candidate.from, finalFull.length);
+            const sliceEnd = candidate.clipped
+                ? Math.min(finalFull.length, start + (candidate.end - candidate.from))
+                : finalFull.length;
+            const clippedNow = sliceEnd < finalFull.length;
+
+            if (candidate.clipped && !clippedNow) {
+                nextFrom = undefined;
+
+                if (hasOlderUnscanned && candidate.entryId > minEntryId) {
+                    nextBefore = candidate.entryId;
+                    more = true;
+                } else {
+                    nextBefore = undefined;
+                    more = false;
+                }
+            } else if (clippedNow && nextFrom !== undefined) {
+                nextFrom = sliceEnd;
+            }
+
+            items.push({
+                entryId: candidate.entryId,
+                role: candidate.role,
+                ...(finalAuthor === undefined ? {} : { author: finalAuthor }),
+                ...(candidate.at === undefined ? {} : { at: candidate.at }),
+                text: finalFull.slice(start, sliceEnd),
+                from: start,
+                end: sliceEnd,
+                total: finalFull.length,
+                ...(clippedNow ? { clipped: true as const } : {}),
+                ...(candidate.edited ? { edited: true as const } : {}),
+                ...(candidate.storageClipped ? { storageClipped: true as const } : {}),
+            });
+        }
+
+        return {
+            status: "ok",
+            branch,
+            ceilingEntryId,
+            items,
+            more,
+            ...(nextBefore === undefined ? {} : { nextBefore }),
+            ...(nextFrom === undefined ? {} : { nextFrom }),
+            ...(scanTruncated ? { scanTruncated: true as const } : {}),
+            ...(providerWithheld ? { providerWithheld: true as const } : {}),
+        };
     }
 
     /**

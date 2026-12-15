@@ -1433,11 +1433,16 @@ export interface LinkedSession {
     doing?: string;
     /**
      * Worktree lifecycle state for a worktree worker (`active`, `accepted`, `releasing`, or `released`), with the
-     * same audience condition as `title`.
+     * same audience condition as `title`. `history` is true only for an authorized direct lead of a released
+     * lead-accepted worker whose bounded history can be read.
      * @since 0.36.0
      * @experimental
      */
-    worktree?: { branch: string; state: "active" | "accepted" | "releasing" | "released" };
+    worktree?: {
+        branch: string;
+        state: "active" | "accepted" | "releasing" | "released";
+        history?: true;
+    };
 }
 
 /**

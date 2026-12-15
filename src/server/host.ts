@@ -73,7 +73,42 @@ export interface LinkedSession {
     /** While it works: what it waits on now, in words ("its bash call", "its model"). */
     doing?: string;
     /** Worktree lifecycle state for worktree workers, with the same audience rule as `title`. Since 0.36.0. */
-    worktree?: { branch: string; state: "active" | "accepted" | "releasing" | "released" };
+    worktree?: {
+        branch: string;
+        state: "active" | "accepted" | "releasing" | "released";
+        /** Present only for an authorized direct lead when a released lead-accepted worker's history can be paged. */
+        history?: true;
+    };
+}
+
+/** One visible human/automated/assistant text entry from a released worker's history (`LinkedSessionsApi.readHistory`). */
+export interface LinkedHistoryItem {
+    entryId: number;
+    role: "human" | "automated" | "assistant";
+    author?: string;
+    at?: number;
+    text: string;
+    from: number;
+    end: number;
+    total: number;
+    clipped?: true;
+    edited?: true;
+    storageClipped?: true;
+}
+
+/** Bounded newest-first page from a released direct worker's accepted history (`LinkedSessionsApi.readHistory`). */
+export interface LinkedHistoryResult {
+    status: "ok" | "incomplete" | "limit_exceeded" | "unavailable";
+    branch: string;
+    ceilingEntryId: number;
+    items: LinkedHistoryItem[];
+    more: boolean;
+    nextBefore?: number;
+    nextFrom?: number;
+    scanTruncated?: true;
+    providerWithheld?: true;
+    retryable?: boolean;
+    reason?: string;
 }
 
 /** A linked session at work, as a stall watch sees it (`LinkedSessionsApi.activity`). */
@@ -214,6 +249,16 @@ export interface LinkedSessionsApi {
         more: boolean;
         superseded?: boolean;
     }>;
+    /**
+     * Page bounded visible text history (human, linked/automated input, and assistant text only, newest first)
+     * of a genuinely released, previously lead-accepted direct worktree worker through its durable accepted ceiling,
+     * without waking it. Enforces direct parent, whole-audience visibility, current reset/omit/replace/provider controls,
+     * and both sessions' hidden values, failing closed when controls are unavailable or capped.
+     */
+    readHistory?(
+        source: ConversationId,
+        request: { to: string; before?: number; from?: number; limit?: number },
+    ): Promise<LinkedHistoryResult>;
     /** The sessions `source` started and takes the answers of, while they are at work: for a stall watch. */
     activity?(source: ConversationId): Promise<LinkedActivity[]>;
     /**
