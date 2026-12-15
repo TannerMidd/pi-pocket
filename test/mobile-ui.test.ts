@@ -438,6 +438,16 @@ function focusedField() {
     `);
 }
 
+function waitPanePopin() {
+    return page.evaluate(`
+        await new Promise(requestAnimationFrame);
+        const pane = document.querySelector(".pane");
+        const popins = (pane?.getAnimations() ?? []).filter((each) => each.animationName === "popin");
+
+        await Promise.allSettled(popins.map((each) => each.finished));
+    `);
+}
+
 test("Alt+E sends typing to Go to file and returns to the selected draft", real, async () => {
     const id = await newSession(app);
     const draft = "Compare these steps";
@@ -447,6 +457,7 @@ test("Alt+E sends typing to Go to file and returns to the selected draft", real,
     await reach({ path: `/s/${id}` }, "the session");
     await page.setViewport(VIEWPORTS.desktop);
     assert.ok(await page.waitFor({ selector: ".composer textarea" }));
+    await waitPanePopin();
     await page.type({ selector: ".composer textarea" }, draft);
     await page.evaluate(`document.activeElement.setSelectionRange(8, 13)`);
     await page.press("Alt+E");
@@ -470,6 +481,7 @@ test(
         await tap(row(id));
         await resize(1099);
         assert.ok(await page.waitFor({ selector: ".composer textarea" }));
+        await waitPanePopin();
         await page.type({ selector: ".composer textarea" }, "Keep this draft");
         await page.evaluate(`document.activeElement.setSelectionRange(5, 9)`);
         await page.press("Alt+E");
