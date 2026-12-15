@@ -167,6 +167,8 @@ export async function openWorktreeApp(
         worktreesDir?: string;
         worktreeCompletionGraceMs?: number;
         worktreeFsOps?: WorktreeStorageFsOps;
+        now?: () => number;
+        clockCheckMs?: number;
     },
 ): Promise<PocketApp> {
     const { PocketApp } = await import("../src/server/app.ts");
@@ -180,6 +182,8 @@ export async function openWorktreeApp(
             ? {}
             : { worktreeCompletionGraceMs: options.worktreeCompletionGraceMs }),
         ...(options.worktreeFsOps === undefined ? {} : { worktreeFsOps: options.worktreeFsOps }),
+        ...(options.now === undefined ? {} : { now: options.now }),
+        ...(options.clockCheckMs === undefined ? {} : { clockCheckMs: options.clockCheckMs }),
         configureModels: (models) => models.registerNativeProvider(options.provider as never),
         log: () => {},
     });

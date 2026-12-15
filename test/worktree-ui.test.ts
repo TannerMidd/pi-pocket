@@ -188,6 +188,26 @@ test(
             "worktreeCleanupOnComplete persisted",
         );
         assert.equal(app.config.worktreeAutoCleanup.enabled, false);
+        assert.equal(app.config.worktreeCleanupDelayHours, 2);
+        await ownerPage.evaluate(
+            `[...document.querySelectorAll('[data-setting="worktree-cleanup-delay"] button')].find((b) => b.textContent.trim() === "1h").click();`,
+        );
+        await until(
+            () => app.config.worktreeCleanupDelayHours === 1,
+            "worktreeCleanupDelayHours 1h persisted",
+        );
+        await waitStore(
+            guestPage,
+            "store.state.server?.worktreeCleanupDelayHours === 1",
+            "guest 1h",
+        );
+        await ownerPage.evaluate(
+            `[...document.querySelectorAll('[data-setting="worktree-cleanup-delay"] button')].find((b) => b.textContent.trim() === "2h").click();`,
+        );
+        await until(
+            () => app.config.worktreeCleanupDelayHours === 2,
+            "worktreeCleanupDelayHours 2h restored",
+        );
 
         await waitStore(guestPage, "store.state.server?.worktreesEnabled === false", "guest off");
 
@@ -414,9 +434,44 @@ test(
         );
         const releasedBarText = await textOf(guestPage, '[data-part="worktree-released"]');
 
+        assert.match(releasedBarText, /Read-only/);
         assert.match(releasedBarText, /pocket\/worker-done/);
         assert.match(releasedBarText, /Start a new session or worker to continue/);
         assert.equal(releasedBarText.includes("/secret/host/path"), false);
+        assert.equal(
+            await inPage<boolean>(
+                guestPage,
+                `return JSON.stringify(document.querySelector('[data-part="composer"] textarea') === null)`,
+            ),
+            true,
+            "released unarchived worker hides editable composer on desktop",
+        );
+        assert.equal(app.sessionMeta(releasedSession.id)?.archived, undefined);
+
+        // Phone viewport (390x844): released unarchived worker stays clearly read-only with no horizontal overflow.
+        await ownerPage.setViewport({ width: 390, height: 844, scale: 1, mobile: true });
+        await ownerPage.evaluate(
+            `const { closeSheet, navigate } = await import("/store.js"); closeSheet(); navigate(${releasedSession.id});`,
+        );
+        await waitForSelector(
+            ownerPage,
+            '[data-part="worktree-released"]',
+            "released worker read-only bar on phone",
+        );
+        const phoneState = await inPage<{ text: string; hasTextarea: boolean; overflow: boolean }>(
+            ownerPage,
+            `const bar = document.querySelector('[data-part="worktree-released"]');
+             return JSON.stringify({
+                 text: bar?.textContent ?? "",
+                 hasTextarea: document.querySelector('[data-part="composer"] textarea') !== null,
+                 overflow: document.documentElement.scrollWidth > window.innerWidth + 1,
+             });`,
+        );
+
+        assert.match(phoneState.text, /Read-only/);
+        assert.match(phoneState.text, /pocket\/worker-done/);
+        assert.equal(phoneState.hasTextarea, false);
+        assert.equal(phoneState.overflow, false);
 
         assert.equal(ownerPage.state(true).errors, 0);
         assert.equal(guestPage.state(true).errors, 0);
