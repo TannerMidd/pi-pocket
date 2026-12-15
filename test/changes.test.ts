@@ -22,6 +22,7 @@ import {
     symlinkSync,
     writeFileSync,
 } from "node:fs";
+import fsp from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
@@ -565,5 +566,68 @@ test("a scan past git status does not coalesce with later same-folder changes re
     } finally {
         (childProcess as { execFile: typeof original }).execFile = original;
         syncBuiltinESMExports();
+    }
+});
+
+test("temp directory failure keeps tracked counts and all rows without leaking temp dirs", async () => {
+    const folder = repository("temp-fail", { "tracked.txt": "1\n" });
+    const tmpBase = join(root, "temp-fail-tmp");
+    const saved = [
+        ["TMPDIR", process.env.TMPDIR],
+        ["TEMP", process.env.TEMP],
+        ["TMP", process.env.TMP],
+    ] as const;
+    const originalMkdir = fsp.mkdir;
+
+    mkdirSync(tmpBase, { recursive: true });
+    writeFileSync(join(folder, "tracked.txt"), "1\n2\n");
+    writeFileSync(join(folder, "fresh.txt"), "x\n");
+
+    try {
+        process.env.TMPDIR = process.env.TEMP = process.env.TMP = join(tmpBase, "absent");
+        const noTmp = await changesIn(folder, []);
+
+        assert.deepEqual(
+            noTmp.files.map((file) => [file.path, file.added]),
+            [
+                ["tracked.txt", 1],
+                ["fresh.txt", undefined],
+            ],
+        );
+
+        process.env.TMPDIR = process.env.TEMP = process.env.TMP = tmpBase;
+        (fsp as { mkdir: typeof originalMkdir }).mkdir = (async (
+            path: Parameters<typeof originalMkdir>[0],
+            ...rest: unknown[]
+        ) => {
+            if (String(path).startsWith(tmpBase) && String(path).endsWith("objects")) {
+                throw Object.assign(new Error("synthetic no space"), { code: "ENOSPC" });
+            }
+
+            return originalMkdir(path, ...(rest as [never]));
+        }) as typeof originalMkdir;
+        syncBuiltinESMExports();
+
+        const noObjects = await changesIn(folder, []);
+
+        assert.deepEqual(
+            noObjects.files.map((file) => [file.path, file.added]),
+            [
+                ["tracked.txt", 1],
+                ["fresh.txt", undefined],
+            ],
+        );
+        assert.deepEqual(readdirSync(tmpBase), []);
+    } finally {
+        (fsp as { mkdir: typeof originalMkdir }).mkdir = originalMkdir;
+        syncBuiltinESMExports();
+
+        for (const [key, value] of saved) {
+            if (value === undefined) {
+                delete process.env[key];
+            } else {
+                process.env[key] = value;
+            }
+        }
     }
 });

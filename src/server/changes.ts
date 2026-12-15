@@ -325,13 +325,19 @@ async function countUntracked(
         return;
     }
 
-    const tempDir = await mkdtemp(join(tmpdir(), "pocket-changes-"));
+    let tempDir: string;
+
+    try {
+        tempDir = await mkdtemp(join(tmpdir(), "pocket-changes-"));
+    } catch {
+        // Without a writable temp directory, keep every row and leave untracked counts unknown.
+        return;
+    }
+
     const objectDir = join(tempDir, "objects");
     const tempConfig = ["-c", "core.sparseCheckout=false", "-c", "core.splitIndex=false"];
     let attempt = 0;
     let fallbacks = 0;
-
-    await mkdir(objectDir);
 
     const runBatch = async (batch: readonly string[]): Promise<void> => {
         const indexFile = join(tempDir, `index-${attempt++}`);
@@ -373,9 +379,12 @@ async function countUntracked(
     };
 
     try {
+        await mkdir(objectDir);
         await runBatch(paths);
+    } catch {
+        return;
     } finally {
-        await rm(tempDir, { recursive: true, force: true });
+        await rm(tempDir, { recursive: true, force: true }).catch(() => {});
     }
 }
 
