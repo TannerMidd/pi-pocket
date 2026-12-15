@@ -2,8 +2,8 @@
  * `/api`: the routes the web app calls. Each needs a signed-in person, and each but a GET needs the `X-Pocket` header,
  * which a form on another site cannot send. A conversation's routes are in `conversation-routes.ts`.
  */
-import { readdirSync, statSync } from "node:fs";
-import { access } from "node:fs/promises";
+import { type Dirent, readdirSync } from "node:fs";
+import { access, stat } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { homedir, networkInterfaces } from "node:os";
 import { dirname, join } from "node:path";
@@ -44,6 +44,68 @@ import {
     readJson,
 } from "./io.ts";
 import { pushRoutes } from "./push-routes.ts";
+
+/** How long a symlink's target may take to answer before the folder picker leaves it out. */
+const SYMLINK_STAT_MS = 1000;
+
+/** `work`'s answer, or `fallback` when it takes past `timeoutMs`: a stale mount can hang a stat forever. */
+async function within<T>(work: Promise<T>, timeoutMs: number, fallback: T): Promise<T> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+
+    try {
+        return await Promise.race([
+            work.finally(() => clearTimeout(timer)),
+            new Promise<T>((resolve) => {
+                timer = setTimeout(() => resolve(fallback), timeoutMs);
+                timer.unref?.();
+            }),
+        ]);
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
+/**
+ * The folders inside `path`, with symlinks to folders too. A symlink's target may hang (a stale automount), which
+ * stopped the whole server when this was a synchronous stat; a target that takes too long is left out instead.
+ * `readDir` and `statLink` let a test give a hanging target.
+ */
+export async function listSubfolders(
+    path: string,
+    showHidden: boolean,
+    {
+        statLink = (target: string) =>
+            stat(target).then(
+                (info) => info.isDirectory(),
+                () => false,
+            ),
+        readDir = () => readdirSync(path, { withFileTypes: true }),
+        timeoutMs = SYMLINK_STAT_MS,
+    }: {
+        statLink?: (target: string) => Promise<boolean>;
+        readDir?: () => Dirent[];
+        timeoutMs?: number;
+    } = {},
+): Promise<{ name: string; path: string }[]> {
+    const entries = readDir();
+    const found = await Promise.all(
+        entries.map(async (entry) => {
+            if (!showHidden && entry.name.startsWith(".")) {
+                return null;
+            }
+
+            const isDir = entry.isSymbolicLink()
+                ? await within(statLink(join(path, entry.name)), timeoutMs, false)
+                : entry.isDirectory();
+
+            return isDir ? { name: entry.name, path: join(path, entry.name) } : null;
+        }),
+    );
+
+    return found
+        .filter((dir): dir is { name: string; path: string } => dir !== null)
+        .sort((a, b) => a.name.localeCompare(b.name));
+}
 
 /** This machine's non-internal IPv4 addresses, for invite links other devices on its networks can open. */
 function lanAddresses(): string[] {
@@ -882,11 +944,10 @@ export function createApi(options: HttpOptions, auth: Auth) {
                 throw new HttpError(403, "That folder is private to the owner.");
             }
 
-            const dirs: { name: string; path: string }[] = [];
-            let entries;
+            let dirs;
 
             try {
-                entries = readdirSync(path, { withFileTypes: true });
+                dirs = await listSubfolders(path, showHidden);
             } catch (error) {
                 const code = (error as NodeJS.ErrnoException).code;
 
@@ -897,36 +958,10 @@ export function createApi(options: HttpOptions, auth: Auth) {
                 throw error;
             }
 
-            for (const entry of entries) {
-                if (!showHidden && entry.name.startsWith(".")) {
-                    continue;
-                }
-
-                let isDir = entry.isDirectory();
-
-                if (entry.isSymbolicLink()) {
-                    try {
-                        isDir = statSync(join(path, entry.name)).isDirectory();
-                    } catch {
-                        isDir = false;
-                    }
-                }
-
-                if (isDir) {
-                    const entryPath = join(path, entry.name);
-
-                    if (
-                        privateCheck !== undefined &&
-                        isPrivateManagedWorktreePath(entryPath, privateCheck)
-                    ) {
-                        continue;
-                    }
-
-                    dirs.push({ name: entry.name, path: entryPath });
-                }
+            if (privateCheck !== undefined) {
+                dirs = dirs.filter((dir) => !isPrivateManagedWorktreePath(dir.path, privateCheck));
             }
 
-            dirs.sort((a, b) => a.name.localeCompare(b.name));
             // A workspace URI is not a folder the picker can open: its provider's module starts sessions there.
             const local = app
                 .sessions(user)
