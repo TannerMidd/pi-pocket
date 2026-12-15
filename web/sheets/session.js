@@ -183,7 +183,9 @@ export function SessionSheet({ id, at = null }) {
     const session = store.state.sessions.find((each) => each.id === id);
     const groups = sessionItems(session);
     const preview =
-        session.title == null && html`<${DraftPreview} session=${session} menu=${!!at} />`;
+        session.title == null &&
+        !session.worktreeReleased &&
+        html`<${DraftPreview} session=${session} menu=${!!at} />`;
 
     if (at) {
         return html`<${SessionMenu}

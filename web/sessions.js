@@ -1240,6 +1240,10 @@ export function sessionStatus(
         return { text: "Failed" };
     }
 
+    if (session.worktreeReleased) {
+        return { text: "Released", label: "Worktree released, read-only" };
+    }
+
     if (unseen) {
         return { text: session.stopped ? "Stopped" : "Run ended", showsUnread: true };
     }
