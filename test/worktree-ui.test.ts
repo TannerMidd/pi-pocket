@@ -533,7 +533,6 @@ test(
         `);
         await waitForSelector(ownerPage, ".files-tile", "Files panel opened before release");
 
-        // Release the worker's worktree and point its saved cwd to the removed checkout path.
         await commitSessionMeta(app, context, workerSession.id, (meta) => {
             meta.cwd = missingCheckout;
             meta.worktreeReleased = {
@@ -555,7 +554,6 @@ test(
             "Files toggle and open Files tile hidden after release",
         );
 
-        // Alt+E must not reopen Files on a released worker.
         await ownerPage.evaluate(
             `window.dispatchEvent(new KeyboardEvent("keydown", { key: "e", code: "KeyE", altKey: true, bubbles: true, cancelable: true }));`,
         );
@@ -567,7 +565,6 @@ test(
             true,
         );
 
-        // Session menu Places hides Files and Changes.
         await openSheetIn(ownerPage, { type: "menu" });
         await waitForSelector(ownerPage, ".nav-menu", "session menu on released worker");
         const menuPlaces = await inPage<string[]>(
@@ -578,7 +575,6 @@ test(
         assert.equal(menuPlaces.includes("files"), false);
         assert.equal(menuPlaces.includes("changes"), false);
 
-        // Launcher hides Files, Changes, Fork session, and New session here while keeping New session and Worktree.
         await ownerPage.evaluate(`
             const { closeSheet, store } = await import("/store.js");
             closeSheet();
@@ -622,7 +618,6 @@ test(
         );
         await ownerPage.evaluate(`(await import("/store.js")).store.set({ launcher: false });`);
 
-        // Message sheet on reply hides Fork from here, Send again, and worktree toggle while keeping Copy text.
         await ownerPage.evaluate(`
             const { store, openSheet } = await import("/store.js");
             const reply = [...store.state.view.entries.values()].find((e) => e.kind === "assistant");
@@ -643,7 +638,6 @@ test(
         assert.match(replySheet.text, /Copy text/);
         assert.match(replySheet.text, /Worktree released/);
 
-        // Row menu hides Fork and New session in this folder for the released worker.
         await openSheetIn(ownerPage, { type: "session", id: workerSession.id });
         await waitForSelector(ownerPage, ".session-sheet-group", "released worker row sheet");
         const workerMenuItems = await inPage<string[]>(
@@ -655,7 +649,6 @@ test(
         assert.equal(workerMenuItems.includes("Fork"), false);
         assert.equal(workerMenuItems.includes("Copy link"), true);
 
-        // Ordinary New session picker stays usable from a released worker without 404/missing-folder banner.
         await openSheetIn(ownerPage, { type: "cwd", mode: "new" });
         await waitForSelector(
             ownerPage,
@@ -676,7 +669,6 @@ test(
         );
         await ownerPage.evaluate(`(await import("/store.js")).closeSheet();`);
 
-        // Sidebar shows Released instead of Draft on the released worker row; normal parent still shows Draft.
         await waitInPage(
             ownerPage,
             `const status = document.querySelector('.sidebar [data-id="${workerSession.id}"] .session-status');
@@ -705,7 +697,6 @@ test(
         assert.equal(sidebarRows.parentDraft, "Draft");
         assert.equal(sidebarRows.leaksText, false);
 
-        // Saved draft panel is collapsed by default, then expands intentionally with selectable text, Copy, and 2-step Discard.
         await waitForSelector(
             ownerPage,
             '[data-part="released-draft"][data-open="false"]',
@@ -735,7 +726,6 @@ test(
         assert.equal(expandedDesktop.select, "text");
         assert.equal(expandedDesktop.hasTextarea, false);
 
-        // Copy draft preserves the saved draft (no automatic discard).
         await ownerPage.evaluate(
             `[...document.querySelectorAll('[data-part="released-draft"] button')].find((b) => b.textContent.trim() === "Copy draft").click();`,
         );
@@ -747,7 +737,6 @@ test(
             "Private unsent worker note",
         );
 
-        // Hide removes draft text from DOM immediately without discarding it.
         await click(ownerPage, '[data-part="released-draft"] .released-draft-head button');
         await waitForSelector(
             ownerPage,
@@ -762,7 +751,6 @@ test(
             false,
         );
 
-        // Guest tab never sees owner's local draft.
         await guestPage.evaluate(`(await import("/store.js")).navigate(${workerSession.id});`);
         await waitForSelector(
             guestPage,
@@ -777,7 +765,6 @@ test(
             true,
         );
 
-        // Phone viewport (390x844) after reload: saved draft survives, starts collapsed, expands without overflow, and discards cleanly without affecting parent draft.
         await ownerPage.setViewport({ width: 390, height: 844, scale: 1, mobile: true });
         await ownerPage.reload();
         await waitInPage(
@@ -812,7 +799,6 @@ test(
         assert.equal(phoneDraft.overflow, false);
         assert.equal(phoneDraft.hasTextarea, false);
 
-        // 2-step discard: Cancel keeps draft, Confirm discard clears only worker draft and preserves parent draft.
         await ownerPage.evaluate(
             `[...document.querySelectorAll('[data-part="released-draft"] button')].find((b) => b.textContent.trim() === "Discard").click();`,
         );
@@ -849,7 +835,6 @@ test(
         assert.equal(afterDiscard.workerDraft, "");
         assert.equal(afterDiscard.parentDraft, "Parent draft stays separate");
 
-        // Normal session remains unaffected: Files, Fork, and New session in this folder stay enabled.
         await ownerPage.setViewport({ width: 1280, height: 800, scale: 1, mobile: false });
         await ownerPage.evaluate(`(await import("/store.js")).navigate(${parentSession.id});`);
         await waitForSelector(ownerPage, ".files-toggle", "normal session keeps Files button");
@@ -1054,7 +1039,6 @@ test(
         assert.equal(viewAheadPre.trustAvailable, false);
         assert.equal(viewAheadPre.watchAvailable, false);
 
-        // Mobile/sheet row menu for released workerA hides checkout-only actions even while list trails.
         await openSheetIn(ownerPage, { type: "session", id: workerA.id });
         await waitForSelector(ownerPage, ".session-sheet-group", "workerA sheet while list trails");
         const workerASheetItems = await inPage<string[]>(
@@ -1066,7 +1050,6 @@ test(
         assert.equal(workerASheetItems.includes("Fork"), false);
         assert.equal(workerASheetItems.includes("Copy link"), true);
 
-        // Desktop context pop-menu for released workerA also hides them while list trails.
         await openSheetIn(ownerPage, { type: "session", id: workerA.id, at: { x: 200, y: 200 } });
         await waitForSelector(
             ownerPage,
@@ -1082,7 +1065,6 @@ test(
         assert.equal(workerAPopItems.includes("Fork"), false);
         assert.equal(workerAPopItems.includes("Copy link"), true);
 
-        // Ordinary parent session keeps Fork and New session in this folder while viewing released workerA.
         await openSheetIn(ownerPage, { type: "session", id: parentSession.id });
         await waitForSelector(
             ownerPage,
@@ -1165,7 +1147,6 @@ test(
             "switched to parent",
         );
 
-        // Release workerB while away and wait for sessions list to receive worktreeReleased.
         await commitSessionMeta(app, context, workerB.id, (meta) => {
             delete meta.worktree;
             meta.worktreeReleased = {
@@ -1182,7 +1163,6 @@ test(
             "sessions list has workerB released",
         );
 
-        // Non-current worker context while on parent: workerB hides checkout actions, parent keeps them.
         await openSheetIn(ownerPage, { type: "session", id: workerB.id });
         await waitForSelector(ownerPage, ".session-sheet-group", "non-current workerB sheet");
         const nonCurrentWorkerItems = await inPage<string[]>(
