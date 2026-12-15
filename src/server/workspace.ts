@@ -20,7 +20,15 @@ import {
     switchBranch,
     validBranchName,
 } from "./branches.ts";
-import { type Changes, changesIn, diffOf, editFacts, revertFile } from "./changes.ts";
+import {
+    attachPiEdits,
+    type Changes,
+    diffOf,
+    editFacts,
+    type RepoChanges,
+    repoChangesIn,
+    revertFile,
+} from "./changes.ts";
 import type { User } from "./config.ts";
 import { describe, HttpError } from "./errors.ts";
 import type { ReadableFile, UploadContent } from "./upload-content.ts";
@@ -60,6 +68,13 @@ export class Workspace {
      * it ends looks again, so what it says is never older than the question.
      */
     readonly #changesUnderWay = new Map<string, Promise<Changes>>();
+
+    /**
+     * In-flight repository Git scans keyed strictly by `(cwd, onlyHere)` so concurrent sessions in the same folder
+     * with the same visibility scope share one Git pass without sharing across permission boundaries or caching past
+     * completion.
+     */
+    readonly #repoChangesUnderWay = new Map<string, Promise<RepoChanges | undefined>>();
 
     /**
      * What Changes needs of each session's history (`editFacts`) and the newest entry it read, for the sessions looked
@@ -472,14 +487,40 @@ export class Workspace {
             return underWay;
         }
 
-        const pending = (async () =>
-            changesIn(this.#app.cwdOf(id), await this.#editEntries(id), onlyHere))().finally(() => {
+        const cwd = this.#app.cwdOf(id);
+        const pending = (async () => {
+            const [snapshot, entries] = await Promise.all([
+                this.#repoChanges(cwd, onlyHere),
+                this.#editEntries(id),
+            ]);
+
+            return attachPiEdits(snapshot, cwd, entries);
+        })().finally(() => {
             if (this.#changesUnderWay.get(key) === pending) {
                 this.#changesUnderWay.delete(key);
             }
         });
 
         this.#changesUnderWay.set(key, pending);
+
+        return pending;
+    }
+
+    #repoChanges(cwd: string, onlyHere: boolean): Promise<RepoChanges | undefined> {
+        const key = `${cwd}\0${onlyHere}`;
+        const underWay = this.#repoChangesUnderWay.get(key);
+
+        if (underWay !== undefined) {
+            return underWay;
+        }
+
+        const pending = repoChangesIn(cwd, onlyHere).finally(() => {
+            if (this.#repoChangesUnderWay.get(key) === pending) {
+                this.#repoChangesUnderWay.delete(key);
+            }
+        });
+
+        this.#repoChangesUnderWay.set(key, pending);
 
         return pending;
     }
@@ -517,6 +558,7 @@ export class Workspace {
     #forgetChanges(id: ConversationId): void {
         this.#changesUnderWay.delete(`${id}:true`);
         this.#changesUnderWay.delete(`${id}:false`);
+        this.#repoChangesUnderWay.clear();
     }
 
     /** The diff of one changed file in a session's repository. */

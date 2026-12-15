@@ -985,20 +985,25 @@ export function reloadChanges(id = store.state.conversationId) {
 export function useChanges(live = true) {
     const id = store.state.conversationId;
     const known = changesCache.get(id);
+    // Wait until this session's view has arrived before asking the server, so cold opens do not race `/api/switch`
+    // or fetch for a remote workspace / transient navigation before `view.conversation` is known.
+    const ready = id !== null && store.state.view.conversation?.id === id;
+    const active = live && ready;
     const lastEntry = store.state.view.order?.at(-1);
     const busy = store.state.view.live?.busy;
-
-    useEffect(() => {
-        if (!changesCache.get(id)?.data) {
-            reloadChanges(id);
-        }
-    }, [id]);
     // The first look after it shows (or turns live) always asks: the folder can have changed outside the conversation
     // (an editor, a terminal, another session), and so can it while the tab was out of sight.
     const first = useRef(true);
 
     useEffect(() => {
-        if (!live) {
+        if (active && !changesCache.get(id)?.data) {
+            first.current = false;
+            reloadChanges(id);
+        }
+    }, [id, active]);
+
+    useEffect(() => {
+        if (!active) {
             first.current = true;
 
             return;
@@ -1029,7 +1034,7 @@ export function useChanges(live = true) {
             clearTimeout(timer);
             document.removeEventListener("visibilitychange", shown);
         };
-    }, [lastEntry, busy, live, id]);
+    }, [lastEntry, busy, active, id]);
 
     return { changes: known?.data ?? null, error: known?.error ?? null };
 }
