@@ -1,6 +1,6 @@
 // Panels and sheets: the panel each session shows beside its conversation, kept for the tab and the device
 // (`panel-layout.js`), the People panel where it docks, and the sheet open.
-import { store } from "./store-state.js";
+import { store, worktreeReleasedOf } from "./store-state.js";
 import { personStorage } from "./person-storage.js";
 import {
     keptLayout,
@@ -229,13 +229,7 @@ export function filesShown(state = store.state) {
     // `browserAvailable()` (browser.js), which imports this module.
     const browsing =
         state.browserOpen && state.server?.extensions?.includes("pocket-browser") === true;
-    const released =
-        state.view.conversation?.id === state.conversationId
-            ? Boolean(state.view.conversation?.worktreeReleased)
-            : Boolean(
-                  state.sessions.find((session) => session.id === state.conversationId)
-                      ?.worktreeReleased,
-              );
+    const released = Boolean(worktreeReleasedOf(state.conversationId, state));
 
     return (
         state.filesOpen &&

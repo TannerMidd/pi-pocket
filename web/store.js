@@ -28,6 +28,7 @@ import {
     transport,
     uid,
     workspaceOrder,
+    worktreeReleasedOf,
 } from "./store-state.js";
 import { api, changingAccount, stopRequests } from "./api-client.js";
 import { attempt, chatNotices, dismiss, holdNotice, notify } from "./notices.js";
@@ -154,6 +155,7 @@ export {
     uid,
     viewSynced,
     workspaceOrder,
+    worktreeReleasedOf,
 };
 
 // The modules above reach the connection through `transport`: they cannot import this module.

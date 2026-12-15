@@ -94,6 +94,7 @@ import {
     toggleNavigation,
     viewSynced,
     workspaceOrder,
+    worktreeReleasedOf,
 } from "./store.js";
 import { motionLevel, prefs, setPrefs, startTheme, thinkingName, toggleThinking } from "./theme.js";
 import { Transcript } from "./transcript.js";
@@ -268,8 +269,10 @@ function Topbar({ jumpSlot }) {
     const cwd = view.agent?.cwd ?? conversation?.cwd;
     const sandboxMatch = String(cwd ?? "").match(/^gondolin:\/\/([^/]+)(?:\/(.*))?$/);
     const folder = sandboxMatch ? `sandbox · ${sandboxMatch[1]}` : cwd && nameOf(cwd, server?.home);
-    const source = me?.role === "owner" && conversation?.worktree?.source;
-    const branch = headLabel(view.branch) || conversation?.worktree?.branch;
+    const releasedWorktree = worktreeReleasedOf(conversationId);
+    const activeWorktree = releasedWorktree ? null : conversation?.worktree;
+    const source = me?.role === "owner" && activeWorktree?.source;
+    const branch = headLabel(view.branch) || activeWorktree?.branch;
     // The top bar draws with each update of the conversation, as an answer streams: the session list is looked
     // through again only when it changes.
     const { listed, waiting, forYou } = useMemo(() => {
@@ -369,7 +372,7 @@ function Topbar({ jumpSlot }) {
                                     </span>`)
                           }
                           ${
-                              conversation?.worktree &&
+                              activeWorktree &&
                               html`<button
                                   class="title-worktree"
                                   title=${

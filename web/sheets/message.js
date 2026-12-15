@@ -10,6 +10,7 @@ import {
     openSheet,
     scoped,
     store,
+    worktreeReleasedOf,
 } from "../store.js";
 import {
     copyText,
@@ -214,7 +215,7 @@ export function MessageSheet({ entryId }) {
     const field = useRef(null);
     const alive = useRef(true);
     const clipped = entry?.kind === "user" && entry.presentation?.clipped !== undefined;
-    const releasedWorktree = Boolean(view.conversation?.worktreeReleased);
+    const releasedWorktree = Boolean(worktreeReleasedOf(conversationId));
     // Forks are new sessions: who may start one may fork.
     const canBranch =
         canSteer() && !scoped() && view.conversation?.kind === "session" && !releasedWorktree;

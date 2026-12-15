@@ -15,6 +15,7 @@ import {
     openSheet,
     scoped,
     store,
+    worktreeReleasedOf,
 } from "../store.js";
 import { sessionStarted } from "../extension-ui.js";
 import { APPLE, html, Icon, Sheet, shortPath } from "../ui.js";
@@ -92,7 +93,7 @@ function LineInput({ value, placeholder, label, onSubmit, onCancel, class: class
 }
 
 export function CwdSheet({ mode, fromList = false }) {
-    const { view, server, me, folderFavorites: favorites } = store.state;
+    const { view, server, me, folderFavorites: favorites, conversationId } = store.state;
     const changing = mode === "change";
     const owner = me?.role === "owner";
     const worktreesEnabled = server?.worktreesEnabled !== false;
@@ -101,7 +102,7 @@ export function CwdSheet({ mode, fromList = false }) {
     );
     // Where it opens: default workspace if pinned (or if the open session's worktree was released), else the folder of
     // the session you are in (Issue #96).
-    const releasedCurrent = Boolean(view.conversation?.worktreeReleased);
+    const releasedCurrent = Boolean(worktreeReleasedOf(conversationId));
     const initial =
         !changing && (alwaysDefault || releasedCurrent) && server?.defaultCwd
             ? server.defaultCwd
@@ -471,12 +472,12 @@ export function CwdSheet({ mode, fromList = false }) {
     const crumbs = folder === null ? [] : crumbsOf(folder, home);
     const liveCwds = new Set(
         store.state.sessions
-            .filter((session) => !session.worktreeReleased)
+            .filter((session) => !worktreeReleasedOf(session.id))
             .map((session) => session.cwd),
     );
     const releasedCwds = new Set(
         store.state.sessions
-            .filter((session) => Boolean(session.worktreeReleased))
+            .filter((session) => Boolean(worktreeReleasedOf(session.id)))
             .map((session) => session.cwd),
     );
     const recent = (listing?.recent ?? []).filter(
