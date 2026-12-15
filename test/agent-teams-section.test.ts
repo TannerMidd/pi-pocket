@@ -97,6 +97,7 @@ test("linked sessions are the default for handed-off work, subagents only for re
         text!,
         /use team accept \(keeps it visible; releases its clean worktree after inactivity\)/,
     );
+    assert.match(text!, /team read history=true/);
     assert.doesNotMatch(
         text!,
         /After accepting a worktree worker's result with no follow-up, use team archive\./,

@@ -94,6 +94,7 @@ A lead can turn this off with `host.linkedSessions.reports(lead, { take: false }
 - It refuses ineligible targets (ordinary or shared-folder sessions, legacy/unstamped or disqualified workers, non-owner workers, or workers that are busy, failed/stopped, have active background jobs/shell/schedules, or wait on a person's decision).
 - When **Clean up finished workers' worktrees** is enabled, it returns `{ accepted: true, scheduled: true, delayHours }` and schedules clean worktree release after the configured inactivity delay. When disabled, it returns `{ accepted: false, scheduled: false }` without scheduling release.
 - Follow-up activity cancels pending acceptance; a new acceptance is needed after follow-up work finishes. Manual archive stays independent of acceptance.
+- Once released after acceptance, the direct lead can page bounded visible text history (`team read` with `history: true`) through the durable accepted entry ceiling without waking the worker, enforcing current reset, edit, hidden-value, audience, and recipient-provider controls (siblings, legacy/archive-only releases, and active or idle workers are refused).
 - Since 0.36.0.
 
 ## List the sessions
@@ -103,7 +104,7 @@ A lead can turn this off with `host.linkedSessions.reports(lead, { take: false }
 - Each one has an `address` of the source's own, so no session's id goes into the source's transcript.
 - Each one has its title, folder, and state only when all the people who see the source also see it. Since 0.28.0 that state includes `failed`: why its last run gave up, the same short line the session list shows, and only while that failure stands. A later run clears it. A run that was stopped is not a failure.
 - Since 0.33.0 the state also has `stopped` (who or what stopped its last run, and when, while it is idle after it), `waiting` (it waits for a person), `queued` (messages in its queue), `jobs` (background jobs that run there), and, while it works, `since` (when its run started) and `doing` (what it waits on now, such as "its bash call").
-- Since 0.36.0 worktree workers also include `worktree: { branch, state }` (`active`, `accepted`, `releasing`, or `released`) under the same audience check, so leads can tell released read-only workers apart from active ones.
+- Since 0.36.0 worktree workers also include `worktree: { branch, state, history? }` (`active`, `accepted`, `releasing`, or `released`, with `history: true` only for an authorized direct lead of a released lead-accepted worker) under the same audience check, so leads can tell released read-only workers apart from active ones.
 
 Addresses belong to the session that has them. A fork starts with none, so it leaves the team: the addresses in the history that it copied do not work there.
 
