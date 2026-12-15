@@ -16,6 +16,7 @@ import { test, type TestContext } from "node:test";
 import type { ConversationId } from "@earendil-works/pi-durable";
 import type { PocketApp } from "../src/server/app.ts";
 import { SessionsDoc } from "../src/server/docs.ts";
+import { scanWorktreeInventory, type WorktreeInventory } from "../src/server/worktree-inventory.ts";
 import { WORKTREE_ROOT_MARKER } from "../src/server/worktree-storage.ts";
 import { context, fakeTab, owner, say, scriptedModel, until } from "./helpers.ts";
 import {
@@ -181,6 +182,25 @@ test("team archive releases stamped linked-worker worktree with active parent, k
         (await app.transcripts.history(worker.session, Number.MAX_SAFE_INTEGER)).length > 0,
         "transcript remains inspectable",
     );
+    const otherRepo = initWorktreeRepo(join(base, "other"), REPO_FILES);
+    const other = await app.commands.createSession(owner(app), { cwd: otherRepo }, MODEL_OPT);
+    const br = (i: WorktreeInventory, r = repo, n = workerTree.branch) =>
+        i.branches.find((x) => x.repoPath === r && x.branch === n);
+
+    gitIn(otherRepo, "branch", workerTree.branch);
+    gitIn(repo, "branch", "pocket/x");
+    const inv = await scanWorktreeInventory(app);
+    const [b, o, u, s] = [br(inv), br(inv, otherRepo), br(inv, repo, "pocket/x"), inv.summary];
+
+    assert.deepEqual([s.leftoverBranchCount, s.liveBranchCount, b?.state], [1, 1, "retained"]);
+    assert.deepEqual([b?.ownership.status, o?.state, u?.state], ["session", "unknown", "unknown"]);
+    gitIn(repo, "worktree", "add", join(base, "ext"), workerTree.branch);
+    assert.equal(br(await scanWorktreeInventory(app))?.state, "unknown");
+    gitIn(repo, "worktree", "remove", join(base, "ext"));
+    await commitSessionMeta(app, context, other.id, (m) => {
+        m.worktreeReleased = { branch: workerTree.branch, source: repo, at: 1, state: "released" };
+    });
+    assert.equal(br(await scanWorktreeInventory(app))?.state, "unknown");
 
     const expectReleased409 = expectHttpStatus(409, workerTree.branch);
 

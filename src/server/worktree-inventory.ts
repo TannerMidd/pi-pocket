@@ -1030,6 +1030,7 @@ export async function scanWorktreeInventory(
 
     const sessionsByCanonical = new Map<string, { id: number; meta: SessionMeta }[]>();
     const sessionsByBranch = new Map<string, { id: number; meta: SessionMeta }[]>();
+    const releasedByBranch = new Map<string, { id: number; meta: SessionMeta }[]>();
     const deletedByCanonical = new Map<string, { id: number; record: RemovedSession }>();
     const deletedByBranch = new Map<string, { id: number; record: RemovedSession }[]>();
     const pendingByCanonical = new Map<string, PendingWorktreeRecord>();
@@ -1090,6 +1091,19 @@ export async function scanWorktreeInventory(
 
             byBranch.push({ id, meta });
             sessionsByBranch.set(meta.worktree.branch, byBranch);
+        } else if (meta.worktreeReleased !== undefined) {
+            const { branch, source, state } = meta.worktreeReleased;
+
+            if (state === "released" && isAbsolute(source)) {
+                addCandidate(source);
+            }
+
+            if (branch !== "") {
+                const byBranch = releasedByBranch.get(branch) ?? [];
+
+                byBranch.push({ id, meta });
+                releasedByBranch.set(branch, byBranch);
+            }
         }
     }
 
@@ -1124,6 +1138,7 @@ export async function scanWorktreeInventory(
         { repoPath: string; commonDir: string; entry: PorcelainWorktree }
     >();
     const seenCommonDirs = new Set<string>();
+    const resolvedCandidateCommonDir = new Map<string, string>();
 
     for (const candidate of repoCandidates) {
         if (signal?.aborted || Date.now() > deadline) {
@@ -1135,10 +1150,15 @@ export async function scanWorktreeInventory(
 
         if (
             resolved === undefined ||
-            seenCommonDirs.has(resolved.commonDir) ||
             isUnderAnyManagedRoot(resolved.commonDir) ||
             isUnderAnyManagedRoot(resolved.repoPath)
         ) {
+            continue;
+        }
+
+        resolvedCandidateCommonDir.set(candidate, resolved.commonDir);
+
+        if (seenCommonDirs.has(resolved.commonDir)) {
             continue;
         }
 
@@ -1688,6 +1708,72 @@ export async function scanWorktreeInventory(
         return source === snapshot.repoPath || isPathInside(snapshot.repoPath, source);
     };
 
+    const matchesReleasedRepo = (source: string, snapshot: RepoSnapshot): boolean => {
+        if (source === "" || !isAbsolute(source) || workspaceScheme(source) !== undefined) {
+            return false;
+        }
+
+        const resolvedCommonDir = resolvedCandidateCommonDir.get(source);
+
+        if (resolvedCommonDir !== undefined) {
+            return resolvedCommonDir === snapshot.commonDir;
+        }
+
+        const canonicalSource = canonicalOrResolved(source);
+
+        if (!isUnderAnyManagedRoot(canonicalSource)) {
+            return false;
+        }
+
+        const root = managedRootFor(canonicalSource);
+
+        if (root === undefined || root.state !== "verified") {
+            return false;
+        }
+
+        const ownerWt = snapshot.worktrees.find(
+            (wt) =>
+                !wt.bare &&
+                !wt.prunable &&
+                (canonicalSource === wt.canonicalPath ||
+                    isPathInside(wt.canonicalPath, canonicalSource)),
+        );
+
+        if (ownerWt === undefined) {
+            return false;
+        }
+
+        try {
+            if (
+                !lstatSync(canonicalSource, { throwIfNoEntry: false })?.isDirectory() ||
+                lstatSync(join(ownerWt.canonicalPath, ".git"), { throwIfNoEntry: false }) ===
+                    undefined
+            ) {
+                return false;
+            }
+
+            let cur = canonicalSource;
+
+            while (cur !== ownerWt.canonicalPath) {
+                if (lstatSync(join(cur, ".git"), { throwIfNoEntry: false }) !== undefined) {
+                    return false;
+                }
+
+                const parent = dirname(cur);
+
+                if (parent === cur) {
+                    return false;
+                }
+
+                cur = parent;
+            }
+        } catch {
+            return false;
+        }
+
+        return true;
+    };
+
     for (const snapshot of repoSnapshots.values()) {
         for (const info of snapshot.pocketBranches) {
             const byBranchRepo = (sessionsByBranch.get(info.branch) ?? []).find(
@@ -1702,6 +1788,33 @@ export async function scanWorktreeInventory(
                 ({ record }) =>
                     record.worktree !== undefined && matchesRepo(record.worktree, snapshot),
             );
+            const isCheckedOut =
+                info.worktreePath !== undefined ||
+                snapshot.worktrees.some((wt) => wt.branch === info.branch);
+            const hasConflictingPending = pendingRecords.some(
+                (pending) =>
+                    pending.worktree?.branch === info.branch &&
+                    ((pending.worktree.gitDir !== undefined &&
+                        canonicalOrResolved(pending.worktree.gitDir) === snapshot.commonDir) ||
+                        (pending.worktree.source !== undefined &&
+                            matchesReleasedRepo(pending.worktree.source, snapshot))),
+            );
+            const releasedMatches =
+                sessionMatch !== undefined ||
+                deletedMatch !== undefined ||
+                isCheckedOut ||
+                hasConflictingPending
+                    ? []
+                    : (releasedByBranch.get(info.branch) ?? []).filter(
+                          ({ meta }) =>
+                              meta.worktreeReleased !== undefined &&
+                              matchesReleasedRepo(meta.worktreeReleased.source, snapshot),
+                      );
+            const releasedMatch =
+                releasedMatches.length === 1 &&
+                releasedMatches[0]?.meta.worktreeReleased?.state === "released"
+                    ? releasedMatches[0]
+                    : undefined;
 
             if (sessionMatch !== undefined) {
                 let branchState: RetainedBranchEntry["state"] = "retained";
@@ -1756,6 +1869,20 @@ export async function scanWorktreeInventory(
                         ...(deletedMatch.record.title === undefined
                             ? {}
                             : { title: deletedMatch.record.title }),
+                    },
+                });
+            } else if (releasedMatch !== undefined) {
+                branches.push({
+                    repoPath: snapshot.repoPath,
+                    branch: info.branch,
+                    commit: info.commit,
+                    ...(info.lastCommitAt === undefined ? {} : { lastCommitAt: info.lastCommitAt }),
+                    state: "retained",
+                    ownership: {
+                        status: "session",
+                        sessionId: releasedMatch.id,
+                        title: releasedMatch.meta.title ?? "New session",
+                        archived: releasedMatch.meta.archived === true,
                     },
                 });
             } else {
