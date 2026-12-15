@@ -9,7 +9,7 @@ import {
 } from "./composer-drafts.js";
 import { draftChanged, draftListeners, drafts } from "./composer-state.js";
 import { personStorage } from "./person-storage.js";
-import { canSteer, notify, store } from "./store.js";
+import { canSteer, notify, store, worktreeReleasedOf } from "./store.js";
 import { copyText, html } from "./ui.js";
 
 function summary(id, untitled, person) {
@@ -76,7 +76,7 @@ export function DraftLabel({ session, labelId }) {
     const [label, setLabel] = useState("");
     const { id } = session;
     const untitled = session.title == null;
-    const released = Boolean(session.worktreeReleased);
+    const released = Boolean(worktreeReleasedOf(id));
     const person = !released && canSteer() && store.state.me?.id;
 
     useLayoutEffect(() => {

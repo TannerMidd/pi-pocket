@@ -43,6 +43,7 @@ import {
     takeInsert,
     typing,
     uid,
+    worktreeReleasedOf,
 } from "./store.js";
 import { useDock } from "./dock.js";
 import { ComposerRow } from "./composer-more.js";
@@ -1999,7 +2000,7 @@ export function Composer({ focusOnOpen = true }) {
 
     useDock(dock);
     const unavailable = view.workspaceUnavailable ?? null;
-    const releasedWorktree = view.conversation?.worktreeReleased ?? null;
+    const releasedWorktree = worktreeReleasedOf(conversationId);
     // View only now, unavailable workspace, released worktree, or someone else took the wheel: the box goes, and dictation with it.
     const writes =
         unavailable === null &&

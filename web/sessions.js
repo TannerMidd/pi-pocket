@@ -57,6 +57,7 @@ import {
     openId as markedOpen,
     toggleNavigation,
     viewSynced,
+    worktreeReleasedOf,
 } from "./store.js";
 import { dismiss as dismissSubagent } from "./subagents.js";
 import { openApproval } from "./transcript-approvals.js";
@@ -1240,7 +1241,7 @@ export function sessionStatus(
         return { text: "Failed" };
     }
 
-    if (session.worktreeReleased) {
+    if (worktreeReleasedOf(session.id)) {
         return { text: "Released", label: "Worktree released, read-only" };
     }
 

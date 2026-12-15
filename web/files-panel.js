@@ -15,7 +15,14 @@ import {
 } from "./diff.js";
 import { loadFiles, suggestFiles } from "./files.js";
 import { FileView } from "./sheets/file.js";
-import { actions, canSteer, closePeople, panelsBeside, store } from "./store.js";
+import {
+    actions,
+    canSteer,
+    closePeople,
+    panelsBeside,
+    store,
+    worktreeReleasedOf,
+} from "./store.js";
 import {
     dragWidth,
     html,
@@ -37,20 +44,11 @@ const SIDE_BY_SIDE = 600;
 /** A workspace URI (`ssh://host/path`), as `workspaceScheme` in `src/server/paths.ts` reads it. */
 const isWorkspaceUri = (cwd) => /^[a-z][a-z0-9+.-]+:\/\//i.test(cwd ?? "");
 
-/** Whether the open conversation's worktree was released and its checkout is gone. */
-const releasedConversation = (state = store.state) =>
-    state.view.conversation?.id === state.conversationId
-        ? Boolean(state.view.conversation?.worktreeReleased)
-        : Boolean(
-              state.sessions.find((session) => session.id === state.conversationId)
-                  ?.worktreeReleased,
-          );
-
 /** The tile is for people who can steer: the viewer reads local files as Pi would. */
 export const filesAvailable = () =>
     canSteer() &&
     store.state.conversationId !== null &&
-    !releasedConversation() &&
+    !worktreeReleasedOf(store.state.conversationId) &&
     !isWorkspaceUri(store.state.view.agent?.cwd) &&
     !isWorkspaceUri(store.state.view.conversation?.cwd);
 

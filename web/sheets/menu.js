@@ -28,6 +28,7 @@ import {
     scoped,
     setUnread,
     store,
+    worktreeReleasedOf,
 } from "../store.js";
 import { defineItem, slotItems } from "../slots.js";
 import { moduleDictationAvailable } from "../voice.js";
@@ -547,24 +548,26 @@ function worktreesHint(server) {
 }
 
 function workspaceGroups() {
-    const { server, view } = store.state;
+    const { server, view, conversationId } = store.state;
     const { conversation, session, steer, driving } = sessionAccess();
     const { turns } = view;
+    const releasedWorktree = worktreeReleasedOf(conversationId);
 
     return [
         menuGroup("Workspace", [
-            conversation?.worktree && steer
+            !releasedWorktree && conversation?.worktree && steer
                 ? item(
                       "Worktree",
                       () => openSheet({ type: "worktree" }),
                       conversation.worktree.branch,
                   )
-                : conversation?.worktreeReleased && steer
+                : releasedWorktree && steer
                   ? item("Worktree", () => openSheet({ type: "worktree" }), "released")
                   : conversation &&
                     steer &&
                     driving &&
                     !scoped() &&
+                    !releasedWorktree &&
                     item(
                         "Working directory",
                         () => openSheet({ type: "cwd", mode: "change" }),

@@ -23,6 +23,7 @@ import {
     sessionUnread,
     setUnread,
     store,
+    worktreeReleasedOf,
 } from "../store.js";
 import { isPinned, movePin, togglePin } from "../theme.js";
 import { copyText, html, scrimPress, Sheet, SheetInfo } from "../ui.js";
@@ -73,7 +74,7 @@ function sessionItems(session) {
     const steer = canSteer();
     // People invited to one session start none, and invite nobody.
     const starts = steer && !scoped();
-    const released = Boolean(session.worktreeReleased);
+    const released = Boolean(worktreeReleasedOf(id));
     const pinned = !session.archived && isPinned(id);
     const pins = store.state.pinned.filter((each) =>
         store.state.sessions.some((one) => one.id === each && !one.archived),
@@ -184,7 +185,7 @@ export function SessionSheet({ id, at = null }) {
     const groups = sessionItems(session);
     const preview =
         session.title == null &&
-        !session.worktreeReleased &&
+        !worktreeReleasedOf(id) &&
         html`<${DraftPreview} session=${session} menu=${!!at} />`;
 
     if (at) {

@@ -867,3 +867,294 @@ test(
         assert.equal(guestPage.state(true).errors, 0);
     },
 );
+
+test(
+    "released worker checkout actions fail closed across view/sessions arrival orders without affecting other sessions",
+    real,
+    async () => {
+        await ownerPage.setViewport({ width: 1280, height: 800, scale: 1, mobile: false });
+
+        const parentSession = await app.commands.createSession(owner(app), {
+            cwd: realpathSync.native(repo),
+            title: "Ordering parent",
+        });
+        const workerA = await app.commands.createSession(owner(app), {
+            cwd: realpathSync.native(repo),
+            title: "Ordering worker A",
+            worktree: true,
+        });
+        const workerB = await app.commands.createSession(owner(app), {
+            cwd: realpathSync.native(repo),
+            title: "Ordering worker B",
+            worktree: true,
+        });
+
+        await app.commands.configure(workerB.id, owner(app), {
+            model: { provider: "faux", modelId: "faux-1" },
+            thinkingLevel: "off",
+        });
+        await app.commands.submit(workerB.id, owner(app), {
+            text: "Worker B prompt",
+            requestId: "wt-ui-order-worker-b",
+        });
+
+        // 1) View arrives before sessions (live release while the coalesced 400ms session list trails).
+        await ownerPage.evaluate(`
+            const { closeSheet, navigate } = await import("/store.js");
+            closeSheet();
+            navigate(${workerA.id});
+        `);
+        await waitInPage(
+            ownerPage,
+            `const { store } = await import("/store.js");
+             return JSON.stringify(
+                 store.state.view.conversation?.id === ${workerA.id} &&
+                 store.state.sessions.some((s) => s.id === ${workerA.id} && !s.worktreeReleased) &&
+                 store.state.sessions.some((s) => s.id === ${parentSession.id}),
+             );`,
+            "workerA view and pre-release sessions loaded",
+        );
+        await ownerPage.evaluate(`
+            const { store } = await import("/store.js");
+            window.__preReleaseSessions = store.state.sessions;
+        `);
+
+        await commitSessionMeta(app, context, workerA.id, (meta) => {
+            delete meta.worktree;
+            meta.worktreeReleased = {
+                branch: "pocket/order-worker-a",
+                source: realpathSync.native(repo),
+                at: Date.now(),
+                state: "released",
+            };
+        });
+        await waitInPage(
+            ownerPage,
+            `const { store } = await import("/store.js");
+             return JSON.stringify(
+                 Boolean(store.state.view.conversation?.id === ${workerA.id} && store.state.view.conversation?.worktreeReleased) &&
+                 Boolean(store.state.sessions.find((s) => s.id === ${workerA.id})?.worktreeReleased),
+             );`,
+            "workerA view and sessions settled after release",
+        );
+
+        // Deterministically hold the view-ahead-of-sessions state (live view released, list stale).
+        await ownerPage.evaluate(`
+            const { store } = await import("/store.js");
+            window.__postReleaseSessions = store.state.sessions;
+            store.set({ sessions: window.__preReleaseSessions });
+        `);
+
+        const viewAheadPre = await inPage<{
+            viewReleased: boolean;
+            listReleased: boolean;
+            filesAvailable: boolean;
+            branchAvailable: boolean;
+            trustAvailable: boolean;
+            watchAvailable: boolean;
+        }>(
+            ownerPage,
+            `const { store } = await import("/store.js");
+             const { filesAvailable } = await import("/files-panel.js");
+             const { branchAvailable } = await import("/sheets/branch.js");
+             const { trustAvailable } = await import("/trust.js");
+             const { watchAvailable } = await import("/commands.js");
+             return JSON.stringify({
+                 viewReleased: Boolean(store.state.view.conversation?.id === ${workerA.id} && store.state.view.conversation?.worktreeReleased),
+                 listReleased: Boolean(store.state.sessions.find((s) => s.id === ${workerA.id})?.worktreeReleased),
+                 filesAvailable: filesAvailable(),
+                 branchAvailable: branchAvailable(),
+                 trustAvailable: trustAvailable(),
+                 watchAvailable: watchAvailable(),
+             });`,
+        );
+
+        assert.equal(viewAheadPre.viewReleased, true);
+        assert.equal(viewAheadPre.listReleased, false);
+        assert.equal(viewAheadPre.filesAvailable, false);
+        assert.equal(viewAheadPre.branchAvailable, false);
+        assert.equal(viewAheadPre.trustAvailable, false);
+        assert.equal(viewAheadPre.watchAvailable, false);
+
+        // Mobile/sheet row menu for released workerA hides checkout-only actions even while list trails.
+        await openSheetIn(ownerPage, { type: "session", id: workerA.id });
+        await waitForSelector(ownerPage, ".session-sheet-group", "workerA sheet while list trails");
+        const workerASheetItems = await inPage<string[]>(
+            ownerPage,
+            `return JSON.stringify([...document.querySelectorAll(".sheet .list-item")].map((el) => el.textContent.trim()))`,
+        );
+
+        assert.equal(workerASheetItems.includes("New session in this folder"), false);
+        assert.equal(workerASheetItems.includes("Fork"), false);
+        assert.equal(workerASheetItems.includes("Copy link"), true);
+
+        // Desktop context pop-menu for released workerA also hides them while list trails.
+        await openSheetIn(ownerPage, { type: "session", id: workerA.id, at: { x: 200, y: 200 } });
+        await waitForSelector(
+            ownerPage,
+            '[data-part="session-menu"]',
+            "workerA pop-menu while list trails",
+        );
+        const workerAPopItems = await inPage<string[]>(
+            ownerPage,
+            `return JSON.stringify([...document.querySelectorAll('[data-part="session-menu"] .session-menu-item')].map((el) => el.textContent.trim()))`,
+        );
+
+        assert.equal(workerAPopItems.includes("New session in this folder"), false);
+        assert.equal(workerAPopItems.includes("Fork"), false);
+        assert.equal(workerAPopItems.includes("Copy link"), true);
+
+        // Ordinary parent session keeps Fork and New session in this folder while viewing released workerA.
+        await openSheetIn(ownerPage, { type: "session", id: parentSession.id });
+        await waitForSelector(
+            ownerPage,
+            ".session-sheet-group",
+            "parent sheet while on released workerA",
+        );
+        const parentItemsOnWorker = await inPage<string[]>(
+            ownerPage,
+            `return JSON.stringify([...document.querySelectorAll(".sheet .list-item")].map((el) => el.textContent.trim()))`,
+        );
+
+        assert.equal(parentItemsOnWorker.includes("Fork"), true);
+        assert.equal(parentItemsOnWorker.includes("New session in this folder"), true);
+
+        await ownerPage.evaluate(`
+            const { closeSheet, store } = await import("/store.js");
+            closeSheet();
+            store.set({ sessions: window.__postReleaseSessions });
+            delete window.__preReleaseSessions;
+            delete window.__postReleaseSessions;
+        `);
+
+        // 2) Opposite arrival order: sessions already shows released while returning to a stale cached keptView.
+        await ownerPage.evaluate(`(await import("/store.js")).navigate(${workerB.id});`);
+        await waitInPage(
+            ownerPage,
+            `const { store } = await import("/store.js");
+             return JSON.stringify(
+                 store.state.view.conversation?.id === ${workerB.id} &&
+                 Boolean(store.state.view.conversation?.worktree) &&
+                 [...store.state.view.entries.values()].some((e) => e.kind === "assistant") &&
+                 document.querySelector(".title-worktree") !== null,
+             );`,
+            "workerB active view loaded",
+        );
+        await ownerPage.evaluate(`
+            const { setFilesOpen } = await import("/files-panel.js");
+            setFilesOpen(true, "files");
+        `);
+        await waitForSelector(ownerPage, ".files-tile", "workerB remembered Files open");
+
+        // Switch away to parent so workerB's pre-release view is stored in keptViews.
+        await ownerPage.evaluate(`(await import("/store.js")).navigate(${parentSession.id});`);
+        await waitInPage(
+            ownerPage,
+            `const { store } = await import("/store.js");
+             return JSON.stringify(store.state.view.conversation?.id === ${parentSession.id});`,
+            "switched to parent",
+        );
+
+        // Release workerB while away and wait for sessions list to receive worktreeReleased.
+        await commitSessionMeta(app, context, workerB.id, (meta) => {
+            delete meta.worktree;
+            meta.worktreeReleased = {
+                branch: "pocket/order-worker-b",
+                source: realpathSync.native(repo),
+                at: Date.now(),
+                state: "released",
+            };
+        });
+        await waitInPage(
+            ownerPage,
+            `const { store } = await import("/store.js");
+             return JSON.stringify(Boolean(store.state.sessions.find((s) => s.id === ${workerB.id})?.worktreeReleased));`,
+            "sessions list has workerB released",
+        );
+
+        // Non-current worker context while on parent: workerB hides checkout actions, parent keeps them.
+        await openSheetIn(ownerPage, { type: "session", id: workerB.id });
+        await waitForSelector(ownerPage, ".session-sheet-group", "non-current workerB sheet");
+        const nonCurrentWorkerItems = await inPage<string[]>(
+            ownerPage,
+            `return JSON.stringify([...document.querySelectorAll(".sheet .list-item")].map((el) => el.textContent.trim()))`,
+        );
+
+        assert.equal(nonCurrentWorkerItems.includes("New session in this folder"), false);
+        assert.equal(nonCurrentWorkerItems.includes("Fork"), false);
+        assert.equal(nonCurrentWorkerItems.includes("Copy link"), true);
+
+        await openSheetIn(ownerPage, { type: "session", id: parentSession.id });
+        await waitForSelector(ownerPage, ".session-sheet-group", "current parent sheet");
+        const currentParentItems = await inPage<string[]>(
+            ownerPage,
+            `return JSON.stringify([...document.querySelectorAll(".sheet .list-item")].map((el) => el.textContent.trim()))`,
+        );
+
+        assert.equal(currentParentItems.includes("Fork"), true);
+        assert.equal(currentParentItems.includes("New session in this folder"), true);
+
+        // Navigate back to workerB: keptView mounts stale pre-release view synchronously before fresh view arrives.
+        const sessionsAhead = await inPage<{
+            viewId: number | null;
+            viewReleased: boolean;
+            listReleased: boolean;
+            filesAvailable: boolean;
+            filesShown: boolean;
+            branchAvailable: boolean;
+            trustAvailable: boolean;
+            watchAvailable: boolean;
+            hasReleasedBar: boolean;
+            hasTextarea: boolean;
+            hasFilesTile: boolean;
+            hasWorktreePill: boolean;
+        }>(
+            ownerPage,
+            `const { closeSheet, filesShown, navigate, store } = await import("/store.js");
+             const { filesAvailable } = await import("/files-panel.js");
+             const { branchAvailable } = await import("/sheets/branch.js");
+             const { trustAvailable } = await import("/trust.js");
+             const { watchAvailable } = await import("/commands.js");
+             closeSheet();
+             navigate(${workerB.id});
+             const viewId = store.state.view.conversation?.id ?? null;
+             const viewReleased = Boolean(store.state.view.conversation?.worktreeReleased);
+             const listReleased = Boolean(store.state.sessions.find((s) => s.id === ${workerB.id})?.worktreeReleased);
+             const guards = {
+                 filesAvailable: filesAvailable(),
+                 filesShown: filesShown(),
+                 branchAvailable: branchAvailable(),
+                 trustAvailable: trustAvailable(),
+                 watchAvailable: watchAvailable(),
+             };
+             await Promise.resolve();
+             await Promise.resolve();
+             return JSON.stringify({
+                 viewId,
+                 viewReleased,
+                 listReleased,
+                 ...guards,
+                 hasReleasedBar: document.querySelector('[data-part="worktree-released"]') !== null,
+                 hasTextarea: document.querySelector('[data-part="composer"] textarea') !== null,
+                 hasFilesTile: document.querySelector(".files-tile") !== null,
+                 hasWorktreePill: document.querySelector(".title-worktree") !== null,
+             });`,
+        );
+
+        assert.equal(sessionsAhead.viewId, workerB.id);
+        assert.equal(sessionsAhead.viewReleased, false);
+        assert.equal(sessionsAhead.listReleased, true);
+        assert.equal(sessionsAhead.filesAvailable, false);
+        assert.equal(sessionsAhead.filesShown, false);
+        assert.equal(sessionsAhead.branchAvailable, false);
+        assert.equal(sessionsAhead.trustAvailable, false);
+        assert.equal(sessionsAhead.watchAvailable, false);
+        assert.equal(sessionsAhead.hasReleasedBar, true);
+        assert.equal(sessionsAhead.hasTextarea, false);
+        assert.equal(sessionsAhead.hasFilesTile, false);
+        assert.equal(sessionsAhead.hasWorktreePill, false);
+
+        assert.equal(ownerPage.state(true).errors, 0);
+        assert.equal(guestPage.state(true).errors, 0);
+    },
+);

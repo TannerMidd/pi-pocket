@@ -1,5 +1,13 @@
 import { useEffect, useRef, useState } from "preact/hooks";
-import { actions, attempt, closeSheet, helloRevision, notify, store } from "../store.js";
+import {
+    actions,
+    attempt,
+    closeSheet,
+    helloRevision,
+    notify,
+    store,
+    worktreeReleasedOf,
+} from "../store.js";
 import { html, Sheet, shortPath, Spinner, Switch } from "../ui.js";
 
 const readWorktreeSetting = (server, key) => server?.[key] !== false;
@@ -162,10 +170,10 @@ function OwnerWorktreeSettings({ grouped }) {
 }
 
 export function WorktreeSheet() {
-    const { view, server, me } = store.state;
+    const { view, server, me, conversationId } = store.state;
     const owner = me?.role === "owner";
-    const worktree = view.conversation?.worktree;
-    const released = !worktree ? view.conversation?.worktreeReleased : undefined;
+    const released = worktreeReleasedOf(conversationId);
+    const worktree = released ? undefined : view.conversation?.worktree;
     const [dirty, setDirty] = useState(false);
     const [busy, setBusy] = useState(false);
 

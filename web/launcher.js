@@ -45,6 +45,7 @@ import {
     openId,
     store,
     workspaceOrder,
+    worktreeReleasedOf,
 } from "./store.js";
 import {
     BASE_LOOK,
@@ -154,7 +155,8 @@ function actionItems() {
             (collab() && sessionUnread(sessionEntry)));
     // The folder a session starts in "here": the one the open session works in. Issue #96, reported by @poncardasm.
     const here = view.agent?.cwd ?? conversation?.cwd ?? null;
-    const released = Boolean(conversation?.worktreeReleased);
+    const releasedWorktree = worktreeReleasedOf(conversationId);
+    const released = Boolean(releasedWorktree);
     // As the folder picker names them: folders of one name get their parent's too.
     const favoriteNames = recentLabels(folderFavorites, server?.home);
     const wide = matchMedia("(min-width: 960px)").matches;
@@ -367,7 +369,7 @@ function actionItems() {
                       navigate(null);
                   },
               },
-        conversation?.worktree && steer
+        !released && conversation?.worktree && steer
             ? {
                   label: "Worktree",
                   detail: conversation.worktree.branch,
@@ -375,10 +377,10 @@ function actionItems() {
                   icon: "fork",
                   run: () => openSheet({ type: "worktree" }),
               }
-            : conversation?.worktreeReleased && steer
+            : releasedWorktree && steer
               ? {
                     label: "Worktree",
-                    detail: `released · ${conversation.worktreeReleased.branch}`,
+                    detail: `released · ${releasedWorktree.branch}`,
                     keywords: "git branch released",
                     icon: "fork",
                     run: () => openSheet({ type: "worktree" }),
@@ -386,7 +388,8 @@ function actionItems() {
               : conversation &&
                 steer &&
                 driving &&
-                !scoped() && {
+                !scoped() &&
+                !released && {
                     label: "Working directory",
                     detail: shortPath(view.agent?.cwd, server?.home),
                     keywords: "folder cwd",
@@ -686,7 +689,7 @@ function sessionItems() {
                 [
                     session.id === openId() ? "Current" : null,
                     waiting ?? (session.busy ? "Working" : null),
-                    session.worktreeReleased ? "Released" : null,
+                    worktreeReleasedOf(session.id) ? "Released" : null,
                     session.archived ? "Archived" : null,
                 ]
                     .filter(Boolean)
