@@ -734,6 +734,20 @@ Since 0.28.0 · Experimental
 
 Archives the linked session at the address `to`. With `archived: false`, it brings the session back. Without `archived`, it archives. `archived` in the result says whether the session is archived now. `repeating` is how many of its repeating schedules keep running: an archive does not stop them. It needs the same access as `send`, and since 0.33.0 only the session that started it may. An older Pi Pocket has no `archive`.
 
+#### `linkedSessions.accept`
+
+```ts
+accept?(
+    source: ConversationId,
+    request: { to: string },
+    key: string,
+): Promise<{ accepted: boolean; scheduled: boolean; delayHours?: number }>;
+```
+
+Since 0.36.0 · Experimental
+
+Explicitly accepts an eligible direct worktree worker's result without archiving or hiding it, scheduling clean worktree release after the owner's configured inactivity delay (`delayHours`, default 2). Only the session that started it may call it, and it requires the owner's authority plus the same access as `archive`. Returns `{ accepted: false, scheduled: false }` when the owner disabled finished-worker worktree cleanup. Follow-up activity cancels the pending release and requires a new acceptance. An older Pi Pocket has no `accept`: check for it.
+
 #### `linkedSessions.reports`
 
 ```ts
@@ -768,6 +782,7 @@ interface LinkedSession {
     busy?: boolean;
     archived?: boolean;
     failed?: string;
+    worktree?: { branch: string; state: "active" | "accepted" | "releasing" | "released" };
 }
 ```
 
@@ -776,8 +791,9 @@ Since 0.14.0 · Experimental
 A linked session, as `list` gives it.
 
 - `address`: the address that the asking session uses for it. It is never the session's id.
-- `title`, `cwd` (its folder), `busy` (Pi works in it now), `archived`, and `failed`: these are there only when all the people who see the asking session see this session too.
+- `title`, `cwd` (its folder), `busy` (Pi works in it now), `archived`, `failed`, and `worktree`: these are there only when all the people who see the asking session see this session too.
 - `failed` (since 0.28.0): why its last run gave up, the same short line the session list shows. It is there only while that failure stands. A later run clears it, and a run that was stopped leaves none.
+- `worktree` (since 0.36.0): the worker's Pocket branch and worktree lifecycle state (`active`, `accepted`, `releasing`, or `released`), when it has or had a Pocket worktree.
 
 ## Types for events
 

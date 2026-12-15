@@ -7,7 +7,11 @@ import { join } from "node:path";
 import { clampThinkingLevel, type ModelThinkingLevel } from "@earendil-works/pi-ai";
 import type { PocketApp } from "../app.ts";
 import { maxAutoCompactThreshold, minAutoCompactThreshold } from "../compaction.ts";
-import type { User } from "../config.ts";
+import {
+    isValidWorktreeCleanupDelayHours,
+    type User,
+    WORKTREE_CLEANUP_DELAY_CHOICES,
+} from "../config.ts";
 import { describe, HttpError } from "../errors.ts";
 import { changeSettings, shownSettings } from "../extension-settings.ts";
 import { mayUse } from "../extension-web.ts";
@@ -312,6 +316,36 @@ export async function setWorktreeCleanupOnComplete(
         enabled
             ? `${user.name} enabled automatic cleanup of completed linked-worker worktrees.`
             : `${user.name} disabled automatic cleanup of completed linked-worker worktrees.`,
+    );
+}
+
+export async function setWorktreeCleanupDelayHours(
+    app: PocketApp,
+    internal: OwnerSettingsAccess,
+    user: User,
+    hours: unknown,
+): Promise<void> {
+    if (user.role !== "owner") {
+        throw new HttpError(403, "Only the owner can do that");
+    }
+
+    if (!isValidWorktreeCleanupDelayHours(hours)) {
+        throw new HttpError(
+            400,
+            `worktreeCleanupDelayHours must be one of ${WORKTREE_CLEANUP_DELAY_CHOICES.join(", ")}`,
+        );
+    }
+
+    if (hours === app.config.worktreeCleanupDelayHours) {
+        return;
+    }
+
+    app.config.worktreeCleanupDelayHours = hours;
+    app.sessionCleanup.autoWorktreeCleanup.rescheduleCompletionReleases();
+    await internal.refreshClients();
+    app.notice(
+        "info",
+        `${user.name} set finished worker worktree cleanup delay to ${hours === 1 ? "1 hour" : `${String(hours)} hours`}.`,
     );
 }
 

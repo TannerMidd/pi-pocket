@@ -72,6 +72,8 @@ export interface LinkedSession {
     since?: number;
     /** While it works: what it waits on now, in words ("its bash call", "its model"). */
     doing?: string;
+    /** Worktree lifecycle state for worktree workers, with the same audience rule as `title`. Since 0.36.0. */
+    worktree?: { branch: string; state: "active" | "accepted" | "releasing" | "released" };
 }
 
 /** A linked session at work, as a stall watch sees it (`LinkedSessionsApi.activity`). */
@@ -156,6 +158,16 @@ export interface LinkedSessionsApi {
         request: { to: string; archived?: boolean },
         key: string,
     ): Promise<{ archived: boolean; repeating: number }>;
+    /**
+     * Explicitly accept an eligible direct worktree worker's result without archiving or hiding it, scheduling
+     * clean worktree release after the owner's configured inactivity delay. Follow-up activity cancels release.
+     * Since 0.36.0.
+     */
+    accept?(
+        source: ConversationId,
+        request: { to: string },
+        key: string,
+    ): Promise<{ accepted: boolean; scheduled: boolean; delayHours?: number }>;
     /**
      * Set whether `source`, as a lead, takes the run-end answers of the sessions it started (`take`, the default true).
      * Returns the state now.

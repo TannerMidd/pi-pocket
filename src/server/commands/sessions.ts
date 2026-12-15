@@ -510,6 +510,8 @@ export class SessionCommands {
             const meta = (await tx.doc(SessionsDoc)).items[String(id)];
 
             if (meta !== undefined) {
+                const trigger = meta.worktreeReleased?.trigger;
+
                 delete meta.worktree;
                 delete meta.worktreeAutoRelease;
                 delete meta.worktreeReleaseHandoff;
@@ -518,6 +520,7 @@ export class SessionCommands {
                     source: meta.worktreeReleased?.source ?? worktree.source,
                     at: meta.worktreeReleased?.at ?? at,
                     state: "released",
+                    ...(trigger === undefined ? {} : { trigger }),
                 };
             }
         }, context);
@@ -1399,7 +1402,8 @@ export class SessionCommands {
 
                             if (
                                 meta === undefined ||
-                                meta.archived !== true ||
+                                (meta.worktreeReleaseHandoff?.trigger !== "accept" &&
+                                    meta.archived !== true) ||
                                 meta.linkedFrom === undefined ||
                                 meta.worktreeAutoRelease !== true ||
                                 meta.worktreeAutoReleaseDisqualified === true ||
@@ -1423,11 +1427,14 @@ export class SessionCommands {
                                 );
                             }
 
+                            const trigger = meta.worktreeReleaseHandoff.trigger;
+
                             meta.worktreeReleased = {
                                 branch: worktree.branch,
                                 source: worktree.source,
                                 at: releasedAt,
                                 state: "releasing",
+                                ...(trigger === undefined ? {} : { trigger }),
                                 isolatedPath,
                                 proof,
                                 handoffToken: options.handoffToken,
@@ -1946,9 +1953,13 @@ export class SessionCommands {
                 autoCleanup.cancelCompletionRelease(id);
             }
         } else if (patch.archived === false) {
-            autoCleanup.cancelCompletionRelease(id, {
-                unarchived: true,
-            });
+            if (handoffToken !== undefined) {
+                autoCleanup.scheduleCompletionRelease(id, handoffToken);
+            } else {
+                autoCleanup.cancelCompletionRelease(id, {
+                    unarchived: true,
+                });
+            }
         }
 
         // Archiving leaves its repeating schedules running: the person is told how many.

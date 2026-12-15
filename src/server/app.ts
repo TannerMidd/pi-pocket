@@ -223,6 +223,7 @@ import {
     setPipCompactAt,
     setSubagentModels,
     setThemeDefault,
+    setWorktreeCleanupDelayHours,
     setWorktreeCleanupOnComplete,
     setWorktreesEnabled,
     setupGuardModel,
@@ -3785,6 +3786,7 @@ export class PocketApp {
                 approvalRule: this.config.approvalRule,
                 worktreesEnabled: this.config.worktreesEnabled,
                 worktreeCleanupOnComplete: this.config.worktreeCleanupOnComplete,
+                worktreeCleanupDelayHours: this.config.worktreeCleanupDelayHours,
                 // The model and thinking level new sessions start with, or null for the last one picked.
                 defaultModel: this.config.defaultModel ?? null,
                 // The theme and colors of browsers that have not chosen their own, or null for the app's own.
@@ -4871,6 +4873,10 @@ export class PocketApp {
         return setWorktreeCleanupOnComplete(this, this.#owner, user, enabled);
     }
 
+    setWorktreeCleanupDelayHours(user: User, hours: unknown): Promise<void> {
+        return setWorktreeCleanupDelayHours(this, this.#owner, user, hours);
+    }
+
     requireWorktreesEnabled(): void {
         if (!this.config.worktreesEnabled) {
             throw new HttpError(403, WORKTREES_DISABLED_MESSAGE);
@@ -5070,6 +5076,7 @@ export class PocketApp {
             if (jumped) {
                 this.#armWake(this.#wakeAt);
                 this.#resumeHarness();
+                this.sessionCleanup.autoWorktreeCleanup.rescheduleCompletionReleases();
             }
         }, this.#clockCheckMs);
         this.#clockTimer.unref();

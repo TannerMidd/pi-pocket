@@ -976,6 +976,7 @@ export function createApi(options: HttpOptions, auth: Auth) {
                 classifierModel?: unknown;
                 worktreesEnabled?: unknown;
                 worktreeCleanupOnComplete?: unknown;
+                worktreeCleanupDelayHours?: unknown;
             }>(request);
 
             // One at a time: a second that fails must not leave the first changed.
@@ -989,6 +990,7 @@ export function createApi(options: HttpOptions, auth: Auth) {
                     body.classifierModel,
                     body.worktreesEnabled,
                     body.worktreeCleanupOnComplete,
+                    body.worktreeCleanupDelayHours,
                 ].filter((value) => value !== undefined).length > 1
             ) {
                 throw new HttpError(400, "Change one setting at a time.");
@@ -1028,6 +1030,10 @@ export function createApi(options: HttpOptions, auth: Auth) {
 
             if (body.worktreeCleanupOnComplete !== undefined) {
                 await app.setWorktreeCleanupOnComplete(user, body.worktreeCleanupOnComplete);
+            }
+
+            if (body.worktreeCleanupDelayHours !== undefined) {
+                await app.setWorktreeCleanupDelayHours(user, body.worktreeCleanupDelayHours);
             }
 
             return json(response, 200, { ok: true });

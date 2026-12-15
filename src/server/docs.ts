@@ -40,12 +40,16 @@ const rebasedOnDelete = {
         ),
 };
 
+export type WorktreeReleaseTrigger = "accept" | "archive";
+
 export type WorktreeReleaseHandoff = {
     token: string;
     policyGen: number;
     at: number;
-    /** Binds archive authorization to reviewed work; newer entries invalidate the handoff. */
+    /** Binds release authorization to reviewed work; newer entries invalidate the handoff. */
     lastEntryId: number;
+    /** Provenance distinguishing explicit lead acceptance from manual/legacy archive. */
+    trigger?: WorktreeReleaseTrigger;
 };
 
 export type WorktreeReleaseRecord = {
@@ -53,6 +57,8 @@ export type WorktreeReleaseRecord = {
     source: string;
     at: number;
     state: "releasing" | "released";
+    /** Provenance preserved from the release handoff when known; absent on legacy records. */
+    trigger?: WorktreeReleaseTrigger;
     isolatedPath?: string;
     /** Persistent folder identity proof captured before isolation (`state === "verified"`), used for safe recovery. */
     proof?: ManagedFolderProof;
@@ -93,8 +99,9 @@ export type SessionMeta = {
     /** Persistently disqualifies this session from automatic completion release once it ever acts as a parent/lead. */
     worktreeAutoReleaseDisqualified?: true;
     /**
-     * Explicit single-use authorization written only when an eligible linked worker is archived while
-     * `worktreeCleanupOnComplete` is enabled. Cleared on unarchive, new work, skip, or completion.
+     * Explicit single-use authorization written only when an eligible linked worker is accepted by its lead or
+     * manually archived while `worktreeCleanupOnComplete` is enabled. Cleared on unarchive (for archive handoffs),
+     * new work, skip, or completion.
      */
     worktreeReleaseHandoff?: WorktreeReleaseHandoff;
     /**
@@ -282,6 +289,7 @@ export const LinkedSessionCallsDoc = defineDoc<{
                       jobs?: { id: string; command: string }[];
                   }
                 | { archived: boolean; repeating: number }
+                | { accepted: boolean; scheduled: boolean; delayHours?: number }
                 | { take: boolean }
                 | { sent: { busy: boolean; queued: number } }
                 | { compaction: { status: "started" | "running"; taskId: number } };

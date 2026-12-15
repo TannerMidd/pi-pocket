@@ -102,12 +102,25 @@ export const DEFAULT_WORKTREE_AUTO_CLEANUP_DAYS = 30;
 export const MIN_WORKTREE_AUTO_CLEANUP_DAYS = 7;
 export const MAX_WORKTREE_AUTO_CLEANUP_DAYS = 365;
 
+export const DEFAULT_WORKTREE_CLEANUP_DELAY_HOURS = 2;
+export const WORKTREE_CLEANUP_DELAY_CHOICES = [1, 2, 4, 12, 24] as const;
+
 export function isValidWorktreeAutoCleanupDays(value: unknown): value is number {
     return (
         typeof value === "number" &&
         Number.isInteger(value) &&
         value >= MIN_WORKTREE_AUTO_CLEANUP_DAYS &&
         value <= MAX_WORKTREE_AUTO_CLEANUP_DAYS
+    );
+}
+
+export function isValidWorktreeCleanupDelayHours(
+    value: unknown,
+): value is (typeof WORKTREE_CLEANUP_DELAY_CHOICES)[number] {
+    return (
+        typeof value === "number" &&
+        Number.isInteger(value) &&
+        (WORKTREE_CLEANUP_DELAY_CHOICES as readonly number[]).includes(value)
     );
 }
 
@@ -159,12 +172,17 @@ interface PocketConfig {
     worktreesEnabled?: boolean;
     /**
      * Whether new owner-controlled linked workers' own isolated worktrees are released automatically after explicit
-     * completion archival (`team archive` or manual archive). Separate from `worktreeAutoCleanup`. Absent (default): true.
+     * lead acceptance (`team accept`) or manual archive. Separate from `worktreeAutoCleanup`. Absent (default): true.
      */
     worktreeCleanupOnComplete?: boolean;
     /**
+     * Hours of inactivity after explicit acceptance or manual archive before releasing a clean finished worker's
+     * worktree (`WORKTREE_CLEANUP_DELAY_CHOICES`). Absent (default): 2.
+     */
+    worktreeCleanupDelayHours?: number;
+    /**
      * Monotonic generation incremented whenever the owner disables `worktreeCleanupOnComplete`. Persisted so a prior
-     * archive handoff can never be replayed after a rapid off/on toggle or restart.
+     * release handoff can never be replayed after a rapid off/on toggle or restart.
      */
     worktreeCleanupOnCompleteGen?: number;
 }
@@ -520,6 +538,29 @@ export class ConfigStore {
 
             this.#config.worktreeCleanupOnComplete = false;
             this.#config.worktreeCleanupOnCompleteGen = current >= 0 ? current + 1 : 1;
+        }
+
+        this.save();
+    }
+
+    /** Hours of inactivity before releasing a clean accepted/archived linked worker's worktree (default 2). */
+    get worktreeCleanupDelayHours(): number {
+        const raw = this.#config.worktreeCleanupDelayHours;
+
+        return isValidWorktreeCleanupDelayHours(raw) ? raw : DEFAULT_WORKTREE_CLEANUP_DELAY_HOURS;
+    }
+
+    set worktreeCleanupDelayHours(hours: number) {
+        if (!isValidWorktreeCleanupDelayHours(hours)) {
+            throw new RangeError(
+                `worktreeCleanupDelayHours must be one of ${WORKTREE_CLEANUP_DELAY_CHOICES.join(", ")}.`,
+            );
+        }
+
+        if (hours === DEFAULT_WORKTREE_CLEANUP_DELAY_HOURS) {
+            delete this.#config.worktreeCleanupDelayHours;
+        } else {
+            this.#config.worktreeCleanupDelayHours = hours;
         }
 
         this.save();
