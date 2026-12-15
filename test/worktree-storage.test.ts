@@ -753,6 +753,15 @@ test("git size-estimation timeout stays ready without space metrics in preview",
     assert.equal(timedOut.status, "ready");
     assert.equal(timedOut.space, undefined);
     assert.equal(timedOut.placement?.mode, "data-dir");
+    const timedOutFull = await previewWorktreePlacement({
+        cwd: repo,
+        dataDir,
+        fsOps: makeFakeSpaceFs(0),
+        estimateOptions: { timeoutMs: 0 },
+    });
+
+    assertRejected(timedOutFull, "insufficient-space", "low-space");
+    assert.equal(timedOutFull.space, undefined);
     await assert.rejects(
         estimateWorktreeBytes({ sourceTop: repo }, { timeoutMs: 0 }),
         WorktreeEstimateTimeoutError,

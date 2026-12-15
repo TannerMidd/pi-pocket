@@ -2202,9 +2202,7 @@ export async function estimateWorktreeBytes(
         },
         trackedFiles: tracked.trackedFiles,
         untrackedSkippedCount,
-        caveats: [
-            "Estimate covers checked-out files and copied changes; later builds, dependencies (such as node_modules), Git LFS filters, and other processes need additional space.",
-        ],
+        caveats: ["Builds, dependencies, and Git LFS need extra space."],
     };
 }
 
@@ -2274,6 +2272,25 @@ export async function previewWorktreePlacement(
         });
     } catch (error) {
         if (error instanceof WorktreeEstimateTimeoutError) {
+            const reserved = input.ledger?.reservedBytes(selection.volume.volumeKey) ?? 0;
+            const effective = Math.max(0, selection.volume.availableBytes - reserved);
+
+            if (effective < requiredHeadroomBytes(0)) {
+                return {
+                    ok: false,
+                    status: "low-space",
+                    placement,
+                    code: "insufficient-space",
+                    reason:
+                        reserved > 0
+                            ? "Not enough free space remains on the destination volume after accounting for other worktree creations in progress and safety headroom."
+                            : "Not enough free space on the destination volume for this worktree and safety headroom.",
+                    guidance: defaultGuidance(
+                        "Free disk space on the destination volume (or remove old archived worktrees) and try again.",
+                    ),
+                };
+            }
+
             return { ok: true, status: "ready", placement };
         }
 
