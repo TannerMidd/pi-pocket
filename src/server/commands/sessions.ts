@@ -511,6 +511,12 @@ export class SessionCommands {
 
             if (meta !== undefined) {
                 const trigger = meta.worktreeReleased?.trigger;
+                const lastEntryId =
+                    meta.worktreeReleased?.lastEntryId !== undefined &&
+                    Number.isSafeInteger(meta.worktreeReleased.lastEntryId) &&
+                    meta.worktreeReleased.lastEntryId > 0
+                        ? meta.worktreeReleased.lastEntryId
+                        : undefined;
 
                 delete meta.worktree;
                 delete meta.worktreeAutoRelease;
@@ -521,6 +527,7 @@ export class SessionCommands {
                     at: meta.worktreeReleased?.at ?? at,
                     state: "released",
                     ...(trigger === undefined ? {} : { trigger }),
+                    ...(lastEntryId === undefined ? {} : { lastEntryId }),
                 };
             }
         }, context);
@@ -1428,6 +1435,11 @@ export class SessionCommands {
                             }
 
                             const trigger = meta.worktreeReleaseHandoff.trigger;
+                            const lastEntryId =
+                                Number.isSafeInteger(meta.worktreeReleaseHandoff.lastEntryId) &&
+                                meta.worktreeReleaseHandoff.lastEntryId > 0
+                                    ? meta.worktreeReleaseHandoff.lastEntryId
+                                    : undefined;
 
                             meta.worktreeReleased = {
                                 branch: worktree.branch,
@@ -1435,6 +1447,7 @@ export class SessionCommands {
                                 at: releasedAt,
                                 state: "releasing",
                                 ...(trigger === undefined ? {} : { trigger }),
+                                ...(lastEntryId === undefined ? {} : { lastEntryId }),
                                 isolatedPath,
                                 proof,
                                 handoffToken: options.handoffToken,

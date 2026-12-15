@@ -59,6 +59,8 @@ export type WorktreeReleaseRecord = {
     state: "releasing" | "released";
     /** Provenance preserved from the release handoff when known; absent on legacy records. */
     trigger?: WorktreeReleaseTrigger;
+    /** Reviewed entry ceiling carried from the release handoff through release; absent on legacy records. */
+    lastEntryId?: number;
     isolatedPath?: string;
     /** Persistent folder identity proof captured before isolation (`state === "verified"`), used for safe recovery. */
     proof?: ManagedFolderProof;

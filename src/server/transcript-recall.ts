@@ -190,6 +190,37 @@ type Control = {
     writing: number | undefined;
 };
 
+export type HistoryControls =
+    | {
+          readonly status: "ready";
+          readonly liveTail: number;
+          readonly effectiveResetId: number;
+          readonly resolveEffective: (
+              entry: EntryRecord,
+          ) => Promise<{ edit: ContextEdit | undefined; messages: readonly Message[] }>;
+          readonly resolveProvider: (
+              entry: EntryRecord,
+              messages: readonly Message[],
+              fallbackProvider: string | undefined,
+          ) => string | undefined;
+      }
+    | {
+          readonly status: "incomplete";
+          readonly liveTail: number;
+          readonly indexedThrough: number;
+          readonly retryable: boolean;
+      }
+    | {
+          readonly status: "limit_exceeded";
+          readonly liveTail: number;
+          readonly limitReason: RecallControlLimitReason;
+          readonly reason: string;
+      }
+    | {
+          readonly status: "unavailable";
+          readonly reason: string;
+      };
+
 type ControlIndexResult = {
     readonly complete: boolean;
     readonly limitExceeded?: true;
@@ -572,7 +603,7 @@ function resolveEntryProvider(
         : (next?.provider ?? prev?.provider ?? currentProvider);
 }
 
-function rawEntryChars(messages: readonly Message[]): number {
+export function rawEntryChars(messages: readonly Message[]): number {
     let chars = 0;
 
     for (const message of messages) {
@@ -975,6 +1006,11 @@ export class TranscriptRecall {
 
     crossProviderEnabled(): boolean {
         return this.enabled() && this.#setting("crossProviderRecall") !== false;
+    }
+
+    /** Whether cross-provider historical excerpts are allowed by owner setting, independent of Recall's toggle. */
+    crossProviderSettingEnabled(): boolean {
+        return this.#setting("crossProviderRecall") !== false;
     }
 
     #storage(): Storage {
@@ -2681,5 +2717,163 @@ export class TranscriptRecall {
         }
 
         return { valid, latestResetId: effectiveResetId, epochs };
+    }
+
+    /**
+     * Build verified reset, edit (omit/replace), and provider-span controls for `id` against its committed live tail.
+     * Reuses the live Recall index when Recall is enabled; when Recall is disabled, performs a bounded read-only scan
+     * without mutating caches or persisting `RecallIndexDoc`. Always fails closed on unavailable, incomplete, or
+     * capped controls rather than falling back to unverified raw history.
+     */
+    async inspectHistoryControls(
+        id: ConversationId,
+        options?: { readonly signal?: AbortSignal },
+    ): Promise<HistoryControls> {
+        const signal = options?.signal;
+
+        signal?.throwIfAborted();
+
+        if (!this.#isEligibleConversation(id) || this.#app.durableStorage() === undefined) {
+            return { status: "unavailable", reason: "Conversation or storage is unavailable." };
+        }
+
+        const callContext = signal === undefined ? background : withAbortSignal(signal, background);
+        const conversation = await this.#app.harness.conversation(id, callContext);
+
+        if (conversation === undefined) {
+            return { status: "unavailable", reason: "Conversation history is unavailable." };
+        }
+
+        const liveTail = await this.#captureSnapshotTail(conversation, undefined, callContext);
+
+        if (!this.#isEligibleConversation(id)) {
+            return { status: "unavailable", reason: "Conversation is no longer eligible." };
+        }
+
+        if (liveTail === 0) {
+            return {
+                status: "ready",
+                liveTail: 0,
+                effectiveResetId: 0,
+                resolveEffective: async (entry) => ({
+                    edit: undefined,
+                    messages: entry.model ?? [],
+                }),
+                resolveProvider: (_entry, _messages, fallbackProvider) => fallbackProvider,
+            };
+        }
+
+        const headInfo = await this.#scanHeadMarkers(id, liveTail, callContext);
+
+        if (!headInfo.complete) {
+            return {
+                status: "limit_exceeded",
+                liveTail,
+                limitReason: "head_markers",
+                reason: formatLimitReason("head_markers"),
+            };
+        }
+
+        let state: RecallIndexState;
+        let effectiveResetId: number;
+
+        if (this.enabled()) {
+            const indexResult = await this.#ensureControlIndex(
+                id,
+                conversation,
+                liveTail,
+                headInfo,
+                callContext,
+                { persistOnComplete: false },
+            );
+
+            if (!indexResult.complete) {
+                if (indexResult.limitExceeded === true) {
+                    const limitReason = indexResult.limitReason ?? "control_metadata";
+
+                    return {
+                        status: "limit_exceeded",
+                        liveTail,
+                        limitReason,
+                        reason: formatLimitReason(limitReason),
+                    };
+                }
+
+                if (!this.enabled() || !this.#isEligibleConversation(id)) {
+                    return {
+                        status: "unavailable",
+                        reason: "History controls became unavailable while indexing.",
+                    };
+                }
+
+                return {
+                    status: "incomplete",
+                    liveTail,
+                    indexedThrough: indexResult.indexedThrough,
+                    retryable: true,
+                };
+            }
+
+            state = indexResult.state;
+            effectiveResetId = indexResult.effectiveResetId;
+        } else {
+            const ephemeral: RecallIndexState = {
+                ...emptyIndexState(Number(id)),
+                latestResetId: headInfo.latestResetId,
+                watermark: headInfo.latestResetId,
+            };
+
+            await this.#scanIntoState(conversation, ephemeral, liveTail, callContext, () =>
+                this.#isEligibleConversation(id),
+            );
+
+            if (!this.#isEligibleConversation(id)) {
+                return { status: "unavailable", reason: "Conversation is no longer eligible." };
+            }
+
+            if (ephemeral.overflowed === true) {
+                const limitReason = inferOverflowReason(ephemeral);
+
+                return {
+                    status: "limit_exceeded",
+                    liveTail,
+                    limitReason,
+                    reason: formatLimitReason(limitReason),
+                };
+            }
+
+            if (ephemeral.watermark < liveTail) {
+                return {
+                    status: "incomplete",
+                    liveTail,
+                    indexedThrough: ephemeral.watermark,
+                    retryable: false,
+                };
+            }
+
+            state = ephemeral;
+            effectiveResetId = Math.max(headInfo.latestResetId, ephemeral.latestResetId);
+        }
+
+        const editMap = effectiveEditMapAt(state.edits, liveTail);
+        const editEntryCache = new Map<number, EntryRecord | null>();
+        const providers = state.providers;
+
+        return {
+            status: "ready",
+            liveTail,
+            effectiveResetId,
+            resolveEffective: (entry) =>
+                this.#effective(id, entry, editMap, editEntryCache, callContext),
+            resolveProvider: (entry, messages, fallbackProvider) =>
+                resolveEntryProvider(
+                    entry,
+                    messages,
+                    providers,
+                    editMap,
+                    liveTail,
+                    fallbackProvider,
+                ),
+        };
     }
 }

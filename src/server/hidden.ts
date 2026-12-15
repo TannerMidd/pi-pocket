@@ -131,6 +131,24 @@ export class HiddenValues {
         return replaceAll(text, this.for(conversationId));
     }
 
+    /** `text` with each value hidden in any of `conversationIds` replaced, longest first. */
+    replaceMany(text: string, conversationIds: readonly (ConversationId | number)[]): string {
+        const roots = new Set<number>();
+
+        for (const conversationId of conversationIds) {
+            const id = Number(conversationId);
+
+            roots.add(id);
+            roots.add(this.#rootOf(id));
+        }
+
+        const values = [...this.#values]
+            .filter((each) => each.conversationId === undefined || roots.has(each.conversationId))
+            .sort((a, b) => b.value.length - a.value.length);
+
+        return replaceAll(text, values);
+    }
+
     /**
      * How much of `text` can be shown before the rest comes, in characters: up to where its end could be the start of a
      * value hidden in the session, and never inside a whole value, so output read in parts still hides a value split
