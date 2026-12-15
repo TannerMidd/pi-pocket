@@ -26,6 +26,7 @@ import {
     verifyExternalWorktreeRoot,
     WORKTREE_ROOT_MARKER,
     WORKTREE_ROOT_REGISTRY,
+    WorktreeEstimateTimeoutError,
     WorktreeSpaceLedger,
     type WorktreeStorageFsOps,
 } from "../src/server/worktree-storage.ts";
@@ -737,4 +738,23 @@ test("estimateWorktreeBytes propagates lstat EIO on modified, untracked, and inc
             "blocked",
         );
     }
+});
+
+test("git size-estimation timeout stays ready without space metrics in preview", async (t) => {
+    const { sandbox, dataDir } = makeStorageSandbox(t, "pp-wt-est-to-");
+    const repo = initRepo(join(sandbox, "repo"));
+    const timedOut = await previewWorktreePlacement({
+        cwd: repo,
+        dataDir,
+        estimateOptions: { timeoutMs: 0 },
+    });
+
+    assert.equal(timedOut.ok, true);
+    assert.equal(timedOut.status, "ready");
+    assert.equal(timedOut.space, undefined);
+    assert.equal(timedOut.placement?.mode, "data-dir");
+    await assert.rejects(
+        estimateWorktreeBytes({ sourceTop: repo }, { timeoutMs: 0 }),
+        WorktreeEstimateTimeoutError,
+    );
 });
