@@ -1154,8 +1154,6 @@ test("startup recovery prioritizes earliest handoff deadline under the 16-slot c
 
     assert.equal(pendingOrder.indexOf("Oldest Due"), 16);
 
-    // Past oldest's 2h deadline while all 16 newer workers are still not due (3.95h):
-    // oldest must release immediately instead of waiting behind the 16 newer timers.
     offsetMs = Math.round(2.2 * HOUR_MS);
     await until(
         () => reopened.sessionMeta(oldest.session)?.worktreeReleased?.state === "released",
@@ -1170,7 +1168,6 @@ test("startup recovery prioritizes earliest handoff deadline under the 16-slot c
         assert.equal(reopened.sessionMeta(w.session)?.worktreeReleased, undefined);
     }
 
-    // Once past 3.95h, all 16 newer workers (including the 17th queued entry) drain and release.
     offsetMs = Math.round(4.1 * HOUR_MS);
     await until(
         () =>
@@ -1207,7 +1204,6 @@ test("explicit lead accept releases eligible worktree worker without archiving, 
     assert.equal(app.sessionMeta(worker.session)?.archived, undefined);
     assert.equal(app.sessionMeta(worker.session)?.worktreeReleaseHandoff?.trigger, "accept");
 
-    // Replay with the same key and idempotent repeat with a new key keep original acceptance timestamp.
     const firstAt = app.sessionMeta(worker.session)?.worktreeReleaseHandoff?.at;
 
     assert.deepEqual(
@@ -1220,7 +1216,6 @@ test("explicit lead accept releases eligible worktree worker without archiving, 
     );
     assert.equal(app.sessionMeta(worker.session)?.worktreeReleaseHandoff?.at, firstAt);
 
-    // Parent list shows accepted state before release.
     const acceptedList = await app.linkedSessions.list(lead.id);
 
     assert.deepEqual(acceptedList.find((each) => each.address === worker.address)?.worktree, {
@@ -1228,14 +1223,12 @@ test("explicit lead accept releases eligible worktree worker without archiving, 
         state: "accepted",
     });
 
-    // Manual archive/unarchive is independent of explicit acceptance: toggling archived keeps accept provenance.
     await setArchived(app, worker.session, true);
     assert.equal(app.sessionMeta(worker.session)?.worktreeReleaseHandoff?.trigger, "accept");
     await setArchived(app, worker.session, false);
     assert.equal(app.sessionMeta(worker.session)?.archived, false);
     assert.equal(app.sessionMeta(worker.session)?.worktreeReleaseHandoff?.trigger, "accept");
 
-    // Manual archive on a separate worker records `"archive"` provenance; unarchiving cancels it.
     await setArchived(app, manualWorker.session, true);
     assert.equal(app.sessionMeta(manualWorker.session)?.worktreeReleaseHandoff?.trigger, "archive");
     await setArchived(app, manualWorker.session, false);
@@ -1245,7 +1238,6 @@ test("explicit lead accept releases eligible worktree worker without archiving, 
     await waitReleased(app, worker.session, "accepted unarchived worker released");
     await waitReleased(app, manualWorker.session, "manually archived worker released");
 
-    // Accepted worker stays visible (unarchived) with `trigger: "accept"` provenance and retained branch/transcript.
     assert.equal(app.sessionMeta(worker.session)?.archived, false);
     assert.equal(app.sessionMeta(worker.session)?.worktree, undefined);
     assert.equal(app.sessionMeta(worker.session)?.worktreeReleased?.state, "released");
@@ -1254,11 +1246,9 @@ test("explicit lead accept releases eligible worktree worker without archiving, 
     assert.equal(gitIn(repo, "rev-parse", `refs/heads/${workerTree.branch}`), commitSha);
     assert.ok((await app.transcripts.history(worker.session, Number.MAX_SAFE_INTEGER)).length > 0);
 
-    // Manually archived worker preserves distinct `trigger: "archive"` provenance.
     assert.equal(app.sessionMeta(manualWorker.session)?.worktreeReleased?.trigger, "archive");
     assert.equal(existsSync(manualTree.path), false);
 
-    // Parent tools see released state via `linkedSessions.list`, and `send` fails closed with 409.
     const afterList = await app.linkedSessions.list(lead.id);
 
     assert.deepEqual(afterList.find((each) => each.address === worker.address)?.worktree, {
@@ -1297,7 +1287,6 @@ test("accept enforces direct-lead/owner/eligibility/activity guards and follow-u
         delete meta.worktreeAutoRelease;
     });
 
-    // Non-lead (sibling) cannot accept another worker.
     const siblingPeers = await app.linkedSessions.list(sibling.session);
     const siblingAddrForWorker = siblingPeers.find((p) => p.title === "Eligible Worker")?.address;
 
@@ -1307,7 +1296,6 @@ test("accept enforces direct-lead/owner/eligibility/activity guards and follow-u
         expectHttpStatus(403, /Only the session that started/),
     );
 
-    // Shared-folder (no worktree) and legacy unstamped workers are refused with 409.
     await assert.rejects(
         app.linkedSessions.accept(lead.id, { to: shared.address }, "b2-shared-acc"),
         expectHttpStatus(409, /does not have a Pocket worktree/i),
@@ -1317,7 +1305,6 @@ test("accept enforces direct-lead/owner/eligibility/activity guards and follow-u
         expectHttpStatus(409, /not eligible/i),
     );
 
-    // Non-owner lead cannot accept for owner worktree release.
     const guestLead = await app.commands.createSession(
         guest.user,
         { cwd: repo, title: "Guest Lead" },
@@ -1336,7 +1323,6 @@ test("accept enforces direct-lead/owner/eligibility/activity guards and follow-u
         expectHttpStatus(403, /Only the owner/i),
     );
 
-    // Worker with an active background job cannot be accepted.
     const bgJob = await app.background.start(worker.session, {
         command: `${JSON.stringify(process.execPath)} -e "setTimeout(() => {}, 5000)"`,
         requestedBy: owner(app).id,
@@ -1348,7 +1334,6 @@ test("accept enforces direct-lead/owner/eligibility/activity guards and follow-u
     );
     await app.background.stop(worker.session, bgJob.id, "person");
 
-    // Worker waiting on an approval/question cannot be accepted.
     const waitDecision = app.approvals.request(
         {
             id: "b2-wait-1",
@@ -1369,7 +1354,6 @@ test("accept enforces direct-lead/owner/eligibility/activity guards and follow-u
     app.approvals.answer("b2-wait-1", { allow: false, by: owner(app).id });
     await waitDecision.catch(() => {});
 
-    // Follow-up activity cancels pending acceptance, clears provenance, and requires a new acceptance.
     const workerTree = app.sessionMeta(worker.session)!.worktree!;
 
     await app.linkedSessions.accept(lead.id, { to: worker.address }, "b2-acc-before-fu");
@@ -1383,12 +1367,10 @@ test("accept enforces direct-lead/owner/eligibility/activity guards and follow-u
     assert.equal(app.sessionMeta(worker.session)?.worktreeReleaseHandoff, undefined);
     await waitWorkerIdle(app, worker.session, "follow-up completed");
 
-    // Idle after follow-up without new acceptance never releases.
     await sleep(220);
     assert.equal(existsSync(workerTree.path), true);
     assert.equal(app.sessionMeta(worker.session)?.worktreeReleased, undefined);
 
-    // Owner disabling cleanup returns scheduled: false without writing a handoff.
     await app.setWorktreeCleanupOnComplete(owner(app), false);
     const disabledRes = await app.linkedSessions.accept(
         lead.id,
@@ -1399,7 +1381,6 @@ test("accept enforces direct-lead/owner/eligibility/activity guards and follow-u
     assert.deepEqual(disabledRes, { accepted: false, scheduled: false });
     assert.equal(app.sessionMeta(worker.session)?.worktreeReleaseHandoff, undefined);
 
-    // Re-enabling allows fresh acceptance and release.
     await app.setWorktreeCleanupOnComplete(owner(app), true);
     const reAccepted = await app.linkedSessions.accept(
         lead.id,
@@ -1466,7 +1447,6 @@ test("configurable inactivity delay validates server-side, respects boundaries a
     const beta1Tree = app.sessionMeta(beta1Worker.session)!.worktree!;
     const delayBumpTree = app.sessionMeta(delayBumpWorker.session)!.worktree!;
 
-    // Default 2h: accept worker, verify boundary (2h - 1s does NOT release; 2h does).
     await app.linkedSessions.accept(lead.id, { to: acceptedWorker.address }, "b2-d-acc-1");
     offsetMs += 2 * HOUR_MS - 1_000;
     await sleep(120);
@@ -1477,11 +1457,9 @@ test("configurable inactivity delay validates server-side, respects boundaries a
     await waitReleased(app, acceptedWorker.session, "released after 2h boundary");
     assert.equal(app.sessionMeta(acceptedWorker.session)?.worktreeReleased?.trigger, "accept");
 
-    // Idle-only worker never releases even after 2h+ of inactivity.
     assert.equal(existsSync(app.sessionMeta(idleWorker.session)!.worktree!.path), true);
     assert.equal(app.sessionMeta(idleWorker.session)?.worktreeReleased, undefined);
 
-    // Switch to 1h, accept delayBumpWorker, then increase delay to 4h at 50m -> must not release at 1h!
     assert.equal(
         (
             await apiPost(url, "/api/settings", app.config.ownerToken, {
@@ -1500,7 +1478,6 @@ test("configurable inactivity delay validates server-side, respects boundaries a
     assert.equal(existsSync(delayBumpTree.path), true);
     assert.equal(app.sessionMeta(delayBumpWorker.session)?.worktreeReleased, undefined);
 
-    // Seed a pending beta 1 handoff (archived, NO `trigger` field) written right now, then switch back to 1h and restart at 30m.
     await app.setWorktreeCleanupDelayHours(owner(app), 1);
     const beta1Latest = await app.sessionCleanup.autoWorktreeCleanup.latestEntryIdForHandoff(
         beta1Worker.session,
@@ -1518,7 +1495,6 @@ test("configurable inactivity delay validates server-side, respects boundaries a
     });
     await app.close();
 
-    // Advance 30 minutes across restart -> must NOT release early at startup!
     offsetMs += 30 * 60 * 1000;
     const reopened = await openWorktreeApp(t, {
         dataDir,
@@ -1533,14 +1509,12 @@ test("configurable inactivity delay validates server-side, respects boundaries a
     assert.equal(existsSync(beta1Tree.path), true);
     assert.equal(reopened.sessionMeta(beta1Worker.session)?.worktreeReleased, undefined);
 
-    // Advance past the full 1h delay -> legacy beta 1 handoff releases cleanly with `trigger: undefined`.
     offsetMs += 31 * 60 * 1000;
     await waitReleased(reopened, beta1Worker.session, "beta 1 handoff released after full 1h");
     assert.equal(reopened.sessionMeta(beta1Worker.session)?.worktreeReleased?.trigger, undefined);
     assert.equal(existsSync(beta1Tree.path), false);
     assert.equal(existsSync(delayBumpTree.path), false);
 
-    // Corrupt delay in config.json fails safely back to the 2h default.
     await reopened.close();
     const configPath = join(dataDir, "config.json");
     const rawConfig = JSON.parse(readFileSync(configPath, "utf8")) as Record<string, unknown>;
@@ -1811,7 +1785,6 @@ test("Released accepted worker history recovers a pre-compaction correction afte
     await reopened.setExtensionEnabled(owner(reopened), "transcript-recall.ts", false);
     assert.equal(reopened.transcriptRecall.enabled(), false);
 
-    // Clear any prior persisted index doc to confirm disabled Recall writes nothing.
     await reopened.harness.commit(async (tx) => {
         const doc = await tx.doc(RecallIndexDoc, worker.session);
 
@@ -1887,7 +1860,6 @@ test("Released worker history enforces strict access scope: direct parent + acce
     await waitReleased(app, archiveReleased.session, "archiveReleased released");
     assert.equal(app.sessionMeta(archiveReleased.session)?.worktreeReleased?.trigger, "archive");
 
-    // Legacy beta-1 release record (trigger & lastEntryId absent) on worker 3.
     const legacyBranch = app.sessionMeta(legacyReleased.session)!.worktree!.branch;
 
     await commitSessionMeta(app, context, legacyReleased.session, (meta) => {
@@ -2292,19 +2264,16 @@ test("delay extension during isolation rearms completion timer after in-flight c
     app.sessionCleanup.autoWorktreeCleanup.setAfterIsolateHookForTest(undefined);
     assert.equal(app.sessionMeta(extended.session)?.worktreeReleaseHandoff?.token, extToken);
 
-    // Before extended 4h deadline: must stay intact.
     offsetMs = Math.round(3.9 * HOUR_MS);
     await sleep(120);
     assert.equal(existsSync(extTree.path), true);
     assert.equal(app.sessionMeta(extended.session)?.worktreeReleased, undefined);
 
-    // Past extended 4h deadline (without restart): must release cleanly with original provenance.
     offsetMs = Math.round(4.1 * HOUR_MS);
     await waitReleased(app, extended.session, "rearmed worker released past 4h without restart");
     assert.equal(existsSync(extTree.path), false);
     assert.equal(app.sessionMeta(extended.session)?.worktreeReleased?.trigger, "accept");
 
-    // Policy cancellation during an isolation not-due rollback must NOT rearm even after re-enable.
     await app.setWorktreeCleanupDelayHours(owner(app), 1);
     const canAcceptAt = offsetMs;
 
@@ -2349,7 +2318,6 @@ test("replayed and rejected linkedSessions.send calls preserve valid completion 
     const deniedTree = app.sessionMeta(deniedWorker.session)!.worktree!;
     const realSendTree = app.sessionMeta(realSendWorker.session)!.worktree!;
 
-    // First send completes, then worker is independently accepted.
     const req = { to: replayWorker.address, message: "follow-up before accept" };
     const firstSend = await app.linkedSessions.send(lead.id, req, "b2-t2-same-key");
 
@@ -2357,14 +2325,12 @@ test("replayed and rejected linkedSessions.send calls preserve valid completion 
     await app.linkedSessions.accept(lead.id, { to: replayWorker.address }, "b2-t2-acc-1");
     const beforeTexts = await modelTexts(app, replayWorker.session);
 
-    // Replaying the already-admitted send receipt adds no work and must keep the active timer.
     const replayedSend = await app.linkedSessions.send(lead.id, req, "b2-t2-same-key");
 
     assert.deepEqual(replayedSend, firstSend);
     assert.deepEqual(await modelTexts(app, replayWorker.session), beforeTexts);
     assert.equal(app.sessionMeta(replayWorker.session)?.worktreeReleaseHandoff?.trigger, "accept");
 
-    // Closely related rejected sends must also leave a valid acceptance timer intact.
     await app.linkedSessions.accept(lead.id, { to: deniedWorker.address }, "b2-t2-acc-2");
     const siblingList = await app.linkedSessions.list(sibling.session);
     const deniedFromSibling = siblingList.find((item) => item.title === "Denied Worker")!.address;
@@ -2400,7 +2366,6 @@ test("replayed and rejected linkedSessions.send calls preserve valid completion 
     );
     await app.commands.setPlan(lead.id, owner(app), false);
 
-    // An actual new authorized send must still cancel the acceptance handoff and timer.
     await app.linkedSessions.accept(lead.id, { to: realSendWorker.address }, "b2-t2-acc-3");
     await app.linkedSessions.send(
         lead.id,
@@ -2410,7 +2375,6 @@ test("replayed and rejected linkedSessions.send calls preserve valid completion 
     await waitWorkerIdle(app, realSendWorker.session, "real follow-up finished");
     assert.equal(app.sessionMeta(realSendWorker.session)?.worktreeReleaseHandoff, undefined);
 
-    // Both replayWorker and deniedWorker must release on timer without restart; realSendWorker stays intact.
     await until(
         () => app.sessionMeta(replayWorker.session)?.worktreeReleased?.state === "released",
         "replayed-send worker released on timer without restart",
@@ -2434,7 +2398,6 @@ test("replayed and rejected linkedSessions.send calls preserve valid completion 
 test("linkedSessions.archive is visibility-only: never initiates new release, preserves accept and no-op person/beta-1 handoffs, and revokes archive handoffs on restore", async (t) => {
     const { app, lead } = await setupSuite(t, "pp-b2-t4-arch-", { graceMs: 120 });
 
-    // 1. Agent archive alone on an unaccepted worker hides it without issuing a handoff or releasing.
     const agentOnly = await startFinishedWorker(app, lead.id, "Agent Archive Only", "b2-t4-w1");
     const agentOnlyTree = app.sessionMeta(agentOnly.session)!.worktree!;
 
@@ -2446,7 +2409,6 @@ test("linkedSessions.archive is visibility-only: never initiates new release, pr
     assert.equal(app.sessionMeta(agentOnly.session)?.archived, true);
     assert.equal(app.sessionMeta(agentOnly.session)?.worktreeReleaseHandoff, undefined);
 
-    // 2. Agent hide/restore on an accepted worker preserves the accept handoff and its original deadline.
     const accepted = await startFinishedWorker(app, lead.id, "Accepted Toggle", "b2-t4-w2");
     const acceptedTree = app.sessionMeta(accepted.session)!.worktree!;
 
@@ -2469,7 +2431,6 @@ test("linkedSessions.archive is visibility-only: never initiates new release, pr
     assert.equal(app.sessionMeta(accepted.session)?.archived, false);
     assert.deepEqual(app.sessionMeta(accepted.session)?.worktreeReleaseHandoff, acceptHandoff);
 
-    // 3. No-op/replayed agent archive on a person-archived worker preserves the manual archive handoff and timer.
     const manualNoop = await startFinishedWorker(app, lead.id, "Manual Noop", "b2-t4-w3");
     const manualNoopTree = app.sessionMeta(manualNoop.session)!.worktree!;
 
@@ -2489,7 +2450,6 @@ test("linkedSessions.archive is visibility-only: never initiates new release, pr
     );
     assert.deepEqual(app.sessionMeta(manualNoop.session)?.worktreeReleaseHandoff, manualHandoff);
 
-    // 4. No-op agent archive on an archived legacy beta 1 (triggerless) handoff preserves it.
     const beta1Noop = await startFinishedWorker(app, lead.id, "Beta1 Noop", "b2-t4-w4");
     const beta1NoopTree = app.sessionMeta(beta1Noop.session)!.worktree!;
     const beta1Entry = await app.sessionCleanup.autoWorktreeCleanup.latestEntryIdForHandoff(
@@ -2521,7 +2481,6 @@ test("linkedSessions.archive is visibility-only: never initiates new release, pr
     );
     assert.equal(app.sessionMeta(beta1Noop.session)?.worktreeReleaseHandoff?.trigger, undefined);
 
-    // 5. Unarchiving a person-archived worker via linkedSessions.archive still revokes archive eligibility.
     const manualUndo = await startFinishedWorker(app, lead.id, "Manual Undo", "b2-t4-w5");
     const manualUndoTree = app.sessionMeta(manualUndo.session)!.worktree!;
 
@@ -2535,7 +2494,6 @@ test("linkedSessions.archive is visibility-only: never initiates new release, pr
     assert.equal(app.sessionMeta(manualUndo.session)?.archived, false);
     assert.equal(app.sessionMeta(manualUndo.session)?.worktreeReleaseHandoff, undefined);
 
-    // 6. Agent archive must not activate a dormant unarchived legacy beta 1 handoff.
     const dormantBeta1 = await startFinishedWorker(app, lead.id, "Dormant Beta1", "b2-t4-w6");
     const dormantTree = app.sessionMeta(dormantBeta1.session)!.worktree!;
     const dormantEntry = await app.sessionCleanup.autoWorktreeCleanup.latestEntryIdForHandoff(
@@ -2558,7 +2516,6 @@ test("linkedSessions.archive is visibility-only: never initiates new release, pr
         "b2-t4-db1-1",
     );
 
-    // Accepted, manualNoop, and beta1Noop all release; agentOnly, manualUndo, and dormantBeta1 stay intact.
     await waitReleased(app, accepted.session, "accepted worker released after agent hide/show");
     await waitReleased(
         app,
@@ -2594,8 +2551,6 @@ test("rejected and replayed human submissions preserve accepted completion timer
     const followUpTree = app.sessionMeta(followUpWorker.session)!.worktree!;
     const isoTree = app.sessionMeta(isoWorker.session)!.worktree!;
 
-    // 1. Parent spend limit blocks an ordinary human submission (409) and blank submission (400):
-    // transcript, durable handoff, and live timer must stay intact so the worker releases without restart.
     await recordCost(app, lead.id, 2);
     await app.linkedSessions.accept(lead.id, { to: rejectedWorker.address }, "b2-t5-acc-1");
     const rejectedHandoff = {
@@ -2627,8 +2582,6 @@ test("rejected and replayed human submissions preserve accepted completion timer
     assert.equal(app.isBusy(rejectedWorker.session), false);
     assert.equal(app.inboxCount(rejectedWorker.session), 0);
 
-    // 2. Replaying an already-admitted human requestId (ordinary, interrupt, and with turn-note annotator)
-    // must not revoke the durable handoff or cancel the live acceptance timer.
     const firstHuman = await app.commands.submit(replayWorker.session, owner(app), {
         text: "human turn before accept",
         requestId: "b2-t5-human-req",
@@ -2661,7 +2614,6 @@ test("rejected and replayed human submissions preserve accepted completion timer
     assert.deepEqual(await modelTexts(app, replayWorker.session), replayTextsBefore);
     assert.deepEqual(app.sessionMeta(replayWorker.session)?.worktreeReleaseHandoff, replayHandoff);
 
-    // Both rejectedWorker and replayWorker must release on timer without restart.
     await until(
         () => app.sessionMeta(rejectedWorker.session)?.worktreeReleased?.state === "released",
         "rejected-submit worker released on timer without restart",
@@ -2677,8 +2629,6 @@ test("rejected and replayed human submissions preserve accepted completion timer
     assert.equal(app.sessionMeta(rejectedWorker.session)?.worktreeReleased?.trigger, "accept");
     assert.equal(app.sessionMeta(replayWorker.session)?.worktreeReleased?.trigger, "accept");
 
-    // 3. A genuine admitted human follow-up during in-flight pre-isolation release cancels eligibility,
-    // revokes the durable handoff, and keeps the checkout intact.
     const gate = createGate();
 
     app.sessionCleanup.autoWorktreeCleanup.setBeforeRevalidateHookForTest(async (sessionId) => {
@@ -2701,8 +2651,6 @@ test("rejected and replayed human submissions preserve accepted completion timer
     assert.equal(existsSync(followUpTree.path), true);
     assert.equal(app.sessionMeta(followUpWorker.session)?.worktreeReleased, undefined);
 
-    // 4. Once isolation is active (state: "releasing"), a human submission fails closed (409) without
-    // corrupting or cancelling the in-flight release.
     let isoChecked = false;
 
     app.sessionCleanup.autoWorktreeCleanup.setAfterIsolateHookForTest(async (sessionId) => {
