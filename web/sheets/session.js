@@ -69,12 +69,11 @@ const newIn = (cwd) =>
         navigate(created.id);
     });
 
-function sessionItems(session) {
+function sessionItems(session, released) {
     const { id } = session;
     const steer = canSteer();
     // People invited to one session start none, and invite nobody.
     const starts = steer && !scoped();
-    const released = Boolean(worktreeReleasedOf(id));
     const pinned = !session.archived && isPinned(id);
     const pins = store.state.pinned.filter((each) =>
         store.state.sessions.some((one) => one.id === each && !one.archived),
@@ -182,10 +181,11 @@ const sessionRow = (each) =>
 
 export function SessionSheet({ id, at = null }) {
     const session = store.state.sessions.find((each) => each.id === id);
-    const groups = sessionItems(session);
+    const released = Boolean(worktreeReleasedOf(session));
+    const groups = sessionItems(session, released);
     const preview =
         session.title == null &&
-        !worktreeReleasedOf(id) &&
+        !released &&
         html`<${DraftPreview} session=${session} menu=${!!at} />`;
 
     if (at) {

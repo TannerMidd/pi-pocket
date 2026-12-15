@@ -71,11 +71,7 @@ addEventListener("storage", ({ key }) => {
 });
 
 /** Only visible titles read their own keys. Changes in a box do not redraw the whole session list. */
-export function DraftLabel({
-    session,
-    labelId,
-    released = Boolean(worktreeReleasedOf(session.id)),
-}) {
+export function DraftLabel({ session, labelId, released = Boolean(worktreeReleasedOf(session)) }) {
     const ref = useRef(null);
     const [label, setLabel] = useState("");
     const { id } = session;
@@ -292,22 +288,6 @@ function readLocalJson(key, person, fallback) {
     }
 }
 
-function hasSavedDraft(id, person) {
-    if ((personStorage.get(`draft.${id}`, person) ?? "").trim() !== "") {
-        return true;
-    }
-
-    for (const key of ["attached", "quoteStrips"]) {
-        const list = readLocalJson(`${key}.${id}`, person, null);
-
-        if (Array.isArray(list) && list.length > 0) {
-            return true;
-        }
-    }
-
-    return false;
-}
-
 function readReleasedDraft(id, person) {
     const raw = personStorage.get(`draft.${id}`, person) ?? "";
     const pastes = readLocalJson(`pastes.${id}`, person, {});
@@ -347,17 +327,25 @@ export function ReleasedDraft({ conversationId }) {
         state.me?.id === person &&
         canSteer() &&
         (!state.me?.sessions || state.me.sessions.includes(conversationId));
-    const [hasDraft, setHasDraft] = useState(() =>
-        allowed() ? hasSavedDraft(conversationId, person) : false,
-    );
+    const savedExists = () => summary(conversationId, false, person) !== "";
+    const [hasDraft, setHasDraft] = useState(() => (allowed() ? savedExists() : false));
     const [open, setOpen] = useState(false);
     const [confirming, setConfirming] = useState(false);
     const [, setRev] = useState(0);
     const panelId = useId();
 
-    useLayoutEffect(() => {
+    const collapse = () => {
         setOpen(false);
         setConfirming(false);
+    };
+
+    const clear = () => {
+        collapse();
+        setHasDraft(false);
+    };
+
+    useLayoutEffect(() => {
+        collapse();
 
         if (!allowed()) {
             setHasDraft(false);
@@ -365,24 +353,21 @@ export function ReleasedDraft({ conversationId }) {
             return;
         }
 
-        setHasDraft(hasSavedDraft(conversationId, person));
+        setHasDraft(savedExists());
 
         const sync = () => {
             if (!allowed()) {
-                setOpen(false);
-                setConfirming(false);
-                setHasDraft(false);
+                clear();
 
                 return;
             }
 
-            const next = hasSavedDraft(conversationId, person);
+            const next = savedExists();
 
             setHasDraft(next);
 
             if (!next) {
-                setOpen(false);
-                setConfirming(false);
+                collapse();
             } else {
                 setRev((value) => value + 1);
             }
@@ -396,24 +381,17 @@ export function ReleasedDraft({ conversationId }) {
 
         const stopStore = store.subscribe((state) => {
             if (!allowed(state)) {
-                setOpen(false);
-                setConfirming(false);
-                setHasDraft(false);
+                clear();
             }
         });
 
-        const hideOnLeave = () => {
-            setOpen(false);
-            setConfirming(false);
-        };
-
         draftListeners.add(changed);
-        addEventListener("pagehide", hideOnLeave);
+        addEventListener("pagehide", collapse);
 
         return () => {
             draftListeners.delete(changed);
             stopStore();
-            removeEventListener("pagehide", hideOnLeave);
+            removeEventListener("pagehide", collapse);
         };
     }, [conversationId, person]);
 
@@ -429,9 +407,7 @@ export function ReleasedDraft({ conversationId }) {
 
     const toggle = () => {
         if (!allowed()) {
-            setOpen(false);
-            setConfirming(false);
-            setHasDraft(false);
+            clear();
 
             return;
         }
@@ -467,9 +443,7 @@ export function ReleasedDraft({ conversationId }) {
         savePieces(conversationId, []);
         saveStrips(conversationId, []);
         saveAttached(conversationId, []);
-        setOpen(false);
-        setConfirming(false);
-        setHasDraft(false);
+        clear();
         notify("info", "Discarded saved draft.");
     };
 
