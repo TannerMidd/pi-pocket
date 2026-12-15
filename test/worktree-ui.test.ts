@@ -151,11 +151,29 @@ after(async () => {
 test(
     "owner Worktrees switches, non-owner isolation, placement preview, no silent fallback, and released-worker notice",
     real,
-    async () => {
+    async (t) => {
+        const initialWorktreesEnabled = app.config.worktreesEnabled;
+
+        t.after(async () => {
+            fakeAvailableBytes = null;
+            await app.setWorktreesEnabled(owner(app), initialWorktreesEnabled);
+        });
+
         const waitStore = (page: BrowserPage, expr: string, what: string) =>
             waitInPage(
                 page,
                 `const { store } = await import("/store.js"); return JSON.stringify(${expr});`,
+                what,
+            );
+        const waitSwitch = (label: string, on: boolean, what: string) =>
+            waitInPage(
+                ownerPage,
+                `const el = document.querySelector(${JSON.stringify(`[aria-label=${JSON.stringify(label)}]`)});
+                 return JSON.stringify(
+                     el !== null &&
+                         el.getAttribute("aria-checked") === ${JSON.stringify(String(on))} &&
+                         el.getAttribute("aria-disabled") !== "true",
+                 );`,
                 what,
             );
         const hasSettingsButton = (page: BrowserPage, label: string) =>
@@ -201,6 +219,20 @@ test(
             "store.state.server?.worktreeCleanupDelayHours === 1",
             "guest 1h",
         );
+        await waitInPage(
+            ownerPage,
+            `const buttons = [...document.querySelectorAll('[data-setting="worktree-cleanup-delay"] button')];
+             const one = buttons.find((b) => b.textContent.trim() === "1h");
+             const two = buttons.find((b) => b.textContent.trim() === "2h");
+             return JSON.stringify(
+                 Boolean(one && two) &&
+                     !one.disabled &&
+                     one.getAttribute("aria-pressed") === "true" &&
+                     !two.disabled &&
+                     two.getAttribute("aria-pressed") === "false",
+             );`,
+            "owner 1h delay settled",
+        );
         await ownerPage.evaluate(
             `[...document.querySelectorAll('[data-setting="worktree-cleanup-delay"] button')].find((b) => b.textContent.trim() === "2h").click();`,
         );
@@ -215,6 +247,7 @@ test(
         await waitForSelector(guestPage, ".nav-menu", "guest settings menu");
         assert.equal(await hasSettingsButton(guestPage, "Worktrees"), false);
 
+        await waitSwitch("Allow new worktrees", false, "owner worktreesEnabled off settled");
         await ownerPage.evaluate(
             `window.__st = (await import("/store.js")).store; window.__on = () => window.__st.state.server?.worktreesEnabled; window.__f = window.fetch.bind(window); window.fetch = async (u, o) => { if (window.__drop && String(u).endsWith("/api/settings") && o?.method === "POST") { window.__drop = false; window.__s = window.__st.state.streamId; dispatchEvent(new Event("pagehide")); } const r = await window.__f(u, o); if (String(u).endsWith("/api/settings") && o?.method === "POST") { await new Promise((go) => { window.__rel = go; }); } return r; };`,
         );
@@ -235,6 +268,7 @@ test(
             "store.state.server?.worktreesEnabled && store.state.folderFavorites.length === 1",
             "live on and favorite",
         );
+        await waitSwitch("Allow new worktrees", true, "owner worktreesEnabled on settled");
         await ownerPage.evaluate(`window.__rel = null; window.__drop = true;`);
         await click(ownerPage, '[aria-label="Allow new worktrees"]');
         await waitStore(ownerPage, "!!window.__rel", "held off ack");
