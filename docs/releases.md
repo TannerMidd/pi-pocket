@@ -2,7 +2,7 @@
 
 Pi Pocket ships a stable release every Friday. Between two Fridays, the next release comes out as betas that people can choose to run.
 
-**0.35.1 · Pocket workspace and motion.** The Pocket theme puts your messages on the right and Pi's replies on the left, above a floating message box. The Sessions sidebar starts at 376 px instead of 432 px. You can interrupt a panel transition by opening another panel. In **Appearance → Motion**, **Auto** follows your system setting. Choose **Reduced** to limit motion in this browser.
+**0.36.0 · Pocket workspace and motion.** The Pocket theme puts your messages on the right and Pi's replies on the left, above a floating message box. The Sessions sidebar starts at 376 px instead of 432 px. You can interrupt a panel transition by opening another panel. In **Appearance → Motion**, **Auto** follows your system setting. Choose **Reduced** to limit motion in this browser.
 
 When Files docks beside the conversation, typing stays in **Go to file** instead of changing your draft. In Changes, rotating your phone keeps the line you were reading in view. Clearing a temporary filter restores your place if the diff has not changed.
 
