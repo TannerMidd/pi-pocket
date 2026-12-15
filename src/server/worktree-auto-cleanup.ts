@@ -491,6 +491,7 @@ export class WorktreeAutoCleanup {
         { token: string; abort: AbortController; work: Promise<void> }
     >();
     readonly #completionSkipNoted = new Set<number>();
+    readonly #recoveryPending = new Map<number, { token: string; policyGen: number }>();
     /** Test-only hook invoked inside `withRepoLock` immediately before final async revalidation. */
     #beforeRevalidateForTest:
         ((sessionId: number, worktree: Worktree) => Promise<void> | void) | undefined;
@@ -774,6 +775,8 @@ export class WorktreeAutoCleanup {
             return;
         }
 
+        this.#recoveryPending.delete(numId);
+
         const existingTimer = this.#completionTimers.get(numId);
 
         if (existingTimer !== undefined) {
@@ -804,6 +807,8 @@ export class WorktreeAutoCleanup {
                 !this.#app.config.worktreeCleanupOnComplete ||
                 this.#app.config.worktreeCleanupOnCompleteGeneration !== policyGen
             ) {
+                this.#drainCompletionRecovery();
+
                 return;
             }
 
@@ -826,6 +831,8 @@ export class WorktreeAutoCleanup {
                     if (this.#completionInFlight.get(numId) === entry) {
                         this.#completionInFlight.delete(numId);
                     }
+
+                    this.#drainCompletionRecovery();
                 });
 
             this.#completionInFlight.set(numId, entry);
@@ -837,6 +844,8 @@ export class WorktreeAutoCleanup {
 
     cancelCompletionRelease(id: ConversationId, options: { unarchived?: boolean } = {}): void {
         const numId = Number(this.#app.rootOf(id));
+
+        this.#recoveryPending.delete(numId);
         const pending = this.#completionTimers.get(numId);
 
         if (pending !== undefined) {
@@ -853,9 +862,15 @@ export class WorktreeAutoCleanup {
         if (options.unarchived === true) {
             this.#completionSkipNoted.delete(numId);
         }
+
+        if (pending !== undefined) {
+            this.#drainCompletionRecovery();
+        }
     }
 
     cancelAllCompletionReleases(): void {
+        this.#recoveryPending.clear();
+
         for (const pending of this.#completionTimers.values()) {
             clearTimeout(pending.timer);
         }
@@ -865,6 +880,68 @@ export class WorktreeAutoCleanup {
         for (const active of this.#completionInFlight.values()) {
             if (!active.abort.signal.aborted) {
                 active.abort.abort();
+            }
+        }
+    }
+
+    #recoverableHandoffToken(meta: SessionMeta | undefined, policyGen: number): string | undefined {
+        const handoff = meta?.worktreeReleaseHandoff;
+
+        if (
+            isCompletionCandidateMeta(meta) &&
+            meta.archived === true &&
+            handoff !== undefined &&
+            typeof handoff.token === "string" &&
+            handoff.token !== "" &&
+            handoff.policyGen === policyGen &&
+            Number.isSafeInteger(handoff.lastEntryId) &&
+            handoff.lastEntryId > 0
+        ) {
+            return handoff.token;
+        }
+
+        return undefined;
+    }
+
+    #drainCompletionRecovery(): void {
+        if (this.#recoveryPending.size === 0) {
+            return;
+        }
+
+        const policyGen = this.#app.config.worktreeCleanupOnCompleteGeneration;
+
+        if (this.#closed || !this.#app.config.worktreeCleanupOnComplete || policyGen < 0) {
+            this.#recoveryPending.clear();
+
+            return;
+        }
+
+        for (const [numId, queued] of this.#recoveryPending) {
+            if (
+                this.#completionTimers.size + this.#completionInFlight.size >=
+                MAX_STARTUP_COMPLETION_RECOVERY
+            ) {
+                break;
+            }
+
+            if (queued.policyGen !== policyGen) {
+                this.#recoveryPending.clear();
+
+                return;
+            }
+
+            this.#recoveryPending.delete(numId);
+
+            if (this.#completionTimers.has(numId) || this.#completionInFlight.has(numId)) {
+                continue;
+            }
+
+            const id = numId as unknown as ConversationId;
+
+            if (
+                this.#recoverableHandoffToken(this.#app.sessionMeta(id), policyGen) === queued.token
+            ) {
+                this.scheduleCompletionRelease(id, queued.token);
             }
         }
     }
@@ -880,31 +957,18 @@ export class WorktreeAutoCleanup {
             return;
         }
 
-        let scheduled = 0;
+        this.#recoveryPending.clear();
 
         for (const session of this.#app.sessions()) {
-            if (scheduled >= MAX_STARTUP_COMPLETION_RECOVERY) {
-                break;
-            }
-
             const id = session.id as unknown as ConversationId;
-            const meta = this.#app.sessionMeta(id);
-            const handoff = meta?.worktreeReleaseHandoff;
+            const token = this.#recoverableHandoffToken(this.#app.sessionMeta(id), policyGen);
 
-            if (
-                isCompletionCandidateMeta(meta) &&
-                meta.archived === true &&
-                handoff !== undefined &&
-                typeof handoff.token === "string" &&
-                handoff.token !== "" &&
-                handoff.policyGen === policyGen &&
-                Number.isSafeInteger(handoff.lastEntryId) &&
-                handoff.lastEntryId > 0
-            ) {
-                this.scheduleCompletionRelease(id, handoff.token);
-                scheduled++;
+            if (token !== undefined) {
+                this.#recoveryPending.set(Number(this.#app.rootOf(id)), { token, policyGen });
             }
         }
+
+        this.#drainCompletionRecovery();
     }
 
     async #consumeCompletionHandoff(id: number, expectedToken: string): Promise<void> {

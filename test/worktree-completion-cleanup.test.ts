@@ -1022,3 +1022,41 @@ test("crash recovery handles interrupted isolation, reoccupied original path, of
     assert.equal(existsSync(rReocc.tree.path) && !existsSync(rReocc.iso), true);
     assert.equal(restoredReocc.sessionMeta(rReocc.worker.session)?.worktreeReleased, undefined);
 });
+
+test("startup recovery continues past 16 persisted handoffs after restart while honoring cancellation", async (t) => {
+    const { dataDir, repo, app, lead } = await setupSuite(t, "pp-g36-recov-", { graceMs: 300_000 });
+    const workers = [];
+
+    for (let i = 0; i < 18; i++) {
+        const worker = await startFinishedWorker(app, lead.id, `Recov ${i}`, `g36-w-${i}`);
+        const wtPath = app.sessionMeta(worker.session)!.worktree!.path;
+
+        await archiveWorker(app, lead.id, worker, `g36-a-${i}`);
+        workers.push({ session: worker.session, wtPath });
+    }
+
+    await app.close();
+
+    const reopened = await openTestApp(t, dataDir, repo, 300);
+    const workerIds = new Set(workers.map((w) => Number(w.session)));
+    const cancelledId = reopened.sessions().find((s) => workerIds.has(s.id))!.id;
+    const cancelled = workers.find((w) => Number(w.session) === cancelledId)!;
+    const expected = workers.filter((w) => w !== cancelled);
+
+    await setArchived(reopened, cancelled.session, false);
+    await until(
+        () =>
+            expected.every(
+                (w) => reopened.sessionMeta(w.session)?.worktreeReleased?.state === "released",
+            ),
+        "all 17 remaining recovered workers released across bounded waves",
+        60_000,
+    );
+
+    assert.equal(existsSync(cancelled.wtPath), true);
+    assert.equal(reopened.sessionMeta(cancelled.session)?.worktreeReleased, undefined);
+
+    for (const w of expected) {
+        assert.equal(existsSync(w.wtPath), false);
+    }
+});
