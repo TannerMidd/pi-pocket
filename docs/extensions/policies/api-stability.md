@@ -48,7 +48,7 @@ These members are public:
 - `roleOf(personId)` (experimental, since 0.27.0)
 - `skillPaths()`, `skills(cwd)`
 - `heldBack(conversationId)`, `onLimitsChanged(listener)`
-- `linkedSessions`: `start`, `send`, `list` (experimental in 0.14, see [Experimental](#experimental)); `stop`, `archive` (experimental, since 0.28.0)
+- `linkedSessions`: `start`, `send`, `list` (experimental in 0.14, see [Experimental](#experimental)); `stop`, `archive` (experimental, since 0.28.0); `accept` and `LinkedSession.worktree` (experimental, since 0.36.0: [Starting and messaging sessions](../linked-sessions.md))
 - `sessions.start` (experimental, since 0.28.0: [Starting an ordinary session](../sessions.md))
 - `text`: `quoted`, `defang`
 - `thinkingLevels`

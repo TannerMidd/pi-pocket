@@ -2,9 +2,11 @@
 
 Pi Pocket ships a stable release every Friday. Between two Fridays, the next release comes out as betas that people can choose to run.
 
-**0.36.0 · Pocket workspace and motion.** The Pocket theme puts your messages on the right and Pi's replies on the left, above a floating message box. The Sessions sidebar starts at 376 px instead of 432 px. You can interrupt a panel transition by opening another panel. In **Appearance → Motion**, **Auto** follows your system setting. Choose **Reduced** to limit motion in this browser.
+**[0.36.0](https://github.com/TannerMidd/pi-pocket/releases/tag/v0.36.0) · Pocket workspace, Changes, and worktrees.** The Pocket theme puts your messages on the right and Pi's replies on the left, above a floating message box. The Sessions sidebar starts at 376 px instead of 432 px. You can interrupt a panel transition by opening another panel. In **Appearance → Motion**, **Auto** follows your system setting. Choose **Reduced** to limit motion in this browser.
 
-When Files docks beside the conversation, typing stays in **Go to file** instead of changing your draft. In Changes, rotating your phone keeps the line you were reading in view. Clearing a temporary filter restores your place if the diff has not changed.
+Opening chats and scanning Changes do less work under concurrent sessions, and large diffs stay responsive with accurate **Viewed** state while responses stream. When Files docks beside the conversation, typing stays in **Go to file** instead of changing your draft. In Changes, rotating your phone keeps the line you were reading in view, and clearing a temporary filter restores your place if the diff has not changed. A slow symbolic link no longer holds up the folder picker.
+
+Worktrees use project-drive placement (or an explicit `--worktrees` / `PI_POCKET_WORKTREES_DIR` override), pre-creation space checks, and owner controls in **Menu → App settings → Worktrees** (see **Worktrees** in [Features](features.md)). **Allow new worktrees** is on by default while creation stays opt-in per session. **Clean up finished workers' worktrees** is on by default for newly created owner-owned linked workers: after explicit lead acceptance or manual archive, a clean worktree is released after a configurable inactivity delay (default 2 hours), while the branch and read-only history remain (start a new session or worker to continue). Completion, agent archive, or idleness alone do not start release, and follow-up activity cancels a pending release. Session cleanup's separate **Automatic worktree cleanup** for idle archived sessions remains off by default.
 
 Updating from 0.35.0 does not change stored sessions. See [Updates and backups](running.md#updates-and-backups) for installation steps.
 

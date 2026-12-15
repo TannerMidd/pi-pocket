@@ -274,8 +274,13 @@
                     <h3 id="worktrees">Clean up idle worktrees</h3>
                     <p>
                         Owners can check disk use and remove eligible worktrees by hand. Automatic
-                        cleanup is off by default. It removes only clean worktrees from their own
-                        archived sessions after a wait they choose. Sessions and branches stay.
+                        cleanup of idle archived sessions is off by default; it removes only clean
+                        worktrees from their own archived sessions after a chosen wait, keeping
+                        sessions and branches. Separately, finished-worker cleanup is on by default
+                        for newly created linked workers: after explicit lead acceptance or manual
+                        archive, a clean worktree is released after 2 hours of inactivity unless the
+                        owner changes the delay. Completion, agent archive, or idleness alone do not
+                        start release. The branch and read-only history stay.
                     </p>
                     <h3 id="antigravity">Follow Antigravity runs</h3>
                     <p>
