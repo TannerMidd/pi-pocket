@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { api } from "./api-client.js";
 import { html, Spinner } from "./ui.js";
 
-export function formatStorageBytes(bytes) {
+function formatStorageBytes(bytes) {
     if (typeof bytes !== "number" || !Number.isFinite(bytes)) {
         return "unknown";
     }

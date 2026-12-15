@@ -103,10 +103,6 @@ export const actions = {
         api("settings", { worktreeCleanupOnComplete }),
     setWorktreeCleanupDelayHours: (worktreeCleanupDelayHours) =>
         api("settings", { worktreeCleanupDelayHours }),
-    worktreePreview: (cwd, options) =>
-        api(`worktree-preview?cwd=${encodeURIComponent(cwd)}`, undefined, options),
-    conversationWorktreePreview: (id = current(), options) =>
-        api(`c/${id}/worktree-preview`, undefined, options),
     compact: (instructions) => api(`c/${current()}/compact`, { instructions }),
     reset: (note) => api(`c/${current()}/reset`, { note }),
     setInstructions: (text) => api(`c/${current()}/instructions`, { text }),
