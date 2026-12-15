@@ -2550,7 +2550,6 @@ export class LinkedSessions implements LinkedSessionsApi {
         const id = target as unknown as ConversationId;
 
         app.requireWorktreeNotReleased(id);
-        app.sessionCleanup.autoWorktreeCleanup.cancelCompletionRelease(id);
 
         if (app.isIsolatedConversation(source) && !app.isIsolatedConversation(id)) {
             throw new HttpError(
@@ -2667,6 +2666,7 @@ export class LinkedSessions implements LinkedSessionsApi {
                             handoff.inbox);
 
                     if (shouldAbort) {
+                        app.sessionCleanup.autoWorktreeCleanup.cancelCompletionRelease(id);
                         await app.commands.abort(id, user, {
                             by: "lead",
                             note: "replaced by new order",
@@ -3431,6 +3431,7 @@ export class LinkedSessions implements LinkedSessionsApi {
         }
 
         await record?.();
+        app.sessionCleanup.autoWorktreeCleanup.cancelCompletionRelease(target);
         // The target's own address for the source: it learns no session id.
         const replyTo = fast?.replyTo ?? (await this.#address(target, Number(source), actor));
         // Words before the fence, so a message that starts with / is text, never a command or a prompt template.

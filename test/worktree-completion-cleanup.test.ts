@@ -1644,3 +1644,96 @@ test("delay extension during isolation rearms completion timer after in-flight c
     assert.equal(existsSync(canTree.path), true);
     assert.equal(app.sessionMeta(cancelled.session)?.worktreeReleased, undefined);
 });
+
+test("replayed and rejected linkedSessions.send calls preserve valid completion timers while actual new sends cancel them", async (t) => {
+    const { app, lead } = await setupSuite(t, "pp-b2-t2-send-", { graceMs: 140 });
+    const replayWorker = await startFinishedWorker(app, lead.id, "Replay Worker", "b2-t2-w1");
+    const deniedWorker = await startFinishedWorker(app, lead.id, "Denied Worker", "b2-t2-w2");
+    const realSendWorker = await startFinishedWorker(app, lead.id, "Real Send Worker", "b2-t2-w3");
+    const sibling = await startFinishedWorker(app, lead.id, "Sibling Caller", "b2-t2-w4");
+
+    const replayTree = app.sessionMeta(replayWorker.session)!.worktree!;
+    const deniedTree = app.sessionMeta(deniedWorker.session)!.worktree!;
+    const realSendTree = app.sessionMeta(realSendWorker.session)!.worktree!;
+
+    // First send completes, then worker is independently accepted.
+    const req = { to: replayWorker.address, message: "follow-up before accept" };
+    const firstSend = await app.linkedSessions.send(lead.id, req, "b2-t2-same-key");
+
+    await waitWorkerIdle(app, replayWorker.session, "replay worker finished first send");
+    await app.linkedSessions.accept(lead.id, { to: replayWorker.address }, "b2-t2-acc-1");
+    const beforeTexts = await modelTexts(app, replayWorker.session);
+
+    // Replaying the already-admitted send receipt adds no work and must keep the active timer.
+    const replayedSend = await app.linkedSessions.send(lead.id, req, "b2-t2-same-key");
+
+    assert.deepEqual(replayedSend, firstSend);
+    assert.deepEqual(await modelTexts(app, replayWorker.session), beforeTexts);
+    assert.equal(app.sessionMeta(replayWorker.session)?.worktreeReleaseHandoff?.trigger, "accept");
+
+    // Closely related rejected sends must also leave a valid acceptance timer intact.
+    await app.linkedSessions.accept(lead.id, { to: deniedWorker.address }, "b2-t2-acc-2");
+    const siblingList = await app.linkedSessions.list(sibling.session);
+    const deniedFromSibling = siblingList.find((item) => item.title === "Denied Worker")!.address;
+
+    await assert.rejects(
+        app.linkedSessions.send(
+            sibling.session,
+            { to: deniedFromSibling, message: "non-lead interrupt", interrupt: true },
+            "b2-t2-deny-int",
+        ),
+        expectHttpStatus(403),
+    );
+
+    await app.setSubagentModels(owner(app), ["faux/faux-2"]);
+    await assert.rejects(
+        app.linkedSessions.send(
+            lead.id,
+            { to: deniedWorker.address, message: "disallowed model" },
+            "b2-t2-deny-model",
+        ),
+        expectHttpStatus(403),
+    );
+    await app.setSubagentModels(owner(app), []);
+
+    await app.commands.setPlan(lead.id, owner(app), true);
+    await assert.rejects(
+        app.linkedSessions.send(
+            lead.id,
+            { to: deniedWorker.address, message: "plan mode denied" },
+            "b2-t2-deny-plan",
+        ),
+        expectHttpStatus(409, /plan mode/i),
+    );
+    await app.commands.setPlan(lead.id, owner(app), false);
+
+    // An actual new authorized send must still cancel the acceptance handoff and timer.
+    await app.linkedSessions.accept(lead.id, { to: realSendWorker.address }, "b2-t2-acc-3");
+    await app.linkedSessions.send(
+        lead.id,
+        { to: realSendWorker.address, message: "genuine follow-up" },
+        "b2-t2-real-send",
+    );
+    await waitWorkerIdle(app, realSendWorker.session, "real follow-up finished");
+    assert.equal(app.sessionMeta(realSendWorker.session)?.worktreeReleaseHandoff, undefined);
+
+    // Both replayWorker and deniedWorker must release on timer without restart; realSendWorker stays intact.
+    await until(
+        () => app.sessionMeta(replayWorker.session)?.worktreeReleased?.state === "released",
+        "replayed-send worker released on timer without restart",
+        3_000,
+    );
+    await until(
+        () => app.sessionMeta(deniedWorker.session)?.worktreeReleased?.state === "released",
+        "denied-send worker released on timer without restart",
+        3_000,
+    );
+    assert.equal(existsSync(replayTree.path), false);
+    assert.equal(existsSync(deniedTree.path), false);
+    assert.equal(app.sessionMeta(replayWorker.session)?.worktreeReleased?.trigger, "accept");
+    assert.equal(app.sessionMeta(deniedWorker.session)?.worktreeReleased?.trigger, "accept");
+
+    await sleep(180);
+    assert.equal(existsSync(realSendTree.path), true);
+    assert.equal(app.sessionMeta(realSendWorker.session)?.worktreeReleased, undefined);
+});
