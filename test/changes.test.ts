@@ -281,6 +281,9 @@ test("each look finds Pi's edits since the last one, in a fork too", async () =>
     assert.deepEqual(await byPi(fork), ["keep.txt", "notes/todo.md", "../outside.txt"]);
 });
 
+const gitAt = (cwd: string, ...args: string[]) =>
+    execFileSync("git", args, { cwd, encoding: "utf8" });
+
 async function countSpawns<T>(fn: () => Promise<T>): Promise<{ result: T; spawns: number }> {
     const original = childProcess.execFile;
     let spawns = 0;
@@ -314,17 +317,23 @@ test("untracked counts stay O(1) git processes and preserve Git semantics across
         writeFileSync(join(folder, `u-${String(index).padStart(2, "0")}.txt`), "a\nb\nc\n");
     }
 
-    writeFileSync(join(folder, "no-eol.txt"), "a\nb");
-    writeFileSync(join(folder, "empty.txt"), "");
-    writeFileSync(join(folder, "crlf.txt"), "a\r\nb\r\n");
-    writeFileSync(join(folder, "attr.crlf"), "a\r\nb\r\nc\r\n");
-    writeFileSync(join(folder, "bin.bin"), Buffer.from([0, 1, 2, 10]));
-    writeFileSync(join(folder, "text.fakebin"), "one\ntwo\n");
-    writeFileSync(join(folder, "bin.faketext"), Buffer.from([0, 65, 10, 66, 10]));
-    writeFileSync(join(folder, "space name.txt"), "hi\n");
-    writeFileSync(join(folder, "-dash.txt"), "d1\n");
-    writeFileSync(join(folder, "café.txt"), "u1\nu2\n");
-    writeFileSync(join(folder, "oversized.txt"), "x".repeat(2_000_001));
+    const cases: [string, string | Buffer, number | undefined][] = [
+        ["no-eol.txt", "a\nb", 2],
+        ["empty.txt", "", 0],
+        ["crlf.txt", "a\r\nb\r\n", 2],
+        ["attr.crlf", "a\r\nb\r\nc\r\n", 3],
+        ["bin.bin", Buffer.from([0, 1, 2, 10]), undefined],
+        ["text.fakebin", "one\ntwo\n", undefined],
+        ["bin.faketext", Buffer.from([0, 65, 10, 66, 10]), 2],
+        ["space name.txt", "hi\n", 1],
+        ["-dash.txt", "d1\n", 1],
+        ["café.txt", "u1\nu2\n", 2],
+        ["oversized.txt", "x".repeat(2_000_001), undefined],
+    ];
+
+    for (const [name, content] of cases) {
+        writeFileSync(join(folder, name), content);
+    }
 
     const posix = process.platform !== "win32";
     const nonRootPosix = posix && process.getuid?.() !== 0;
@@ -359,18 +368,12 @@ test("untracked counts stay O(1) git processes and preserve Git semantics across
         assert.equal(byPath.get("tracked.txt")?.removed, 1);
         assert.equal(byPath.get("u-00.txt")?.added, 3);
         assert.equal(byPath.get("u-44.txt")?.added, 3);
-        assert.equal(byPath.get("no-eol.txt")?.added, 2);
-        assert.equal(byPath.get("empty.txt")?.added, 0);
-        assert.equal(byPath.get("crlf.txt")?.added, 2);
-        assert.equal(byPath.get("attr.crlf")?.added, 3);
-        assert.equal(byPath.get("bin.bin")?.added, undefined);
-        assert.equal(byPath.get("text.fakebin")?.added, undefined);
-        assert.equal(byPath.get("bin.faketext")?.added, 2);
-        assert.equal(byPath.get("space name.txt")?.added, 1);
-        assert.equal(byPath.get("-dash.txt")?.added, 1);
-        assert.equal(byPath.get("café.txt")?.added, 2);
+
+        for (const [name, , expected] of cases) {
+            assert.equal(byPath.get(name)?.added, expected, name);
+        }
+
         assert.equal(byPath.get("oversized.txt")?.kind, "new");
-        assert.equal(byPath.get("oversized.txt")?.added, undefined);
 
         if (posix) {
             assert.equal(byPath.get("tab\tname.txt")?.added, 2);
@@ -398,9 +401,9 @@ test("untracked counts stay O(1) git processes and preserve Git semantics across
     const unborn = join(root, "unborn");
 
     mkdirSync(unborn, { recursive: true });
-    execFileSync("git", ["init", "-q"], { cwd: unborn });
+    gitAt(unborn, "init", "-q");
     writeFileSync(join(unborn, "staged.txt"), "one\ntwo\n");
-    execFileSync("git", ["add", "staged.txt"], { cwd: unborn });
+    gitAt(unborn, "add", "staged.txt");
     writeFileSync(join(unborn, "fresh.txt"), "three");
 
     const unbornRun = await countSpawns(() => changesIn(unborn, []));
@@ -415,19 +418,13 @@ test("untracked counts stay O(1) git processes and preserve Git semantics across
 
     const worktree = join(root, "batched-wt");
 
-    execFileSync("git", ["worktree", "add", "-q", "-b", "wt-test", worktree], { cwd: folder });
+    gitAt(folder, "worktree", "add", "-q", "-b", "wt-test", worktree);
     writeFileSync(join(worktree, "wt-new.txt"), "x\ny\n");
 
     const wtChanges = await changesIn(worktree, []);
 
     assert.equal(wtChanges.files.find((file) => file.path === "wt-new.txt")?.added, 2);
-    assert.equal(
-        execFileSync("git", ["status", "--porcelain=v1"], {
-            cwd: worktree,
-            encoding: "utf8",
-        }).trim(),
-        "?? wt-new.txt",
-    );
+    assert.equal(gitAt(worktree, "status", "--porcelain=v1").trim(), "?? wt-new.txt");
 });
 
 test("concurrent sessions in one folder coalesce repo git scans without crossing permission scopes", async () => {
@@ -492,13 +489,13 @@ test("untracked counts do not run post-index-change hooks or write split-index f
     const unborn = join(root, "iso-unborn");
 
     addHook(hooksDir);
-    execFileSync("git", ["config", "core.splitIndex", "true"], { cwd: committed });
-    execFileSync("git", ["update-index", "--split-index"], { cwd: committed });
-    execFileSync("git", ["config", "core.hooksPath", hooksDir], { cwd: committed });
+    gitAt(committed, "config", "core.splitIndex", "true");
+    gitAt(committed, "update-index", "--split-index");
+    gitAt(committed, "config", "core.hooksPath", hooksDir);
     writeFileSync(join(committed, "fresh.txt"), "a\nb\nc\n");
     mkdirSync(unborn, { recursive: true });
-    execFileSync("git", ["init", "-q"], { cwd: unborn });
-    execFileSync("git", ["config", "core.splitIndex", "true"], { cwd: unborn });
+    gitAt(unborn, "init", "-q");
+    gitAt(unborn, "config", "core.splitIndex", "true");
     addHook(join(unborn, ".git", "hooks"));
     writeFileSync(join(unborn, "fresh.txt"), "x\ny\n");
 
@@ -560,12 +557,11 @@ test("a scan past git status does not coalesce with later same-folder changes re
         const [firstRes, laterRes] = await Promise.all([first, later]);
 
         assert.deepEqual(
-            firstRes.files.map((file) => file.path),
-            [],
-        );
-        assert.deepEqual(
-            laterRes.files.map((file) => file.path),
-            ["after.txt"],
+            {
+                first: firstRes.files.map((file) => file.path),
+                later: laterRes.files.map((file) => file.path),
+            },
+            { first: [], later: ["after.txt"] },
         );
     } finally {
         (childProcess as { execFile: typeof original }).execFile = original;
@@ -576,11 +572,15 @@ test("a scan past git status does not coalesce with later same-folder changes re
 test("temp directory failure keeps tracked counts and all rows without leaking temp dirs", async () => {
     const folder = repository("temp-fail", { "tracked.txt": "1\n" });
     const tmpBase = join(root, "temp-fail-tmp");
-    const saved = [
-        ["TMPDIR", process.env.TMPDIR],
-        ["TEMP", process.env.TEMP],
-        ["TMP", process.env.TMP],
-    ] as const;
+    const saved = (["TMPDIR", "TEMP", "TMP"] as const).map(
+        (key) => [key, process.env[key]] as const,
+    );
+    const expected = [
+        ["tracked.txt", 1],
+        ["fresh.txt", undefined],
+    ];
+    const rows = (result: Awaited<ReturnType<typeof changesIn>>) =>
+        result.files.map((file) => [file.path, file.added]);
     const originalMkdir = fsp.mkdir;
 
     mkdirSync(tmpBase, { recursive: true });
@@ -589,15 +589,7 @@ test("temp directory failure keeps tracked counts and all rows without leaking t
 
     try {
         process.env.TMPDIR = process.env.TEMP = process.env.TMP = join(tmpBase, "absent");
-        const noTmp = await changesIn(folder, []);
-
-        assert.deepEqual(
-            noTmp.files.map((file) => [file.path, file.added]),
-            [
-                ["tracked.txt", 1],
-                ["fresh.txt", undefined],
-            ],
-        );
+        assert.deepEqual(rows(await changesIn(folder, [])), expected);
 
         process.env.TMPDIR = process.env.TEMP = process.env.TMP = tmpBase;
         (fsp as { mkdir: typeof originalMkdir }).mkdir = (async (
@@ -612,15 +604,7 @@ test("temp directory failure keeps tracked counts and all rows without leaking t
         }) as typeof originalMkdir;
         syncBuiltinESMExports();
 
-        const noObjects = await changesIn(folder, []);
-
-        assert.deepEqual(
-            noObjects.files.map((file) => [file.path, file.added]),
-            [
-                ["tracked.txt", 1],
-                ["fresh.txt", undefined],
-            ],
-        );
+        assert.deepEqual(rows(await changesIn(folder, [])), expected);
         assert.deepEqual(readdirSync(tmpBase), []);
     } finally {
         (fsp as { mkdir: typeof originalMkdir }).mkdir = originalMkdir;
