@@ -204,22 +204,9 @@ export type HistoryControls =
               fallbackProvider: string | undefined,
           ) => string | undefined;
       }
-    | {
-          readonly status: "incomplete";
-          readonly liveTail: number;
-          readonly indexedThrough: number;
-          readonly retryable: boolean;
-      }
-    | {
-          readonly status: "limit_exceeded";
-          readonly liveTail: number;
-          readonly limitReason: RecallControlLimitReason;
-          readonly reason: string;
-      }
-    | {
-          readonly status: "unavailable";
-          readonly reason: string;
-      };
+    | { readonly status: "incomplete"; readonly retryable: boolean }
+    | { readonly status: "limit_exceeded"; readonly reason: string }
+    | { readonly status: "unavailable"; readonly reason: string };
 
 type ControlIndexResult = {
     readonly complete: boolean;
@@ -2764,14 +2751,13 @@ export class TranscriptRecall {
         }
 
         const headInfo = await this.#scanHeadMarkers(id, liveTail, callContext);
+        const limitExceeded = (limitReason: RecallControlLimitReason): HistoryControls => ({
+            status: "limit_exceeded",
+            reason: formatLimitReason(limitReason),
+        });
 
         if (!headInfo.complete) {
-            return {
-                status: "limit_exceeded",
-                liveTail,
-                limitReason: "head_markers",
-                reason: formatLimitReason("head_markers"),
-            };
+            return limitExceeded("head_markers");
         }
 
         let state: RecallIndexState;
@@ -2789,41 +2775,26 @@ export class TranscriptRecall {
 
             if (!indexResult.complete) {
                 if (indexResult.limitExceeded === true) {
-                    const limitReason = indexResult.limitReason ?? "control_metadata";
-
-                    return {
-                        status: "limit_exceeded",
-                        liveTail,
-                        limitReason,
-                        reason: formatLimitReason(limitReason),
-                    };
+                    return limitExceeded(indexResult.limitReason ?? "control_metadata");
                 }
 
-                if (!this.enabled() || !this.#isEligibleConversation(id)) {
-                    return {
-                        status: "unavailable",
-                        reason: "History controls became unavailable while indexing.",
-                    };
-                }
-
-                return {
-                    status: "incomplete",
-                    liveTail,
-                    indexedThrough: indexResult.indexedThrough,
-                    retryable: true,
-                };
+                return !this.enabled() || !this.#isEligibleConversation(id)
+                    ? {
+                          status: "unavailable",
+                          reason: "History controls became unavailable while indexing.",
+                      }
+                    : { status: "incomplete", retryable: true };
             }
 
             state = indexResult.state;
             effectiveResetId = indexResult.effectiveResetId;
         } else {
-            const ephemeral: RecallIndexState = {
+            state = {
                 ...emptyIndexState(Number(id)),
                 latestResetId: headInfo.latestResetId,
                 watermark: headInfo.latestResetId,
             };
-
-            await this.#scanIntoState(conversation, ephemeral, liveTail, callContext, () =>
+            await this.#scanIntoState(conversation, state, liveTail, callContext, () =>
                 this.#isEligibleConversation(id),
             );
 
@@ -2831,33 +2802,19 @@ export class TranscriptRecall {
                 return { status: "unavailable", reason: "Conversation is no longer eligible." };
             }
 
-            if (ephemeral.overflowed === true) {
-                const limitReason = inferOverflowReason(ephemeral);
-
-                return {
-                    status: "limit_exceeded",
-                    liveTail,
-                    limitReason,
-                    reason: formatLimitReason(limitReason),
-                };
+            if (state.overflowed === true) {
+                return limitExceeded(inferOverflowReason(state));
             }
 
-            if (ephemeral.watermark < liveTail) {
-                return {
-                    status: "incomplete",
-                    liveTail,
-                    indexedThrough: ephemeral.watermark,
-                    retryable: false,
-                };
+            if (state.watermark < liveTail) {
+                return { status: "incomplete", retryable: false };
             }
 
-            state = ephemeral;
-            effectiveResetId = Math.max(headInfo.latestResetId, ephemeral.latestResetId);
+            effectiveResetId = Math.max(headInfo.latestResetId, state.latestResetId);
         }
 
         const editMap = effectiveEditMapAt(state.edits, liveTail);
         const editEntryCache = new Map<number, EntryRecord | null>();
-        const providers = state.providers;
 
         return {
             status: "ready",
@@ -2869,7 +2826,7 @@ export class TranscriptRecall {
                 resolveEntryProvider(
                     entry,
                     messages,
-                    providers,
+                    state.providers,
                     editMap,
                     liveTail,
                     fallbackProvider,
