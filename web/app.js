@@ -848,6 +848,7 @@ function App() {
     // The sidebar and the splash show only on wide screens (style.css): narrower, they are not drawn at all. A phone
     // drew the sidebar's session list beside its own, hidden, on each change and each Back.
     const sidebar = WIDE.matches;
+    const mobileRail = !sidebar;
     const sidebarNav = sidebar && !rail && isRailNavigation(state.sheet);
     // The subagents board, or an extension's page, takes the conversation's place, and the panels beside it give it
     // their room.
@@ -868,7 +869,7 @@ function App() {
     const panel = browsing ? "browser" : filing ? "files" : paneling ? "extension" : null;
 
     return html`<div
-        class=${`layout ${inConversation || placed ? "" : "home"} ${browsing ? "browsing" : ""} ${filing ? "filing" : ""} ${paneling ? "paneling" : ""}`}
+        class=${`layout ${inConversation || placed ? "" : "home"} ${browsing ? "browsing" : ""} ${filing ? "filing" : ""} ${paneling ? "paneling" : ""} ${mobileRail ? "has-mobile-rail" : ""}`}
         data-part="app"
     >
         <aside class="sidebar window" data-part="sidebar">
@@ -959,7 +960,7 @@ function App() {
             inConversation &&
             html`<${PeopleHost} shown=${people} replaced=${panel || peekColumn || placed || !panelsBeside()} />`
         }
-        ${!sidebar && html`<${RailNav} mobile=${true} />`}
+        ${mobileRail && html`<${RailNav} mobile=${true} />`}
         <${Drawer} />
         <${PipHost} />
         <${Sheets}
@@ -1454,26 +1455,102 @@ startSwipes((where) => {
         up: () => openSheet({ type: "places" }),
     };
 });
+
+/** True when only `view` changed between two store states (`store.set({})` returns false). */
+function viewOnlyChanged(before, after) {
+    if (before === after || before.view === after.view) {
+        return false;
+    }
+
+    for (const key in after) {
+        if (key !== "view" && !Object.is(before[key], after[key])) {
+            return false;
+        }
+    }
+
+    for (const key in before) {
+        if (!(key in after)) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+/**
+ * While Changes is open and the same session is streaming, coalesce view-only screen paints into a
+ * macrotask so bursts of buffered SSE deltas yield to input, paint, and diff fetches without
+ * altering store updates or event ordering.
+ */
+function canCoalesceStreamPaint(before, after) {
+    return (
+        viewOnlyChanged(before, after) &&
+        filesShown(after) &&
+        after.filesTab === "changes" &&
+        !after.board &&
+        after.page === null &&
+        !after.family &&
+        after.conversationId !== null &&
+        before.view.conversation?.id === after.conversationId &&
+        after.view.conversation?.id === after.conversationId &&
+        before.view.live?.busy === true &&
+        after.view.live?.busy === true &&
+        before.view.entries === after.view.entries &&
+        before.view.order === after.view.order &&
+        before.view.branch === after.view.branch &&
+        before.view.agent?.cwd === after.view.agent?.cwd &&
+        (before.view.approvals?.length ?? 0) === 0 &&
+        (after.view.approvals?.length ?? 0) === 0
+    );
+}
+
 const root = document.getElementById("app");
 let queued = false;
+let delayed = 0;
+let lastState = store.state;
 let chatLaunch = null;
+
+const draw = () => {
+    queued = false;
+
+    if (delayed !== 0) {
+        clearTimeout(delayed);
+        delayed = 0;
+    }
+
+    render(html`<${App} />`, root);
+};
 
 startKeyboardViewport(root);
 
-store.subscribe(() => {
+store.subscribe((state) => {
+    const previous = lastState;
+
+    lastState = state;
+
     if (queued) {
         return;
     }
 
+    if (canCoalesceStreamPaint(previous, state)) {
+        if (delayed === 0) {
+            delayed = setTimeout(draw, 0);
+        }
+
+        return;
+    }
+
+    if (delayed !== 0) {
+        clearTimeout(delayed);
+        delayed = 0;
+    }
+
     queued = true;
-    queueMicrotask(() => {
-        queued = false;
-        render(html`<${App} />`, root);
-    });
+    queueMicrotask(draw);
 });
 render(html`<${App} />`, root);
 // Back or forward between two addresses with no session changes nothing in the store.
-addEventListener("popstate", () => queueMicrotask(() => render(html`<${App} />`, root)));
+addEventListener("popstate", () => queueMicrotask(draw));
 
 // Wait for the server's view, after the initial panel layout. A cached conversation can appear first:
 // do not put the caret in Pi's box, or take it back from someone who already chose another destination.

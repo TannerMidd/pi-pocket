@@ -3,7 +3,7 @@
 // covers the screen on phones. Alt+E, the menu's Files tile, the launcher, or /files show it (and the top bar's folder
 // button while it is open, or Alt+E, hides it); the top bar's count of changes opens it on Changes.
 
-import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { useBack } from "./back.js";
 import {
     DiffReview,
@@ -580,31 +580,44 @@ function FilesTab({ changes, covering }) {
         }
     };
 
-    const changed = new Map();
-    const changedDirs = new Set();
+    const treeActions = useRef({ toggle, pick });
 
-    if (changes?.repo) {
-        for (const file of changes.files) {
-            const full = `${changes.repo.root}/${file.path}`;
+    treeActions.current = { toggle, pick };
 
-            changed.set(full, file.kind);
+    const showTree = root !== "" && query === "";
+    const tree = useMemo(() => {
+        if (!showTree) {
+            return null;
+        }
 
-            for (let at = full.lastIndexOf("/"); at > 0; at = full.lastIndexOf("/", at - 1)) {
-                changedDirs.add(full.slice(0, at));
+        const changed = new Map();
+        const changedDirs = new Set();
+
+        if (changes?.repo) {
+            for (const file of changes.files) {
+                const full = `${changes.repo.root}/${file.path}`;
+
+                changed.set(full, file.kind);
+
+                for (let at = full.lastIndexOf("/"); at > 0; at = full.lastIndexOf("/", at - 1)) {
+                    changedDirs.add(full.slice(0, at));
+                }
             }
         }
-    }
 
-    const ctx = {
-        id,
-        expanded,
-        selected: selected?.path,
-        changed,
-        changedDirs,
-        version: `${version}:${head}`,
-        toggle,
-        pick,
-    };
+        const ctx = {
+            id,
+            expanded,
+            selected: selected?.path,
+            changed,
+            changedDirs,
+            version: `${version}:${head}`,
+            toggle: (path) => treeActions.current.toggle(path),
+            pick: (path, line, from) => treeActions.current.pick(path, line, from),
+        };
+
+        return html`<${TreeFolder} path=${root} depth=${0} ctx=${ctx} />`;
+    }, [showTree, id, root, expanded, selected?.path, changes, version, head]);
 
     // Where the file covers the tree, back goes back to the tree; the file slides away over it (kept a moment after).
     const active = store.state.filesTab === "files";
@@ -810,7 +823,7 @@ function FilesTab({ changes, covering }) {
             <div class="ft-tree" role="tree" aria-label="Files" onKeyDown=${onTreeKey}>
                 ${
                     query === ""
-                        ? html`<${TreeFolder} path=${root} depth=${0} ctx=${ctx} />`
+                        ? tree
                         : html`<${Matches}
                               query=${query}
                               root=${root}

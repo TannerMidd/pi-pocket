@@ -463,31 +463,46 @@ test(
         }
 
         const id = await newSession(app, cwd);
-        const bounded = <T>(script: string) =>
-            Promise.race([
+
+        const bounded = <T>(label: string, script: string) => {
+            let timer: ReturnType<typeof setTimeout> | undefined;
+
+            return Promise.race([
                 inPage<T>(script),
-                new Promise<never>((_, rej) => setTimeout(() => rej(new Error("stalled")), 4000)),
-            ]);
-        const readState = () =>
-            bounded<{ diff: string; busy: boolean; text: string }>(`
+                new Promise<never>((_, rej) => {
+                    timer = setTimeout(() => rej(new Error(`stalled: ${label}`)), 4000);
+                }),
+            ]).finally(() => clearTimeout(timer));
+        };
+
+        const readState = (label: string) =>
+            bounded<{ diff: string; busy: boolean; text: string }>(
+                label,
+                `
                 const { store } = await import("/store.js");
                 return JSON.stringify({
                     diff: document.querySelector('.dr-file[data-path="a-note.txt"] .dv-row.add')?.textContent ?? "",
                     busy: store.state.view.live?.busy === true,
                     text: document.querySelector(".transcript")?.innerText ?? "",
                 });
-            `);
-        const noteTop = () =>
-            bounded<number>(`
+            `,
+            );
+        const noteTop = (label: string) =>
+            bounded<number>(
+                label,
+                `
                 await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
                 const el = document.querySelector('.dr-file[data-path="a-note.txt"]');
                 return JSON.stringify(Math.round(el.getBoundingClientRect().top - el.closest(".files-body").getBoundingClientRect().top));
-            `);
+            `,
+            );
 
         await fresh();
         await goTo(id);
         await reach({ path: `/s/${id}` }, "the 500-file session");
         assert.ok(await page.waitFor({ selector: ".changes-button" }));
+
+        let closed = false;
 
         try {
             await app.commands.submit(id, owner(app), {
@@ -495,7 +510,7 @@ test(
                 requestId: crypto.randomUUID(),
             });
             await until(
-                async () => (await readState()).text.includes("StreamBegin."),
+                async () => (await readState("stream")).text.includes("StreamBegin."),
                 "stream",
                 5000,
             );
@@ -503,13 +518,13 @@ test(
             let snap = { diff: "", busy: false, text: "" };
 
             await until(
-                async () => (snap = await readState()).diff.includes("LIVE_DIFF_V1"),
+                async () => (snap = await readState("live diff")).diff.includes("LIVE_DIFF_V1"),
                 "live diff",
                 5000,
             );
             assert.equal(snap.busy, true, "diff must paint before stream completes");
             await until(
-                async () => (await readState()).text.length > snap.text.length,
+                async () => (await readState("advances")).text.length > snap.text.length,
                 "advances",
                 4000,
             );
@@ -518,25 +533,35 @@ test(
                 el.scrollIntoView({ block: "start", behavior: "instant" });
                 el.closest(".files-body").scrollBy(0, 240);
             `);
-            const beforeTop = await noteTop();
+            const beforeTop = await noteTop("before filter");
 
             assert.ok(beforeTop < -180, `deep scroll ${beforeTop}`);
             await page.type({ selector: ".dr-filter" }, "absent");
             assert.ok(await page.waitFor({ selector: ".dr [role=status]" }));
             await page.press("Escape");
             assert.ok(await page.waitFor({ selector: '.dr-file[data-path="a-note.txt"]' }));
-            assert.ok(Math.abs((await noteTop()) - beforeTop) <= 2, "deep filter restore");
+            assert.ok(
+                Math.abs((await noteTop("after filter")) - beforeTop) <= 2,
+                "deep filter restore",
+            );
             writeFileSync(join(cwd, "a-note.txt"), note("LIVE_DIFF_V2"));
             await tap('.dr-actions [aria-label="Refresh"]');
             await until(
-                async () => (await readState()).diff.includes("LIVE_DIFF_V2"),
+                async () => (await readState("refresh")).diff.includes("LIVE_DIFF_V2"),
                 "refresh",
                 5000,
             );
             await back();
             await reach({ files: false, layers: 0 }, "back from 500-file Changes");
+            closed = true;
         } finally {
             await app.commands.abort(id, owner(app)).catch(() => undefined);
+
+            if (!closed) {
+                await page
+                    .evaluate(`(await import("/files-panel.js")).setFilesOpen(false)`)
+                    .catch(() => undefined);
+            }
         }
     },
 );
@@ -544,7 +569,7 @@ test(
 test(
     "Changes updates the wide tree when a viewed file changes or matches again",
     real,
-    async () => {
+    async (t) => {
         const cwd = mkdtempSync(join(work, "viewed-tree-"));
 
         const write = (name: string, edition: number) => {
@@ -603,6 +628,15 @@ test(
         await page.setViewport(VIEWPORTS.tablet);
         await goTo(id);
         await reach({ path: `/s/${id}` }, "the viewed-tree session");
+        let closed = false;
+
+        t.after(async () => {
+            if (!closed) {
+                await page
+                    .evaluate(`(await import("/files-panel.js")).setFilesOpen(false)`)
+                    .catch(() => undefined);
+            }
+        });
         await page.evaluate(`(await import("/files-panel.js")).setFilesOpen(true, "changes")`);
         assert.ok(await page.waitFor({ selector: '.dr.wide .dr-row[title="apple.txt"]' }));
         assert.ok(await page.waitFor({ selector: '.dr-file[data-path="berry.txt"] .dv-row' }));
@@ -671,6 +705,7 @@ test(
         );
         await back();
         await reach({ files: false, layers: 0 }, "back from viewed-tree Changes");
+        closed = true;
     },
 );
 

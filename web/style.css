@@ -5154,7 +5154,7 @@ pre.diff .del {
 
 /* The phone's rail of places takes room from the window too: left out of the ceiling, the top bar scrolls off. */
 @media (max-width: 959px) {
-    .layout:has(> .mobile-rail) .composer-edit {
+    .layout.has-mobile-rail .composer-edit {
         --rail-room: calc(
             49px + max(4px, env(safe-area-inset-bottom)) - env(safe-area-inset-bottom)
         );
@@ -5327,7 +5327,7 @@ pre.diff .del {
 
 /* Reserve the rail, status, top bar and 6rem for chat. A hint can use part of that 6rem. */
 @media (pointer: coarse) and (300px <= height <= 360px) {
-    .layout:has(> .mobile-rail)
+    .layout.has-mobile-rail
         .pane:has(> .composer-wrap > .dock:empty + .composer-edit):not(
             :has(.composer-edit :is(.commands:not([inert]), .files, .quote-strips, .quote-count))
         ) {
