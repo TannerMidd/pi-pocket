@@ -1541,3 +1541,106 @@ test("Agent Teams tool accepts a worktree worker without archiving, reports stat
 
     assert.match(sendAfterRelease, /worktree was released and the session is read-only/i);
 });
+
+test("delay extension during isolation rearms completion timer after in-flight clears without rearming cancelled handoffs", async (t) => {
+    const HOUR_MS = 60 * 60 * 1000;
+    const base = makeTempDir(t, "pp-b2-t1-rearm-");
+    const dataDir = join(base, "data");
+    const repo = initWorktreeRepo(join(base, "repo"), REPO_FILES);
+    let offsetMs = 0;
+    const baseNow = Date.now();
+    const clock = () => baseNow + offsetMs;
+
+    const app = await openWorktreeApp(t, {
+        dataDir,
+        defaultCwd: repo,
+        provider: scriptedModel().provider,
+        now: clock,
+        clockCheckMs: 30,
+    });
+
+    await app.setWorktreeCleanupDelayHours(owner(app), 1);
+
+    const lead = await app.commands.createSession(
+        owner(app),
+        { cwd: repo, title: "Lead" },
+        MODEL_OPT,
+    );
+
+    await say(app, lead.id, "ready");
+    const extended = await startFinishedWorker(app, lead.id, "Extended Iso", "b2-t1-ext");
+    const cancelled = await startFinishedWorker(app, lead.id, "Cancelled Iso", "b2-t1-can");
+    const extTree = app.sessionMeta(extended.session)!.worktree!;
+    const canTree = app.sessionMeta(cancelled.session)!.worktree!;
+
+    await app.linkedSessions.accept(lead.id, { to: extended.address }, "b2-t1-acc-ext");
+    const extToken = app.sessionMeta(extended.session)!.worktreeReleaseHandoff!.token;
+
+    let isoCaught = false;
+
+    app.sessionCleanup.autoWorktreeCleanup.setAfterIsolateHookForTest(async (sessionId, where) => {
+        if (sessionId !== Number(extended.session) || isoCaught) {
+            return;
+        }
+
+        isoCaught = true;
+        assert.equal(existsSync(where), true);
+        await app.setWorktreeCleanupDelayHours(owner(app), 4);
+    });
+
+    offsetMs = Math.round(1.05 * HOUR_MS);
+    await until(
+        () =>
+            isoCaught &&
+            existsSync(extTree.path) &&
+            app.sessionMeta(extended.session)?.worktreeReleased === undefined,
+        "isolation rolled back after delay bump",
+    );
+    app.sessionCleanup.autoWorktreeCleanup.setAfterIsolateHookForTest(undefined);
+    assert.equal(app.sessionMeta(extended.session)?.worktreeReleaseHandoff?.token, extToken);
+
+    // Before extended 4h deadline: must stay intact.
+    offsetMs = Math.round(3.9 * HOUR_MS);
+    await sleep(120);
+    assert.equal(existsSync(extTree.path), true);
+    assert.equal(app.sessionMeta(extended.session)?.worktreeReleased, undefined);
+
+    // Past extended 4h deadline (without restart): must release cleanly with original provenance.
+    offsetMs = Math.round(4.1 * HOUR_MS);
+    await waitReleased(app, extended.session, "rearmed worker released past 4h without restart");
+    assert.equal(existsSync(extTree.path), false);
+    assert.equal(app.sessionMeta(extended.session)?.worktreeReleased?.trigger, "accept");
+
+    // Policy cancellation during an isolation not-due rollback must NOT rearm even after re-enable.
+    await app.setWorktreeCleanupDelayHours(owner(app), 1);
+    const canAcceptAt = offsetMs;
+
+    await app.linkedSessions.accept(lead.id, { to: cancelled.address }, "b2-t1-acc-can");
+    let canCaught = false;
+
+    app.sessionCleanup.autoWorktreeCleanup.setAfterIsolateHookForTest(async (sessionId) => {
+        if (sessionId !== Number(cancelled.session) || canCaught) {
+            return;
+        }
+
+        canCaught = true;
+        await app.setWorktreeCleanupDelayHours(owner(app), 4);
+        await app.setWorktreeCleanupOnComplete(owner(app), false);
+    });
+
+    offsetMs = canAcceptAt + Math.round(1.05 * HOUR_MS);
+    await until(
+        () =>
+            canCaught &&
+            existsSync(canTree.path) &&
+            app.sessionMeta(cancelled.session)?.worktreeReleased === undefined,
+        "policy-cancelled isolation rolled back",
+    );
+    app.sessionCleanup.autoWorktreeCleanup.setAfterIsolateHookForTest(undefined);
+    await app.setWorktreeCleanupOnComplete(owner(app), true);
+
+    offsetMs = canAcceptAt + Math.round(5 * HOUR_MS);
+    await sleep(150);
+    assert.equal(existsSync(canTree.path), true);
+    assert.equal(app.sessionMeta(cancelled.session)?.worktreeReleased, undefined);
+});
