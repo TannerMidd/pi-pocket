@@ -2706,12 +2706,7 @@ export class TranscriptRecall {
         return { valid, latestResetId: effectiveResetId, epochs };
     }
 
-    /**
-     * Build verified reset, edit (omit/replace), and provider-span controls for `id` against its committed live tail.
-     * Reuses the live Recall index when Recall is enabled; when Recall is disabled, performs a bounded read-only scan
-     * without mutating caches or persisting `RecallIndexDoc`. Always fails closed on unavailable, incomplete, or
-     * capped controls rather than falling back to unverified raw history.
-     */
+    /** Build verified controls against the live tail; when Recall is off, scan ephemerally with no cache/doc writes and always fail closed. */
     async inspectHistoryControls(
         id: ConversationId,
         options?: { readonly signal?: AbortSignal },

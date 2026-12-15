@@ -1712,7 +1712,6 @@ test("Released accepted worker history recovers a pre-compaction correction afte
     await say(app, lead.id, "ready");
     const worker = await startFinishedWorker(app, lead.id, "Config Worker", "b2-hr-w1");
 
-    // Human correction in the worker session, then compaction that omits it, then final answer.
     await say(
         app,
         worker.session,
@@ -1725,7 +1724,6 @@ test("Released accepted worker history recovers a pre-compaction correction afte
     ).items;
     const newestBeforeCompact = workerEntriesBeforeCompact[0]!.id;
 
-    // Insert a compaction summary that deliberately omits the pre-compaction correction.
     await app.harness.commit(async (tx) => {
         await tx.appendEntry(
             worker.session,
@@ -1752,7 +1750,6 @@ test("Released accepted worker history recovers a pre-compaction correction afte
         "durable reviewed entry ceiling preserved through release",
     );
 
-    // Close and restart the server cleanly to verify durability across restarts.
     await app.close();
 
     const reopened = await openWorktreeApp(t, {
@@ -1775,7 +1772,6 @@ test("Released accepted worker history recovers a pre-compaction correction afte
     assert.equal(listedWorker?.worktree?.state, "released");
     assert.equal(listedWorker?.worktree?.history, true);
 
-    // Default and pinned team read remain unchanged.
     const latestAnswer = await reopened.linkedSessions.read(lead.id, { to: worker.address });
 
     assert.equal(latestAnswer.text, "FINAL_SHORT_ANSWER_ONLY");
@@ -1787,7 +1783,6 @@ test("Released accepted worker history recovers a pre-compaction correction afte
 
     assert.equal(pinnedAnswer.text, "FINAL_SHORT_ANSWER_ONLY");
 
-    // Read history via real team tool call after restart -> recovers pre-compaction correction without waking worker!
     const beforeLeadTexts = (await modelTexts(reopened, lead.id)).length;
 
     await say(
@@ -1813,7 +1808,6 @@ test("Released accepted worker history recovers a pre-compaction correction afte
     assert.match(toolOutput, /<linked-session-message>/);
     assert.equal(workerCalls, callsBeforeAccept, "reading history must never wake the worker");
 
-    // Disable Total Recall extension -> history read STILL works via read-only controls without writing RecallIndexDoc.
     await reopened.setExtensionEnabled(owner(reopened), "transcript-recall.ts", false);
     assert.equal(reopened.transcriptRecall.enabled(), false);
 
@@ -1847,7 +1841,6 @@ test("Released accepted worker history recovers a pre-compaction correction afte
         "disabled-Recall history read did not wake worker",
     );
 
-    // Execution remains frozen (refused 409) on released worker.
     for (const write of [
         () =>
             reopened.linkedSessions.send(
@@ -1887,11 +1880,9 @@ test("Released worker history enforces strict access scope: direct parent + acce
         "b2-sc-5",
     );
 
-    // Accept and release worker 1.
     await app.linkedSessions.accept(lead.id, { to: acceptedReleased.address }, "b2-sc-acc1");
     await waitReleased(app, acceptedReleased.session, "acceptedReleased released");
 
-    // Archive-only release worker 2 (no lead acceptance).
     await setArchived(app, archiveReleased.session, true);
     await waitReleased(app, archiveReleased.session, "archiveReleased released");
     assert.equal(app.sessionMeta(archiveReleased.session)?.worktreeReleased?.trigger, "archive");
@@ -1911,7 +1902,6 @@ test("Released worker history enforces strict access scope: direct parent + acce
         };
     });
 
-    // Direct lead can read acceptedReleased, and ONLY acceptedReleased advertises worktree.history in list.
     const leadList = await app.linkedSessions.list(lead.id);
     const byAddr = new Map(leadList.map((item) => [item.address, item]));
 
@@ -1922,7 +1912,6 @@ test("Released worker history enforces strict access scope: direct parent + acce
     assert.equal(okPage.status, "ok");
     assert.ok(okPage.items.length > 0);
 
-    // Non-eligible release/lifecycle states are refused (409).
     for (const denied of [archiveReleased, legacyReleased, idleWorker]) {
         assert.equal(byAddr.get(denied.address)?.worktree?.history, undefined);
         await assert.rejects(
@@ -1931,7 +1920,6 @@ test("Released worker history enforces strict access scope: direct parent + acce
         );
     }
 
-    // Pending accepted (not yet released, handoff active) is also refused (409).
     await commitSessionMeta(app, context, idleWorker.session, (meta) => {
         meta.worktreeReleaseHandoff = {
             token: "pending-tok",
@@ -1946,7 +1934,6 @@ test("Released worker history enforces strict access scope: direct parent + acce
         expectHttpStatus(409, /lead-accepted and released/i),
     );
 
-    // Replacement sibling cannot read acceptedReleased (403, not transitive), nor see worktree.history in list.
     const siblingList = await app.linkedSessions.list(replacementSibling.session);
     const siblingViewOfAccepted = siblingList.find((item) => item.title === "Accepted Released");
 
@@ -1959,7 +1946,6 @@ test("Released worker history enforces strict access scope: direct parent + acce
         expectHttpStatus(403, /direct parent/i),
     );
 
-    // Child cannot read parent history (403).
     const acceptedList = await app.linkedSessions.list(acceptedReleased.session);
     const leadFromChild = acceptedList.find((item) => item.title === "Lead");
 
@@ -1971,7 +1957,6 @@ test("Released worker history enforces strict access scope: direct parent + acce
         expectHttpStatus(403, /direct parent/i),
     );
 
-    // Parent-only viewer denies even the owner-steered lead (403).
     app.config.addUser("Lead-Only Viewer", "viewer", [String(lead.id)]);
     await assert.rejects(
         app.linkedSessions.readHistory(lead.id, { to: acceptedReleased.address }),
@@ -2011,12 +1996,10 @@ test("Released worker history filters non-visible content, enforces reset/omit/r
     await say(app, lead.id, "ready");
     const worker = await startFinishedWorker(app, lead.id, "Filter Worker", "b2-flt-w1");
 
-    // 1. Pre-reset turn that must be completely excluded after /reset.
     await say(app, worker.session, "PRE_RESET_SECRET_TURN");
     await until(() => !app.isBusy(worker.session), "pre-reset idle");
     await app.commands.reset(worker.session, owner(app), undefined);
 
-    // 2. Post-reset entries: omitted entry, replaced entry, mixed user/assistant/non-visible entries, and a long entry.
     const longPrefix = `LONG_START_${"A".repeat(385)}`;
     const longBoundarySecret = "BOUNDARY_SECRET_TOKEN_777";
     const longSuffix = `${"B".repeat(520)}_LONG_END`;
@@ -2104,17 +2087,14 @@ test("Released worker history filters non-visible content, enforces reset/omit/r
         });
     }, context);
 
-    // Side chat entry must never surface.
     await app.collab.postChat(worker.session, owner(app), {
         text: "SIDE_CHAT_LEAK",
         requestId: "b2-flt-chat",
     });
 
-    // Final assistant turn containing thinking + toolCall + visible text.
     await say(app, worker.session, "MIXED_ASSISTANT_TURN");
     await until(() => !app.isBusy(worker.session), "mixed assistant idle");
 
-    // Register hidden values on BOTH target and source sessions (including boundary secret).
     const unhides = (
         [
             ["TARGET_HIDDEN_VAL_999", "target-secret", worker.session],
@@ -2134,7 +2114,6 @@ test("Released worker history filters non-visible content, enforces reset/omit/r
     await app.linkedSessions.accept(lead.id, { to: worker.address }, "b2-flt-acc");
     await waitReleased(app, worker.session, "filter worker released");
 
-    // Page all history with small limit=400 and reconstruct per-entry text to verify zero duplicates & zero skips.
     const reconstructed = new Map<number, { role: string; text: string; edited?: boolean }>();
     const seenSlices = new Set<string>();
     let before: number | undefined;
@@ -2188,7 +2167,6 @@ test("Released worker history filters non-visible content, enforces reset/omit/r
     assert.ok(pages >= 3, `expected multi-page clipped reading (got ${String(pages)} pages)`);
     const allText = [...reconstructed.values()].map((entry) => entry.text).join("\n---\n");
 
-    // Positive assertions: visible assistant, replaced text, redacted user line, and full long entry reconstructed.
     assert.ok(allText.includes("VISIBLE_ASSISTANT_TEXT"));
     assert.ok(allText.includes("REPLACED_VISIBLE_TEXT"));
     assert.ok(allText.includes("VISIBLE_USER_LINE"));
@@ -2196,7 +2174,6 @@ test("Released worker history filters non-visible content, enforces reset/omit/r
     assert.ok(allText.includes("[source-secret]"));
     assert.ok(allText.includes(`${longPrefix}[boundary-secret]${longSuffix}`));
 
-    // Negative assertions: zero leaks of excluded/filtered/pre-reset/omitted/redacted content.
     for (const forbidden of [
         "PRE_RESET_SECRET_TURN",
         "OMITTED_ENTRY_LEAK",
@@ -2221,7 +2198,6 @@ test("Released worker history filters non-visible content, enforces reset/omit/r
         assert.equal(allText.includes(forbidden), false, `must not leak ${forbidden}`);
     }
 
-    // Recipient provider restriction: when crossProviderRecall is off and lead switches to another provider, withhold!
     await app.setExtensionSettings(owner(app), "transcript-recall", {
         crossProviderRecall: false,
     });
@@ -2251,7 +2227,6 @@ test("Released worker history filters non-visible content, enforces reset/omit/r
     assert.deepEqual(withheldPage.items, []);
     assert.equal(withheldPage.providerWithheld, true);
 
-    // Matching recipient provider restores visibility.
     overrideLeadProvider = "faux";
     const matchingPage = await app.linkedSessions.readHistory(lead.id, { to: worker.address });
 

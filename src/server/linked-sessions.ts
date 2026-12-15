@@ -132,7 +132,6 @@ const REPORT_HEAD = 3_000;
 const REPORT_TAIL = MAX_REPORT - REPORT_HEAD;
 /** Maximum characters returned by one read-only `linkedSessions.read` page. */
 const MAX_READ_SLICE = 12_000;
-/** Bounded limits for direct-parent released-worker history paging (`linkedSessions.readHistory`). */
 const MIN_HISTORY_SLICE = 200;
 const MAX_HISTORY_SLICE = 8_000;
 const HISTORY_SCAN_PAGE_SIZE = 64;
@@ -158,7 +157,6 @@ type ExtractedHistoryEntry = {
     storageClipped: boolean;
 };
 
-/** Extract strictly whitelisted visible text from a user or assistant entry (never thinking, tools, files, images, or model-only context). */
 function extractVisibleHistoryEntry(
     entry: EntryRecord,
     edit: ContextEdit | undefined,
@@ -2074,10 +2072,6 @@ export class LinkedSessions implements LinkedSessionsApi {
         return user;
     }
 
-    /**
-     * Returns durable released-history metadata ONLY when `target` is a genuinely released, previously lead-accepted
-     * direct worktree worker of non-isolated `source` with a valid durable reviewed entry ceiling.
-     */
     #frozenHistoryMeta(
         source: ConversationId,
         target: number,
@@ -2109,11 +2103,6 @@ export class LinkedSessions implements LinkedSessionsApi {
         return { branch: released.branch, ceilingEntryId: released.lastEntryId };
     }
 
-    /**
-     * Synchronously check that `source` is authorized to page `target`'s frozen worker history right now:
-     * all `#requireReadAccess` checks (live requester, steering, both visible, no PiP, whole-audience match)
-     * plus non-isolated direct parent and genuinely released lead-accepted worktree worker with durable ceiling.
-     */
     #requireHistoryReadAccess(
         source: ConversationId,
         target: number,
@@ -2147,12 +2136,6 @@ export class LinkedSessions implements LinkedSessionsApi {
         return frozen;
     }
 
-    /**
-     * Page bounded visible text history (human, linked/automated input, and assistant text only, newest first)
-     * of a genuinely released, previously lead-accepted direct worktree worker through its durable accepted ceiling,
-     * without waking it. Enforces current reset, omit/replace edits, both sessions' hidden values, and the receiving
-     * parent's provider restrictions, failing closed when controls are unavailable, incomplete, or capped.
-     */
     async readHistory(
         source: ConversationId,
         request: { to: string; before?: number; from?: number; limit?: number },

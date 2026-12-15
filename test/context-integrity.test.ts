@@ -1850,7 +1850,6 @@ test("CE-05 unit (mocked): LinkedSessions.readHistory enforces post-await reques
         };
     };
 
-    // 1. Fail-closed on unavailable, incomplete, limit_exceeded, or missing recall controls (never reads raw entries).
     for (const status of ["missing", "unavailable", "incomplete", "limit_exceeded"] as const) {
         const h = createHistoryHarness({
             controlsStatus: status,
@@ -1870,7 +1869,6 @@ test("CE-05 unit (mocked): LinkedSessions.readHistory enforces post-await reques
         assert.equal(h.counts.entries, 0, `${status} must never fall back to raw entries`);
     }
 
-    // 2. Post-await requester change and late parent-only viewer are refused EVEN ON EMPTY PAGES.
     for (const mutate of [
         (h: ReturnType<typeof createHistoryHarness>) => {
             h.users.push(makeUser("u-late-viewer", "viewer", ["10"]));
@@ -1894,8 +1892,6 @@ test("CE-05 unit (mocked): LinkedSessions.readHistory enforces post-await reques
         );
     }
 
-    // 3. Bounded raw scan cap: 520 non-visible tool results newer than e#1 return scanTruncated on page 1,
-    //    then page 2 with before=nextBefore recovers e#1 with zero duplicates.
     {
         const manyEntries: { id: number; kind: string; model?: Message[] }[] = [
             {
