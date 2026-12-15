@@ -500,7 +500,7 @@ test(
 
         const workerSession = await app.commands.createSession(owner(app), {
             cwd: realpathSync.native(repo),
-            title: "Released check worker",
+            title: "Worker checkout session",
         });
 
         await app.commands.configure(workerSession.id, owner(app), {
@@ -679,8 +679,8 @@ test(
         // Sidebar shows Released instead of Draft on the released worker row; normal parent still shows Draft.
         await waitInPage(
             ownerPage,
-            `const row = document.querySelector('.sidebar [data-id="${workerSession.id}"]');
-             return JSON.stringify(Boolean(row?.textContent.includes("Released")));`,
+            `const status = document.querySelector('.sidebar [data-id="${workerSession.id}"] .session-status');
+             return JSON.stringify(status?.textContent.trim() === "Released");`,
             "released worker row shows Released",
         );
         const sidebarRows = await inPage<{
@@ -900,23 +900,46 @@ test(
 
         // 1) View arrives before sessions (live release while the coalesced 400ms session list trails).
         await ownerPage.evaluate(`
-            const { closeSheet, navigate } = await import("/store.js");
+            const { closeSheet, drafts, navigate } = await import("/store.js");
             closeSheet();
+            drafts.set(${parentSession.id}, "Ordering parent draft");
+            drafts.set(${workerA.id}, "Ordering worker A draft");
             navigate(${workerA.id});
         `);
         await waitInPage(
             ownerPage,
             `const { store } = await import("/store.js");
+             const workerRow = document.querySelector('.sidebar [data-id="${workerA.id}"]');
+             const parentRow = document.querySelector('.sidebar [data-id="${parentSession.id}"]');
              return JSON.stringify(
                  store.state.view.conversation?.id === ${workerA.id} &&
                  store.state.sessions.some((s) => s.id === ${workerA.id} && !s.worktreeReleased) &&
-                 store.state.sessions.some((s) => s.id === ${parentSession.id}),
+                 store.state.sessions.some((s) => s.id === ${parentSession.id}) &&
+                 (workerRow?.querySelector(".session-draft")?.textContent ?? "") === "Draft" &&
+                 (workerRow?.querySelector(".session-status")?.textContent ?? "") === "" &&
+                 (parentRow?.querySelector(".session-draft")?.textContent ?? "") === "Draft",
              );`,
-            "workerA view and pre-release sessions loaded",
+            "workerA view, pre-release sessions, and sidebar drafts loaded",
         );
         await ownerPage.evaluate(`
             const { store } = await import("/store.js");
+            window.__preReleaseView = store.state.view;
             window.__preReleaseSessions = store.state.sessions;
+            window.__draftReleasedCoexisted = false;
+            const checkCoexist = () => {
+                const row = document.querySelector('.sidebar [data-id="${workerA.id}"]');
+                const status = row?.querySelector(".session-status")?.textContent?.trim() ?? "";
+                const draft = row?.querySelector(".session-draft")?.textContent?.trim() ?? "";
+                if (status === "Released" && draft !== "") {
+                    window.__draftReleasedCoexisted = true;
+                }
+            };
+            window.__sidebarObserver = new MutationObserver(checkCoexist);
+            window.__sidebarObserver.observe(document.querySelector(".sidebar"), {
+                subtree: true,
+                childList: true,
+                characterData: true,
+            });
         `);
 
         await commitSessionMeta(app, context, workerA.id, (meta) => {
@@ -937,13 +960,68 @@ test(
              );`,
             "workerA view and sessions settled after release",
         );
+        assert.equal(
+            await inPage<boolean>(
+                ownerPage,
+                `return JSON.stringify(window.__draftReleasedCoexisted)`,
+            ),
+            false,
+        );
 
-        // Deterministically hold the view-ahead-of-sessions state (live view released, list stale).
+        // Deterministically replay the view-ahead-of-sessions transition (live view released while list stays stale).
         await ownerPage.evaluate(`
             const { store } = await import("/store.js");
+            window.__postReleaseView = store.state.view;
             window.__postReleaseSessions = store.state.sessions;
-            store.set({ sessions: window.__preReleaseSessions });
+            store.set({ view: window.__preReleaseView, sessions: window.__preReleaseSessions });
         `);
+        await waitInPage(
+            ownerPage,
+            `const workerRow = document.querySelector('.sidebar [data-id="${workerA.id}"]');
+             return JSON.stringify(
+                 document.querySelector('[data-part="worktree-released"]') === null &&
+                 (workerRow?.querySelector(".session-draft")?.textContent ?? "") === "Draft" &&
+                 (workerRow?.querySelector(".session-status")?.textContent ?? "") === "",
+             );`,
+            "workerA reset to pre-release view and sessions",
+        );
+        await ownerPage.evaluate(`
+            const { store } = await import("/store.js");
+            window.__draftReleasedCoexisted = false;
+            store.set({ view: window.__postReleaseView });
+        `);
+        await waitForSelector(
+            ownerPage,
+            '[data-part="worktree-released"]',
+            "workerA released footer rendered from view alone",
+        );
+
+        const viewAheadSidebar = await inPage<{
+            workerStatus: string;
+            workerDraft: string;
+            parentDraft: string;
+            coexisted: boolean;
+            leaksText: boolean;
+        }>(
+            ownerPage,
+            `await Promise.resolve();
+             await Promise.resolve();
+             const workerRow = document.querySelector('.sidebar [data-id="${workerA.id}"]');
+             const parentRow = document.querySelector('.sidebar [data-id="${parentSession.id}"]');
+             return JSON.stringify({
+                 workerStatus: workerRow?.querySelector(".session-status")?.textContent ?? "",
+                 workerDraft: workerRow?.querySelector(".session-draft")?.textContent ?? "",
+                 parentDraft: parentRow?.querySelector(".session-draft")?.textContent ?? "",
+                 coexisted: window.__draftReleasedCoexisted,
+                 leaksText: document.body.textContent.includes("Ordering worker A draft"),
+             });`,
+        );
+
+        assert.equal(viewAheadSidebar.workerDraft, "");
+        assert.equal(viewAheadSidebar.workerStatus, "Released");
+        assert.equal(viewAheadSidebar.parentDraft, "Draft");
+        assert.equal(viewAheadSidebar.coexisted, false);
+        assert.equal(viewAheadSidebar.leaksText, false);
 
         const viewAheadPre = await inPage<{
             viewReleased: boolean;
@@ -1023,9 +1101,41 @@ test(
             const { closeSheet, store } = await import("/store.js");
             closeSheet();
             store.set({ sessions: window.__postReleaseSessions });
-            delete window.__preReleaseSessions;
-            delete window.__postReleaseSessions;
         `);
+        const settledSidebar = await inPage<{
+            workerStatus: string;
+            workerDraft: string;
+            parentDraft: string;
+            coexisted: boolean;
+            leaksText: boolean;
+        }>(
+            ownerPage,
+            `await Promise.resolve();
+             await Promise.resolve();
+             const workerRow = document.querySelector('.sidebar [data-id="${workerA.id}"]');
+             const parentRow = document.querySelector('.sidebar [data-id="${parentSession.id}"]');
+             const result = {
+                 workerStatus: workerRow?.querySelector(".session-status")?.textContent ?? "",
+                 workerDraft: workerRow?.querySelector(".session-draft")?.textContent ?? "",
+                 parentDraft: parentRow?.querySelector(".session-draft")?.textContent ?? "",
+                 coexisted: window.__draftReleasedCoexisted,
+                 leaksText: document.body.textContent.includes("Ordering worker A draft"),
+             };
+             window.__sidebarObserver?.disconnect();
+             delete window.__sidebarObserver;
+             delete window.__draftReleasedCoexisted;
+             delete window.__preReleaseView;
+             delete window.__postReleaseView;
+             delete window.__preReleaseSessions;
+             delete window.__postReleaseSessions;
+             return JSON.stringify(result);`,
+        );
+
+        assert.equal(settledSidebar.workerDraft, "");
+        assert.equal(settledSidebar.workerStatus, "Released");
+        assert.equal(settledSidebar.parentDraft, "Draft");
+        assert.equal(settledSidebar.coexisted, false);
+        assert.equal(settledSidebar.leaksText, false);
 
         // 2) Opposite arrival order: sessions already shows released while returning to a stale cached keptView.
         await ownerPage.evaluate(`(await import("/store.js")).navigate(${workerB.id});`);

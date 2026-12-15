@@ -1198,7 +1198,15 @@ export function sessionAge(session, unseen) {
 /** The list and Home use the same terms. A run end does not say the task succeeded. */
 export function sessionStatus(
     session,
-    { failed = failing(session.subagents ?? {}), marked, unseen, unread, mark, slot },
+    {
+        failed = failing(session.subagents ?? {}),
+        marked,
+        unseen,
+        unread,
+        mark,
+        slot,
+        released = Boolean(worktreeReleasedOf(session.id)),
+    },
 ) {
     if (session.waiting) {
         if (session.approval) {
@@ -1241,7 +1249,7 @@ export function sessionStatus(
         return { text: "Failed" };
     }
 
-    if (worktreeReleasedOf(session.id)) {
+    if (released) {
         return { text: "Released", label: "Worktree released, read-only" };
     }
 
@@ -1300,6 +1308,7 @@ function SessionRow({
     onReview,
     onAnswer,
     onDismiss,
+    released = false,
     rowActions = NO_ACTIONS,
 }) {
     // Where it rises in, in turn, when it is new to this page; null when it shows as it was.
@@ -1321,9 +1330,13 @@ function SessionRow({
             : undefined;
     const markedTitle = withMark(title, needle);
     const subject = project ? html`<span class="session-name">${markedTitle}</span>` : markedTitle;
-    const name = html`<${DraftLabel} session=${session} labelId=${draftId} />${subject}`;
+    const name = html`<${DraftLabel}
+        session=${session}
+        released=${released}
+        labelId=${draftId}
+    />${subject}`;
     const where = [
-        session.worktree ? `${path} ⎇ ${session.worktree.branch}` : path,
+        !released && session.worktree ? `${path} ⎇ ${session.worktree.branch}` : path,
         session.model,
     ].filter(Boolean);
     // What extensions show on the row, under its title.
@@ -1370,7 +1383,7 @@ function SessionRow({
             : undefined;
     const status = limit
         ? null
-        : sessionStatus(session, { failed, marked, unseen, unread, mark, slot });
+        : sessionStatus(session, { failed, marked, unseen, unread, mark, slot, released });
     const label = status?.label ?? status?.text ?? mark.label;
     const timestamp = new Date(sessionTime(session, unseen)).toLocaleString();
     const showAge =
@@ -3299,8 +3312,10 @@ function AllSessions({ compact = false, explorer = null, canFind = false, inert 
             .filter(Boolean)
             .join(" · ");
         const expanded = asking === session.id && group.slot === "needs";
+        const released = Boolean(worktreeReleasedOf(session.id));
         const place = {
             session,
+            released,
             previewFolder: expanded && !details ? askFolder : "",
             kids,
             canExpand,
@@ -3379,6 +3394,7 @@ function AllSessions({ compact = false, explorer = null, canFind = false, inert 
             onReview=${onReview}
             onAnswer=${onAnswer}
             onDismiss=${onDismiss}
+            released=${released}
             rowActions=${rowActions}
         />`;
 
@@ -4060,11 +4076,18 @@ const LIST_KEYS = [
     "family",
 ];
 
+const DrawnSessionList = drawnFor(LIST_KEYS, AllSessions);
+const viewReleasedId = (state = store.state) =>
+    state.view.conversation?.worktreeReleased ? state.view.conversation.id : null;
+
 /**
- * Drawn again only when what it reads changes (`LIST_KEYS`): not as an answer streams, nor for the chat, people, or
- * the connection. Back to the list and each reconnect change little of it.
+ * Drawn again only when what it reads changes (`LIST_KEYS`) or the open conversation's released-worktree state changes
+ * in `view`: not as an answer streams, nor for the chat, people, or the connection. Back to the list and each reconnect
+ * change little of it.
  */
-export const SessionList = drawnFor(LIST_KEYS, AllSessions);
+export const SessionList = (props) =>
+    DrawnSessionList({ ...props, viewReleasedId: viewReleasedId() });
+SessionList.displayName = AllSessions.name;
 
 /**
  * Subagents across the sessions, by state, as the rail counts them: archived sessions only while a subagent works

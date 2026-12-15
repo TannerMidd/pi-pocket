@@ -71,12 +71,15 @@ addEventListener("storage", ({ key }) => {
 });
 
 /** Only visible titles read their own keys. Changes in a box do not redraw the whole session list. */
-export function DraftLabel({ session, labelId }) {
+export function DraftLabel({
+    session,
+    labelId,
+    released = Boolean(worktreeReleasedOf(session.id)),
+}) {
     const ref = useRef(null);
     const [label, setLabel] = useState("");
     const { id } = session;
     const untitled = session.title == null;
-    const released = Boolean(worktreeReleasedOf(id));
     const person = !released && canSteer() && store.state.me?.id;
 
     useLayoutEffect(() => {
@@ -135,8 +138,9 @@ export function DraftLabel({ session, labelId }) {
         };
     }, [id, person, untitled]);
 
-    const counted = typeof label === "number";
-    const hint = counted ? `Draft · ${label} ${label === 1 ? "word" : "words"}` : label;
+    const shown = person && !signedOut ? label : "";
+    const counted = typeof shown === "number";
+    const hint = counted ? `Draft · ${shown} ${shown === 1 ? "word" : "words"}` : shown;
 
     return html`<span
         ref=${ref}
