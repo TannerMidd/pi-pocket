@@ -65,7 +65,7 @@ export function initWorktreeRepo(
     }
 
     gitIn(dir, "add", "-A");
-    gitIn(dir, "commit", "-qm", "init");
+    gitIn(dir, "-c", "maintenance.auto=false", "commit", "-qm", "init");
 
     return realpathSync.native(dir);
 }
