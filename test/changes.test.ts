@@ -308,9 +308,7 @@ test("untracked counts stay O(1) git processes and preserve Git semantics across
         "tracked.txt": "old\n",
         ".gitattributes": "*.fakebin binary\n*.faketext diff\n*.crlf eol=crlf\n",
     });
-    const externalSecret = join(root, "batched-external-secret.txt");
 
-    writeFileSync(externalSecret, "s1\ns2\ns3\ns4\ns5\n");
     writeFileSync(join(folder, "tracked.txt"), "new\nline2\n");
 
     for (let index = 0; index < 45; index++) {
@@ -325,19 +323,26 @@ test("untracked counts stay O(1) git processes and preserve Git semantics across
     writeFileSync(join(folder, "text.fakebin"), "one\ntwo\n");
     writeFileSync(join(folder, "bin.faketext"), Buffer.from([0, 65, 10, 66, 10]));
     writeFileSync(join(folder, "space name.txt"), "hi\n");
-    writeFileSync(join(folder, "tab\tname.txt"), "t1\nt2\n");
     writeFileSync(join(folder, "-dash.txt"), "d1\n");
-    writeFileSync(join(folder, "glob*.txt"), "g1\n");
-    writeFileSync(join(folder, ":(top)magic.txt"), "m1\nm2\n");
     writeFileSync(join(folder, "café.txt"), "u1\nu2\n");
     writeFileSync(join(folder, "oversized.txt"), "x".repeat(2_000_001));
-    mkdirSync(join(folder, "sub"), { recursive: true });
-    symlinkSync("tracked.txt", join(folder, "link-in"));
-    symlinkSync(externalSecret, join(folder, "link-secret"));
-    symlinkSync("missing-target", join(folder, "link-dangling"));
-    symlinkSync("sub", join(folder, "link-dir"));
 
-    const nonRootPosix = process.platform !== "win32" && process.getuid?.() !== 0;
+    const posix = process.platform !== "win32";
+    const nonRootPosix = posix && process.getuid?.() !== 0;
+
+    if (posix) {
+        const externalSecret = join(root, "batched-external-secret.txt");
+
+        writeFileSync(externalSecret, "s1\ns2\ns3\ns4\ns5\n");
+        writeFileSync(join(folder, "tab\tname.txt"), "t1\nt2\n");
+        writeFileSync(join(folder, "glob*.txt"), "g1\n");
+        writeFileSync(join(folder, ":(top)magic.txt"), "m1\nm2\n");
+        mkdirSync(join(folder, "sub"), { recursive: true });
+        symlinkSync("tracked.txt", join(folder, "link-in"));
+        symlinkSync(externalSecret, join(folder, "link-secret"));
+        symlinkSync("missing-target", join(folder, "link-dangling"));
+        symlinkSync("sub", join(folder, "link-dir"));
+    }
 
     if (nonRootPosix) {
         writeFileSync(join(folder, "unreadable.txt"), "secret\n");
@@ -363,18 +368,21 @@ test("untracked counts stay O(1) git processes and preserve Git semantics across
         assert.equal(byPath.get("text.fakebin")?.added, undefined);
         assert.equal(byPath.get("bin.faketext")?.added, 2);
         assert.equal(byPath.get("space name.txt")?.added, 1);
-        assert.equal(byPath.get("tab\tname.txt")?.added, 2);
         assert.equal(byPath.get("-dash.txt")?.added, 1);
-        assert.equal(byPath.get("glob*.txt")?.added, 1);
-        assert.equal(byPath.get(":(top)magic.txt")?.added, 2);
         assert.equal(byPath.get("café.txt")?.added, 2);
         assert.equal(byPath.get("oversized.txt")?.kind, "new");
         assert.equal(byPath.get("oversized.txt")?.added, undefined);
-        // Symlinks count their target string (1 line), never dereferencing external targets.
-        assert.equal(byPath.get("link-in")?.added, 1);
-        assert.equal(byPath.get("link-secret")?.added, 1);
-        assert.equal(byPath.get("link-dangling")?.added, 1);
-        assert.equal(byPath.get("link-dir")?.added, 1);
+
+        if (posix) {
+            assert.equal(byPath.get("tab\tname.txt")?.added, 2);
+            assert.equal(byPath.get("glob*.txt")?.added, 1);
+            assert.equal(byPath.get(":(top)magic.txt")?.added, 2);
+            // Symlinks count their target string (1 line), never dereferencing external targets.
+            assert.equal(byPath.get("link-in")?.added, 1);
+            assert.equal(byPath.get("link-secret")?.added, 1);
+            assert.equal(byPath.get("link-dangling")?.added, 1);
+            assert.equal(byPath.get("link-dir")?.added, 1);
+        }
 
         if (nonRootPosix) {
             assert.equal(byPath.get("unreadable.txt")?.kind, "new");
