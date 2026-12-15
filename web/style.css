@@ -8753,6 +8753,41 @@ pre.diff .del {
     transition: none;
 }
 
+/* Subtle inset hairline only between adjacent session rows, clear of tree connectors and highlighted rows. */
+.sessions:not(.family-explorer) .session-row + .session-row:where(:not(.family-more-row))::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    inset-inline-start: calc(var(--linked-depth, 0) * 14px + 10px);
+    inset-inline-end: 10px;
+    border-top: 1px solid var(--hair);
+    pointer-events: none;
+    transition: opacity var(--t-hover) var(--ease-out);
+}
+
+.sessions:not(.family-explorer)
+    :is(
+        .session-row + .session-row:is(.active, .selected, .asking, .pressing),
+        .session-row:is(.active, .selected, .asking, .pressing) + .session-row
+    )::before {
+    opacity: 0;
+}
+
+.sessions:not(.family-explorer)
+    :is(
+        .session-row + .session-row:has(:focus-visible),
+        .session-row:has(:focus-visible) + .session-row
+    )::before {
+    opacity: 0;
+}
+
+@media (hover: hover) {
+    .sessions:not(.family-explorer)
+        :is(.session-row + .session-row:hover, .session-row:hover + .session-row)::before {
+        opacity: 0;
+    }
+}
+
 .session-mark {
     display: grid;
     place-items: center;
