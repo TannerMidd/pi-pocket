@@ -368,14 +368,9 @@ test("atomic space ledger across repos, reservation held through copies, LOCK_RA
     try {
         await Promise.race([
             headGate.entered,
-            staleHeadAttempt.then(
-                () => {
-                    throw new Error("stale HEAD gate was not reached");
-                },
-                (error: unknown) => {
-                    throw error;
-                },
-            ),
+            staleHeadAttempt.then(() => {
+                throw new Error("stale HEAD gate was not reached");
+            }),
         ]);
         writeFileSync(join(repoB, "packages", "app", "index.ts"), "export const v = 99;\n");
         gitIn(repoB, "add", "-A");

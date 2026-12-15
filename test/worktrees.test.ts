@@ -46,6 +46,7 @@ import {
     type WorktreeDestProbe,
     worktreeReportFacts,
 } from "../src/server/worktrees.ts";
+import { canEnforcePosixPermissions, initWorktreeRepo } from "./worktree-helpers.ts";
 
 /** Asked to, the model writes a file in its folder. */
 const route: FauxResponseStep = (request) => {
@@ -2022,19 +2023,10 @@ test("worktree add runs one at a time per repository, and a branch git made befo
 });
 
 test("clean snapshot skips stash create without writing index (shifted mtime), while dirty, MM, and failed status still run or fail closed", async () => {
-    const clean = join(root, "snapshot-clean");
+    const clean = initWorktreeRepo(join(root, "snapshot-clean"), { "tracked.txt": "fixed\n" });
     const outDir = join(root, "snapshot-clean-out");
     const tracked = join(clean, "tracked.txt");
     const indexPath = join(clean, ".git", "index");
-
-    mkdirSync(clean, { recursive: true });
-    gitIn(clean, "init", "-q");
-    gitIn(clean, "config", "core.autocrlf", "false");
-    gitIn(clean, "config", "user.email", "t@example.com");
-    gitIn(clean, "config", "user.name", "T");
-    writeFileSync(tracked, "fixed\n");
-    gitIn(clean, "add", "-A");
-    gitIn(clean, "commit", "-qm", "init");
 
     let stashCreates = 0;
     let failStatus = false;
@@ -2103,11 +2095,7 @@ test("clean snapshot skips stash create without writing index (shifted mtime), w
         failStatus = false;
 
         // 5. Unreadable tracked file fails closed on POSIX non-root.
-        if (
-            process.platform !== "win32" &&
-            typeof process.getuid === "function" &&
-            process.getuid() !== 0
-        ) {
+        if (canEnforcePosixPermissions()) {
             chmodSync(tracked, 0o000);
 
             try {

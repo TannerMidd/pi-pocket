@@ -468,6 +468,13 @@ test("skips dirty, ignored, shared, and final-barrier unarchived/disabled worktr
         assert.equal(app.sessionMeta(worker.session)?.worktreeReleased, undefined);
     };
 
+    const waitShellTerminal = (taskId: number, label: string) =>
+        until(
+            async () =>
+                (await app.harness.getTask(taskId as never, context))?.state.status === "terminal",
+            label,
+        );
+
     const shellWorker = await startFinishedWorker(app, lead.id, "Active Shell", "shell-1");
     const shellPath = app.sessionMeta(shellWorker.session)!.worktree!.path;
     const [script, marker, go, out] = ["hold.mjs", "started", "go", "out"].map((f) =>
@@ -492,11 +499,7 @@ test("skips dirty, ignored, shared, and final-barrier unarchived/disabled worktr
 
     writeFileSync(go, "1");
     await until(() => existsSync(out), "Pocket shell finished");
-    await until(
-        async () =>
-            (await app.harness.getTask(shellTaskId as never, context))?.state.status === "terminal",
-        "Pocket shell task settled",
-    );
+    await waitShellTerminal(shellTaskId, "Pocket shell task settled");
     assert.equal(shellPathKept, true, "active Pocket shell checkout must stay");
     assert.equal(app.sessionMeta(shellWorker.session)?.worktreeReleased, undefined);
     assert.equal(readFileSync(out, "utf8"), REPO_FILES["app.ts"]);
@@ -535,11 +538,7 @@ test("skips dirty, ignored, shared, and final-barrier unarchived/disabled worktr
 
     writeFileSync(g2, "1");
     await until(() => existsSync(o2), "moved Pocket shell finished");
-    await until(
-        async () =>
-            (await app.harness.getTask(movedTaskId as never, context))?.state.status === "terminal",
-        "moved Pocket shell task settled",
-    );
+    await waitShellTerminal(movedTaskId, "moved Pocket shell task settled");
     assert.equal(movedShellKept, true, "execution cwd must stay protected after session moves");
     assert.equal(app.sessionMeta(movedShellWorker.session)?.worktreeReleased, undefined);
     assert.equal(readFileSync(o2, "utf8"), REPO_FILES["app.ts"]);
@@ -550,11 +549,7 @@ test("skips dirty, ignored, shared, and final-barrier unarchived/disabled worktr
     await runBarrierRace("Race Shell", "race-shell-1", async (s) => {
         const { taskId } = await app.shell.start(s, owner(app), { command: "pwd" });
 
-        await until(
-            async () =>
-                (await app.harness.getTask(taskId as never, context))?.state.status === "terminal",
-            "late Pocket shell settled",
-        );
+        await waitShellTerminal(taskId, "late Pocket shell settled");
     });
     await runBarrierRace("Race Disable", "race-dis-1", () =>
         app.setWorktreeCleanupOnComplete(owner(app), false),

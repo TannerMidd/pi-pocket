@@ -667,7 +667,7 @@ test("ManagedStorage rejects changed, malformed, missing, or unreadable live reg
     );
     let longPrefix = capBase;
 
-    while (Buffer.byteLength(longPrefix) + 1 + suffixBytes < targetMarkerBytes) {
+    for (;;) {
         const remaining = targetMarkerBytes - (Buffer.byteLength(longPrefix) + 1 + suffixBytes);
         const chars = Math.min(60, Math.floor((remaining - 1) / 3));
 
