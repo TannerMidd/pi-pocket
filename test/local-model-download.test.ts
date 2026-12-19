@@ -515,7 +515,10 @@ test("retries transient HTTP 503 responses and resumes from partial bytes", asyn
 
 test("caller abort stops a stalled download promptly without retrying or leaving staging folders", async () => {
     const payload = randomBytes(16 * 1024);
+    const controller = new AbortController();
     let attempts = 0;
+    let abortedAt = 0;
+    let abortTimer: ReturnType<typeof setTimeout> | undefined;
 
     await withServer(
         (req, res) => {
@@ -527,33 +530,45 @@ test("caller abort stops a stalled download promptly without retrying or leaving
 
             attempts += 1;
             res.writeHead(200, { "content-length": String(payload.length) });
-            res.write(payload.subarray(0, 1024));
+            res.write(payload.subarray(0, 1024), () => {
+                // Start the abort timer only after the server has received the request and flushed partial bytes.
+                abortTimer = setTimeout(() => {
+                    abortedAt = performance.now();
+                    controller.abort(new Error("cancelled by user"));
+                }, 20);
+            });
         },
         async (base) => {
             await withTempDir(async (dir) => {
-                const controller = new AbortController();
-                const startedAt = performance.now();
+                try {
+                    await assert.rejects(
+                        downloadModelBundle({
+                            base,
+                            files: ["slow.onnx"],
+                            manifest: makeManifest({ "slow.onnx": payload }),
+                            target: join(dir, "model"),
+                            signal: controller.signal,
+                            onProgress: () => {},
+                            stallTimeoutMs: 5_000,
+                            retryBackoffMs: 1_000,
+                        }),
+                        /cancelled by user/,
+                    );
+                } finally {
+                    if (abortTimer !== undefined) {
+                        clearTimeout(abortTimer);
+                    }
+                }
 
-                setTimeout(() => controller.abort(new Error("cancelled by user")), 40);
+                assert.ok(abortedAt > 0, "expected abort to fire after partial response was sent");
 
-                await assert.rejects(
-                    downloadModelBundle({
-                        base,
-                        files: ["slow.onnx"],
-                        manifest: makeManifest({ "slow.onnx": payload }),
-                        target: join(dir, "model"),
-                        signal: controller.signal,
-                        onProgress: () => {},
-                        stallTimeoutMs: 5_000,
-                        retryBackoffMs: 1_000,
-                    }),
-                    /cancelled by user/,
-                );
-
-                const elapsed = performance.now() - startedAt;
+                const elapsedAfterAbort = performance.now() - abortedAt;
 
                 assert.equal(attempts, 1);
-                assert.ok(elapsed < 1000, `expected prompt abort, took ${elapsed.toFixed(0)} ms`);
+                assert.ok(
+                    elapsedAfterAbort < 1000,
+                    `expected prompt abort, took ${elapsedAfterAbort.toFixed(0)} ms`,
+                );
                 assert.deepEqual(readdirSync(dir), []);
             });
         },
