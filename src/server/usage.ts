@@ -22,6 +22,12 @@ const USAGE_REFRESH_MAX_RETRY_MS = 10 * 60_000;
 /** Timeout for an upstream on-demand usage check. */
 const USAGE_REFRESH_TIMEOUT_MS = 10_000;
 
+/**
+ * Shorter timeout for an optional plan-name request (Grok settings, Z.ai plans): it must not hold
+ * back valid usage for the full check timeout.
+ */
+const USAGE_OPTIONAL_TIMEOUT_MS = 2_000;
+
 /** Maximum bytes read from an upstream usage JSON body. */
 const MAX_USAGE_BODY_BYTES = 64 * 1024;
 
@@ -1429,7 +1435,11 @@ export class UsageRefresher {
                     : this.#fetchOptionalJson(
                           optionalUrl,
                           headers,
-                          AbortSignal.any([combined, secondary!.signal]),
+                          AbortSignal.any([
+                              combined,
+                              secondary!.signal,
+                              AbortSignal.timeout(USAGE_OPTIONAL_TIMEOUT_MS),
+                          ]),
                       );
 
             try {

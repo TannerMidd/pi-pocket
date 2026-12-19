@@ -2199,3 +2199,72 @@ test("PocketApp snapshot, GET /api/usage, and POST /api/usage/refresh enforce OA
         rmSync(dir, { recursive: true, force: true });
     }
 });
+
+test("an optional plan-name request that stalls does not hold usage back for the full timeout", async () => {
+    const store = new UsageStore({ now: () => AT, changed: () => {} });
+    let planAborted = false;
+    const fakeFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+        const url = String(input);
+
+        if (url.includes("cli-chat-proxy.grok.com/v1/settings")) {
+            return await new Promise<Response>((_, reject) => {
+                const signal = init?.signal;
+
+                if (signal === undefined || signal === null) {
+                    return;
+                }
+
+                if (signal.aborted) {
+                    planAborted = true;
+                    reject(new DOMException("Aborted", "AbortError"));
+
+                    return;
+                }
+
+                signal.addEventListener("abort", () => {
+                    planAborted = true;
+                    reject(new DOMException("Aborted", "AbortError"));
+                });
+            });
+        }
+
+        if (url.includes("cli-chat-proxy.grok.com/v1/billing")) {
+            return Response.json({
+                config: {
+                    currentPeriod: {
+                        start: new Date(AT - 86_400_000).toISOString(),
+                        end: new Date(AT + 6 * 86_400_000).toISOString(),
+                    },
+                    creditUsagePercent: 18,
+                },
+            });
+        }
+
+        return new Response("unexpected", { status: 404 });
+    }) as typeof fetch;
+    const refresher = new UsageRefresher({
+        store,
+        getToken: async (id) => (id === "xai" ? "xai-oauth-tok" : undefined),
+        fetch: fakeFetch,
+        now: () => AT,
+        cooldownMs: 60_000,
+    });
+
+    const outcome = await Promise.race([
+        refresher.refresh(["xai"]),
+        new Promise<never>((_, reject) => {
+            setTimeout(() => reject(new Error("optional plan request held back usage")), 6_000);
+        }),
+    ]);
+
+    assert.ok(outcome.refreshed.includes("xai"), "Grok usage must refresh without the plan name");
+    assert.equal(
+        planAborted,
+        true,
+        "the optional settings request must be aborted on its deadline",
+    );
+    assert.ok(
+        store.view({ id: "xai", name: "xAI", kind: "subscription", refreshable: true }).windows
+            .length > 0,
+    );
+});
