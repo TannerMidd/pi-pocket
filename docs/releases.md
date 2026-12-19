@@ -2,7 +2,7 @@
 
 Pi Pocket ships a stable release every Friday. Between two Fridays, the next release comes out as betas that people can choose to run.
 
-**Latest patch: [0.36.3](https://github.com/TannerMidd/pi-pocket/releases/tag/v0.36.3).** Model downloads for Hush dictation and Pippen voice now recover from a stalled connection: after 15 seconds with no data, Pi Pocket resumes the file from where it stopped on a fresh connection, up to five attempts, and still checks its size and SHA-256.
+**Latest patch: [0.36.4](https://github.com/TannerMidd/pi-pocket/releases/tag/v0.36.4).** The on-demand usage check now also asks OpenCode Go (rolling 5-hour, weekly and monthly windows), Grok (only with the SuperGrok or X Premium sign-in), Z.ai (GLM Coding Plan), MiniMax (Coding Plan, paid `sk-api-` keys skipped) and DeepSeek (prepaid balance, shown as a balance line instead of a percent). A refreshable provider no longer says it does not report usage before its first check, and the web app shows a window without a percent as words rather than a bar.
 
 **[0.36.0](https://github.com/TannerMidd/pi-pocket/releases/tag/v0.36.0) · Pocket workspace, Changes, and worktrees.** The Pocket theme puts your messages on the right and Pi's replies on the left, above a floating message box. The Sessions sidebar starts at 376 px instead of 432 px. You can interrupt a panel transition by opening another panel. In **Appearance → Motion**, **Auto** follows your system setting. Choose **Reduced** to limit motion in this browser.
 
