@@ -3099,3 +3099,124 @@ test("step stays in volatile memory without writing SessionsDoc and clears when 
         "step clears automatically when the next run starts",
     );
 });
+
+test("clipped report reference and unreferenced read resolve length-stopped answers", async () => {
+    const dataDir = join(root, "length-stopped-answer-data");
+    const longAnswer = `${"A".repeat(3_000)}M${"B".repeat(3_000)}`;
+    const model = scriptedModel((request) => {
+        const text = lastText(request as never).text;
+
+        if (text.includes("RETURN_PRIOR_STOP")) {
+            return fauxAssistantMessage([fauxText("PRIOR-STOP")], { stopReason: "stop" });
+        }
+
+        if (text.includes("RETURN_LONG_LENGTH")) {
+            return fauxAssistantMessage([fauxText(longAnswer)], { stopReason: "length" });
+        }
+
+        return fauxAssistantMessage([fauxText("ok")]);
+    });
+    const local = await openApp(model, dataDir);
+
+    try {
+        const origin = await newSession(local);
+
+        await say(local, origin, "hello");
+        const { session, address } = await local.linkedSessions.start(
+            origin,
+            { title: "Length worker", message: "RETURN_PRIOR_STOP" },
+            "length-1",
+        );
+
+        await until(
+            async () => (await modelTexts(local, origin)).some((t) => t.includes("PRIOR-STOP")),
+            "prior stop answer reported",
+        );
+
+        const priorRead = await local.linkedSessions.read(origin, { to: address });
+
+        assert.equal(priorRead.text, "PRIOR-STOP");
+        assert.ok(priorRead.report !== undefined, "prior stop answer has a report reference");
+
+        await local.linkedSessions.send(
+            origin,
+            { to: address, message: "RETURN_LONG_LENGTH" },
+            "length-2",
+        );
+
+        let clippedReport = "";
+
+        await until(async () => {
+            const entries = await local.transcripts.allEntries(origin, true);
+            const found = entries.find(
+                (entry) =>
+                    entry.kind === "user" && entry.text.includes("middle characters omitted"),
+            );
+
+            if (found?.kind === "user") {
+                clippedReport = found.text;
+
+                return true;
+            }
+
+            return false;
+        }, "clipped length-stopped report delivered");
+
+        const refMatch = /report="(r-\d+)"/.exec(clippedReport);
+
+        assert.ok(refMatch !== null, "clipped report advertises a report reference");
+        const lengthRef = refMatch[1]!;
+
+        assert.notEqual(lengthRef, priorRead.report);
+        assert.ok(
+            clippedReport.includes(`call team read with report="${lengthRef}" from=3000`),
+            "clipped report includes exact team read hint",
+        );
+
+        const pinned = await local.linkedSessions.read(origin, {
+            to: address,
+            report: lengthRef,
+            from: 3_000,
+            limit: 1,
+        });
+
+        assert.deepEqual(pinned, {
+            report: lengthRef,
+            text: "M",
+            total: longAnswer.length,
+            from: 3_000,
+            end: 3_001,
+            more: true,
+        });
+
+        const latest = await local.linkedSessions.read(origin, { to: address });
+
+        assert.deepEqual(latest, {
+            report: lengthRef,
+            text: longAnswer,
+            total: longAnswer.length,
+            from: 0,
+            end: longAnswer.length,
+            more: false,
+        });
+
+        const priorPinned = await local.linkedSessions.read(origin, {
+            to: address,
+            report: priorRead.report,
+        });
+
+        assert.deepEqual(priorPinned, {
+            report: priorRead.report,
+            text: "PRIOR-STOP",
+            total: "PRIOR-STOP".length,
+            from: 0,
+            end: "PRIOR-STOP".length,
+            more: false,
+            superseded: true,
+        });
+
+        assert.equal(local.isBusy(session), false);
+    } finally {
+        await local.close();
+    }
+});
