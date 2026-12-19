@@ -671,3 +671,57 @@ test(
         assert.deepEqual(asks, ["space toggle", "enter toggle", "space hold"]);
     },
 );
+
+test(
+    "real browser click (with pointer capture) and real Space/Enter key presses toggle listening",
+    real,
+    async () => {
+        await inPage(`
+            await installFakeDictation();
+            const { openAssistant } = await import("/assistant-mode.js");
+            openAssistant();
+            await waitUntil(() => $(".assistant-hold"), "mic ready");
+            return true;
+        `);
+
+        try {
+            // 1. Real CDP click on the mic exercises real setPointerCapture / lostpointercapture ordering.
+            await page.click({ selector: ".assistant-hold" });
+            await ready(`document.querySelector('.assistant-hold[data-listen-mode="tap"]')`);
+            await page.evaluate(`window.__fakeDictation.current.say("real click tap")`);
+            await page.click({ selector: ".assistant-hold" });
+            await ready(
+                `document.querySelector(".assistant-answer")?.textContent?.includes("reply: real click tap")`,
+            );
+
+            // 2. Real CDP Space press on the focused mic starts and latches; second Space sends once.
+            await page.evaluate(`document.querySelector(".assistant-hold").focus()`);
+            await page.press("Space");
+            await ready(`document.querySelector('.assistant-hold[data-listen-mode="tap"]')`);
+            await page.evaluate(`window.__fakeDictation.current.say("real space tap")`);
+            await page.press("Space");
+            await ready(
+                `document.querySelector(".assistant-answer")?.textContent?.includes("reply: real space tap")`,
+            );
+
+            // 3. Real CDP Enter press on the focused mic starts and latches; second Enter sends once.
+            await page.evaluate(`document.querySelector(".assistant-hold").focus()`);
+            await page.press("Enter");
+            await ready(`document.querySelector('.assistant-hold[data-listen-mode="tap"]')`);
+            await page.evaluate(`window.__fakeDictation.current.say("real enter tap")`);
+            await page.press("Enter");
+            await ready(
+                `document.querySelector(".assistant-answer")?.textContent?.includes("reply: real enter tap")`,
+            );
+
+            assert.deepEqual(asks, ["real click tap", "real space tap", "real enter tap"]);
+        } finally {
+            await inPage(`
+                const { closeAssistant } = await import("/assistant-mode.js");
+                closeAssistant();
+                await uninstallFakeDictation();
+                return true;
+            `);
+        }
+    },
+);
