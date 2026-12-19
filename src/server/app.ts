@@ -145,6 +145,8 @@ import { Themes } from "./themes.ts";
 import { LimitGate, type LimitTuning } from "./limit-gate.ts";
 import {
     canRefreshUsage,
+    isUsableUsageToken,
+    KEY_INSPECTED_USAGE_PROVIDERS,
     UsageRefresher,
     UsageStore,
     type UsageProvider,
@@ -534,8 +536,10 @@ export class PocketApp {
     readonly limits: LimitGate;
     /** What each provider's last response said about its limits (`usage.ts`); only the owner sees it. */
     readonly usage: UsageStore;
-    /** On-demand subscription usage refresher with per-provider cooldowns (`usage.ts`). */
+    /** On-demand usage refresher with per-provider cooldowns (`usage.ts`). */
     readonly usageRefresher: UsageRefresher;
+    /** Cached key eligibility for providers whose API-key prefix decides refreshability (e.g. MiniMax). */
+    readonly #usageKeyEligible = new Map<string, boolean>();
     /** Keeps the prompt cache warm while a run waits on a tool call (`cache-keeper.ts`). */
     readonly cacheKeeper: CacheKeeper;
     readonly schedules = new Schedules(this);
@@ -804,7 +808,18 @@ export class PocketApp {
 
                 const resolved = await this.models.getAuth(providerId, { signal });
 
-                return resolved?.auth.apiKey;
+                if (
+                    kind === "subscription" &&
+                    !canRefreshUsage(providerId, "key") &&
+                    resolved?.source !== undefined &&
+                    resolved.source !== "OAuth"
+                ) {
+                    return undefined;
+                }
+
+                const key = resolved?.auth.apiKey;
+
+                return isUsableUsageToken(providerId, key) ? key : undefined;
             },
             ...(options.usageFetch === undefined ? {} : { fetch: options.usageFetch }),
         });
@@ -1150,6 +1165,7 @@ export class PocketApp {
         // Shapes Pi Durable's ordinary-session `CompactionTask.summarize` input without altering its lifecycle.
         this.sessionCompaction.install(this.models);
         await this.models.getAvailable().catch(() => []);
+        await this.syncUsageEligibility();
 
         const registry = createRegistry();
 
@@ -2458,9 +2474,9 @@ export class PocketApp {
         }
     }
 
-    /** A provider came or went, or its sign-in changed: the owner's tabs get the usage list again. */
+    /** A provider came or went, or its sign-in changed: refresh key eligibility and tell the owner's tabs. */
     providersChanged(): void {
-        this.#usageChanged();
+        void this.syncUsageEligibility().finally(() => this.#usageChanged());
     }
 
     /** Every connected tab. */
@@ -2856,6 +2872,36 @@ export class PocketApp {
     }
 
     /**
+     * Inspect local credentials for providers whose API-key shape determines whether on-demand usage applies
+     * (e.g. MiniMax Coding Plan keys vs pay-as-you-go `sk-api-` keys). Never sends network requests.
+     */
+    async syncUsageEligibility(): Promise<void> {
+        const configured = new Set(
+            this.providers
+                .list(true)
+                .filter((provider) => provider.configured)
+                .map((provider) => provider.id),
+        );
+
+        await Promise.all(
+            [...KEY_INSPECTED_USAGE_PROVIDERS].map(async (providerId) => {
+                if (!configured.has(providerId) && !this.models.hasConfiguredAuth(providerId)) {
+                    this.#usageKeyEligible.delete(providerId);
+
+                    return;
+                }
+
+                const resolved = await this.models.getAuth(providerId).catch(() => undefined);
+
+                this.#usageKeyEligible.set(
+                    providerId,
+                    isUsableUsageToken(providerId, resolved?.auth.apiKey),
+                );
+            }),
+        );
+    }
+
+    /**
      * The usage the owner sees: each connected provider (a sign-in or a key) with what its last response said about its
      * limits, and whether the limit gate holds it. Nothing is asked of any provider.
      */
@@ -2868,27 +2914,38 @@ export class PocketApp {
         const kindOf = (id: string): UsageProvider["kind"] =>
             this.models.isUsingOAuth(id) ? "subscription" : "key";
 
-        const entryOf = (id: string, name: string) => {
+        const entryOf = (id: string, name: string, configured: boolean) => {
             const kind = kindOf(id);
+            const refreshable =
+                configured &&
+                canRefreshUsage(id, kind) &&
+                (!KEY_INSPECTED_USAGE_PROVIDERS.has(id) || this.#usageKeyEligible.get(id) === true);
 
             return {
                 id,
                 name,
                 kind,
-                ...(canRefreshUsage(id, kind) ? { refreshable: true as const } : {}),
+                ...(refreshable ? { refreshable: true as const } : {}),
             };
         };
 
         for (const provider of this.providers.list(true)) {
             if (provider.configured) {
-                known.set(provider.id, entryOf(provider.id, provider.name));
+                known.set(provider.id, entryOf(provider.id, provider.name, true));
             }
         }
 
         // A provider that answered but is not listed as signed in (a key in the environment) still has numbers.
         for (const id of this.usage.seen()) {
             if (!known.has(id)) {
-                known.set(id, entryOf(id, this.models.getProvider(id)?.name ?? id));
+                known.set(
+                    id,
+                    entryOf(
+                        id,
+                        this.models.getProvider(id)?.name ?? id,
+                        this.models.hasConfiguredAuth(id),
+                    ),
+                );
             }
         }
 
@@ -2935,8 +2992,10 @@ export class PocketApp {
         return user.role === "owner" ? this.usageSnapshot() : undefined;
     }
 
-    /** Fetch fresh usage on demand for configured subscription providers (or one named provider), subject to cooldown. */
+    /** Fetch fresh usage on demand for configured refreshable providers (or one named provider), subject to cooldown. */
     async refreshUsage(providerId?: string, signal?: AbortSignal): Promise<UsageRefreshResult> {
+        await this.syncUsageEligibility();
+
         const refreshable = this.usageSnapshot()
             .providers.filter((provider) => provider.refreshable === true)
             .map((provider) => provider.id);

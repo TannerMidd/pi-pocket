@@ -38,8 +38,10 @@ export function tightestWindow(provider, now, modelId) {
     }
 
     return (
-        pool.reduce((best, window) => (left(window) < left(best) ? window : best), undefined) ??
-        null
+        pool.reduce(
+            (best, window) => (best === undefined || left(window) < left(best) ? window : best),
+            undefined,
+        ) ?? null
     );
 }
 
@@ -195,6 +197,15 @@ export function summary(view, now) {
         return {
             text: `${window.tag === "" ? "" : `${window.tag} `}${percent(window)} used`,
             aria: `${provider.name} usage: ${view.state === "low" ? "low, " : ""}${percent(window)} used in the ${window.label.toLowerCase()}${reset}.`,
+        };
+    }
+
+    if ((view.state === "low" || view.state === "ok") && window?.detail !== undefined) {
+        const short = window.detail.split(" · ")[0];
+
+        return {
+            text: short,
+            aria: `${provider.name} usage: ${window.label.toLowerCase()}, ${window.detail}.`,
         };
     }
 

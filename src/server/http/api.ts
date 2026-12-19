@@ -857,6 +857,7 @@ export function createApi(options: HttpOptions, auth: Auth) {
         // Usage left of each provider: for whoever may open the Providers sheet, the owner.
         if (first === "usage" && second === undefined && method === "GET") {
             requireOwner(user);
+            await app.syncUsageEligibility();
 
             return json(response, 200, app.usageSnapshot());
         }
