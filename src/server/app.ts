@@ -794,7 +794,11 @@ export class PocketApp {
         this.usageRefresher = new UsageRefresher({
             store: this.usage,
             getToken: async (providerId, signal) => {
-                if (!this.models.isUsingOAuth(providerId)) {
+                const kind: UsageProvider["kind"] = this.models.isUsingOAuth(providerId)
+                    ? "subscription"
+                    : "key";
+
+                if (!canRefreshUsage(providerId, kind)) {
                     return undefined;
                 }
 

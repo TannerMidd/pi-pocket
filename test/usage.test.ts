@@ -18,6 +18,7 @@ import {
     extractJwtAccountId,
     parseAnthropicUsage,
     parseCodexUsage,
+    parseOpenCodeGoUsage,
     parseUsage,
     UsageRefresher,
     UsageStore,
@@ -859,8 +860,373 @@ test("on-demand subscription parsers read Anthropic and Codex usage JSON bodies"
     assert.equal(canRefreshUsage("anthropic", "subscription"), true);
     assert.equal(canRefreshUsage("anthropic", "key"), false);
     assert.equal(canRefreshUsage("openai-codex", "subscription"), true);
+    assert.equal(canRefreshUsage("openai-codex", "key"), false);
+    assert.equal(canRefreshUsage("opencode-go", "key"), true);
+    assert.equal(canRefreshUsage("opencode-go", "subscription"), true);
     assert.equal(canRefreshUsage("openai", "subscription"), false);
+    assert.equal(canRefreshUsage("openai", "key"), false);
     assert.equal(canRefreshUsage("faux", "subscription"), false);
+});
+
+test("parseOpenCodeGoUsage parses rolling, weekly, and monthly windows and rejects bad shapes", () => {
+    const reset5h = new Date(AT + 3 * 3_600_000).toISOString();
+    const reset7d = new Date(AT + 4 * 86_400_000).toISOString();
+    const reset30d = new Date(AT + 18 * 86_400_000).toISOString();
+    const windows = parseOpenCodeGoUsage({
+        usage: {
+            rolling: { percent: 24.6, resetsAt: reset5h, status: "ok" },
+            weekly: { percent: 99.6, resetsAt: reset7d, status: "ok" },
+            monthly: { percent: 120, resetsAt: reset30d, status: "exceeded" },
+        },
+    });
+
+    assert.deepEqual(
+        windows.map((each) => [each.id, each.tag, each.label, each.left, each.tiny, each.state]),
+        [
+            ["5h", "5h", "5-hour window", 75, undefined, "ok"],
+            ["7d", "7d", "Weekly window", 0, true, "low"],
+            ["30d", "30d", "Monthly window", 0, undefined, "limited"],
+        ],
+    );
+    assert.equal(windows[0]?.resetAt, AT + 3 * 3_600_000);
+    assert.equal(windows[1]?.resetAt, AT + 4 * 86_400_000);
+    assert.equal(windows[2]?.resetAt, AT + 18 * 86_400_000);
+
+    // Status "exceeded" marks the window limited even under 100% used, or with no percent.
+    const partial = parseOpenCodeGoUsage({
+        usage: {
+            rolling: { percent: 88, resetsAt: Math.floor((AT + 600_000) / 1000), status: "ok" },
+            weekly: null,
+            monthly: { status: "exceeded", resetsAt: reset30d },
+        },
+    });
+
+    assert.deepEqual(
+        partial.map((each) => [each.id, each.left, each.state]),
+        [
+            ["5h", 12, "low"],
+            ["30d", 0, "limited"],
+        ],
+    );
+    assert.equal(partial[0]?.resetAt, AT + 600_000);
+
+    // Missing windows, negative/non-numeric percents, and unknown/empty shapes return [].
+    assert.deepEqual(parseOpenCodeGoUsage(null), []);
+    assert.deepEqual(parseOpenCodeGoUsage([]), []);
+    assert.deepEqual(parseOpenCodeGoUsage({}), []);
+    assert.deepEqual(parseOpenCodeGoUsage({ usage: null }), []);
+    assert.deepEqual(parseOpenCodeGoUsage({ usage: {} }), []);
+    assert.deepEqual(
+        parseOpenCodeGoUsage({
+            usage: {
+                rolling: { percent: -1, status: "ok" },
+                weekly: { percent: "50", status: "ok" },
+                monthly: { percent: Number.NaN, status: "ok" },
+            },
+        }),
+        [],
+    );
+});
+
+test("UsageRefresher fetches OpenCode Go, handles 401/404/bad body, and honors 429 cooldown", async () => {
+    let now = AT;
+    const store = new UsageStore({ now: () => now, changed: () => {} });
+    const seen: {
+        url: string;
+        auth: string | null;
+        beta: string | null;
+        acct: string | null;
+        redirect: RequestRedirect | undefined;
+    }[] = [];
+    let mode: "ok" | "bad" | "401" | "404" | "429" = "ok";
+
+    const fakeFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+        const headers = new Headers(init?.headers);
+
+        seen.push({
+            url: String(input),
+            auth: headers.get("authorization"),
+            beta: headers.get("anthropic-beta"),
+            acct: headers.get("chatgpt-account-id"),
+            redirect: init?.redirect,
+        });
+
+        if (mode === "401") {
+            return new Response("unauthorized", { status: 401 });
+        }
+
+        if (mode === "404") {
+            return new Response("not found", { status: 404 });
+        }
+
+        if (mode === "429") {
+            return new Response("slow down", { status: 429, headers: { "retry-after": "150" } });
+        }
+
+        if (mode === "bad") {
+            return Response.json({ unexpected: true });
+        }
+
+        return Response.json({
+            usage: {
+                rolling: {
+                    percent: 15,
+                    resetsAt: new Date(now + 3_600_000).toISOString(),
+                    status: "ok",
+                },
+                weekly: {
+                    percent: 40,
+                    resetsAt: new Date(now + 86_400_000).toISOString(),
+                    status: "ok",
+                },
+                monthly: {
+                    percent: 90,
+                    resetsAt: new Date(now + 10 * 86_400_000).toISOString(),
+                    status: "ok",
+                },
+            },
+        });
+    }) as typeof fetch;
+
+    const refresher = new UsageRefresher({
+        store,
+        getToken: async (id) => (id === "opencode-go" ? "ocgo-key-1" : undefined),
+        fetch: fakeFetch,
+        now: () => now,
+        cooldownMs: 60_000,
+    });
+
+    // A silent model response before refresh must not lock a refreshable provider into "not-reported".
+    store.record("opencode-go", facts({}, 200), now);
+    assert.equal(
+        store.view({ id: "opencode-go", name: "OpenCode Go", kind: "key", refreshable: true })
+            .status,
+        "no-data",
+    );
+
+    const ok = await refresher.refresh(["opencode-go"]);
+
+    assert.deepEqual(ok.refreshed, ["opencode-go"]);
+    assert.deepEqual(ok.failed, []);
+    assert.equal(seen.length, 1);
+    assert.equal(seen[0]?.url, "https://opencode.ai/zen/go/v1/usage");
+    assert.equal(seen[0]?.auth, "Bearer ocgo-key-1");
+    assert.equal(seen[0]?.beta, null);
+    assert.equal(seen[0]?.acct, null);
+    assert.equal(seen[0]?.redirect, "error");
+
+    const view = store.view({
+        id: "opencode-go",
+        name: "OpenCode Go",
+        kind: "key",
+        refreshable: true,
+    });
+
+    assert.equal(view.status, "reported");
+    assert.deepEqual(
+        view.windows.map((each) => [each.id, each.left, each.state]),
+        [
+            ["5h", 85, "ok"],
+            ["7d", 60, "ok"],
+            ["30d", 10, "low"],
+        ],
+    );
+
+    // Bad body, 401, and 404 each fail cleanly.
+    for (const next of ["bad", "401", "404"] as const) {
+        refresher.forget("opencode-go");
+        mode = next;
+        const result = await refresher.refresh(["opencode-go"]);
+
+        assert.deepEqual(result.refreshed, []);
+        assert.deepEqual(result.failed, ["opencode-go"]);
+    }
+
+    // 429 honors Retry-After cooldown.
+    refresher.forget("opencode-go");
+    mode = "429";
+    const limited = await refresher.refresh(["opencode-go"]);
+
+    assert.deepEqual(limited.failed, ["opencode-go"]);
+    const callsBefore = seen.length;
+
+    now += 50_000;
+    const cooled = await refresher.refresh(["opencode-go"]);
+
+    assert.equal(seen.length, callsBefore);
+    assert.equal(cooled.cooldownMs, 100_000);
+});
+
+test("PocketApp snapshot, getToken, and POST /api/usage/refresh support OpenCode Go API key while keeping OAuth gate for others", async (t) => {
+    const dir = mkdtempSync(join(tmpdir(), "pi-pocket-ocgo-"));
+    const dataDir = join(dir, "data");
+    const homeDir = join(dir, "home");
+    const workDir = join(dir, "work");
+    const calls: { url: string; auth: string | null }[] = [];
+
+    const { mkdirSync } = await import("node:fs");
+    const { createServer } = await import("node:http");
+    const { PocketApp } = await import("../src/server/app.ts");
+    const { createHandler } = await import("../src/server/http.ts");
+
+    mkdirSync(dataDir, { recursive: true });
+    mkdirSync(homeDir, { recursive: true });
+    mkdirSync(workDir, { recursive: true });
+
+    const testApp = await PocketApp.open({
+        dataDir,
+        defaultCwd: workDir,
+        home: homeDir,
+        supervised: false,
+        log: () => {},
+        usageFetch: (async (input: string | URL | Request, init?: RequestInit) => {
+            calls.push({
+                url: String(input),
+                auth: new Headers(init?.headers).get("authorization"),
+            });
+
+            return Response.json({
+                usage: {
+                    rolling: {
+                        percent: 30,
+                        resetsAt: new Date(Date.now() + 3_600_000).toISOString(),
+                        status: "ok",
+                    },
+                    weekly: {
+                        percent: 50,
+                        resetsAt: new Date(Date.now() + 86_400_000).toISOString(),
+                        status: "ok",
+                    },
+                },
+            });
+        }) as typeof fetch,
+    });
+
+    const server = createServer(
+        createHandler({ app: testApp, listen: { host: "127.0.0.1", port: 0 }, restart: () => {} }),
+    );
+
+    try {
+        // Configure both opencode-go and anthropic as API-key providers (not OAuth).
+        t.mock.method(testApp.providers, "list", () => [
+            {
+                id: "opencode-go",
+                name: "OpenCode Go",
+                configured: true,
+                source: "stored",
+                label: null,
+                apiKey: true,
+                oauth: null,
+                models: 1,
+                classifiers: 0,
+            },
+            {
+                id: "anthropic",
+                name: "Anthropic",
+                configured: true,
+                source: "stored",
+                label: null,
+                apiKey: true,
+                oauth: null,
+                models: 1,
+                classifiers: 0,
+            },
+        ]);
+        t.mock.method(testApp.models, "isUsingOAuth", () => false);
+        t.mock.method(testApp.models, "getAuth", async (providerId: string) =>
+            providerId === "opencode-go"
+                ? ({ auth: { apiKey: "ocgo-secret-key" } } as never)
+                : providerId === "anthropic"
+                  ? ({ auth: { apiKey: "sk-ant-api-key" } } as never)
+                  : undefined,
+        );
+
+        const snap = testApp.usageSnapshot();
+        const ocgo = snap.providers.find((each) => each.id === "opencode-go");
+        const ant = snap.providers.find((each) => each.id === "anthropic");
+
+        assert.equal(ocgo?.kind, "key");
+        assert.equal(ocgo?.refreshable, true);
+        assert.equal(ant?.kind, "key");
+        assert.equal(ant?.refreshable, undefined);
+
+        // Even if UsageRefresher.refresh is invoked directly for an API-key Anthropic account,
+        // app.ts's getToken refuses it (OAuth-only gate preserved).
+        const directAnt = await testApp.usageRefresher.refresh(["anthropic"]);
+
+        assert.deepEqual(directAnt.refreshed, []);
+        assert.deepEqual(directAnt.failed, ["anthropic"]);
+        assert.equal(calls.length, 0);
+
+        await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+        const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+        const postRefresh = (payload: Record<string, unknown>, token = testApp.config.ownerToken) =>
+            fetch(`${base}/api/usage/refresh`, {
+                method: "POST",
+                headers: {
+                    authorization: `Bearer ${token}`,
+                    "content-type": "application/json",
+                    "x-pocket": "1",
+                },
+                body: JSON.stringify(payload),
+            });
+        const response = await postRefresh({});
+
+        assert.equal(response.status, 200);
+        const body = (await response.json()) as {
+            refreshed: string[];
+            failed: string[];
+            providers: {
+                id: string;
+                status: string;
+                refreshable?: true;
+                windows: { id: string; left?: number }[];
+            }[];
+        };
+
+        assert.deepEqual(body.refreshed, ["opencode-go"]);
+        assert.deepEqual(body.failed, []);
+        assert.deepEqual(calls, [
+            { url: "https://opencode.ai/zen/go/v1/usage", auth: "Bearer ocgo-secret-key" },
+        ]);
+
+        const refreshedOcgo = body.providers.find((each) => each.id === "opencode-go");
+
+        assert.equal(refreshedOcgo?.status, "reported");
+        assert.equal(refreshedOcgo?.refreshable, true);
+        assert.deepEqual(
+            refreshedOcgo?.windows.map((each) => [each.id, each.left]),
+            [
+                ["5h", 70],
+                ["7d", 50],
+            ],
+        );
+
+        // Explicit provider refresh works for opencode-go (after forget) and ignores key-only anthropic.
+        testApp.usageRefresher.forget("opencode-go");
+        const targetedAnt = (await (await postRefresh({ provider: "anthropic" })).json()) as {
+            refreshed: string[];
+            failed: string[];
+        };
+
+        assert.deepEqual(targetedAnt.refreshed, []);
+        assert.deepEqual(targetedAnt.failed, []);
+        assert.equal(calls.length, 1);
+
+        const targetedOcgo = (await (await postRefresh({ provider: "opencode-go" })).json()) as {
+            refreshed: string[];
+            failed: string[];
+        };
+
+        assert.deepEqual(targetedOcgo.refreshed, ["opencode-go"]);
+        assert.deepEqual(targetedOcgo.failed, []);
+        assert.equal(calls.length, 2);
+    } finally {
+        server.closeAllConnections();
+        server.close();
+        await testApp.close();
+        rmSync(dir, { recursive: true, force: true });
+    }
 });
 
 test("UsageRefresher fetches on demand, deduplicates concurrent calls, enforces cooldown, and honors 429", async () => {

@@ -26,11 +26,14 @@ const USAGE_REFRESH_TIMEOUT_MS = 10_000;
 const MAX_USAGE_BODY_BYTES = 64 * 1024;
 
 /**
- * Subscription providers with read-only usage endpoints that can be checked on demand.
+ * Providers with read-only usage endpoints that can be checked on demand.
  * Note: `"openai"` (Sign in with ChatGPT) issues tokens scoped strictly to `https://api.openai.com/v1`,
  * which ChatGPT's `/backend-api/wham/usage` rejects; its usage comes from response headers and persists across restarts.
  */
-const REFRESHABLE_SUBSCRIPTIONS = new Set(["anthropic", "openai-codex"]);
+const REFRESHABLE_SUBSCRIPTIONS = new Set(["anthropic", "openai-codex", "opencode-go"]);
+
+/** Providers whose read-only usage endpoint authenticates with an API key rather than OAuth. */
+const KEY_REFRESHABLE_PROVIDERS = new Set(["opencode-go"]);
 
 /** Anthropic OAuth usage endpoint and client headers matching pi-ai's OAuth transport. */
 const ANTHROPIC_USAGE_URL = "https://api.anthropic.com/api/oauth/usage";
@@ -41,9 +44,16 @@ const ANTHROPIC_USER_AGENT = "claude-cli/2.1.322";
 const CODEX_USAGE_URL = "https://chatgpt.com/backend-api/wham/usage";
 const CODEX_JWT_CLAIM = "https://api.openai.com/auth";
 
-/** Whether a provider's subscription usage can be fetched on demand without making a model call. */
+/** OpenCode Go usage endpoint (authenticates with the provider's API key). */
+const OPENCODE_GO_USAGE_URL = "https://opencode.ai/zen/go/v1/usage";
+
+/** Whether a provider's usage can be fetched on demand without making a model call. */
 export function canRefreshUsage(providerId: string, kind: UsageProvider["kind"]): boolean {
-    return kind === "subscription" && REFRESHABLE_SUBSCRIPTIONS.has(providerId);
+    if (!REFRESHABLE_SUBSCRIPTIONS.has(providerId)) {
+        return false;
+    }
+
+    return kind === "subscription" || KEY_REFRESHABLE_PROVIDERS.has(providerId);
 }
 
 export type WindowState = "ok" | "low" | "limited";
@@ -71,7 +81,7 @@ export type UsageWindow = {
 /** The headers `limits.ts` keeps (lower case), and the status of the response. */
 export type UsageFacts = { status: number; headers: Record<string, string> };
 
-const LIMITED_STATUS = /^(rejected|limited|exhausted|blocked|denied)$/i;
+const LIMITED_STATUS = /^(rejected|limited|exhausted|exceeded|blocked|denied)$/i;
 
 /** A time as epoch milliseconds: epoch seconds or milliseconds, or an RFC 3339 date. Undefined when it is neither. */
 function timeOf(value: string | undefined): number | undefined {
@@ -594,6 +604,69 @@ export function parseCodexUsage(body: unknown, at: number): UsageWindow[] {
     });
 }
 
+/** Parse OpenCode Go's `GET /zen/go/v1/usage` JSON body into usage windows (`percent` is 0–100% used). */
+export function parseOpenCodeGoUsage(body: unknown): UsageWindow[] {
+    if (typeof body !== "object" || body === null || Array.isArray(body)) {
+        return [];
+    }
+
+    const usage = (body as Record<string, unknown>).usage;
+
+    if (typeof usage !== "object" || usage === null || Array.isArray(usage)) {
+        return [];
+    }
+
+    const record = usage as Record<string, unknown>;
+    const specs: readonly { key: string; id: string; tag: string; label: string }[] = [
+        { key: "rolling", id: "5h", tag: "5h", label: "5-hour window" },
+        { key: "weekly", id: "7d", tag: "7d", label: "Weekly window" },
+        { key: "monthly", id: "30d", tag: "30d", label: "Monthly window" },
+    ];
+    const windows: UsageWindow[] = [];
+
+    for (const spec of specs) {
+        const entry = record[spec.key];
+
+        if (typeof entry !== "object" || entry === null || Array.isArray(entry)) {
+            continue;
+        }
+
+        const obj = entry as Record<string, unknown>;
+        const rawUsed = obj.percent;
+        const used =
+            typeof rawUsed === "number" && Number.isFinite(rawUsed) && rawUsed >= 0
+                ? rawUsed
+                : undefined;
+        const status = typeof obj.status === "string" ? obj.status.trim() : "";
+        const blocked = LIMITED_STATUS.test(status);
+
+        if (used === undefined && !blocked) {
+            continue;
+        }
+
+        const resetsAt = obj.resetsAt;
+        const resetAt =
+            typeof resetsAt === "string"
+                ? timeOf(resetsAt)
+                : typeof resetsAt === "number" && Number.isFinite(resetsAt) && resetsAt > 0
+                  ? timeOf(String(resetsAt))
+                  : undefined;
+        const raw = used === undefined ? undefined : 100 - Math.min(100, used);
+        const exhausted = blocked || (used !== undefined && used >= 100);
+
+        windows.push({
+            id: spec.id,
+            tag: spec.tag,
+            label: spec.label,
+            ...(raw === undefined ? { left: 0 } : {}),
+            ...measure(raw, exhausted),
+            ...(resetAt === undefined ? {} : { resetAt }),
+        });
+    }
+
+    return windows;
+}
+
 /** Extract `chatgpt_account_id` from an OpenAI OAuth JWT payload without logging or throwing. */
 export function extractJwtAccountId(token: string): string | undefined {
     const parts = token.split(".");
@@ -800,28 +873,39 @@ export class UsageRefresher {
                 return { status: "failed" };
             }
 
-            const isAnthropic = providerId === "anthropic";
-            const url = isAnthropic ? ANTHROPIC_USAGE_URL : CODEX_USAGE_URL;
-            const headers: Record<string, string> = isAnthropic
-                ? {
-                      Authorization: `Bearer ${token}`,
-                      "anthropic-beta": ANTHROPIC_OAUTH_BETA,
-                      Accept: "application/json",
-                      "User-Agent": ANTHROPIC_USER_AGENT,
-                      "x-app": "cli",
-                  }
-                : {
-                      Authorization: `Bearer ${token}`,
-                      Accept: "application/json",
-                      originator: "pi",
-                  };
+            let url: string;
+            let headers: Record<string, string>;
 
-            if (!isAnthropic) {
+            if (providerId === "anthropic") {
+                url = ANTHROPIC_USAGE_URL;
+                headers = {
+                    Authorization: `Bearer ${token}`,
+                    "anthropic-beta": ANTHROPIC_OAUTH_BETA,
+                    Accept: "application/json",
+                    "User-Agent": ANTHROPIC_USER_AGENT,
+                    "x-app": "cli",
+                };
+            } else if (providerId === "openai-codex") {
+                url = CODEX_USAGE_URL;
+                headers = {
+                    Authorization: `Bearer ${token}`,
+                    Accept: "application/json",
+                    originator: "pi",
+                };
+
                 const accountId = extractJwtAccountId(token);
 
                 if (accountId !== undefined) {
                     headers["chatgpt-account-id"] = accountId;
                 }
+            } else if (providerId === "opencode-go") {
+                url = OPENCODE_GO_USAGE_URL;
+                headers = {
+                    Authorization: `Bearer ${token}`,
+                    Accept: "application/json",
+                };
+            } else {
+                return { status: "failed" };
             }
 
             const response = await this.#fetch(url, {
@@ -865,9 +949,12 @@ export class UsageRefresher {
                 try {
                     const parsed: unknown = JSON.parse(text);
 
-                    windows = isAnthropic
-                        ? parseAnthropicUsage(parsed)
-                        : parseCodexUsage(parsed, at);
+                    windows =
+                        providerId === "anthropic"
+                            ? parseAnthropicUsage(parsed)
+                            : providerId === "openai-codex"
+                              ? parseCodexUsage(parsed, at)
+                              : parseOpenCodeGoUsage(parsed);
                 } catch {
                     windows = [];
                 }
@@ -964,7 +1051,12 @@ export class UsageStore {
 
         return {
             ...provider,
-            status: entry === undefined ? "no-data" : entry.silent ? "not-reported" : "reported",
+            status:
+                entry === undefined || (entry.silent && provider.refreshable === true)
+                    ? "no-data"
+                    : entry.silent
+                      ? "not-reported"
+                      : "reported",
             ...(entry === undefined || entry.silent ? {} : { asOf: entry.at }),
             windows: entry?.windows ?? [],
             ...(held === undefined ? {} : { held }),
