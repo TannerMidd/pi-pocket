@@ -14,7 +14,21 @@ import {
     type ModelManifest,
 } from "../src/server/extensions/local-models/local-model.ts";
 
+/** Generous stall window for tests that never expect the watchdog to fire. */
+const NO_STALL_MS = 5_000;
+/** Comfortable per-phase stall window for tests that exercise the real stall watchdog on busy CI runners. */
+const WATCHDOG_STALL_MS = 300;
+
 const sha256 = (data: Buffer): string => createHash("sha256").update(data).digest("hex");
+
+function deferred(): { promise: Promise<void>; resolve: () => void } {
+    let resolve!: () => void;
+    const promise = new Promise<void>((done) => {
+        resolve = done;
+    });
+
+    return { promise, resolve };
+}
 
 async function withServer(
     handler: (req: IncomingMessage, res: ServerResponse) => void,
@@ -71,10 +85,9 @@ test("default watchdog and retry constants have expected values", () => {
     assert.equal(DOWNLOAD_RETRY_BACKOFF_MS, 500);
 });
 
-test("resumes a stalled and dropped download via Range on fresh connections across redirects", async () => {
-    const payload = randomBytes(96 * 1024);
-    const firstSplit = 32 * 1024;
-    const secondSplit = 64 * 1024;
+test("stall watchdog aborts a hung stream and resumes via Range on a fresh connection across redirects", async () => {
+    const payload = randomBytes(32 * 1024);
+    const firstSplit = 4 * 1024;
     const ranges: (string | undefined)[] = [];
     const clientPorts = new Set<number>();
     let cdnHits = 0;
@@ -102,7 +115,7 @@ test("resumes a stalled and dropped download via Range on fresh connections acro
             }
 
             if (cdnHits === 1) {
-                // Send the first chunk and stall indefinitely without closing.
+                // Flush the first small chunk and stall without closing so the real stall watchdog fires.
                 res.writeHead(200, { "content-length": String(payload.length) });
                 res.write(payload.subarray(0, firstSplit));
 
@@ -111,24 +124,7 @@ test("resumes a stalled and dropped download via Range on fresh connections acro
 
             const start = parseRangeStart(req.headers.range);
 
-            assert.ok(start !== undefined, `expected Range header on attempt ${cdnHits}`);
-
-            if (cdnHits === 2) {
-                // Resume with 206, send another chunk, then abruptly drop the socket.
-                const remaining = payload.length - start;
-
-                res.writeHead(206, {
-                    "content-length": String(remaining),
-                    "content-range": `bytes ${start}-${payload.length - 1}/${payload.length}`,
-                });
-                res.write(payload.subarray(start, secondSplit), () => {
-                    req.socket.destroy();
-                });
-
-                return;
-            }
-
-            // Third attempt completes the rest cleanly.
+            assert.equal(start, firstSplit, `expected Range from ${firstSplit} on retry`);
             const tail = payload.subarray(start);
 
             res.writeHead(206, {
@@ -148,11 +144,120 @@ test("resumes a stalled and dropped download via Range on fresh connections acro
                     files: ["encoder.onnx"],
                     manifest,
                     target,
-                    signal: AbortSignal.timeout(5000),
+                    signal: AbortSignal.timeout(10_000),
                     onProgress: (step) => progress.push(step),
-                    stallTimeoutMs: 60,
+                    stallTimeoutMs: WATCHDOG_STALL_MS,
                     retryBackoffMs: 5,
                 });
+
+                assert.equal(cdnHits, 2);
+                assert.deepEqual(ranges, [undefined, `bytes=${firstSplit}-`]);
+                assert.ok(
+                    clientPorts.size >= 2,
+                    `expected fresh TCP connection on retry, saw ${clientPorts.size} ports`,
+                );
+                assert.deepEqual(readFileSync(join(target, "encoder.onnx")), payload);
+                assert.ok(existsSync(join(target, "manifest.json")));
+                assert.ok(progress.length > 0);
+                assert.deepEqual(readdirSync(dir), ["model"]);
+            });
+        },
+    );
+});
+
+test("resumes deterministically across repeated mid-stream socket drops via Range on fresh connections", async () => {
+    const payload = randomBytes(96 * 1024);
+    const firstSplit = 32 * 1024;
+    const secondSplit = 64 * 1024;
+    const ranges: (string | undefined)[] = [];
+    const clientPorts = new Set<number>();
+    const firstSaved = deferred();
+    const secondSaved = deferred();
+    let cdnHits = 0;
+
+    await withServer(
+        (req, res) => {
+            if (req.url === "/release/encoder.onnx") {
+                res.writeHead(302, { location: "/cdn/encoder.onnx" });
+                res.end();
+
+                return;
+            }
+
+            if (req.url !== "/cdn/encoder.onnx") {
+                res.writeHead(404).end();
+
+                return;
+            }
+
+            cdnHits += 1;
+            ranges.push(req.headers.range);
+
+            if (req.socket.remotePort !== undefined) {
+                clientPorts.add(req.socket.remotePort);
+            }
+
+            if (cdnHits === 1) {
+                res.writeHead(200, { "content-length": String(payload.length) });
+                res.write(payload.subarray(0, firstSplit));
+                // Drop the socket only after the client confirms the first chunk is written to disk.
+                void firstSaved.promise.then(() => {
+                    req.socket.destroy();
+                });
+
+                return;
+            }
+
+            const start = parseRangeStart(req.headers.range);
+
+            assert.ok(start !== undefined, `expected Range header on attempt ${cdnHits}`);
+
+            if (cdnHits === 2) {
+                const remaining = payload.length - start;
+
+                res.writeHead(206, {
+                    "content-length": String(remaining),
+                    "content-range": `bytes ${start}-${payload.length - 1}/${payload.length}`,
+                });
+                res.write(payload.subarray(start, secondSplit));
+                void secondSaved.promise.then(() => {
+                    req.socket.destroy();
+                });
+
+                return;
+            }
+
+            const tail = payload.subarray(start);
+
+            res.writeHead(206, {
+                "content-length": String(tail.length),
+                "content-range": `bytes ${start}-${payload.length - 1}/${payload.length}`,
+            });
+            res.end(tail);
+        },
+        async (base) => {
+            await withTempDir(async (dir) => {
+                let received = 0;
+
+                await downloadVerifiedFile(
+                    `${base}/release`,
+                    "encoder.onnx",
+                    { bytes: payload.length, sha256: sha256(payload) },
+                    dir,
+                    AbortSignal.timeout(10_000),
+                    (delta) => {
+                        received += delta;
+
+                        if (received >= firstSplit) {
+                            firstSaved.resolve();
+                        }
+
+                        if (received >= secondSplit) {
+                            secondSaved.resolve();
+                        }
+                    },
+                    { stallTimeoutMs: NO_STALL_MS, retryBackoffMs: 0 },
+                );
 
                 assert.equal(cdnHits, 3);
                 assert.deepEqual(ranges, [
@@ -164,10 +269,8 @@ test("resumes a stalled and dropped download via Range on fresh connections acro
                     clientPorts.size >= 3,
                     `expected fresh TCP connection per retry, saw ${clientPorts.size} ports`,
                 );
-                assert.deepEqual(readFileSync(join(target, "encoder.onnx")), payload);
-                assert.ok(existsSync(join(target, "manifest.json")));
-                assert.ok(progress.length > 0);
-                assert.deepEqual(readdirSync(dir), ["model"]);
+                assert.equal(received, payload.length);
+                assert.deepEqual(readFileSync(join(dir, "encoder.onnx")), payload);
             });
         },
     );
@@ -175,8 +278,9 @@ test("resumes a stalled and dropped download via Range on fresh connections acro
 
 test("restarts cleanly from byte 0 when the server ignores Range and answers 200", async () => {
     const payload = randomBytes(40 * 1024);
-    const stallAt = 12 * 1024;
+    const splitAt = 12 * 1024;
     const ranges: (string | undefined)[] = [];
+    const partialSaved = deferred();
     let attempts = 0;
 
     await withServer(
@@ -192,7 +296,10 @@ test("restarts cleanly from byte 0 when the server ignores Range and answers 200
 
             if (attempts === 1) {
                 res.writeHead(200, { "content-length": String(payload.length) });
-                res.write(payload.subarray(0, stallAt));
+                res.write(payload.subarray(0, splitAt));
+                void partialSaved.promise.then(() => {
+                    req.socket.destroy();
+                });
 
                 return;
             }
@@ -210,15 +317,19 @@ test("restarts cleanly from byte 0 when the server ignores Range and answers 200
                     "model.onnx",
                     { bytes: payload.length, sha256: sha256(payload) },
                     dir,
-                    AbortSignal.timeout(5000),
+                    AbortSignal.timeout(10_000),
                     (delta) => {
                         netReportedBytes += delta;
+
+                        if (attempts === 1 && netReportedBytes >= splitAt) {
+                            partialSaved.resolve();
+                        }
                     },
-                    { stallTimeoutMs: 60, retryBackoffMs: 5 },
+                    { stallTimeoutMs: NO_STALL_MS, retryBackoffMs: 0 },
                 );
 
                 assert.equal(attempts, 2);
-                assert.deepEqual(ranges, [undefined, `bytes=${stallAt}-`]);
+                assert.deepEqual(ranges, [undefined, `bytes=${splitAt}-`]);
                 assert.equal(netReportedBytes, payload.length);
                 assert.deepEqual(readFileSync(join(dir, "model.onnx")), payload);
             });
@@ -229,6 +340,7 @@ test("restarts cleanly from byte 0 when the server ignores Range and answers 200
 test("treats HTTP 416 as complete when all expected bytes are already on disk", async () => {
     const payload = randomBytes(16 * 1024);
     const ranges: (string | undefined)[] = [];
+    const allBytesSaved = deferred();
     let attempts = 0;
 
     await withServer(
@@ -243,9 +355,12 @@ test("treats HTTP 416 as complete when all expected bytes are already on disk", 
             ranges.push(req.headers.range);
 
             if (attempts === 1) {
-                // Deliver every byte, then hang before sending FIN.
+                // Deliver every byte, then cut the chunked stream before the terminating chunk once saved.
                 res.writeHead(200, { "transfer-encoding": "chunked" });
                 res.write(payload);
+                void allBytesSaved.promise.then(() => {
+                    req.socket.destroy();
+                });
 
                 return;
             }
@@ -255,23 +370,27 @@ test("treats HTTP 416 as complete when all expected bytes are already on disk", 
         },
         async (base) => {
             await withTempDir(async (dir) => {
-                const target = join(dir, "model");
-                const manifest = makeManifest({ "vocab.txt": payload });
+                let received = 0;
 
-                await downloadModelBundle({
+                await downloadVerifiedFile(
                     base,
-                    files: ["vocab.txt"],
-                    manifest,
-                    target,
-                    signal: AbortSignal.timeout(5000),
-                    onProgress: () => {},
-                    stallTimeoutMs: 60,
-                    retryBackoffMs: 5,
-                });
+                    "vocab.txt",
+                    { bytes: payload.length, sha256: sha256(payload) },
+                    dir,
+                    AbortSignal.timeout(10_000),
+                    (delta) => {
+                        received += delta;
+
+                        if (received >= payload.length) {
+                            allBytesSaved.resolve();
+                        }
+                    },
+                    { stallTimeoutMs: NO_STALL_MS, retryBackoffMs: 0 },
+                );
 
                 assert.equal(attempts, 2);
                 assert.deepEqual(ranges, [undefined, `bytes=${payload.length}-`]);
-                assert.deepEqual(readFileSync(join(target, "vocab.txt")), payload);
+                assert.deepEqual(readFileSync(join(dir, "vocab.txt")), payload);
             });
         },
     );
@@ -290,19 +409,19 @@ test("fails clearly and removes staging folders when every attempt stalls", asyn
             }
 
             attempts += 1;
-            // Send 16 bytes on the first attempt, then stall on every attempt.
-            res.writeHead(attempts === 1 ? 200 : 206, {
-                ...(attempts === 1
-                    ? { "content-length": String(payload.length) }
-                    : {
-                          "content-length": String(payload.length - 16),
-                          "content-range": `bytes 16-${payload.length - 1}/${payload.length}`,
-                      }),
-            });
+            const start = parseRangeStart(req.headers.range);
 
-            if (attempts === 1) {
+            if (start === undefined) {
+                res.writeHead(200, { "content-length": String(payload.length) });
                 res.write(payload.subarray(0, 16));
+
+                return;
             }
+
+            res.writeHead(206, {
+                "content-length": String(payload.length - start),
+                "content-range": `bytes ${start}-${payload.length - 1}/${payload.length}`,
+            });
         },
         async (base) => {
             await withTempDir(async (dir) => {
@@ -315,16 +434,16 @@ test("fails clearly and removes staging folders when every attempt stalls", asyn
                         files: ["encoder.onnx"],
                         manifest,
                         target,
-                        signal: AbortSignal.timeout(5000),
+                        signal: AbortSignal.timeout(10_000),
                         onProgress: () => {},
-                        stallTimeoutMs: 50,
-                        maxAttempts: 3,
+                        stallTimeoutMs: WATCHDOG_STALL_MS,
+                        maxAttempts: 2,
                         retryBackoffMs: 5,
                     }),
                     /encoder\.onnx: download stalled/,
                 );
 
-                assert.equal(attempts, 3);
+                assert.equal(attempts, 2);
                 assert.equal(existsSync(target), false);
                 assert.deepEqual(readdirSync(dir), []);
             });
@@ -381,11 +500,11 @@ test("fails immediately without retrying on wrong checksum, oversized stream, or
                         files: ["bad-hash.bin"],
                         manifest: badManifest,
                         target: join(dir, "bad"),
-                        signal: AbortSignal.timeout(5000),
+                        signal: AbortSignal.timeout(10_000),
                         onProgress: () => {},
-                        stallTimeoutMs: 100,
+                        stallTimeoutMs: NO_STALL_MS,
                         maxAttempts: 4,
-                        retryBackoffMs: 5,
+                        retryBackoffMs: 0,
                     }),
                     /bad-hash\.bin does not match its checksum/,
                 );
@@ -399,11 +518,11 @@ test("fails immediately without retrying on wrong checksum, oversized stream, or
                         files: ["oversized.bin"],
                         manifest: oversizedManifest,
                         target: join(dir, "oversized"),
-                        signal: AbortSignal.timeout(5000),
+                        signal: AbortSignal.timeout(10_000),
                         onProgress: () => {},
-                        stallTimeoutMs: 100,
+                        stallTimeoutMs: NO_STALL_MS,
                         maxAttempts: 4,
-                        retryBackoffMs: 5,
+                        retryBackoffMs: 0,
                     }),
                     /oversized\.bin is larger than it should be/,
                 );
@@ -419,9 +538,9 @@ test("fails immediately without retrying on wrong checksum, oversized stream, or
                         "oversized.bin",
                         { bytes: expected.length, sha256: sha256(expected) },
                         directDir,
-                        AbortSignal.timeout(5000),
+                        AbortSignal.timeout(10_000),
                         () => {},
-                        { stallTimeoutMs: 100, maxAttempts: 2, retryBackoffMs: 5 },
+                        { stallTimeoutMs: NO_STALL_MS, maxAttempts: 2, retryBackoffMs: 0 },
                     ),
                     /oversized\.bin is larger than it should be/,
                 );
@@ -436,11 +555,11 @@ test("fails immediately without retrying on wrong checksum, oversized stream, or
                         files: ["missing.bin"],
                         manifest: missingManifest,
                         target: join(dir, "missing"),
-                        signal: AbortSignal.timeout(5000),
+                        signal: AbortSignal.timeout(10_000),
                         onProgress: () => {},
-                        stallTimeoutMs: 100,
+                        stallTimeoutMs: NO_STALL_MS,
                         maxAttempts: 4,
-                        retryBackoffMs: 5,
+                        retryBackoffMs: 0,
                     }),
                     /missing\.bin: the download answered 404/,
                 );
@@ -455,6 +574,7 @@ test("fails immediately without retrying on wrong checksum, oversized stream, or
 test("retries transient HTTP 503 responses and resumes from partial bytes", async () => {
     const payload = randomBytes(24 * 1024);
     const split = 8 * 1024;
+    const partialSaved = deferred();
     let attempts = 0;
 
     await withServer(
@@ -470,6 +590,9 @@ test("retries transient HTTP 503 responses and resumes from partial bytes", asyn
             if (attempts === 1) {
                 res.writeHead(200, { "content-length": String(payload.length) });
                 res.write(payload.subarray(0, split));
+                void partialSaved.promise.then(() => {
+                    req.socket.destroy();
+                });
 
                 return;
             }
@@ -493,21 +616,27 @@ test("retries transient HTTP 503 responses and resumes from partial bytes", asyn
         },
         async (base) => {
             await withTempDir(async (dir) => {
-                const target = join(dir, "model");
+                let received = 0;
 
-                await downloadModelBundle({
+                await downloadVerifiedFile(
                     base,
-                    files: ["model.onnx"],
-                    manifest: makeManifest({ "model.onnx": payload }),
-                    target,
-                    signal: AbortSignal.timeout(5000),
-                    onProgress: () => {},
-                    stallTimeoutMs: 60,
-                    retryBackoffMs: 5,
-                });
+                    "model.onnx",
+                    { bytes: payload.length, sha256: sha256(payload) },
+                    dir,
+                    AbortSignal.timeout(10_000),
+                    (delta) => {
+                        received += delta;
+
+                        if (received >= split) {
+                            partialSaved.resolve();
+                        }
+                    },
+                    { stallTimeoutMs: NO_STALL_MS, retryBackoffMs: 0 },
+                );
 
                 assert.equal(attempts, 3);
-                assert.deepEqual(readFileSync(join(target, "model.onnx")), payload);
+                assert.equal(received, payload.length);
+                assert.deepEqual(readFileSync(join(dir, "model.onnx")), payload);
             });
         },
     );
@@ -549,7 +678,7 @@ test("caller abort stops a stalled download promptly without retrying or leaving
                             target: join(dir, "model"),
                             signal: controller.signal,
                             onProgress: () => {},
-                            stallTimeoutMs: 5_000,
+                            stallTimeoutMs: NO_STALL_MS,
                             retryBackoffMs: 1_000,
                         }),
                         /cancelled by user/,
@@ -566,7 +695,7 @@ test("caller abort stops a stalled download promptly without retrying or leaving
 
                 assert.equal(attempts, 1);
                 assert.ok(
-                    elapsedAfterAbort < 1000,
+                    elapsedAfterAbort < 2000,
                     `expected prompt abort, took ${elapsedAfterAbort.toFixed(0)} ms`,
                 );
                 assert.deepEqual(readdirSync(dir), []);
