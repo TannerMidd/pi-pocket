@@ -2,7 +2,7 @@
 
 Pi Pocket ships a stable release every Friday. Between two Fridays, the next release comes out as betas that people can choose to run.
 
-**Latest patch: [0.36.1](https://github.com/TannerMidd/pi-pocket/releases/tag/v0.36.1).** You can create a worktree even if Git takes too long to estimate its size. Pi Pocket still checks free space. The Worktrees dialog has shorter explanations.
+**Latest patch: [0.36.2](https://github.com/TannerMidd/pi-pocket/releases/tag/v0.36.2).** In Assistant mode, tap the big mic to start listening and tap again to send; holding it to talk still works. Reading a linked worker's answer that stopped at the output limit through its report reference now returns the rest instead of a 404. Hush gains a **Multilingual** dictation tier for 25 European languages, set up by the owner in Pocket Models (about 671 MB).
 
 **[0.36.0](https://github.com/TannerMidd/pi-pocket/releases/tag/v0.36.0) · Pocket workspace, Changes, and worktrees.** The Pocket theme puts your messages on the right and Pi's replies on the left, above a floating message box. The Sessions sidebar starts at 376 px instead of 432 px. You can interrupt a panel transition by opening another panel. In **Appearance → Motion**, **Auto** follows your system setting. Choose **Reduced** to limit motion in this browser.
 
