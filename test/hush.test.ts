@@ -618,8 +618,8 @@ test("the Accurate tier downloads beside Lite, and dictation then runs on Parake
             id: "multilingual",
             label: "Multilingual",
             engine: "Parakeet v3",
-            sizeMb: 667,
-            ramMb: 1400,
+            sizeMb: 671,
+            ramMb: 1900,
             installed: false,
         },
     );
@@ -752,7 +752,7 @@ test("the Multilingual tier downloads int8 Parakeet v3, builds its cache on firs
         assert.equal(ready.tier, "multilingual");
         assert.equal(ready.model, "parakeet-tdt-0.6b-v3-int8");
         assert.equal(ready.version, "1.0.0");
-        assert.equal(ready.sizeMb, 667);
+        assert.equal(ready.sizeMb, 671);
         assert.ok(fetched.includes("/multi/encoder-model.int8.onnx"));
         assert.ok(existsSync(join(multiDir, "encoder-model.int8.onnx")));
         assert.equal(readFileSync(join(multiDir, "vocab.txt"), "utf8"), FAKE_TDT_VOCAB);
@@ -784,7 +784,7 @@ test("the Multilingual tier downloads int8 Parakeet v3, builds its cache on firs
     }
 });
 
-test("Multilingual manifest pin accepts the pinned 636 MB un-preoptimized release and rejects tampering or tighter size bounds", async () => {
+test("Multilingual manifest pin accepts the pinned 652 MB un-preoptimized release and rejects tampering or tighter size bounds", async () => {
     const tier = TIERS.multilingual;
     const pinnedBody = `${JSON.stringify(
         {
@@ -799,12 +799,12 @@ test("Multilingual manifest pin accepts the pinned 636 MB un-preoptimized releas
             licence: "CC-BY-4.0",
             files: {
                 "encoder-model.int8.onnx": {
-                    bytes: 636386400,
-                    sha256: "e8d4ad9e39f32d3fa75d7b688bd125fb9e4e471f84ef633254d8407982c80642",
+                    bytes: 652183999,
+                    sha256: "6139d2fa7e1b086097b277c7149725edbab89cc7c7ae64b23c741be4055aff09",
                 },
                 "decoder_joint-model.int8.onnx": {
-                    bytes: 30045854,
-                    sha256: "f47653b884df8e3ff8fb8153140398c2e3cbc76ef90d1265e2051041e6822c2c",
+                    bytes: 18202004,
+                    sha256: "eea7483ee3d1a30375daedc8ed83e3960c91b098812127a0d99d1c8977667a70",
                 },
                 "vocab.txt": {
                     bytes: 93939,
@@ -832,7 +832,7 @@ test("Multilingual manifest pin accepts the pinned 636 MB un-preoptimized releas
     });
 
     assert.equal(parsed.version, "1.0.0");
-    assert.equal(parsed.files["encoder-model.int8.onnx"]?.bytes, 636386400);
+    assert.equal(parsed.files["encoder-model.int8.onnx"]?.bytes, 652183999);
     assert.equal((parsed as Record<string, unknown>).preoptimized, undefined);
     assert.deepEqual(good.asked, [manifestUrl]);
 
@@ -852,7 +852,7 @@ test("Multilingual manifest pin accepts the pinned 636 MB un-preoptimized releas
         /pinned checksum/,
     );
 
-    // Under the 512 MiB limit used by Lite/Accurate, the 636 MB INT8 encoder would be rejected.
+    // Under the 512 MiB limit used by Lite/Accurate, the 652 MB INT8 encoder would be rejected.
     await assert.rejects(
         readModelManifest(tier.url, signal, {
             feature: "Hush",

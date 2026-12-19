@@ -3,7 +3,7 @@
  * browser and streams to a local speech engine (ONNX Runtime with Silero VAD, on the CPU): the Lite tier runs Useful
  * Sensors' Moonshine Base int8 model (about 74 MB), the opt-in Accurate tier NVIDIA's Parakeet TDT 0.6B v2 at 4 bits
  * (about 344 MB, CC-BY-4.0), and the opt-in Multilingual tier NVIDIA's Parakeet TDT 0.6B v3 int8 for 25 European
- * languages (about 667 MB, CC-BY-4.0). Set up reuses Pulse Nano's local ONNX runtime when present (or installs
+ * languages (about 671 MB, CC-BY-4.0). Set up reuses Pulse Nano's local ONNX runtime when present (or installs
  * `onnxruntime-node`) and downloads the chosen tier's model from a TannerMidd/hush-models release, each file checked
  * against a pinned manifest of SHA-256 sums. Audio and words stay in memory, and after setup it uses no network.
  */
@@ -27,7 +27,7 @@ import {
 type TierId = "lite" | "accurate" | "multilingual";
 
 const MAX_FILE_BYTES = 512 * 1024 ** 2;
-/** Parakeet TDT 0.6B v3's INT8 encoder is 636 MB, so Multilingual allows single model files up to 1 GiB. */
+/** Parakeet TDT 0.6B v3's INT8 encoder is 652 MB, so Multilingual allows single model files up to 1 GiB. */
 const MAX_MULTILINGUAL_FILE_BYTES = 1024 ** 3;
 
 /**
@@ -93,7 +93,7 @@ export const TIERS = {
         pin: {
             version: "1.0.0",
             bytes: 821,
-            sha256: "01cb00991dbd6aa02635428e8da53862345edaaa19fbe6eb1ec1668022d26e03",
+            sha256: "c0d2eefda48aec147939a2bb4b268de0481ac7031849250e5c0781e025d20130",
         },
         files: [
             "encoder-model.int8.onnx",
@@ -102,9 +102,9 @@ export const TIERS = {
             "silero_vad.onnx",
         ],
         maxFileBytes: MAX_MULTILINGUAL_FILE_BYTES,
-        sizeMb: 667,
-        // Estimated at ~2x Accurate's figures (INT8 vs INT4 encoder, larger 8,193-piece vocabulary).
-        ramMb: 1400,
+        sizeMb: 671,
+        // Measured peak RSS ~1.88 GB while dictating on the onnx-asr-v0.13 INT8 export; setupMinutes is estimated.
+        ramMb: 1900,
         setupMinutes: 60,
         engine: "Parakeet v3",
         modelLabel: "Parakeet TDT 0.6B v3 model",

@@ -344,7 +344,7 @@ const ACCURATE_CREDITS =
     "Parakeet TDT 0.6B v2 by NVIDIA Corporation (CC-BY-4.0, huggingface.co/nvidia/parakeet-tdt-0.6b-v2; 4-bit quantized from istupakov/parakeet-tdt-0.6b-v2-onnx; NVIDIA does not endorse Pi Pocket) and Silero VAD (MIT) via ONNX Runtime (~344 MB, SHA-256 verified).";
 /** The Multilingual tier's credits: NVIDIA's v3 model, under CC-BY-4.0, which asks for this attribution. */
 const MULTILINGUAL_CREDITS =
-    "Parakeet TDT 0.6B v3 by NVIDIA Corporation (CC-BY-4.0, huggingface.co/nvidia/parakeet-tdt-0.6b-v3; INT8 ONNX export from huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx; NVIDIA does not endorse Pi Pocket) and Silero VAD (MIT) via ONNX Runtime (~667 MB, SHA-256 verified).";
+    "Parakeet TDT 0.6B v3 by NVIDIA Corporation (CC-BY-4.0, huggingface.co/nvidia/parakeet-tdt-0.6b-v3; INT8 ONNX export from huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx; NVIDIA does not endorse Pi Pocket) and Silero VAD (MIT) via ONNX Runtime (~671 MB, SHA-256 verified).";
 const TIER_CREDITS = {
     lite: SETUP_CREDITS,
     accurate: ACCURATE_CREDITS,
