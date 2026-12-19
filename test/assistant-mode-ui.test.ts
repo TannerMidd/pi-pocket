@@ -725,3 +725,189 @@ test(
         }
     },
 );
+
+test(
+    "trusted CDP pointer capture: release outside sends, drag past 72 px cancels, quick press-release latches",
+    real,
+    async () => {
+        const micBox = await inPage<{
+            cx: number;
+            cy: number;
+            right: number;
+        }>(`
+            await installFakeDictation();
+            const { openAssistant } = await import("/assistant-mode.js");
+            openAssistant();
+            const mic = await waitUntil(() => $(".assistant-hold"), "mic ready");
+            window.__captures = [];
+            window.__lastPointerId = null;
+            mic.addEventListener("pointerdown", (event) => {
+                window.__lastPointerId = event.pointerId;
+            });
+            mic.addEventListener("gotpointercapture", (event) => {
+                window.__captures.push({ pointerId: event.pointerId, held: mic.hasPointerCapture(event.pointerId) });
+            });
+            const rect = mic.getBoundingClientRect();
+            return {
+                cx: Math.round(rect.left + rect.width / 2),
+                cy: Math.round(rect.top + rect.height / 2),
+                right: Math.round(rect.right),
+            };
+        `);
+
+        // 52 px from center is outside the 72x72 button (radius 36 px) but within CANCEL_DRAG_PX (72 px).
+        const outsideInsideCancel = { x: micBox.cx + 52, y: micBox.cy };
+        // 110 px from center is well past CANCEL_DRAG_PX (72 px) and outside the button.
+        const outsidePastCancel = { x: micBox.cx + 110, y: micBox.cy };
+
+        assert.ok(outsideInsideCancel.x > micBox.right, "release point is outside the mic button");
+
+        try {
+            // 1. Hold-to-talk: press on mic, wait > 250 ms, release outside button box (<= 72 px) -> sends once.
+            await page.input([
+                { type: "mouse", action: "move", x: micBox.cx, y: micBox.cy },
+                { type: "mouse", action: "down", x: micBox.cx, y: micBox.cy, button: "left" },
+            ]);
+            await ready(`document.querySelector('.assistant-hold[data-listen-mode="hold"]')`);
+
+            const holdCaptured = await inPage<{
+                hasPendingCapture: boolean;
+                releasePointOutsideMic: boolean;
+            }>(`
+                const mic = $(".assistant-hold");
+                const hit = document.elementFromPoint(${outsideInsideCancel.x}, ${outsideInsideCancel.y});
+                return {
+                    hasPendingCapture: window.__lastPointerId !== null && mic.hasPointerCapture(window.__lastPointerId),
+                    releasePointOutsideMic: !mic.contains(hit),
+                };
+            `);
+
+            assert.equal(holdCaptured.hasPendingCapture, true);
+            assert.equal(holdCaptured.releasePointOutsideMic, true);
+
+            await page.evaluate(`window.__fakeDictation.current.say("trusted hold outside")`);
+            await new Promise((resolve) => setTimeout(resolve, 300));
+
+            await page.input([
+                {
+                    type: "mouse",
+                    action: "move",
+                    x: outsideInsideCancel.x,
+                    y: outsideInsideCancel.y,
+                    button: "left",
+                    pressed: true,
+                },
+            ]);
+            await ready(`document.querySelector('.assistant-hold[data-listen-mode="hold"]')`);
+
+            const activeCapture = await inPage<{ captureCount: number; held: boolean }>(`
+                return {
+                    captureCount: window.__captures.length,
+                    held: window.__captures.at(-1)?.held === true,
+                };
+            `);
+
+            assert.equal(activeCapture.captureCount, 1);
+            assert.equal(activeCapture.held, true);
+
+            await page.input([
+                {
+                    type: "mouse",
+                    action: "up",
+                    x: outsideInsideCancel.x,
+                    y: outsideInsideCancel.y,
+                    button: "left",
+                },
+            ]);
+            await ready(
+                `document.querySelector(".assistant-answer")?.textContent?.includes("reply: trusted hold outside")`,
+            );
+
+            // 2. Hold-to-talk drag-cancel: press on mic, move > 72 px away while held, release outside -> cancels without sending.
+            await page.input([
+                { type: "mouse", action: "move", x: micBox.cx, y: micBox.cy },
+                { type: "mouse", action: "down", x: micBox.cx, y: micBox.cy, button: "left" },
+            ]);
+            await ready(`document.querySelector('.assistant-hold[data-listen-mode="hold"]')`);
+            await page.evaluate(`window.__fakeDictation.current.say("trusted drag cancel")`);
+
+            await page.input([
+                {
+                    type: "mouse",
+                    action: "move",
+                    x: outsidePastCancel.x,
+                    y: outsidePastCancel.y,
+                    button: "left",
+                    pressed: true,
+                },
+                {
+                    type: "mouse",
+                    action: "up",
+                    x: outsidePastCancel.x,
+                    y: outsidePastCancel.y,
+                    button: "left",
+                },
+            ]);
+
+            const afterDrag = await inPage<{
+                phase: string;
+                captureCount: number;
+                aborts: number;
+                stops: number;
+            }>(`
+                const { getAssistantState } = await import("/assistant-state.js");
+                await waitUntil(() => getAssistantState().phase === "ready", "cancelled to ready");
+                return {
+                    phase: getAssistantState().phase,
+                    captureCount: window.__captures.length,
+                    aborts: window.__fakeDictation.aborts,
+                    stops: window.__fakeDictation.stops,
+                };
+            `);
+
+            assert.equal(afterDrag.phase, "ready");
+            assert.equal(afterDrag.captureCount, 2);
+            assert.equal(afterDrag.aborts, 1);
+            assert.equal(afterDrag.stops, 1);
+
+            // 3. Quick real mouse press + release (< 250 ms) latches listening; second real press-release sends once.
+            await page.input([
+                { type: "mouse", action: "move", x: micBox.cx, y: micBox.cy },
+                { type: "mouse", action: "down", x: micBox.cx, y: micBox.cy, button: "left" },
+            ]);
+            await new Promise((resolve) => setTimeout(resolve, 40));
+            await page.input([
+                { type: "mouse", action: "up", x: micBox.cx, y: micBox.cy, button: "left" },
+            ]);
+            await ready(`document.querySelector('.assistant-hold[data-listen-mode="tap"]')`);
+
+            await new Promise((resolve) => setTimeout(resolve, 300));
+            const stillLatched = await inPage<boolean>(`
+                const { getAssistantState } = await import("/assistant-state.js");
+                return getAssistantState().phase === "listening" && getAssistantState().holdSource === "tap";
+            `);
+
+            assert.equal(stillLatched, true);
+
+            await page.evaluate(`window.__fakeDictation.current.say("trusted quick tap")`);
+            await page.input([
+                { type: "mouse", action: "down", x: micBox.cx, y: micBox.cy, button: "left" },
+                { type: "mouse", action: "up", x: micBox.cx, y: micBox.cy, button: "left" },
+            ]);
+            await ready(
+                `document.querySelector(".assistant-answer")?.textContent?.includes("reply: trusted quick tap")`,
+            );
+
+            assert.deepEqual(asks, ["trusted hold outside", "trusted quick tap"]);
+        } finally {
+            await inPage(`
+                const { closeAssistant } = await import("/assistant-mode.js");
+                closeAssistant();
+                delete window.__captures;
+                delete window.__lastPointerId;
+                await uninstallFakeDictation();
+                return true;
+            `);
+        }
+    },
+);
