@@ -459,6 +459,17 @@ function trim(map: Map<string, { at: number }>, now: number): void {
 /** Entries that hold a message to Pi. */
 const INPUTS = new Set(["pi.user", UPLOAD_INPUT]);
 
+/**
+ * Whether `message` is a finished assistant answer that Pi Durable settles as an answer
+ * (normal completion or hitting the output limit).
+ */
+function isFinishedAnswer(message: Message): message is AssistantMessage {
+    return (
+        message.role === "assistant" &&
+        (message.stopReason === "stop" || message.stopReason === "length")
+    );
+}
+
 /** A run as its transcript shows it: its newest input, and its newest assistant message with how that ended. */
 type RunEntries = { input?: number; answer?: number; stopReason?: string };
 
@@ -2589,9 +2600,7 @@ export class LinkedSessions implements LinkedSessionsApi {
         let latestEntryId: number | undefined;
 
         for (let i = view.entries.length - 1; i >= 0; i--) {
-            const candidate = view.contributions[i]?.findLast(
-                (message) => message.role === "assistant" && message.stopReason === "stop",
-            ) as AssistantMessage | undefined;
+            const candidate = view.contributions[i]?.findLast(isFinishedAnswer);
 
             if (candidate !== undefined) {
                 latestAnswer = candidate;
@@ -2609,10 +2618,7 @@ export class LinkedSessions implements LinkedSessionsApi {
             const entry = pinnedPage?.items[0];
             const pinned =
                 entry !== undefined && Number(entry.conversationId) === Number(id)
-                    ? (entry.model?.findLast(
-                          (message) =>
-                              message.role === "assistant" && message.stopReason === "stop",
-                      ) as AssistantMessage | undefined)
+                    ? entry.model?.findLast(isFinishedAnswer)
                     : undefined;
 
             if (pinned === undefined) {
