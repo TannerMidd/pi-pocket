@@ -1,8 +1,9 @@
 /**
  * Hush: dictation recognised on this server, with no audio sent to anyone. The mic in the message box records in the
  * browser and streams to a local speech engine (ONNX Runtime with Silero VAD, on the CPU): the Lite tier runs Useful
- * Sensors' Moonshine Base int8 model (about 74 MB), and the opt-in Accurate tier NVIDIA's Parakeet TDT 0.6B v2 at 4
- * bits (about 344 MB, CC-BY-4.0). Set up reuses Pulse Nano's local ONNX runtime when present (or installs
+ * Sensors' Moonshine Base int8 model (about 74 MB), the opt-in Accurate tier NVIDIA's Parakeet TDT 0.6B v2 at 4 bits
+ * (about 344 MB, CC-BY-4.0), and the opt-in Multilingual tier NVIDIA's Parakeet TDT 0.6B v3 int8 for 25 European
+ * languages (about 667 MB, CC-BY-4.0). Set up reuses Pulse Nano's local ONNX runtime when present (or installs
  * `onnxruntime-node`) and downloads the chosen tier's model from a TannerMidd/hush-models release, each file checked
  * against a pinned manifest of SHA-256 sums. Audio and words stay in memory, and after setup it uses no network.
  */
@@ -23,16 +24,21 @@ import {
     readModelManifest,
 } from "./local-models/local-model.ts";
 
-type TierId = "lite" | "accurate";
+type TierId = "lite" | "accurate" | "multilingual";
+
+const MAX_FILE_BYTES = 512 * 1024 ** 2;
+/** Parakeet TDT 0.6B v3's INT8 encoder is 636 MB, so Multilingual allows single model files up to 1 GiB. */
+const MAX_MULTILINGUAL_FILE_BYTES = 1024 ** 3;
 
 /**
  * Hush's models, one folder each in `<dataDir>/models/hush/`: `folder`, the release that hosts `manifest.json` and the
  * files it lists (`url`, or the mirror in the environment variable `urlEnv`), the default release's manifest pinned
- * (its host is a transport, not a trust root), the files the engine loads (the manifest must list each), about what
- * they weigh on disk and in memory while dictating, for the sheet before the manifest is read, and how long a setup may
- * take (the Accurate model is nearly five times the size).
+ * (its host is a transport, not a trust root), the files the engine loads (the manifest must list each), the single-file
+ * size bound (`maxFileBytes`), about what they weigh on disk and in memory while dictating, for the sheet before the
+ * manifest is read, and how long a setup may take (Accurate is nearly five times Lite, and Multilingual nearly twice
+ * Accurate).
  */
-const TIERS = {
+export const TIERS = {
     lite: {
         label: "Lite",
         folder: "moonshine-base-int8",
@@ -49,6 +55,7 @@ const TIERS = {
             "vocab.json",
             "silero_vad.onnx",
         ],
+        maxFileBytes: MAX_FILE_BYTES,
         sizeMb: 74,
         ramMb: 250,
         setupMinutes: 10,
@@ -71,15 +78,39 @@ const TIERS = {
             "vocab.txt",
             "silero_vad.onnx",
         ],
+        maxFileBytes: MAX_FILE_BYTES,
         sizeMb: 344,
         ramMb: 700,
         setupMinutes: 30,
         engine: "Parakeet",
         modelLabel: "Parakeet TDT 0.6B v2 model",
     },
+    multilingual: {
+        label: "Multilingual",
+        folder: "parakeet-tdt-0.6b-v3-int8",
+        url: "https://github.com/TannerMidd/hush-models/releases/download/multilingual-v1.0.0",
+        urlEnv: "PI_POCKET_HUSH_MULTILINGUAL_URL",
+        pin: {
+            version: "1.0.0",
+            bytes: 821,
+            sha256: "01cb00991dbd6aa02635428e8da53862345edaaa19fbe6eb1ec1668022d26e03",
+        },
+        files: [
+            "encoder-model.int8.onnx",
+            "decoder_joint-model.int8.onnx",
+            "vocab.txt",
+            "silero_vad.onnx",
+        ],
+        maxFileBytes: MAX_MULTILINGUAL_FILE_BYTES,
+        sizeMb: 667,
+        // Estimated at ~2x Accurate's figures (INT8 vs INT4 encoder, larger 8,193-piece vocabulary).
+        ramMb: 1400,
+        setupMinutes: 60,
+        engine: "Parakeet v3",
+        modelLabel: "Parakeet TDT 0.6B v3 model",
+    },
 } as const;
 const TIER_IDS = Object.keys(TIERS) as TierId[];
-const MAX_FILE_BYTES = 512 * 1024 ** 2;
 /** A dictation that sends nothing for this long is closed. */
 const STREAM_IDLE_MS = 30_000;
 const MAX_STREAMS = 8;
@@ -109,7 +140,14 @@ export default function createHush(host: PocketHost, web?: ExtensionWeb) {
     let step = "";
 
     /** The tier the owner chose (the `tier` setting), and its model's folder and release. */
-    const chosen = (): TierId => (web.setting("tier") === "accurate" ? "accurate" : "lite");
+    const chosen = (): TierId => {
+        const value = web.setting("tier");
+
+        return typeof value === "string" && Object.hasOwn(TIERS, value)
+            ? (value as TierId)
+            : "lite";
+    };
+
     const modelDir = (tier: TierId) => join(home, TIERS[tier].folder);
     const baseUrl = (tier: TierId) =>
         (process.env[TIERS[tier].urlEnv]?.trim() || TIERS[tier].url).replace(/\/+$/, "");
@@ -176,7 +214,7 @@ export default function createHush(host: PocketHost, web?: ExtensionWeb) {
         installing = (async () => {
             const model = modelDir(tier);
             const base = baseUrl(tier);
-            const { files, pin, url, setupMinutes } = TIERS[tier];
+            const { files, maxFileBytes, pin, url, setupMinutes } = TIERS[tier];
 
             failure = undefined;
             mkdirSync(home, { recursive: true, mode: 0o700 });
@@ -208,7 +246,7 @@ export default function createHush(host: PocketHost, web?: ExtensionWeb) {
                 const manifest = await readModelManifest(base, signal, {
                     feature: "Hush",
                     files,
-                    maxFileBytes: MAX_FILE_BYTES,
+                    maxFileBytes,
                     pin,
                     defaultUrl: url,
                 });
@@ -400,7 +438,7 @@ export default function createHush(host: PocketHost, web?: ExtensionWeb) {
             name: "tier",
             label: "Model",
             description:
-                "Accurate makes fewer mistakes (especially in noise) using more disk and RAM; switching downloads the model if missing.",
+                "Accurate makes fewer mistakes in English (especially in noise); Multilingual supports 25 European languages using more disk and RAM. Switching downloads the model if missing.",
             type: "choice",
             default: "lite",
             choices: TIER_IDS.map((id) => ({
@@ -412,7 +450,7 @@ export default function createHush(host: PocketHost, web?: ExtensionWeb) {
             name: "termBias",
             label: "Recognise in-house terms",
             description:
-                "Boosts terms like Pi Pocket, PiP, Pippen, Neon, and agy. Applies on the next dictation.",
+                "Boosts English terms like Pi Pocket, PiP, Pippen, Neon, and agy on Lite and Accurate. Applies on the next dictation.",
             type: "boolean",
             default: true,
         },

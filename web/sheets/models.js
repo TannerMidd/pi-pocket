@@ -47,7 +47,7 @@ const ModelIcon = ({ name, size = 20 }) =>
 
 // Long text lives in strings: htm drops the space at a line break inside a template.
 const ABOUT =
-    "Hush (dictation) and Pippen voice run locally — no audio leaves this machine. Both support English only for now.";
+    "Hush (dictation) and Pippen voice run locally — no audio leaves this machine. Pippen voice supports English only for now; Hush adds 25 European languages on its Multilingual tier.";
 const ASK_DICTATION = "Ask the owner to set up dictation in Pocket Models.";
 const ASK_VOICE = "Spoken replies need Pippen voice. Ask the owner to set this up.";
 const NEEDS_VOICE = "Requires Pippen voice · this browser";
@@ -68,8 +68,8 @@ const CAN_CLOSE = "You can close this sheet; setup goes on.";
 const NO_PIP = "Assistant mode also needs PiP, which is off here: turn it on in Menu → Extensions.";
 const NOT_YOURS =
     "The mic in the message box uses Hush. Assistant mode talks to PiP, which is the owner's alone here.";
-const removeWords = (sizeMb, both = false) =>
-    `${both ? "Both its models are" : "Its files are"} deleted from this server. Setting it up again downloads about ${sizeMb} MB.`;
+const removeWords = (sizeMb, multiple = false) =>
+    `${multiple ? "All installed models are" : "Its files are"} deleted from this server. Setting it up again downloads about ${sizeMb} MB.`;
 const REMOVE_PULSE =
     "Its files are deleted from this server, and the features that use it stop until another classifier is chosen.";
 const GUARD_OFF =
@@ -78,10 +78,12 @@ const PIPPEN_CREDIT =
     "ONNX Runtime (MIT) runs the Pippen 18.2M FP16 voice model (about 38 MB) on the CPU. Its weights and tokenizer are licensed under CC-BY-4.0, derived from Kyutai's pocket-tts-without-voice-cloning and the Mimi decoder, fine-tuned on synthetic Pippen speech only: no real human voice was recorded or cloned. It comes from the TannerMidd/pippen-voice release on GitHub, checked against pinned SHA-256 sums.";
 const HUSH_ACCURATE_CREDIT =
     "ONNX Runtime (MIT) runs NVIDIA's Parakeet TDT 0.6B v2 speech model on the CPU, quantized to 4 bits for Pi Pocket from the ONNX export at istupakov/parakeet-tdt-0.6b-v2-onnx. The model is by NVIDIA Corporation, licensed under CC-BY-4.0 (huggingface.co/nvidia/parakeet-tdt-0.6b-v2); NVIDIA does not endorse Pi Pocket. Silero VAD (MIT) finds where each phrase ends. The files come from the TannerMidd/hush-models release on GitHub, checked against pinned SHA-256 sums.";
+const HUSH_MULTILINGUAL_CREDIT =
+    "ONNX Runtime (MIT) runs NVIDIA's Parakeet TDT 0.6B v3 speech model (25 European languages) on the CPU, using the INT8 ONNX export from huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx. The model is by NVIDIA Corporation, licensed under CC-BY-4.0 (huggingface.co/nvidia/parakeet-tdt-0.6b-v3); NVIDIA does not endorse Pi Pocket. Silero VAD (MIT) finds where each phrase ends. The files come from the TannerMidd/hush-models release on GitHub, checked against pinned SHA-256 sums.";
 /** A setup's failure in words: the server's own, but a timeout says how long it ran. */
 const failureText = (detail) =>
     /aborted due to timeout/i.test(detail ?? "")
-        ? "Setup failed: the download ran past the server's time limit (10 minutes, or 30 for Hush's Accurate model). Try again."
+        ? "Setup failed: the download ran past the server's time limit (10 minutes, 30 for Hush's Accurate model, or 60 for Multilingual). Try again."
         : detail;
 
 /** Each state's chip: its tone, icon, and word. */
@@ -263,8 +265,8 @@ function extensionKind(id, status, run) {
 }
 
 /**
- * Hush's tier: Lite or Accurate, each with its engine, what it downloads, and the memory it uses while dictating. The
- * owner's choice; a tier whose model is on disk says so.
+ * Hush's tier: Lite, Accurate, or Multilingual, each with its engine, what it downloads, and the memory it uses while
+ * dictating. The owner's choice; a tier whose model is on disk says so.
  */
 function TierChoice({ status, disabled }) {
     const tiers = Array.isArray(status?.tiers) ? status.tiers : [];
@@ -387,7 +389,7 @@ function ExtensionCard({ id, owner, confirm, setConfirm }) {
         icon=${id === "hush" ? "mic" : "speaker"}
         does=${
             id === "hush"
-                ? "Local dictation: speech to text on this server. English only for now."
+                ? "Local dictation: speech to text on this server. English on Lite and Accurate; 25 European languages on Multilingual."
                 : "Spoken replies: PiP reads its answers aloud. English only for now."
         }
         kind=${kind}
@@ -421,7 +423,9 @@ function ExtensionCard({ id, owner, confirm, setConfirm }) {
                 ? PIPPEN_CREDIT
                 : status?.tier === "accurate"
                   ? HUSH_ACCURATE_CREDIT
-                  : null
+                  : status?.tier === "multilingual"
+                    ? HUSH_MULTILINGUAL_CREDIT
+                    : null
         }
         confirm=${html`<${Confirm}
             open=${asking}
