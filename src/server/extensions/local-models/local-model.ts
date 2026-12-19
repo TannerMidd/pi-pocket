@@ -1,19 +1,9 @@
 import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import {
-    createWriteStream,
-    existsSync,
-    lstatSync,
-    mkdirSync,
-    readFileSync,
-    renameSync,
-    rmSync,
-} from "node:fs";
-import { writeFile } from "node:fs/promises";
+import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync } from "node:fs";
+import { open, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { join } from "node:path";
-import { Readable } from "node:stream";
-import { pipeline } from "node:stream/promises";
 import { installStagedNpmPackages, ONNX_RUNTIME_NODE_VERSION } from "../../onnx-runtime.ts";
 
 const MAX_MANIFEST_BYTES = 64 * 1024;
@@ -22,6 +12,24 @@ const MAX_REDIRECTS = 5;
 export const INSTALL_TIMEOUT_MS = 10 * 60_000;
 /** Idle timeout before unloading an engine child process. */
 export const DEFAULT_IDLE_MS = 3 * 60_000;
+/** Abort a download attempt if no body bytes arrive for this long. */
+export const DOWNLOAD_STALL_MS = 15_000;
+/** Maximum attempts per file before failing a model download. */
+export const DOWNLOAD_MAX_ATTEMPTS = 5;
+/** Base delay before retrying a stalled or interrupted download attempt. */
+export const DOWNLOAD_RETRY_BACKOFF_MS = 500;
+
+export interface DownloadRetryOptions {
+    /** Abort an attempt if no body bytes arrive for this long. */
+    stallTimeoutMs?: number;
+    /** Maximum attempts per file before failing. */
+    maxAttempts?: number;
+    /** Base delay between retry attempts, scaled by attempt number. */
+    retryBackoffMs?: number;
+    fetchImpl?: typeof fetch;
+}
+
+class FatalDownloadError extends Error {}
 
 type LocalModelState = "missing" | "installing" | "ready" | "failed" | "unavailable";
 
@@ -70,11 +78,16 @@ export async function fetchKeepingHttps(
     url: string,
     signal: AbortSignal,
     fetchImpl: typeof fetch = fetch,
+    headers?: HeadersInit,
 ): Promise<Response> {
     let current = new URL(url);
 
     for (let hop = 0; ; hop += 1) {
-        const response = await fetchImpl(current, { signal, redirect: "manual" });
+        const response = await fetchImpl(current, {
+            signal,
+            redirect: "manual",
+            ...(headers === undefined ? {} : { headers }),
+        });
         const location = response.headers.get("location");
 
         if (response.status < 300 || response.status >= 400 || location === null) {
@@ -84,7 +97,7 @@ export async function fetchKeepingHttps(
         await response.body?.cancel();
 
         if (hop >= MAX_REDIRECTS) {
-            throw new Error(`${url}: more than ${MAX_REDIRECTS} redirects`);
+            throw new FatalDownloadError(`${url}: more than ${MAX_REDIRECTS} redirects`);
         }
 
         const next = new URL(location, current);
@@ -93,7 +106,7 @@ export async function fetchKeepingHttps(
             (next.protocol !== "https:" && next.protocol !== "http:") ||
             (current.protocol === "https:" && next.protocol !== "https:")
         ) {
-            throw new Error(`${url}: the download was redirected off HTTPS`);
+            throw new FatalDownloadError(`${url}: the download was redirected off HTTPS`);
         }
 
         current = next;
@@ -160,35 +173,348 @@ export async function readModelManifest(
     return manifest;
 }
 
-async function downloadVerifiedFile(
+function isRetryableStatus(status: number): boolean {
+    return status === 408 || status === 429 || (status >= 500 && status <= 599);
+}
+
+function parseContentLength(header: string | null): number | undefined {
+    if (header === null || !/^\d+$/.test(header.trim())) {
+        return undefined;
+    }
+
+    const value = Number(header.trim());
+
+    return Number.isSafeInteger(value) ? value : undefined;
+}
+
+function parseContentRange(
+    header: string | null,
+): { start: number; end: number; total: number | undefined } | undefined {
+    if (header === null) {
+        return undefined;
+    }
+
+    const match = /^bytes\s+(\d+)-(\d+)\/(\d+|\*)$/i.exec(header.trim());
+
+    if (match === null) {
+        return undefined;
+    }
+
+    const start = Number(match[1]);
+    const end = Number(match[2]);
+    const total = match[3] === "*" ? undefined : Number(match[3]);
+
+    if (
+        !Number.isSafeInteger(start) ||
+        !Number.isSafeInteger(end) ||
+        end < start ||
+        (total !== undefined && !Number.isSafeInteger(total))
+    ) {
+        return undefined;
+    }
+
+    return { start, end, total };
+}
+
+function waitForRetry(ms: number, signal: AbortSignal): Promise<void> {
+    if (signal.aborted) {
+        return Promise.reject(signal.reason ?? new Error("Download aborted"));
+    }
+
+    if (ms <= 0) {
+        return Promise.resolve();
+    }
+
+    return new Promise((resolve, reject) => {
+        const onAbort = () => {
+            clearTimeout(timer);
+            reject(signal.reason ?? new Error("Download aborted"));
+        };
+
+        const timer = setTimeout(() => {
+            signal.removeEventListener("abort", onAbort);
+            resolve();
+        }, ms);
+
+        signal.addEventListener("abort", onAbort, { once: true });
+    });
+}
+
+export async function downloadVerifiedFile(
     base: string,
     name: string,
     expected: { bytes: number; sha256: string },
     folder: string,
     signal: AbortSignal,
     got: (bytes: number) => void,
+    options: DownloadRetryOptions = {},
 ): Promise<void> {
-    const response = await fetchKeepingHttps(`${base}/${name}`, signal);
-
-    if (!response.ok || response.body === null) {
-        throw new Error(`${name}: the download answered ${response.status}`);
+    if (signal.aborted) {
+        throw signal.reason ?? new Error("Download aborted");
     }
 
-    const hash = createHash("sha256");
+    const stallTimeoutMs = options.stallTimeoutMs ?? DOWNLOAD_STALL_MS;
+    const maxAttempts = Math.max(1, options.maxAttempts ?? DOWNLOAD_MAX_ATTEMPTS);
+    const retryBackoffMs = options.retryBackoffMs ?? DOWNLOAD_RETRY_BACKOFF_MS;
+    const fetchImpl = options.fetchImpl ?? fetch;
+    const handle = await open(join(folder, name), "w", 0o600);
+    let hash = createHash("sha256");
     let size = 0;
-    const counted = Readable.fromWeb(response.body as never).on("data", (chunk: Buffer) => {
-        size += chunk.length;
-        hash.update(chunk);
-        got(chunk.length);
 
-        if (size > expected.bytes) {
-            counted.destroy(new Error(`${name} is larger than it should be`));
+    try {
+        for (let attempt = 1; ; attempt += 1) {
+            const attemptController = new AbortController();
+
+            const onOuterAbort = () => {
+                attemptController.abort(signal.reason);
+            };
+
+            let stalled = false;
+            let watchdog: ReturnType<typeof setTimeout> | undefined;
+            let response: Response | undefined;
+            let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+            let streamDone = false;
+            let shouldRetry = false;
+
+            const clearWatchdog = () => {
+                if (watchdog !== undefined) {
+                    clearTimeout(watchdog);
+                    watchdog = undefined;
+                }
+            };
+
+            const resetWatchdog = () => {
+                clearWatchdog();
+                watchdog = setTimeout(() => {
+                    stalled = true;
+                    attemptController.abort(
+                        new Error(`${name}: download stalled (no data for ${stallTimeoutMs} ms)`),
+                    );
+                }, stallTimeoutMs);
+            };
+
+            signal.addEventListener("abort", onOuterAbort, { once: true });
+
+            try {
+                if (signal.aborted) {
+                    throw signal.reason ?? new Error("Download aborted");
+                }
+
+                const headers = size > 0 ? { range: `bytes=${size}-` } : undefined;
+
+                resetWatchdog();
+                response = await fetchKeepingHttps(
+                    `${base}/${name}`,
+                    attemptController.signal,
+                    fetchImpl,
+                    headers,
+                );
+
+                if (response.status === 416) {
+                    clearWatchdog();
+                    await response.body?.cancel().catch(() => {});
+                    streamDone = true;
+
+                    if (size === expected.bytes) {
+                        break;
+                    }
+
+                    throw new FatalDownloadError(`${name}: the download answered 416`);
+                }
+
+                if (!response.ok) {
+                    clearWatchdog();
+                    await response.body?.cancel().catch(() => {});
+                    streamDone = true;
+
+                    const message = `${name}: the download answered ${response.status}`;
+
+                    if (isRetryableStatus(response.status)) {
+                        throw new Error(message);
+                    }
+
+                    throw new FatalDownloadError(message);
+                }
+
+                if (response.body === null) {
+                    clearWatchdog();
+                    streamDone = true;
+
+                    throw new FatalDownloadError(
+                        `${name}: the download answered ${response.status}`,
+                    );
+                }
+
+                if (response.status === 200 && response.headers.get("content-encoding") === null) {
+                    const contentLength = parseContentLength(
+                        response.headers.get("content-length"),
+                    );
+
+                    if (contentLength !== undefined && contentLength > expected.bytes) {
+                        throw new FatalDownloadError(`${name} is larger than it should be`);
+                    }
+
+                    if (contentLength !== undefined && contentLength < expected.bytes) {
+                        throw new FatalDownloadError(`${name} does not match its checksum`);
+                    }
+                }
+
+                if (size > 0 && response.status === 200) {
+                    // The server ignored Range and returned the full file; truncate and restart from byte 0.
+                    clearWatchdog();
+
+                    try {
+                        await handle.truncate(0);
+                    } catch (truncateError) {
+                        throw new FatalDownloadError(
+                            truncateError instanceof Error
+                                ? truncateError.message
+                                : String(truncateError),
+                        );
+                    }
+
+                    got(-size);
+                    size = 0;
+                    hash = createHash("sha256");
+                } else if (size > 0 && response.status === 206) {
+                    const contentRangeHeader = response.headers.get("content-range");
+
+                    if (contentRangeHeader !== null) {
+                        const range = parseContentRange(contentRangeHeader);
+
+                        if (range === undefined || range.start !== size) {
+                            throw new FatalDownloadError(
+                                `${name}: the download answered an unexpected Content-Range (${contentRangeHeader})`,
+                            );
+                        }
+
+                        if (range.total !== undefined && range.total > expected.bytes) {
+                            throw new FatalDownloadError(`${name} is larger than it should be`);
+                        }
+
+                        if (range.total !== undefined && range.total < expected.bytes) {
+                            throw new FatalDownloadError(`${name} does not match its checksum`);
+                        }
+                    }
+                } else if (size > 0) {
+                    throw new FatalDownloadError(
+                        `${name}: the download answered ${response.status}`,
+                    );
+                }
+
+                reader = response.body.getReader();
+                resetWatchdog();
+
+                for (;;) {
+                    const { done, value } = await reader.read();
+
+                    if (done) {
+                        streamDone = true;
+                        break;
+                    }
+
+                    if (value.byteLength === 0) {
+                        continue;
+                    }
+
+                    clearWatchdog();
+
+                    if (size + value.byteLength > expected.bytes) {
+                        throw new FatalDownloadError(`${name} is larger than it should be`);
+                    }
+
+                    // Write at the exact offset so disk bytes, size, and SHA-256 stay in lockstep across retries.
+                    let written = 0;
+
+                    try {
+                        while (written < value.byteLength) {
+                            const result = await handle.write(
+                                value,
+                                written,
+                                value.byteLength - written,
+                                size + written,
+                            );
+
+                            written += result.bytesWritten;
+                        }
+                    } catch (writeError) {
+                        throw new FatalDownloadError(
+                            writeError instanceof Error ? writeError.message : String(writeError),
+                        );
+                    }
+
+                    size += value.byteLength;
+                    hash.update(value);
+                    got(value.byteLength);
+
+                    if (signal.aborted) {
+                        throw signal.reason ?? new Error("Download aborted");
+                    }
+
+                    resetWatchdog();
+                }
+
+                clearWatchdog();
+
+                if (signal.aborted) {
+                    throw signal.reason ?? new Error("Download aborted");
+                }
+
+                if (stalled) {
+                    throw new Error(`${name}: download stalled (no data for ${stallTimeoutMs} ms)`);
+                }
+
+                if (size === expected.bytes || response.status === 200) {
+                    break;
+                }
+
+                throw new Error(
+                    `${name}: download ended early after ${size} of ${expected.bytes} bytes`,
+                );
+            } catch (error) {
+                if (signal.aborted) {
+                    throw signal.reason ?? error;
+                }
+
+                if (error instanceof FatalDownloadError) {
+                    throw error;
+                }
+
+                const failure = stalled
+                    ? new Error(`${name}: download stalled (no data for ${stallTimeoutMs} ms)`)
+                    : error;
+
+                if (attempt >= maxAttempts) {
+                    throw failure;
+                }
+
+                shouldRetry = true;
+            } finally {
+                clearWatchdog();
+                signal.removeEventListener("abort", onOuterAbort);
+
+                if (!streamDone) {
+                    if (!attemptController.signal.aborted) {
+                        attemptController.abort();
+                    }
+
+                    if (reader !== undefined) {
+                        await reader.cancel().catch(() => {});
+                    } else if (response !== undefined) {
+                        await response.body?.cancel().catch(() => {});
+                    }
+                }
+
+                reader?.releaseLock();
+            }
+
+            if (shouldRetry) {
+                await waitForRetry(retryBackoffMs * attempt, signal);
+            }
         }
-    });
-
-    await pipeline(counted, createWriteStream(join(folder, name), { mode: 0o600 }), {
-        signal,
-    });
+    } finally {
+        await handle.close();
+    }
 
     if (size !== expected.bytes || hash.digest("hex") !== expected.sha256) {
         throw new Error(`${name} does not match its checksum`);
@@ -284,14 +610,16 @@ export async function swapIn(
     }
 }
 
-export async function downloadModelBundle(options: {
-    base: string;
-    files: readonly string[];
-    manifest: ModelManifest;
-    target: string;
-    signal: AbortSignal;
-    onProgress: (step: string) => void;
-}): Promise<void> {
+export async function downloadModelBundle(
+    options: {
+        base: string;
+        files: readonly string[];
+        manifest: ModelManifest;
+        target: string;
+        signal: AbortSignal;
+        onProgress: (step: string) => void;
+    } & DownloadRetryOptions,
+): Promise<void> {
     const total = options.files.reduce((sum, name) => sum + options.manifest.files[name]!.bytes, 0);
 
     await swapIn(options.target, async (folder) => {
@@ -321,6 +649,12 @@ export async function downloadModelBundle(options: {
                         told = Date.now();
                         tell();
                     }
+                },
+                {
+                    stallTimeoutMs: options.stallTimeoutMs,
+                    maxAttempts: options.maxAttempts,
+                    retryBackoffMs: options.retryBackoffMs,
+                    fetchImpl: options.fetchImpl,
                 },
             );
         }
