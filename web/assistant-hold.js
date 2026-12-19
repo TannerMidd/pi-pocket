@@ -1,14 +1,12 @@
 // Touch press-and-hold gesture to start Assistant mode listening from PiP entry points or the mobile rail.
 // Pure leaf module (no app-state imports) so `pip.js`, `sessions.js`, and `rail-pins.js` can share it without cycles.
 import { useEffect, useRef } from "preact/hooks";
+import { CANCEL_DRAG_PX, TOUCH_HOLD_MS } from "./assistant-mic-gesture.js";
 
-/** Hold duration (ms) before a touch press enters Assistant mode listening. */
-const TOUCH_HOLD_MS = 250;
 /** Movement (px) before the hold threshold that cancels the pending hold (e.g. scrolling a sheet). */
 const PRE_HOLD_SLOP_PX = 14;
 
-/** Movement (px) away from the touch start point while listening that cancels without sending. */
-export const CANCEL_DRAG_PX = 72;
+export { CANCEL_DRAG_PX, TOUCH_HOLD_MS };
 
 let hooks = null;
 let activeGesture = null;
