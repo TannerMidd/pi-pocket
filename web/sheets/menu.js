@@ -508,7 +508,7 @@ function overview(places) {
                     },
                     {
                         icon: "mic",
-                        hint: touch ? "Hold to talk to PiP" : `Hold ${shortcutText()}`,
+                        hint: touch ? "Tap or hold to talk to PiP" : `Hold ${shortcutText()}`,
                     },
                 ),
             menuRow("Appearance", () => openSheet({ type: "appearance" }), {

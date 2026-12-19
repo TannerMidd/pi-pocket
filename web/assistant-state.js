@@ -52,7 +52,7 @@ const state = {
     approvals: [],
     /** PiP's conversation id for Markdown links and images. */
     pipId: null,
-    /** Whether the current hold came from the keyboard or pointer/button. */
+    /** How listening is controlled: "key" (shortcut), "pointer" (mic held), "touch-entry" (rail hold), or "tap" (latched). */
     holdSource: null,
     /** Screen-reader announcement for discrete state changes (never interim words or streaming chunks). */
     stateAnnouncement: "",
@@ -518,6 +518,22 @@ export function startHold(source) {
             releaseHold();
         }
     }, MAX_HOLD_MS);
+
+    return true;
+}
+
+/** Keep a press-started listening session open after the finger or key lifts, until a second tap sends it. */
+export function latchHold(source) {
+    if (state.phase !== "listening") {
+        return false;
+    }
+
+    if (source && state.holdSource !== source) {
+        return false;
+    }
+
+    state.holdSource = "tap";
+    emit();
 
     return true;
 }
@@ -1133,11 +1149,11 @@ export function handleAssistantKeyUp(event) {
     return false;
 }
 
-/** Release any active hold if the browser window loses focus while held. */
+/** Release any active hold if the browser window loses focus while held; latched tap listening stays open. */
 export function handleAssistantBlur() {
     pressedCode = null;
 
-    if (state.phase === "listening") {
+    if (state.phase === "listening" && state.holdSource !== "tap") {
         releaseHold();
     }
 }

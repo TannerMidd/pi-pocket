@@ -2,8 +2,8 @@
 // `assistant-state.js` with the Canvas 2D waveform in `assistant-line.js`.
 // Leaf module: other modules call into it; it never creates import cycles.
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
-import { CANCEL_DRAG_PX } from "./assistant-hold.js";
 import { VoiceLine } from "./assistant-line.js";
+import { createMicGesture } from "./assistant-mic-gesture.js";
 import { shortcutKeys } from "./assistant-shortcut.js";
 import {
     assistantEnabled,
@@ -15,6 +15,7 @@ import {
     handleAssistantKeyUp,
     isAssistantOpen,
     isAssistantShortcut,
+    latchHold,
     openAssistant,
     releaseHold,
     replaySpokenReply,
@@ -99,9 +100,9 @@ const pressesMic = (event) =>
     !event.metaKey &&
     !event.getModifierState?.("AltGraph");
 
-function HintContent({ visualState }) {
+function HintContent({ visualState, tapListening }) {
     if (visualState === "listening") {
-        return "Release to send";
+        return tapListening ? "Tap to send" : "Release to send";
     }
 
     if (visualState === "transcribing") {
@@ -114,25 +115,25 @@ function HintContent({ visualState }) {
     }
 
     if (visualState === "speaking") {
-        return "Hold to interrupt";
+        return "Tap or hold to interrupt";
     }
 
     if (visualState === "ready") {
         return html`<span class="assistant-desk"
-                >Hold <${ShortcutKeys} /> or the mic to talk</span
-            ><span class="assistant-phone">Hold to talk</span>`;
+                >Tap or hold the mic · hold <${ShortcutKeys} /></span
+            ><span class="assistant-phone">Tap or hold to talk</span>`;
     }
 
     if (visualState === "error") {
         return html`<span class="assistant-desk"
-                >Hold <${ShortcutKeys} /> to try again · <kbd>Esc</kbd> closes</span
-            ><span class="assistant-phone">Hold to try again</span>`;
+                >Hold <${ShortcutKeys} /> or tap the mic · <kbd>Esc</kbd> closes</span
+            ><span class="assistant-phone">Tap or hold to try again</span>`;
     }
 
     if (visualState === "done") {
         return html`<span class="assistant-desk"
-                >Hold <${ShortcutKeys} /> to follow up · <kbd>Esc</kbd> closes</span
-            ><span class="assistant-phone">Hold to follow up</span>`;
+                >Hold <${ShortcutKeys} /> or tap the mic · <kbd>Esc</kbd> closes</span
+            ><span class="assistant-phone">Tap or hold to follow up</span>`;
     }
 
     return null;
@@ -144,8 +145,25 @@ function AssistantOverlay({ snap, leaving }) {
     const stageRef = useRef(null);
     const readingRef = useRef(null);
     const holdRef = useRef(null);
-    const holdGestureRef = useRef(null);
+    const micGestureRef = useRef(null);
     const extRef = useRef(null);
+
+    if (micGestureRef.current === null) {
+        micGestureRef.current = createMicGesture({
+            isListening: () => getAssistantState().phase === "listening",
+            isDisabled: () => {
+                const current = getAssistantState();
+
+                return current.phase === "transcribing" || current.sending;
+            },
+            start: () => startHold("pointer") && getAssistantState().phase === "listening",
+            latch: () => latchHold("pointer"),
+            stopAndSend: (source) => releaseHold(source),
+            cancel: () => cancelHold("pointer"),
+        });
+    }
+
+    const micGesture = micGestureRef.current;
     const retryRef = useRef(null);
     const pipHandoff = useRef(null);
     const pinned = useRef(true);
@@ -230,6 +248,9 @@ function AssistantOverlay({ snap, leaving }) {
             stageRef.current?.focus({ preventScroll: true });
         }
     }, [phase, snap.holdSource]);
+
+    // Clear any in-flight mic button press if the overlay reopens anew or unmounts.
+    useLayoutEffect(() => () => micGesture.reset(), [snap.openSeq]);
 
     // Reset auto-scroll pin on a fresh turn, and follow streaming output unless the user scrolled up.
     useLayoutEffect(() => {
@@ -334,82 +355,69 @@ function AssistantOverlay({ snap, leaving }) {
             stageRef.current?.focus({ preventScroll: true });
         }
 
-        try {
-            event.currentTarget.setPointerCapture?.(event.pointerId);
-        } catch {
-            // Pointer may already be inactive (or synthetic in tests).
-        }
-
-        holdGestureRef.current = {
+        const { captured } = micGesture.pointerDown({
             pointerId: event.pointerId,
-            startX: event.clientX,
-            startY: event.clientY,
-        };
-        startHold("pointer");
+            x: event.clientX,
+            y: event.clientY,
+            button: event.button,
+        });
+
+        if (captured) {
+            try {
+                event.currentTarget.setPointerCapture?.(event.pointerId);
+            } catch {
+                // Pointer may already be inactive (or synthetic in tests).
+            }
+        }
     };
 
     const onHoldPointerMove = (event) => {
-        const gesture = holdGestureRef.current;
+        const { cancelled } = micGesture.pointerMove({
+            pointerId: event.pointerId,
+            x: event.clientX,
+            y: event.clientY,
+        });
 
-        if (gesture === null || gesture.pointerId !== event.pointerId) {
-            return;
-        }
-
-        const distance = Math.hypot(event.clientX - gesture.startX, event.clientY - gesture.startY);
-
-        if (distance > CANCEL_DRAG_PX) {
-            holdGestureRef.current = null;
-
+        if (cancelled) {
             try {
                 event.currentTarget.releasePointerCapture?.(event.pointerId);
             } catch {
                 // Already released.
             }
-
-            cancelHold("pointer");
         }
     };
 
     const onHoldPointerUp = (event) => {
-        if (holdGestureRef.current?.pointerId === event.pointerId) {
-            holdGestureRef.current = null;
-        }
-
-        releaseHold("pointer");
+        micGesture.pointerUp({ pointerId: event.pointerId });
     };
 
     const onHoldPointerCancel = (event) => {
-        if (holdGestureRef.current?.pointerId === event.pointerId) {
-            holdGestureRef.current = null;
-        }
-
-        cancelHold("pointer");
+        micGesture.pointerCancel({ pointerId: event.pointerId });
     };
 
     const onHoldLostCapture = () => {
-        if (holdGestureRef.current !== null) {
-            holdGestureRef.current = null;
-            releaseHold("pointer");
-        }
+        micGesture.lostPointerCapture();
     };
 
     // Space or Enter alone presses the mic: with a modifier, the keys are a shortcut's, such as Ctrl+Shift+Space.
+    // A quick press (< 250 ms) toggles listening like a tap; a longer hold sends on keyup.
     const onHoldKeyDown = (event) => {
         if (pressesMic(event)) {
             event.preventDefault();
-
-            if (!holdDisabled && !event.repeat) {
-                startHold("pointer");
-            }
+            micGesture.keyDown({ key: event.key, repeat: event.repeat });
         }
     };
 
-    // Any Space or Enter keyup ends the mic's own hold; `releaseHold` leaves a hold of the shortcut alone.
+    // Any Space or Enter keyup completes the mic's own press; `micGesture` leaves a shortcut hold alone.
     const onHoldKeyUp = (event) => {
         if (event.key === " " || event.key === "Enter") {
             event.preventDefault();
-            releaseHold("pointer");
+            micGesture.keyUp({ key: event.key });
         }
+    };
+
+    const onHoldBlur = () => {
+        micGesture.keyBlur();
     };
 
     const hasAnswer = answer.trim() !== "";
@@ -423,6 +431,7 @@ function AssistantOverlay({ snap, leaving }) {
         (phase === "done" && (hasAnswer || aborted || error !== null));
     const isListening = phase === "listening";
     const isHolding = isListening && snap.holdSource === "pointer";
+    const tapListening = isListening && snap.holdSource === "tap";
     const isOpen = entered && !leaving;
     const statusLabel = VISUAL_LABELS[visualState] ?? "Assistant";
 
@@ -437,13 +446,15 @@ function AssistantOverlay({ snap, leaving }) {
                 ? activityDone
                 : "";
     const activityIsLive = visualState === "thinking" && activeApprovalText === "";
-    const holdLabel = isListening
-        ? "Release to send"
-        : phase === "speaking"
-          ? "Hold to interrupt"
-          : showAnswerArea
-            ? "Hold to follow up"
-            : "Hold to talk";
+    const holdLabel = tapListening
+        ? "Tap to send"
+        : isListening
+          ? "Release to send"
+          : phase === "speaking"
+            ? "Tap or hold to interrupt"
+            : showAnswerArea
+              ? "Tap or hold to follow up"
+              : "Tap or hold to talk";
 
     const [showStop, stopLeaving] = usePresence(phase === "speaking" || null, 150);
 
@@ -518,7 +529,7 @@ function AssistantOverlay({ snap, leaving }) {
                         ? html`<h2 class="assistant-question">Local dictation needed</h2>`
                         : phase === "ready"
                           ? html`<h2 class="assistant-question is-placeholder">
-                                Hold to talk to PiP
+                                Tap or hold to talk to PiP
                             </h2>`
                           : phase === "listening" || phase === "transcribing"
                             ? html`<${LiveWords}
@@ -640,14 +651,16 @@ function AssistantOverlay({ snap, leaving }) {
                 phase !== "no-hush" &&
                 html`<footer class="assistant-foot">
                     <p class="assistant-hint">
-                        <${HintContent} visualState=${visualState} />
+                        <${HintContent} visualState=${visualState} tapListening=${tapListening} />
                     </p>
                     <div class="assistant-foot-controls">
                         <button
                             type="button"
                             ref=${holdRef}
                             class=${`assistant-hold ${isListening ? "active" : ""} ${isHolding ? "pressed" : ""}`}
+                            data-listen-mode=${tapListening ? "tap" : isListening ? "hold" : undefined}
                             aria-label=${holdLabel}
+                            title=${holdLabel}
                             aria-pressed=${isListening ? "true" : "false"}
                             aria-disabled=${holdDisabled ? "true" : undefined}
                             onTouchStart=${unlockSpeech}
@@ -658,6 +671,7 @@ function AssistantOverlay({ snap, leaving }) {
                             onLostPointerCapture=${onHoldLostCapture}
                             onKeyDown=${onHoldKeyDown}
                             onKeyUp=${onHoldKeyUp}
+                            onBlur=${onHoldBlur}
                             onContextMenu=${(event) => event.preventDefault()}
                         >
                             <${Icon} name="mic" size=${22} />
