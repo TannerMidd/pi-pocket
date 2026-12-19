@@ -610,6 +610,7 @@ function UsageItem() {
 
     const { window, state, until } = view;
     const limited = state === "limited";
+    const hasPercent = window?.left !== undefined;
     const countText = limited && until !== undefined ? hoursMinutes(until - now) : "";
 
     return html`<button
@@ -630,11 +631,13 @@ function UsageItem() {
                 ? html`<span class="word">Limited</span>`
                 : state === "low" && html`<span class="word">Low</span>`
         }
-        ${!limited && window.tag !== "" && html`<span class="tag">${window.tag}</span>`}
-        ${!limited && html`<${UsageMeter} state=${state} used=${usedShare(window)} />`}
+        ${!limited && hasPercent && window.tag !== "" && html`<span class="tag">${window.tag}</span>`}
+        ${!limited && hasPercent && html`<${UsageMeter} state=${state} used=${usedShare(window)} />`}
         <span class="val">
-            <span class="num">${limited ? countText : percent(window)}</span>
-            ${limited ? "" : html`<span class="used"> used</span>`}
+            <span class="num">
+                ${limited ? countText : hasPercent ? percent(window) : words.text}
+            </span>
+            ${limited || !hasPercent ? "" : html`<span class="used"> used</span>`}
         </span>
     </button>`;
 }

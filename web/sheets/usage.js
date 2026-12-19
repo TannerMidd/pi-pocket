@@ -99,10 +99,21 @@ function WindowRow({ window, now }) {
                 <${StateMark} state=${state} />
             </span>
             <span class="usage-window-left">
-                ${stale || window.left === undefined ? "—" : `${percent(window)} used`}
+                ${
+                    stale
+                        ? "—"
+                        : window.left !== undefined
+                          ? `${percent(window)} used`
+                          : window.detail !== undefined
+                            ? window.detail.split(" · ")[0]
+                            : "—"
+                }
             </span>
         </div>
-        <${UsageMeter} state=${state} used=${stale ? 0 : usedShare(window)} big />
+        ${
+            (stale || window.left !== undefined) &&
+            html`<${UsageMeter} state=${state} used=${stale ? 0 : usedShare(window)} big />`
+        }
         ${sub && html`<div class="usage-window-sub">${sub}</div>`}
     </div>`;
 }
@@ -209,16 +220,22 @@ function Row({ view, now, open, onToggle, refreshing = false }) {
                     ${KIND[provider.kind]}${age}${models === "" ? "" : ` · ${models}`}
                 </span>
             </span>
-            ${!none && html`<${UsageMeter} state=${view.state} used=${usedShare(window)} />`}
+            ${
+                !none &&
+                window?.left !== undefined &&
+                html`<${UsageMeter} state=${view.state} used=${usedShare(window)} />`
+            }
             <span class="usage-row-left num">
                 ${
                     none
                         ? ""
                         : view.state === "limited"
                           ? (words?.text ?? "").replace("Limited ", "")
-                          : view.state === "reset" || window?.left === undefined
+                          : view.state === "reset"
                             ? "— used"
-                            : `${percent(window)} used`
+                            : window?.left !== undefined
+                              ? `${percent(window)} used`
+                              : (words?.text ?? "—")
                 }
             </span>
             <span class="usage-row-state" data-state=${view.state}>
