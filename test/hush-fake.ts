@@ -181,6 +181,11 @@ function fakeTdtDecoder() {
 class InferenceSession {
     static async create(modelPath, options = {}) {
         const name = basename(modelPath);
+        const startDelay = Number(process.env.HUSH_FAKE_START_DELAY_MS) || 0;
+
+        if (startDelay > 0 && name.startsWith("silero_vad.")) {
+            await new Promise((resolve) => setTimeout(resolve, startDelay));
+        }
 
         if (existsSync(modelPath) && readFileSync(modelPath, "utf8") === "damaged") {
             throw new Error("damaged model file");

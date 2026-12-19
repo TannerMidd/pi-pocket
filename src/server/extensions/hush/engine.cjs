@@ -14,8 +14,9 @@
  *
  * Plain JavaScript, so that Node runs it from an npm install too, where it strips no types under node_modules.
  *
- * A bundle whose `manifest.json` says `arch: "nemo-tdt"` (Hush's Accurate tier, NVIDIA Parakeet TDT) is recognised by
- * `tdt.cjs` instead, with the same voice detector, streams, and requests, and its own term bias of `terms.json`.
+ * A bundle whose `manifest.json` says `arch: "nemo-tdt"` (Hush's Accurate and Multilingual tiers, NVIDIA Parakeet TDT)
+ * is recognised by `tdt.cjs` instead, with the same voice detector, streams, and requests. Accurate loads its own term
+ * bias from `terms.json`; Multilingual leaves that English-only bias off so it does not skew other languages.
  *
  * Usage: node engine.cjs <runtime folder> <model folder> [cache folder]
  * The cache folder is `cache` beside the model folder when not given: Hush's setup and updates replace only the model
@@ -99,7 +100,7 @@ const send = (message) => process.stdout.write(`${JSON.stringify(message)}\n`);
 let ort;
 let vadSession;
 let encoderSession;
-/** The Accurate tier's model (`tdt.cjs`), for a bundle whose manifest says `arch: "nemo-tdt"`: it then recognises. */
+/** The Parakeet TDT model (`tdt.cjs`), for a bundle whose manifest says `arch: "nemo-tdt"`: it then recognises. */
 let tdt;
 let decoderSession;
 let tokenizer;
@@ -1803,7 +1804,11 @@ async function init() {
                 threads,
                 load: (name, options) => loadModel(name, options, version, manifest),
             });
-            termBias = tdt.loadTermBias(join(__dirname, "terms.json"), everydayRules);
+            // `terms.json` is English-only; leave Multilingual un-biased so it does not skew other languages.
+            termBias =
+                manifest?.tier === "multilingual"
+                    ? undefined
+                    : tdt.loadTermBias(join(__dirname, "terms.json"), everydayRules);
         } else {
             encoderSession = await loadModel(
                 "encoder_model_quantized.onnx",

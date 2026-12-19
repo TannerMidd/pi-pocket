@@ -1,25 +1,28 @@
 /**
- * Hush's Accurate tier: NVIDIA Parakeet TDT (a FastConformer encoder and a token-and-duration transducer) on
- * `onnxruntime-node`. `engine.cjs` loads it for a bundle whose `manifest.json` says `arch: "nemo-tdt"`, and keeps its
- * own voice detector, streams, and protocol. This file holds the NeMo log-mel front end, the `vocab.txt` loader, a
- * SentencePiece BPE encoder that writes the terms of `terms.json` in the model's 1,024-piece vocabulary, and the
- * decoder: greedy, or a beam search over tokens and durations with a prefix-trie bonus for the terms. The bonus goes
- * only to non-blank tokens, so silence never turns into a term, and a term that is begun but not finished gives its
- * bonus back.
+ * Hush's Parakeet TDT tiers (Accurate v2 and Multilingual v3): NVIDIA Parakeet TDT (a FastConformer encoder and a
+ * token-and-duration transducer) on `onnxruntime-node`. `engine.cjs` loads it for a bundle whose `manifest.json` says
+ * `arch: "nemo-tdt"`, and keeps its own voice detector, streams, and protocol. This file holds the NeMo log-mel front
+ * end, the `vocab.txt` loader (reading the vocabulary size from the file), a SentencePiece BPE encoder that writes the
+ * terms of `terms.json` in the model's vocabulary, and the decoder: greedy, or a beam search over tokens and durations
+ * with a prefix-trie bonus for the terms. The bonus goes only to non-blank tokens, so silence never turns into a term,
+ * and a term that is begun but not finished gives its bonus back.
  *
- * Bundle files: `encoder-model.int4.onnx` (input `audio_signal` [1, mels, frames] and `length`; output `outputs`
+ * Bundle files: an encoder (`encoder-model.int4.onnx` for v2 or `encoder-model.int8.onnx` for v3, chosen from
+ * `manifest.files` or what is on disk; input `audio_signal` [1, mels, frames] and `length`; output `outputs`
  * [1, dim, steps] and `encoded_lengths`), `decoder_joint-model.int8.onnx` (the prediction network and the joint in one
  * graph, batched), and `vocab.txt` (`<piece> <id>` per line, `<blk>` last). `manifest.featuresSize` gives the number
  * of mel bands (128 for the 0.6B models, 80 for the 110M one).
  *
  * Plain JavaScript, as `engine.cjs` is.
  */
-const { readFileSync } = require("node:fs");
+const { existsSync, readFileSync } = require("node:fs");
 const { join } = require("node:path");
 
-const ENCODER_FILE = "encoder-model.int4.onnx";
+const ENCODER_FILES = ["encoder-model.int4.onnx", "encoder-model.int8.onnx"];
 const DECODER_FILE = "decoder_joint-model.int8.onnx";
 const VOCAB_FILE = "vocab.txt";
+/** Control/special pieces in NeMo/SentencePiece vocabularies (v2's `<unk>`/`<blk>` and v3's `<pad>`/`<|...|>`). */
+const SPECIAL_PIECE = /^<(?:unk|pad|blk|s|\/s|\|.*\|)>$/;
 
 const N_FFT = 512;
 const WIN_LENGTH = 400;
@@ -308,7 +311,13 @@ function readVocab(path) {
 function createVocab(pieces) {
     const blank = pieces.length - 1;
     const ids = new Map(pieces.map((piece, id) => [piece, id]));
-    const skip = new Set([blank, ids.get("<unk>")]);
+    const skip = new Set([blank]);
+
+    for (let id = 0; id < pieces.length; id++) {
+        if (SPECIAL_PIECE.test(pieces[id])) {
+            skip.add(id);
+        }
+    }
 
     return {
         pieces,
@@ -344,7 +353,7 @@ function createVocab(pieces) {
                 for (let i = 0; i + 1 < symbols.length; i++) {
                     const id = ids.get(symbols[i] + symbols[i + 1]);
 
-                    if (id !== undefined && id < bestId) {
+                    if (id !== undefined && !skip.has(id) && id < bestId) {
                         best = i;
                         bestId = id;
                     }
@@ -505,17 +514,42 @@ const logAddExp = (a, b) => {
     return max === -Infinity ? max : max + Math.log(Math.exp(a - max) + Math.exp(b - max));
 };
 
+/** Pick the encoder ONNX file from `manifest.files`, else the first known file present in `model`. */
+function resolveEncoderFile(model, manifest) {
+    const manifestFiles = manifest?.files;
+
+    if (manifestFiles && typeof manifestFiles === "object") {
+        const listed = Object.keys(manifestFiles).find((name) =>
+            /^encoder-model\..+\.onnx$/.test(name),
+        );
+
+        if (listed !== undefined) {
+            return listed;
+        }
+    }
+
+    for (const candidate of ENCODER_FILES) {
+        if (existsSync(join(model, candidate))) {
+            return candidate;
+        }
+    }
+
+    return ENCODER_FILES[0];
+}
+
 /**
  * Load the model of a `nemo-tdt` bundle. `load(name, options)` opens one ONNX file as `engine.cjs` does (pre-optimized
  * bundles straight from disk). Returns `recognise(samples, bias)` and `loadTermBias(path, everydayRules)`.
  */
 async function loadTdt({ ort, model, manifest, threads, load }) {
     const bands = Number(manifest?.featuresSize) || 128;
+    const multilingual = manifest?.tier === "multilingual";
+    const encoderFile = resolveEncoderFile(model, manifest);
     const vocab = readVocab(join(model, VOCAB_FILE));
     const mel = createMel(bands);
     // As in `engine.cjs`: no memory arena for the encoder, whose buffers grow with the audio. The decoder runs once per
     // step on a few hundred numbers, where one thread is faster than four.
-    const encoder = await load(ENCODER_FILE, {
+    const encoder = await load(encoderFile, {
         executionProviders: ["cpu"],
         intraOpNumThreads: threads,
         interOpNumThreads: 1,
@@ -898,7 +932,10 @@ async function loadTdt({ ort, model, manifest, threads, load }) {
                 ids.length <= UNSURE.maxTokens &&
                 heard / ids.length < UNSURE.floor;
 
-            return fillersOnly(text) || unsure ? "" : text;
+            // `FILLER` is English-only ("Er" is German "he", "Um" is Portuguese "one"), so skip it on Multilingual.
+            const drop = unsure || (!multilingual && fillersOnly(text));
+
+            return drop ? "" : text;
         },
     };
 }
@@ -914,4 +951,5 @@ module.exports = {
     createVocab,
     loadTdt,
     readVocab,
+    resolveEncoderFile,
 };

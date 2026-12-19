@@ -334,7 +334,7 @@ class HushRecognition {
 // the space at a line break.
 /** What the setup sheet says Hush does. */
 const SETUP_ABOUT =
-    "Runs dictation locally on this server. English only for now. Audio stays in memory with no network use after setup.";
+    "Runs dictation locally on this server (English on Lite and Accurate; 25 European languages on Multilingual). Audio stays in memory with no network use after setup.";
 
 /** The setup sheet's credits and licences. */
 const SETUP_CREDITS =
@@ -342,9 +342,17 @@ const SETUP_CREDITS =
 /** The Accurate tier's credits: NVIDIA's model, under CC-BY-4.0, which asks for this attribution. */
 const ACCURATE_CREDITS =
     "Parakeet TDT 0.6B v2 by NVIDIA Corporation (CC-BY-4.0, huggingface.co/nvidia/parakeet-tdt-0.6b-v2; 4-bit quantized from istupakov/parakeet-tdt-0.6b-v2-onnx; NVIDIA does not endorse Pi Pocket) and Silero VAD (MIT) via ONNX Runtime (~344 MB, SHA-256 verified).";
+/** The Multilingual tier's credits: NVIDIA's v3 model, under CC-BY-4.0, which asks for this attribution. */
+const MULTILINGUAL_CREDITS =
+    "Parakeet TDT 0.6B v3 by NVIDIA Corporation (CC-BY-4.0, huggingface.co/nvidia/parakeet-tdt-0.6b-v3; INT8 ONNX export from huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx; NVIDIA does not endorse Pi Pocket) and Silero VAD (MIT) via ONNX Runtime (~671 MB, SHA-256 verified).";
+const TIER_CREDITS = {
+    lite: SETUP_CREDITS,
+    accurate: ACCURATE_CREDITS,
+    multilingual: MULTILINGUAL_CREDITS,
+};
 
 const REMOVE_WORDS =
-    "This deletes the Hush engine and all installed models (Lite and Accurate) from this server. No one can use Hush until you download a model again.";
+    "This deletes the Hush engine and all installed models (Lite, Accurate, and Multilingual) from this server. No one can use Hush until you download a model again.";
 
 export default function setup(pocket) {
     const { html, useEffect, useState } = pocket;
@@ -492,7 +500,7 @@ export default function setup(pocket) {
             }
             <details class="models-credit">
                 <summary>Credits and licence</summary>
-                <p class="muted">${shown.tier === "accurate" ? ACCURATE_CREDITS : SETUP_CREDITS}</p>
+                <p class="muted">${TIER_CREDITS[shown.tier] ?? SETUP_CREDITS}</p>
             </details>
         </div>`;
     }

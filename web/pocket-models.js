@@ -22,8 +22,18 @@ const LOAD_MS = 20_000;
 const POLL_MS = 1000;
 /** How long a download's status may fail to come (the server restarting, a network blip) before the step gives up. */
 const LOST_MS = 30_000;
-/** The longest a setup is followed, in minutes: the server stops one at 10 minutes, or 30 for Hush's Accurate tier. */
-const setupMinutes = (id) => (id === "hush" && statuses.hush?.tier === "accurate" ? 32 : 12);
+/**
+ * The longest a setup is followed, in minutes: the server stops one at 10 minutes, 30 for Hush's Accurate tier, or 60
+ * for Multilingual.
+ */
+const setupMinutes = (id) =>
+    id !== "hush"
+        ? 12
+        : statuses.hush?.tier === "multilingual"
+          ? 62
+          : statuses.hush?.tier === "accurate"
+            ? 32
+            : 12;
 
 /** Extension modules on (true) or off (false) by file, from `GET /api/extensions`; null until read. */
 let enabled = null;
@@ -473,7 +483,7 @@ export const setUpModel = (id) =>
 /** About what a model downloads: its status's size (for Hush, the chosen tier's), else the size above. */
 export const modelSizeMb = (id) => statuses[id]?.sizeMb ?? EXTENSION_MODELS[id]?.sizeMb;
 
-/** Choose Hush's tier, Lite or Accurate: the server downloads its model when Hush was set up before. */
+/** Choose Hush's tier (Lite, Accurate, or Multilingual): the server downloads its model when Hush was set up before. */
 export const setHushTier = (tier) =>
     cardAction("hush", () => api("extension-settings/hush", { tier }, { method: "PUT" }));
 

@@ -26,7 +26,12 @@ import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { createHash } from "node:crypto";
 import { createHandler } from "../src/server/http.ts";
-import { fetchKeepingHttps, swapIn } from "../src/server/extensions/local-models/local-model.ts";
+import { TIERS } from "../src/server/extensions/hush.ts";
+import {
+    fetchKeepingHttps,
+    readModelManifest,
+    swapIn,
+} from "../src/server/extensions/local-models/local-model.ts";
 import { FAKE_TDT_VOCAB, fakeEngine, fakeRuntime } from "./hush-fake.ts";
 
 const dataDir = join(root, "data");
@@ -51,10 +56,26 @@ const accurateFiles = [
     "vocab.txt",
     "silero_vad.onnx",
 ];
+/**
+ * The Multilingual tier's release, under `/multi/`: `encoder-model.int8.onnx` and no `preoptimized` flag, matching the
+ * upstream Parakeet TDT 0.6B v3 INT8 ONNX export.
+ */
+const multilingual: Record<string, Buffer> = {};
+const multilingualFiles = [
+    "encoder-model.int8.onnx",
+    "decoder_joint-model.int8.onnx",
+    "vocab.txt",
+    "silero_vad.onnx",
+];
 const fetched: string[] = [];
 const host = createServer((request, response) => {
     const url = request.url ?? "";
-    const body = (url.startsWith("/acc/") ? accurate : release)[url.split("/").at(-1) ?? ""];
+    const bucket = url.startsWith("/acc/")
+        ? accurate
+        : url.startsWith("/multi/")
+          ? multilingual
+          : release;
+    const body = bucket[url.split("/").at(-1) ?? ""];
 
     fetched.push(url);
     response.writeHead(body === undefined ? 404 : 200).end(body);
@@ -78,6 +99,29 @@ accurate["manifest.json"] = Buffer.from(
                 {
                     bytes: accurate[name]!.length,
                     sha256: createHash("sha256").update(accurate[name]!).digest("hex"),
+                },
+            ]),
+        ),
+    }),
+);
+
+for (const name of multilingualFiles) {
+    multilingual[name] = Buffer.from(name === "vocab.txt" ? FAKE_TDT_VOCAB : `model file ${name}`);
+}
+
+multilingual["manifest.json"] = Buffer.from(
+    JSON.stringify({
+        schemaVersion: 1,
+        version: "1.0.0",
+        tier: "multilingual",
+        arch: "nemo-tdt",
+        featuresSize: 128,
+        files: Object.fromEntries(
+            multilingualFiles.map((name) => [
+                name,
+                {
+                    bytes: multilingual[name]!.length,
+                    sha256: createHash("sha256").update(multilingual[name]!).digest("hex"),
                 },
             ]),
         ),
@@ -133,6 +177,7 @@ before(async () => {
     await new Promise<void>((resolve) => host.listen(0, "127.0.0.1", resolve));
     process.env.PI_POCKET_HUSH_URL = `http://127.0.0.1:${(host.address() as { port: number }).port}/v0`;
     process.env.PI_POCKET_HUSH_ACCURATE_URL = `http://127.0.0.1:${(host.address() as { port: number }).port}/acc`;
+    process.env.PI_POCKET_HUSH_MULTILINGUAL_URL = `http://127.0.0.1:${(host.address() as { port: number }).port}/multi`;
     app = await openApp(scriptedModel(), dataDir);
     server = createServer(
         createHandler({ app, listen: { host: "127.0.0.1", port: 0 }, restart: () => {} }),
@@ -555,7 +600,28 @@ test("the Accurate tier downloads beside Lite, and dictation then runs on Parake
         [
             ["lite", true],
             ["accurate", false],
+            ["multilingual", false],
         ],
+    );
+    assert.deepEqual(
+        (
+            lite.tiers as {
+                id: string;
+                label: string;
+                engine: string;
+                sizeMb: number;
+                ramMb: number;
+                installed: boolean;
+            }[]
+        ).find((entry) => entry.id === "multilingual"),
+        {
+            id: "multilingual",
+            label: "Multilingual",
+            engine: "Parakeet v3",
+            sizeMb: 671,
+            ramMb: 1900,
+            installed: false,
+        },
     );
 
     try {
@@ -650,6 +716,200 @@ test("a dictation open when the owner switches tiers goes on to its end; a faile
     }
 
     assert.equal((await settled()).state, "ready");
+});
+
+test("the Multilingual tier downloads int8 Parakeet v3, builds its cache on first start, and skips English-only term bias", async () => {
+    const settled = async () => {
+        for (let tries = 0; tries < 400; tries++) {
+            const { data } = await call("owner", "status");
+
+            if (data.state !== "installing") {
+                return data;
+            }
+
+            await new Promise((resolve) => setTimeout(resolve, 25));
+        }
+
+        throw new Error("setup did not end");
+    };
+
+    const heard = async (seconds = 1) =>
+        (await call("Gale", "listen", "POST", { pcm: pcm(seconds, true), end: true })).data.final;
+    const multiDir = join(hush, "parakeet-tdt-0.6b-v3-int8");
+    const cacheDir = join(hush, "cache");
+
+    fakeEngine(hush);
+    rmSync(cacheDir, { recursive: true, force: true });
+    fetched.length = 0;
+
+    try {
+        process.env.HUSH_FAKE_TERM = "near";
+        await app.setExtensionSettings(owner(app), "hush", { tier: "multilingual" });
+
+        const ready = await settled();
+
+        assert.equal(ready.state, "ready", JSON.stringify(ready));
+        assert.equal(ready.tier, "multilingual");
+        assert.equal(ready.model, "parakeet-tdt-0.6b-v3-int8");
+        assert.equal(ready.version, "1.0.0");
+        assert.equal(ready.sizeMb, 671);
+        assert.ok(fetched.includes("/multi/encoder-model.int8.onnx"));
+        assert.ok(existsSync(join(multiDir, "encoder-model.int8.onnx")));
+        assert.equal(readFileSync(join(multiDir, "vocab.txt"), "utf8"), FAKE_TDT_VOCAB);
+        assert.equal(
+            JSON.parse(readFileSync(join(multiDir, "manifest.json"), "utf8")).preoptimized,
+            undefined,
+            "the Multilingual manifest omits preoptimized",
+        );
+
+        // Even with termBias enabled and "Neon" close behind, Multilingual does not apply English-only term bias.
+        assert.deepEqual(await heard(1), ["zyzzyva"]);
+        assert.ok(
+            readdirSync(cacheDir).some((name) => name.startsWith("encoder-model.int8.")),
+            "first start optimizes and caches encoder-model.int8.onnx",
+        );
+
+        // Switching back to Lite and back to Multilingual reuses what is on disk without downloading again.
+        fetched.length = 0;
+        await app.setExtensionSettings(owner(app), "hush", { tier: "lite" });
+        assert.equal((await settled()).tier, "lite");
+        await app.setExtensionSettings(owner(app), "hush", { tier: "multilingual" });
+        assert.equal((await settled()).tier, "multilingual");
+        assert.deepEqual(fetched, []);
+    } finally {
+        delete process.env.HUSH_FAKE_TERM;
+        await app.setExtensionSettings(owner(app), "hush", { tier: "lite" });
+        rmSync(multiDir, { recursive: true, force: true });
+        rmSync(cacheDir, { recursive: true, force: true });
+    }
+});
+
+test("Multilingual manifest pin accepts the pinned 652 MB un-preoptimized release and rejects tampering or tighter size bounds", async () => {
+    const tier = TIERS.multilingual;
+    const pinnedBody = `${JSON.stringify(
+        {
+            schemaVersion: 1,
+            name: "hush-models",
+            version: "1.0.0",
+            model: "parakeet-tdt-0.6b-v3-int8",
+            vad: "silero-vad",
+            tier: "multilingual",
+            arch: "nemo-tdt",
+            featuresSize: 128,
+            licence: "CC-BY-4.0",
+            files: {
+                "encoder-model.int8.onnx": {
+                    bytes: 652183999,
+                    sha256: "6139d2fa7e1b086097b277c7149725edbab89cc7c7ae64b23c741be4055aff09",
+                },
+                "decoder_joint-model.int8.onnx": {
+                    bytes: 18202004,
+                    sha256: "eea7483ee3d1a30375daedc8ed83e3960c91b098812127a0d99d1c8977667a70",
+                },
+                "vocab.txt": {
+                    bytes: 93939,
+                    sha256: "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d",
+                },
+                "silero_vad.onnx": {
+                    bytes: 637350,
+                    sha256: "9201026504638db1bb141a098cd359e5961bb310be1e0f2a30b909d19fa1cdb8",
+                },
+            },
+        },
+        null,
+        2,
+    )}\n`;
+    const manifestUrl = `${tier.url}/manifest.json`;
+    const signal = new AbortController().signal;
+    const good = fakeFetch({ [manifestUrl]: { body: pinnedBody } });
+    const parsed = await readModelManifest(tier.url, signal, {
+        feature: "Hush",
+        files: tier.files,
+        maxFileBytes: tier.maxFileBytes,
+        pin: tier.pin,
+        defaultUrl: tier.url,
+        fetchImpl: good.fetchImpl,
+    });
+
+    assert.equal(parsed.version, "1.0.0");
+    assert.equal(parsed.files["encoder-model.int8.onnx"]?.bytes, 652183999);
+    assert.equal((parsed as Record<string, unknown>).preoptimized, undefined);
+    assert.deepEqual(good.asked, [manifestUrl]);
+
+    const tampered = fakeFetch({
+        [manifestUrl]: { body: pinnedBody.replace('"1.0.0"', '"1.0.1"') },
+    });
+
+    await assert.rejects(
+        readModelManifest(tier.url, signal, {
+            feature: "Hush",
+            files: tier.files,
+            maxFileBytes: tier.maxFileBytes,
+            pin: tier.pin,
+            defaultUrl: tier.url,
+            fetchImpl: tampered.fetchImpl,
+        }),
+        /pinned checksum/,
+    );
+
+    // Under the 512 MiB limit used by Lite/Accurate, the 652 MB INT8 encoder would be rejected.
+    await assert.rejects(
+        readModelManifest(tier.url, signal, {
+            feature: "Hush",
+            files: tier.files,
+            maxFileBytes: TIERS.accurate.maxFileBytes,
+            pin: tier.pin,
+            defaultUrl: tier.url,
+            fetchImpl: good.fetchImpl,
+        }),
+        /no valid entry for encoder-model\.int8\.onnx/,
+    );
+});
+
+test("a stream stays alive while engine startup runs past the idle limit, and closes once idle after settling", async () => {
+    // Reset the running engine so the next listen request triggers a slow cold engine.start().
+    assert.equal((await call("owner", "setup", "DELETE")).status, 200);
+    fakeEngine(hush);
+    process.env.HUSH_STREAM_IDLE_MS = "150";
+    process.env.HUSH_FAKE_START_DELAY_MS = "350";
+
+    try {
+        const first = await call("Gale", "listen", "POST", { pcm: pcm(1, true) });
+
+        assert.equal(first.status, 200, JSON.stringify(first.data));
+
+        const stream = first.data.stream as string;
+        const second = await call("Gale", "listen", "POST", {
+            stream,
+            pcm: pcm(1, false),
+            end: true,
+        });
+
+        assert.equal(second.status, 200, JSON.stringify(second.data));
+        assert.deepEqual(second.data.final, ["zyzzyva"]);
+
+        // Once settled with no further requests, the stream still closes after HUSH_STREAM_IDLE_MS.
+        delete process.env.HUSH_FAKE_START_DELAY_MS;
+
+        const idleStream = await call("Gale", "listen", "POST", { pcm: pcm(0.5, true) });
+
+        assert.equal(idleStream.status, 200, JSON.stringify(idleStream.data));
+        await new Promise((resolve) => setTimeout(resolve, 250));
+
+        const expired = await call("Gale", "listen", "POST", {
+            stream: idleStream.data.stream,
+            pcm: pcm(0.5, false),
+            end: true,
+        });
+
+        assert.equal(expired.status, 404);
+        assert.match(String(expired.data.error), /That dictation has ended/);
+    } finally {
+        delete process.env.HUSH_STREAM_IDLE_MS;
+        delete process.env.HUSH_FAKE_START_DELAY_MS;
+        await call("owner", "setup", "DELETE");
+        fakeEngine(hush);
+    }
 });
 
 test("vocab.json tokenizer decoding handles empty, special tokens, multi-byte UTF-8, and leading spaces", () => {
