@@ -866,6 +866,52 @@ test("Multilingual manifest pin accepts the pinned 652 MB un-preoptimized releas
     );
 });
 
+test("a stream stays alive while engine startup runs past the idle limit, and closes once idle after settling", async () => {
+    // Reset the running engine so the next listen request triggers a slow cold engine.start().
+    assert.equal((await call("owner", "setup", "DELETE")).status, 200);
+    fakeEngine(hush);
+    process.env.HUSH_STREAM_IDLE_MS = "150";
+    process.env.HUSH_FAKE_START_DELAY_MS = "350";
+
+    try {
+        const first = await call("Gale", "listen", "POST", { pcm: pcm(1, true) });
+
+        assert.equal(first.status, 200, JSON.stringify(first.data));
+
+        const stream = first.data.stream as string;
+        const second = await call("Gale", "listen", "POST", {
+            stream,
+            pcm: pcm(1, false),
+            end: true,
+        });
+
+        assert.equal(second.status, 200, JSON.stringify(second.data));
+        assert.deepEqual(second.data.final, ["zyzzyva"]);
+
+        // Once settled with no further requests, the stream still closes after HUSH_STREAM_IDLE_MS.
+        delete process.env.HUSH_FAKE_START_DELAY_MS;
+
+        const idleStream = await call("Gale", "listen", "POST", { pcm: pcm(0.5, true) });
+
+        assert.equal(idleStream.status, 200, JSON.stringify(idleStream.data));
+        await new Promise((resolve) => setTimeout(resolve, 250));
+
+        const expired = await call("Gale", "listen", "POST", {
+            stream: idleStream.data.stream,
+            pcm: pcm(0.5, false),
+            end: true,
+        });
+
+        assert.equal(expired.status, 404);
+        assert.match(String(expired.data.error), /That dictation has ended/);
+    } finally {
+        delete process.env.HUSH_STREAM_IDLE_MS;
+        delete process.env.HUSH_FAKE_START_DELAY_MS;
+        await call("owner", "setup", "DELETE");
+        fakeEngine(hush);
+    }
+});
+
 test("vocab.json tokenizer decoding handles empty, special tokens, multi-byte UTF-8, and leading spaces", () => {
     const req = createRequire(import.meta.url);
     const { createTokenizer, vocabTable } = req("../src/server/extensions/hush/engine.cjs") as {

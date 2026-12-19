@@ -111,8 +111,23 @@ export const TIERS = {
     },
 } as const;
 const TIER_IDS = Object.keys(TIERS) as TierId[];
-/** A dictation that sends nothing for this long is closed. */
+/** A dictation that sends nothing for this long after its last piece settles is closed. */
 const STREAM_IDLE_MS = 30_000;
+
+function configuredStreamIdleMs(): number {
+    const raw = process.env.HUSH_STREAM_IDLE_MS;
+
+    if (raw !== undefined) {
+        const parsed = Number.parseInt(raw, 10);
+
+        if (Number.isInteger(parsed) && parsed >= 50) {
+            return parsed;
+        }
+    }
+
+    return STREAM_IDLE_MS;
+}
+
 const MAX_STREAMS = 8;
 /** Pieces of one dictation that may wait for the engine at once. */
 const MAX_WAITING = 4;
@@ -388,7 +403,7 @@ export default function createHush(host: PocketHost, web?: ExtensionWeb) {
             user: string;
             queue: Promise<unknown>;
             waiting: number;
-            timer: ReturnType<typeof setTimeout>;
+            timer: ReturnType<typeof setTimeout> | undefined;
         }
     >();
 
@@ -405,6 +420,7 @@ export default function createHush(host: PocketHost, web?: ExtensionWeb) {
         }
 
         clearTimeout(stream.timer);
+        stream.timer = undefined;
         streams.delete(id);
         closing++;
         rest();
@@ -565,7 +581,7 @@ export default function createHush(host: PocketHost, web?: ExtensionWeb) {
                     user: user.id,
                     queue: opened,
                     waiting: 0,
-                    timer: setTimeout(() => {}, 0),
+                    timer: undefined,
                 });
                 rest();
             }
@@ -578,8 +594,9 @@ export default function createHush(host: PocketHost, web?: ExtensionWeb) {
                 throw web.error(429, "Send one piece of a dictation at a time.");
             }
 
+            // Do not count down idle time while work for this stream is in flight (e.g. cold cache startup).
             clearTimeout(stream.timer);
-            stream.timer = setTimeout(() => void close(current).catch(() => {}), STREAM_IDLE_MS);
+            stream.timer = undefined;
 
             const heard =
                 typeof pcm === "string" && pcm !== ""
@@ -608,6 +625,13 @@ export default function createHush(host: PocketHost, web?: ExtensionWeb) {
                 );
             } finally {
                 stream.waiting--;
+
+                if (stream.waiting === 0 && streams.get(current) === stream) {
+                    stream.timer = setTimeout(
+                        () => void close(current).catch(() => {}),
+                        configuredStreamIdleMs(),
+                    );
+                }
             }
         },
         { access: "steer" },

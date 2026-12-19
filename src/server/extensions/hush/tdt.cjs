@@ -543,6 +543,7 @@ function resolveEncoderFile(model, manifest) {
  */
 async function loadTdt({ ort, model, manifest, threads, load }) {
     const bands = Number(manifest?.featuresSize) || 128;
+    const multilingual = manifest?.tier === "multilingual";
     const encoderFile = resolveEncoderFile(model, manifest);
     const vocab = readVocab(join(model, VOCAB_FILE));
     const mel = createMel(bands);
@@ -931,7 +932,10 @@ async function loadTdt({ ort, model, manifest, threads, load }) {
                 ids.length <= UNSURE.maxTokens &&
                 heard / ids.length < UNSURE.floor;
 
-            return fillersOnly(text) || unsure ? "" : text;
+            // `FILLER` is English-only ("Er" is German "he", "Um" is Portuguese "one"), so skip it on Multilingual.
+            const drop = unsure || (!multilingual && fillersOnly(text));
+
+            return drop ? "" : text;
         },
     };
 }

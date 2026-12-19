@@ -461,3 +461,71 @@ test("resolveEncoderFile chooses int8 or int4 from manifest.files, disk fallback
     assert.equal(tdt.resolveEncoderFile(int8Dir, undefined), "encoder-model.int8.onnx");
     assert.equal(tdt.resolveEncoderFile(scratch, undefined), "encoder-model.int4.onnx");
 });
+
+test("Multilingual keeps short words like German Er that the English filler filter drops on Accurate", async () => {
+    const dir = join(scratch, "er-vocab");
+
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "vocab.txt"), "<unk> 0\n▁Er 1\n<blk> 2\n");
+
+    const ort = createRequire(join(scratch, "runtime", "package.json"))("onnxruntime-node");
+    const row = [-10, 10, -10, -10, 10, -10, -10, -10];
+    const makeSessions = (encoderFile: string): Record<string, unknown> => ({
+        [encoderFile]: {
+            run: async () => ({
+                outputs: new ort.Tensor("float32", new Float32Array(1), [1, 1, 1]),
+                encoded_lengths: new ort.Tensor("int64", BigInt64Array.from([1n]), [1]),
+            }),
+        },
+        "decoder_joint-model.int8.onnx": {
+            inputMetadata: [{ name: "input_states_1", shape: [2, "batch", 1] }],
+            run: async (feeds: { targets: { dims: number[] } }) => {
+                const n = feeds.targets.dims[0]!;
+                const state = () => new ort.Tensor("float32", new Float32Array(2 * n), [2, n, 1]);
+
+                return {
+                    outputs: new ort.Tensor(
+                        "float32",
+                        Float32Array.from(
+                            { length: n * row.length },
+                            (_, i) => row[i % row.length]!,
+                        ),
+                        [n, 1, 1, row.length],
+                    ),
+                    output_states_1: state(),
+                    output_states_2: state(),
+                };
+            },
+        },
+    });
+    const multilingual = await tdt.loadTdt({
+        ort,
+        model: dir,
+        manifest: {
+            arch: "nemo-tdt",
+            tier: "multilingual",
+            featuresSize: 128,
+            files: { "encoder-model.int8.onnx": { bytes: 1, sha256: "0".repeat(64) } },
+        },
+        threads: 1,
+        load: async (name: string) => makeSessions("encoder-model.int8.onnx")[name],
+    });
+    const accurate = await tdt.loadTdt({
+        ort,
+        model: dir,
+        manifest: {
+            arch: "nemo-tdt",
+            tier: "accurate",
+            featuresSize: 128,
+            files: { "encoder-model.int4.onnx": { bytes: 1, sha256: "0".repeat(64) } },
+        },
+        threads: 1,
+        load: async (name: string) => makeSessions("encoder-model.int4.onnx")[name],
+    });
+    const loud = new Float32Array(16_000).fill(0.5);
+
+    assert.equal(await multilingual.recognise(loud, undefined, 1), "Er");
+    assert.equal(await multilingual.recognise(loud, undefined, 4), "Er");
+    assert.equal(await accurate.recognise(loud, undefined, 1), "");
+    assert.equal(await accurate.recognise(loud, undefined, 4), "");
+});
