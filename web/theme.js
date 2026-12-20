@@ -540,14 +540,48 @@ function loadSheets(urls) {
     }
 
     sheetsLoaded = new Promise((resolve) => {
-        next.addEventListener("load", resolve, { once: true });
-        next.addEventListener("error", resolve, { once: true });
-        // A server that does not answer: show what there is.
-        setTimeout(resolve, 4000);
-    }).then(() => {
-        old();
-        // What reads where things are laid out (`useSide`) looks again.
-        document.dispatchEvent(new Event("pocket:theme"));
+        let settled = false;
+        let late = false;
+
+        const update = () => {
+            old();
+            // What reads where things are laid out (`useSide`) looks again.
+            document.dispatchEvent(new Event("pocket:theme"));
+        };
+
+        const cleanup = () => {
+            clearTimeout(timer);
+            next.removeEventListener("load", real);
+            next.removeEventListener("error", real);
+        };
+
+        const real = () => {
+            if (!settled) {
+                settled = true;
+                cleanup();
+                update();
+                resolve();
+            } else if (late) {
+                late = false;
+                cleanup();
+                update();
+            }
+        };
+
+        // A server that does not answer: show what there is, and let a late load update it again.
+        const timer = setTimeout(() => {
+            if (settled) {
+                return;
+            }
+
+            settled = true;
+            late = true;
+            update();
+            resolve();
+        }, 4000);
+
+        next.addEventListener("load", real);
+        next.addEventListener("error", real);
     });
     document.head.append(next);
 
@@ -731,13 +765,25 @@ function syncBrowserTheme(fallback) {
     return resolved;
 }
 
-/** Whether the cached colors belong to this tab's palette and look, not another tab's. */
+/** Whether the cached colors belong to this tab's palette, look, palette values, and stylesheets. */
 function cacheIsOurs(cached) {
     const palette = paletteKnown(prefs().theme) ? paletteOf() : null;
     const colors = palette?.id ?? prefs().theme;
-    const look = themesListed() ? (lookOf()?.id ?? BASE_LOOK) : (cached.attrs?.theme ?? BASE_LOOK);
+    const lookNow = themesListed() ? lookOf() : null;
+    const look = themesListed() ? (lookNow?.id ?? BASE_LOOK) : (cached.attrs?.theme ?? BASE_LOOK);
+    const pairVars = cached.pair?.[lightQuery.matches ? "light" : "dark"]?.palette;
+    const vars = palette ? themeVars(palette) : (pairVars ?? cached.palette);
+    const css = themesListed() ? (lookNow?.css ?? []) : (cached.css ?? []);
+    const sameVars =
+        JSON.stringify(cached.palette) === JSON.stringify(vars) ||
+        (pairVars !== undefined && JSON.stringify(pairVars) === JSON.stringify(vars));
 
-    return cached.attrs?.colors === colors && cached.attrs?.theme === look;
+    return (
+        cached.attrs?.colors === colors &&
+        cached.attrs?.theme === look &&
+        sameVars &&
+        JSON.stringify(cached.css ?? []) === JSON.stringify(css)
+    );
 }
 
 /** Remember the color the page resolved to, so the next first paint starts with it. */
@@ -861,12 +907,26 @@ export function apply() {
     const settled = !safeMode() && sheetsSettled();
     const cachedColor = settled && resolvedBg ? resolvedBg : vars["--o-bg"];
     // A pair of palettes: both halves, so the first paint takes the one the system's light or dark asks for.
+    const sameLook =
+        cached.attrs?.theme === attrs.theme &&
+        JSON.stringify(cached.css ?? []) === JSON.stringify(css);
     const pair = palette?.pair
         ? Object.fromEntries(
               ["dark", "light"].map((half) => {
                   const each = themeVars(paletteOf(`${palette.id}@${half}`));
+                  const saved = cached.pair?.[half];
+                  const keep =
+                      sameLook &&
+                      JSON.stringify(saved?.palette) === JSON.stringify(each) &&
+                      typeof saved?.color === "string"
+                          ? saved.color
+                          : null;
                   const halfColor =
-                      settled && half === attrs.mode && resolvedBg ? resolvedBg : each["--o-bg"];
+                      settled && half === attrs.mode && resolvedBg
+                          ? resolvedBg
+                          : half !== attrs.mode && keep
+                            ? keep
+                            : each["--o-bg"];
 
                   return [half, { palette: each, color: halfColor }];
               }),

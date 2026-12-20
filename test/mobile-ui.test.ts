@@ -45,6 +45,90 @@ async function inPage<T>(script: string): Promise<T> {
     return JSON.parse(await page.evaluate(script)) as T;
 }
 
+/** Launch a separate Chromium profile and attach one tab over the DevTools pipe. */
+async function separateTab(profile: string, scheme: "dark" | "light" = "dark") {
+    const chrome = await Chromium.launch(chromium!, join(root, profile), []);
+    const cdp = chrome.connection;
+    const { targetId } = await cdp.send("Target.createTarget", { url: "about:blank" });
+    const { sessionId } = await cdp.send("Target.attachToTarget", { targetId, flatten: true });
+    const send = (method: string, params: Record<string, unknown> = {}) =>
+        cdp.send(method, params, sessionId);
+
+    const run = async (expression: string) => {
+        const { result, exceptionDetails } = await send("Runtime.evaluate", {
+            expression,
+            returnByValue: true,
+            awaitPromise: true,
+        });
+
+        assert.equal(exceptionDetails, undefined, JSON.stringify(exceptionDetails));
+
+        return result.value;
+    };
+
+    const poll = async (expression: string) => {
+        try {
+            return await run(expression);
+        } catch {
+            return undefined;
+        }
+    };
+
+    const emulate = (value: "dark" | "light") =>
+        send("Emulation.setEmulatedMedia", {
+            features: [{ name: "prefers-color-scheme", value }],
+        });
+
+    await send("Page.enable");
+    await send("Runtime.enable");
+    await emulate(scheme);
+
+    return { chrome, cdp, sessionId, send, run, poll, emulate };
+}
+
+/** Sign a separate tab in and wait until the server's themes are listed. */
+async function openTabApp(tab: Awaited<ReturnType<typeof separateTab>>, themeId: string) {
+    await tab.send("Page.navigate", {
+        url: `${base}/login?token=${encodeURIComponent(app.config.ownerToken)}`,
+    });
+    await until(
+        async () => {
+            const state = await tab.poll(
+                `JSON.stringify({
+                href: location.href,
+                ready: document.readyState,
+                map: Boolean(document.querySelector('script[type="importmap"]')),
+            })`,
+            );
+
+            if (state === undefined) {
+                return false;
+            }
+
+            const page = JSON.parse(state);
+
+            return page.href.startsWith(base) && page.ready !== "loading";
+        },
+        "the separate tab's app page",
+        20_000,
+    );
+    await until(
+        async () =>
+            (await tab.poll(`(async () => {
+                const { store } = await import("/store.js");
+
+                return Boolean(
+                    store.state.me &&
+                    Array.isArray(store.state.themeList) &&
+                    store.state.themeList.some((each) => each.id === ${JSON.stringify(themeId)}) &&
+                    document.querySelector(".home-list .session-row")
+                );
+            })()`)) === true,
+        `the app with ${themeId}`,
+        20_000,
+    );
+}
+
 type Where = {
     path: string;
     layers: number;
@@ -165,6 +249,33 @@ before(async () => {
         JSON.stringify({ themeApi: 1, name: "Empty" }),
     );
     writeFileSync(join(dataThemes, "empty", "theme.css"), ":root { --bg: ; }\n");
+    mkdirSync(join(dataThemes, "slow"), { recursive: true });
+    writeFileSync(
+        join(dataThemes, "slow", "theme.json"),
+        JSON.stringify({ themeApi: 1, name: "Slow" }),
+    );
+    writeFileSync(join(dataThemes, "slow", "theme.css"), ":root { --bg: #a1b2c3; }\n");
+    mkdirSync(join(dataThemes, "paired-css"), { recursive: true });
+    writeFileSync(
+        join(dataThemes, "paired-css", "theme.json"),
+        JSON.stringify({ themeApi: 1, name: "Paired CSS" }),
+    );
+    writeFileSync(
+        join(dataThemes, "paired-css", "colors.toml"),
+        'background = "#222233"\nforeground = "#e6e6ff"\n',
+    );
+    writeFileSync(
+        join(dataThemes, "paired-css", "colors-light.toml"),
+        'background = "#ddeeff"\nforeground = "#112233"\n',
+    );
+    writeFileSync(
+        join(dataThemes, "paired-css", "theme.css"),
+        [
+            ':root[data-mode="dark"] { --bg: #123456; }',
+            ':root[data-mode="light"] { --bg: #654321; }',
+            "",
+        ].join("\n"),
+    );
     app = await openApp(
         scriptedModel((context) => {
             const text = lastText(context as never).text;
@@ -2369,6 +2480,352 @@ test(
                     }
                 }
             `);
+        }
+    },
+);
+
+test(
+    "theme cache with the same palette and look names but changed values or CSS is not overwritten",
+    real,
+    async () => {
+        await fresh();
+        const saved = await inPage<string | null>(
+            `return JSON.stringify(localStorage.getItem("pocket.themeCache"))`,
+        );
+
+        try {
+            const result = await inPage<{
+                paletteColor: string;
+                paletteBg: string;
+                cssColor: string;
+                cssUrl: string;
+            }>(`
+                const { apply, paletteOf, preview, themeVars } = await import("/theme.js");
+                const raw = (() => {
+                    preview(null);
+                    apply();
+
+                    return JSON.parse(localStorage.getItem("pocket.themeCache"));
+                })();
+                const active = themeVars(paletteOf());
+                const otherPalette = { ...raw.palette, "--o-bg": "#112233" };
+
+                localStorage.setItem(
+                    "pocket.themeCache",
+                    JSON.stringify({ ...raw, palette: otherPalette, color: "#112233" }),
+                );
+                preview("tokyo-night");
+                preview(null);
+
+                const afterPalette = JSON.parse(localStorage.getItem("pocket.themeCache"));
+                const otherCss = ["/themes/tinted/AAAAAAAAAAAA/theme.css"];
+
+                localStorage.setItem(
+                    "pocket.themeCache",
+                    JSON.stringify({
+                        ...raw,
+                        palette: active,
+                        css: otherCss,
+                        color: "#445566",
+                    }),
+                );
+                preview("tokyo-night");
+                preview(null);
+
+                const afterCss = JSON.parse(localStorage.getItem("pocket.themeCache"));
+                preview(null);
+                apply();
+
+                return JSON.stringify({
+                    paletteColor: afterPalette.color,
+                    paletteBg: afterPalette.palette["--o-bg"],
+                    cssColor: afterCss.color,
+                    cssUrl: afterCss.css[0],
+                });
+            `);
+
+            assert.equal(result.paletteColor, "#112233");
+            assert.equal(result.paletteBg, "#112233");
+            assert.equal(result.cssColor, "#445566");
+            assert.equal(result.cssUrl, "/themes/tinted/AAAAAAAAAAAA/theme.css");
+        } finally {
+            await page.evaluate(`
+                const saved = ${JSON.stringify(saved)};
+                const { apply, preview } = await import("/theme.js");
+
+                if (saved === null) {
+                    localStorage.removeItem("pocket.themeCache");
+                } else {
+                    localStorage.setItem("pocket.themeCache", saved);
+                }
+
+                preview(null);
+                apply();
+            `);
+        }
+    },
+);
+
+test(
+    "a late theme stylesheet load updates meta and cache after the load timeout",
+    real,
+    async () => {
+        const tab = await separateTab("theme-slow-browser", "dark");
+
+        try {
+            const paused: string[] = [];
+
+            tab.cdp.listen(tab.sessionId, (method, params) => {
+                if (
+                    method === "Fetch.requestPaused" &&
+                    String(params.request?.url ?? "").includes("/themes/slow/")
+                ) {
+                    paused.push(String(params.request.url));
+                    setTimeout(() => {
+                        void tab.cdp
+                            .send(
+                                "Fetch.continueRequest",
+                                { requestId: params.requestId },
+                                tab.sessionId,
+                            )
+                            .catch(() => {});
+                    }, 5200);
+                }
+            });
+            await tab.send("Fetch.enable", {
+                patterns: [{ urlPattern: "*themes/slow*", requestStage: "Request" }],
+            });
+            await openTabApp(tab, "slow");
+            await tab.run(`(() => {
+                window.__themeEvents = [];
+                const root = document.documentElement;
+                const meta = document.querySelector('meta[name="theme-color"]');
+
+                document.addEventListener("pocket:theme", () => {
+                    window.__themeEvents.push({
+                        at: performance.now(),
+                        resolved: getComputedStyle(root).getPropertyValue("--bg").trim(),
+                        meta: meta.content,
+                        cache: JSON.parse(localStorage.getItem("pocket.themeCache")).color,
+                    });
+                });
+
+                return "ok";
+            })()`);
+            await tab.run(`(async () => {
+                const { setPrefs } = await import("/theme.js");
+
+                window.__slowSet = performance.now();
+                setPrefs({ look: "slow" });
+
+                return "ok";
+            })()`);
+            await until(
+                async () =>
+                    (await tab.poll(`Boolean(
+                        window.__themeEvents?.length >= 1 &&
+                        performance.now() >= window.__slowSet + 3900
+                    )`)) === true,
+                "the stylesheet load timeout",
+                10_000,
+            );
+            const timedOut = JSON.parse(
+                await tab.run(`JSON.stringify({
+                    events: window.__themeEvents.length,
+                    paused: ${JSON.stringify(paused)},
+                    resolved: window.__themeEvents[0]?.resolved ?? null,
+                    meta: document.querySelector('meta[name="theme-color"]').content,
+                    cache: JSON.parse(localStorage.getItem("pocket.themeCache")).color,
+                })`),
+            );
+
+            assert.equal(timedOut.events, 1);
+            assert.equal(timedOut.resolved, "#14161b");
+            assert.equal(timedOut.meta, "#14161b");
+            assert.equal(timedOut.cache, "#14161b");
+
+            await new Promise((resolve) => setTimeout(resolve, 3000));
+
+            const loaded = JSON.parse(
+                await tab.run(`JSON.stringify({
+                    events: window.__themeEvents.length,
+                    paused: ${JSON.stringify(paused)},
+                    resolved: window.__themeEvents[1]?.resolved ?? null,
+                    meta: document.querySelector('meta[name="theme-color"]').content,
+                    cache: JSON.parse(localStorage.getItem("pocket.themeCache")).color,
+                })`),
+            );
+
+            assert.ok(loaded.paused.length > 0);
+            assert.equal(loaded.events, 2);
+            assert.equal(loaded.resolved, "#a1b2c3");
+            assert.equal(loaded.meta, "#a1b2c3");
+            assert.equal(loaded.cache, "#a1b2c3");
+
+            await tab.run(`(async () => {
+                const { setPrefs } = await import("/theme.js");
+
+                setPrefs({ look: "tinted" });
+
+                return "ok";
+            })()`);
+            await until(
+                async () =>
+                    (await tab.poll(
+                        `window.__themeEvents.length >= 3 &&
+                        document.querySelector('meta[name="theme-color"]').content === "#abcdef"`,
+                    )) === true,
+                "the fast stylesheet load",
+                5_000,
+            );
+            await new Promise((resolve) => setTimeout(resolve, 300));
+            assert.equal(
+                JSON.parse(await tab.run(`JSON.stringify(window.__themeEvents.length)`)),
+                3,
+            );
+        } finally {
+            tab.chrome.kill();
+            await tab.chrome.exited;
+        }
+    },
+);
+
+test(
+    "apply keeps the inactive pair half's resolved override when switching modes",
+    real,
+    async () => {
+        const tab = await separateTab("theme-pair-override-browser", "dark");
+
+        try {
+            await openTabApp(tab, "paired-css");
+            await tab.run(`(async () => {
+                const { setPrefs } = await import("/theme.js");
+
+                setPrefs({ look: "paired-css", theme: "paired-css" });
+
+                return "ok";
+            })()`);
+            await until(
+                async () =>
+                    (await tab.poll(`(async () => {
+                        const root = document.documentElement;
+                        const cache = JSON.parse(
+                            localStorage.getItem("pocket.themeCache") || "null",
+                        );
+
+                        return Boolean(
+                            cache?.pair?.dark?.color === "#123456" &&
+                            cache.attrs?.theme === "paired-css" &&
+                            cache.attrs?.colors === "paired-css" &&
+                            getComputedStyle(root).getPropertyValue("--bg").trim() ===
+                                "#123456" &&
+                            document.querySelectorAll("style[data-urls]").length <= 1
+                        );
+                    })()`)) === true,
+                "the paired theme's dark override",
+                20_000,
+            );
+            await tab.emulate("light");
+            const light = JSON.parse(
+                await tab.run(`(async () => {
+                    const { apply } = await import("/theme.js");
+                    const root = document.documentElement;
+
+                    apply();
+                    await new Promise(requestAnimationFrame);
+
+                    const cache = JSON.parse(localStorage.getItem("pocket.themeCache"));
+
+                    return JSON.stringify({
+                        mode: root.dataset.mode,
+                        bg: getComputedStyle(root).getPropertyValue("--bg").trim(),
+                        tint: document.querySelector('meta[name="theme-color"]').content,
+                        darkColor: cache.pair?.dark?.color ?? null,
+                        lightColor: cache.pair?.light?.color ?? null,
+                    });
+                })()`),
+            );
+
+            assert.equal(light.mode, "light");
+            assert.equal(light.bg, "#654321");
+            assert.equal(light.tint, "#654321");
+            assert.equal(light.lightColor, "#654321");
+            assert.equal(light.darkColor, "#123456");
+
+            await tab.send("Page.navigate", { url: "about:blank" });
+            await until(
+                async () => (await tab.poll(`location.href === "about:blank"`)) === true,
+                "the app to close",
+                10_000,
+            );
+            await tab.emulate("dark");
+            await tab.send("Page.addScriptToEvaluateOnNewDocument", {
+                source: `
+                    window.__themeStates = [];
+                    const record = () => {
+                        const root = document.documentElement;
+
+                        if (!root) {
+                            return;
+                        }
+
+                        window.__themeStates.push({
+                            mode: root.dataset.mode ?? null,
+                            tint:
+                                document.querySelector('meta[name="theme-color"]')?.content ?? null,
+                            bg: getComputedStyle(root).getPropertyValue("--bg").trim(),
+                        });
+                    };
+
+                    new MutationObserver(record).observe(document, {
+                        attributes: true,
+                        attributeFilter: ["data-mode", "content"],
+                        subtree: true,
+                    });
+                `,
+            });
+            await tab.send("Page.navigate", { url: `${base}/` });
+            await until(
+                async () =>
+                    (await tab.poll(`Boolean(
+                        location.origin === ${JSON.stringify(base)} &&
+                        document.querySelector('script[type="importmap"]') &&
+                        document.readyState !== "loading"
+                    )`)) === true,
+                "the reopened app page",
+                20_000,
+            );
+            await until(
+                async () =>
+                    (await tab.poll(`(async () => {
+                        const { store } = await import("/store.js");
+
+                        return Boolean(
+                            store.state.me &&
+                            Array.isArray(store.state.themeList) &&
+                            document.querySelector(".home-list .session-row") &&
+                            window.__themeStates.length > 0
+                        );
+                    })()`)) === true,
+                "the app reopened in dark mode",
+                20_000,
+            );
+            const reopened = JSON.parse(
+                await tab.run(`JSON.stringify({
+                    first: window.__themeStates[0] ?? null,
+                    mode: document.documentElement.dataset.mode,
+                    cache: JSON.parse(localStorage.getItem("pocket.themeCache")),
+                })`),
+            );
+
+            assert.equal(reopened.first?.mode, "dark");
+            assert.equal(reopened.first?.tint, "#123456");
+            assert.equal(reopened.mode, "dark");
+            assert.equal(reopened.cache.pair.dark.color, "#123456");
+            assert.equal(reopened.cache.pair.light.color, "#654321");
+        } finally {
+            tab.chrome.kill();
+            await tab.chrome.exited;
         }
     },
 );
