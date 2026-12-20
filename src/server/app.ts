@@ -1044,6 +1044,9 @@ export class PocketApp {
             const changed = [...this.#websFor];
             const all = this.#websAll;
 
+            // Agent Teams can add or remove the strict lead indicator.
+            this.#scheduleSessions();
+
             this.#websTimer = undefined;
             this.#websFor.clear();
             this.#websAll = false;
@@ -4055,6 +4058,8 @@ export class PocketApp {
         const subagents = this.#subagentsBySession();
         const asks = this.#oldestAsks();
         const spentBySession = this.spend.spentBySession();
+        const teams = this.webs.serviceOf("agent-teams") as
+            { strictDelegation(id: ConversationId): boolean } | undefined;
         // The sessions in a wait for a provider's limit, their subagents' included: when the next request goes out.
         const limited = new Map<string, number>();
 
@@ -4130,6 +4135,9 @@ export class PocketApp {
                     id: Number(id),
                     ...shown,
                     ...linkage,
+                    ...(teams?.strictDelegation(Number(id) as unknown as ConversationId)
+                        ? { strictDelegation: true }
+                        : {}),
                     ...(step === undefined ? {} : { step }),
                     busy,
                     waiting: waiting.has(id) || card !== undefined,

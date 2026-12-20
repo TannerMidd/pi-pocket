@@ -136,6 +136,7 @@ test("a server older than roles keeps both parts, the lead's with its old condit
 test("with Lead turned off, the section has no lead part", async () => {
     const web = {
         settings: () => {},
+        provide: () => {},
         client: () => {},
         route: () => {},
         setting: (name: string) => (name === "lead" ? false : undefined),

@@ -281,7 +281,7 @@ function Topbar({ jumpSlot }) {
         );
 
         return {
-            listed: sessions.find((session) => session.id === conversationId)?.title,
+            listed: sessions.find((session) => session.id === conversationId),
             waiting: others.length,
             // Questions are personal. The list does not say which calls are owner-only or who can act on a card.
             forYou:
@@ -297,7 +297,9 @@ function Topbar({ jumpSlot }) {
     const back = waiting
         ? `Back to sessions, ${waiting} waiting${forYou ? " for you" : ""}`
         : "Back to sessions";
-    const title = conversation?.title ?? listed ?? (store.state.missing ? "Not found" : "Loading…");
+    const title =
+        conversation?.title ?? listed?.title ?? (store.state.missing ? "Not found" : "Loading…");
+    const label = listed?.strictDelegation ? `Strict lead · ${title}` : title;
     // How far down it reaches: PiP's window on a short wide screen stops below its buttons.
     const edge = useEdge("--topbar-h", (rect) => rect.bottom);
 
@@ -314,12 +316,12 @@ function Topbar({ jumpSlot }) {
         <div class="title">
             <button
                 class="title-open"
-                aria-label=${`${title}${folder ? `, in ${folder}` : ""}: session menu`}
+                aria-label=${`${label}${folder ? `, in ${folder}` : ""}: session menu`}
                 title=${cwd ? `${title}\n${shortPath(cwd, server?.home)}\nSession menu` : "Session menu"}
                 disabled=${!conversation || store.state.me == null}
                 onClick=${() => toggleNavigation({ type: "menu" })}
             ></button>
-            <span class="title-main" data-part="topbar-title" aria-hidden="true">${title}</span>
+            <span class="title-main" data-part="topbar-title" aria-hidden="true">${label}</span>
             <span class="title-sub" data-part="topbar-sub">
                 ${
                     folder &&
