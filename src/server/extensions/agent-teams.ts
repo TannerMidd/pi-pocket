@@ -48,6 +48,7 @@ import { literal } from "../tool-schema.ts";
 const LEAD_TOOLS = new Set([
     "read",
     "team",
+    "antigravity",
     "transcript_search",
     "transcript_read",
     "relay_reply",
@@ -1699,7 +1700,6 @@ export default function createAgentTeams(host: PocketHost, web?: ExtensionWeb) {
                 "browser",
                 "background_tasks",
                 "design_mode",
-                "antigravity",
                 "gondolin_sandbox",
             ].map((key) =>
                 wrapSection(key, (inner) => ({
@@ -1730,7 +1730,11 @@ export default function createAgentTeams(host: PocketHost, web?: ExtensionWeb) {
                 }
 
                 if (strictDelegation(conversationId)) {
-                    return `${STRICT} Brief each worker fully, then end your turn and wait for its report. ${TRUST}\n${await models(host, agent.model, false)}`;
+                    const delegation = agent.tools.some((tool) => tool.name === "antigravity")
+                        ? " When the owner asks for Antigravity, delegate that task to antigravity instead. Have linked workers run background commands and verify results."
+                        : "";
+
+                    return `${STRICT}${delegation} Brief each worker fully, then end your turn and wait for its report. ${TRUST}\n${await models(host, agent.model, false)}`;
                 }
 
                 const deferred = agent.deferred ?? [];
