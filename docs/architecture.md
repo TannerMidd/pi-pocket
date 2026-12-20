@@ -342,7 +342,7 @@ In the browser, the composer keeps a command's request id while its send is unre
 
 ## The web app
 
-Plain ES modules, served as they are, with no build. Editing a file under `web/` reloads every open tab, and a syntax error blanks the screen for everyone.
+Plain ES modules, served as they are, with no build. Editing a file under `web/` reloads every open tab, and a syntax error blanks the screen for everyone. An update pauses that watcher. Each tab compares `hello.server.pocketVersion` on reconnect with the release it got from `/api/me` at startup (`refreshForRelease` in `web/store.js`). The session cache build is not a release: an extension can change it. A visible, connected tab waits for editing, sheets, and notices to finish before reloading. It remembers the target version in `sessionStorage` to stop a reload loop.
 
 **Markdown's extension points (`markdown-ext.js`, `math.js`).** `pocket.fence` and `pocket.mathInline` let a browser module draw code fences and set math. `extension-ui.js` fills in the two lookups and `ui.js` asks them, so neither imports the other; a revision that goes up on every change draws Markdown again. Math is parsed only while a `mathInline` registration is live, and each formula reaches the mounter through a random marker that exists for one parse, so reply HTML cannot impersonate math. The built-in `extensions/diagrams/` module registers a Mermaid fence, a math fence, and the math mounter; Pele and KaTeX load from `/vendor/` on first use.
 
