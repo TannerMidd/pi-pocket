@@ -177,6 +177,10 @@ test(
                 async () => (await title()) === "Strict lead · Atlas proofs",
                 "the lead indicator",
             );
+            assert.match(
+                await get<string>(page, "document.querySelector('.title-open').title"),
+                /^Strict lead · Atlas proofs/,
+            );
             await page.navigate(base + "/s/" + branch);
             await wait(page, ".composer textarea");
             assert.equal(await title(), "South plates");
@@ -184,6 +188,13 @@ test(
             await until(
                 async () => (await title()) === "Strict lead · Atlas proofs",
                 "the lead again",
+            );
+            await app.setExtensionEnabled(owner(app), "agent-teams.ts", false);
+            await until(async () => (await title()) === "Atlas proofs", "the module to turn off");
+            await app.setExtensionEnabled(owner(app), "agent-teams.ts", true);
+            await until(
+                async () => (await title()) === "Strict lead · Atlas proofs",
+                "the module to turn on",
             );
         } finally {
             strict(false);

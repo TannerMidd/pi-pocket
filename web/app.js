@@ -317,7 +317,7 @@ function Topbar({ jumpSlot }) {
             <button
                 class="title-open"
                 aria-label=${`${label}${folder ? `, in ${folder}` : ""}: session menu`}
-                title=${cwd ? `${title}\n${shortPath(cwd, server?.home)}\nSession menu` : "Session menu"}
+                title=${cwd ? `${label}\n${shortPath(cwd, server?.home)}\nSession menu` : "Session menu"}
                 disabled=${!conversation || store.state.me == null}
                 onClick=${() => toggleNavigation({ type: "menu" })}
             ></button>

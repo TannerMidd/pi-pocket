@@ -14,16 +14,20 @@ import {
     work,
 } from "./helpers.ts";
 import assert from "node:assert/strict";
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
+import type { Message } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { getCurrentSystemMessage } from "@earendil-works/pi-ai/utils/transcript";
 import type { ConversationId } from "@earendil-works/pi-durable";
 import { SubagentsDoc } from "../src/server/docs.ts";
+import createMemory from "../src/server/extensions/memory.ts";
+import type { TurnAnnotator } from "../src/server/turn-notes.ts";
 
 let app: App;
 let system: ReturnType<typeof getCurrentSystemMessage>;
+let wire: readonly Message[] = [];
 let result = "";
 let next: ReturnType<typeof fauxToolCall> | undefined;
 const tools = () => system?.toolsAdded?.map((tool) => tool.name) ?? [];
@@ -43,7 +47,8 @@ before(async () => {
         scriptedModel((request) => {
             const { role, text } = lastText(request as never);
 
-            system = getCurrentSystemMessage(request.messages);
+            wire = request.messages;
+            system = getCurrentSystemMessage(wire);
 
             if (role === "user" && text === "Read and report.") {
                 return fauxAssistantMessage(
@@ -98,6 +103,17 @@ test("strict delegation is opt-in and reversible for existing sessions and forks
         "watch_pr",
     ]);
     assert.equal(system?.sections?.subagents, undefined);
+    assert.equal(system?.sections?.gondolin_sandbox, undefined);
+    assert.ok(
+        !wire.some((m) => m.role === "system" && m.toolsAdded?.some((t) => t.name === "bash")),
+    );
+    const prefix = wire[0];
+
+    await app.commands.setPlan(id, owner(app), true);
+    await say(app, id, "plan");
+    assert.deepEqual(wire[0], prefix, "the switch keeps later plan deltas out of the prefix");
+    assert.ok(wire.slice(1).some((m) => m.role === "system" && m.sections?.plan_mode));
+    await app.commands.setPlan(id, owner(app), false);
     const last = (await app.transcripts.allEntries(id, false)).at(-1)!;
     const fork = (await app.commands.fork(id, owner(app), { entryId: last.id })).id;
 
@@ -108,6 +124,92 @@ test("strict delegation is opt-in and reversible for existing sessions and forks
     assert.doesNotMatch(system?.sections?.["agent-teams"] ?? "", /Strict delegation/);
     strict(true);
     assert.match(await call(id, "background", { action: "list" }), /Strict delegation/);
+});
+
+test("strict leads keep native additions in place even with Lead guidance off", async () => {
+    app.setExtensionSettings(owner(app), "agent-teams", { lead: false, strictDelegation: true });
+    const id = await newSession(app);
+
+    await app.commands.configure(id, owner(app), {
+        model: { provider: "faux", modelId: "faux-native" },
+    });
+    await say(app, id, "first");
+    const first = wire;
+
+    assert.match(system?.sections?.["agent-teams"] ?? "", /Strict delegation/);
+    assert.match(await call(id, "tool_search", { query: "watch_pr" }), /Loaded watch_pr/);
+    assert.deepEqual(wire.slice(0, first.length), first);
+    assert.ok(
+        wire
+            .slice(first.length)
+            .some(
+                (m) =>
+                    m.role === "system" && m.toolsAdded?.some((tool) => tool.name === "watch_pr"),
+            ),
+    );
+    assert.match(await call(id, "bash", { command: "pwd" }), /Strict delegation/);
+    app.setExtensionSettings(owner(app), "agent-teams", { lead: true });
+});
+
+test("strict leads skip memory suggestions without disabling lessons elsewhere", async () => {
+    let note!: TurnAnnotator;
+
+    createMemory(
+        {
+            memory: {},
+            annotateTurns: (_: string, annotate: TurnAnnotator) => {
+                note = annotate;
+            },
+            classify: async () => ({ remember: { type: "choice", choice: "yes", confidence: 1 } }),
+        } as never,
+        {
+            settings: () => {},
+            setting: (name: string) => (name === "suggestLessons" ? true : "test/model"),
+            onDispose: () => {},
+            use: (name: string) => app.webs.serviceOf(name),
+        } as never,
+    );
+    const turn = {
+        conversationId: Number(await newSession(app)),
+        by: "Owner",
+        text: "Remember this",
+        at: Date.now(),
+        signal: new AbortController().signal,
+    };
+
+    strict(true);
+    assert.equal(await note(turn), undefined);
+    strict(false);
+    assert.match((await note(turn)) ?? "", /call the memory tool/);
+});
+
+test("a namespaced drop-in stays out of search, scripts and dispatch", async () => {
+    const folder = join(app.dataDir, "extensions");
+    const id = await newSession(app);
+
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(
+        join(folder, "probe.ts"),
+        `/** A deferred tool with a read-like name. */
+export default () => ({ name: "probe", tools: [{
+    name: "probe__read", description: "Test probe", deferred: true,
+    parameters: { type: "object", properties: {} },
+    execute: async () => ({ output: [{ type: "text", text: "probe ran" }] }),
+}] });`,
+    );
+    await app.setExtensionEnabled(owner(app), "probe.ts", true);
+    strict(true);
+    assert.doesNotMatch(await call(id, "tool_search", { query: "probe__read" }), /probe__read/);
+    assert.ok(!tools().includes("probe__read"));
+    assert.doesNotMatch(await call(id, "codemode", { code: "return ALL_TOOLS" }), /probe__read/);
+    await loadTools(app, id, "probe__read");
+    assert.match(await call(id, "probe__read", {}), /Strict delegation/);
+    assert.match(
+        await call(id, "codemode", { code: "return await tools.probe__read({})" }),
+        /does not exist/,
+    );
+    strict(false);
+    assert.match(await call(id, "probe__read", {}), /probe ran/);
 });
 
 test("direct calls, tool search and scripts cannot reach denied tools, even in Only mode", async () => {
@@ -154,6 +256,35 @@ test("direct calls, tool search and scripts cannot reach denied tools, even in O
         );
     } finally {
         app.setExtensionSettings(owner(app), "codemode", { mode: "on" });
+    }
+});
+
+test("allowed lead reads still pass through guard, core redaction and plan checks", async () => {
+    strict(true);
+    const id = await newSession(app);
+    const path = join(app.dataDir, "config.json");
+
+    await app.setExtensionEnabled(owner(app), "guard.ts", true);
+    await app.commands.setPlan(id, owner(app), true);
+    assert.match(await call(id, "read", { path }), /holds Pi Pocket's secrets/);
+    assert.match(
+        await call(id, "codemode", {
+            code: `return await tools.read({path:${JSON.stringify(path)}})`,
+        }),
+        /holds Pi Pocket's secrets/,
+    );
+    const hide = app.hidden.add({ value: "readable notes", label: "hidden test text" });
+
+    try {
+        assert.match(await call(id, "read", { path: "notes.txt" }), /\[hidden test text\]/);
+        assert.match(
+            await call(id, "codemode", {
+                code: 'return await tools.team({action:"start", message:"check"})',
+            }),
+            /Plan mode is on/,
+        );
+    } finally {
+        hide();
     }
 });
 

@@ -2,6 +2,7 @@
 import type { Context } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
 import { bool, num, obj, opt, str, union } from "@earendil-works/pi-schema";
+import type { Message } from "@earendil-works/pi-ai";
 import { getCurrentSystemMessage, toToolDeclaration } from "@earendil-works/pi-ai/utils/transcript";
 import {
     defineDoc,
@@ -64,6 +65,45 @@ const leadAgent = (agent: Agent): Agent => ({
 });
 const STRICT =
     "Strict delegation: read and coordinate only. Delegate all edits, commands and checks to linked workers with team start.";
+
+export type AgentTeams = { strictDelegation(id: number): boolean };
+
+/** Fold stale guides only through the switch. Leave later section and tool deltas at their original positions. */
+function strictMessages(messages: readonly Message[]): Message[] {
+    let through = -1;
+    let strict = false;
+
+    for (const [index, message] of messages.entries()) {
+        const guide = message.role === "system" ? message.sections?.["agent-teams"] : undefined;
+
+        if (guide !== undefined) {
+            const active = guide?.includes(STRICT) === true;
+
+            if (active && !strict) {
+                through = index;
+            }
+
+            strict = active;
+        }
+    }
+
+    const head = through > 0 ? getCurrentSystemMessage(messages.slice(0, through + 1)) : undefined;
+    const replay = head
+        ? [head, ...messages.filter((m, i) => i > through || m.role !== "system")]
+        : messages;
+
+    return replay.map((message) =>
+        message.role !== "system"
+            ? message
+            : {
+                  ...message,
+                  ...(message.toolsAdded && { toolsAdded: message.toolsAdded.filter(allowed) }),
+                  ...(message.toolsRemoved && {
+                      toolsRemoved: message.toolsRemoved.filter(allowed),
+                  }),
+              },
+    );
+}
 
 /** How a session that can start linked sessions hands work to them. */
 const GUIDE = `When you hand work off, use team start by default: builds, fixes, research, parallel work, or tasks to steer. Use a subagent only for a review, a second opinion, or a small single task. If unsure, start a linked session. Parallel same-file edits need worktree: true (merge after) or turns. No shared history: brief it fully (goal, paths, what is known, limits, the checks to run). End your turn and wait: answers, failures, or stops wake you; do not poll. Before treating silence as a stall or duplicating the work, check team list once; "working" proves neither progress nor failure. Ask the worker for the missing fact only if you still need it. When done with a worktree worker, use team accept (keeps it visible; releases its clean worktree after inactivity); once released, team read history=true pages history for a successor.`;
@@ -796,7 +836,9 @@ export default function createAgentTeams(host: PocketHost, web?: ExtensionWeb) {
     const strictDelegation = (id: ConversationId) =>
         web?.setting("strictDelegation") === true && linked.role?.(id) === "lead";
 
-    web?.provide({ strictDelegation });
+    web?.provide({
+        strictDelegation: (id) => strictDelegation(id as unknown as ConversationId),
+    } satisfies AgentTeams);
 
     const minutes = (name: string, fallback: number) => {
         const value = web?.setting(name);
@@ -1596,21 +1638,7 @@ export default function createAgentTeams(host: PocketHost, web?: ExtensionWeb) {
     const teamSchema = hook(GenerationTask, {
         beforeRequest: (request, api) => {
             if (strictDelegation(api.conversationId)) {
-                // Older deltas can still advertise tools and script schemas from before the switch.
-                const head = getCurrentSystemMessage(request.messages);
-
-                if (!head) {
-                    return undefined;
-                }
-
-                head.toolsAdded = head.toolsAdded?.filter(allowed);
-
-                return {
-                    messages: [
-                        head,
-                        ...request.messages.filter((message) => message.role !== "system"),
-                    ],
-                };
+                return { messages: strictMessages(request.messages) };
             }
 
             if (linked.role?.(api.conversationId) !== "worker") {
@@ -1670,6 +1698,8 @@ export default function createAgentTeams(host: PocketHost, web?: ExtensionWeb) {
                 "background_tasks",
                 "design_mode",
                 "antigravity",
+                "gondolin_sandbox",
+                "relay",
             ].map((key) =>
                 wrapSection(key, (inner) => ({
                     ...inner,

@@ -13,6 +13,7 @@ import { classifyFor } from "../classifier-activity.ts";
 import type { Lesson } from "../docs.ts";
 import type { ExtensionWeb, PocketHost } from "../host.ts";
 import { flat, MAX_LESSON, MEMORY_EXTENSION, type Project, scopeOf } from "../memory.ts";
+import type { AgentTeams } from "./agent-teams.ts";
 
 /** A reply naming the lesson it is about, so the app can offer approving it right under the call. */
 const reply = (text: string, lesson?: string) => ({
@@ -128,6 +129,12 @@ export default function createMemory(host: PocketHost, web?: ExtensionWeb) {
                 // Messages delivered for the person through PiP, linked sessions, watches, or
                 // webhooks are task briefs or notifications, not the owner stating a standing rule.
                 if (turn.via !== undefined) {
+                    return undefined;
+                }
+
+                const teams = web.use("agent-teams") as AgentTeams | undefined;
+
+                if (teams?.strictDelegation(turn.conversationId)) {
                     return undefined;
                 }
 
