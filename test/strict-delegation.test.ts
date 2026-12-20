@@ -210,6 +210,53 @@ test("strict leads skip memory suggestions without disabling lessons elsewhere",
     assert.match((await note(turn)) ?? "", /call the memory tool/);
 });
 
+test("strict leads can discover and call both relay tools without gaining a connector", async () => {
+    strict(true);
+    const id = await newSession(app);
+    const query = "relay_reply, relay_fetch";
+
+    await app.commands.configure(id, owner(app), {
+        model: { provider: "faux", modelId: "faux-native" },
+    });
+    assert.match(await call(id, "tool_search", { query }), /Loaded relay_reply, relay_fetch/);
+
+    for (const [name, args] of [
+        ["relay_reply", { text: "hello", reply_to: "event" }],
+        ["relay_fetch", { event: "event", attachment: 1 }],
+    ] as const) {
+        assert.ok(tools().includes(name));
+        assert.match(await call(id, name, args), /no relay connector/);
+        const code = `return await tools.${name}(${JSON.stringify(args)})`;
+
+        assert.match(await call(id, "codemode", { code }), /no relay connector/);
+    }
+});
+
+test("strict leads can search and reopen turns directly and through Codemode", async () => {
+    strict(true);
+    const id = await newSession(app);
+    const query = "orchard marker";
+
+    await say(app, id, query);
+    assert.ok(tools().includes("transcript_search") && tools().includes("transcript_read"));
+    assert.doesNotMatch(
+        system?.sections?.deferred_tools ?? "",
+        /transcript_search|transcript_read/,
+    );
+    const found = await call(id, "transcript_search", { query, role: "user" });
+    const entryId = Number(/e#(\d+) .*role=user/.exec(found)?.[1]);
+
+    assert.ok(entryId, found);
+    assert.match(await call(id, "transcript_read", { entryId }), /orchard marker/);
+
+    for (const code of [
+        'return await tools.transcript_search({query:"orchard marker", role:"user"})',
+        `return await tools.transcript_read({entryId:${String(entryId)}})`,
+    ]) {
+        assert.match(await call(id, "codemode", { code }), /orchard marker/);
+    }
+});
+
 test("a namespaced drop-in stays out of search, scripts and dispatch", async () => {
     const folder = join(app.dataDir, "extensions");
     const id = await newSession(app);
@@ -274,6 +321,10 @@ test("direct calls, tool search and scripts cannot reach denied tools, even in O
     app.setExtensionSettings(owner(app), "codemode", { mode: "only" });
 
     try {
+        const relay = await call(id, "tool_search", { query: "relay_reply, relay_fetch" });
+
+        assert.match(relay, /await tools[.]relay_reply/);
+        assert.match(relay, /await tools[.]relay_fetch/);
         assert.match(await script('return await tools.read({path:"notes.txt"})'), /readable notes/);
         assert.match(system?.sections?.codemode ?? "", /## team/);
         assert.doesNotMatch(system?.sections?.codemode ?? "", /## (bash|edit|write|artifact)/);
