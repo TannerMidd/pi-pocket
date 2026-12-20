@@ -2,7 +2,9 @@
 
 Pi Pocket ships a stable release every Friday. Between two Fridays, the next release comes out as betas that people can choose to run.
 
-**Latest patch: [0.36.4](https://github.com/TannerMidd/pi-pocket/releases/tag/v0.36.4).** The on-demand usage check now also asks OpenCode Go (rolling 5-hour, weekly and monthly windows), Grok (only with the SuperGrok or X Premium sign-in), Z.ai (GLM Coding Plan), MiniMax (Coding Plan, paid `sk-api-` keys skipped) and DeepSeek (prepaid balance, shown as a balance line instead of a percent). A refreshable provider no longer says it does not report usage before its first check, and the web app shows a window without a percent as words rather than a bar.
+**Latest patch: [0.36.5](https://github.com/TannerMidd/pi-pocket/releases/tag/v0.36.5).** The Windows and macOS installers include Node.js 26.15.1 to fix a [critical JSON.parse vulnerability in Node.js 26](https://nodejs.org/en/blog/vulnerability/december-2026-json-parse-vulnerability). **An in-app update does not replace Node.js.** Run the new [Windows](windows.md#updates) or [macOS](macos.md#updates) installer over the old installation. For npm or source installs, update Node.js separately, then quit and relaunch Pi Pocket. Node.js 22 and 24 are not affected by this issue. The launcher also warns about missing [December security fixes](https://nodejs.org/en/blog/vulnerability/december-2026-security-releases) on those lines.
+
+A stale tab no longer shows a black strip beside the update notice ([#624](https://github.com/TannerMidd/pi-pocket/issues/624), [#625](https://github.com/TannerMidd/pi-pocket/pull/625)). Thanks to Bugasu for the report.
 
 **[0.36.0](https://github.com/TannerMidd/pi-pocket/releases/tag/v0.36.0) · Pocket workspace, Changes, and worktrees.** The Pocket theme puts your messages on the right and Pi's replies on the left, above a floating message box. The Sessions sidebar starts at 376 px instead of 432 px. You can interrupt a panel transition by opening another panel. In **Appearance → Motion**, **Auto** follows your system setting. Choose **Reduced** to limit motion in this browser.
 
