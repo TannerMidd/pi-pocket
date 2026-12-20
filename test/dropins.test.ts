@@ -232,6 +232,7 @@ test("a drop-in cannot take a name Pi Pocket keeps: it is refused", async () => 
     // turned off would remove the guard.
     await refused("guard-twin.ts", named("pocket-guard"), /pocket-guard is Pi Pocket's own/);
     await refused("my-bash.ts", named("my-bash", "bash"), /bash is a built-in tool's/);
+    await refused("fetch.ts", named("fetch", "relay_fetch"), /relay_fetch is a built-in tool's/);
 });
 
 /** A drop-in that says which version of the extension API it was written for, with a tool that returns `output`. */

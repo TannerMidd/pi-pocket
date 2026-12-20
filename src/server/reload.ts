@@ -186,6 +186,7 @@ export const BUILT_IN_TOOLS: ReadonlySet<string> = new Set([
     "design_export",
     "design_system",
     "relay_reply",
+    "relay_fetch",
 ]);
 
 /** Pi Pocket's own modules, or the owner's from the drop-in folder. */

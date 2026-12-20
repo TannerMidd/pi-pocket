@@ -50,6 +50,8 @@ const LEAD_TOOLS = new Set([
     "team",
     "transcript_search",
     "transcript_read",
+    "relay_reply",
+    "relay_fetch",
     "watch_pr",
     "ask",
     "ui",
@@ -1699,7 +1701,6 @@ export default function createAgentTeams(host: PocketHost, web?: ExtensionWeb) {
                 "design_mode",
                 "antigravity",
                 "gondolin_sandbox",
-                "relay",
             ].map((key) =>
                 wrapSection(key, (inner) => ({
                     ...inner,

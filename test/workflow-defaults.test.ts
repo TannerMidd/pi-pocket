@@ -312,6 +312,13 @@ test("enabled workflows with no chosen classifier leave non-owner relay traffic 
         );
         await say(app, id, "REPLY_TEST");
         assert.deepEqual(replies, [{ text: "Unchanged reply.", author: "not-the-owner" }]);
+        app.setExtensionSettings(owner(app), "agent-teams", { strictDelegation: true });
+        await say(app, id, "REPLY_TEST");
+        assert.match(requests.at(-1)!, /Strict delegation/);
+        assert.match(requests.at(-1)!, /This session gets messages from outside through the relay/);
+        assert.equal(replies.length, 2);
+        assert.deepEqual(replies[1], replies[0]);
+        app.setExtensionSettings(owner(app), "agent-teams", { strictDelegation: false });
         await say(app, id, "START_TEAM_TEST");
         const child = app.sessions().find((session) => session.linkedFrom?.id === Number(id));
 
