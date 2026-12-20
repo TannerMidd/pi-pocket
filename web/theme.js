@@ -696,6 +696,18 @@ const reducedMotion = () => motionLevel() === "reduced";
 
 let previewing = null;
 
+/** The `--o-bg` of the palette on show: the preview's while previewing, else this browser's colors. */
+function paletteBackground() {
+    const id = previewing ?? prefs().theme;
+    const palette = paletteKnown(id) ? paletteOf(id) : null;
+
+    if (palette) {
+        return themeVars(palette)["--o-bg"];
+    }
+
+    return readJson(CACHE, null)?.palette?.["--o-bg"];
+}
+
 /** Keep the browser's theme-color and color-scheme tags in step with the resolved background and mode. */
 function syncBrowserTheme(fallback) {
     const root = document.documentElement;
@@ -713,13 +725,8 @@ function syncBrowserTheme(fallback) {
     return resolved;
 }
 
-document.addEventListener("pocket:theme", () => {
-    const resolved = syncBrowserTheme();
-
-    if (previewing !== null || safeMode() || !resolved) {
-        return;
-    }
-
+/** Remember the color the page resolved to, so the next first paint starts with it. */
+function rememberColor(resolved) {
     const cached = readJson(CACHE, null);
 
     if (!cached || typeof cached !== "object") {
@@ -745,6 +752,16 @@ document.addEventListener("pocket:theme", () => {
     }
 
     localStorage.setItem(CACHE, JSON.stringify(cached));
+}
+
+document.addEventListener("pocket:theme", () => {
+    const resolved = syncBrowserTheme(paletteBackground());
+
+    if (previewing !== null || safeMode() || !resolved) {
+        return;
+    }
+
+    rememberColor(resolved);
 });
 
 /** Put the current look on the page: variables, mode, and the switches style.css reads from data attributes. */
@@ -754,9 +771,12 @@ export function apply() {
     const cached = readJson(CACHE, {});
     // Colors of a theme folder before the server listed them: keep what index.html put on the page from the cache.
     const palette = paletteKnown(p.theme) ? paletteOf() : null;
+    const systemMode = lightQuery.matches ? "light" : "dark";
+    // A pair before the list: the half the system asks for, as index.html painted from the cache.
+    const pairHalf = palette || !cached.pair ? null : cached.pair[systemMode];
     const vars = palette
         ? themeVars(palette)
-        : (cached.palette ?? themeVars(paletteOf(DEFAULT_COLORS)));
+        : (pairHalf?.palette ?? cached.palette ?? themeVars(paletteOf(DEFAULT_COLORS)));
 
     if (palette) {
         setPalette(vars);
@@ -798,7 +818,7 @@ export function apply() {
     }
 
     const attrs = {
-        mode: palette ? modeOf(palette) : (cached.attrs?.mode ?? "dark"),
+        mode: palette ? modeOf(palette) : pairHalf ? systemMode : (cached.attrs?.mode ?? "dark"),
         // Before the list, the theme index.html painted from the cache stays named, as its stylesheets stay.
         theme: sheets === null ? (cached.attrs?.theme ?? BASE_LOOK) : (lookOf()?.id ?? BASE_LOOK),
         colors: palette?.id ?? cached.attrs?.colors ?? p.theme,
@@ -922,7 +942,11 @@ export function preview(id) {
 
     setPalette(paletteVars);
     document.documentElement.dataset.mode = modeOf(palette);
-    syncBrowserTheme(paletteVars["--o-bg"]);
+    const resolved = syncBrowserTheme(paletteVars["--o-bg"]);
+
+    if (id === null && !safeMode()) {
+        rememberColor(resolved || paletteVars["--o-bg"]);
+    }
 }
 
 // ─── Follow desktop ─────────────────────────────────────────────────────────────
