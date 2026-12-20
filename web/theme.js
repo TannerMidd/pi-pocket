@@ -499,6 +499,9 @@ function themeSheets() {
 /** Settles once the newest theme's stylesheets loaded (or failed to). */
 let sheetsLoaded = Promise.resolve();
 
+/** Whether the newest theme's stylesheet is the only one in the page. */
+const sheetsSettled = () => document.querySelectorAll("style[data-urls]").length <= 1;
+
 /**
  * Put a theme's stylesheets in the theme layer: the new ones load beside the old, which go once they did, so nothing
  * shows the app without a theme between two. The element holding them is `#pocket-theme`, as index.html names the one
@@ -705,7 +708,10 @@ function paletteBackground() {
         return themeVars(palette)["--o-bg"];
     }
 
-    return readJson(CACHE, null)?.palette?.["--o-bg"];
+    const cached = readJson(CACHE, null);
+    const half = cached?.pair?.[lightQuery.matches ? "light" : "dark"];
+
+    return half?.palette?.["--o-bg"] ?? cached?.palette?.["--o-bg"];
 }
 
 /** Keep the browser's theme-color and color-scheme tags in step with the resolved background and mode. */
@@ -725,11 +731,20 @@ function syncBrowserTheme(fallback) {
     return resolved;
 }
 
+/** Whether the cached colors belong to this tab's palette and look, not another tab's. */
+function cacheIsOurs(cached) {
+    const palette = paletteKnown(prefs().theme) ? paletteOf() : null;
+    const colors = palette?.id ?? prefs().theme;
+    const look = themesListed() ? (lookOf()?.id ?? BASE_LOOK) : (cached.attrs?.theme ?? BASE_LOOK);
+
+    return cached.attrs?.colors === colors && cached.attrs?.theme === look;
+}
+
 /** Remember the color the page resolved to, so the next first paint starts with it. */
 function rememberColor(resolved) {
     const cached = readJson(CACHE, null);
 
-    if (!cached || typeof cached !== "object") {
+    if (!cached || typeof cached !== "object" || !cacheIsOurs(cached)) {
         return;
     }
 
@@ -755,13 +770,18 @@ function rememberColor(resolved) {
 }
 
 document.addEventListener("pocket:theme", () => {
-    const resolved = syncBrowserTheme(paletteBackground());
+    const fallback = paletteBackground();
+    const resolved = syncBrowserTheme(fallback);
 
-    if (previewing !== null || safeMode() || !resolved) {
+    if (previewing !== null || safeMode() || !sheetsSettled()) {
         return;
     }
 
-    rememberColor(resolved);
+    const color = resolved || fallback;
+
+    if (color) {
+        rememberColor(color);
+    }
 });
 
 /** Put the current look on the page: variables, mode, and the switches style.css reads from data attributes. */
@@ -778,7 +798,7 @@ export function apply() {
         ? themeVars(palette)
         : (pairHalf?.palette ?? cached.palette ?? themeVars(paletteOf(DEFAULT_COLORS)));
 
-    if (palette) {
+    if (palette || pairHalf) {
         setPalette(vars);
     }
 
@@ -838,7 +858,7 @@ export function apply() {
     // In safe mode, or before the list, the theme's stylesheets stay as the cache has them, for the next load.
     const css = sheets === null || safeMode() ? (cached.css ?? []) : sheets;
     const fonts = sheets === null || safeMode() ? (cached.fonts ?? []) : (lookOf()?.fonts ?? []);
-    const settled = !safeMode() && document.querySelectorAll("style[data-urls]").length <= 1;
+    const settled = !safeMode() && sheetsSettled();
     const cachedColor = settled && resolvedBg ? resolvedBg : vars["--o-bg"];
     // A pair of palettes: both halves, so the first paint takes the one the system's light or dark asks for.
     const pair = palette?.pair
@@ -944,7 +964,7 @@ export function preview(id) {
     document.documentElement.dataset.mode = modeOf(palette);
     const resolved = syncBrowserTheme(paletteVars["--o-bg"]);
 
-    if (id === null && !safeMode()) {
+    if (id === null && !safeMode() && sheetsSettled()) {
         rememberColor(resolved || paletteVars["--o-bg"]);
     }
 }
