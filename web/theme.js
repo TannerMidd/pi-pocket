@@ -694,6 +694,59 @@ export function motionLevel() {
 
 const reducedMotion = () => motionLevel() === "reduced";
 
+let previewing = null;
+
+/** Keep the browser's theme-color and color-scheme tags in step with the resolved background and mode. */
+function syncBrowserTheme(fallback) {
+    const root = document.documentElement;
+    const resolved = getComputedStyle(root).getPropertyValue("--bg").trim();
+    const color = resolved || fallback;
+
+    if (color) {
+        document.querySelector('meta[name="theme-color"]')?.setAttribute("content", color);
+    }
+
+    document
+        .querySelector('meta[name="color-scheme"]')
+        ?.setAttribute("content", root.dataset.mode || "dark");
+
+    return resolved;
+}
+
+document.addEventListener("pocket:theme", () => {
+    const resolved = syncBrowserTheme();
+
+    if (previewing !== null || safeMode() || !resolved) {
+        return;
+    }
+
+    const cached = readJson(CACHE, null);
+
+    if (!cached || typeof cached !== "object") {
+        return;
+    }
+
+    const mode = document.documentElement.dataset.mode === "light" ? "light" : "dark";
+    const half = cached.pair?.[mode];
+
+    if (half) {
+        if (half.color === resolved && cached.color === resolved) {
+            return;
+        }
+
+        half.color = resolved;
+        cached.color = resolved;
+    } else {
+        if (cached.color === resolved) {
+            return;
+        }
+
+        cached.color = resolved;
+    }
+
+    localStorage.setItem(CACHE, JSON.stringify(cached));
+});
+
 /** Put the current look on the page: variables, mode, and the switches style.css reads from data attributes. */
 export function apply() {
     const root = document.documentElement;
@@ -756,20 +809,26 @@ export function apply() {
         width: WIDTHS[p.width] ? p.width : "comfortable",
     };
 
+    previewing = null;
     Object.assign(root.dataset, attrs);
-    document.querySelector('meta[name="theme-color"]')?.setAttribute("content", vars["--o-bg"]);
-    document.querySelector('meta[name="color-scheme"]')?.setAttribute("content", attrs.mode);
+
+    const resolvedBg = syncBrowserTheme(vars["--o-bg"]);
+
     applyIcons(vars);
     // In safe mode, or before the list, the theme's stylesheets stay as the cache has them, for the next load.
     const css = sheets === null || safeMode() ? (cached.css ?? []) : sheets;
     const fonts = sheets === null || safeMode() ? (cached.fonts ?? []) : (lookOf()?.fonts ?? []);
+    const settled = !safeMode() && document.querySelectorAll("style[data-urls]").length <= 1;
+    const cachedColor = settled && resolvedBg ? resolvedBg : vars["--o-bg"];
     // A pair of palettes: both halves, so the first paint takes the one the system's light or dark asks for.
     const pair = palette?.pair
         ? Object.fromEntries(
               ["dark", "light"].map((half) => {
                   const each = themeVars(paletteOf(`${palette.id}@${half}`));
+                  const halfColor =
+                      settled && half === attrs.mode && resolvedBg ? resolvedBg : each["--o-bg"];
 
-                  return [half, { palette: each, color: each["--o-bg"] }];
+                  return [half, { palette: each, color: halfColor }];
               }),
           )
         : palette
@@ -782,7 +841,7 @@ export function apply() {
             palette: vars,
             vars: inline,
             attrs,
-            color: vars["--o-bg"],
+            color: cachedColor,
             css,
             fonts,
             ...(pair ? { pair } : {}),
@@ -852,8 +911,6 @@ export function chooseTheme(id, event) {
 }
 
 /** Look at a theme without choosing it, as the launcher does while arrowing through themes. null goes back. */
-let previewing = null;
-
 export function preview(id) {
     if (id === previewing) {
         return;
@@ -861,9 +918,11 @@ export function preview(id) {
 
     previewing = id;
     const palette = id === null ? paletteOf() : paletteOf(id);
+    const paletteVars = themeVars(palette);
 
-    setPalette(themeVars(palette));
+    setPalette(paletteVars);
     document.documentElement.dataset.mode = modeOf(palette);
+    syncBrowserTheme(paletteVars["--o-bg"]);
 }
 
 // ─── Follow desktop ─────────────────────────────────────────────────────────────

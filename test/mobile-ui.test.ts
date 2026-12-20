@@ -1395,3 +1395,202 @@ test("a sent HEIC photo shows the JPEG the model got", real, async () => {
     assert.match(thumbnail.path, /\/image\/\d+\/0$/, "the image stored in the message");
     assert.ok(thumbnail.width > 0);
 });
+
+test(
+    "browser theme-color and color-scheme stay synced across CSS overrides, previews, and reloads",
+    real,
+    async () => {
+        await fresh();
+
+        const savedCache = await inPage<string | null>(
+            `return JSON.stringify(localStorage.getItem("pocket.themeCache"))`,
+        );
+
+        try {
+            const result = await inPage<{
+                before: string;
+                beforeMode: string;
+                coldFallback: string;
+                override: string;
+                cachedOverride: string;
+                firstPaintColor: string;
+                firstPaintMode: string;
+                previewColor: string;
+                previewMode: string;
+                previewCacheUnchanged: boolean;
+                afterPreviewNullColor: string;
+                afterPreviewNullMode: string;
+                restored: string;
+                restoredMode: string;
+            }>(`
+            const { apply, preview } = await import("/theme.js");
+            const tint = () => document.querySelector('meta[name="theme-color"]').content;
+            const scheme = () => document.querySelector('meta[name="color-scheme"]').content;
+
+            apply();
+
+            const before = tint();
+            const beforeMode = scheme();
+            const style = document.createElement("style");
+
+            style.id = "test-theme-override";
+            document.head.append(style);
+
+            try {
+                document.querySelector('meta[name="theme-color"]').setAttribute("content", "#000000");
+                style.textContent = "@layer theme { :root { --bg: ; } }";
+                apply();
+
+                const coldFallback = tint();
+
+                style.textContent = "@layer theme { :root { --bg: #123456; } }";
+                document.dispatchEvent(new Event("pocket:theme"));
+
+                const override = tint();
+                const cached = JSON.parse(localStorage.getItem("pocket.themeCache"));
+                const cachedOverride = cached.color;
+
+                localStorage.setItem(
+                    "pocket.themeCache",
+                    JSON.stringify({
+                        ...cached,
+                        attrs: { ...cached.attrs, mode: "light" },
+                        color: "#123456",
+                    }),
+                );
+
+                const html = (await (await fetch("/")).text()).replace(
+                    '<script type="module" src="/app.js"></script>',
+                    "",
+                );
+                const frame = document.createElement("iframe");
+
+                frame.hidden = true;
+
+                let firstPaintColor = "";
+                let firstPaintMode = "";
+
+                try {
+                    await new Promise((resolve, reject) => {
+                        frame.onload = resolve;
+                        frame.onerror = reject;
+                        frame.srcdoc = html;
+                        document.body.append(frame);
+                    });
+                    firstPaintColor =
+                        frame.contentDocument.querySelector('meta[name="theme-color"]').content;
+                    firstPaintMode =
+                        frame.contentDocument.querySelector('meta[name="color-scheme"]').content;
+                } finally {
+                    frame.remove();
+                }
+
+                style.remove();
+                apply();
+
+                const cacheBeforePreview = localStorage.getItem("pocket.themeCache");
+
+                preview("catppuccin-latte");
+                document.dispatchEvent(new Event("pocket:theme"));
+
+                const previewColor = tint();
+                const previewMode = scheme();
+                const previewCacheUnchanged =
+                    localStorage.getItem("pocket.themeCache") === cacheBeforePreview;
+
+                preview(null);
+
+                const afterPreviewNullColor = tint();
+                const afterPreviewNullMode = scheme();
+
+                apply();
+
+                return JSON.stringify({
+                    before,
+                    beforeMode,
+                    coldFallback,
+                    override,
+                    cachedOverride,
+                    firstPaintColor,
+                    firstPaintMode,
+                    previewColor,
+                    previewMode,
+                    previewCacheUnchanged,
+                    afterPreviewNullColor,
+                    afterPreviewNullMode,
+                    restored: tint(),
+                    restoredMode: scheme(),
+                });
+            } finally {
+                style.remove();
+                preview(null);
+                apply();
+            }
+        `);
+
+            assert.equal(result.coldFallback, result.before);
+            assert.equal(result.override, "#123456");
+            assert.equal(result.cachedOverride, "#123456");
+            assert.equal(result.firstPaintColor, "#123456");
+            assert.equal(result.firstPaintMode, "light");
+            assert.equal(result.previewColor, "#eff1f5");
+            assert.equal(result.previewMode, "light");
+            assert.equal(result.previewCacheUnchanged, true);
+            assert.equal(result.afterPreviewNullColor, result.before);
+            assert.equal(result.afterPreviewNullMode, result.beforeMode);
+            assert.equal(result.restored, result.before);
+            assert.equal(result.restoredMode, result.beforeMode);
+
+            await page.evaluate(`
+            const cached = JSON.parse(localStorage.getItem("pocket.themeCache"));
+
+            localStorage.setItem(
+                "pocket.themeCache",
+                JSON.stringify({ ...cached, color: "#123456" }),
+            );
+        `);
+            await page.navigate(`${base}/?noext=1`);
+            await until(
+                async () =>
+                    (await inPage<boolean>(
+                        `return JSON.stringify(document.querySelector(${JSON.stringify(row(first))}) !== null)`,
+                    )) === true,
+                "the session list in safe mode",
+                20_000,
+            );
+
+            const safeReload = await inPage<{ color: string; cachedColor: string; mode: string }>(`
+            return JSON.stringify({
+                color: document.querySelector('meta[name="theme-color"]').content,
+                cachedColor: JSON.parse(localStorage.getItem("pocket.themeCache")).color,
+                mode: document.querySelector('meta[name="color-scheme"]').content,
+            });
+        `);
+
+            assert.equal(safeReload.color, result.before);
+            assert.equal(safeReload.cachedColor, result.before);
+            assert.equal(safeReload.mode, result.beforeMode);
+        } finally {
+            await page.evaluate(`
+            sessionStorage.removeItem("pocket.noext");
+            document.getElementById("test-theme-override")?.remove();
+            document.documentElement.style.removeProperty("--bg");
+
+            const saved = ${JSON.stringify(savedCache)};
+
+            if (saved === null) {
+                localStorage.removeItem("pocket.themeCache");
+            } else {
+                localStorage.setItem("pocket.themeCache", saved);
+            }
+        `);
+            await fresh();
+            await page.evaluate(`
+            const { apply, preview } = await import("/theme.js");
+
+            preview(null);
+            apply();
+        `);
+        }
+    },
+);

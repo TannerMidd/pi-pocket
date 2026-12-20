@@ -74,9 +74,19 @@
                         for (var each in look.vars) root.style.setProperty(each, look.vars[each]);
                         for (var key in look.attrs) root.dataset[key] = look.attrs[key];
                         if (look.pair) root.dataset.mode = light ? "light" : "dark";
+                        var tint =
+                            (safe && chosen.palette && chosen.palette["--o-bg"]) ||
+                            chosen.color ||
+                            (chosen.palette && chosen.palette["--o-bg"]) ||
+                            (look.vars && look.vars["--o-bg"]);
+                        if (tint) {
+                            document
+                                .querySelector('meta[name="theme-color"]')
+                                .setAttribute("content", tint);
+                        }
                         document
-                            .querySelector('meta[name="theme-color"]')
-                            .setAttribute("content", chosen.color || look.vars["--o-bg"]);
+                            .querySelector('meta[name="color-scheme"]')
+                            .setAttribute("content", root.dataset.mode || "dark");
                     }
                 } catch (error) {}
                 document.write(
