@@ -11,9 +11,9 @@ set -euo pipefail
 
 # To move to another Node.js, take the darwin-arm64.tar.xz and darwin-x64.tar.xz lines of
 # https://nodejs.org/dist/v<version>/SHASUMS256.txt.
-NODE_VERSION="26.13.1"
-NODE_SHA256_ARM64="af6202f5370a3a5209e85dc543758dfd9f44c8726626a236730cd603a67a8559"
-NODE_SHA256_X64="2693310b2820f9350d29524f21344e1c623875bab773457d55b2aceb9670716f"
+NODE_VERSION="26.15.1"
+NODE_SHA256_ARM64="6c0bb15defe2f5ce840456c1fbb47a9e53a5783ae6a6da0014b73bb81f0d2d20"
+NODE_SHA256_X64="ebe87985d5839d0a8e44eadaab59b7beb8c06e5f76edd492c3f00c4859311fc9"
 
 here="$(cd "$(dirname "$0")" && pwd -P)"
 repo="$(cd "$here/../.." && pwd -P)"
