@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
-import { after, before, test } from "node:test";
+import { after, before, beforeEach, test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { Browsers } from "../src/server/browser.ts";
 import { findBrowser } from "../src/server/browser/discovery.ts";
@@ -18,6 +18,24 @@ let server: ReturnType<typeof createServer>;
 let browsers: Browsers;
 let page: BrowserPage;
 let loads = 0;
+let login: string;
+let release: string | undefined;
+
+async function reconnect(version: string) {
+    release = version;
+    await page.evaluate(`
+        const { store } = await import("/store.js");
+        window.previous = store.state.streamId;
+        store.reconnectNow();
+    `);
+    await until(
+        async () =>
+            (await page.evaluate(
+                `return (await import("/store.js")).store.state.streamId !== window.previous`,
+            )) === "true",
+        "the next hello",
+    );
+}
 
 before(async () => {
     if (real.skip) {
@@ -25,6 +43,20 @@ before(async () => {
     }
 
     app = await openApp(scriptedModel());
+    const original = app.hello.bind(app);
+
+    app.hello = async (user) => {
+        const hello = await original(user);
+
+        // An extension can change the session cache build without changing the app's release.
+        if (release !== undefined) {
+            hello.server.build = "0123456789abcdef";
+            hello.server.pocketVersion = release || hello.server.pocketVersion;
+        }
+
+        return hello;
+    };
+
     const path = `/s/${await newSession(app)}`;
     const handle = createHandler({
         app,
@@ -40,7 +72,8 @@ before(async () => {
         return handle(request, response);
     });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-    const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    // A loopback subdomain lets Chromium use the normal remote polling path without an external host.
+    const base = `http://pocket.localhost:${(server.address() as { port: number }).port}`;
 
     browsers = new Browsers({
         dataDir: mkdtempSync(join(root, "stale-tab-")),
@@ -48,9 +81,17 @@ before(async () => {
         save: () => {},
     });
     page = await browsers.open(1);
-    await page.navigate(
-        `${base}/login?token=${encodeURIComponent(app.config.ownerToken)}&next=${encodeURIComponent(path)}`,
-    );
+    login = `${base}/login?token=${encodeURIComponent(app.config.ownerToken)}&next=${encodeURIComponent(path)}`;
+});
+
+beforeEach(async () => {
+    if (real.skip) {
+        return;
+    }
+
+    loads = 0;
+    release = undefined;
+    await page.navigate(login);
     assert.ok(await page.waitFor({ selector: ".composer textarea" }));
 });
 
@@ -98,43 +139,11 @@ test(
     "a changed release on reconnect reloads once, after typing and the update notice",
     real,
     async () => {
-        const original = app.hello.bind(app);
-        let updated = false;
-
-        app.hello = async (user) => {
-            const hello = await original(user);
-
-            // An extension can change the session cache build without changing the app's release.
-            hello.server.build = "0123456789abcdef";
-
-            if (updated) {
-                hello.server.pocketVersion = "99.0.0";
-            }
-
-            return hello;
-        };
-
-        const reconnect = async () => {
-            await page.evaluate(`
-                const { store } = await import("/store.js");
-                window.previous = store.state.streamId;
-                store.reconnectNow();
-            `);
-            await until(
-                async () =>
-                    (await page.evaluate(
-                        `return (await import("/store.js")).store.state.streamId !== window.previous`,
-                    )) === "true",
-                "the next hello",
-            );
-        };
-
-        await reconnect();
+        await reconnect("");
         await delay(1500);
         assert.equal(loads, 1, "same release");
         await page.fill({ selector: ".composer textarea" }, "still writing");
-        updated = true;
-        await reconnect();
+        await reconnect("99.0.0");
         await delay(1500);
         assert.equal(loads, 1, "typing");
         await page.evaluate(`
@@ -148,7 +157,7 @@ test(
         // Even a stale /api/me on the next load must not cause a reload loop on the same version mismatch.
         const old = new Set(app.clients);
 
-        updated = false;
+        release = undefined;
         await page.evaluate(`(await import("/notices.js")).dismiss(window.notice)`);
         await until(() => loads === 2, "the updated page");
         await until(
@@ -156,9 +165,101 @@ test(
             "the new connection",
         );
         assert.ok(await page.waitFor({ selector: ".composer textarea" }));
-        updated = true;
-        await reconnect();
+        await reconnect("99.0.0");
         await delay(1500);
         assert.equal(loads, 2, "no reload loop");
     },
 );
+
+test("a reload waits for files and sends in a closed PiP panel", real, async () => {
+    const open = async () => {
+        await page.evaluate(`(await import("/pip.js")).openPip()`);
+        assert.ok(await page.waitFor({ selector: ".pip-composer:has(.pip-file-picker:enabled)" }));
+    };
+
+    const close = async () => {
+        await page.evaluate(`(await import("/pip.js")).closePip()`);
+        await until(
+            async () => (await page.evaluate(`!document.querySelector(".pip-panel")`)) === "true",
+            "closed PiP",
+        );
+    };
+
+    await open();
+    await page.evaluate(`
+        const input = document.querySelector(".pip-file-picker");
+        const data = new DataTransfer();
+        data.items.add(new File(["notes"], "notes.txt", { type: "text/plain" }));
+        input.files = data.files;
+        input.dispatchEvent(new Event("change", { bubbles: true }));
+    `);
+    assert.ok(await page.waitFor({ selector: ".pip-send.ready" }));
+    await close();
+    await reconnect("99.0.1");
+    await delay(1500);
+    assert.equal(loads, 1, "the file stays in the closed panel");
+    await open();
+    assert.equal(
+        await page.evaluate(`document.querySelector(".pip-attachment-name").textContent`),
+        "notes.txt",
+    );
+    // A text-only send leaves no file to protect the draft while the request is pending.
+    await page.evaluate(`
+        document.querySelector(".pip-attachment-remove").click();
+        const real = window.fetch;
+        window.fetch = (url, options) => String(url).endsWith("/submit")
+            ? new Promise(resolve => { window.finishSend = () => resolve(Response.json({})); })
+            : real(url, options);
+        const box = document.querySelector(".pip-composer textarea");
+        box.value = "Still sending";
+        box.dispatchEvent(new Event("input", { bubbles: true }));
+        box.form.requestSubmit();
+    `);
+    assert.equal(await page.evaluate("typeof window.finishSend"), "function");
+    await close();
+    await delay(1500);
+    assert.equal(loads, 1, "the send is still pending");
+    await page.evaluate("window.finishSend()");
+    await until(() => loads === 2, "reload after PiP's send finishes");
+    await delay(1500);
+    assert.equal(loads, 2);
+});
+
+test("a resumed poll without a hello reloads the new release once", real, async () => {
+    await page.evaluate(`
+        localStorage.setItem("pocket.transport", "poll");
+        const real = window.fetch;
+        const retry = new Promise(resolve => { window.resumePoll = resolve; });
+        window.fetch = async (url, options) => {
+            if (String(url).startsWith("/api/poll?") && url.includes("&session=")) {
+                if (!window.dropped) {
+                    window.dropped = true;
+                    return new Response(null, { status: 503 });
+                }
+                await retry;
+            }
+            return real(url, options);
+        };
+    `);
+    await reconnect("99.0.2");
+    const state = () => page.evaluate(`(await import("/store.js")).store.state.connection`);
+    const revision = () => page.evaluate(`(await import("/store.js")).helloRevision()`);
+
+    await until(async () => (await state()) === "closed", "the dropped poll");
+    const hello = await revision();
+
+    await delay(1500);
+    assert.equal(loads, 1, "no reload offline");
+
+    // Give the existing poll session an event to return immediately on retry, but no new hello.
+    for (const client of app.clients) {
+        client.send("seen", {});
+    }
+
+    await page.evaluate("window.resumePoll()");
+    await until(async () => (await state()) === "open", "the same poll session to recover");
+    assert.equal(await revision(), hello);
+    await until(() => loads === 2, "reload after recovery without a second hello");
+    await delay(1500);
+    assert.equal(loads, 2, "no reload loop");
+});

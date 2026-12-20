@@ -67,6 +67,11 @@ const composerDraft = createPipDraft({
     onError: (message) => notify("error", message),
 });
 
+// Files and in-flight sends live only in this tab, even with the panel closed. A release reload must wait.
+composerDraft.subscribe(({ files, pending }) => {
+    store.note({ pipDraftBusy: files.length > 0 || pending !== null });
+});
+
 const syncDraftScope = (state) => {
     // Before the first hello, a signed-out/unknown bootstrap is not this tab logging out.
     const changed = composerDraft.scope(

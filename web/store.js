@@ -396,6 +396,8 @@ function refreshForRelease(version) {
             source.silent?.(1.5) ||
             state.sheet ||
             state.auth ||
+            state.pipDraftBusy ||
+            state.pipQuote ||
             state.notices.length ||
             document.activeElement?.matches(
                 "input, textarea:not(.composer textarea), [contenteditable], iframe",
@@ -1120,6 +1122,11 @@ function pollEvents() {
                     switching = null;
                     switchSeq++;
                     fresh = true;
+                }
+
+                // A resumed poll session sends no new hello. The reload timer may have stopped while offline.
+                if (failures > 0 && !fresh) {
+                    refreshForRelease(store.state.server?.pocketVersion);
                 }
 
                 failures = 0;
