@@ -680,7 +680,7 @@ export class PocketApp {
     #resumed = false;
     #moveUpTimer: NodeJS.Timeout | undefined;
     readonly #pendingMoveUp = new Map<ConversationId, number>();
-    /** The extensions installed now: every conversation runs with them, except PiP's own, which PiP alone selects. */
+    /** Installed extensions. The harness selects the defaults; PiP keeps its own explicit list. */
     #registry: Registry | undefined;
     #unsubscribeCommits: (() => void) | undefined;
     #unsetComponents: (() => void) | undefined;
@@ -2038,7 +2038,7 @@ export class PocketApp {
             }
         };
 
-        const registry = () => this.#registry;
+        const app = this;
         const stream = () => this.streamSettings();
 
         const knownModels = (): readonly ReserveModel[] => {
@@ -2074,13 +2074,21 @@ export class PocketApp {
         return {
             // A phase can wait for hours without changing state; repeated process kills must not park it.
             restartLimit: Infinity,
-            // Every installed extension, in install order, but PiP's: its tools and prompt are for its conversation only,
-            // which selects it by name (`pip.ts`).
+            // PiP selects its own list by name. Change the defaults, not stored agent state, so existing sessions
+            // follow the switch and turn back without losing their settings. Keep the checks on bash in either mode.
             get extensions() {
-                return registry()
-                    ?.snapshot()
-                    .installed()
-                    .filter((extension) => extension.name !== PIP_EXTENSION);
+                const installed = app.#registry?.snapshot().installed();
+
+                return app.freehand
+                    ? installed?.filter(({ name }) =>
+                          [
+                              "pocket-core",
+                              "pocket-freehand",
+                              "pocket-plan",
+                              "pocket-guard",
+                          ].includes(name),
+                      )
+                    : installed?.filter(({ name }) => name !== PIP_EXTENSION);
             },
             get stream() {
                 return stream();
@@ -4896,6 +4904,11 @@ export class PocketApp {
     }
 
     // ─── Extensions and owner settings (`app/owner-settings.ts`) ─────────────
+
+    /** Only a successfully installed module changes the harness. */
+    get freehand(): boolean {
+        return this.#registry?.snapshot().extension("pocket-freehand") !== undefined;
+    }
 
     /** Whether Lancet Guard's module is on here; Pi's own setting may still turn the guard off. */
     guardOn(): boolean {

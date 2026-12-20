@@ -10,6 +10,33 @@
  * `toolsAdded`, `toolsRemoved`, and `effort`.
  */
 import type { Message, SystemMessage } from "@earendil-works/pi-ai";
+import { getCurrentSystemMessage } from "@earendil-works/pi-ai/utils/transcript";
+
+/** After Freehand (experimental), fold the system changes through the switch back. Later changes stay in
+ * place to preserve the restored prefix. Durable kept session instructions across the switch: put them last again. */
+export function restoreSystemPrefix(messages: readonly Message[]): Message[] | undefined {
+    const end = messages.findLastIndex(
+        (message) => message.role === "system" && message.sections?.pocket_freehand === null,
+    );
+
+    if (end < 0) {
+        return undefined;
+    }
+
+    const prefix = messages.slice(0, end + 1);
+    const current = getCurrentSystemMessage(prefix)!;
+    const { instructions, ...sections } = current.sections ?? {};
+
+    if (instructions !== undefined) {
+        current.sections = { ...sections, instructions };
+    }
+
+    return [
+        current,
+        ...prefix.filter((message) => message.role !== "system"),
+        ...messages.slice(end + 1),
+    ];
+}
 
 type SystemMessageWithEffort = SystemMessage & { readonly effort?: unknown };
 

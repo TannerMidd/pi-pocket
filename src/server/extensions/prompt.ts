@@ -19,7 +19,7 @@ import {
 import { APP_ROOT } from "../config.ts";
 import type { PocketHost } from "../host.ts";
 import { workspaceScheme } from "../paths.ts";
-import { compactSystemReplays } from "../prompt-replay.ts";
+import { compactSystemReplays, restoreSystemPrefix } from "../prompt-replay.ts";
 
 const PREAMBLE = `You are Pi, a coding agent in Pi Pocket, a durable, multiplayer web app. People talk to you from a browser, often a phone, and several can share one conversation. When more than one person uses this server, each message starts with [from: Name].
 
@@ -195,11 +195,11 @@ export default function createPrompt(host: PocketHost) {
                     const compat = model?.compat as
                         { supportsMidConvoSystemMessages?: boolean } | undefined;
 
-                    if (compat?.supportsMidConvoSystemMessages !== true) {
-                        return undefined;
-                    }
-
-                    const messages = compactSystemReplays(request.messages);
+                    const restored = restoreSystemPrefix(request.messages);
+                    const messages =
+                        compat?.supportsMidConvoSystemMessages === true
+                            ? (compactSystemReplays(restored ?? request.messages) ?? restored)
+                            : restored;
 
                     return messages === undefined ? undefined : { messages };
                 },
