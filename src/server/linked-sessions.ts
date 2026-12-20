@@ -132,6 +132,8 @@ const REPORT_HEAD = 3_000;
 const REPORT_TAIL = MAX_REPORT - REPORT_HEAD;
 /** Maximum characters returned by one read-only `linkedSessions.read` page. */
 const MAX_READ_SLICE = 12_000;
+/** Shown with an answer that ended at the output limit, so it is not read as complete. */
+const OUTPUT_LIMIT_NOTE = "Output limit reached. This reply may be incomplete.";
 const MIN_HISTORY_SLICE = 200;
 const MAX_HISTORY_SLICE = 8_000;
 const HISTORY_SCAN_PAGE_SIZE = 64;
@@ -1253,13 +1255,20 @@ export class LinkedSessions implements LinkedSessionsApi {
             reportRef === undefined
                 ? `call team read with from=${String(REPORT_HEAD)}`
                 : `call team read with report="${reportRef}" from=${String(REPORT_HEAD)}`;
+        const clipped =
+            text.length > MAX_REPORT
+                ? `${text.slice(0, REPORT_HEAD)}\n… (${String(text.length - MAX_REPORT)} middle characters omitted, offsets ${String(REPORT_HEAD)}..${String(text.length - REPORT_TAIL)} of ${String(text.length)}; ${readHint} for the rest, or open the session)\n${text.slice(text.length - REPORT_TAIL)}`
+                : text;
+        const limited = end.outcome === "done" && answer?.stopReason === "length";
         const body =
             end.outcome === "done"
                 ? text === ""
-                    ? "(no final answer: open the session for what it did)"
-                    : text.length > MAX_REPORT
-                      ? `${text.slice(0, REPORT_HEAD)}\n… (${String(text.length - MAX_REPORT)} middle characters omitted, offsets ${String(REPORT_HEAD)}..${String(text.length - REPORT_TAIL)} of ${String(text.length)}; ${readHint} for the rest, or open the session)\n${text.slice(text.length - REPORT_TAIL)}`
-                      : text
+                    ? limited
+                        ? `(no text returned)\n${OUTPUT_LIMIT_NOTE}`
+                        : "(no final answer: open the session for what it did)"
+                    : limited
+                      ? `${clipped}\n\n${OUTPUT_LIMIT_NOTE}`
+                      : clipped
                 : end.outcome === "failed"
                   ? (end.failure ?? "its run failed")
                   : `its run was stopped${await this.#jobsLine(id)}`;
@@ -2531,6 +2540,7 @@ export class LinkedSessions implements LinkedSessionsApi {
         request: { to: string; report?: string; from?: number; limit?: number },
     ): Promise<{
         report?: string;
+        stopReason?: "length";
         text: string;
         total: number;
         from: number;
@@ -2650,6 +2660,7 @@ export class LinkedSessions implements LinkedSessionsApi {
 
         return {
             ...(reportRef === undefined ? {} : { report: reportRef }),
+            ...(selected?.stopReason === "length" ? { stopReason: "length" as const } : {}),
             text: full.slice(start, end),
             total,
             from: start,
