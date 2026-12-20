@@ -548,6 +548,7 @@ export class Commands {
                           submitContext,
                           check,
                           gated,
+                          () => !app.freehand,
                       )
                     : undefined;
 

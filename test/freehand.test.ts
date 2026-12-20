@@ -20,6 +20,7 @@ import type { Message, TranscriptContext } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { getCurrentSystemPrompt, getCurrentTools } from "@earendil-works/pi-ai/utils/transcript";
 import { SubagentsDoc } from "../src/server/docs.ts";
+import { TURN_NOTE_ENTRY } from "../src/server/entry-format.ts";
 import { restoreSystemPrefix } from "../src/server/prompt-replay.ts";
 
 after(cleanUp);
@@ -168,6 +169,62 @@ test("Freehand (experimental) switches existing sessions, new sessions and forks
         await app.setExtensionEnabled(user, "freehand.ts", false);
         await say(app, fresh, "off again");
         assert.match(getCurrentSystemPrompt(requests.at(-1)!.messages), /<guidelines>/);
+    } finally {
+        await app.close();
+    }
+});
+
+test("Freehand switched on while a note is pending admits the message without the stale note", async () => {
+    const requests: TranscriptContext[] = [];
+    const model = scriptedModel((request) => {
+        requests.push(request);
+
+        return fauxAssistantMessage([fauxText("ok")]);
+    });
+    const app = await openApp(model, join(root, "note-race"));
+
+    try {
+        const user = owner(app);
+        const id = await newSession(app);
+        let started!: () => void;
+        const annotating = new Promise<void>((resolve) => {
+            started = resolve;
+        });
+        let release!: () => void;
+        const held = new Promise<void>((resolve) => {
+            release = resolve;
+        });
+        const stop = app.turnNotes.add("race", async () => {
+            started();
+            await held;
+
+            return "stale extension note";
+        });
+        const sending = app.commands.submit(id, user, {
+            text: "pending note",
+            requestId: "note-race-1",
+        });
+
+        await annotating;
+        await app.setExtensionEnabled(user, "freehand.ts", true);
+        release();
+        const { submissionId } = await sending;
+
+        stop();
+        await (await app.harness.submission(submissionId, context))!.wait(context);
+        const all = (
+            await (
+                await app.conversation(id)
+            ).entries({ order: "ascending" }, 200, undefined, context)
+        ).items;
+
+        assert.equal(all.filter((entry) => entry.kind === "pi.user").length, 1);
+        assert.equal(
+            all.some((entry) => entry.kind === TURN_NOTE_ENTRY),
+            false,
+        );
+        assert.doesNotMatch(JSON.stringify(requests.at(-1)), /stale extension note/);
+        minimal(requests.at(-1)!);
     } finally {
         await app.close();
     }
