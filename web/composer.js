@@ -177,16 +177,25 @@ function Options({ kind, pick, count, onCancel, children }) {
         }
 
         const place = () => {
-            const room =
-                Math.floor(
-                    box.getBoundingClientRect().top - Math.max(0, chat.getBoundingClientRect().top),
-                ) - 16;
-            const floating =
-                room >= 112 &&
+            let room = 0;
+
+            if (
                 dock.matches(":empty") &&
                 !chat.hasAttribute("data-approval") &&
                 !editor.hasAttribute("data-side-options") &&
-                !editor.querySelector(".command-hint");
+                !editor.querySelector(".command-hint")
+            ) {
+                // Measure with the list out of flow. Inline, it can push the top of the chat
+                // up in a short pane, making room that disappears as soon as the list floats.
+                menu.toggleAttribute("data-floating", true);
+                room =
+                    Math.floor(
+                        box.getBoundingClientRect().top -
+                            Math.max(0, chat.getBoundingClientRect().top),
+                    ) - 16;
+            }
+
+            const floating = room >= 112;
 
             menu.toggleAttribute("data-floating", floating);
             menu.style.setProperty("--options-room", floating ? `${room}px` : "");

@@ -226,6 +226,41 @@ test("filtering commands holds the conversation and a dismissal can reverse", re
     });
 });
 
+test("slash suggestions settle when the keyboard changes the available height", real, async () => {
+    await withComposer(async (page) => {
+        const phone = (height: number) => ({ ...landscape(height), width: 390 });
+        const placement = async () =>
+            page.evaluate(`
+                const frames = [];
+                for (let i = 0; i < 12; i++) {
+                    await new Promise(requestAnimationFrame);
+                    const menu = document.querySelector("#composer-options");
+                    frames.push(menu.hasAttribute("data-floating") ? "floating" : "inline");
+                }
+                return [...new Set(frames.slice(4))].join(", ");
+            `);
+
+        await page.setViewport(phone(350));
+        await page.evaluate(`document.querySelector(".composer textarea").focus()`);
+        await page.type(undefined, "/");
+        assert.equal(await placement(), "inline");
+        await page.setViewport(phone(844));
+        assert.equal(await placement(), "floating");
+
+        // A keyboard can shrink only the visual viewport while the list stays open.
+        await page.evaluate(`
+            Object.defineProperty(visualViewport, "height", { value: 350, configurable: true });
+            visualViewport.dispatchEvent(new Event("resize"));
+        `);
+        assert.equal(await placement(), "inline");
+        await page.evaluate(`
+            delete visualViewport.height;
+            visualViewport.dispatchEvent(new Event("resize"));
+        `);
+        assert.equal(await placement(), "floating");
+    });
+});
+
 test("a file and a quote share the landscape row without covering Back or Send", real, async () => {
     await withComposer(async (page) => {
         await page.evaluate(`
