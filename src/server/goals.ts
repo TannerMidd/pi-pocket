@@ -54,6 +54,10 @@ export class Goals {
             throw new HttpError(413, `Check commands are limited to ${MAX_COMMAND} characters.`);
         }
 
+        if (app.freehand) {
+            throw new HttpError(409, "Goals are paused while Freehand (experimental) is on.");
+        }
+
         if (!app.loader.extensionNames().includes(GOALS_EXTENSION)) {
             throw new HttpError(409, "Goals are turned off in Extensions.");
         }

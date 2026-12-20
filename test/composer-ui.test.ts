@@ -53,6 +53,44 @@ async function withComposer(check: (page: BrowserPage) => Promise<void>) {
     }
 }
 
+test(
+    "Freehand (experimental) pauses the goal bar and removes /until from suggestions",
+    real,
+    async () => {
+        await withComposer(async (page) => {
+            await page.evaluate(`
+            const { actions } = await import("/store.js");
+            await actions.setGoal("echo check");
+        `);
+            assert.ok(await page.waitFor({ selector: ".goal-bar.working" }));
+
+            for (const enabled of [true, false]) {
+                await page.evaluate(`
+                const { api } = await import("/store.js");
+                await api("extensions/freehand.ts", { enabled: ${enabled} });
+            `);
+                const label = enabled ? "Paused:" : "Until";
+
+                await until(
+                    async () =>
+                        (await page.evaluate(
+                            `return document.querySelector(".goal-bar strong")?.textContent`,
+                        )) === label,
+                    label,
+                );
+                assert.equal(
+                    await page.evaluate(`
+                const { parseCommand, suggestCommands } = await import("/commands.js");
+                return !!parseCommand("/until echo check") &&
+                    suggestCommands("/until").some((command) => command.name === "until") === ${!enabled};
+            `),
+                    "true",
+                );
+            }
+        });
+    },
+);
+
 test("send mode changes keep focus and tap targets in place", real, async () => {
     await withComposer(async (page) => {
         await until(
