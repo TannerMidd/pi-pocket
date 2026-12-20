@@ -564,7 +564,10 @@ function loadSheets(urls) {
             } else if (late) {
                 late = false;
                 cleanup();
-                update();
+
+                if (next === document.getElementById("pocket-theme")) {
+                    update();
+                }
             }
         };
 
@@ -909,6 +912,7 @@ export function apply() {
     // A pair of palettes: both halves, so the first paint takes the one the system's light or dark asks for.
     const sameLook =
         cached.attrs?.theme === attrs.theme &&
+        cached.attrs?.colors === attrs.colors &&
         JSON.stringify(cached.css ?? []) === JSON.stringify(css);
     const pair = palette?.pair
         ? Object.fromEntries(
