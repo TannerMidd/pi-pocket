@@ -151,6 +151,33 @@ test("strict leads keep native additions in place even with Lead guidance off", 
     app.setExtensionSettings(owner(app), "agent-teams", { lead: true });
 });
 
+test("Freehand takes precedence over strict delegation until switched off", async () => {
+    const id = await newSession(app);
+    const marked = () =>
+        app.sessions().find((session) => session.id === Number(id))?.strictDelegation;
+
+    strict(true);
+    assert.equal(marked(), true);
+    await app.setExtensionEnabled(owner(app), "freehand.ts", true);
+
+    try {
+        assert.equal(marked(), undefined);
+        strict(false);
+        strict(true);
+        assert.equal(marked(), undefined);
+        assert.match(await call(id, "bash", { command: "echo freehand" }), /freehand/);
+        assert.deepEqual(tools(), ["bash"]);
+        assert.match(String(system?.content), /one tool, bash/);
+    } finally {
+        await app.setExtensionEnabled(owner(app), "freehand.ts", false);
+    }
+
+    assert.equal(marked(), true);
+    assert.match(await call(id, "bash", { command: "pwd" }), /Strict delegation/);
+    assert.match(system?.sections?.["agent-teams"] ?? "", /Strict delegation/);
+    assert.ok(tools().includes("team") && !tools().includes("bash"));
+});
+
 test("strict leads skip memory suggestions without disabling lessons elsewhere", async () => {
     let note!: TurnAnnotator;
 
