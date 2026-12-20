@@ -4067,7 +4067,9 @@ export class PocketApp {
         const subagents = this.#subagentsBySession();
         const asks = this.#oldestAsks();
         const spentBySession = this.spend.spentBySession();
-        const teams = this.webs.serviceOf("agent-teams") as AgentTeams | undefined;
+        const teams = this.freehand
+            ? undefined
+            : (this.webs.serviceOf("agent-teams") as AgentTeams | undefined);
         // The sessions in a wait for a provider's limit, their subagents' included: when the next request goes out.
         const limited = new Map<string, number>();
 

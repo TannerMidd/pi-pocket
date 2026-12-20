@@ -137,6 +137,11 @@ export async function setExtensionEnabled(
         await internal.refreshClients();
     }
 
+    // Freehand changes the Strict lead indicator but has no browser module to refresh the list.
+    if (file === "freehand.ts") {
+        app.scheduleSessions();
+    }
+
     if (file === GUARD_FILE && enabled) {
         void app.guard.warm().catch(() => {});
     }

@@ -181,6 +181,21 @@ test(
                 await get<string>(page, "document.querySelector('.title-open').title"),
                 /^Strict lead · Atlas proofs/,
             );
+            await app.setExtensionEnabled(owner(app), "freehand.ts", true);
+
+            try {
+                await until(
+                    async () => (await title()) === "Atlas proofs",
+                    "Freehand to hide Strict lead",
+                );
+            } finally {
+                await app.setExtensionEnabled(owner(app), "freehand.ts", false);
+            }
+
+            await until(
+                async () => (await title()) === "Strict lead · Atlas proofs",
+                "Strict lead to return",
+            );
             await page.navigate(base + "/s/" + branch);
             await wait(page, ".composer textarea");
             assert.equal(await title(), "South plates");
