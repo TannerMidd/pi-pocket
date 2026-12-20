@@ -426,6 +426,10 @@ export function setExtensionSettings(app: PocketApp, user: User, module: string,
     app.secrets.sync();
     app.webs.settingsChanged(module);
 
+    if (module === "agent-teams") {
+        app.scheduleSessions();
+    }
+
     return shownSettings(fields, next, false);
 }
 

@@ -156,6 +156,54 @@ after(async () => {
     cleanUp();
 });
 
+test(
+    "Strict lead follows the Agent Teams setting and never labels a linked worker",
+    real,
+    async () => {
+        const page = await browsers.open(12);
+        const title = () =>
+            get<string>(page, "document.querySelector('.title-main')?.textContent ?? ''");
+        const strict = (strictDelegation: boolean) =>
+            app.setExtensionSettings(owner(app), "agent-teams", { strictDelegation });
+
+        await page.setViewport({ width: 390, height: 844, mobile: true, scale: 1 });
+        await page.navigate(base + "/login?token=" + encodeURIComponent(app.config.ownerToken));
+        await page.navigate(base + "/s/" + lead);
+        await wait(page, ".composer textarea");
+        strict(true);
+
+        try {
+            await until(
+                async () => (await title()) === "Strict lead · Atlas proofs",
+                "the lead indicator",
+            );
+            assert.match(
+                await get<string>(page, "document.querySelector('.title-open').title"),
+                /^Strict lead · Atlas proofs/,
+            );
+            await page.navigate(base + "/s/" + branch);
+            await wait(page, ".composer textarea");
+            assert.equal(await title(), "South plates");
+            await page.navigate(base + "/s/" + lead);
+            await until(
+                async () => (await title()) === "Strict lead · Atlas proofs",
+                "the lead again",
+            );
+            await app.setExtensionEnabled(owner(app), "agent-teams.ts", false);
+            await until(async () => (await title()) === "Atlas proofs", "the module to turn off");
+            await app.setExtensionEnabled(owner(app), "agent-teams.ts", true);
+            await until(
+                async () => (await title()) === "Strict lead · Atlas proofs",
+                "the module to turn on",
+            );
+        } finally {
+            strict(false);
+        }
+
+        await until(async () => (await title()) === "Atlas proofs", "the ordinary title");
+    },
+);
+
 for (const mobile of [false, true]) {
     test("browse and return at " + (mobile ? "390×844" : "1920×1080"), real, async () => {
         const p = await browsers.open(mobile ? 2 : 1);

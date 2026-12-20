@@ -119,6 +119,7 @@ import {
 } from "./local-classifier.ts";
 import { takeLock } from "./lock.ts";
 import { Memory } from "./memory.ts";
+import type { AgentTeams } from "./extensions/agent-teams.ts";
 import type { RunOutcomes } from "./extensions/run-outcomes.ts";
 import { modelList } from "./models.ts";
 import { readPending as readPendingUpdate } from "./update-state.ts";
@@ -1043,6 +1044,9 @@ export class PocketApp {
         this.#websTimer = setTimeout(() => {
             const changed = [...this.#websFor];
             const all = this.#websAll;
+
+            // Agent Teams can add or remove the strict lead indicator.
+            this.#scheduleSessions();
 
             this.#websTimer = undefined;
             this.#websFor.clear();
@@ -4055,6 +4059,7 @@ export class PocketApp {
         const subagents = this.#subagentsBySession();
         const asks = this.#oldestAsks();
         const spentBySession = this.spend.spentBySession();
+        const teams = this.webs.serviceOf("agent-teams") as AgentTeams | undefined;
         // The sessions in a wait for a provider's limit, their subagents' included: when the next request goes out.
         const limited = new Map<string, number>();
 
@@ -4130,6 +4135,7 @@ export class PocketApp {
                     id: Number(id),
                     ...shown,
                     ...linkage,
+                    ...(teams?.strictDelegation(Number(id)) ? { strictDelegation: true } : {}),
                     ...(step === undefined ? {} : { step }),
                     busy,
                     waiting: waiting.has(id) || card !== undefined,
