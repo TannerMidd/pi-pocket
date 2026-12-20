@@ -35,6 +35,8 @@ export const planAvailable = () => store.state.server?.extensions?.includes("poc
 /** Scheduled messages need theirs, and a session; so do goals. */
 export const schedulesAvailable = () =>
     isSession() && store.state.server?.extensions?.includes("pocket-schedules") === true;
+export const freehandOn = () =>
+    store.state.server?.extensions?.includes("pocket-freehand") === true;
 const goalsAvailable = () =>
     isSession() && store.state.server?.extensions?.includes("pocket-goals") === true;
 
@@ -585,10 +587,13 @@ export function suggestCommands(text) {
     }
 
     const prefix = match[1].toLowerCase();
-    const own = available();
+    // Still parse a typed /until so the server explains the pause instead of sending the command to Pi.
+    // A template named until stays hidden too, since it would offer the command that parseCommand rejects.
+    const all = available();
+    const own = all.filter((command) => command.name !== "until" || !freehandOn());
     const commands = [
         ...own,
-        ...templates().filter((template) => !own.some((command) => command.name === template.name)),
+        ...templates().filter((template) => !all.some((command) => command.name === template.name)),
     ];
     const starts = commands.filter((each) => each.name.startsWith(prefix));
     // Two letters or more also find names that contain them: "/py" finds /copy.

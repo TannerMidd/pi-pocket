@@ -988,7 +988,9 @@ export class TranscriptRecall {
     }
 
     compactionCitationsEnabled(): boolean {
-        return this.enabled() && this.#setting("compactionCitations") !== false;
+        return (
+            !this.#app.freehand && this.enabled() && this.#setting("compactionCitations") !== false
+        );
     }
 
     crossProviderEnabled(): boolean {

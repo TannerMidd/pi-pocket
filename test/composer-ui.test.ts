@@ -53,6 +53,81 @@ async function withComposer(check: (page: BrowserPage) => Promise<void>) {
     }
 }
 
+test(
+    "Freehand (experimental) pauses the goal bar and removes /until from suggestions",
+    real,
+    async () => {
+        await withComposer(async (page) => {
+            await page.evaluate(`
+            const { actions } = await import("/store.js");
+            await actions.setGoal("echo check");
+        `);
+            assert.ok(await page.waitFor({ selector: ".goal-bar.working" }));
+
+            for (const enabled of [true, false]) {
+                await page.evaluate(`
+                const { api } = await import("/store.js");
+                await api("extensions/freehand.ts", { enabled: ${enabled} });
+            `);
+                const label = enabled ? "Paused:" : "Until";
+
+                await until(
+                    async () =>
+                        (await page.evaluate(
+                            `return document.querySelector(".goal-bar strong")?.textContent`,
+                        )) === label,
+                    label,
+                );
+                assert.equal(
+                    await page.evaluate(`
+                const { parseCommand, suggestCommands } = await import("/commands.js");
+                return !!parseCommand("/until echo check") &&
+                    suggestCommands("/until").some((command) => command.name === "until") === ${!enabled};
+            `),
+                    "true",
+                );
+            }
+        });
+    },
+);
+
+test("a prompt template named until stays hidden while Freehand hides /until", real, async () => {
+    await withComposer(async (page) => {
+        for (const enabled of [true, false]) {
+            await page.evaluate(`
+                const { api, store } = await import("/store.js");
+                await api("extensions/freehand.ts", { enabled: ${enabled} });
+                const { conversationId, view } = store.state;
+                store.set({ templates: { conversationId, cwd: view.agent?.cwd, at: Date.now(),
+                    list: [{ name: "until", description: "A prompt template" }] } });
+            `);
+            await until(
+                async () =>
+                    (await page.evaluate(`
+                        const { freehandOn } = await import("/commands.js");
+                        return String(freehandOn() === ${enabled});
+                    `)) === "true",
+                enabled ? "Freehand on" : "Freehand off",
+            );
+            const shown = await page.evaluate(`
+                const { parseCommand, suggestCommands } = await import("/commands.js");
+                const suggested = suggestCommands("/until");
+                return JSON.stringify({
+                    until: suggested.filter((command) => command.name === "until").length,
+                    template: suggested.some((command) => command.template === true),
+                    parsed: !!parseCommand("/until npm test"),
+                });
+            `);
+
+            assert.deepEqual(JSON.parse(shown), {
+                until: enabled ? 0 : 1,
+                template: false,
+                parsed: true,
+            });
+        }
+    });
+});
+
 test("send mode changes keep focus and tap targets in place", real, async () => {
     await withComposer(async (page) => {
         await until(

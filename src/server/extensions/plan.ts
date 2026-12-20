@@ -323,7 +323,7 @@ export function blockedInPlanMode(
               ? `The browser's ${String(args.action)} can change things on the page`
               : `The ${tool} tool can change things`;
 
-    return `Plan mode is on: ${what}, so it is blocked. Keep exploring with read and read-only commands, then propose your plan; a person approves it before anything changes.`;
+    return `Plan mode is on: ${what}, so it is blocked. Keep exploring with read-only commands, then propose your plan; a person approves it before anything changes.`;
 }
 
 export default function createPlan(_host: PocketHost) {

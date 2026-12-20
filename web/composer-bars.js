@@ -3,7 +3,7 @@
 import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import { Avatar } from "./avatar.js";
 import { useBack } from "./back.js";
-import { planAvailable } from "./commands.js";
+import { freehandOn, planAvailable } from "./commands.js";
 import { actions, attempt, canSteer, navigateUp, store } from "./store.js";
 import { says } from "./turns.js";
 import { html, Icon, usePresence } from "./ui.js";
@@ -426,7 +426,9 @@ export function GoalBar() {
             ? html`<strong>Done:</strong> ${command} passes (check ${goal.tries} of ${goal.max}).`
             : goal.status === "gave-up"
               ? html`<strong>Stopped:</strong> ${command} still fails after ${goal.max} checks.`
-              : html`<strong>Until</strong> ${command} passes${goal.tries > 0 ? ` · check ${goal.tries} of ${goal.max} failed` : ""}.`;
+              : freehandOn()
+                ? html`<strong>Paused:</strong> ${command} waits while Freehand (experimental) is on.`
+                : html`<strong>Until</strong> ${command} passes${goal.tries > 0 ? ` · check ${goal.tries} of ${goal.max} failed` : ""}.`;
 
     return html`<div class=${`goal-bar ${goal.status}`}>
         <span class="grow">${text}</span>

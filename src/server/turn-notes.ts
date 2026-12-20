@@ -88,6 +88,7 @@ export class TurnNotes {
         context: Context,
         checkAdmission: () => void,
         checkPolicy?: (tx: Tx) => Promise<void>,
+        notesAllowed?: () => boolean,
     ): Promise<SubmissionId | undefined> {
         if (this.#annotators.length === 0) {
             return undefined;
@@ -125,11 +126,13 @@ export class TurnNotes {
                     await checkPolicy?.(tx);
                     checkAdmission();
                     const submissionId = await conversation.admit(tx, draft);
-
-                    if (
+                    const placed =
                         idle &&
-                        (await tx.doc(LiveDoc, id)).run?.inputs.includes(submissionId) === true
-                    ) {
+                        (await tx.doc(LiveDoc, id)).run?.inputs.includes(submissionId) === true;
+
+                    // A switch that changes what the next request offers can turn on while annotators work:
+                    // the message still goes in, without a note made for the earlier mode.
+                    if (placed && notesAllowed?.() !== false) {
                         // The time of this commit, as the input's own: Durable stamps it here too.
                         const timestamp = this.#app.now();
 
