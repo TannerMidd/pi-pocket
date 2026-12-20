@@ -13827,6 +13827,8 @@ div.group-head {
     pointer-events: none;
 }
 
+/* Older tabs put the stack beside the pane. Keep it out of the layout's flex row. */
+.layout > .notices,
 #app > .notices,
 .notices[data-modal] {
     position: fixed;

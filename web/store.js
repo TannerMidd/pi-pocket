@@ -362,6 +362,77 @@ export function onExtensionEvent(listener) {
     return () => extensionListeners.delete(listener);
 }
 
+// An update pauses the live-edit watcher. Compare each connection's release with the one that answered `/api/me`
+// at boot, not the session cache build (which also changes when extensions change how they present inputs).
+let pageVersion;
+let releaseTimer;
+
+function refreshForRelease(version) {
+    clearTimeout(releaseTimer);
+    pageVersion ??= version;
+
+    if (!version || version === pageVersion || !pageVisible()) {
+        return;
+    }
+
+    const whenIdle = () => {
+        const state = store.state;
+
+        // The next connection checks again. Never navigate a disconnected tab to a browser error page.
+        if (
+            !source ||
+            state.connection !== "open" ||
+            !state.me ||
+            changingAccount ||
+            signingOut ||
+            !pageVisible()
+        ) {
+            return;
+        }
+
+        // Let the update sheet and its outcome notice finish. On desktop an empty composer gets focus automatically.
+        if (
+            !navigator.onLine ||
+            source.silent?.(1.5) ||
+            state.sheet ||
+            state.auth ||
+            state.pipDraftBusy ||
+            state.pipQuote ||
+            state.notices.length ||
+            document.activeElement?.matches(
+                "input, textarea:not(.composer textarea), [contenteditable], iframe",
+            ) ||
+            document.querySelector(
+                ".composer.filled, .composer.sending, .mic-button.listening, .assistant-overlay",
+            )
+        ) {
+            releaseTimer = setTimeout(whenIdle, 1000);
+
+            return;
+        }
+
+        // Even if /api/me and the stream keep reaching different releases, try only once per target in this tab.
+        const key = "pocket.reloadedFor";
+
+        try {
+            if (sessionStorage.getItem(key) === version) {
+                return;
+            }
+
+            sessionStorage.setItem(key, version);
+        } catch {
+            // Without a loop guard, leave the reload to the person.
+            return;
+        }
+
+        location.reload();
+    };
+
+    releaseTimer = setTimeout(whenIdle, 1000);
+}
+
+onPageVisibility(() => refreshForRelease(store.state.server?.pocketVersion));
+
 /** What the server sends, by event name. Both transports deliver the same events. */
 const handlers = {
     // Sent again on each connect, mostly as it was: what is the same keeps its identity (`kept`).
@@ -371,6 +442,7 @@ const handlers = {
         }
 
         helloSeq++;
+        refreshForRelease(data.server?.pocketVersion);
         const state = store.state;
         // Only a new connection's first hello answers this tab's asking; any later one, the server sent of itself.
         const asked = helloAsked;
@@ -1052,6 +1124,11 @@ function pollEvents() {
                     fresh = true;
                 }
 
+                // A resumed poll session sends no new hello. The reload timer may have stopped while offline.
+                if (failures > 0 && !fresh) {
+                    refreshForRelease(store.state.server?.pocketVersion);
+                }
+
                 failures = 0;
                 connected();
 
@@ -1337,6 +1414,7 @@ export async function start() {
         }
 
         helloSeq++;
+        pageVersion ??= hello.server?.pocketVersion;
         store.set({
             me: hello.user,
             users: hello.users,
