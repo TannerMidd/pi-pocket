@@ -5,10 +5,13 @@
  */
 import { HttpError } from "../errors.ts";
 import { ThingHub } from "../thing-hub.ts";
-import { isThingId } from "../things.ts";
+import { isThingId, MAX_HTML_BYTES, MAX_STATE_BYTES } from "../things.ts";
 import { type ApiRequest, json, readJson } from "./io.ts";
 
 const PING_MS = 15_000;
+// JSON can encode a single ASCII byte as six bytes. Edits can carry both the old and new HTML.
+const HTML_BODY = 6 * MAX_HTML_BYTES + 64 * 1024;
+const STATE_BODY = 6 * MAX_STATE_BYTES + 256 * 1024;
 
 function checkedThingId(value: string | undefined): string {
     if (!isThingId(value)) {
@@ -18,176 +21,206 @@ function checkedThingId(value: string | undefined): string {
     return value;
 }
 
-/** One SSE stream for a person on a Thing: initial snapshot, live events, presence, pings, and access checks. */
-async function thingStream(api: ApiRequest, thingId: string): Promise<void> {
-    const { app, request, response, url, user } = api;
-    const fresh = app.config.userById(user.id);
+/** Hold events until the initial snapshot, then only while the socket is blocked. */
+class StreamWriter {
+    readonly #response: ApiRequest["response"];
+    readonly #allowed: () => boolean;
+    readonly #pending: { text: string; bytes: number; revision?: number }[] = [];
+    #bytes = 0;
+    #stall?: NodeJS.Timeout;
+    #started = false;
+    closed = false;
 
-    if (fresh === undefined) {
-        throw new HttpError(401, "Sign in first");
+    constructor(response: ApiRequest["response"], allowed: () => boolean) {
+        this.#response = response;
+        this.#allowed = allowed;
     }
 
-    const opened = await app.things.get(fresh, thingId);
-    const client = (url.searchParams.get("client") ?? "").slice(0, 64);
+    send(event: string, data: unknown): boolean {
+        const response = this.#response;
+
+        if (this.closed || response.writableEnded || response.destroyed) {
+            return false;
+        }
+
+        const text = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+        const bytes = Buffer.byteLength(text);
+
+        if (
+            this.#pending.length >= 256 ||
+            this.#bytes + bytes + response.writableLength > ThingHub.maxBacklogBytes
+        ) {
+            this.close(true);
+
+            return false;
+        }
+
+        if (event === "ready") {
+            const { state } = data as { state: { revision: number } };
+
+            this.#started = true;
+            this.#pending.unshift({ text, bytes });
+
+            for (let i = this.#pending.length - 1; i > 0; i--) {
+                const frame = this.#pending[i]!;
+
+                if (frame.revision !== undefined && frame.revision <= state.revision) {
+                    this.#bytes -= frame.bytes;
+                    this.#pending.splice(i, 1);
+                }
+            }
+        } else {
+            this.#pending.push({
+                text,
+                bytes,
+                ...(event === "state" ? { revision: (data as { revision: number }).revision } : {}),
+            });
+        }
+
+        this.#bytes += bytes;
+        this.#flush();
+
+        return !this.closed;
+    }
+
+    #drain = () => {
+        clearTimeout(this.#stall);
+        this.#stall = undefined;
+
+        if (!this.#allowed()) {
+            this.close(true);
+
+            return;
+        }
+
+        this.#flush();
+    };
+
+    #flush(): void {
+        if (!this.#started || this.#stall || this.closed) {
+            return;
+        }
+
+        try {
+            while (this.#pending.length > 0) {
+                const frame = this.#pending.shift()!;
+
+                this.#bytes -= frame.bytes;
+
+                if (!this.#response.write(frame.text)) {
+                    this.#response.once("drain", this.#drain);
+                    this.#stall = setTimeout(() => this.close(true), 30_000);
+                    this.#stall.unref?.();
+                    break;
+                }
+            }
+        } catch {
+            this.close(true);
+        }
+    }
+
+    close(destroy = false): void {
+        if (this.closed) {
+            return;
+        }
+
+        this.closed = true;
+        clearTimeout(this.#stall);
+        this.#response.off("drain", this.#drain);
+        this.#pending.length = 0;
+
+        if (destroy || this.#stall || !this.#started) {
+            this.#response.destroy();
+        } else {
+            this.#response.end();
+        }
+    }
+}
+
+async function thingStream(api: ApiRequest, thingId: string): Promise<void> {
+    const { app, request, response, url, user } = api;
+    const access = () => app.things.liveAccess(thingId, user.id);
+    const opened = access();
+
+    if (!opened) {
+        throw new HttpError(404, "No such thing");
+    }
+
+    const client = url.searchParams.get("client") ?? "";
 
     if (client !== "" && !/^[A-Za-z0-9_-]{1,64}$/.test(client)) {
         throw new HttpError(400, "client is 1 to 64 letters, digits, _ or -");
     }
 
-    let alive = true;
-    let started = false;
-    const queued: { event: string; data: unknown }[] = [];
-
-    const writeFrame = (event: string, data: unknown): boolean => {
-        if (!alive || response.writableEnded || response.destroyed) {
-            return false;
-        }
-
-        if (response.writableLength > ThingHub.maxBacklogBytes) {
-            return false;
-        }
-
-        try {
-            response.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
-
-            return true;
-        } catch {
-            return false;
-        }
-    };
-
-    const connection = app.things.addStream(thingId, fresh, opened.access.role, {
+    const writer = new StreamWriter(response, () => !!access());
+    const connection = app.things.addStream(thingId, opened.user, opened.access.role, {
         thingId,
-        userId: fresh.id,
+        userId: user.id,
         role: opened.access.role,
-        send: (event, data) => {
-            if (!alive) {
-                return false;
-            }
-
-            if (!started) {
-                queued.push({ event, data });
-
-                return true;
-            }
-
-            return writeFrame(event, data);
-        },
-        close: () => {
-            alive = false;
-
-            try {
-                response.end();
-            } catch {
-                // Already gone.
-            }
-        },
+        send: (event, data) => writer.send(event, data),
+        close: () => writer.close(),
     });
-
     let timer: NodeJS.Timeout | undefined;
 
-    const cleanup = (): void => {
-        alive = false;
-
-        if (timer !== undefined) {
-            clearInterval(timer);
-            timer = undefined;
-        }
-
+    const cleanup = () => {
+        clearInterval(timer);
+        writer.close(true);
         app.things.hub.remove(connection);
     };
 
+    request.once("close", cleanup);
+    response.once("close", cleanup);
+    response.once("error", cleanup);
+
     try {
-        const state = await app.things.getState(fresh, thingId);
+        const state = await app.things.getState(opened.user, thingId);
+        const live = access();
 
-        if (alive) {
-            response.writeHead(200, {
-                "content-type": "text/event-stream; charset=utf-8",
-                "cache-control": "no-cache, no-transform",
-                connection: "keep-alive",
-                "x-accel-buffering": "no",
-            });
-            response.flushHeaders?.();
-
-            if (
-                !writeFrame("ready", {
-                    thingId,
-                    role: opened.access.role,
-                    state,
-                    version: opened.newest.version,
-                    presence: app.things.hub.people(thingId),
-                })
-            ) {
-                app.things.hub.closeConnection(connection, "closed", { reason: "slow_consumer" });
-
-                return;
-            }
-
-            started = true;
-
-            for (const frame of queued.splice(0)) {
-                if (
-                    frame.event === "state" &&
-                    typeof (frame.data as { revision?: unknown }).revision === "number" &&
-                    (frame.data as { revision: number }).revision <= state.revision
-                ) {
-                    continue;
-                }
-
-                if (!writeFrame(frame.event, frame.data)) {
-                    app.things.hub.closeConnection(connection, "closed", {
-                        reason: "slow_consumer",
-                    });
-
-                    return;
-                }
-            }
-        }
-    } catch (error) {
-        app.things.hub.remove(connection);
-
-        throw error;
-    }
-
-    timer = setInterval(() => {
-        if (!alive) {
+        if (!live || writer.closed) {
             cleanup();
 
             return;
         }
 
-        void app.things
-            .liveAccess(thingId, fresh.id)
-            .then((live) => {
-                if (!alive) {
-                    return;
-                }
+        response.writeHead(200, {
+            "content-type": "text/event-stream; charset=utf-8",
+            "cache-control": "no-cache, no-transform",
+            connection: "keep-alive",
+            "x-accel-buffering": "no",
+        });
+        response.flushHeaders?.();
 
-                if (live === undefined) {
-                    app.things.hub.closeConnection(connection, "closed", {
-                        reason: "forbidden",
-                    });
-
-                    return;
-                }
-
-                if (!writeFrame("ping", { every: PING_MS })) {
-                    app.things.hub.closeConnection(connection, "closed", {
-                        reason: "slow_consumer",
-                    });
-                }
+        if (
+            !writer.send("ready", {
+                thingId,
+                role: live.access.role,
+                state,
+                version: live.record.newestVersion,
+                presence: app.things.hub.people(thingId),
             })
-            .catch(() => {
-                if (alive) {
-                    app.things.hub.closeConnection(connection, "closed", { reason: "closed" });
-                }
-            });
+        ) {
+            cleanup();
+
+            return;
+        }
+    } catch (error) {
+        cleanup();
+
+        if (response.destroyed) {
+            return;
+        }
+
+        throw error;
+    }
+
+    timer = setInterval(() => {
+        if (!access()) {
+            app.things.hub.closeConnection(connection, "closed", { reason: "forbidden" });
+        } else if (!writer.send("ping", { every: PING_MS })) {
+            cleanup();
+        }
     }, PING_MS);
     timer.unref?.();
-
-    request.on("close", cleanup);
-    response.on("close", cleanup);
-    response.on("error", cleanup);
 }
 
 /** Routes under `/api/things` (`parts` is the path after `things`). */
@@ -213,7 +246,7 @@ export async function thingsRoutes(api: ApiRequest, parts: string[]): Promise<vo
         }
 
         if (method === "POST") {
-            const body = await readJson<Record<string, unknown>>(request);
+            const body = await readJson<Record<string, unknown>>(request, HTML_BODY);
             const created = await app.things.create(user, body);
 
             return json(response, 201, created);
@@ -255,7 +288,7 @@ export async function thingsRoutes(api: ApiRequest, parts: string[]): Promise<vo
             }
 
             if (method === "POST") {
-                const body = await readJson<Record<string, unknown>>(request);
+                const body = await readJson<Record<string, unknown>>(request, 2 * HTML_BODY);
                 const version = await app.things.writeVersion(user, thingId, body);
 
                 return json(response, 201, { version });
@@ -332,7 +365,7 @@ export async function thingsRoutes(api: ApiRequest, parts: string[]): Promise<vo
                 ops?: unknown;
                 expectedRevision?: unknown;
                 requestId?: unknown;
-            }>(request);
+            }>(request, STATE_BODY);
 
             return json(response, 200, await app.things.changeState(user, thingId, body));
         }

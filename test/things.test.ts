@@ -4,6 +4,9 @@ import {
     type App,
     cleanUp,
     context,
+    lastText,
+    newSession,
+    say,
     openApp,
     owner,
     root,
@@ -13,9 +16,13 @@ import {
 } from "./helpers.ts";
 import assert from "node:assert/strict";
 import { createServer, type Server } from "node:http";
+import { EventEmitter } from "node:events";
+import { thingsRoutes } from "../src/server/http/things.ts";
+import type { ApiRequest } from "../src/server/http/io.ts";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
-import type { ConversationId } from "@earendil-works/pi-durable";
+import { LiveDoc, type ConversationId, type Tx } from "@earendil-works/pi-durable";
+import { fauxAssistantMessage } from "@earendil-works/pi-ai/providers/faux";
 import {
     ThingBodyDoc,
     ThingFrameTicketsDoc,
@@ -32,8 +39,20 @@ let server: Server;
 let port = 0;
 let now = 1_700_000_000_000;
 
+const release = Promise.withResolvers<void>();
+
 before(async () => {
-    app = await openApp(scriptedModel(), dataDir, () => now);
+    app = await openApp(
+        scriptedModel(async (request) => {
+            if (lastText(request).text.endsWith("make widgets for me")) {
+                await release.promise;
+            }
+
+            return fauxAssistantMessage("ok");
+        }),
+        dataDir,
+        () => now,
+    );
 
     const { createHandler } = await import("../src/server/http.ts");
 
@@ -587,6 +606,181 @@ test("signed frames are one-use, opaque-origin sandboxed, and public shares are 
     app.config.removeUser(guest.user.id);
 });
 
+test("widget body limits allow maximum escaped HTML, versions and state; version strings are canonical", async () => {
+    const token = app.config.ownerToken;
+    const html = "\x01".repeat(2 * 1024 * 1024);
+    const { id } = await makeThing(token, "Limit", html);
+    const versions = `/api/things/${id}/versions`;
+    const version = await call(token, "POST", versions, { html });
+
+    assert.equal(version.status, 201, version.text);
+    assert.equal(version.json.version.size, 2 * 1024 * 1024);
+    const badHtml = await call(token, "POST", versions, { html: html + "a" });
+
+    assert.equal(badHtml.status, 413);
+    assert.match(badHtml.text, /2 MiB/);
+
+    for (const invalid of ["01", "1e0", "+1", "0x1", "1.0", "%201"]) {
+        assert.equal((await call(token, "GET", versions + "/" + invalid)).status, 400);
+    }
+
+    const text = "x".repeat(1024 * 1024 - JSON.stringify({ text: "" }).length);
+    const state = `/api/things/${id}/state`;
+    const response = await fetch(base() + state, {
+        method: "POST",
+        headers: {
+            authorization: "Bearer " + token,
+            "x-pocket": "1",
+            "content-type": "application/json",
+        },
+        body: JSON.stringify({ ops: [["s", ["text"], text]] }).replace(
+            text,
+            "\\u0078".repeat(text.length),
+        ),
+    });
+
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).value.text.length, text.length);
+    const badState = await call(token, "POST", state, { ops: [["a", ["text"], "x"]] });
+
+    assert.equal(badState.status, 413);
+    assert.match(badState.text, /1 MiB/);
+    assert.equal((await call(token, "PATCH", `/api/things/${id}`, { name: text })).status, 413);
+    await app.things.remove(owner(app), id);
+});
+
+test("state events preserve the original ops when later ops change an inserted value", async () => {
+    const me = owner(app);
+    const { thing } = await app.things.create(me, { name: "Ops", html: "ops" });
+    const stream = openSse(app.config.ownerToken, thing.id);
+
+    try {
+        await stream.waitFor("ready");
+        const ops = [
+            ["s", ["list"], []],
+            ["p", ["list"], 0, 0, [1]],
+        ];
+        const changed = await app.things.changeState(me, thing.id, { ops });
+        const event = await stream.waitFor("state");
+
+        assert.deepEqual(event.ops[0][2], []);
+        assert.deepEqual(event.ops, ops);
+        assert.deepEqual(changed.value, { list: [1] });
+    } finally {
+        stream.close();
+        await app.things.remove(me, thing.id);
+    }
+});
+
+test("widget sends recheck the widget and person inside both admission paths", async () => {
+    const me = owner(app);
+    const guest = app.config.addUser("Sender", "guest").user;
+    const conversationId = await session();
+
+    for (const mode of ["grant", "delete", "person"]) {
+        const { thing } = await app.things.create(me, { name: mode, html: mode });
+
+        await app.things.setGrant(me, thing.id, guest.id, "viewer");
+        const off = app.turnNotes.add("widget-race", async () => {
+            if (mode === "delete") {
+                await app.things.remove(me, thing.id);
+
+                return undefined;
+            }
+
+            if (mode === "grant") {
+                await app.things.removeGrant(me, thing.id, guest.id);
+            } else {
+                await app.setAccess(me, guest.id, { role: "viewer" });
+            }
+
+            return "note";
+        });
+
+        try {
+            await assert.rejects(
+                app.things.send(guest, thing.id, {
+                    conversationId,
+                    version: 1,
+                    requestId: mode,
+                    value: mode,
+                }),
+                /No such thing|cannot send|cannot steer|not send|can only watch|view this session/i,
+            );
+        } finally {
+            off();
+        }
+    }
+
+    assert.equal((await app.transcripts.allEntries(conversationId, true)).length, 0);
+    await app.removeUser(me, guest.id);
+});
+
+test("hidden widget values never reach entries, annotations, the model or events; retries after restart stay silent", async () => {
+    const dir = join(root, "widget-hidden");
+    const first = await openApp(scriptedModel(), dir);
+    const conversationId = await newSession(first);
+    const secret = 'sensitive"value';
+    const { thing } = await first.things.create(owner(first), { name: secret, html: "ok" });
+    const input = {
+        conversationId,
+        version: 1,
+        requestId: "retry",
+        value: { [secret]: secret, number: 123456789 },
+    };
+    const events: string[] = [];
+    const notes: string[] = [];
+
+    const on = (target: App) => {
+        target.hidden.add({ value: secret, label: "hidden", conversationId });
+        target.hidden.add({ value: "123456789", label: "number", conversationId });
+        target.events.on("message.sent", (event) => events.push(event.text));
+        target.turnNotes.add("capture", ({ text }) => {
+            notes.push(text);
+
+            return "ok";
+        });
+    };
+
+    on(first);
+    let sent;
+
+    try {
+        sent = await first.things.send(owner(first), thing.id, input);
+        await until(
+            () => events.length === 1 && !first.busyConversations().includes(conversationId),
+            "message to settle",
+        );
+        const entries = await (
+            await first.conversation(conversationId)
+        ).entries({}, 100, undefined, context);
+        const entry = entries.items.find((item) => item.kind === "pocket.widget-send")!;
+        const data = entry.data as { name: string; json: string };
+
+        assert.equal(data.name, "[hidden]");
+        assert.deepEqual(JSON.parse(data.json), { "[hidden]": "[hidden]", number: "[number]" });
+        assert.doesNotMatch(JSON.stringify([entry, notes, events]), /sensitive|123456789/);
+        assert.match(events[0]!, /hidden/);
+        assert.deepEqual(notes, events);
+    } finally {
+        await first.close();
+    }
+
+    const second = await openApp(scriptedModel(), dir);
+
+    try {
+        on(second);
+        const retried = await second.things.send(owner(second), thing.id, input);
+
+        assert.equal(retried.submissionId, sent.submissionId);
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        assert.equal(events.length, 1);
+        assert.equal(notes.length, 1);
+    } finally {
+        await second.close();
+    }
+});
+
 test("shared state: deltas, full values, atomic validation, revisions, and limits", async () => {
     const me = app.config.ownerToken;
     const made = await makeThing(me, "State test", "<p>s</p>");
@@ -682,6 +876,109 @@ test("shared state: deltas, full values, atomic validation, revisions, and limit
     // State survives a new version (versions do not roll back state).
     await call(me, "POST", `/api/things/${made.id}/versions`, { html: "<p>v2</p>" });
     assert.equal((await call(me, "GET", `/api/things/${made.id}/state`)).json.revision, 4);
+});
+
+test("widget streams bound startup and blocked queues, wait for drain and cut off a 30-second stall", async (t) => {
+    const me = owner(app);
+    const guest = app.config.addUser("Slow", "guest").user;
+    const conversationId = await session();
+    const { thing } = await app.things.create(me, {
+        name: "Stream",
+        html: "ok",
+        scope: "session",
+        conversationId,
+    });
+
+    const start = () => {
+        const frames: string[] = [];
+        const response = Object.assign(new EventEmitter(), {
+            destroyed: false,
+            writableLength: 0,
+            blocked: true,
+            writeHead() {},
+            write(text: string) {
+                frames.push(text);
+
+                return !this.blocked;
+            },
+            destroy() {
+                this.destroyed = true;
+                response.emit("close");
+            },
+            end() {
+                response.emit("close");
+            },
+        });
+        const ready = thingsRoutes(
+            {
+                app,
+                request: new EventEmitter(),
+                response,
+                user: guest,
+                url: new URL(base()),
+            } as unknown as ApiRequest,
+            [thing.id, "stream"],
+        );
+
+        return { response, frames, ready };
+    };
+
+    const early = start();
+
+    for (let i = 0; i < 260; i++) {
+        app.thingHub.broadcast(thing.id, "errors", { errors: null });
+    }
+
+    await early.ready;
+    assert.equal(early.response.destroyed, true);
+    assert.equal(early.frames.length, 0);
+    const burst = start();
+
+    await burst.ready;
+    app.thingHub.broadcast(thing.id, "state", {
+        revision: 1,
+        value: { big: "x".repeat(8 * 1024 * 1024) },
+    });
+    assert.equal(burst.response.destroyed, true);
+    const stalled = start();
+
+    await stalled.ready;
+    assert.equal(stalled.frames.length, 1);
+    stalled.response.blocked = false;
+    stalled.response.emit("drain");
+    assert.match(stalled.frames.at(-1)!, /event: presence/);
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    stalled.response.blocked = true;
+    app.thingHub.broadcast(thing.id, "errors", { errors: null });
+    app.thingHub.broadcast(thing.id, "version", { newestVersion: 2 });
+    assert.doesNotMatch(stalled.frames.join(""), /event: version/);
+    t.mock.timers.tick(29_999);
+    assert.equal(stalled.response.destroyed, false);
+    t.mock.timers.tick(1);
+    assert.equal(stalled.response.destroyed, true);
+    t.mock.timers.reset();
+    const denied = start();
+
+    await denied.ready;
+    app.thingHub.broadcast(thing.id, "errors", { errors: "queued" });
+    app.config.updateUser(guest.id, { sessions: [] });
+    denied.response.blocked = false;
+    denied.response.emit("drain");
+    assert.equal(denied.response.destroyed, true);
+    assert.doesNotMatch(denied.frames.join(""), /queued/);
+    app.config.updateUser(guest.id, { sessions: undefined });
+    const revoked = start();
+
+    await revoked.ready;
+    revoked.response.blocked = false;
+    revoked.response.emit("drain");
+    app.config.updateUser(guest.id, { sessions: [] });
+    app.thingHub.broadcast(thing.id, "errors", { errors: "not permitted" });
+    assert.doesNotMatch(revoked.frames.join(""), /not permitted/);
+    assert.match(revoked.frames.at(-1)!, /forbidden/);
+    assert.equal(app.thingHub.size(), 0);
+    await app.removeUser(me, guest.id);
+    await app.things.remove(me, thing.id);
 });
 
 test("streams: presence per person, full state events, version, metadata, close on revoked access and delete", async () => {
@@ -1042,17 +1339,35 @@ test("widget sends insert one attributed visible entry and queue into the conver
     app.config.removeUser(viewer.user.id);
 });
 
-test("agent widget tool authorizes as the requester and replays safely", async () => {
+test("agent widget tool authorizes as the requester and replays safely", async (t) => {
     const me = app.config.ownerToken;
     const conv = await session();
-    let calls = 0;
+    const running = say(app, conv, "make widgets for me");
+
+    t.after(async () => {
+        release.resolve();
+        await running;
+    });
+    await until(
+        () =>
+            app.attribution.requesterOf(conv) === owner(app).id &&
+            app.busyConversations().includes(conv),
+        "widget test run to start",
+    );
+    const taskId = (await app.harness.snapshot(LiveDoc, conv, context))!.run!.taskId;
+    const task = (callId: string) => ({
+        taskId,
+        callId,
+        conversationId: conv,
+        commit: <T>(change: (tx: Tx) => Promise<T>) => app.harness.commit(change, context),
+    });
 
     const made = (await app.things.tool(
         conv,
         owner(app).id,
         "make",
         { name: "Agent widget", html: "<p>a</p>", scope: "session" },
-        { taskId: 9000, callId: "make-1" },
+        task("make-1"),
     )) as { thing: string; version: number; name: string };
 
     assert.match(made.thing, /^thg_/);
@@ -1065,7 +1380,7 @@ test("agent widget tool authorizes as the requester and replays safely", async (
         owner(app).id,
         "make",
         { name: "Agent widget", html: "<p>a</p>", scope: "session" },
-        { taskId: 9000, callId: "make-1" },
+        task("make-1"),
     )) as { thing: string };
 
     assert.equal(again.thing, made.thing);
@@ -1074,7 +1389,7 @@ test("agent widget tool authorizes as the requester and replays safely", async (
         owner(app).id,
         "list",
         { q: "Agent widget" },
-        {},
+        task("read"),
     )) as {
         items: { id: string }[];
     };
@@ -1089,7 +1404,7 @@ test("agent widget tool authorizes as the requester and replays safely", async (
         owner(app).id,
         "write",
         { thing: made.thing, html: "<p>a</p><p>b</p>" },
-        { taskId: 9001, callId: "write-1" },
+        task("write-1"),
     )) as { version: number };
 
     assert.equal(written.version, 2);
@@ -1100,7 +1415,7 @@ test("agent widget tool authorizes as the requester and replays safely", async (
                 owner(app).id,
                 "write",
                 { thing: made.thing, html: "<p>a</p><p>b</p>" },
-                { taskId: 9001, callId: "write-1" },
+                task("write-1"),
             )) as { version: number }
         ).version,
         2,
@@ -1111,7 +1426,7 @@ test("agent widget tool authorizes as the requester and replays safely", async (
         owner(app).id,
         "edit",
         { thing: made.thing, edits: [{ old: "<p>b</p>", new: "<p>c</p>" }] },
-        { taskId: 9002, callId: "edit-1" },
+        task("edit-1"),
     )) as { version: number };
 
     assert.equal(edited.version, 3);
@@ -1120,7 +1435,7 @@ test("agent widget tool authorizes as the requester and replays safely", async (
         owner(app).id,
         "read",
         { thing: made.thing, version: 1 },
-        {},
+        task("read"),
     )) as { html: string; newestVersion: number };
 
     assert.equal(read.html, "<p>a</p>");
@@ -1131,7 +1446,7 @@ test("agent widget tool authorizes as the requester and replays safely", async (
         owner(app).id,
         "state",
         { thing: made.thing },
-        {},
+        task("read"),
     )) as { value: unknown; revision: number };
 
     assert.deepEqual(state, { value: {}, revision: 0 });
@@ -1140,10 +1455,67 @@ test("agent widget tool authorizes as the requester and replays safely", async (
         owner(app).id,
         "change_state",
         { thing: made.thing, ops: [["s", ["fromAgent"], true]] },
-        {},
+        task("state-1"),
     )) as { revision: number };
 
     assert.equal(changed.revision, 1);
+    const args = {
+        thing: made.thing,
+        ops: [
+            ["a", ["text"], "b"],
+            ["p", ["list"], 1, 0, [2]],
+        ],
+        expectedRevision: 2,
+    };
+
+    await app.things.changeState(owner(app), made.thing, {
+        ops: [
+            ["s", ["text"], "a"],
+            ["s", ["list"], [1]],
+        ],
+    });
+    const interrupted = task("append");
+
+    await assert.rejects(
+        app.things.tool(conv, owner(app).id, "change_state", args, {
+            ...interrupted,
+            async commit(change) {
+                await interrupted.commit(change);
+
+                throw new Error("interrupted after commit");
+            },
+        }),
+        /interrupted after commit/,
+    );
+    await app.things.changeState(owner(app), made.thing, { ops: [["s", ["later"], 1]] });
+    assert.deepEqual(
+        await app.things.tool(conv, owner(app).id, "change_state", args, interrupted),
+        { revision: 3 },
+    );
+    assert.deepEqual(await app.things.getState(owner(app), made.thing), {
+        revision: 4,
+        value: { fromAgent: true, text: "ab", list: [1, 2], later: 1 },
+    });
+    assert.deepEqual(
+        await app.things.tool(
+            conv,
+            owner(app).id,
+            "make",
+            { name: "Agent widget", html: "<p>a</p>", scope: "session" },
+            task("make-1"),
+        ),
+        made,
+    );
+    assert.deepEqual(
+        await app.things.tool(
+            conv,
+            owner(app).id,
+            "write",
+            { thing: made.thing, html: "<p>a</p><p>b</p>" },
+            task("write-1"),
+        ),
+        written,
+    );
     await call(me, "POST", `/api/things/${made.thing}/errors`, {
         version: 3,
         errors: [{ kind: "console", text: "oops" }],
@@ -1153,7 +1525,7 @@ test("agent widget tool authorizes as the requester and replays safely", async (
         owner(app).id,
         "errors",
         { thing: made.thing },
-        {},
+        task("read"),
     )) as { errors: { text: string }[] };
 
     assert.equal(errors.errors[0]!.text, "oops");
@@ -1178,14 +1550,6 @@ test("agent widget tool authorizes as the requester and replays safely", async (
         ),
     );
 
-    // Attribution: the requester must be known; simulate a message so attribution knows Owner.
-    const { say } = await import("./helpers.ts");
-
-    await say(app, conv, "make widgets for me");
-    await until(
-        () => app.attribution.requesterOf(conv) === owner(app).id,
-        "attribution to know the requester",
-    );
     const result = await tool.execute(
         {
             action: "make",
@@ -1193,9 +1557,8 @@ test("agent widget tool authorizes as the requester and replays safely", async (
             html: "<p>tool</p>",
         } as never,
         {
-            conversationId: conv,
-            taskId: 9100 + (calls += 1),
-            callId: "tool-1",
+            ...task("tool-1"),
+            memo: () => owner(app).id,
         } as never,
         context,
     );
@@ -1208,15 +1571,15 @@ test("agent widget tool authorizes as the requester and replays safely", async (
     const toolThing = (result.details as { thing: string }).thing;
 
     await assert.rejects(
-        app.things.tool(conv, owner(app).id, "read", { thing: "thg_bad" }, {}),
+        app.things.tool(conv, owner(app).id, "read", { thing: "thg_bad" }, task("read")),
         /widget id/,
     );
     await assert.rejects(
-        app.things.tool(conv, guest.user.id, "read", { thing: toolThing }, {}),
+        app.things.tool(conv, guest.user.id, "read", { thing: toolThing }, task("read")),
         /No such thing/,
     );
     await assert.rejects(
-        app.things.tool(conv, "missing-person", "list", {}, {}),
+        app.things.tool(conv, "missing-person", "list", {}, task("read")),
         /No person who can steer/,
     );
 
@@ -1385,6 +1748,11 @@ test("expired tickets and shares are swept, and Things, versions, state, shares 
 
     assert.equal(used.status, 200);
     await used.text();
+    await first.harness.commit(async (tx) => {
+        await tx.doc(ThingBodyDoc, id + "@01", { html: "orphan" });
+        await tx.doc(ThingBodyDoc, "orphan@1", { html: "orphan" });
+        await tx.doc(ThingStateDoc, "orphan", { value: {}, revision: 0, updatedAt: now });
+    }, context);
     firstServer.closeAllConnections();
     firstServer.close();
     await first.close();
@@ -1408,6 +1776,13 @@ test("expired tickets and shares are swept, and Things, versions, state, shares 
             r.json(),
         );
 
+        await until(
+            async () =>
+                !(await second.harness.snapshot(ThingBodyDoc, id + "@01", context)) &&
+                !(await second.harness.snapshot(ThingBodyDoc, "orphan@1", context)) &&
+                !(await second.harness.snapshot(ThingStateDoc, "orphan", context)),
+            "startup orphan sweep",
+        );
         assert.equal(detail.thing.name, "Persisted");
         assert.equal(detail.thing.newestVersion, 2);
         const state = await fetch(`${secondBase}/api/things/${id}/state`, { headers }).then((r) =>

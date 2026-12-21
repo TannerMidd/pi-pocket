@@ -65,6 +65,10 @@ test("the bridge injects before widget scripts and parses under the frame CSP", 
     const page = framedThingPage(html);
 
     assert.match(page, /^<!doctype html><script>/);
+    const comments = " <!--ok-->".repeat(20_000);
+
+    assert.ok(framedThingPage(comments + html).startsWith(comments + "<!doctype html><script>"));
+    assert.ok(framedThingPage(comments + "<!--").startsWith("<script>"));
     assert.ok(page.indexOf(CHANNEL) < page.indexOf("window.x = 1"));
     const start = page.indexOf("<script>");
     const end = page.indexOf("</script>", start) + "</script>".length;
@@ -285,6 +289,41 @@ test("bridge: ready transfers one port, state is optimistic with rollback, snaps
         );
 
         stop();
+
+        const initialChange = api.state.change((draft: any) => {
+            draft.count++;
+        });
+        const second = api.state.change((draft: any) => {
+            draft.count++;
+        });
+        const queued = await waitFor(
+            messages,
+            (m) => m.kind === "change" && m.revision === 5,
+            "dependent draft",
+        );
+        const preceding = messages.find((m) => m.kind === "change" && m.revision === 4);
+
+        assert.ok(preceding);
+        assert.equal(queued.after, preceding.id);
+        assert.equal(api.state.pending, 2);
+        send({
+            channel: CHANNEL,
+            kind: "state",
+            revision: 5,
+            value: { count: 4 },
+            requestId: preceding.id,
+        });
+        await initialChange;
+        assert.equal(api.state.value.count, 5);
+        send({
+            channel: CHANNEL,
+            kind: "state",
+            revision: 6,
+            value: { count: 5 },
+            requestId: queued.id,
+        });
+        await second;
+        assert.equal(api.state.pending, 0);
 
         // Presence: set posts throttled JSON; people arrive from the parent; watchers hear them.
         const presenceSeen: any[] = [];

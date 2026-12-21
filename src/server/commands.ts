@@ -657,6 +657,7 @@ export class Commands {
         id: ConversationId,
         user: User,
         widget: { thing: string; name: string; version: number; json: string; requestId: string },
+        checkPolicy: (tx: Tx) => Promise<void>,
     ): Promise<{ submissionId: number; requestId: string; entryId?: number }> {
         const app = this.#app;
 
@@ -693,14 +694,14 @@ export class Commands {
 
         const data: WidgetSendData = {
             thing: widget.thing,
-            name: widget.name,
+            name: app.hidden.replace(widget.name, id),
             version: widget.version,
-            json: widget.json,
+            json: app.hidden.replaceJson(widget.json, id),
             by: user.id,
-            byName: user.name,
+            byName: app.hidden.replace(user.name, id),
         };
-        const tag = widgetSendTag(data);
-        const content = this.messageText(user, tag);
+        const tag = app.hidden.replace(widgetSendTag(data), id);
+        const content = app.hidden.replace(this.messageText(user, tag), id);
         const key = createHash("sha256").update(widget.requestId).digest("hex").slice(0, 32);
         const requestId = ownRequest(user.id, `widget-${widget.thing}-${key}`);
         const draft = {
@@ -713,14 +714,20 @@ export class Commands {
         const conversation = await app.conversation(id);
 
         await this.#queue.stopped(id);
+        const known =
+            app.turnNotes.hasAnnotators &&
+            (await app.harness.commit((tx) => tx.submissionByRequest(id, requestId), context)) !==
+                undefined;
         const admitted = await this.#submitInput(
             conversation,
             draft,
             user,
             undefined,
             tag,
-            false,
+            known,
             context,
+            undefined,
+            checkPolicy,
         );
         const submission = (await app.harness.submission(admitted.submissionId, context))!;
         const record = await submission.status(context);
@@ -728,7 +735,7 @@ export class Commands {
         app.collab.setTyping(id, user, null);
         this.#prep.reportUnanswered(id, submission.wait(context));
 
-        if (app.pip.ownerOf(id) === undefined && this.#announce(submission.id)) {
+        if (!admitted.known && app.pip.ownerOf(id) === undefined && this.#announce(submission.id)) {
             app.events.emit("message.sent", {
                 conversationId: Number(id),
                 by: user.id,

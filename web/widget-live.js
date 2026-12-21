@@ -141,8 +141,8 @@ export function watchWidget(id, draw) {
             update({ online: true, error: "", snapshot: state, people: presence });
             metadata();
         });
-        on("state", ({ revision, value, requestId }) =>
-            update({ snapshot: { revision, value, requestId } }),
+        on("state", ({ revision, value, requestId, by }) =>
+            update({ snapshot: { revision, value, requestId, by } }),
         );
         on("presence", ({ people }) => update({ people }));
         on("version", metadata);

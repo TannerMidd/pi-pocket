@@ -97,6 +97,8 @@ import {
     type SubagentRecord,
     SubagentsDoc,
     SurfacesDoc,
+    ThingsDoc,
+    type ThingRecord,
     TurnsDoc,
 } from "./docs.ts";
 import { describe, HttpError } from "./errors.ts";
@@ -1361,6 +1363,7 @@ export class PocketApp {
 
         this.background.startSweeping();
         await this.spend.load(conversations);
+        this.things.indexCommitted((await this.harness.snapshot(ThingsDoc, context))?.items);
 
         // An observer that throws is detached for good: one commit's error must not stop the app hearing of the rest.
         const commits = this.harness.observeCommits({
@@ -1473,9 +1476,7 @@ export class PocketApp {
         void this.things
             .sweep()
             .catch((error: unknown) =>
-                this.#log(
-                    `Expired widget tickets or shares could not be removed: ${describe(error)}`,
-                ),
+                this.#log(`Unused widget data could not be removed: ${describe(error)}`),
             );
     }
 
@@ -1787,6 +1788,12 @@ export class PocketApp {
         const value = change.kind === "change" ? change.value : null;
         let sessionsChanged = false;
 
+        if (kind === ThingsDoc.definition.kind) {
+            this.things.indexCommitted(
+                (value as { items: Record<string, ThingRecord> } | null)?.items,
+            );
+        }
+
         if (
             kind === BackgroundDoc.definition.kind &&
             id !== undefined &&
@@ -1937,6 +1944,7 @@ export class PocketApp {
             sessionsChanged = true;
         } else if (kind === SessionsDoc.definition.kind) {
             const before = this.#sessions;
+            let removed = false;
 
             this.#sessions = {
                 ...((value as { items?: Record<string, SessionMeta> } | null)?.items ?? {}),
@@ -1948,7 +1956,12 @@ export class PocketApp {
 
                     this.#steps.delete(num as unknown as ConversationId);
                     this.seen.forgetSession(num);
+                    removed = true;
                 }
+            }
+
+            if (removed) {
+                this.things.revalidateAll();
             }
 
             this.#rebuildLinkedChildren();
@@ -4322,11 +4335,7 @@ export class PocketApp {
             this.#removedForks.set(key, record.forkedFrom);
         }
 
-        void this.things
-            .revalidateAll()
-            .catch((error: unknown) =>
-                this.log(`Widget access could not be rechecked: ${describe(error)}`),
-            );
+        this.things.revalidateAll();
     }
 
     /** Removed conversations never create log folders. A missing catalogue entry grants no access before recovery. */
@@ -4791,11 +4800,7 @@ export class PocketApp {
             }
         }
 
-        void this.things
-            .revalidateAll()
-            .catch((error: unknown) =>
-                this.log(`Widget access could not be rechecked: ${describe(error)}`),
-            );
+        this.things.revalidateAll();
         void this.#refreshUser(userId);
         this.#peopleChanged();
 
@@ -4837,11 +4842,7 @@ export class PocketApp {
         this.config.removeUser(userId);
         const cleanup = this.#accessChanged(userId);
 
-        void this.things
-            .revalidateAll()
-            .catch((error: unknown) =>
-                this.log(`Widget access could not be rechecked: ${describe(error)}`),
-            );
+        this.things.revalidateAll();
 
         removeAvatar(this.dataDir, userId);
         this.pushStore?.removeUser(userId);

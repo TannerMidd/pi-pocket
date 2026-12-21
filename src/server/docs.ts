@@ -495,6 +495,17 @@ export type ThingRecord = {
     revision: number;
 };
 
+/** Retired with the tool task. Nested widget calls share a task but not a call id. */
+export const WidgetCallsDoc = defineDoc<{
+    calls: Record<string, { by: string; result: JsonValue }>;
+}>({
+    kind: "pocket.widget-calls",
+    version: 1,
+    scope: "task",
+    initial: () => ({ calls: {} }),
+    ...rebased,
+});
+
 /** Every Saved Widget Thing, by id. Global to the server, apart from any conversation. */
 export const ThingsDoc = defineDoc<{ items: Record<string, ThingRecord> }>({
     kind: "pocket.things",

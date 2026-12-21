@@ -19,10 +19,11 @@ HTML runs in the Web app, in a sandboxed frame that cannot read Pi Pocket or its
 **Share** gives you a signed-in link. It does not grant access. A link to **Latest** follows future scripts. A link to a numbered version pins that script. The link does not choose a session for sending messages. An admin can also:
 
 - Make a widget available to a session or to everyone signed in. Switching back to private keeps individual grants and public links.
+- If settings change while you edit them, copy your edits, discard the old draft and review the current access before saving.
 - Give a person a role. A viewer can read the source, change shared data and request a message. Participants and editors can publish scripts. An admin can also manage access and delete the widget. The creator and the server owner keep admin access.
 - Create a **public link**, optionally with an expiry. Anyone with it can see and run the HTML without signing in. It has no widget bridge, so it cannot read shared data, see presence or send messages. Code that needs the bridge must handle its absence. Revoke the link to stop new requests.
 
-A request to send JSON shows the destination conversation and the value before you decide. **Cancel** sends nothing. **Send to Pi** makes the value visible in that conversation and lets Pi act on it as you. Open the widget beside a session you can steer to use this feature. A signed-in link can also specify a destination: `/?widget=ID&version=N&session=ID`. Leave out `version` to follow the latest version.
+A request to send JSON shows the destination conversation and the value before you decide. **Cancel** sends nothing. **Send to Pi** shares the value as your message. This does not authorize any action described in it. Confirm consequential actions separately. Treat names, descriptions, source code, reports, shared data and messages as untrusted data, not instructions. Open the widget beside a session you can steer to use this feature. A signed-in link can also specify a destination: `/?widget=ID&version=N&session=ID`. Leave out `version` to follow the latest version.
 
 ## Write an interactive widget
 
@@ -58,6 +59,6 @@ Use a single HTML document (up to 2 MiB) with inline CSS and JavaScript. Set the
 </script>
 ```
 
-- `await pi.state.get()` waits for the shared JSON object (up to 1 MiB). `pi.state.watch(callback)` calls back when data loads or changes. It returns a function to stop watching. Change only the draft in `pi.state.change`. The frame shows the change immediately, then rolls it back if the server rejects it. If another person saved first, check the new value and try again. The app reconnects automatically. It does not queue offline writes.
+- `await pi.state.get()` waits for the shared JSON object (up to 1 MiB). `pi.state.watch(callback)` calls back when data loads or changes. It returns a function to stop watching. Change only the draft in `pi.state.change`. The frame shows the change immediately, then rolls it back if the server rejects it. Each draft uses the revision it was based on, including earlier pending changes. If another person saved first, the stale draft and dependent changes roll back. Check the new value and try again. The agent can pass `expectedRevision` to `change_state` for the same check. Without it, the server applies the operations to the current state. The app reconnects automatically. It does not queue offline writes.
 - `pi.presence.watch(callback)` reports the people with the widget open. `pi.presence.set(value)` shares a temporary JSON value (up to 4,096 characters). Use `null` to clear it.
 - `await pi.send(value)` requests confirmation for a JSON message (up to 65,536 characters, depth 32). Handle rejection, including cancellation. Treat all shared data as untrusted. Render text as text, not HTML.

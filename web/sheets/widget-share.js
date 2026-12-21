@@ -29,10 +29,17 @@ function Link({ href, label }) {
 }
 
 function Settings({ detail, change, pending }) {
-    const [name, setName] = useState(detail.name);
-    const [description, setDescription] = useState(detail.description ?? "");
-    const [scope, setScope] = useState(detail.scope);
-    const [session, setSession] = useState(detail.conversationId ?? store.state.conversationId);
+    const [draft, setDraft] = useState(null);
+    const {
+        name,
+        description = "",
+        scope,
+        conversationId: session = store.state.conversationId,
+        revision,
+    } = draft ?? detail;
+    const conflict = revision !== detail.revision;
+    const edit = (fields) =>
+        setDraft({ name, description, scope, conversationId: session, revision, ...fields });
     const sessions = store.state.sessions.filter((s) => !s.archived && !s.parentId);
     const save = () =>
         change(
@@ -42,22 +49,23 @@ function Settings({ detail, change, pending }) {
                 description,
                 scope,
                 ...(scope === "session" ? { conversationId: session } : {}),
-                expectedRevision: detail.revision,
+                expectedRevision: revision,
             },
             "PATCH",
+            () => setDraft(null),
         );
 
     return html`<details>
         <summary>Name and access · ${detail.scope}</summary>
         <div class="widget-form">
-            <label>Name<input value=${name} maxlength="80" onInput=${(e) => setName(e.target.value)} /></label>
+            <label>Name<input value=${name} maxlength="80" onInput=${(e) => edit({ name: e.target.value })} /></label>
             <label>Description<input
                 value=${description}
                 maxlength="500"
-                onInput=${(e) => setDescription(e.target.value)}
+                onInput=${(e) => edit({ description: e.target.value })}
             /></label>
             <label>Who can view and change shared data?
-                <select value=${scope} onChange=${(e) => setScope(e.target.value)}>
+                <select value=${scope} onChange=${(e) => edit({ scope: e.target.value })}>
                     <option value="private">Private · explicit access only</option>
                     <option value="session">Everyone in a session</option>
                     <option value="shared">Everyone signed in to this server</option>
@@ -66,7 +74,7 @@ function Settings({ detail, change, pending }) {
             ${
                 scope === "session" &&
                 html`<label>Session
-                <select value=${session ?? ""} onChange=${(e) => setSession(Number(e.target.value))}>
+                <select value=${session ?? ""} onChange=${(e) => edit({ conversationId: Number(e.target.value) })}>
                     <option value="" disabled>Choose a session…</option>
                     ${session && !sessions.some((s) => s.id === session) && html`<option value=${session}>Session ${session}</option>`}
                     ${sessions.map(
@@ -78,9 +86,16 @@ function Settings({ detail, change, pending }) {
             </label>`
             }
             <div class="muted small">The creator, server owner, individual grants and public links keep their access.</div>
+            ${
+                conflict &&
+                html`<div role="alert">
+                Settings changed. Copy your edits before loading the current settings.
+                <button class="button" disabled=${pending} onClick=${() => setDraft(null)}>Discard edits and reload</button>
+            </div>`
+            }
             <button
                 class="button primary"
-                disabled=${pending || !name.trim() || (scope === "session" && !session)}
+                disabled=${pending || conflict || !draft || !name.trim() || (scope === "session" && !session)}
                 onClick=${save}
             >Save settings</button>
         </div>
@@ -187,11 +202,24 @@ export function WidgetShare({ sheet, pending, perform, problem }) {
     const [error, setError] = useState("");
     const [refresh, setRefresh] = useState(0);
     const online = store.state.connection === "open";
-    const change = (suffix, body, method) =>
+    const change = (suffix, body, method, saved) =>
         perform(async () => {
-            await api(path + suffix, body, { method });
+            const result = await api(path + suffix, body, { method }).catch((reason) => {
+                if (reason.status === 409) {
+                    setRefresh((n) => n + 1);
+                }
 
-            return () => setRefresh((n) => n + 1);
+                throw reason;
+            });
+
+            return () => {
+                if (saved) {
+                    setData((previous) => ({ ...previous, detail: result.thing }));
+                    saved();
+                }
+
+                setRefresh((n) => n + 1);
+            };
         });
 
     useEffect(() => {

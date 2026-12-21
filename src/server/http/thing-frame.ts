@@ -395,7 +395,9 @@ export const THING_BRIDGE_SCRIPT = `(() => {
                 pending.push({ id: id, ops: ops, resolve: resolve, reject: reject });
             });
 
-            post({ channel: channelName, kind: "change", id: id, ops: ops, revision: serverRevision });
+            // Each earlier optimistic batch must commit once before this draft can apply.
+            post({ channel: channelName, kind: "change", id: id, ops: ops,
+                revision: serverRevision + pending.length - 1, after: pending.at(-2)?.id });
             refresh();
             return settled;
         },
@@ -594,13 +596,31 @@ export const THING_BRIDGE_SCRIPT = `(() => {
 /** `html` with the bridge script before all of the widget's own markup, after a leading doctype. */
 export function framedThingPage(html: string): string {
     const script = `<script>${THING_BRIDGE_SCRIPT.replace(/<\/script/gi, "<\\/script")}</script>`;
-    const doctype = /^(?:\s|<!--[\s\S]*?-->)*<!doctype\s+html\b[^>]*>/i.exec(html);
+    let start = 0;
+
+    while (start < html.length) {
+        if (/\s/.test(html[start]!)) {
+            start++;
+        } else if (html.startsWith("<!--", start)) {
+            const end = html.indexOf("-->", start + 4);
+
+            if (end < 0) {
+                break;
+            }
+
+            start = end + 3;
+        } else {
+            break;
+        }
+    }
+
+    const doctype = /^<!doctype\s+html\b[^>]*>/i.exec(html.slice(start));
 
     if (doctype === null) {
         return `${script}${html}`;
     }
 
-    const at = doctype[0].length;
+    const at = start + doctype[0].length;
 
     return `${html.slice(0, at)}${script}${html.slice(at)}`;
 }

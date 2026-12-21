@@ -11,7 +11,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { apply, assertValidOp, type Op } from "@earendil-works/chord/delta";
 import type { JsonValue } from "@earendil-works/chord/json";
-import type { ConversationId, Tx } from "@earendil-works/pi-durable";
+import type { ConversationId, Cursor, TaskId, Tx } from "@earendil-works/pi-durable";
 import type { PocketApp } from "./app.ts";
 import type { User } from "./config.ts";
 import {
@@ -20,6 +20,7 @@ import {
     ThingSharesDoc,
     ThingStateDoc,
     ThingsDoc,
+    WidgetCallsDoc,
     type ThingError,
     type ThingErrorKind,
     type ThingFrameTicket,
@@ -230,7 +231,8 @@ function checkedVersion(value: unknown, required = false): number | undefined {
         return undefined;
     }
 
-    const version = typeof value === "string" ? Number(value) : value;
+    const version =
+        typeof value === "string" && /^[1-9][0-9]*$/.test(value) ? Number(value) : value;
 
     if (typeof version !== "number" || !Number.isSafeInteger(version) || version < 1) {
         throw new HttpError(400, "A version is a positive whole number");
@@ -246,6 +248,13 @@ function checkedRole(value: unknown): ThingRole {
 
     return value as ThingRole;
 }
+
+type WidgetCall = {
+    taskId: TaskId;
+    callId: string;
+    conversationId: ConversationId;
+    commit<T>(change: (tx: Tx) => Promise<T>): Promise<T>;
+};
 
 type ThingEdit = { old: string; new: string };
 
@@ -568,8 +577,8 @@ export class Things {
         userId: string | undefined,
         min: ThingAccess["role"],
     ): Promise<{ record: ThingRecord; user: User; access: ThingAccess }> {
-        const user = userId === undefined ? undefined : this.#app.config.userById(userId);
         const doc = await tx.doc(ThingsDoc);
+        const user = userId === undefined ? undefined : this.#app.config.userById(userId);
         const record = Object.hasOwn(doc.items, thingId) ? doc.items[thingId] : undefined;
         const access = this.#require(record, user, min);
 
@@ -616,6 +625,49 @@ export class Things {
             );
     }
 
+    // Store only the tool's result, never a whole state snapshot. Publish once, after the commit.
+    async #mutation<T extends JsonValue>(
+        call: WidgetCall | undefined,
+        user: User,
+        change: (tx: Tx) => Promise<{ result: T; publish?: () => void }>,
+    ): Promise<T> {
+        const mutate = async (tx: Tx): Promise<{ result: T; publish?: () => void }> => {
+            if (call === undefined) {
+                return change(tx);
+            }
+
+            const saved = await tx.doc(WidgetCallsDoc, call.taskId);
+            const key = "call:" + call.callId;
+            const previous = saved.calls[key];
+
+            if (
+                !this.#app.steeringUser(call.conversationId, user.id) ||
+                (previous !== undefined && previous.by !== user.id)
+            ) {
+                throw new HttpError(403, "You cannot steer this session.");
+            }
+
+            if (previous !== undefined) {
+                return { result: JSON.parse(JSON.stringify(previous.result)) as T };
+            }
+
+            const changed = await change(tx);
+
+            saved.calls[key] = { by: user.id, result: changed.result };
+
+            return changed;
+        };
+
+        const changed =
+            call === undefined
+                ? await this.#app.harness.commit(mutate, context)
+                : await call.commit(mutate);
+
+        changed.publish?.();
+
+        return changed.result;
+    }
+
     // ─── CRUD ──────────────────────────────────────────────────────────────
 
     async create(
@@ -627,7 +679,7 @@ export class Things {
             scope?: unknown;
             conversationId?: unknown;
         },
-        call?: { taskId?: number; callId?: string },
+        call?: WidgetCall,
     ): Promise<{ thing: ThingDetail; version: ThingVersionMeta }> {
         const name = checkedName(input.name);
         const description = checkedDescription(input.description);
@@ -637,7 +689,7 @@ export class Things {
         const size = Buffer.byteLength(html, "utf8");
         const digest = sha256(html);
 
-        const made = await this.#app.harness.commit(async (tx) => {
+        return this.#mutation(call, user, async (tx) => {
             const fresh = this.#app.config.userById(user.id);
 
             if (fresh === undefined) {
@@ -664,9 +716,10 @@ export class Things {
 
                 if (replay !== undefined) {
                     return {
-                        thing: this.#detail(replay),
-                        version: { ...replay.versions.at(-1)! },
-                        replay: true,
+                        result: {
+                            thing: this.#detail(replay),
+                            version: { ...replay.versions[0]! },
+                        },
                     };
                 }
             }
@@ -719,10 +772,8 @@ export class Things {
 
             await tx.doc(ThingStateDoc, id, { value: {}, revision: 0, updatedAt: now });
 
-            return { thing: this.#detail(record), version: { ...version }, replay: false };
-        }, context);
-
-        return { thing: made.thing, version: made.version };
+            return { result: { thing: this.#detail(record), version: { ...version } } };
+        });
     }
 
     async list(
@@ -929,7 +980,7 @@ export class Things {
             return this.#detail(found);
         }, context);
 
-        await this.#publishThing(thingId);
+        this.#publishThing(thingId);
 
         return detail;
     }
@@ -1037,7 +1088,7 @@ export class Things {
             return role;
         }, context);
 
-        await this.#publishThing(thingId);
+        this.#publishThing(thingId);
 
         return {
             grant: {
@@ -1068,7 +1119,7 @@ export class Things {
             return true;
         }, context);
 
-        await this.#publishThing(thingId);
+        this.#publishThing(thingId);
 
         return { removed };
     }
@@ -1118,7 +1169,7 @@ export class Things {
         user: User,
         thingId: string,
         input: { html?: unknown; edits?: unknown; expectedVersion?: unknown },
-        call?: { taskId?: number; callId?: string },
+        call?: WidgetCall,
     ): Promise<ThingVersionMeta> {
         const hasHtml = input.html !== undefined;
         const hasEdits = input.edits !== undefined;
@@ -1134,7 +1185,7 @@ export class Things {
                 ? undefined
                 : checkedVersion(input.expectedVersion, true);
 
-        const written = await this.#app.harness.commit(async (tx) => {
+        return this.#mutation(call, user, async (tx) => {
             const { record, user: fresh } = await this.#inside(tx, thingId, user.id, "participant");
 
             if (call?.taskId !== undefined && call.callId !== undefined) {
@@ -1143,13 +1194,7 @@ export class Things {
                 );
 
                 if (replay !== undefined) {
-                    return {
-                        meta: { ...replay },
-                        replay: true,
-                        hadErrors: false,
-                        updatedAt: record.updatedAt,
-                        revision: record.revision,
-                    };
+                    return { result: { ...replay } };
                 }
             }
 
@@ -1212,29 +1257,24 @@ export class Things {
                 body.html = content;
             }
 
+            const thingRevision = record.revision;
+
             return {
-                meta: { ...meta },
-                replay: false,
-                hadErrors,
-                updatedAt: record.updatedAt,
-                revision: record.revision,
+                result: { ...meta },
+                publish: () => {
+                    this.#hub.publishVersion(thingId, {
+                        version: meta,
+                        newestVersion: next,
+                        updatedAt: now,
+                        thingRevision,
+                    });
+
+                    if (hadErrors) {
+                        this.#hub.publishErrors(thingId, null);
+                    }
+                },
             };
-        }, context);
-
-        if (!written.replay) {
-            this.#hub.publishVersion(thingId, {
-                version: written.meta,
-                newestVersion: written.meta.version,
-                updatedAt: written.updatedAt,
-                thingRevision: written.revision,
-            });
-
-            if (written.hadErrors) {
-                this.#hub.publishErrors(thingId, null);
-            }
-        }
-
-        return { ...written.meta };
+        });
     }
 
     // ─── Shares ────────────────────────────────────────────────────────────
@@ -1555,7 +1595,8 @@ export class Things {
         user: User,
         thingId: string,
         input: { ops?: unknown; expectedRevision?: unknown; requestId?: unknown },
-    ): Promise<{ revision: number; value: JsonValue }> {
+        call?: WidgetCall,
+    ): Promise<{ revision: number; value?: JsonValue }> {
         const ops = checkedStateOps(input.ops);
         const expected =
             input.expectedRevision === undefined || input.expectedRevision === null
@@ -1576,7 +1617,8 @@ export class Things {
                   : (() => {
                         throw new HttpError(400, "requestId is 1 to 200 characters");
                     })();
-        const changed = await this.#app.harness.commit(async (tx) => {
+
+        return this.#mutation(call, user, async (tx) => {
             const { user: fresh } = await this.#inside(tx, thingId, user.id, "viewer");
             const now = this.#app.now();
             const state = await tx.doc(ThingStateDoc, thingId, {
@@ -1594,7 +1636,8 @@ export class Things {
             try {
                 const current = JSON.parse(JSON.stringify(state.value)) as JsonValue;
 
-                next = apply(current, ops);
+                // Chord may insert an op payload by reference, then mutate it in a later op.
+                next = apply(current, structuredClone(ops));
             } catch (error) {
                 throw new HttpError(400, `The state change does not apply: ${describe(error)}`);
             }
@@ -1606,18 +1649,18 @@ export class Things {
             state.revision = revision;
             state.updatedAt = now;
 
-            return { revision, value, by: { id: fresh.id, name: fresh.name } };
-        }, context);
-
-        this.#hub.publishState(thingId, {
-            revision: changed.revision,
-            value: changed.value,
-            ops,
-            by: changed.by,
-            ...(requestId === undefined ? {} : { requestId }),
+            return {
+                result: { revision, ...(call === undefined ? { value } : {}) },
+                publish: () =>
+                    this.#hub.publishState(thingId, {
+                        revision,
+                        value,
+                        ops,
+                        by: { id: fresh.id, name: fresh.name },
+                        ...(requestId === undefined ? {} : { requestId }),
+                    }),
+            };
         });
-
-        return { revision: changed.revision, value: changed.value };
     }
 
     // ─── Errors ────────────────────────────────────────────────────────────
@@ -1790,13 +1833,35 @@ export class Things {
             throw new HttpError(403, "You can view this session but not send to Pi.");
         }
 
-        const sent = await this.#app.commands.sendWidget(conversation, fresh, {
-            thing: record!.id,
-            name: record!.name,
-            version,
-            json: compact,
-            requestId: input.requestId,
-        });
+        const sent = await this.#app.commands.sendWidget(
+            conversation,
+            fresh,
+            {
+                thing: record!.id,
+                name: record!.name,
+                version,
+                json: compact,
+                requestId: input.requestId,
+            },
+            async (tx) => {
+                const current = await this.#inside(tx, thingId, user.id, "viewer");
+
+                if (!current.record.versions.some((each) => each.version === version)) {
+                    throw new HttpError(404, "No such version");
+                }
+
+                if (current.record.name !== record!.name) {
+                    throw new HttpError(409, "The widget was renamed. Confirm the message again.");
+                }
+
+                if (
+                    !this.#seesConversation(current.user, conversation) ||
+                    !this.#app.steeringUser(conversation, current.user.id)
+                ) {
+                    throw new HttpError(403, "You cannot send to this session.");
+                }
+            },
+        );
 
         return sent;
     }
@@ -1824,18 +1889,24 @@ export class Things {
 
     // ─── Streams / live access ─────────────────────────────────────────────
 
-    /** Rechecks a stream's person and role, for the hub and the SSE ping. */
-    async liveAccess(
+    // The coordinator replaces this immutable snapshot synchronously, before any queued frame can drain.
+    #records: Record<string, ThingRecord> = {};
+
+    indexCommitted(items: Record<string, ThingRecord> | undefined): void {
+        this.#records = items ?? {};
+    }
+
+    liveAccess(
         thingId: string,
         userId: string,
-    ): Promise<{ user: User; record: ThingRecord; access: ThingAccess } | undefined> {
+    ): { user: User; record: ThingRecord; access: ThingAccess } | undefined {
         const user = this.#app.config.userById(userId);
 
         if (user === undefined) {
             return undefined;
         }
 
-        const record = await this.#snapshot(thingId);
+        const record = this.#records[thingId];
 
         if (record === undefined) {
             return undefined;
@@ -1857,10 +1928,12 @@ export class Things {
     }
 
     /** Sends current metadata/access to every stream of a Thing; closes streams that lost read. */
-    async #publishThing(thingId: string): Promise<void> {
-        const record = await this.#snapshot(thingId);
+    #publishThing(thingId: string): void {
+        const record = this.#records[thingId];
 
         if (record === undefined) {
+            this.#hub.deleted(thingId);
+
             return;
         }
 
@@ -1877,38 +1950,10 @@ export class Things {
         });
     }
 
-    /** Rechecks every active stream after a user's access changed or a person left (`app.setAccess`/`removeUser`). */
-    async revalidateAll(): Promise<void> {
-        const active = this.#hub.activeThings();
-
-        if (active.length === 0) {
-            return;
-        }
-
-        const doc = await this.#app.harness.snapshot(ThingsDoc, context);
-
-        for (const thingId of active) {
-            const record =
-                doc !== undefined && Object.hasOwn(doc.items, thingId)
-                    ? doc.items[thingId]
-                    : undefined;
-
-            if (record === undefined) {
-                this.#hub.deleted(thingId);
-                continue;
-            }
-
-            const detail = this.#detail(record);
-
-            this.#hub.revalidate(thingId, (live) => {
-                if (live === undefined) {
-                    return undefined;
-                }
-
-                const access = this.#role(record, live);
-
-                return { role: access.role, thing: detail, access };
-            });
+    /** Access changes take effect before the next event, even inside a commit listener. */
+    revalidateAll(): void {
+        for (const thingId of this.#hub.activeThings()) {
+            this.#publishThing(thingId);
         }
     }
 
@@ -1923,7 +1968,7 @@ export class Things {
         requesterId: string | undefined,
         action: string,
         args: Record<string, unknown>,
-        call: { taskId?: number; callId?: string },
+        call: WidgetCall,
     ): Promise<unknown> {
         const actor =
             requesterId === undefined
@@ -1959,7 +2004,7 @@ export class Things {
 
                 return {
                     thing: made.thing.id,
-                    version: made.thing.newestVersion,
+                    version: made.version.version,
                     name: made.thing.name,
                 };
             }
@@ -2022,10 +2067,15 @@ export class Things {
                     throw new Error("thing is a widget id (thg_...)");
                 }
 
-                const changed = await this.changeState(actor, args.thing, {
-                    ops: args.ops,
-                    expectedRevision: args.expectedRevision,
-                });
+                const changed = await this.changeState(
+                    actor,
+                    args.thing,
+                    {
+                        ops: args.ops,
+                        expectedRevision: args.expectedRevision,
+                    },
+                    call,
+                );
 
                 return { revision: changed.revision };
             }
@@ -2078,8 +2128,66 @@ export class Things {
 
     // ─── Cleanup ───────────────────────────────────────────────────────────
 
+    async #sweepOrphans(): Promise<void> {
+        const storage = this.#app.durableStorage();
+
+        if (!storage) {
+            return;
+        }
+
+        for (const family of [ThingBodyDoc, ThingStateDoc]) {
+            let cursor: Cursor | undefined;
+
+            do {
+                const page = await storage.scanDocuments(
+                    { scope: { kind: "session" }, kind: family.definition.kind, at: "current" },
+                    256,
+                    cursor,
+                    context,
+                );
+                const keys = page.items.flatMap(({ key }) => (key === undefined ? [] : [key]));
+
+                const orphan = (key: string, items: Record<string, ThingRecord>) => {
+                    if (family === ThingStateDoc) {
+                        return !Object.hasOwn(items, key);
+                    }
+
+                    const id = key.slice(0, key.lastIndexOf("@"));
+                    const version = key.slice(id.length + 1);
+
+                    return (
+                        !Object.hasOwn(items, id) ||
+                        !items[id]!.versions.some((meta) => String(meta.version) === version)
+                    );
+                };
+
+                const candidates = keys.filter((key) => orphan(key, this.#records));
+
+                if (candidates.length > 0) {
+                    await this.#app.harness.commit(async (tx) => {
+                        const { items } = await tx.doc(ThingsDoc);
+
+                        for (const key of candidates) {
+                            if (orphan(key, items)) {
+                                if (family === ThingStateDoc) {
+                                    await tx.retireDoc(ThingStateDoc, key);
+                                } else {
+                                    await tx.retireDoc(ThingBodyDoc, key);
+                                }
+                            }
+                        }
+                    }, context);
+                }
+
+                cursor = page.next;
+            } while (cursor !== undefined);
+        }
+    }
+
     /** Prunes expired frame tickets and shares (and any left for a Thing that no longer exists). */
     async sweep(): Promise<{ tickets: number; shares: number }> {
+        await this.#sweepOrphans();
+
         return this.#app.harness.commit(async (tx) => {
             const now = this.#app.now();
             const things = (await tx.doc(ThingsDoc)).items;

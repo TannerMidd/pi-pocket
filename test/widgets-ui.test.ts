@@ -14,6 +14,7 @@ import {
     lastText,
     newSession,
     openApp,
+    owner,
     root,
     say,
     scriptedModel,
@@ -53,6 +54,97 @@ function controls(page: BrowserPage) {
     };
 
     return { read, see, click, choose, button, visible };
+}
+
+async function checkFrameBoundary(page: BrowserPage) {
+    const result = await page.evaluate(`return await (async () => {
+        const {attachWidget} = await import('/widget-bridge.js');
+        const {store} = await import('/store.js');
+        const frame = Object.assign(new EventTarget(), {contentWindow: window, isConnected:true});
+        const channel = 'pocket-html-widget';
+        const ready = {channel, kind:'ready', ticket:'fixture', thing:'test', version:1};
+        const {port1,port2} = new MessageChannel();
+        const messages = [];
+        const calls = [];
+        const saved = window.fetch;
+        let loads = 0, failures = 0;
+        const bridge = attachWidget(frame, {
+            id:'test', version:1, url:'/widget/frame/test/1?t=fixture', current:()=>true,
+            report:()=>{}, loaded:()=>loads++, failed:()=>failures++,
+        });
+        const update = snapshot => bridge.update({online:true, people:[], snapshot});
+        const dispatch = (data, extras={}) => window.dispatchEvent(new MessageEvent('message',{
+            origin:'null', data, source:window, ports:[port2], ...extras,
+        }));
+        const change = (id, revision, after) => port1.postMessage({channel,kind:'change',id,revision,after,ops:[['s',['key'],id]]});
+        const wait = async predicate => {
+            for (let i=0; i<200; i++) {
+                if (predicate()) return;
+                await new Promise(resolve => setTimeout(resolve,5));
+            }
+            throw Error('Unexpected widget bridge messages: ' + JSON.stringify(messages));
+        };
+        port1.onmessage = ({data}) => messages.push(data);
+        try {
+            update({value:{}, revision:0});
+            dispatch(ready, {origin:location.origin});
+            dispatch(ready, {source:null});
+            dispatch(ready, {ports:[]});
+            dispatch({...ready, ticket:'wrong'});
+            dispatch({...ready, thing:'other'});
+            dispatch({...ready, version:[1]});
+            dispatch({...ready, version:2});
+            if (loads) return 'bad handshake';
+            dispatch(ready);
+            dispatch(ready);
+            frame.dispatchEvent(new Event('load'));
+            await wait(() => messages.some(m => m.kind === 'state'));
+            window.fetch = async (url, options) => {
+                if (url !== '/api/things/test/state') return saved(url,options);
+                const body = JSON.parse(options.body);
+                const revision = body.expectedRevision + 1;
+                calls.push(body.expectedRevision);
+                if (revision === 1) await new Promise(resolve => setTimeout(resolve,30));
+                if (revision === 3 || revision === 4) {
+                    update({revision, requestId:body.requestId, by:{id:revision===3 ? 'other' : store.state.me.id}, value:{key:revision}});
+                    throw Error('Lost response');
+                }
+                return Response.json({revision,value:{key:revision}});
+            };
+            change('first',0);
+            change('stale',0);
+            change('second',1,'first');
+            await wait(() => messages.filter(m => m.kind === 'changed').length === 3);
+            change('wrong-author',2);
+            await wait(() => messages.some(m => m.id === 'wrong-author'));
+            change('orphan',3,'wrong-author');
+            change('our-author',3);
+            await wait(() => messages.some(m => m.id === 'our-author'));
+            frame.dispatchEvent(new Event('load'));
+            dispatch(ready);
+            change('gone',4);
+            await new Promise(resolve => setTimeout(resolve,20));
+            return JSON.stringify({loads,failures,calls,results:Object.fromEntries(messages.filter(m=>m.kind==='changed').map(m=>[m.id,m.ok]))});
+        } finally {
+            window.fetch = saved;
+            bridge.dispose();
+            port1.close();
+        }
+    })()`);
+
+    assert.deepEqual(JSON.parse(result), {
+        loads: 1,
+        failures: 1,
+        calls: [0, 1, 2, 3],
+        results: {
+            first: true,
+            stale: false,
+            second: true,
+            "wrong-author": false,
+            orphan: false,
+            "our-author": true,
+        },
+    });
 }
 
 const source = `<!doctype html><title>Counter</title><p>Counter</p><script>
@@ -131,10 +223,38 @@ test("Web Widgets: two people, pinned history, sends, revocation and reopening",
         );
         await see(`${get("state")}.value.count === 1`);
         await see(`${get("presence")}.people[0]?.value?.isolated === true`);
+        await checkFrameBoundary(page);
         await share();
+        await click(`${sheet} details:first-of-type > summary`);
+        const scope = `${sheet} details:first-of-type select`;
+
+        await choose(scope, "shared");
+        // Another admin changes scope. Refreshing grants must not attach that revision to our stale fields.
+        await app.things.update(owner(app), id, { scope: "session", conversationId: session });
         await choose(`${sheet} details:nth-of-type(2) select`, guest.user.id);
         await button(sheet, "Set access");
         await visible("[aria-label='Remove grant for Jamie']");
+        await see(
+            `document.querySelector('.sheet').innerText.includes('Discard edits and reload')`,
+        );
+        assert.equal(
+            await read(`document.querySelector('.sheet details:first-of-type .primary').disabled`),
+            "true",
+        );
+        assert.equal(
+            await read(`document.querySelector('.sheet details:first-of-type select').value`),
+            "shared",
+        );
+        await button(sheet, "Discard edits and reload");
+        await see(
+            `document.querySelector('.sheet details:first-of-type select').value === 'session'`,
+        );
+        assert.equal((await app.things.get(owner(app), id)).thing.conversationId, session);
+        await choose(scope, "private");
+        await button(sheet, "Save settings");
+        await see(
+            `document.querySelector('.sheet details:first-of-type summary').innerText.includes('private')`,
+        );
         await click(`${sheet} details:nth-of-type(3) > summary`);
         await button(sheet, "Create public link");
         await visible("input[aria-label='Public link']");

@@ -99,6 +99,7 @@ export function attachWidget(
     let live;
     let snapshot;
     let revision = -1;
+    let lastCommit;
     let presence;
     let status;
     let nextPresence = 0;
@@ -117,8 +118,16 @@ export function attachWidget(
     };
 
     const receive = (state) => {
-        if (state?.requestId && queue[0]?.id === state.requestId) {
-            queue[0].committed = state;
+        const change = queue[0];
+
+        if (
+            change &&
+            state?.requestId === change.requestId &&
+            state.by?.id === change.person &&
+            change.person &&
+            state.revision === change.revision + 1
+        ) {
+            change.committed = state;
         }
 
         if (state && (!snapshot || state.revision >= snapshot.revision)) {
@@ -134,7 +143,6 @@ export function attachWidget(
                 kind: "state",
                 revision,
                 value: snapshot.value,
-                requestId: snapshot.requestId,
             });
         }
     };
@@ -192,20 +200,18 @@ export function attachWidget(
     }
 
     async function commit() {
-        let expectedRevision = queue[0].revision;
-
         while (queue.length && active()) {
             const change = queue[0];
 
             try {
-                if (!live.online || expectedRevision < 0) {
+                if (!live.online || !change.person || store.state.me?.id !== change.person) {
                     throw new Error("Offline. Wait for the widget to reconnect.");
                 }
 
                 const result = await post("state", {
                     ops: change.ops,
-                    expectedRevision,
-                    requestId: change.id,
+                    expectedRevision: change.revision,
+                    requestId: change.requestId,
                 }).catch((error) => {
                     // The stream can confirm a commit even if its HTTP response is lost.
                     if (change.committed) {
@@ -216,8 +222,8 @@ export function attachWidget(
                 });
 
                 receive(result);
-                expectedRevision = result.revision;
                 revision = result.revision;
+                lastCommit = change.id;
                 // Resolve the optimistic batch and install the matching snapshot in the same frame turn.
                 reply({ kind: "state", requestId: change.id, revision, value: result.value });
                 reply({ kind: "changed", id: change.id, requestId: change.id, ok: true, revision });
@@ -340,7 +346,7 @@ export function attachWidget(
                 if (
                     queue.length >= 16 ||
                     !index(data.revision) ||
-                    data.revision > revision ||
+                    queue.some((item) => item.id === data.id) ||
                     !validOps(data.ops)
                 ) {
                     reply({
@@ -349,9 +355,22 @@ export function attachWidget(
                         ok: false,
                         error: "Invalid or excessive widget changes.",
                     });
+                } else if (
+                    data.revision !== revision + queue.length ||
+                    (data.after !== undefined && data.after !== (queue.at(-1)?.id ?? lastCommit)) ||
+                    (queue.length > 0 && data.after === undefined)
+                ) {
+                    reply({
+                        kind: "changed",
+                        id: data.id,
+                        ok: false,
+                        error: "Shared data changed. Check the latest value and try again.",
+                    });
                 } else {
                     queue.push({
                         id: data.id,
+                        requestId: uid(),
+                        person: store.state.me?.id,
                         ops: data.ops,
                         revision: data.revision,
                     });
@@ -377,7 +396,7 @@ export function attachWidget(
             data.kind !== "ready" ||
             data.ticket !== ticket ||
             data.thing !== id ||
-            String(data.version) !== String(version) ||
+            data.version !== version ||
             event.ports.length !== 1
         ) {
             return;

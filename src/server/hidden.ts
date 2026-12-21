@@ -131,6 +131,38 @@ export class HiddenValues {
         return replaceAll(text, this.for(conversationId));
     }
 
+    /** Redact decoded keys and strings before escaping them again. A hidden number can also occur in the wire text. */
+    replaceJson(text: string, conversationId: ConversationId): string {
+        const values = this.for(conversationId);
+
+        if (values.length === 0) {
+            return text;
+        }
+
+        const parsed = JSON.parse(text, (_key, value: unknown) => {
+            if (value === null || typeof value === "number" || typeof value === "boolean") {
+                const plain = String(value);
+                const hidden = replaceAll(plain, values);
+
+                return hidden === plain ? value : hidden;
+            }
+
+            return value;
+        });
+        const json = JSON.stringify(deep(parsed, values));
+        const redacted = replaceAll(json, values);
+
+        if (redacted !== json) {
+            try {
+                JSON.parse(redacted);
+            } catch {
+                return JSON.stringify(redacted);
+            }
+        }
+
+        return redacted;
+    }
+
     /** `text` with each value hidden in any of `conversationIds` replaced, longest first. */
     replaceMany(text: string, conversationIds: readonly (ConversationId | number)[]): string {
         const roots = new Set<number>();

@@ -203,6 +203,19 @@ export class ThingHub {
     }
 
     #send(connection: HubConnection, event: string, data: unknown): boolean {
+        if (this.#things.get(connection.thingId)?.connections.has(connection.id) !== true) {
+            return false;
+        }
+
+        if (
+            event !== "deleted" &&
+            !this.#app.things.liveAccess(connection.thingId, connection.userId)
+        ) {
+            this.closeConnection(connection, "closed", { reason: "forbidden" });
+
+            return false;
+        }
+
         try {
             const kept = connection.send(event, data);
 
