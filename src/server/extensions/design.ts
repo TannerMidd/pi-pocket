@@ -17,6 +17,8 @@ import {
     type DesignItem,
 } from "../docs.ts";
 import type { ConversationWebRequest, ExtensionWeb, PocketHost } from "../host.ts";
+import { renderRoutes } from "./design/render-routes.ts";
+import { renderSessionRoutes } from "./design/render-sessions.ts";
 import { systemRoutes } from "./design/system-routes.ts";
 
 /** An artifact as the index keeps it, with the fields of bundles (`group`, `kind`) that an older index lacks. */
@@ -97,7 +99,7 @@ export function cleanTarget(web: Pick<ExtensionWeb, "error">, value: unknown) {
         styles,
     };
 
-    if (JSON.stringify(clean).length > MAX_TARGET) {
+    if (Buffer.byteLength(JSON.stringify(clean), "utf8") > MAX_TARGET) {
         throw web.error(400, "That element is too large to point at.");
     }
 
@@ -701,6 +703,8 @@ export default async function createDesign(host: PocketHost, web?: ExtensionWeb)
 
     // Export (`POST export`) is the agent side's; the file comes through core's download route.
     designRoutes(web, host);
+    renderRoutes(web, host);
+    renderSessionRoutes(web, host);
     systemRoutes(web, host);
 
     return extension;

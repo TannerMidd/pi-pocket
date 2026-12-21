@@ -26,6 +26,50 @@ const SCHEMA = /^[A-Za-z0-9._:-]{1,64}$/;
 /** The recent saves of each person, artifact, and session: memory only, as a limit needs no more. */
 const recent = new Map<string, number[]>();
 
+/** How many saves `(id, userId, artifact)` can still make in the shared sliding window. */
+export function artifactStateSaveBudget(
+    id: ConversationId,
+    userId: string,
+    artifact: string,
+    now = Date.now(),
+): number {
+    const key = `${id}\n${userId}\n${artifact}`;
+    const saves = (recent.get(key) ?? []).filter((at) => at > now - WINDOW_MS);
+
+    return Math.max(0, SAVES - saves.length);
+}
+
+/**
+ * Record a state save for `(id, userId, artifact)` in the shared sliding window (`SAVES` per `WINDOW_MS`), used by
+ * both the web artifact bridge (`writeState`) and interactive Design render sessions. Returns `false` when over limit.
+ */
+export function recordArtifactStateSave(
+    id: ConversationId,
+    userId: string,
+    artifact: string,
+    now = Date.now(),
+): boolean {
+    const key = `${id}\n${userId}\n${artifact}`;
+    const saves = (recent.get(key) ?? []).filter((at) => at > now - WINDOW_MS);
+
+    if (saves.length >= SAVES) {
+        return false;
+    }
+
+    recent.set(key, [...saves, now]);
+
+    // Keep the memory small: forget those with no save in the window.
+    if (recent.size > 5000) {
+        for (const [each, times] of recent) {
+            if (times.at(-1)! <= now - WINDOW_MS) {
+                recent.delete(each);
+            }
+        }
+    }
+
+    return true;
+}
+
 /** The schema label a page gives, checked: up to 64 letters, digits, and `. _ : -`. */
 function schemaOf(schema: unknown): string | undefined {
     if (schema === undefined || schema === null || schema === "") {
@@ -94,22 +138,9 @@ export async function writeState(
     await requireArtifact(app, id, artifact);
 
     const now = Date.now();
-    const key = `${id}\n${user.id}\n${artifact}`;
-    const saves = (recent.get(key) ?? []).filter((at) => at > now - WINDOW_MS);
 
-    if (saves.length >= SAVES) {
+    if (!recordArtifactStateSave(id, user.id, artifact, now)) {
         throw new HttpError(429, "The page saves too often: wait a moment");
-    }
-
-    recent.set(key, [...saves, now]);
-
-    // Keep the memory small: forget those with no save in the window.
-    if (recent.size > 5000) {
-        for (const [each, times] of recent) {
-            if (times.at(-1)! <= now - WINDOW_MS) {
-                recent.delete(each);
-            }
-        }
     }
 
     return app.harness.commit(async (tx) => {
