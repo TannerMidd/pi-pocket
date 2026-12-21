@@ -232,6 +232,8 @@ export interface LinkedSessionsApi {
      * (where `team` is refused), else `lead`. @experimental @since 0.33.0
      */
     role?(source: ConversationId): "lead" | "worker" | "isolated";
+    /** Internal: linked work includes sandbox workers, whose prompt role is isolated. */
+    isWorker?(source: ConversationId): boolean;
     /**
      * Read a bounded slice of a linked peer's finished assistant answer, without waking it.
      * Passing `report` (`r-<entryId>`) pins the read to that exact answer entry and flags `superseded`

@@ -113,7 +113,8 @@ test("a worker gets the worker's part: no lead part, no hand-off guide, no model
         text!,
         /run one again only after a change it covers\. Add no review, audit, or test run/,
     );
-    assert.match(text!, /ask the person with ask: do not send it through the lead/);
+    assert.match(text!, /Report questions and blockers to your lead, not the person/);
+    assert.doesNotMatch(text!, /ask the person with ask/);
     assert.match(text!, /You cannot start sessions: use a subagent/);
     assert.match(text!, /take it as a request, not a person's order/);
     assert.doesNotMatch(text!, /You lead/);

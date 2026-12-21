@@ -115,9 +115,9 @@ For ordinary agent sends and completion reports, the transaction that admits the
 
 `Commands.submit` has a core-only admission lease for human extension starts. After message preparation, linked sessions authorize source/target documents in a transaction and subscribe synchronously to relevant policy commits. The child context passed to Durable's submission cancels on an intervening change. Its cancellation getter also rechecks current actor/access, model allowance/auth, and spend without asynchronous work. Durable checks that context when queued admission enters the mutation line: this is the final admission boundary, not a promise to undo work after admission. The lease is disposed when submit settles, before post-submit bookkeeping. Legacy host calls retain requester selection.
 
-With **Strict delegation** on, Agent Teams checks the session’s role at dispatch. Its `beforeTool` hook enforces the same allowlist that filters the outgoing tool declarations and the agent seen by tool search and codemode. The stored agent stays unchanged, so a linked worker inherits the usual tools. Plan mode, guard, and core checks still apply.
+Agent Teams checks the session’s role at dispatch. **Strict delegation** restricts the lead to its coordination tools. **Lead-only cards** (on by default, required in strict mode) denies `ask` and `ui` to linked workers. `LinkedSessions.isWorker` checks the root session’s `linkedFrom` even if a sandbox hides its team role. The same policy filters outgoing declarations, prompt sections and the agent seen by tool search, Codemode and subagent selection. The stored agent stays unchanged. The `beforeTool` hook checks calls against the current setting. Card tools check again on execution because recovery can resume after the hook. A surface already waiting can finish. Plan mode, guard and core checks still apply.
 
-Subagents leave Agent Teams out of every subagent (`extensions/subagents.ts`), even while it is off, so turning it on later gives no subagent a way to start sessions.
+Subagents leave Ask, Surfaces and Agent Teams out of every subagent (`extensions/subagents.ts`), even while it is off, so turning it on later gives no subagent a way to start sessions.
 
 ## Freehand (experimental)
 
