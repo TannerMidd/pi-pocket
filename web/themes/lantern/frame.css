@@ -13,17 +13,6 @@
     --line-strong: color-mix(in srgb, var(--body) 21%, var(--bg));
     --scrim: color-mix(in srgb, var(--desk) 60%, transparent);
 
-    /* Modest, consistent corners. Pills and avatars stay round. */
-    --r-mark: 3px;
-    --r-tag: 5px;
-    --r-seg: 6px;
-    --r-row: 6px;
-    --r-control: 8px;
-    --r-card: 8px;
-    --r-window: 10px;
-    --r-sheet: 12px;
-    --r-float: 12px;
-
     --gap-out: 6px;
     --gap-in: 3px;
 
@@ -34,7 +23,7 @@
     /* No shadows at rest; what floats gets a hairline and a faint drop. */
     --sh: rgb(0 0 0 / 0.45);
     --shadow: none;
-    --pop: 0 0 0 1px var(--line), 0 16px 40px -20px var(--sh);
+    --pop: 0 0 0 1px var(--line), 0 6px 16px -8px var(--sh);
 
     /* One column for the conversation and the message box: about 72 characters a line at the conversation's own text
      * size, with their padding, and wider on a wide screen (64% of the pane, at most 1080px), a little narrower than

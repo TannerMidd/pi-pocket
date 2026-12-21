@@ -896,7 +896,7 @@ test(
                 (await import("/pip.js")).closePip();
                 return { shellOutline, scrimBlur, dragCancelsAnim };
             `),
-            { shellOutline: "none", scrimBlur: "blur(3px)", dragCancelsAnim: true },
+            { shellOutline: "none", scrimBlur: "none", dragCancelsAnim: true },
         );
         await waitGone(".pip-panel");
 

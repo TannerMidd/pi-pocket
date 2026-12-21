@@ -132,7 +132,7 @@ function SettingChoice({ id, field, value, disabled, invalid, describedBy, onCha
 
 /**
  * A module's settings (`web.settings`), for the owner: each field as the module declared it, saved together. A secret
- * shows only whether it is set; typing a new one replaces it, and Clear puts its default back.
+ * shows only whether it is set; typing a new one replaces it, and resetting puts its default back.
  */
 function ModuleSettings({ module, onChanged }) {
     const [shown, setShown] = useState(null);
@@ -257,38 +257,37 @@ function ModuleSettings({ module, onChanged }) {
     return html`<div class="ext-settings">
         ${shown.fields.map((field) => {
             const secret = field.type === "text" && field.secret;
-            const cleared = secret && draft[field.name] === null;
+            const cleared = draft[field.name] === null;
             const id = fieldId(field.name);
             const wrong = invalid === field.name;
             const range =
                 field.type === "number" && (field.min !== undefined || field.max !== undefined)
                     ? `From ${field.min ?? "any"} to ${field.max ?? "any"}`
                     : undefined;
-            const hint = cleared
-                ? "Clears on save"
-                : secret && shown.set.includes(field.name)
-                  ? "Set: type to replace"
-                  : (field.placeholder ?? "");
+            const hint =
+                cleared && secret
+                    ? "Clears on save"
+                    : secret && shown.set.includes(field.name)
+                      ? "Set: type to replace"
+                      : (field.placeholder ?? "");
 
+            const action = cleared
+                ? `Undo reset of ${field.label}`
+                : secret
+                  ? `Clear ${field.label} on save`
+                  : `Reset ${field.label} to default on save`;
             const reset =
                 shown.set.includes(field.name) &&
-                (cleared
-                    ? html`<button
-                          class="button small"
-                          title="Keep the saved value"
-                          disabled=${busy}
-                          onClick=${() => undo(field.name)}
-                      >
-                          Undo
-                      </button>`
-                    : html`<button
-                          class="button small"
-                          title="Put its default back"
-                          disabled=${busy}
-                          onClick=${() => set(field.name, null)}
-                      >
-                          ${secret ? "Clear" : "Default"}
-                      </button>`);
+                html`<button
+                    type="button"
+                    class="icon-button ext-setting-reset"
+                    title=${action}
+                    aria-label=${action}
+                    disabled=${busy}
+                    onClick=${() => (cleared ? undo(field.name) : set(field.name, null))}
+                >
+                    ${cleared ? "Undo" : html`<${Icon} name="reload" size=${16} />`}
+                </button>`;
 
             return html`<div class="setting wrap" key=${field.name}>
                 <div class="grow">

@@ -948,7 +948,7 @@ canvas.assistant-line {
     min-height: var(--assistant-tap);
     padding: 0 16px;
     border: var(--border) solid var(--hair-2);
-    border-radius: var(--r-pill);
+    border-radius: var(--r-control);
     background: var(--card);
     color: var(--text);
     font-size: 13px;

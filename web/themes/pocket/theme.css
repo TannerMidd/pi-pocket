@@ -54,7 +54,6 @@
     --line: color-mix(in srgb, var(--body) 11%, var(--bg));
     --line-strong: color-mix(in srgb, var(--body) 22%, var(--bg));
     --edge: color-mix(in srgb, var(--body) 20%, transparent);
-    --lip: color-mix(in srgb, white 6.5%, transparent);
 
     /* Text. Pi's answers are soft white (`--body`); pure `--text` is for headings, titles, and emphasis. */
     --reply: var(--body);
@@ -91,17 +90,6 @@
     --need-edge: var(--warn);
     --fail-edge: var(--err);
 
-    --r-mark: 3px;
-    --r-tag: 6px;
-    --r-seg: 7px;
-    --r-row: 9px;
-    --r-control: 10px;
-    --r-card: 12px;
-    --r-window: 14px;
-    --r-sheet: 16px;
-    --r-float: 16px;
-    --radius: var(--r-control);
-
     /* Space and layout. */
     --gap-out: 8px;
     --edge-w: 3px;
@@ -113,8 +101,6 @@
     --step-mark-size: 20px;
 
     --sh: rgba(0, 0, 0, 0.72);
-    --shadow: inset 0 1px 0 var(--lip), 0 10px 28px -18px var(--sh);
-    --pop: 0 0 0 1px var(--hair-2), inset 0 1px 0 var(--lip), 0 24px 48px -18px var(--sh);
     --window-border: var(--hair);
     --window-border-active: var(--hair-2);
     --window-ring: 0 0 0 2px var(--focus-soft);
@@ -192,7 +178,6 @@
     --row-on: color-mix(in oklab, var(--body) 12%, var(--bg));
     --hover: color-mix(in srgb, var(--body) 6%, transparent);
     --pressed: color-mix(in srgb, var(--body) 12%, transparent);
-    --lip: color-mix(in srgb, white 75%, transparent);
     --sh: rgba(16, 20, 32, 0.18);
     --scrim: color-mix(in srgb, var(--o-fg) 36%, transparent);
     --accent-fill-hover: color-mix(in oklab, var(--accent-fill), black 10%);
@@ -260,11 +245,7 @@
     :root[data-tiling="on"] .layout {
         --gap-out: 8px;
         --window-border: color-mix(in srgb, var(--body) 6%, transparent);
-        --window-ring: 0 6px 24px -14px var(--sh);
-    }
-
-    :root[data-tiling="on"] .layout > .window {
-        border-radius: 16px;
+        --window-ring: none;
     }
 
     :root[data-tiling="on"] .window:has(:focus-visible) {
@@ -311,10 +292,9 @@
 .rail-brand > span {
     width: 31px;
     height: 31px;
-    border-radius: 8px;
+    border-radius: var(--r-control);
     background: var(--accent-fill);
     color: var(--accent-ink);
-    box-shadow: inset 0 1px 0 var(--lip);
     font-weight: 700;
 }
 
@@ -326,7 +306,7 @@
     min-height: var(--rail-place-height);
     font-size: 11px;
     gap: 2px;
-    border-radius: 7px;
+    border-radius: var(--r-control);
 }
 
 .places-rail.desktop-rail .rail-place > .icon {
@@ -341,7 +321,7 @@
 
 .places-rail .rail-place {
     gap: 3px;
-    border-radius: 13px;
+    border-radius: var(--r-control);
     font-weight: 500;
     transition:
         background-color var(--t-hover) var(--ease-out),
@@ -355,14 +335,14 @@
 
 .places-rail .rail-edge {
     background: color-mix(in oklab, var(--accent) 15%, var(--panel));
-    border-radius: 13px;
+    border-radius: var(--r-control);
 }
 
 .desktop-rail .rail-edge {
     left: var(--rail-gutter);
     width: calc(100% - 2 * var(--rail-gutter));
     height: var(--place-length);
-    border-radius: 7px;
+    border-radius: var(--r-control);
 }
 
 .places-rail > .rail-place.on {
@@ -395,10 +375,8 @@
         margin: 6px 9px max(8px, env(safe-area-inset-bottom));
         width: calc(100% - 18px);
         background: var(--card-2);
-        border-radius: 19px;
-        box-shadow:
-            inset 0 1px var(--lip),
-            0 4px 18px -10px var(--sh);
+        border-radius: var(--r-window);
+        box-shadow: inset 0 0 0 1px var(--hair);
     }
 
     .mobile-rail .rail-edge {
@@ -499,7 +477,7 @@
         padding: 1px 5px;
         text-align: center;
         background: var(--hover);
-        border-radius: 5px;
+        border-radius: var(--r-tag);
     }
 
     .sessions-summary {
@@ -534,10 +512,9 @@
 .new-button {
     height: 32px;
     padding: 0 10px 0 8px;
-    border-radius: 7px;
+    border-radius: var(--r-control);
     font-size: 13px;
     font-weight: 650;
-    box-shadow: inset 0 1px 0 var(--lip);
 }
 
 @media (hover: hover) {
@@ -557,8 +534,7 @@
 .sessions .search {
     margin-top: 9px;
     background: color-mix(in oklab, var(--card-2) 72%, var(--panel));
-    border-radius: 7px;
-    box-shadow: inset 0 1px var(--lip);
+    border-radius: var(--r-control);
 }
 
 :root[data-mode="light"] .sessions .search {
@@ -593,22 +569,19 @@
     border-color: transparent;
     background: var(--panel);
     color: var(--body);
-    border-radius: 6px;
+    border-radius: var(--r-tag);
 }
 
 .session-tabs {
     margin-top: 8px;
     padding: 2px;
-    border-radius: 7px;
+    border-radius: var(--r-control);
     background: var(--field);
 }
 
 .session-tabs .slide-x {
-    border-radius: 5px;
+    border-radius: var(--r-seg);
     background: var(--raised);
-    box-shadow:
-        inset 0 1px 0 var(--lip),
-        0 2px 5px -3px var(--sh);
 }
 
 :root[data-mode="light"] .session-tabs {
@@ -620,7 +593,7 @@
 }
 
 .session-tabs button {
-    border-radius: 5px;
+    border-radius: var(--r-seg);
     font-size: 13px;
     font-weight: 500;
 }
@@ -665,7 +638,6 @@
 
 .slide-x {
     background: var(--raised);
-    box-shadow: inset 0 1px 0 var(--lip);
 }
 
 .tab-count {
@@ -793,7 +765,7 @@
     grid-template-columns: 14px minmax(0, 1fr) auto;
     gap: 0 7px;
     padding-left: 7px;
-    border-radius: 6px;
+    border-radius: var(--r-row);
     transition-property: background-color, border-color;
 }
 
@@ -1240,17 +1212,12 @@
 .topbar {
     background: color-mix(in oklab, var(--card) 64%, var(--bg));
     border-bottom-color: transparent;
-    box-shadow:
-        inset 0 -1px 0 color-mix(in srgb, var(--body) 6%, transparent),
-        0 10px 26px -22px var(--sh);
+    box-shadow: inset 0 -1px 0 var(--hair);
     gap: 6px;
 }
 
 :root[data-mode="light"] .topbar {
     background: color-mix(in oklab, var(--o-bg-light, var(--raised)) 84%, var(--bg));
-    box-shadow:
-        inset 0 -1px 0 var(--hair),
-        0 8px 20px -18px var(--sh);
 }
 
 .topbar > :last-child {
@@ -1282,11 +1249,9 @@
     height: 32px;
     padding: 0 12px;
     border-color: transparent;
-    border-radius: var(--r-pill);
+    border-radius: var(--r-control);
     background: color-mix(in oklab, var(--accent) 11%, var(--card-2));
-    box-shadow:
-        inset 0 1px 0 var(--lip),
-        inset 0 0 0 1px color-mix(in srgb, var(--accent) 22%, transparent);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 22%, transparent);
     color: var(--text);
     font-weight: 550;
     letter-spacing: -0.005em;
@@ -1310,9 +1275,7 @@
     .topbar .changes-button:hover:where(:not([data-touch-hover])) {
         border-color: transparent;
         background: color-mix(in oklab, var(--accent) 18%, var(--card-2));
-        box-shadow:
-            inset 0 1px 0 var(--lip),
-            inset 0 0 0 1px color-mix(in srgb, var(--accent) 34%, transparent);
+        box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 34%, transparent);
     }
 }
 
@@ -1335,9 +1298,8 @@
     }
 
     .topbar > .topbar-back {
-        border-radius: var(--r-pill);
+        border-radius: var(--r-control);
         background: color-mix(in oklab, var(--card-2) 66%, transparent);
-        box-shadow: inset 0 1px 0 var(--lip);
         transition:
             background-color var(--t-hover) var(--ease-out),
             transform 140ms var(--ease-out);
@@ -1372,9 +1334,8 @@
 
 .topbar .navigation-trigger {
     border: 0;
-    border-radius: var(--r-pill);
+    border-radius: var(--r-control);
     background: color-mix(in oklab, var(--card-2) 86%, transparent);
-    box-shadow: inset 0 1px 0 var(--lip);
     color: var(--text);
     font-weight: 550;
     padding: 0 14px 0 11px;
@@ -1417,9 +1378,8 @@
         width: 44px;
         min-height: 44px;
         padding: 0;
-        border-radius: var(--r-pill);
+        border-radius: var(--r-control);
         background: color-mix(in oklab, var(--card-2) 66%, transparent);
-        box-shadow: inset 0 1px 0 var(--lip);
     }
 }
 
@@ -1441,7 +1401,6 @@
         height: 34px;
         border-radius: var(--r-control);
         background: color-mix(in oklab, var(--card-2) 78%, transparent);
-        box-shadow: inset 0 1px 0 var(--lip);
         transition:
             background-color var(--t-hover) var(--ease-out),
             color var(--t-hover) var(--ease-out),
@@ -1507,7 +1466,7 @@
     .title-sub > .folder-mark {
         width: 12px;
         height: 10px;
-        border-radius: 2px;
+        border-radius: var(--r-tag);
         clip-path: polygon(0 0, 36% 0, 53% 18%, 100% 18%, 100% 100%, 0 100%);
     }
 }
@@ -1525,9 +1484,8 @@
 
     .topbar .title-sub {
         padding: 4px 11px 4px 9px;
-        border-radius: var(--r-pill);
+        border-radius: var(--r-control);
         background: color-mix(in oklab, var(--card-2) 82%, transparent);
-        box-shadow: inset 0 1px 0 var(--lip);
         font-size: 12.5px;
         line-height: 18px;
         color: var(--body);
@@ -1706,9 +1664,8 @@ a.list-item {
     gap: calc(6px * var(--space-y));
     padding: calc(11px * var(--space-y)) calc(17px * var(--space-x)) calc(13px * var(--space-y));
     border: none;
-    border-radius: 17px 17px 5px 17px;
+    border-radius: var(--r-card) var(--r-card) var(--r-tag) var(--r-card);
     background: color-mix(in oklab, var(--accent) 18%, var(--card));
-    box-shadow: inset 0 1px 0 var(--lip);
 }
 
 .user-row > .prompt:not(.single-line) {
@@ -1828,7 +1785,7 @@ a.list-item {
 
 .activity {
     border: 0;
-    border-radius: 14px;
+    border-radius: var(--r-card);
 }
 
 .activity:not(.open) > .activity-head {
@@ -1901,7 +1858,7 @@ a.list-item {
 .single-edit .step-meta :is(.ok, .err) {
     display: inline-block;
     color: color-mix(in oklab, var(--ok) 75%, var(--text));
-    border-radius: 5px;
+    border-radius: var(--r-tag);
     padding: 1px 6px;
     background: var(--ok-soft);
 }
@@ -2149,7 +2106,7 @@ a.list-item {
 
 .reply .code {
     border: 0;
-    border-radius: 14px;
+    border-radius: var(--r-card);
 }
 
 .reply .code-head {
@@ -2182,7 +2139,7 @@ a.list-item {
 }
 
 .reply .md code[data-part="inline-code"] {
-    border-radius: 5px;
+    border-radius: var(--r-tag);
     color: color-mix(in oklab, var(--accent) 58%, var(--text));
     padding: 2px 5px;
 }
@@ -2212,10 +2169,7 @@ a.list-item {
     background: color-mix(in oklab, var(--card-2) 86%, var(--bg));
     border-radius: var(--r-float);
     border-color: color-mix(in srgb, var(--body) 9%, transparent);
-    box-shadow:
-        inset 0 1px 0 var(--lip),
-        0 14px 36px -14px rgba(0, 0, 0, 0.62),
-        0 3px 10px -4px rgba(0, 0, 0, 0.42);
+    box-shadow: none;
     transition:
         background-color var(--t-hover) var(--ease-out),
         border-color var(--t-hover) var(--ease-out),
@@ -2225,10 +2179,6 @@ a.list-item {
 @media (hover: hover) {
     .composer-edit > .composer:not(:focus-within):hover {
         border-color: color-mix(in srgb, var(--body) 16%, transparent);
-        box-shadow:
-            inset 0 1px 0 color-mix(in srgb, white 9%, transparent),
-            0 16px 38px -14px rgba(0, 0, 0, 0.68),
-            0 4px 12px -4px rgba(0, 0, 0, 0.44);
     }
 }
 
@@ -2243,30 +2193,18 @@ a.list-item {
 .composer-edit > .composer:has(textarea:focus) {
     background: color-mix(in oklab, var(--raised) 48%, var(--card-2));
     border-color: color-mix(in oklab, var(--accent) 56%, transparent);
-    box-shadow:
-        inset 0 1px 0 color-mix(in srgb, white 10%, transparent),
-        0 0 0 3px color-mix(in srgb, var(--accent) 16%, transparent),
-        0 20px 44px -14px rgba(0, 0, 0, 0.72),
-        0 4px 12px -4px rgba(0, 0, 0, 0.44);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 16%, transparent);
 }
 
 :root[data-mode="light"] .composer-edit > .composer {
     background: var(--o-bg-light, var(--raised));
     border-color: color-mix(in srgb, var(--body) 10%, transparent);
-    box-shadow:
-        inset 0 1px 0 var(--lip),
-        0 12px 30px -14px rgba(16, 20, 28, 0.16),
-        0 2px 6px -2px rgba(16, 20, 28, 0.08);
 }
 
 :root[data-mode="light"] .composer-edit > .composer:has(textarea:focus) {
     background: var(--o-bg-light, var(--raised));
     border-color: color-mix(in oklab, var(--accent) 60%, transparent);
-    box-shadow:
-        inset 0 1px 0 var(--lip),
-        0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent),
-        0 16px 36px -14px rgba(16, 20, 28, 0.2),
-        0 3px 8px -2px rgba(16, 20, 28, 0.1);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent);
 }
 
 .composer .files {
@@ -2278,7 +2216,6 @@ a.list-item {
     border-color: transparent;
     border-radius: var(--r-control);
     background: color-mix(in oklab, var(--raised) 76%, var(--card));
-    box-shadow: inset 0 1px 0 var(--lip);
     transition:
         opacity var(--t-fade) var(--ease-out),
         background-color var(--t-hover) var(--ease-out),
@@ -2338,7 +2275,7 @@ a.list-item {
 .composer-row :is(.attach-button, .places-button, .more-button, .composer-mic) {
     width: 34px;
     height: 34px;
-    border-radius: var(--r-pill);
+    border-radius: var(--r-control);
     transition:
         background-color var(--t-hover) var(--ease-out),
         color var(--t-hover) var(--ease-out),
@@ -2353,14 +2290,13 @@ a.list-item {
 
 .composer-row :is(.model-chip, .mode-pick-button, .plan-chip) {
     height: 32px;
-    border-radius: var(--r-pill);
+    border-radius: var(--r-control);
     font-weight: 500;
 }
 
 .composer-row .model-chip {
     padding: 0 11px 0 12px;
     background: color-mix(in oklab, var(--raised) 80%, transparent);
-    box-shadow: inset 0 1px 0 var(--lip);
     transition:
         background-color var(--t-hover) var(--ease-out),
         box-shadow var(--t-hover) var(--ease-out),
@@ -2370,7 +2306,6 @@ a.list-item {
 
 .composer-row .mode-pick-button {
     background: color-mix(in oklab, var(--raised) 80%, transparent);
-    box-shadow: inset 0 1px 0 var(--lip);
 }
 
 .composer-row .plan-chip {
@@ -2406,9 +2341,6 @@ a.list-item {
 @media (hover: hover) {
     .composer-row :is(.model-chip, .mode-pick-button):hover:where(:not([data-touch-hover])) {
         background: var(--raised);
-        box-shadow:
-            inset 0 1px 0 var(--lip),
-            0 2px 8px -4px var(--sh);
     }
 
     .composer-row .plan-chip:not(.on):hover:where(:not([data-touch-hover])) {
@@ -2427,32 +2359,28 @@ a.list-item {
 }
 
 .mode-switch {
-    border-radius: var(--r-pill);
+    border-radius: var(--r-control);
     background: var(--code-bg);
-    box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.28);
 }
 
 .mode-switch button {
-    border-radius: var(--r-pill);
+    border-radius: var(--r-seg);
 }
 
 .mode-switch:not(:has(.slide-x)) button.on,
 .mode-switch .slide-x {
     background: var(--raised);
-    box-shadow:
-        var(--press-shadow, inset 0 1px 0 var(--lip)),
-        0 1px 3px rgba(0, 0, 0, 0.22);
+    box-shadow: var(--press-shadow, none);
 }
 
 .stop-button,
 .send-button {
     width: 36px;
     height: 36px;
-    border-radius: var(--r-pill);
+    border-radius: var(--r-control);
 }
 
 .composer-row .send-button {
-    border-radius: var(--r-pill);
     background: color-mix(in oklab, var(--body) 8%, transparent);
     color: var(--glyph);
     box-shadow: none;
@@ -2467,16 +2395,10 @@ a.list-item {
 .composer-row .send-button.ready {
     background: var(--accent-fill);
     color: var(--accent-ink);
-    box-shadow:
-        inset 0 1px 0 color-mix(in srgb, white 28%, transparent),
-        0 4px 16px -3px color-mix(in srgb, var(--accent-fill) 48%, transparent);
 }
 
 .composer-row .send-button.ready.interrupt {
     background: var(--err);
-    box-shadow:
-        inset 0 1px 0 color-mix(in srgb, white 20%, transparent),
-        0 4px 14px -3px color-mix(in srgb, var(--err) 45%, transparent);
 }
 
 .composer-row .send-button .icon {
@@ -2495,7 +2417,6 @@ a.list-item {
     .composer-row .send-button {
         width: 48px;
         height: 36px;
-        border-radius: var(--r-pill);
     }
 
     .composer-row .stop-button {
@@ -2518,9 +2439,6 @@ a.list-item {
 
     .send-button.ready:not(.interrupt):hover:where(:not([data-touch-hover])) {
         background: var(--accent-fill-hover);
-        box-shadow:
-            inset 0 1px 0 color-mix(in srgb, white 32%, transparent),
-            0 6px 20px -3px color-mix(in srgb, var(--accent-fill) 58%, transparent);
     }
 
     :root:not([data-motion="reduced"]) .send-button.ready:hover:where(:not([data-touch-hover])) {
@@ -2544,7 +2462,7 @@ a.list-item {
 }
 
 .composer-wrap > .status-line button.context {
-    border-radius: var(--r-pill);
+    border-radius: var(--r-control);
     padding-inline: 6px;
     margin-inline: -6px;
 }
@@ -2585,7 +2503,7 @@ a.list-item {
 .status-line .guard,
 .status-line .background-now,
 .status-line .schedules-now {
-    border-radius: var(--r-pill);
+    border-radius: var(--r-control);
     padding: 2px 9px;
 }
 
