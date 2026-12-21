@@ -8,6 +8,17 @@ export const validWidget = (id, version) =>
     /^thg_[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id) &&
     (version === null || (Number.isSafeInteger(version) && version > 0));
 
+/** A positive widget version from canonical decimal URL text, without leading zeros or an exponent. */
+export const parseWidgetVersion = (text) => {
+    if (typeof text !== "string" || !/^[1-9][0-9]*$/.test(text)) {
+        return Number.NaN;
+    }
+
+    const version = Number(text);
+
+    return Number.isSafeInteger(version) ? version : Number.NaN;
+};
+
 /** How many sessions' layouts a tab, and the device, keep: the ones shown longest ago go first. */
 const LAYOUT_MAX = 200;
 

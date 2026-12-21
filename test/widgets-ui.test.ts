@@ -23,7 +23,34 @@ import {
 
 const real = { skip: findBrowser() === undefined ? "no Chromium-based browser" : false };
 
+const { parseWidgetVersion } = (await import(
+    new URL("../web/panel-layout.js", import.meta.url).href
+)) as { parseWidgetVersion: (text: string) => number };
+
 after(cleanUp);
+
+test("widget links accept only canonical whole version numbers", () => {
+    assert.equal(parseWidgetVersion("1"), 1);
+    assert.equal(parseWidgetVersion("12"), 12);
+    assert.equal(parseWidgetVersion(String(Number.MAX_SAFE_INTEGER)), Number.MAX_SAFE_INTEGER);
+
+    for (const bad of [
+        "0",
+        "01",
+        "1.0",
+        "1e0",
+        "1E2",
+        "+1",
+        "-1",
+        " 1",
+        "1 ",
+        "",
+        "one",
+        "9007199254740992",
+    ]) {
+        assert.ok(Number.isNaN(parseWidgetVersion(bad)), bad);
+    }
+});
 
 function controls(page: BrowserPage) {
     const read = (expression: string) => page.evaluate(`return String(${expression})`);
@@ -255,6 +282,84 @@ test("Web Widgets: two people, pinned history, sends, revocation and reopening",
         await see(
             `document.querySelector('.sheet details:first-of-type summary').innerText.includes('private')`,
         );
+        // A save in flight disables settings, and its response must not clear a newer edit.
+        await page.evaluate(`{
+            const field = document.querySelector('.sheet details:first-of-type input');
+            field.value = 'Counter pending';
+            field.dispatchEvent(new Event('input', {bubbles: true}));
+        }`);
+        await page.evaluate(`{
+            const send = window.fetch.bind(window);
+            window.__patchSeen = false;
+            window.__releasePatch = null;
+            window.__restoreFetch = () => { window.fetch = send; };
+            window.fetch = async (url, init = {}) => {
+                if (url === '${path}' && init.method === 'PATCH' && !window.__patchSeen) {
+                    window.__patchSeen = true;
+                    await new Promise(resolve => { window.__releasePatch = resolve; });
+                }
+                return send(url, init);
+            };
+        }`);
+        await button(sheet, "Save settings");
+        await see(`window.__patchSeen === true`);
+        await see(
+            `[...document.querySelectorAll('.sheet details:first-of-type input, .sheet details:first-of-type select')].every(field => field.disabled)`,
+        );
+        await page.evaluate(`{
+            const field = document.querySelector('.sheet details:first-of-type input');
+            field.value = 'Counter newer edit';
+            field.dispatchEvent(new Event('input', {bubbles: true}));
+        }`);
+        await page.evaluate(`window.__releasePatch()`);
+        await see(
+            `document.querySelector('.sheet details:first-of-type input').value === 'Counter newer edit'`,
+        );
+        await see(
+            `document.querySelector('.sheet').innerText.includes('Discard edits and reload')`,
+        );
+        await button(sheet, "Discard edits and reload");
+        await see(
+            `document.querySelector('.sheet details:first-of-type input').value === 'Counter pending'`,
+        );
+        await page.evaluate(`window.__restoreFetch()`);
+        // Disconnect and a failed refresh keep the settings draft for a retry.
+        await page.evaluate(`{
+            const field = document.querySelector('.sheet details:first-of-type input');
+            field.value = 'Counter retained through reconnect';
+            field.dispatchEvent(new Event('input', {bubbles: true}));
+        }`);
+        await see(
+            `document.querySelector('.sheet details:first-of-type input').value === 'Counter retained through reconnect'`,
+        );
+        await page.evaluate(`(await import('/store.js')).store.set({connection: 'closed'})`);
+        await see(`document.querySelector('.sheet').innerText.includes('Offline. Reconnecting…')`);
+        await see(`!document.querySelector('.sheet details:first-of-type')`);
+        await page.evaluate(`{
+            const send = window.fetch.bind(window);
+            window.fetch = async (url, init = {}) => {
+                if (url === '${path}/shares' && (!init.method || init.method === 'GET')) {
+                    window.fetch = send;
+                    return new Response(JSON.stringify({error: 'Refresh failed in test'}), {
+                        status: 503,
+                        headers: {'content-type': 'application/json'},
+                    });
+                }
+                return send(url, init);
+            };
+            (await import('/store.js')).store.set({connection: 'open'});
+        }`);
+        await see(`document.querySelector('.sheet').innerText.includes('Refresh failed in test')`);
+        await see(`!document.querySelector('.sheet details:first-of-type')`);
+        await button(sheet, "Retry");
+        await see(
+            `document.querySelector('.sheet details:first-of-type input')?.value === 'Counter retained through reconnect'`,
+        );
+        await button(sheet, "Save settings");
+        await see(`
+            !document.querySelector('.sheet details:first-of-type input').disabled &&
+            document.querySelector('.sheet details:first-of-type .primary').disabled
+        `);
         await click(`${sheet} details:nth-of-type(3) > summary`);
         await button(sheet, "Create public link");
         await visible("input[aria-label='Public link']");

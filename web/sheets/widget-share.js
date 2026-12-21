@@ -28,8 +28,7 @@ function Link({ href, label }) {
     </div>`;
 }
 
-function Settings({ detail, change, pending }) {
-    const [draft, setDraft] = useState(null);
+function Settings({ detail, draft, setDraft, change, pending }) {
     const {
         name,
         description = "",
@@ -41,7 +40,10 @@ function Settings({ detail, change, pending }) {
     const edit = (fields) =>
         setDraft({ name, description, scope, conversationId: session, revision, ...fields });
     const sessions = store.state.sessions.filter((s) => !s.archived && !s.parentId);
-    const save = () =>
+
+    const save = () => {
+        const submitted = { name, description, scope, conversationId: session, revision };
+
         change(
             "",
             {
@@ -52,20 +54,37 @@ function Settings({ detail, change, pending }) {
                 expectedRevision: revision,
             },
             "PATCH",
-            () => setDraft(null),
+            () =>
+                setDraft((current) =>
+                    current &&
+                    current.name === submitted.name &&
+                    current.description === submitted.description &&
+                    current.scope === submitted.scope &&
+                    current.conversationId === submitted.conversationId &&
+                    current.revision === submitted.revision
+                        ? null
+                        : current,
+                ),
         );
+    };
 
     return html`<details>
         <summary>Name and access · ${detail.scope}</summary>
         <div class="widget-form">
-            <label>Name<input value=${name} maxlength="80" onInput=${(e) => edit({ name: e.target.value })} /></label>
+            <label>Name<input
+                value=${name}
+                maxlength="80"
+                disabled=${pending}
+                onInput=${(e) => edit({ name: e.target.value })}
+            /></label>
             <label>Description<input
                 value=${description}
                 maxlength="500"
+                disabled=${pending}
                 onInput=${(e) => edit({ description: e.target.value })}
             /></label>
             <label>Who can view and change shared data?
-                <select value=${scope} onChange=${(e) => edit({ scope: e.target.value })}>
+                <select value=${scope} disabled=${pending} onChange=${(e) => edit({ scope: e.target.value })}>
                     <option value="private">Private · explicit access only</option>
                     <option value="session">Everyone in a session</option>
                     <option value="shared">Everyone signed in to this server</option>
@@ -74,7 +93,11 @@ function Settings({ detail, change, pending }) {
             ${
                 scope === "session" &&
                 html`<label>Session
-                <select value=${session ?? ""} onChange=${(e) => edit({ conversationId: Number(e.target.value) })}>
+                <select
+                    value=${session ?? ""}
+                    disabled=${pending}
+                    onChange=${(e) => edit({ conversationId: Number(e.target.value) })}
+                >
                     <option value="" disabled>Choose a session…</option>
                     ${session && !sessions.some((s) => s.id === session) && html`<option value=${session}>Session ${session}</option>`}
                     ${sessions.map(
@@ -199,9 +222,14 @@ export function WidgetShare({ sheet, pending, perform, problem }) {
     const { thing, version, admin, pinned } = sheet;
     const path = `things/${thing.id}`;
     const [data, setData] = useState(null);
+    const [draft, setDraft] = useState(null);
     const [error, setError] = useState("");
     const [refresh, setRefresh] = useState(0);
     const online = store.state.connection === "open";
+
+    useEffect(() => {
+        setDraft(null);
+    }, [path]);
     const change = (suffix, body, method, saved) =>
         perform(async () => {
             const result = await api(path + suffix, body, { method }).catch((reason) => {
@@ -261,7 +289,13 @@ export function WidgetShare({ sheet, pending, perform, problem }) {
                 data &&
                 online &&
                 html`
-                <${Settings} detail=${data.detail} change=${change} pending=${pending} />
+                <${Settings}
+                    detail=${data.detail}
+                    draft=${draft}
+                    setDraft=${setDraft}
+                    change=${change}
+                    pending=${pending}
+                />
                 <${Grants} grants=${data.grants} change=${change} pending=${pending} />
                 <${Shares} version=${version} shares=${data.shares} change=${change} pending=${pending} />`
             }

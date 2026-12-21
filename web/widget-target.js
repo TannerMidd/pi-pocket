@@ -1,6 +1,6 @@
 // A saved widget has an identity outside its panel's session. Only a pinned version has a number here.
 import { replaceAddress } from "./back.js";
-import { validWidget } from "./panel-layout.js";
+import { parseWidgetVersion, validWidget } from "./panel-layout.js";
 import { closePeople, navigate, notify, store } from "./store.js";
 
 export function openWidget(id, version = null) {
@@ -58,7 +58,8 @@ export function launchWidget() {
         return;
     }
 
-    const version = params.has("version") ? Number(params.get("version")) : null;
+    const versionText = params.get("version");
+    const version = versionText === null ? null : parseWidgetVersion(versionText);
     const session = params.has("session") ? Number(params.get("session")) : null;
     const path = location.href;
     const stop = store.subscribe((state) => {
