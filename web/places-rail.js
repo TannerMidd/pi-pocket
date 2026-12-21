@@ -144,6 +144,7 @@ function ToolGroups({ changes = null }) {
             pinnable("core:extensions", "Extensions", sheetRow("Extensions", "grid", "extensions")),
         ]),
         group("Across sessions", [
+            pinnable("core:widgets", "Widgets", sheetRow("Widgets", "grid", "widgets")),
             pinnable(
                 "core:all-artifacts",
                 "All artifacts",

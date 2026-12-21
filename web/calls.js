@@ -71,6 +71,13 @@ export function describeCall(call) {
             return { icon: "✎", label: "Edit", subject: args.path ?? "", mono: true };
         case "bash":
             return { icon: ">_", label: "", subject: short(args.command, 140), mono: true };
+        case "widget":
+            return {
+                icon: "▦",
+                label: "Widget",
+                subject: [args.action, args.name ?? args.thing].filter(Boolean).join(" · "),
+                mono: false,
+            };
         case "artifact":
         case "artifact_inline":
             return {

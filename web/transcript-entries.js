@@ -22,6 +22,7 @@ import {
 } from "./ui.js";
 import { clock, settledFor } from "./transcript-shared.js";
 import { UserEntry } from "./transcript-messages.js";
+import { openWidget } from "./widget-target.js";
 
 // ─── Pi's words ───────────────────────────────────────────────────────────────────────
 
@@ -838,6 +839,20 @@ export function PendingShells({ conversationId, rows }) {
 
 export function EntryView({ entry }) {
     const { view, users } = store.state;
+
+    if (entry.kind === "widgetSend") {
+        return html`<article class="widget-transcript">
+            <div class="widget-row">
+                <strong class="grow">${entry.byName} sent from ${entry.name}</strong>
+                ${entry.at && html`<span class="muted small">${clock(entry.at)}</span>`}
+                <button
+                    class="button"
+                    onClick=${() => openWidget(entry.thing, entry.version)}
+                >Open v${entry.version}</button>
+            </div>
+            <pre dir="ltr" tabindex="0">${entry.json}</pre>
+        </article>`;
+    }
 
     if (entry.kind === "shell") {
         return html`<${ShellEntry} entry=${entry} />`;

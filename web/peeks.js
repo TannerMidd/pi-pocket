@@ -167,7 +167,7 @@ function peekColumnShown(state = store.state) {
         !placed &&
         !browsing &&
         !filing &&
-        state.extPanel !== null &&
+        (state.extPanel !== null || state.widgetPanel !== null) &&
         inConversation &&
         !state.missing;
     const people = !placed && !browsing && !filing && !paneling && peopleDocked(state);

@@ -156,6 +156,15 @@ const PLACES = [
         }),
     },
     {
+        id: "core:widgets",
+        label: "Widgets",
+        place: () => ({
+            icon: "grid",
+            on: Boolean(store.state.widgetPanel),
+            run: () => openSheet({ type: "widgets" }),
+        }),
+    },
+    {
         id: "core:chat",
         label: "Chat",
         place: () =>

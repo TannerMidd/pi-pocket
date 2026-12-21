@@ -1862,6 +1862,7 @@ export function openExtPanel(module, id) {
     closePeople();
     store.set({
         extPanel: { module, id },
+        widgetPanel: null,
         browserOpen: false,
         filesOpen: false,
         page: null,

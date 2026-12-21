@@ -22,6 +22,8 @@ import {
 import { folderColor } from "./avatar.js";
 import { canGoBack, goBack, replaceAddress, startHistory, useBack } from "./back.js";
 import { BrowserButton, BrowserPanel } from "./browser-panel.js";
+import { WidgetPanel } from "./widget-panel.js";
+import { closeWidget, launchWidget } from "./widget-target.js";
 import { browserAvailable, setBrowserOpen, toggleBrowser } from "./browser.js";
 import { PeopleButton, PeoplePanel } from "./chat.js";
 import { Composer, openingByAlt, shortModel, StatusLine } from "./composer.js";
@@ -711,7 +713,12 @@ function PeopleHost({ shown, replaced }) {
     return html`<${PeoplePanel} leaving=${leaving} />`;
 }
 
-const PANELS = { files: FilesPanel, browser: BrowserPanel, extension: ExtensionPanel };
+const PANELS = {
+    files: FilesPanel,
+    browser: BrowserPanel,
+    extension: ExtensionPanel,
+    widget: WidgetPanel,
+};
 const activePanel = ".layout > :is(.files-tile, .browser, .ext-panel):not(.leaving)";
 
 function PanelHost({ shown }) {
@@ -861,14 +868,16 @@ function App() {
         inConversation && !placed && state.browserOpen && browserAvailable() && !state.missing;
     const filing = !placed && filesShown(state);
     // An extension's panel, in the same place: one panel at a time, so opening one closes the others.
-    const paneling = !placed && !browsing && !filing && extPanelShown(state);
+    const paneling =
+        !placed && !browsing && !filing && (Boolean(state.widgetPanel) || extPanelShown(state));
     const people = !placed && !browsing && !filing && !paneling && peopleDocked(state);
     const peeking = !placed && peeksWanted(state);
     const tiles = peeking ? peekTiles(state) : [];
     // The column takes the place beside the conversation when Browser and People leave it free; otherwise a strip,
     // which only shows when there are tiles.
     const peekColumn = peeking && PEEK_WIDE.matches && !browsing && !filing && !paneling && !people;
-    const panel = browsing ? "browser" : filing ? "files" : paneling ? "extension" : null;
+    const sidePanel = state.widgetPanel ? "widget" : "extension";
+    const panel = browsing ? "browser" : filing ? "files" : paneling ? sidePanel : null;
 
     return html`<div
         class=${`layout ${inConversation || placed ? "" : "home"} ${browsing ? "browsing" : ""} ${filing ? "filing" : ""} ${paneling ? "paneling" : ""} ${mobileRail ? "has-mobile-rail" : ""}`}
@@ -926,7 +935,7 @@ function App() {
                                   key=${state.conversationId}
                                   focusOnOpen=${
                                       !openingAsk &&
-                                      (!filing || panelsBeside()) &&
+                                      (!(filing || state.widgetPanel) || panelsBeside()) &&
                                       state.conversationId !== chatLaunch &&
                                       state.conversationId !== boardOver.current
                                   }
@@ -1342,6 +1351,8 @@ addEventListener("keydown", (event) => {
             setFilesOpen(false);
         } else if (cover.classList.contains("browser")) {
             setBrowserOpen(false);
+        } else if (cover.classList.contains("widget-panel")) {
+            closeWidget();
         } else {
             closeExtPanel();
         }
@@ -1602,6 +1613,8 @@ if (
     addEventListener("click", moved, true);
     addEventListener("keydown", moved);
 }
+
+launchWidget();
 
 // PiP's notifications open its panel, over whatever was open: `/?pip=1`. Opened once the server says PiP is here.
 if (new URLSearchParams(location.search).has("pip")) {

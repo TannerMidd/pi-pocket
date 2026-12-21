@@ -249,6 +249,7 @@ const ROW_KINDS = new Set([
     "command",
     "note",
     "turnNote",
+    "widgetSend",
     "fromPi",
 ]);
 

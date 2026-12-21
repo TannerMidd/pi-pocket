@@ -187,6 +187,7 @@ export const store = {
          * `{ module, id }`. Kept for each session, like the browser's.
          */
         extPanel: null,
+        widgetPanel: null,
         /** Counts changes to what extensions' browser modules add (`extension-ui.js`), so what shows them draws again. */
         extensionsRev: 0,
         /** Counts the lists of files for @ mentions that arrived; the lists themselves are kept in `files.js`. */
