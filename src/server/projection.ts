@@ -19,6 +19,8 @@ import {
     SHELL_ENTRY,
     type ShellData,
     splitAttachments,
+    WIDGET_SEND_ENTRY,
+    type WidgetSendData,
 } from "./entry-format.ts";
 import {
     type EntryPresentationView,
@@ -90,6 +92,17 @@ export type ClientEntry =
     | ({ id: number; kind: "command"; truncated?: number } & CommandData)
     | { id: number; kind: "note"; text: string; name: string }
     | { id: number; kind: "turnNote"; text: string; source: string }
+    | {
+          id: number;
+          kind: "widgetSend";
+          thing: string;
+          name: string;
+          version: number;
+          json: string;
+          by: string;
+          byName: string;
+          at?: number;
+      }
     | { id: number; kind: "fromPi"; title: string; file: string }
     | { id: number; kind: "other"; entryKind: string };
 
@@ -103,6 +116,7 @@ const ROW_KINDS = new Set([
     "command",
     "note",
     "turnNote",
+    "widgetSend",
     "fromPi",
 ]);
 
@@ -708,6 +722,22 @@ export function projectEntry(
                 kind: "turnNote",
                 text: String(data?.text ?? ""),
                 source: String(data?.source ?? ""),
+            };
+        }
+
+        case WIDGET_SEND_ENTRY: {
+            const data = entry.data as Partial<WidgetSendData> | undefined;
+
+            return {
+                id,
+                kind: "widgetSend",
+                thing: String(data?.thing ?? ""),
+                name: String(data?.name ?? "Widget"),
+                version: Number(data?.version ?? 1),
+                json: String(data?.json ?? "null"),
+                by: String(data?.by ?? ""),
+                byName: String(data?.byName ?? "Someone"),
+                ...madeAt(message),
             };
         }
 

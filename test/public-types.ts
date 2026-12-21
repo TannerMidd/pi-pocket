@@ -96,7 +96,8 @@ type Internal =
     | "redactHidden"
     | "stopGate"
     | "runtimeFacts"
-    | "transcriptRecall";
+    | "transcriptRecall"
+    | "things";
 
 type PublicHost = Pick<PocketHost, keyof Host>;
 

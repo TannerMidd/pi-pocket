@@ -185,6 +185,8 @@ import { BackgroundTasks } from "./background.ts";
 import { SessionCleanup } from "./session-cleanup.ts";
 import { runStartupPurgeIfScheduled } from "./sqlite-purge.ts";
 import { Shares } from "./share.ts";
+import { ThingHub } from "./thing-hub.ts";
+import { Things } from "./things.ts";
 import { CommandEnvs, HiddenValues, wrapEnv } from "./hidden.ts";
 import { TurnNotes } from "./turn-notes.ts";
 import { withQuietLimit } from "./deadline.ts";
@@ -584,6 +586,10 @@ export class PocketApp {
     readonly seen = new SeenLooks(this);
     /** Artifacts published to anyone with their address (`share.ts`), which needs no sign-in. */
     readonly shares = new Shares(this);
+    /** Saved Widget Things: presence and live streams of this process (`thing-hub.ts`). */
+    readonly thingHub = new ThingHub(this);
+    /** Saved Widget Things: durable records, versions, state, access, shares, frames and sends (`things.ts`). */
+    readonly things: Things = new Things(this, this.thingHub);
     readonly sessionCleanup = new SessionCleanup(this);
     /** Extension modules' pages for anyone with the address (`public-links.ts`), which need no sign-in. */
     readonly publicLinks = new PublicLinks(this);
@@ -1464,6 +1470,13 @@ export class PocketApp {
         void sweepAssets(this).catch((error: unknown) =>
             this.#log(`Unused artifact assets could not be removed: ${describe(error)}`),
         );
+        void this.things
+            .sweep()
+            .catch((error: unknown) =>
+                this.#log(
+                    `Expired widget tickets or shares could not be removed: ${describe(error)}`,
+                ),
+            );
     }
 
     /**
@@ -4308,6 +4321,12 @@ export class PocketApp {
 
             this.#removedForks.set(key, record.forkedFrom);
         }
+
+        void this.things
+            .revalidateAll()
+            .catch((error: unknown) =>
+                this.log(`Widget access could not be rechecked: ${describe(error)}`),
+            );
     }
 
     /** Removed conversations never create log folders. A missing catalogue entry grants no access before recovery. */
@@ -4772,6 +4791,11 @@ export class PocketApp {
             }
         }
 
+        void this.things
+            .revalidateAll()
+            .catch((error: unknown) =>
+                this.log(`Widget access could not be rechecked: ${describe(error)}`),
+            );
         void this.#refreshUser(userId);
         this.#peopleChanged();
 
@@ -4812,6 +4836,12 @@ export class PocketApp {
     #forget(userId: string): Promise<void> {
         this.config.removeUser(userId);
         const cleanup = this.#accessChanged(userId);
+
+        void this.things
+            .revalidateAll()
+            .catch((error: unknown) =>
+                this.log(`Widget access could not be rechecked: ${describe(error)}`),
+            );
 
         removeAvatar(this.dataDir, userId);
         this.pushStore?.removeUser(userId);
@@ -5205,6 +5235,7 @@ export class PocketApp {
             this.limits.close();
             this.background.close();
             this.#unsetComponents?.();
+            this.thingHub.closeAll();
             this.#unsubscribeApprovals?.();
             this.#unsubscribeBrowsers?.();
             this.guard.close();
