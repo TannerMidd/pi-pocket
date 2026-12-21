@@ -14,11 +14,13 @@ import {
     notify,
     store,
 } from "../store.js";
-import { copyText, escapeHtml, html, Sheet } from "../ui.js";
+import { copyText, escapeHtml, html, Sheet, taskCheckbox } from "../ui.js";
 
 // Keep drafts out of the transcript's image, file, link and extension handlers.
 const literal = ({ raw }) => escapeHtml(raw);
-const parser = new Marked({ renderer: { html: literal, image: literal, link: literal } });
+const parser = new Marked({
+    renderer: { html: literal, image: literal, link: literal, checkbox: taskCheckbox },
+});
 const purify = DOMPurify(window);
 const PAGE = 16_000;
 

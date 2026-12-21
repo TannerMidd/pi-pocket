@@ -29,6 +29,7 @@ after(cleanUp);
 test("review, revise and approve one plan revision on a phone", real, async () => {
     const small = [
         "# Steps",
+        "- [x] Finished\n- [ ] Pending",
         "![blocked](https://example.invalid/probe)",
         '<img src="/probe" onerror="window.planRan=true">',
         "[bad](javascript:alert(1))",
@@ -81,8 +82,14 @@ test("review, revise and approve one plan revision on a phone", real, async () =
         await page.type({ selector: ".composer textarea" }, "Keep these notes.");
         await click(".plan-review");
         await see('document.querySelector(".plan-preview h1")?.textContent === "Steps"');
+        assert.equal(
+            await read(
+                'Array.from(document.querySelectorAll(".plan-preview li"), item => item.textContent).join("|")',
+            ),
+            "☑ Finished|☐ Pending",
+        );
         await see(
-            '!document.querySelector(".plan-preview :is(img, a, script)") && !window.planRan',
+            '!document.querySelector(".plan-preview :is(img, a, script, input)") && !window.planRan',
         );
         await see('!document.querySelector(".plan-actions .primary")');
         await click(".plan-actions .button");

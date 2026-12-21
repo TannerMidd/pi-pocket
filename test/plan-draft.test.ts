@@ -135,7 +135,17 @@ test("a replayed save returns its original revision and checks the pinned reques
                         return tool.execute(args, { ...api, memo: async () => "another-person" }, context);
                     }
 
-                    await tool.execute(args, api, context);
+                    // Interrupt the first execution after the save but before the tool result.
+                    if (!(await api.memo("running", context))) {
+                        await api.memo("running", true, context);
+                        await tool.execute(args, api, context);
+                        const signal = context.abortSignal;
+                        signal.throwIfAborted();
+                        return new Promise((_, reject) =>
+                            signal.addEventListener("abort", () => reject(signal.reason), { once: true }),
+                        );
+                    }
+
                     return tool.execute(args, api, context);
                 },
             }))],
@@ -144,7 +154,20 @@ test("a replayed save returns its original revision and checks the pinned reques
     await app.setExtensionEnabled(owner(app), "repeat-save.ts", true);
 
     try {
-        await save(id, "Save once", 0);
+        pending = fauxToolCall("write_plan", { text: "Save once", expectedRev: 0 });
+        replies.length = 0;
+        const { submissionId } = await app.commands.submit(id, owner(app), {
+            text: "probe",
+            requestId: crypto.randomUUID(),
+        });
+
+        await until(async () => (await draft(id))?.rev === 1, "the draft to commit");
+        await app.close();
+        assert.equal(replies.length, 0);
+        app = await openApp(model);
+        await (await app.harness.submission(submissionId, context))!.wait(context);
+        assert.equal(replies.length, 1);
+        assert.deepEqual(JSON.parse(replies[0]!.text), { rev: 1, saved: true });
         assert.equal((await draft(id))?.rev, 1);
         assert.match(
             await call(id, "write_plan", { text: "new requester", expectedRev: 1 }, true),
@@ -300,6 +323,17 @@ for (const strictDelegation of [false, true]) {
             await app.commands.setPlan(id, user, true);
             await call(id, "tool_search", { query: "read_plan, write_plan" });
             assert.ok(tools().includes("read_plan") && tools().includes("write_plan"));
+            const guide = getCurrentSystemMessage(wire)?.sections?.plan_mode ?? "";
+
+            assert.match(guide, /write_plan/);
+
+            if (strictDelegation) {
+                assert.doesNotMatch(guide, /artifact|bash|subagent/i);
+                assert.match(guide, /team list and team read/);
+            } else {
+                assert.match(guide, /artifact.*bash/);
+            }
+
             await save(id, "Direct", 0);
             const code = `const old = JSON.parse(await tools.read_plan({}));
                 const saved = JSON.parse(await tools.write_plan({
@@ -381,6 +415,8 @@ test("linked workers cannot discover or use drafts, even with worker cards enabl
         resolveCwd: async (cwd) => cwd,
     });
 
+    let localWorker: ConversationId | undefined;
+
     app.setExtensionSettings(user, "agent-teams", { leadOnlyCards: false });
 
     try {
@@ -403,11 +439,20 @@ test("linked workers cannot discover or use drafts, even with worker cards enabl
             await app.linkedSessions.reports(lead, { take: false }, "pause-reports");
             await denied(worker);
             assert.equal((await draft(lead))?.text, "Lead only");
+
+            if (cwd === work) {
+                localWorker = worker;
+            }
         }
     } finally {
         app.setExtensionSettings(user, "agent-teams", { leadOnlyCards: true });
         remove();
     }
+
+    assert.ok(localWorker);
+    await app.close();
+    app = await openApp(model);
+    await denied(localWorker);
 });
 
 test("a subagent inherits Plan mode but not the draft or its tools", async () => {
@@ -426,6 +471,9 @@ test("a subagent inherits Plan mode but not the draft or its tools", async () =>
         .conversationId;
 
     assert.equal((await plan(helper))?.on, true);
+    await denied(helper);
+    await app.close();
+    app = await openApp(model);
     await denied(helper);
     assert.equal((await draft(id))?.text, "Parent only");
 });
