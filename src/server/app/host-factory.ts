@@ -89,6 +89,16 @@ export function createPocketHost(
         requesterOf: (conversationId) => app.attribution.requesterOf(conversationId),
         roleOf: (personId) => app.config.userById(personId)?.role,
         canSteer: (id, personId) => app.steeringUser(id, personId) !== undefined,
+        canDraftPlan: (id) => {
+            const session = app.sessionMeta(id);
+
+            return (
+                session !== undefined &&
+                session.pip === undefined &&
+                !app.freehand &&
+                app.linkedSessions.role(id) === "lead"
+            );
+        },
         on: (event, listener) => app.events.on(event, listener),
         ask: (request, askContext) => ask(app, request, askContext, internal.restoredThrough()),
         hide: (value) => app.hidden.add(value),

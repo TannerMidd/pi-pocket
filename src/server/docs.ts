@@ -687,6 +687,18 @@ export const PlanDoc = defineDoc<{ on: boolean; by?: string; at?: number }>({
     initial: () => ({ on: false }),
 });
 
+/** A draft belongs to one session, independently of its Plan mode and of any fork or subagent. */
+export const PlanDraftDoc = defineDoc<{ text: string; rev: number; by?: string; at?: number }>({
+    kind: "pocket.plan-draft",
+    version: 1,
+    scope: "conversation",
+    history: "latest",
+    fork: "initial",
+    initial: () => ({ text: "", rev: 0 }),
+    // A replacement already contains the full draft. Do not retain earlier large copies as deltas.
+    checkpointWhen: () => true,
+});
+
 export type Schedule = {
     /** Short and stable: what people and Pi use to cancel it. */
     id: string;

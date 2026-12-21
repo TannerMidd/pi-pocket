@@ -113,7 +113,7 @@ export const actions = {
     /** Send a message to Pi again in a fork that ends just before it: `{ text }` edits it, `{ model }` picks another model. */
     resend: (entryId, change = {}) => api(`c/${current()}/resend`, { entryId, ...change }),
     setPlan: (on) => api(`c/${current()}/plan`, { on }),
-    approvePlan: () => api(`c/${current()}/plan`, { approve: true }),
+    approvePlan: (id, revision) => api(`c/${id}/plan`, { approve: true, ...revision }),
     prompts: () => api(`c/${current()}/prompts`),
     trust: () => api(`c/${current()}/trust`),
     /** `trust`, `trust-parent`, or `distrust`, as Pi's `/trust` offers them. */

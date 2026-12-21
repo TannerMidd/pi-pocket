@@ -254,11 +254,28 @@ export async function conversationRoutes(
         return json(response, 200, { ok: true });
     }
 
+    if (third === "plan" && method === "GET") {
+        return json(
+            response,
+            200,
+            await app.commands.planDraft(id, user, Number(url.searchParams.get("rev"))),
+        );
+    }
+
     if (third === "plan" && method === "POST") {
-        const body = await readJson<{ on?: unknown; approve?: unknown }>(request);
+        const body = await readJson<{
+            on?: unknown;
+            approve?: unknown;
+            rev?: unknown;
+            planAt?: unknown;
+        }>(request);
 
         if (body.approve === true) {
-            return json(response, 200, await app.commands.approvePlan(id, user));
+            return json(
+                response,
+                200,
+                await app.commands.approvePlan(id, user, body.rev, body.planAt),
+            );
         }
 
         await app.commands.setPlan(id, user, body.on);

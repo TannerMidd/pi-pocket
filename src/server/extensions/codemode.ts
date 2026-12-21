@@ -65,6 +65,8 @@ const DECLARED = new Set([
     "artifact",
     "ask",
     "memory",
+    "read_plan",
+    "write_plan",
     "ui",
     "antigravity",
 ]);

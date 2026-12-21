@@ -16,6 +16,7 @@ import {
 } from "@earendil-works/pi-durable";
 import { PlanDoc } from "../docs.ts";
 import type { PocketHost } from "../host.ts";
+import { planDrafts } from "../plan-drafts.ts";
 import { BUILT_IN_TOOLS } from "../reload.ts";
 
 const PLANNING = `Plan mode is on. Read and explore, then propose a plan; change nothing yet. You can use read, artifact, read-only actions of team (list, read), memory (list), schedule (list), background (list, jobs, output, runtime), and design_system (read, validate), the browser to look at pages (not to click, type, or run scripts in them), and bash for simple read-only commands such as ls, cat, grep, find, and git status/log/diff/show, without redirects, globs, variables, or command substitution, and tools marked read-only. Subagents inherit plan mode and can explore under the same restrictions. Writing, editing, and other commands are blocked until a person approves the plan. End your answer with the plan as a short numbered list.`;
@@ -23,6 +24,8 @@ const PLANNING = `Plan mode is on. Read and explore, then propose a plan; change
 /** Tools that change nothing, or whose own calls are checked in plan mode (codemode's, and a subagent's in its own plan mode). */
 const ALWAYS_ALLOWED = new Set([
     "read",
+    "read_plan",
+    "write_plan",
     "artifact",
     "design_preview",
     "tool_search",
@@ -326,13 +329,16 @@ export function blockedInPlanMode(
     return `Plan mode is on: ${what}, so it is blocked. Keep exploring with read-only commands, then propose your plan; a person approves it before anything changes.`;
 }
 
-export default function createPlan(_host: PocketHost) {
-    return defineExtension({
+export default function createPlan(host: PocketHost) {
+    const guard = defineExtension({
         name: "pocket-plan",
         sections: [
             section("plan_mode", async (input, context) =>
                 (await input.read.snapshot(PlanDoc, input.conversationId, context))?.on
-                    ? PLANNING
+                    ? PLANNING +
+                      (host.canDraftPlan?.(input.conversationId)
+                          ? " Use write_plan to save or revise the session draft."
+                          : "")
                     : undefined,
             ),
         ],
@@ -363,4 +369,6 @@ export default function createPlan(_host: PocketHost) {
             }),
         ],
     });
+
+    return host.canDraftPlan === undefined ? [guard] : [guard, planDrafts(host)];
 }

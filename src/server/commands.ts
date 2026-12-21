@@ -32,7 +32,7 @@ import {
 } from "@earendil-works/pi-durable";
 import type { PocketApp } from "./app.ts";
 import type { User } from "./config.ts";
-import { PlanDoc, type Schedule, SessionsDoc, SubagentsDoc } from "./docs.ts";
+import { PlanDoc, PlanDraftDoc, type Schedule, SessionsDoc, SubagentsDoc } from "./docs.ts";
 import { ATTACHMENTS_HEADING, NOTE_ENTRY } from "./entry-format.ts";
 import { describe, HttpError, optionalText } from "./errors.ts";
 import { type Attachment, checkedUploads, uploadInput } from "./upload-references.ts";
@@ -1005,7 +1005,13 @@ export class Commands {
             throw new HttpError(409, "Plan mode is turned off in Extensions.");
         }
 
-        if (await this.#switchPlan(id, user, on)) {
+        if (
+            await app.harness.commit(async (tx) => {
+                await app.requireDriver(id, user, tx);
+
+                return this.#switchPlan(tx, id, user, on);
+            }, context)
+        ) {
             await app.collab.activity(
                 id,
                 user,
@@ -1014,21 +1020,69 @@ export class Commands {
         }
     }
 
-    /** Approve Pi's plan: plan mode goes off, and Pi is told to carry the plan out. */
-    async approvePlan(id: ConversationId, user: User): Promise<{ submissionId: SubmissionId }> {
+    async planDraft(id: ConversationId, user: User, rev: number) {
+        const app = this.#app;
+
+        app.requireSee(user, id);
+        this.#requireSession(id);
+        const draft = await app.harness.snapshot(PlanDraftDoc, id, context);
+
+        if (!draft?.rev || draft.rev !== rev) {
+            throw new HttpError(409, "The plan changed. Open the current revision.");
+        }
+
+        return { rev, text: app.hidden.replace(draft.text, id) };
+    }
+
+    /** Check the revision, leave Plan mode and admit the approval in the same transaction. */
+    async approvePlan(
+        id: ConversationId,
+        user: User,
+        rev?: unknown,
+        planAt?: unknown,
+    ): Promise<{ submissionId: SubmissionId }> {
         const app = this.#app;
 
         app.requireSee(user, id);
         await app.requireDriver(id, user);
         this.#requireSession(id);
+        const text =
+            typeof rev === "number"
+                ? `The plan is approved (draft revision ${rev}). Carry out only that revision. Use read_plan if needed. If it changed, ask for review.`
+                : PLAN_APPROVED;
+        const result = await this.submit(
+            id,
+            user,
+            { text, requestId: randomUUID() },
+            undefined,
+            undefined,
+            undefined,
+            async (tx) => {
+                const mode = await tx.doc(PlanDoc, id);
+                const draft = await tx.doc(PlanDraftDoc, id);
 
-        if (!(await this.#switchPlan(id, user, false))) {
-            throw new HttpError(409, "Plan mode is not on.");
-        }
+                if (!mode.on) {
+                    throw new HttpError(409, "Plan mode is not on.");
+                }
+
+                if (
+                    rev !== (draft.rev || undefined) ||
+                    (draft.rev &&
+                        (planAt !== mode.at || (await tx.doc(LiveDoc, id)).run !== undefined))
+                ) {
+                    throw new HttpError(
+                        409,
+                        "Wait for the answer and review the current plan before approving it.",
+                    );
+                }
+
+                await this.#switchPlan(tx, id, user, false);
+            },
+        );
 
         await app.collab.activity(id, user, "approved the plan");
 
-        return this.submit(id, user, { text: PLAN_APPROVED, requestId: randomUUID() });
+        return result;
     }
 
     /** Plan mode is set for a whole session, not for one of its subagents. */
@@ -1042,31 +1096,31 @@ export class Commands {
     }
 
     /** Set plan mode for a session and the subagents under it; true when that changed it. */
-    #switchPlan(id: ConversationId, user: User, on: boolean): Promise<boolean> {
-        return this.#app.harness.commit(async (tx) => {
-            if ((await tx.doc(PlanDoc, id)).on === on) {
-                return false;
+    async #switchPlan(tx: Tx, id: ConversationId, user: User, on: boolean): Promise<boolean> {
+        const plan = await tx.doc(PlanDoc, id);
+
+        if (plan.on === on) {
+            return false;
+        }
+
+        // Subagents follow their session: one already at work stops changing things too.
+        const conversations = [id];
+
+        for (let index = 0; index < conversations.length; index++) {
+            for (const agent of Object.values(
+                (await tx.doc(SubagentsDoc, conversations[index]!)).agents,
+            )) {
+                conversations.push(agent.conversationId);
             }
+        }
 
-            // Subagents follow their session: one already at work stops changing things too.
-            const conversations = [id];
+        const at = Math.max(Date.now(), (plan.at ?? 0) + 1);
 
-            for (let index = 0; index < conversations.length; index++) {
-                for (const agent of Object.values(
-                    (await tx.doc(SubagentsDoc, conversations[index]!)).agents,
-                )) {
-                    conversations.push(agent.conversationId);
-                }
-            }
+        for (const each of conversations) {
+            Object.assign(await tx.doc(PlanDoc, each), { on, by: user.id, at });
+        }
 
-            const at = Date.now();
-
-            for (const each of conversations) {
-                Object.assign(await tx.doc(PlanDoc, each), { on, by: user.id, at });
-            }
-
-            return true;
-        }, context);
+        return true;
     }
 
     /** Set up a message to Pi for later, or on repeat: `when` is when, then what it says (`in 2h check the deploy`). */
