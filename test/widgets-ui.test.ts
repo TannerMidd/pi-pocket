@@ -360,7 +360,81 @@ test("Web Widgets: two people, pinned history, sends, revocation and reopening",
             !document.querySelector('.sheet details:first-of-type input').disabled &&
             document.querySelector('.sheet details:first-of-type .primary').disabled
         `);
+        // A delayed save and a failed reconnect refresh must not build partial state or drop the draft.
         await click(`${sheet} details:nth-of-type(3) > summary`);
+        await button(sheet, "Create public link");
+        await visible("input[aria-label='Public link']");
+        await choose(scope, "session");
+        await see(`document.querySelectorAll('.sheet details:first-of-type select').length === 2`);
+        await page.evaluate(`{
+            const field = document.querySelector('.sheet details:first-of-type input');
+            field.value = 'Counter race pending';
+            field.dispatchEvent(new Event('input', {bubbles: true}));
+        }`);
+        await page.evaluate(`{
+            const send = window.fetch.bind(window);
+            window.__racePatchSeen = false;
+            window.__releaseRacePatch = null;
+            window.__raceShareFailures = 0;
+            window.__failRaceShares = true;
+            window.__restoreRaceFetch = () => { window.fetch = send; };
+            window.fetch = async (url, init = {}) => {
+                if (url === '${path}' && init.method === 'PATCH' && !window.__racePatchSeen) {
+                    window.__racePatchSeen = true;
+                    await new Promise(resolve => { window.__releaseRacePatch = resolve; });
+                }
+                if (window.__failRaceShares && url === '${path}/shares' && (!init.method || init.method === 'GET')) {
+                    window.__raceShareFailures++;
+                    return new Response(JSON.stringify({error: 'Race refresh failed in test'}), {
+                        status: 503,
+                        headers: {'content-type': 'application/json'},
+                    });
+                }
+                return send(url, init);
+            };
+        }`);
+        await button(sheet, "Save settings");
+        await see(`window.__racePatchSeen === true`);
+        await see(`
+            [...document.querySelectorAll('.sheet details:first-of-type input, .sheet details:first-of-type select')].every(field => field.disabled) &&
+            document.querySelectorAll('.sheet details:first-of-type select').length === 2 &&
+            document.querySelector("[aria-label='Remove grant for Jamie']")?.disabled === true &&
+            [...document.querySelectorAll('.sheet details:nth-of-type(3) button')].filter(b => ['Create public link', 'Revoke'].includes(b.textContent.trim())).every(b => b.disabled)
+        `);
+        await page.evaluate(`(await import('/store.js')).store.set({connection: 'closed'})`);
+        await see(`document.querySelector('.sheet').innerText.includes('Offline. Reconnecting…')`);
+        await page.evaluate(`(await import('/store.js')).store.set({connection: 'open'})`);
+        await see(
+            `document.querySelector('.sheet').innerText.includes('Race refresh failed in test')`,
+        );
+        await see(`!document.querySelector('.sheet details:first-of-type')`);
+        await page.evaluate(`window.__releaseRacePatch()`);
+        await see(`window.__raceShareFailures >= 2`);
+        await see(
+            `document.querySelector('.sheet').innerText.includes('Race refresh failed in test')`,
+        );
+        await see(`!document.querySelector('.sheet details:first-of-type')`);
+        await app.things.update(owner(app), id, {
+            name: "Counter changed elsewhere",
+            scope: "private",
+        });
+        await page.evaluate(`window.__failRaceShares = false`);
+        await button(sheet, "Retry");
+        await see(
+            `document.querySelector('.sheet details:first-of-type input')?.value === 'Counter race pending'`,
+        );
+        await click(`${sheet} details:first-of-type > summary`);
+        await see(
+            `document.querySelector('.sheet').innerText.includes('Discard edits and reload')`,
+        );
+        await button(sheet, "Discard edits and reload");
+        await see(
+            `document.querySelector('.sheet details:first-of-type input')?.value === 'Counter changed elsewhere'`,
+        );
+        await page.evaluate(`window.__restoreRaceFetch()`);
+        await click(`${sheet} details:nth-of-type(3) > summary`);
+        await button(sheet, "Revoke");
+        await see(`!document.querySelector('input[aria-label="Public link"]')`);
         await button(sheet, "Create public link");
         await visible("input[aria-label='Public link']");
         const link = await read(`document.querySelector('input[aria-label="Public link"]').value`);

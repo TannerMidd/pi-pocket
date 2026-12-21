@@ -1,4 +1,4 @@
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import { api, closeSheet, store } from "../store.js";
 import { copyText, html, Loader, Sheet } from "../ui.js";
 import { widgetLink } from "../widget-target.js";
@@ -225,7 +225,13 @@ export function WidgetShare({ sheet, pending, perform, problem }) {
     const [draft, setDraft] = useState(null);
     const [error, setError] = useState("");
     const [refresh, setRefresh] = useState(0);
+    const dataRef = useRef(null);
     const online = store.state.connection === "open";
+
+    const updateData = (next) => {
+        dataRef.current = typeof next === "function" ? next(dataRef.current) : next;
+        setData(dataRef.current);
+    };
 
     useEffect(() => {
         setDraft(null);
@@ -241,8 +247,10 @@ export function WidgetShare({ sheet, pending, perform, problem }) {
             });
 
             return () => {
-                if (saved) {
-                    setData((previous) => ({ ...previous, detail: result.thing }));
+                if (saved && dataRef.current) {
+                    updateData((previous) =>
+                        previous ? { ...previous, detail: result.thing } : previous,
+                    );
                     saved();
                 }
 
@@ -262,13 +270,17 @@ export function WidgetShare({ sheet, pending, perform, problem }) {
         Promise.all([read("/grants"), read("/shares"), read("")]).then(
             ([grants, shares, detail]) => {
                 if (!request.signal.aborted) {
-                    setData({ grants: grants.items, shares: shares.items, detail: detail.thing });
+                    updateData({
+                        grants: grants.items,
+                        shares: shares.items,
+                        detail: detail.thing,
+                    });
                 }
             },
             (reason) => {
                 if (!request.signal.aborted) {
                     setError(reason.message);
-                    setData(null);
+                    updateData(null);
                 }
             },
         );
