@@ -236,24 +236,24 @@
     --hl-op: var(--o-cyan);
     --hl-tag: var(--o-red);
     --scrim: color-mix(in srgb, var(--desk) 55%, transparent);
-    /* Shadows: a soft lift (the message box), and what floats over the page (popovers, sheets, the launcher, PiP). */
+    /* A slight lift for floating controls; a hairline around popovers, sheets, the launcher and PiP. */
     --sh: rgba(0, 0, 0, 0.5);
-    --shadow: 0 18px 40px -18px var(--sh), 0 2px 6px -2px var(--sh);
-    --pop: 0 24px 60px -16px var(--sh), 0 0 0 1px var(--hair-2);
+    --shadow: 0 2px 8px -4px var(--sh);
+    --pop: 0 0 0 1px var(--hair-2), 0 6px 16px -8px var(--sh);
     /*
      * Corners, from small to large: state squares; inline code, keys, and small tags; a segment in its track; small
      * buttons and list rows; icon buttons, fields, and segmented tracks; cards and primary buttons; windows, approval
-     * cards, and peek tiles; the message box, sheets, and the launcher; PiP. Pills and avatars are round (999px).
+     * cards, and peek tiles; the message box, sheets, and the launcher; PiP. Keep round tracks and dots separate.
      */
-    --r-mark: 2px;
-    --r-tag: 4px;
-    --r-seg: 5px;
-    --r-row: 6px;
-    --r-control: 7px;
-    --r-card: 8px;
-    --r-window: 10px;
-    --r-sheet: 12px;
-    --r-float: 12px;
+    --r-mark: 1.5px;
+    --r-tag: 2px;
+    --r-seg: 2px;
+    --r-row: 2px;
+    --r-control: 3px;
+    --r-card: 4px;
+    --r-window: 5px;
+    --r-sheet: 6px;
+    --r-float: 6px;
     --r-pill: 999px;
     /* Fields and plain controls that name no corner of their own. */
     --radius: var(--r-control);
@@ -1504,7 +1504,7 @@ kbd {
     height: 36px;
     min-width: 36px;
     padding: 0 4px;
-    border-radius: var(--r-pill);
+    border-radius: var(--r-control);
     color: var(--muted);
 }
 
@@ -1889,7 +1889,7 @@ kbd {
     height: 30px;
     padding: 0 12px;
     border: 1px solid var(--hair);
-    border-radius: var(--r-pill);
+    border-radius: var(--r-control);
     background: var(--card);
     font-size: 12px;
     color: var(--muted);
@@ -2303,7 +2303,7 @@ button.pop-menu-row.on[data-touch-press] {
 @media (max-width: 699px) {
     .user-row > .prompt {
         padding: calc(12px * var(--space-y)) calc(14px * var(--space-x)) calc(13px * var(--space-y));
-        border-radius: calc(var(--r-window) + 2px);
+        border-radius: var(--r-card);
     }
 }
 
@@ -2828,7 +2828,7 @@ button.pop-menu-row.on[data-touch-press] {
 
 @media (max-width: 699px) {
     .presented-input {
-        border-radius: calc(var(--r-window) + 2px);
+        border-radius: var(--r-card);
     }
 
     .presented-body {
@@ -2839,7 +2839,7 @@ button.pop-menu-row.on[data-touch-press] {
 /* Shown open, a presented input is a message with its label beside who sent it. */
 .presented-tag {
     padding: 0 7px;
-    border-radius: var(--r-pill);
+    border-radius: var(--r-tag);
     background: var(--hover);
     color: var(--muted);
     font-size: 11.5px;
@@ -3352,7 +3352,7 @@ button.pop-menu-row.on[data-touch-press] {
     height: 26px;
     padding: 0 10px;
     border: 1px solid var(--hair-2);
-    border-radius: var(--r-pill);
+    border-radius: var(--r-control);
     color: var(--text);
     white-space: nowrap;
     transition:
@@ -3755,7 +3755,7 @@ button.pop-menu-row.on[data-touch-press] {
 .activity-failed {
     flex: none;
     padding: 1px 7px;
-    border-radius: var(--r-pill);
+    border-radius: var(--r-tag);
     background: var(--err-soft);
     color: var(--err);
     font: 500 11px var(--sans);
@@ -4133,7 +4133,7 @@ pre.diff .del {
     gap: 12px;
     padding: 16px;
     border: 1px solid var(--warn-line);
-    border-radius: calc(var(--r-window) + 2px);
+    border-radius: var(--r-card);
     background: var(--warn-soft);
     overflow-wrap: anywhere;
 }
@@ -4834,7 +4834,7 @@ pre.diff .del {
 .pulse {
     width: 7px;
     height: 7px;
-    border-radius: var(--radius);
+    border-radius: 50%;
     background: var(--accent);
     display: inline-block;
     animation: pulse 1.4s infinite;
@@ -5586,7 +5586,6 @@ pre.diff .del {
     background: var(--card);
     border: 1px solid var(--hair-2);
     border-radius: var(--r-sheet);
-    box-shadow: var(--shadow);
     transition:
         border-color var(--t-hover) var(--ease-out),
         box-shadow var(--t-hover) var(--ease-out);
@@ -5952,7 +5951,7 @@ pre.diff .del {
     min-width: 0;
     height: 30px;
     padding: 0 10px 0 11px;
-    border-radius: var(--r-pill);
+    border-radius: var(--r-control);
     background: var(--hover);
     font-size: 13px;
     color: var(--text);
@@ -6109,7 +6108,7 @@ pre.diff .del {
     height: 30px;
     padding: 0 12px;
     border: 1px solid var(--hair-2);
-    border-radius: var(--r-pill);
+    border-radius: var(--r-control);
     font-size: 13px;
     color: var(--muted);
     white-space: nowrap;
@@ -6137,7 +6136,7 @@ pre.diff .del {
     flex: none;
     display: flex;
     padding: 2px;
-    border-radius: var(--r-pill);
+    border-radius: var(--r-control);
     background: var(--hover);
 }
 
@@ -6150,7 +6149,7 @@ pre.diff .del {
     position: relative;
     height: 28px;
     padding: 0 10px;
-    border-radius: var(--r-pill);
+    border-radius: var(--r-seg);
     font-size: 12.5px;
     font-weight: 500;
     color: var(--muted);
@@ -6198,7 +6197,7 @@ pre.diff .del {
     gap: var(--gap-in);
     height: 30px;
     padding: 0 8px 0 12px;
-    border-radius: var(--r-pill);
+    border-radius: var(--r-control);
     background: var(--hover);
     font-size: 12.5px;
     font-weight: 500;
@@ -6277,7 +6276,7 @@ pre.diff .del {
     flex: none;
     width: 34px;
     height: 34px;
-    border-radius: 50%;
+    border-radius: var(--r-control);
     display: grid;
     place-items: center;
     transition:
@@ -6492,7 +6491,7 @@ pre.diff .del {
     align-items: center;
     gap: 4px;
     padding: 2px 7px;
-    border-radius: var(--r-pill);
+    border-radius: var(--r-control);
     background: var(--ok-soft);
     color: var(--ok);
     font: inherit;
@@ -6512,7 +6511,7 @@ pre.diff .del {
     align-items: center;
     gap: 5px;
     padding: 2px 7px;
-    border-radius: var(--r-pill);
+    border-radius: var(--r-control);
     background: var(--accent-soft);
     color: var(--accent);
     font: inherit;
@@ -6538,7 +6537,7 @@ pre.diff .del {
     align-items: center;
     gap: 5px;
     padding: 2px 7px;
-    border-radius: var(--r-pill);
+    border-radius: var(--r-control);
     background: color-mix(in srgb, var(--spark) 14%, transparent);
     color: var(--spark);
     font: inherit;
@@ -7432,7 +7431,7 @@ pre.diff .del {
     display: inline-flex;
     align-items: center;
     padding: 1px 7px;
-    border-radius: 999px;
+    border-radius: var(--r-tag);
     font-size: 11px;
     font-weight: 600;
     color: var(--accent);
@@ -7960,7 +7959,7 @@ pre.diff .del {
     padding: 0 5px;
     transform: translateX(-50%);
     border: 1px solid var(--hair-2);
-    border-radius: var(--r-pill);
+    border-radius: var(--r-tag);
     background: var(--bg);
     color: var(--text);
     font: 600 10.5px/16px var(--mono);
@@ -9060,7 +9059,7 @@ pre.diff .del {
     gap: 3px;
     height: 18px;
     padding: 0 6px;
-    border-radius: var(--r-pill);
+    border-radius: var(--r-tag);
     background: var(--accent-soft);
     font-weight: 600;
     color: var(--accent);
@@ -9073,7 +9072,7 @@ pre.diff .del {
     gap: 3px;
     height: 18px;
     padding: 0 6px;
-    border-radius: var(--r-pill);
+    border-radius: var(--r-tag);
     background: var(--line);
     color: var(--muted);
     font-weight: 600;
@@ -9098,7 +9097,7 @@ pre.diff .del {
     place-items: center;
     height: 18px;
     padding: 0 7px;
-    border-radius: var(--r-pill);
+    border-radius: var(--r-tag);
     background: var(--warn-soft);
     color: var(--warn);
     font: 500 11px var(--sans);
@@ -9127,7 +9126,7 @@ pre.diff .del {
     gap: 5px;
     padding: 2px 8px;
     border: 1px solid var(--warn-line);
-    border-radius: var(--r-pill);
+    border-radius: var(--r-tag);
     background: var(--warn-soft);
     font: 600 12px var(--sans);
 }
@@ -9689,7 +9688,7 @@ div.group-head {
     gap: 3px;
     height: 18px;
     padding: 0 6px;
-    border-radius: var(--r-pill);
+    border-radius: var(--r-tag);
     background: var(--line);
     color: var(--muted);
     font-weight: 500;
@@ -9748,7 +9747,7 @@ div.group-head {
     height: 24px;
     padding: 0 10px;
     border: 1px solid var(--hair-2);
-    border-radius: var(--r-pill);
+    border-radius: var(--r-control);
     background: var(--card-2);
     color: var(--body);
     font-size: 11px;
@@ -10578,10 +10577,10 @@ div.group-head {
     width: 100%;
     max-width: 560px;
     max-height: min(86dvh, 100%);
-    border-radius: calc(var(--r-sheet) + 8px) calc(var(--r-sheet) + 8px) 0 0;
+    border-radius: var(--r-sheet) var(--r-sheet) 0 0;
     box-shadow:
         0 -1px 0 var(--hair-2),
-        0 -20px 40px -20px var(--sh);
+        0 -6px 16px -8px var(--sh);
     overflow: hidden;
     display: flex;
     flex-direction: column;
@@ -10856,7 +10855,7 @@ div.group-head {
     border-radius: 0 var(--r-sheet) var(--r-sheet) 0;
     box-shadow:
         1px 0 0 var(--hair-2),
-        20px 0 40px -20px var(--sh);
+        6px 0 16px -8px var(--sh);
     overflow: hidden;
     animation: drawer-in var(--t-in) var(--ease-out);
 }
@@ -12600,7 +12599,7 @@ div.group-head {
 .provider .provider-needs {
     display: inline-block;
     padding: 1px 7px;
-    border-radius: var(--r-pill);
+    border-radius: var(--r-tag);
     background: var(--warn-soft);
     font-size: 11.5px;
     font-weight: 500;
@@ -14363,8 +14362,7 @@ body.plain-page {
 .chat-text {
     max-width: 85%;
     padding: 8px 12px;
-    border-radius: calc(var(--r-window) + 2px) calc(var(--r-window) + 2px)
-        calc(var(--r-window) + 2px) var(--r-tag);
+    border-radius: var(--r-card) var(--r-card) var(--r-card) var(--r-tag);
     background: var(--card-2);
     color: var(--text);
     font-size: 13.5px;
@@ -14373,8 +14371,7 @@ body.plain-page {
 }
 
 .chat-msg.mine .chat-text {
-    border-radius: calc(var(--r-window) + 2px) calc(var(--r-window) + 2px) var(--r-tag)
-        calc(var(--r-window) + 2px);
+    border-radius: var(--r-card) var(--r-card) var(--r-tag) var(--r-card);
     background: var(--accent-soft);
 }
 
@@ -15152,7 +15149,7 @@ textarea.notes {
     display: inline-block;
     padding: 0 7px;
     border: 1px solid var(--hair-2);
-    border-radius: var(--r-pill);
+    border-radius: var(--r-tag);
     color: var(--body);
     font-size: 11.5px;
     line-height: 18px;
@@ -15996,7 +15993,7 @@ textarea.notes {
     gap: 5px;
     padding: 1px 7px;
     border: 1px solid var(--accent-line);
-    border-radius: var(--r-pill);
+    border-radius: var(--r-tag);
     background: var(--accent-soft);
     color: var(--accent);
     font: 500 11px var(--sans);
@@ -16173,7 +16170,7 @@ textarea.notes {
 .memory-scope-pending {
     padding: 0 6px;
     border: 1px solid var(--warn-line);
-    border-radius: var(--r-pill);
+    border-radius: var(--r-tag);
     background: var(--warn-soft);
     color: var(--text);
     font: 600 11px/1.45 var(--sans);
@@ -17540,7 +17537,7 @@ textarea.notes {
     max-width: 62%;
     padding: 6px 11px;
     border: 1px solid var(--hair);
-    border-radius: var(--r-pill);
+    border-radius: var(--r-tag);
     background: var(--card);
     color: var(--muted);
     font: inherit;
@@ -18082,7 +18079,7 @@ textarea.notes {
     height: 28px;
     padding: 0 11px;
     border: 1px solid transparent;
-    border-radius: var(--r-pill);
+    border-radius: var(--r-control);
     color: var(--muted);
     font-size: 12.5px;
     font-weight: 500;
@@ -18243,7 +18240,7 @@ textarea.notes {
     height: 20px;
     padding: 0 8px;
     line-height: 20px;
-    border-radius: var(--r-pill);
+    border-radius: var(--r-tag);
     background: var(--card);
     color: var(--muted);
     font-size: 11.5px;
@@ -18439,10 +18436,10 @@ textarea.notes {
         height: 86dvh;
         max-height: 100%;
         padding-bottom: env(safe-area-inset-bottom);
-        border-radius: calc(var(--r-sheet) + 8px) calc(var(--r-sheet) + 8px) 0 0;
+        border-radius: var(--r-sheet) var(--r-sheet) 0 0;
         box-shadow:
             0 -1px 0 var(--hair-2),
-            0 -20px 40px -20px var(--sh);
+            0 -6px 16px -8px var(--sh);
         animation: sheet-up var(--t-in) var(--ease-out);
     }
     .leaving .launcher {
@@ -20250,7 +20247,7 @@ textarea.notes {
     align-self: center;
     margin: 6px 0;
     padding: 5px 12px;
-    border-radius: var(--r-pill);
+    border-radius: var(--r-control);
     background: var(--warn);
     color: var(--accent-ink);
     font-size: 12px;
@@ -22164,7 +22161,7 @@ button.ft-row:active {
     right: 8px;
     width: 6px;
     height: 6px;
-    border-radius: var(--radius);
+    border-radius: 50%;
     background: var(--accent);
     animation: popin var(--t-in) var(--ease-out);
 }
@@ -24354,7 +24351,7 @@ button.ft-row:active {
 .pi-tag {
     color: var(--accent);
     background: var(--accent-soft);
-    border-radius: var(--r-pill);
+    border-radius: var(--r-tag);
     padding: 0.05rem 0.5rem;
     font-size: 0.72rem;
     white-space: nowrap;
@@ -24446,8 +24443,7 @@ button.ft-row:active {
     max-width: 85%;
     background: var(--card-2);
     border: 1px solid var(--line);
-    border-radius: calc(var(--r-window) + 2px) calc(var(--r-window) + 2px) var(--r-tag)
-        calc(var(--r-window) + 2px);
+    border-radius: var(--r-card) var(--r-card) var(--r-tag) var(--r-card);
     padding: 10px 14px;
 }
 
@@ -24713,7 +24709,7 @@ button.ft-row:active {
     max-width: 100%;
     padding: 0 0.45rem;
     border: 1px solid var(--hair);
-    border-radius: var(--r-pill);
+    border-radius: var(--r-tag);
     color: var(--muted);
     font-family: var(--mono);
     font-size: 0.72rem;
@@ -24725,7 +24721,7 @@ button.ft-row:active {
 .agent-chip {
     color: var(--accent);
     background: var(--accent-soft);
-    border-radius: var(--r-pill);
+    border-radius: var(--r-tag);
     padding: 0 0.45rem;
     font-size: 0.72rem;
     white-space: nowrap;
@@ -25213,7 +25209,7 @@ button.ft-row:active {
     min-height: 28px;
     padding: 4px 10px;
     border: 1px solid var(--hair);
-    border-radius: 999px;
+    border-radius: var(--r-control);
     background: transparent;
     color: var(--muted);
     font: 500 12px / 1.4 var(--sans);
@@ -25567,7 +25563,7 @@ button.ft-row:active {
     flex: none;
     margin-left: auto;
     padding: 2px 9px;
-    border-radius: var(--r-pill);
+    border-radius: var(--r-tag);
     background: color-mix(in srgb, var(--state) 14%, transparent);
     color: var(--state);
     font-size: 12px;
@@ -26849,7 +26845,7 @@ button.ft-row:active {
     gap: 4px;
     padding: 1px 5px;
     border: 1px solid var(--hair-2);
-    border-radius: calc(var(--r-float) + 4px);
+    border-radius: var(--r-float);
     background: var(--card);
     transition:
         border-color var(--t-hover) var(--ease-out),
@@ -26987,11 +26983,11 @@ button.ft-row:active {
         max-height: calc(var(--pip-room) - env(safe-area-inset-top));
         padding-inline: var(--inset-l) var(--inset-r);
         border: 0;
-        border-radius: calc(var(--r-sheet) + 8px) calc(var(--r-sheet) + 8px) 0 0;
+        border-radius: var(--r-sheet) var(--r-sheet) 0 0;
         background: var(--bg);
         box-shadow:
             0 -1px 0 var(--hair-2),
-            0 -20px 40px -20px var(--sh);
+            0 -6px 16px -8px var(--sh);
         padding-bottom: var(--pip-safe);
         animation: sheet-up var(--t-in) var(--ease-out);
     }
@@ -28115,6 +28111,12 @@ button.ft-row:active {
     border-top: 1px solid var(--line);
 }
 
+.ext-setting-reset {
+    width: auto;
+    min-width: 40px;
+    font-size: 12px;
+}
+
 .ext-setting-input,
 .ext-setting-choice {
     flex: 1 1 0;
@@ -29136,8 +29138,7 @@ pre.gallery-code {
     }
 }
 
-/* The scrim: a soft frost over the app as it dims. Its blur stays still; only its opacity moves, quickly, since what
- * it holds fades with it. Docked navigation panels keep no floating scrim or blur. */
+/* The scrim dims the page without blurring the content behind it. */
 :root[data-motion="fluid"]
     .sheet-host:not([data-navigation="sidebar"], [data-navigation="beside"])
     .overlay:not(.pop-overlay),
@@ -29145,8 +29146,6 @@ pre.gallery-code {
 :root[data-motion="fluid"] .launcher-overlay,
 :root[data-motion="fluid"] .pip-scrim,
 :root[data-motion="fluid"] .ext-dialog-scrim {
-    -webkit-backdrop-filter: blur(3px);
-    backdrop-filter: blur(3px);
     animation: fluid-fade var(--t-fade) var(--ease-glide);
 }
 
@@ -29281,11 +29280,6 @@ pre.gallery-code {
 
 :root[data-motion="fluid"] .leaving .launcher {
     animation: fluid-float-out 140ms var(--ease-exit) forwards;
-}
-
-:root[data-motion="fluid"] .launcher-overlay[data-over="sheet"] {
-    -webkit-backdrop-filter: none;
-    backdrop-filter: none;
 }
 
 /* Phones: the launcher is a sheet from the bottom edge, so it glides up as sheets do. */
@@ -29533,9 +29527,7 @@ pre.gallery-code {
 }
 
 :root[data-motion="fluid"] .composer:focus-within {
-    box-shadow:
-        var(--shadow),
-        0 0 0 4px color-mix(in srgb, var(--accent) 9%, transparent);
+    box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 9%, transparent);
 }
 
 :root[data-motion="fluid"] .pip-composer:focus-within {
@@ -30133,7 +30125,7 @@ pre.gallery-code {
 .overview-version {
     flex: none;
     padding: 2px 9px;
-    border-radius: var(--r-pill);
+    border-radius: var(--r-tag);
     background: var(--accent-soft, var(--card));
     color: var(--accent);
     font: 12px var(--mono);
@@ -31228,7 +31220,7 @@ button.live-why.open {
 .chat-jump {
     align-self: center;
     margin: 0.25rem 0;
-    border-radius: var(--r-pill);
+    border-radius: var(--r-control);
     animation: rise-in 170ms var(--ease-out);
 }
 
@@ -31391,7 +31383,7 @@ button.live-why.open {
     font-family: var(--mono);
     font-size: 11px;
     padding: 0 5px;
-    border-radius: var(--r-pill);
+    border-radius: var(--r-tag);
     background: var(--hover);
     color: var(--muted);
 }
@@ -31418,7 +31410,7 @@ button.live-why.open {
     max-width: 100%;
     padding: 0.12rem 0.5rem;
     border: 1px solid var(--line);
-    border-radius: var(--r-pill);
+    border-radius: var(--r-tag);
     background: var(--card-2);
     color: var(--accent);
     font-family: var(--mono);
@@ -31455,7 +31447,7 @@ button.live-why.open {
 
 .evidence-badge {
     padding: 0 0.35rem;
-    border-radius: var(--r-pill);
+    border-radius: var(--r-tag);
     background: var(--warn-soft);
     color: var(--warn);
     font-size: 10.5px;

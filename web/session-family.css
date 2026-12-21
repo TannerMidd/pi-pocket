@@ -375,7 +375,7 @@
     gap: 4px;
     padding: 0 7px;
     border: 1px solid var(--hair-2);
-    border-radius: var(--r-pill);
+    border-radius: var(--r-tag);
     color: var(--muted);
     font-size: 11px;
     line-height: 18px;
@@ -464,7 +464,7 @@
     margin-top: 2px;
     padding: 1px 7px;
     border: 1px solid var(--hair-2);
-    border-radius: var(--r-pill);
+    border-radius: var(--r-tag);
     background: var(--card);
     font: 500 11px/1.45 var(--mono);
     color: var(--muted);
@@ -507,7 +507,7 @@
 .rb-step-eta {
     flex: none;
     padding: 1px 6px;
-    border-radius: var(--r-pill);
+    border-radius: var(--r-tag);
     background: var(--hover);
     font: 500 11px/1.4 var(--mono);
     font-variant-numeric: tabular-nums;

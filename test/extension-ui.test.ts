@@ -107,6 +107,12 @@ const POCKET_MEMBERS: Record<keyof Pocket, true> = {
 const METER = `/** Meter: a reading on a page of its own. */
 export default function (_host, web) {
 	let reading = 41;
+	web.settings([
+		{ name: "limit", label: "Limit", type: "number", default: 10 },
+		{ name: "key", label: "Meter key", type: "text", secret: true },
+		{ name: "alert", label: "Alert", type: "boolean", default: false },
+		{ name: "units", label: "Units", type: "text", default: "W" },
+	]);
 	web.route("GET", "reading", () => ({ reading: ++reading }));
 	web.client("meter.js");
 	globalThis.meterWeb = web;
@@ -407,6 +413,15 @@ test("Tools keeps global pages at home and offers a session panel once", real, a
     );
     await openTools();
     await until(() => has(rail("Meter")), "the global Meter page at home");
+
+    const checkRows = async () => {
+        assert.equal(await has(".nav-menu .pinnable-row :is(small, .small)"), false);
+        assert.equal(await text(`${rail("Meter")} .tool-label`), "Meter");
+        assert.equal(await has(`${rail("Meter")}[aria-label="Meter"]`), true);
+        assert.equal(await has(".nav-menu .rail-pin-toggle"), true);
+    };
+
+    await checkRows();
     assert.equal(await count(), 0, "no Dial panel without a session");
     await settled();
     await page.click({ selector: rail("Meter") });
@@ -417,8 +432,24 @@ test("Tools keeps global pages at home and offers a session panel once", real, a
 
     await withMeter(`pocket.openConversation(${id}); return 'null'`);
     await until(() => has(".composer"), "the selected session");
+    await inPage(`document.querySelector('.composer textarea').blur(); return 'null'`);
+    await settled();
+    assert.deepEqual(
+        await inPage(`
+            const css = selector => getComputedStyle(document.querySelector(selector));
+            return JSON.stringify({
+                avatar: css('.desktop-rail [data-nav="account"] .avatar').borderRadius,
+                tools: css('.desktop-rail [data-nav="tools"]').borderRadius,
+                composer: css('.composer').borderRadius,
+                send: css('.composer-row .send-button').borderRadius,
+                shadow: css('.composer').boxShadow,
+            });
+        `),
+        { avatar: "50%", tools: "3px", composer: "6px", send: "3px", shadow: "none" },
+    );
     await openTools();
     await until(() => has(dial), "the session panel in Tools");
+    await checkRows();
     assert.equal(await count(), 1, "the panel tile and rail entry do not duplicate Dial");
     await settled();
     await page.click({ selector: dial });
@@ -858,6 +889,110 @@ test(
         }
     },
 );
+
+test("phone status dots stay circular with compact control corners", real, async () => {
+    await page.setViewport({ width: 390, height: 844, scale: 1, mobile: true });
+
+    try {
+        await visit(`${base}/s/${session}`);
+        await until(() => has(".composer-row .places-button"), "the phone Places button");
+        assert.deepEqual(
+            await inPage(`
+                const host = document.querySelector('.composer-row .places-button');
+                return JSON.stringify(['pulse', 'browser-dot'].map(name => {
+                    const dot = host.appendChild(document.createElement('span'));
+                    dot.className = name;
+                    const { width, height, borderRadius } = getComputedStyle(dot);
+                    dot.remove();
+                    return [width, height, borderRadius];
+                }));
+            `),
+            [
+                ["7px", "7px", "50%"],
+                ["7px", "7px", "50%"],
+            ],
+        );
+    } finally {
+        await page.setViewport(DESKTOP);
+    }
+});
+
+test("the phone inspector resets only saved overrides, with Undo before Save", real, async () => {
+    const saved = () => app.extensionSettings(owner(app), "meter").set;
+    const focus = (selector: string) =>
+        inPage(`document.querySelector('${selector}').focus(); return 'null'`);
+    const limit = "#ext-setting-meter-limit";
+    const reset = `${limit} + .ext-setting-reset`;
+    const clear = "#ext-setting-meter-key + .ext-setting-reset";
+    const displayed = () =>
+        inPage<string>(`return JSON.stringify(document.querySelector('${limit}').value)`);
+
+    await app.setExtensionSettings(owner(app), "meter", { limit: 27, key: "test", alert: false });
+    await page.setViewport({ width: 390, height: 844, scale: 1, mobile: true });
+
+    try {
+        await visit(`${base}/s/${session}`);
+        await meterReady();
+        await inPage(`(await import('/store.js')).openSheet({type:'extensions'}); return 'null'`);
+        const meter = '.library-row[data-file="meter.ts"]';
+
+        await until(() => has(meter), "the installed drop-in");
+        await settled();
+        await page.click({ selector: meter });
+        await until(() => has(reset), "the saved Limit override");
+        await settled();
+        assert.deepEqual(
+            await inPage(`
+                const form = document.querySelector('.ext-settings');
+                const buttons = [...form.querySelectorAll('.ext-setting-reset')];
+                return JSON.stringify({
+                    labels: buttons.map(b => b.getAttribute('aria-label')),
+                    quiet: buttons.every(b => b.title === b.getAttribute('aria-label') &&
+                        b.querySelector('svg') && !b.textContent.trim() &&
+                        getComputedStyle(b).borderWidth === '0px' &&
+                        b.offsetWidth >= 40 && b.offsetHeight >= 40),
+                    fits: [...form.querySelectorAll('input, button')].every(control => {
+                        const rect = control.getBoundingClientRect();
+                        const bounds = form.getBoundingClientRect();
+                        return rect.left >= bounds.left && rect.right <= bounds.right &&
+                            rect.left >= 0 && rect.right <= innerWidth;
+                    }),
+                    switchRadius: getComputedStyle(form.querySelector('.switch')).borderRadius,
+                });
+            `),
+            {
+                labels: [
+                    "Reset Limit to default on save",
+                    "Clear Meter key on save",
+                    "Reset Alert to default on save",
+                ],
+                quiet: true,
+                fits: true,
+                switchRadius: "999px",
+            },
+        );
+        await focus(reset);
+        await page.press("Enter");
+        await until(async () => (await displayed()) === "10", "the default value");
+        assert.equal(await text(reset), "Undo");
+        await page.press("Space");
+        await until(async () => (await displayed()) === "27", "the saved number");
+        await focus(clear);
+        await page.press("Enter");
+        await until(() => has('input[placeholder="Clears on save"]'), "the pending secret reset");
+        assert.deepEqual(saved(), ["limit", "key", "alert"]);
+        await page.press("Space");
+        await until(() => has('input[placeholder="Set: type to replace"]'), "the secret is kept");
+        await page.press("Enter");
+        await focus(".ext-settings .ext-step-actions button");
+        await page.press("Enter");
+        await until(async () => !(await has(clear)), "the secret override is gone");
+        assert.deepEqual(saved(), ["limit", "alert"]);
+        assert.equal(await displayed(), "27");
+    } finally {
+        await page.setViewport(DESKTOP);
+    }
+});
 
 test("Lancet Guard stays on until its inline confirmation is accepted", real, async () => {
     await app.setExtensionEnabled(owner(app), "guard.ts", true);
