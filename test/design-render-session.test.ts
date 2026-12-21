@@ -2552,3 +2552,1055 @@ test(
         }
     },
 );
+
+test(
+    "goto runtime preservation: failed cross-page and same-page goto keep live JS state, click counter, input value/focus, overrides, and pins without reload",
+    { skip: findBrowser() === undefined, timeout: 120_000 },
+    async () => {
+        const runtimePage = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Runtime Preservation</title>
+<style>
+:root { --accent: #3b6cf6; }
+body { margin: 0; padding: 24px; font: 16px/1.4 system-ui, sans-serif; background: #fff; color: #111; }
+button { width: 180px; height: 40px; margin: 6px 0; border: 0; border-radius: 6px; background: var(--accent); color: #fff; }
+input { display: block; width: 240px; height: 36px; margin: 6px 0; padding: 6px 10px; border: 1px solid #889; }
+.spacer { height: 600px; }
+</style></head><body>
+<h1 id="rt-title" data-pid="rt-title">Runtime Title</h1>
+<div id="rt-clicks" data-pid="rt-clicks">Clicks: 0</div>
+<div id="rt-token" data-pid="rt-token">Token: init</div>
+<div id="rt-typed" data-pid="rt-typed">Typed: </div>
+<div id="rt-focus" data-pid="rt-focus">Focus: none</div>
+<button id="rt-inc" data-pid="rt-inc">Increment</button>
+<input id="rt-input" type="text" data-pid="rt-input" placeholder="Type here">
+<div class="spacer"></div>
+<div id="rt-bottom" data-pid="rt-bottom">Bottom</div>
+<script>
+const liveToken = "tok-" + Math.random().toString(36).slice(2, 10);
+window.__rtState = { clicks: 0, token: liveToken };
+document.getElementById("rt-token").textContent = "Token: " + liveToken;
+document.getElementById("rt-inc").addEventListener("click", () => {
+    window.__rtState.clicks += 1;
+    document.getElementById("rt-clicks").textContent = "Clicks: " + window.__rtState.clicks;
+    document.getElementById("rt-token").textContent = "Token: " + window.__rtState.token;
+});
+const input = document.getElementById("rt-input");
+input.addEventListener("focus", () => {
+    document.getElementById("rt-focus").textContent = "Focus: rt-input";
+});
+input.addEventListener("blur", () => {
+    document.getElementById("rt-focus").textContent = "Focus: none";
+});
+input.addEventListener("input", () => {
+    document.getElementById("rt-typed").textContent = "Typed: " + input.value;
+});
+</script>
+</body></html>`;
+
+        const dynamicOtherPage = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Dynamic Other</title></head><body>
+<main id="mount"></main>
+<script>
+const h1 = document.createElement("h1");
+h1.id = "js-rendered";
+h1.setAttribute("data-pid", "js-rendered");
+h1.textContent = "Rendered By JS";
+document.getElementById("mount").append(h1);
+</script>
+</body></html>`;
+
+        await publishBundle("runtime-goto", "Runtime Goto", runtimePage, {
+            "other.html": { type: "text/html", content: dynamicOtherPage },
+        });
+
+        const sessionsPath = `c/${session}/render/sessions`;
+        const created = await call("owner", sessionsPath, {
+            id: "runtime-goto",
+            viewport: { width: 640, height: 480 },
+        });
+
+        assert.equal(created.status, 200);
+        const sid = created.data!.sessionId as string;
+
+        try {
+            // Apply tweak, text override, highlight pin, and scroll first.
+            assert.equal(
+                (
+                    await call("owner", `${sessionsPath}/${sid}/commands`, {
+                        type: "tweak-set",
+                        values: { "--accent": "#cc2266" },
+                    })
+                ).status,
+                200,
+            );
+            assert.equal(
+                (
+                    await call("owner", `${sessionsPath}/${sid}/commands`, {
+                        type: "edit-text",
+                        selector: '[data-pid="rt-title"]',
+                        pid: "rt-title",
+                        text: "Live Override Title",
+                    })
+                ).status,
+                200,
+            );
+            assert.equal(
+                (
+                    await call("owner", `${sessionsPath}/${sid}/commands`, {
+                        type: "highlight",
+                        targets: [{ pid: "rt-clicks", label: "C1" }],
+                    })
+                ).status,
+                200,
+            );
+
+            // Mutate live JS runtime state via server CDP input: 2 clicks + focus & type into <input>.
+            const incBtn = created.data!.geometry.find((g: any) => g.pid === "rt-inc");
+            const inputBox = created.data!.geometry.find((g: any) => g.pid === "rt-input");
+
+            assert.ok(incBtn && inputBox);
+            assert.equal(
+                (
+                    await call("owner", `${sessionsPath}/${sid}/commands`, {
+                        type: "input",
+                        events: [
+                            {
+                                kind: "click",
+                                x: incBtn.rect.x + incBtn.rect.width / 2,
+                                y: incBtn.rect.y + incBtn.rect.height / 2,
+                            },
+                            {
+                                kind: "click",
+                                x: incBtn.rect.x + incBtn.rect.width / 2,
+                                y: incBtn.rect.y + incBtn.rect.height / 2,
+                            },
+                            {
+                                kind: "click",
+                                x: inputBox.rect.x + inputBox.rect.width / 2,
+                                y: inputBox.rect.y + inputBox.rect.height / 2,
+                            },
+                            { kind: "insertText", text: "hello" },
+                        ],
+                    })
+                ).status,
+                200,
+            );
+            assert.equal(
+                (
+                    await call("owner", `${sessionsPath}/${sid}/commands`, {
+                        type: "goto",
+                        scroll: { x: 0, y: 40 },
+                    })
+                ).status,
+                200,
+            );
+
+            const before = await call("owner", `${sessionsPath}/${sid}/frame`);
+
+            assert.equal(before.status, 200);
+            const tokenBefore = before.data!.textBlocks.find(
+                (b: any) => b.pid === "rt-token",
+            )?.text;
+
+            assert.ok(
+                typeof tokenBefore === "string" && tokenBefore.startsWith("Token: tok-"),
+                `expected live JS token, got ${String(tokenBefore)}`,
+            );
+            assert.equal(
+                before.data!.textBlocks.find((b: any) => b.pid === "rt-clicks")?.text,
+                "Clicks: 2",
+            );
+            assert.equal(
+                before.data!.textBlocks.find((b: any) => b.pid === "rt-typed")?.text,
+                "Typed: hello",
+            );
+            assert.equal(
+                before.data!.textBlocks.find((b: any) => b.pid === "rt-focus")?.text,
+                "Focus: rt-input",
+            );
+
+            // Failed cross-page goto (missing selector) -> 404, live document NEVER reloaded!
+            const badCross = await call("owner", `${sessionsPath}/${sid}/commands`, {
+                type: "goto",
+                page: "other.html",
+                selector: "#missing",
+            });
+
+            assert.equal(badCross.status, 404);
+
+            // Failed same-page goto (missing selector + scroll) -> 404, live document untouched!
+            const badSame = await call("owner", `${sessionsPath}/${sid}/commands`, {
+                type: "goto",
+                selector: "#still-missing",
+                scroll: { x: 0, y: 0 },
+            });
+
+            assert.equal(badSame.status, 404);
+
+            // Verify cached session metadata/frame/scroll/overrides/pins are completely unchanged.
+            const afterFail = await call("owner", `${sessionsPath}/${sid}/frame`);
+
+            assert.equal(afterFail.status, 200);
+            assert.equal(afterFail.data!.seq, before.data!.seq);
+            assert.equal(afterFail.data!.revision, before.data!.revision);
+            assert.equal(afterFail.data!.renderKey, before.data!.renderKey);
+            assert.equal(afterFail.data!.frame.data, before.data!.frame.data);
+            assert.deepEqual(afterFail.data!.scroll, before.data!.scroll);
+            assert.deepEqual(afterFail.data!.tweaks, before.data!.tweaks);
+            assert.deepEqual(afterFail.data!.state, before.data!.state);
+
+            // Prove live runtime state actually survived on the SAME document (not cached metadata):
+            // 1) insertText WITHOUT re-focusing appends to existing "hello" -> focus & value survived!
+            const continueTyping = await call("owner", `${sessionsPath}/${sid}/commands`, {
+                type: "input",
+                events: [{ kind: "insertText", text: " world" }],
+            });
+
+            assert.equal(continueTyping.status, 200);
+
+            const afterTyping = await call("owner", `${sessionsPath}/${sid}/frame`);
+
+            assert.equal(
+                afterTyping.data!.textBlocks.find((b: any) => b.pid === "rt-typed")?.text,
+                "Typed: hello world",
+                "input value and active focus must survive failed cross-page & same-page goto",
+            );
+            assert.equal(
+                afterTyping.data!.textBlocks.find((b: any) => b.pid === "rt-focus")?.text,
+                "Focus: rt-input",
+            );
+
+            // 2) Click increment button -> counter continues 2 -> 3 and window.__rtState.token is identical!
+            const incNow = afterTyping.data!.geometry.find((g: any) => g.pid === "rt-inc");
+
+            assert.ok(incNow);
+            const continueClick = await call("owner", `${sessionsPath}/${sid}/commands`, {
+                type: "input",
+                events: [
+                    {
+                        kind: "click",
+                        x: incNow.rect.x + incNow.rect.width / 2 - afterTyping.data!.scroll.x,
+                        y: incNow.rect.y + incNow.rect.height / 2 - afterTyping.data!.scroll.y,
+                    },
+                ],
+            });
+
+            assert.equal(continueClick.status, 200);
+
+            const afterClick = await call("owner", `${sessionsPath}/${sid}/frame`);
+
+            assert.equal(
+                afterClick.data!.textBlocks.find((b: any) => b.pid === "rt-clicks")?.text,
+                "Clicks: 3",
+                "JS click counter must continue from prior value without page reload",
+            );
+            assert.equal(
+                afterClick.data!.textBlocks.find((b: any) => b.pid === "rt-token")?.text,
+                tokenBefore,
+                "custom JS runtime token must be identical on the same live document",
+            );
+            assert.equal(
+                afterClick.data!.textBlocks.find((b: any) => b.pid === "rt-title")?.text,
+                "Live Override Title",
+                "live DOM text override must survive failed goto",
+            );
+
+            // 3) Valid cross-page goto targeting JS-rendered DOM succeeds!
+            const goodCross = await call("owner", `${sessionsPath}/${sid}/commands`, {
+                type: "goto",
+                page: "other.html",
+                selector: "#js-rendered",
+            });
+
+            assert.equal(goodCross.status, 200);
+            assert.equal(goodCross.data!.result.page, "other.html");
+            assert.equal(goodCross.data!.result.target.text, "Rendered By JS");
+            assert.notEqual(goodCross.data!.revision, afterClick.data!.revision);
+            assert.ok(goodCross.data!.seq > afterClick.data!.seq);
+        } finally {
+            await call("owner", `${sessionsPath}/${sid}`, undefined, "DELETE").catch(() => {});
+        }
+    },
+);
+
+test(
+    "document-bound gesture: invalidated on failed/valid goto and delayed old-doc bindings; fresh input on current/destination doc accepted",
+    { skip: findBrowser() === undefined, timeout: 120_000 },
+    async () => {
+        const pageA = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Gesture A</title>
+<style>
+body { margin: 0; padding: 16px; font: 15px system-ui, sans-serif; }
+button { display: block; width: 180px; height: 38px; margin: 6px 0; }
+</style></head><body>
+<div id="log" data-pid="ga-log">init</div>
+<button id="ask-a" data-pid="ga-ask">Ask A</button>
+<button id="arm-a" data-pid="ga-arm">Arm Only</button>
+<button id="delay-a" data-pid="ga-delay">Delayed Follow-Up</button>
+<script>
+const log = [];
+const logEl = document.getElementById("log");
+window.addEventListener("message", (event) => {
+    const d = event.data;
+    if (d && d.type === "pocket-follow-up") {
+        log.push(d.ok ? "OK" : "ERR:" + d.error);
+        logEl.textContent = log.join("|");
+    }
+});
+document.getElementById("ask-a").addEventListener("click", () => {
+    parent.postMessage({ type: "pocket-follow-up", text: "legit-a" }, "*");
+});
+document.getElementById("arm-a").addEventListener("click", () => {
+    log.push("ARMED");
+    logEl.textContent = log.join("|");
+});
+document.getElementById("delay-a").addEventListener("click", () => {
+    setTimeout(() => {
+        parent.postMessage({ type: "pocket-follow-up", text: "delayed-old-a" }, "*");
+    }, 180);
+});
+addEventListener("pocket:tweak", () => {
+    parent.postMessage({ type: "pocket-follow-up", text: "stale-after-failed-goto" }, "*");
+});
+</script>
+</body></html>`;
+
+        const pageB = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Gesture B</title>
+<style>
+body { margin: 0; padding: 16px; font: 15px system-ui, sans-serif; }
+button { display: block; width: 180px; height: 38px; margin: 6px 0; }
+</style></head><body>
+<div id="log-b" data-pid="gb-log">init</div>
+<button id="ask-b" data-pid="gb-ask">Ask B</button>
+<script>
+const log = [];
+const logEl = document.getElementById("log-b");
+window.addEventListener("message", (event) => {
+    const d = event.data;
+    if (d && d.type === "pocket-follow-up") {
+        log.push(d.ok ? "OK" : "ERR:" + d.error);
+        logEl.textContent = log.join("|");
+    }
+});
+// Attempt to consume page A's gesture immediately on destination load -> MUST be rejected!
+parent.postMessage({ type: "pocket-follow-up", text: "hijack-on-b-load" }, "*");
+document.getElementById("ask-b").addEventListener("click", () => {
+    parent.postMessage({ type: "pocket-follow-up", text: "legit-b" }, "*");
+});
+</script>
+</body></html>`;
+
+        await publishBundle("gesture-nav", "Gesture Nav", pageA, {
+            "page-b.html": { type: "text/html", content: pageB },
+        });
+
+        const fakeWeb = {
+            error: (status: number, message: string) =>
+                Object.assign(new Error(message), { status }),
+        };
+        const fakeHost = {
+            fetchPublic: async () => {
+                throw new Error("blocked");
+            },
+        } as unknown as PocketHost;
+        const mgr = new RenderSessionManager(fakeWeb, fakeHost, {
+            followUpCooldownMs: 40,
+            followUpGestureWindowMs: 5_000,
+            minFrameIntervalMs: 0,
+        });
+        const makeReq = (body: Record<string, unknown> = {}, signal?: AbortSignal) =>
+            ({
+                conversation: { id: session },
+                user: { id: people.owner!.id, name: "Owner", role: "owner" },
+                body,
+                query: new URLSearchParams(),
+                params: {},
+                signal: signal ?? new AbortController().signal,
+                context: BACKGROUND_CONTEXT,
+                snapshot: app.harness.snapshot.bind(app.harness),
+                commit: (fn: any) => app.harness.commit(fn, BACKGROUND_CONTEXT),
+            }) as unknown as ConversationWebRequest;
+
+        try {
+            const created = await mgr.createSession(
+                makeReq({ id: "gesture-nav", viewport: { width: 480, height: 320 } }),
+            );
+            const sid = created.sessionId as string;
+
+            const sseSignal = new AbortController();
+            const sseResp = mgr.streamEvents(makeReq({}, sseSignal.signal), sid);
+            const reader = sseResp.body!.getReader();
+            const decoder = new TextDecoder();
+            const rawChunks: string[] = [];
+            const pump = (async () => {
+                try {
+                    for (;;) {
+                        const { done, value } = await reader.read();
+
+                        if (done) {
+                            break;
+                        }
+
+                        rawChunks.push(decoder.decode(value, { stream: true }));
+                    }
+                } catch {
+                    // Closed.
+                } finally {
+                    reader.releaseLock();
+                }
+            })();
+
+            const askA = (created.geometry as any[]).find((g) => g.pid === "ga-ask");
+            const armA = (created.geometry as any[]).find((g) => g.pid === "ga-arm");
+            const delayA = (created.geometry as any[]).find((g) => g.pid === "ga-delay");
+
+            assert.ok(askA && armA && delayA);
+
+            // (d) Ordinary same-page server input -> page handler follow-up accepted.
+            await mgr.sendCommand(
+                makeReq({
+                    type: "input",
+                    events: [
+                        {
+                            kind: "click",
+                            x: askA.rect.x + askA.rect.width / 2,
+                            y: askA.rect.y + askA.rect.height / 2,
+                        },
+                    ],
+                }),
+                sid,
+            );
+            await new Promise((r) => setTimeout(r, 60));
+
+            // (a) Arm gesture via server input on page A, attempt failed cross-page goto (404),
+            // then page A tries follow-up within the 5s window via pocket:tweak -> MUST be rejected!
+            await mgr.sendCommand(
+                makeReq({
+                    type: "input",
+                    events: [
+                        {
+                            kind: "click",
+                            x: armA.rect.x + armA.rect.width / 2,
+                            y: armA.rect.y + armA.rect.height / 2,
+                        },
+                    ],
+                }),
+                sid,
+            );
+            await assert.rejects(
+                mgr.sendCommand(
+                    makeReq({ type: "goto", page: "page-b.html", selector: "#missing" }),
+                    sid,
+                ),
+                (err: any) => err?.status === 404,
+            );
+            await mgr.sendCommand(makeReq({ type: "tweak-set", values: { "--probe": "1" } }), sid);
+            await new Promise((r) => setTimeout(r, 60));
+
+            // (c) Delayed old-page follow-up timer started before a navigation attempt -> MUST be rejected!
+            await mgr.sendCommand(
+                makeReq({
+                    type: "input",
+                    events: [
+                        {
+                            kind: "click",
+                            x: delayA.rect.x + delayA.rect.width / 2,
+                            y: delayA.rect.y + delayA.rect.height / 2,
+                        },
+                    ],
+                }),
+                sid,
+            );
+            await assert.rejects(
+                mgr.sendCommand(
+                    makeReq({ type: "goto", page: "page-b.html", selector: "#missing" }),
+                    sid,
+                ),
+                (err: any) => err?.status === 404,
+            );
+            await new Promise((r) => setTimeout(r, 260));
+
+            const pollA = mgr.pollFrame(makeReq(), sid) as Record<string, any>;
+            const logA = (pollA.textBlocks as any[]).find((b) => b.pid === "ga-log")?.text ?? "";
+
+            assert.ok(
+                logA.includes("ERR:Only after the person taps the page"),
+                `failed goto must invalidate armed gesture on page A, got log: ${logA}`,
+            );
+
+            // (b) Arm fresh gesture on page A, then valid navigation to page B:
+            // page B load follow-up within 5s window MUST be rejected, then fresh input on B accepted!
+            await mgr.sendCommand(
+                makeReq({
+                    type: "input",
+                    events: [
+                        {
+                            kind: "click",
+                            x: armA.rect.x + armA.rect.width / 2,
+                            y: armA.rect.y + armA.rect.height / 2,
+                        },
+                    ],
+                }),
+                sid,
+            );
+            await mgr.sendCommand(makeReq({ type: "goto", page: "page-b.html" }), sid);
+            await new Promise((r) => setTimeout(r, 60));
+
+            const pollB = mgr.pollFrame(makeReq(), sid) as Record<string, any>;
+            const logB = (pollB.textBlocks as any[]).find((b) => b.pid === "gb-log")?.text ?? "";
+
+            assert.ok(
+                logB.includes("ERR:Only after the person taps the page"),
+                `page B load follow-up must not reuse page A gesture, got log: ${logB}`,
+            );
+
+            const askB = (pollB.geometry as any[]).find((g) => g.pid === "gb-ask");
+
+            assert.ok(askB);
+            await mgr.sendCommand(
+                makeReq({
+                    type: "input",
+                    events: [
+                        {
+                            kind: "click",
+                            x: askB.rect.x + askB.rect.width / 2,
+                            y: askB.rect.y + askB.rect.height / 2,
+                        },
+                    ],
+                }),
+                sid,
+            );
+
+            await mgr.disposeAll();
+            await pump;
+
+            const events = parseSseStreamText(rawChunks.join(""));
+            const followUps = events.filter((e) => e.event === "follow-up");
+
+            assert.deepEqual(
+                followUps.map((e) => e.data!.text),
+                ["legit-a", "legit-b"],
+                `only fresh current-document gestures may emit follow-up; saw ${JSON.stringify(followUps.map((e) => e.data!.text))}`,
+            );
+        } finally {
+            await mgr.disposeAll();
+        }
+    },
+);
+
+test("stale queued binding message from old executionContextId cannot consume or spoof a new document's gesture", async () => {
+    const fakeWeb = {
+        error: (status: number, message: string) => Object.assign(new Error(message), { status }),
+    };
+    const fakeHost = {
+        fetchPublic: async () => {
+            throw new Error("blocked");
+        },
+    } as unknown as PocketHost;
+
+    // 1x1 valid PNG (same minimal structure accepted by pngMetadata).
+    const tinyPngBase64 = Buffer.from(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+        "base64",
+    ).toString("base64");
+
+    let currentCtx = 10;
+    let bindingCb:
+        ((name: string, payload: string, executionContextId?: number) => void) | undefined;
+    let navCb: (() => void) | undefined;
+
+    const fakePage = {
+        errors: [] as string[],
+        failedRequests: [] as string[],
+        get mainExecutionContextId() {
+            return currentCtx;
+        },
+        setBindingHandler(
+            cb: ((name: string, payload: string, executionContextId?: number) => void) | undefined,
+        ) {
+            bindingCb = cb;
+        },
+        setNavigationHandler(cb: (() => void) | undefined) {
+            navCb = cb;
+        },
+        async send() {
+            return {};
+        },
+        async load() {
+            currentCtx += 10;
+            navCb?.();
+        },
+        async applyView() {},
+        async settle() {},
+        async isDeck() {
+            return false;
+        },
+        async evaluate() {
+            return null;
+        },
+        async evaluateIsolated(expr: string) {
+            if (expr.includes("document.dispatchEvent")) {
+                return undefined;
+            }
+
+            if (expr.includes("setTimeout")) {
+                return undefined;
+            }
+
+            // Probe snapshot & overlay/goto minimal return shapes.
+            if (expr.includes("textBlocks")) {
+                return {
+                    scroll: { x: 0, y: 0 },
+                    contentSize: { width: 320, height: 240 },
+                    geometry: [],
+                    geometryTruncated: false,
+                    textBlocks: [],
+                    textBlocksTruncated: false,
+                };
+            }
+
+            return { found: true, scroll: { x: 0, y: 0 }, target: null };
+        },
+        async viewportScreenshot() {
+            return tinyPngBase64;
+        },
+    };
+
+    const mgr = new RenderSessionManager(fakeWeb, fakeHost, {
+        followUpCooldownMs: 0,
+        followUpGestureWindowMs: 5_000,
+        minFrameIntervalMs: 0,
+        openBrowser: async () =>
+            ({
+                page: fakePage,
+                browser: {},
+                close: async () => {},
+            }) as unknown as DesignBrowserHandle,
+    });
+
+    const makeReq = (body: Record<string, unknown> = {}, signal?: AbortSignal) =>
+        ({
+            conversation: { id: session },
+            user: { id: people.owner!.id, name: "Owner", role: "owner" },
+            body,
+            query: new URLSearchParams(),
+            params: {},
+            signal: signal ?? new AbortController().signal,
+            context: BACKGROUND_CONTEXT,
+            snapshot: app.harness.snapshot.bind(app.harness),
+            commit: (fn: any) => app.harness.commit(fn, BACKGROUND_CONTEXT),
+        }) as unknown as ConversationWebRequest;
+
+    try {
+        const created = await mgr.createSession(
+            makeReq({ id: "interactive", viewport: { width: 320, height: 240 } }),
+        );
+        const sid = created.sessionId as string;
+
+        const sseSignal = new AbortController();
+        const sseResp = mgr.streamEvents(makeReq({}, sseSignal.signal), sid);
+        const reader = sseResp.body!.getReader();
+        const decoder = new TextDecoder();
+        const rawChunks: string[] = [];
+        const pump = (async () => {
+            try {
+                for (;;) {
+                    const { done, value } = await reader.read();
+
+                    if (done) {
+                        break;
+                    }
+
+                    rawChunks.push(decoder.decode(value, { stream: true }));
+                }
+            } catch {
+                // Closed.
+            } finally {
+                reader.releaseLock();
+            }
+        })();
+
+        const oldCtx = currentCtx;
+
+        // Arm gesture on oldCtx, then navigate to sub.html (advances ctx and epoch).
+        await mgr.sendCommand(
+            makeReq({ type: "input", events: [{ kind: "keyPress", key: "Enter" }] }),
+            sid,
+        );
+        await mgr.sendCommand(makeReq({ type: "goto", page: "sub.html" }), sid);
+        const newCtx = currentCtx;
+
+        assert.notEqual(newCtx, oldCtx);
+
+        // Delayed old-context binding arrives after navigation -> rejected!
+        bindingCb?.(
+            SESSION_BRIDGE_BINDING,
+            JSON.stringify({ type: "pocket-follow-up", text: "stale-after-nav" }),
+            oldCtx,
+        );
+
+        // Arm a fresh gesture on newCtx, then inject a stale oldCtx binding message:
+        // stale oldCtx MUST be rejected AND MUST NOT consume newCtx's valid gesture!
+        await mgr.sendCommand(
+            makeReq({ type: "input", events: [{ kind: "keyPress", key: "Enter" }] }),
+            sid,
+        );
+        bindingCb?.(
+            SESSION_BRIDGE_BINDING,
+            JSON.stringify({ type: "pocket-follow-up", text: "stale-ctx-hijack" }),
+            oldCtx,
+        );
+        await new Promise((r) => setTimeout(r, 30));
+
+        // Now send a genuine binding message from newCtx -> still accepted!
+        bindingCb?.(
+            SESSION_BRIDGE_BINDING,
+            JSON.stringify({ type: "pocket-follow-up", text: "fresh-new-ctx" }),
+            newCtx,
+        );
+        await new Promise((r) => setTimeout(r, 30));
+
+        await mgr.disposeAll();
+        await pump;
+
+        const followUps = parseSseStreamText(rawChunks.join("")).filter(
+            (e) => e.event === "follow-up",
+        );
+
+        assert.deepEqual(
+            followUps.map((e) => e.data!.text),
+            ["fresh-new-ctx"],
+        );
+    } finally {
+        await mgr.disposeAll();
+    }
+});
+
+test("failed-start cleanup race: disposeAll awaits deferred handle.close() during initialization failure and cancelled start", async () => {
+    const fakeWeb = {
+        error: (status: number, message: string) => Object.assign(new Error(message), { status }),
+    };
+    const fakeHost = {
+        fetchPublic: async () => {
+            throw new Error("blocked");
+        },
+    } as unknown as PocketHost;
+    const makeReq = (body: Record<string, unknown>, signal?: AbortSignal) =>
+        ({
+            conversation: { id: session },
+            user: { id: people.owner!.id, name: "Owner", role: "owner" },
+            body,
+            query: new URLSearchParams(),
+            params: {},
+            signal: signal ?? new AbortController().signal,
+            context: BACKGROUND_CONTEXT,
+            snapshot: app.harness.snapshot.bind(app.harness),
+            commit: (fn: any) => app.harness.commit(fn, BACKGROUND_CONTEXT),
+        }) as unknown as ConversationWebRequest;
+
+    // Case A: initialization fails after RenderSession creation -> catch awaits session.close() -> handle.close().
+    {
+        let closeCalls = 0;
+        let closeEntered!: () => void;
+        const closeEnteredPromise = new Promise<void>((resolve) => {
+            closeEntered = resolve;
+        });
+        let releaseClose!: () => void;
+        const closeDeferred = new Promise<void>((resolve) => {
+            releaseClose = resolve;
+        });
+
+        const mgr = new RenderSessionManager(fakeWeb, fakeHost, {
+            openBrowser: async () =>
+                ({
+                    page: {
+                        setBindingHandler: () => {},
+                        setNavigationHandler: () => {},
+                        send: async () => ({}),
+                        load: async () => {
+                            throw new Error("boom during page.load");
+                        },
+                    },
+                    browser: {},
+                    close: async () => {
+                        closeCalls += 1;
+                        closeEntered();
+                        await closeDeferred;
+                    },
+                }) as unknown as DesignBrowserHandle,
+        });
+
+        const createPromise = mgr.createSession(makeReq({ id: "landing" }));
+
+        await closeEnteredPromise;
+        assert.equal(closeCalls, 1);
+        assert.equal(
+            mgr.startingCount,
+            1,
+            "starting entry must stay registered while catch awaits session.close()",
+        );
+        assert.equal(mgr.activeCount, 0);
+
+        let disposeSettled = false;
+        const disposePromise = mgr.disposeAll().then(() => {
+            disposeSettled = true;
+        });
+
+        await new Promise((r) => setTimeout(r, 30));
+        assert.equal(
+            disposeSettled,
+            false,
+            "disposeAll must NOT resolve while failed-start handle.close() is still pending",
+        );
+
+        releaseClose();
+        await disposePromise;
+        assert.equal(disposeSettled, true);
+        await assert.rejects(createPromise, (err: any) => err?.status === 503);
+        assert.equal(closeCalls, 1);
+        assert.equal(mgr.activeCount, 0);
+        assert.equal(mgr.startingCount, 0);
+    }
+
+    // Case B: start cancelled before RenderSession creation -> catch awaits handle.close() directly.
+    {
+        let closeCalls = 0;
+        let closeEntered!: () => void;
+        const closeEnteredPromise = new Promise<void>((resolve) => {
+            closeEntered = resolve;
+        });
+        let releaseClose!: () => void;
+        const closeDeferred = new Promise<void>((resolve) => {
+            releaseClose = resolve;
+        });
+        let resolveOpen!: (handle: DesignBrowserHandle) => void;
+        let openStarted!: () => void;
+        const openStartedPromise = new Promise<void>((resolve) => {
+            openStarted = resolve;
+        });
+
+        const mgr = new RenderSessionManager(fakeWeb, fakeHost, {
+            openBrowser: () => {
+                openStarted();
+
+                return new Promise<DesignBrowserHandle>((resolve) => {
+                    resolveOpen = resolve;
+                });
+            },
+        });
+
+        const callerAbort = new AbortController();
+        const createPromise = mgr.createSession(makeReq({ id: "landing" }, callerAbort.signal));
+
+        await openStartedPromise;
+        callerAbort.abort(new Error("caller cancelled"));
+        resolveOpen({
+            page: { setBindingHandler: () => {} },
+            browser: {},
+            close: async () => {
+                closeCalls += 1;
+                closeEntered();
+                await closeDeferred;
+            },
+        } as unknown as DesignBrowserHandle);
+
+        await closeEnteredPromise;
+        assert.equal(closeCalls, 1);
+        assert.equal(
+            mgr.startingCount,
+            1,
+            "starting entry must stay registered while catch awaits handle.close()",
+        );
+
+        let disposeSettled = false;
+        const disposePromise = mgr.disposeAll().then(() => {
+            disposeSettled = true;
+        });
+
+        await new Promise((r) => setTimeout(r, 30));
+        assert.equal(
+            disposeSettled,
+            false,
+            "disposeAll must NOT resolve while cancelled-start handle.close() is still pending",
+        );
+
+        releaseClose();
+        await disposePromise;
+        assert.equal(disposeSettled, true);
+        await assert.rejects(createPromise, (err: any) => err?.status === 503);
+        assert.equal(closeCalls, 1);
+        assert.equal(mgr.activeCount, 0);
+        assert.equal(mgr.startingCount, 0);
+    }
+});
+
+test(
+    "boot bridge drain settles >4 chained initial pocket-state-get requests before frame 0 (seq 0) and stays bounded on runaway chains",
+    { skip: findBrowser() === undefined, timeout: 120_000 },
+    async () => {
+        const chainedPage = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Chained Boot</title>
+<style>
+body { margin: 0; padding: 24px; font: 16px system-ui, sans-serif; background: #fff; color: #111; }
+.badge { display: inline-block; padding: 6px 12px; background: #2563eb; color: #fff; }
+</style></head><body>
+<h1 id="chain-status" data-pid="chain-status">Step: 0</h1>
+<div id="mount"></div>
+<script>
+let step = 0;
+const total = 7;
+const statusEl = document.getElementById("chain-status");
+window.addEventListener("message", (event) => {
+    const d = event.data;
+    if (!d || d.type !== "pocket-state" || !d.ok) return;
+    step += 1;
+    const base = d.state && d.state.base ? d.state.base : "none";
+    statusEl.textContent = "Step: " + step + "/" + total + " (" + base + ")";
+    if (step < total) {
+        // Mix synchronous, microtask, and macrotask(0) chaining past 4 rounds!
+        if (step % 3 === 1) {
+            Promise.resolve().then(() => {
+                parent.postMessage({ type: "pocket-state-get", requestId: "chain-" + step, schema: "v1" }, "*");
+            });
+        } else if (step % 3 === 2) {
+            setTimeout(() => {
+                parent.postMessage({ type: "pocket-state-get", requestId: "chain-" + step, schema: "v1" }, "*");
+            }, 0);
+        } else {
+            parent.postMessage({ type: "pocket-state-get", requestId: "chain-" + step, schema: "v1" }, "*");
+        }
+    } else {
+        const done = document.createElement("div");
+        done.id = "chain-final";
+        done.className = "badge";
+        done.setAttribute("data-pid", "chain-final");
+        done.textContent = "Finalized Step 7";
+        document.getElementById("mount").append(done);
+    }
+});
+parent.postMessage({ type: "pocket-state-get", requestId: "chain-0", schema: "v1" }, "*");
+</script>
+</body></html>`;
+
+        const runawayPage = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Runaway Boot</title></head><body>
+<h1 id="run-status" data-pid="run-status">Loops: 0</h1>
+<script>
+let n = 0;
+window.addEventListener("message", (event) => {
+    const d = event.data;
+    if (!d || d.type !== "pocket-state") return;
+    n += 1;
+    document.getElementById("run-status").textContent = "Loops: " + n;
+    parent.postMessage({ type: "pocket-state-get", requestId: "loop-" + n, schema: "v1" }, "*");
+});
+parent.postMessage({ type: "pocket-state-get", requestId: "loop-0", schema: "v1" }, "*");
+</script>
+</body></html>`;
+
+        await publishDesign(app, session, {
+            id: "chained-boot",
+            title: "Chained Boot",
+            content: chainedPage,
+        });
+        await publishDesign(app, session, {
+            id: "runaway-boot",
+            title: "Runaway Boot",
+            content: runawayPage,
+        });
+
+        const saved = await callCoreApi("owner", `c/${session}/artifact-state/chained-boot`, {
+            schema: "v1",
+            state: { base: "ready" },
+        });
+
+        assert.equal(saved.status, 200);
+
+        const sessionsPath = `c/${session}/render/sessions`;
+        const created = await call("owner", sessionsPath, {
+            id: "chained-boot",
+            viewport: { width: 640, height: 480 },
+        });
+
+        assert.equal(created.status, 200);
+        const sid = created.data!.sessionId as string;
+
+        try {
+            // Must keep seq === 0 and base revision while reflecting ALL 7 chained replies before frame 0!
+            assert.equal(created.data!.seq, 0);
+            assert.equal((created.data!.revision as string).includes(":r"), false);
+            assert.equal(
+                created.data!.textBlocks.find((b: any) => b.pid === "chain-status")?.text,
+                "Step: 7/7 (ready)",
+                "initial textBlocks must reflect final chained DOM state past 4 rounds",
+            );
+            assert.equal(
+                created.data!.textBlocks.find((b: any) => b.pid === "chain-final")?.text,
+                "Finalized Step 7",
+            );
+            assert.ok(
+                created.data!.geometry.some((g: any) => g.pid === "chain-final"),
+                "initial geometry must include DOM element created on final chained reply",
+            );
+
+            // Poll ?since=0 -> 204, and SSE ?since=0 replays zero boot control events.
+            const poll204 = await call("owner", `${sessionsPath}/${sid}/frame?since=0`);
+
+            assert.equal(poll204.status, 204);
+
+            const sseAbort = new AbortController();
+            const sse = openSse("owner", `${sessionsPath}/${sid}/events?since=0`, sseAbort.signal);
+
+            await sse.ready;
+            await new Promise((r) => setTimeout(r, 100));
+            assert.equal(sse.events.length, 0);
+            sseAbort.abort();
+        } finally {
+            await call("owner", `${sessionsPath}/${sid}`, undefined, "DELETE").catch(() => {});
+        }
+
+        // Bounded settlement: runaway infinite bridge chain must not hang createSession.
+        const fakeWeb = {
+            error: (status: number, message: string) =>
+                Object.assign(new Error(message), { status }),
+        };
+        const fakeHost = {
+            fetchPublic: async () => {
+                throw new Error("blocked");
+            },
+        } as unknown as PocketHost;
+        const mgr = new RenderSessionManager(fakeWeb, fakeHost, {
+            bridgeDrainMaxRounds: 10,
+            bridgeDrainTimeoutMs: 400,
+        });
+        const makeReq = (body: Record<string, unknown>) =>
+            ({
+                conversation: { id: session },
+                user: { id: people.owner!.id, name: "Owner", role: "owner" },
+                body,
+                query: new URLSearchParams(),
+                params: {},
+                signal: new AbortController().signal,
+                context: BACKGROUND_CONTEXT,
+                snapshot: app.harness.snapshot.bind(app.harness),
+                commit: (fn: any) => app.harness.commit(fn, BACKGROUND_CONTEXT),
+            }) as unknown as ConversationWebRequest;
+
+        try {
+            const startedAt = Date.now();
+            const bounded = await mgr.createSession(
+                makeReq({ id: "runaway-boot", viewport: { width: 480, height: 320 } }),
+            );
+            const elapsed = Date.now() - startedAt;
+
+            assert.equal(bounded.seq, 0);
+            assert.ok(
+                elapsed < 10_000,
+                `runaway boot bridge chain must remain bounded without hanging (took ${elapsed}ms)`,
+            );
+        } finally {
+            await mgr.disposeAll();
+        }
+    },
+);

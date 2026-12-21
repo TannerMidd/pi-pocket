@@ -29,6 +29,7 @@ import {
 } from "../../design/probe.ts";
 import {
     type DesignBrowserHandle,
+    type DesignPage,
     type DesignViewport,
     openDesignBrowser,
     type TweakValues,
@@ -81,6 +82,8 @@ export interface RenderSessionOptions {
     maxReplayEvents?: number;
     followUpCooldownMs?: number;
     followUpGestureWindowMs?: number;
+    bridgeDrainMaxRounds?: number;
+    bridgeDrainTimeoutMs?: number;
     openBrowser?: typeof openDesignBrowser;
 }
 
@@ -230,6 +233,8 @@ const DEFAULT_OPTIONS: ResolvedSessionOptions = {
     maxReplayEvents: 128,
     followUpCooldownMs: 2_000,
     followUpGestureWindowMs: 5_000,
+    bridgeDrainMaxRounds: 64,
+    bridgeDrainTimeoutMs: 2_000,
     openBrowser: openDesignBrowser,
 };
 
@@ -644,6 +649,86 @@ function formatSseEvent(event: SessionEvent): string {
     return `id: ${event.seq}\nevent: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`;
 }
 
+async function raceTimeout(promise: Promise<unknown>, ms: number): Promise<void> {
+    if (ms <= 0) {
+        return;
+    }
+
+    let timer: NodeJS.Timeout | undefined;
+
+    try {
+        await Promise.race([
+            promise,
+            new Promise<void>((resolve) => {
+                timer = setTimeout(resolve, ms);
+                timer.unref();
+            }),
+        ]);
+    } finally {
+        if (timer !== undefined) {
+            clearTimeout(timer);
+        }
+    }
+}
+
+async function drainPageBridge(
+    page: DesignPage,
+    inFlight: ReadonlySet<Promise<void>>,
+    maxRounds: number,
+    timeoutMs: number,
+    isClosed: () => boolean,
+): Promise<void> {
+    const deadline = Date.now() + Math.max(0, timeoutMs);
+    let quietChecks = 0;
+
+    for (let round = 0; round < maxRounds; round += 1) {
+        if (isClosed()) {
+            return;
+        }
+
+        if (inFlight.size > 0) {
+            quietChecks = 0;
+            const remaining = deadline - Date.now();
+
+            if (remaining <= 0) {
+                return;
+            }
+
+            await raceTimeout(Promise.allSettled([...inFlight]), remaining);
+            continue;
+        }
+
+        const remaining = deadline - Date.now();
+
+        if (remaining <= 0) {
+            return;
+        }
+
+        quietChecks += 1;
+
+        if (quietChecks === 1 && typeof page.evaluateIsolated === "function") {
+            // Round-trip through the browser macrotask queue so chained Promise/setTimeout(0)
+            // bridge replies have a chance to enqueue the next Runtime.bindingCalled event.
+            await raceTimeout(
+                page
+                    .evaluateIsolated("new Promise((resolve) => setTimeout(resolve, 0))")
+                    .catch(() => {}),
+                remaining,
+            );
+        } else {
+            await new Promise<void>((resolve) => {
+                const timer = setTimeout(resolve, 0);
+
+                timer.unref();
+            });
+        }
+
+        if (inFlight.size === 0 && quietChecks >= 2) {
+            return;
+        }
+    }
+}
+
 export class RenderSession {
     readonly sessionId: string;
     readonly conversationId: ConversationId;
@@ -662,7 +747,11 @@ export class RenderSession {
     readonly #target: ResolvedArtifactTarget;
     readonly #handle: DesignBrowserHandle;
     readonly #controller: AbortController;
-    readonly #onClosed: (session: RenderSession, reason: SessionCloseReason) => void;
+    readonly #onClosed: (
+        session: RenderSession,
+        reason: SessionCloseReason,
+        closePromise: Promise<void>,
+    ) => void;
 
     #pageName: string | null;
     #mode: string | null;
@@ -698,7 +787,12 @@ export class RenderSession {
     #bridgeReplyEvent = "";
     #booting = true;
     #suppressBridgeEvents = false;
-    #trustedGestureAt = -Infinity;
+    #documentEpoch = 0;
+    #trustedGesture: {
+        at: number;
+        epoch: number;
+        executionContextId: number | null;
+    } | null = null;
     #activeRequest: ActiveRequestPersistence | null = null;
     #cachedArtifactState: { value: JsonValue; schema?: string; at: number } | null = null;
     #lastFollowUpAt = 0;
@@ -733,7 +827,11 @@ export class RenderSession {
         target: ResolvedArtifactTarget;
         handle: DesignBrowserHandle;
         controller: AbortController;
-        onClosed: (session: RenderSession, reason: SessionCloseReason) => void;
+        onClosed: (
+            session: RenderSession,
+            reason: SessionCloseReason,
+            closePromise: Promise<void>,
+        ) => void;
     }) {
         this.sessionId = params.sessionId;
         this.conversationId = params.conversationId;
@@ -761,10 +859,13 @@ export class RenderSession {
         this.#revision = this.#baseRevision;
         this.#renderKey = this.#computeCurrentRenderKey();
 
-        this.#handle.page.setBindingHandler((name, payload) => {
+        this.#handle.page.setBindingHandler((name, payload, executionContextId) => {
             if (name === SESSION_BRIDGE_BINDING) {
-                this.#handlePageBridgeMessage(payload);
+                this.#handlePageBridgeMessage(payload, executionContextId);
             }
+        });
+        this.#handle.page.setNavigationHandler?.(() => {
+            this.#advanceDocumentEpoch();
         });
     }
 
@@ -887,15 +988,53 @@ export class RenderSession {
         }
     }
 
-    async #drainBridge(): Promise<void> {
-        // Give pending microtasks and page message callbacks a brief chance to enqueue bridge bindings.
-        for (let round = 0; round < 4; round += 1) {
-            if (this.#bridgeInFlight.size === 0) {
-                break;
-            }
+    #advanceDocumentEpoch(): void {
+        this.#documentEpoch += 1;
+        this.#trustedGesture = null;
+    }
 
-            await Promise.allSettled([...this.#bridgeInFlight]);
+    #armTrustedGesture(): void {
+        const currentContextId =
+            typeof this.#handle.page.mainExecutionContextId === "number"
+                ? this.#handle.page.mainExecutionContextId
+                : null;
+
+        this.#trustedGesture = {
+            at: Date.now(),
+            epoch: this.#documentEpoch,
+            executionContextId: currentContextId,
+        };
+    }
+
+    #isCurrentDocument(messageEpoch: number, messageContextId?: number): boolean {
+        if (messageEpoch !== this.#documentEpoch) {
+            return false;
         }
+
+        const currentContextId =
+            typeof this.#handle.page.mainExecutionContextId === "number"
+                ? this.#handle.page.mainExecutionContextId
+                : null;
+
+        if (
+            messageContextId !== undefined &&
+            currentContextId !== null &&
+            messageContextId !== currentContextId
+        ) {
+            return false;
+        }
+
+        return true;
+    }
+
+    async #drainBridge(): Promise<void> {
+        await drainPageBridge(
+            this.#handle.page,
+            this.#bridgeInFlight,
+            this.#options.bridgeDrainMaxRounds,
+            this.#options.bridgeDrainTimeoutMs,
+            () => this.#closed,
+        );
     }
 
     async #captureFrameAndProbe(refreshProbe = true): Promise<void> {
@@ -951,6 +1090,7 @@ export class RenderSession {
         try {
             await this.#withActiveRequest(request, true, async () => {
                 this.#bridgeReplyEvent = await installSessionBridge(this.#handle.page);
+                this.#advanceDocumentEpoch();
                 await this.#handle.page.load(this.viewport, {
                     scale: this.scale,
                     page: this.#pageName ?? undefined,
@@ -995,6 +1135,9 @@ export class RenderSession {
                               this.#target.requestedMode,
                               this.#target.picked?.mode,
                           )) ?? null);
+                // Drain any chained initial bridge work and settle DOM before frame 0 and probe.
+                await this.#drainBridge();
+                await this.#handle.page.settle();
                 this.#baseRevision = this.#computeBaseRevision();
                 this.#revision = this.#baseRevision;
                 this.#renderKey = this.#computeCurrentRenderKey();
@@ -1614,6 +1757,7 @@ export class RenderSession {
         this.#suppressBridgeEvents = true;
 
         try {
+            this.#advanceDocumentEpoch();
             await this.#handle.page.load(this.viewport, {
                 scale: this.scale,
                 page: saved.pageName ?? undefined,
@@ -1649,6 +1793,199 @@ export class RenderSession {
             await this.#handle.page.settle();
         } finally {
             this.#suppressBridgeEvents = prevSuppress;
+        }
+    }
+
+    async #preflightGotoDestination(
+        request: ConversationWebRequest,
+        nextPage: string | null,
+        selector: string | undefined,
+        pid: string | undefined,
+    ): Promise<void> {
+        const openAuxiliaryPage = this.#handle.openAuxiliaryPage;
+
+        if (openAuxiliaryPage === undefined) {
+            return;
+        }
+
+        const aux = await openAuxiliaryPage(this.#controller.signal);
+        const auxBridgeInFlight = new Set<Promise<void>>();
+        let auxClosed = false;
+
+        try {
+            const auxReplyEvent = await installSessionBridge(aux.page);
+            const persistence: Pick<ActiveRequestPersistence, "snapshot" | "commit" | "context"> = {
+                snapshot: request.snapshot,
+                commit: request.commit,
+                context: request.context,
+            };
+
+            // Read-only bridge shim on the scratch target so state-driven JS DOM renders accurately
+            // during preflight without persisting writes, consuming gestures, or emitting SSE events.
+            aux.page.setBindingHandler((name, rawPayload) => {
+                if (
+                    name !== SESSION_BRIDGE_BINDING ||
+                    auxClosed ||
+                    this.#closed ||
+                    rawPayload.length > MAX_BRIDGE_PAYLOAD_CHARS
+                ) {
+                    return;
+                }
+
+                let parsed: unknown;
+
+                try {
+                    parsed = JSON.parse(rawPayload);
+                } catch {
+                    return;
+                }
+
+                if (!isPlainObject(parsed) || typeof parsed.type !== "string") {
+                    return;
+                }
+
+                const task = (async () => {
+                    if (auxClosed || this.#closed) {
+                        return;
+                    }
+
+                    if (parsed.type === "pocket-follow-up") {
+                        await deliverBridgeReply(
+                            aux.page,
+                            {
+                                type: "pocket-follow-up",
+                                ok: false,
+                                error: "Only after the person taps the page",
+                            },
+                            auxReplyEvent,
+                        );
+
+                        return;
+                    }
+
+                    if (parsed.type === "pocket-state-get" || parsed.type === "pocket-state-set") {
+                        const requestId = parsed.requestId;
+
+                        if (typeof requestId !== "string" || !REQUEST_ID.test(requestId)) {
+                            return;
+                        }
+
+                        if (parsed.type === "pocket-state-set") {
+                            await deliverBridgeReply(
+                                aux.page,
+                                {
+                                    type: "pocket-state",
+                                    requestId,
+                                    ok: false,
+                                    error: "State saves require an active interaction",
+                                },
+                                auxReplyEvent,
+                            );
+
+                            return;
+                        }
+
+                        let schema: string | undefined;
+
+                        try {
+                            schema = parseOptionalSchema(this.#web, parsed.schema);
+                        } catch (error) {
+                            await deliverBridgeReply(
+                                aux.page,
+                                {
+                                    type: "pocket-state",
+                                    requestId,
+                                    ok: false,
+                                    error:
+                                        error instanceof Error ? error.message : "Invalid schema",
+                                },
+                                auxReplyEvent,
+                            );
+
+                            return;
+                        }
+
+                        try {
+                            const saved = await this.#readArtifactState(persistence, schema);
+
+                            await deliverBridgeReply(
+                                aux.page,
+                                {
+                                    type: "pocket-state",
+                                    requestId,
+                                    ok: true,
+                                    state: saved.state,
+                                    at: saved.at,
+                                },
+                                auxReplyEvent,
+                            );
+                        } catch (error) {
+                            await deliverBridgeReply(
+                                aux.page,
+                                {
+                                    type: "pocket-state",
+                                    requestId,
+                                    ok: false,
+                                    error:
+                                        error instanceof Error
+                                            ? error.message
+                                            : "Failed to read state",
+                                },
+                                auxReplyEvent,
+                            );
+                        }
+                    }
+                })().catch(() => {});
+
+                auxBridgeInFlight.add(task);
+                void task.finally(() => auxBridgeInFlight.delete(task));
+            });
+
+            await aux.page.load(this.viewport, {
+                scale: this.scale,
+                page: nextPage ?? undefined,
+            });
+            await aux.page.applyView({
+                colorScheme: this.colorScheme,
+                theme: this.#target.picked?.theme,
+                forceTheme: this.#target.picked?.named,
+                tweaks: this.#tweaks,
+            });
+            await drainPageBridge(
+                aux.page,
+                auxBridgeInFlight,
+                this.#options.bridgeDrainMaxRounds,
+                this.#options.bridgeDrainTimeoutMs,
+                () => auxClosed || this.#closed,
+            );
+            await aux.page.settle();
+
+            if (await aux.page.isDeck()) {
+                await aux.page.slides();
+                await aux.page.showSlide(1, this.viewport);
+                await aux.page.settle();
+                await drainPageBridge(
+                    aux.page,
+                    auxBridgeInFlight,
+                    this.#options.bridgeDrainMaxRounds,
+                    this.#options.bridgeDrainTimeoutMs,
+                    () => auxClosed || this.#closed,
+                );
+                await aux.page.settle();
+            }
+
+            const checked = await gotoInPage(aux.page, {
+                ...(selector === undefined ? {} : { selector }),
+                ...(pid === undefined ? {} : { pid }),
+            });
+
+            if (!checked.found) {
+                throw this.#web.error(404, "No element matches goto target.");
+            }
+        } finally {
+            auxClosed = true;
+            aux.page.setBindingHandler(undefined);
+            await aux.close().catch(() => {});
         }
     }
 
@@ -1715,6 +2052,10 @@ export class RenderSession {
         }
 
         if (hasPage) {
+            // Invalidate any armed gesture on every navigation/reload attempt, even if validation
+            // or destination preflight rejects before touching the live page.
+            this.#advanceDocumentEpoch();
+
             if (body.page === null || body.page === "") {
                 nextPage = null;
             } else if (typeof body.page === "string" && body.page.length <= 200) {
@@ -1730,8 +2071,20 @@ export class RenderSession {
             }
         }
 
+        // Preflight cross-page selector/pid destinations in an auxiliary target before navigating
+        // the live page so 404/400 failures leave the live document and JS runtime completely intact.
+        if (
+            nextPage !== undefined &&
+            (selector !== undefined || pid !== undefined) &&
+            this.#handle.openAuxiliaryPage !== undefined
+        ) {
+            await this.#preflightGotoDestination(request, nextPage, selector, pid);
+        }
+
         const tentativeNavigation =
-            nextPage !== undefined && (selector !== undefined || pid !== undefined);
+            nextPage !== undefined &&
+            (selector !== undefined || pid !== undefined) &&
+            this.#handle.openAuxiliaryPage === undefined;
 
         return this.#withActiveRequest(request, !tentativeNavigation, async () => {
             const savedPrior =
@@ -1759,6 +2112,7 @@ export class RenderSession {
             try {
                 if (nextPage !== undefined) {
                     loadedDestination = true;
+                    this.#advanceDocumentEpoch();
                     await this.#handle.page.load(this.viewport, {
                         scale: this.scale,
                         page: nextPage ?? undefined,
@@ -2241,9 +2595,9 @@ export class RenderSession {
             } else if (event.kind === "down" || event.kind === "up") {
                 if (event.kind === "down") {
                     sawPointerDown = true;
-                    this.#trustedGestureAt = Date.now();
+                    this.#armTrustedGesture();
                 } else if (!sawPointerDown) {
-                    this.#trustedGestureAt = Date.now();
+                    this.#armTrustedGesture();
                 }
 
                 await this.#handle.page.send("Input.dispatchMouseEvent", {
@@ -2267,7 +2621,7 @@ export class RenderSession {
                 // Flush any binding calls triggered by mouseMoved before arming the trusted press gesture.
                 await this.#handle.page.evaluateIsolated("0");
                 await this.#drainBridge();
-                this.#trustedGestureAt = Date.now();
+                this.#armTrustedGesture();
                 await this.#handle.page.send("Input.dispatchMouseEvent", {
                     type: "mousePressed",
                     x: event.x,
@@ -2298,7 +2652,7 @@ export class RenderSession {
                 });
             } else if (event.kind === "keyDown" || event.kind === "keyUp") {
                 if (event.kind === "keyDown" && event.key !== "Escape") {
-                    this.#trustedGestureAt = Date.now();
+                    this.#armTrustedGesture();
                 }
 
                 await this.#handle.page.send("Input.dispatchKeyEvent", {
@@ -2323,7 +2677,7 @@ export class RenderSession {
                 });
             } else if (event.kind === "keyPress") {
                 if (event.key !== "Escape") {
-                    this.#trustedGestureAt = Date.now();
+                    this.#armTrustedGesture();
                 }
 
                 await this.#handle.page.send("Input.dispatchKeyEvent", {
@@ -2609,7 +2963,7 @@ export class RenderSession {
         return result;
     }
 
-    #handlePageBridgeMessage(rawPayload: string): void {
+    #handlePageBridgeMessage(rawPayload: string, executionContextId?: number): void {
         if (this.#closed || rawPayload.length > MAX_BRIDGE_PAYLOAD_CHARS) {
             return;
         }
@@ -2639,33 +2993,63 @@ export class RenderSession {
             return;
         }
 
-        const task = this.#processPageBridgeMessage(parsed).catch(() => {});
+        const messageEpoch = this.#documentEpoch;
+        const task = this.#processPageBridgeMessage(parsed, messageEpoch, executionContextId).catch(
+            () => {},
+        );
 
         this.#bridgeInFlight.add(task);
         void task.finally(() => this.#bridgeInFlight.delete(task));
     }
 
-    async #processPageBridgeMessage(data: Record<string, unknown>): Promise<void> {
+    async #processPageBridgeMessage(
+        data: Record<string, unknown>,
+        messageEpoch: number,
+        messageContextId?: number,
+    ): Promise<void> {
         const type = data.type;
 
         if (type === "pocket-follow-up") {
-            const reply = (fields: Record<string, unknown>) =>
-                deliverBridgeReply(
+            const reply = (fields: Record<string, unknown>) => {
+                if (!this.#isCurrentDocument(messageEpoch, messageContextId)) {
+                    return Promise.resolve();
+                }
+
+                return deliverBridgeReply(
                     this.#handle.page,
                     { type: "pocket-follow-up", ...fields },
                     this.#bridgeReplyEvent,
                 );
-            const now = Date.now();
+            };
 
-            // Never trust any page-supplied `trusted` flag: authorize strictly from server-dispatched CDP input.
-            if (now - this.#trustedGestureAt > this.#options.followUpGestureWindowMs) {
+            const now = Date.now();
+            const gesture = this.#trustedGesture;
+            const gestureFresh =
+                gesture !== null && now - gesture.at <= this.#options.followUpGestureWindowMs;
+
+            if (gesture !== null && !gestureFresh) {
+                this.#trustedGesture = null;
+            }
+
+            const gestureMatchesDocument =
+                gesture !== null &&
+                gestureFresh &&
+                this.#isCurrentDocument(messageEpoch, messageContextId) &&
+                gesture.epoch === this.#documentEpoch &&
+                (messageContextId === undefined ||
+                    gesture.executionContextId === null ||
+                    messageContextId === gesture.executionContextId);
+
+            // Never trust any page-supplied `trusted` flag: authorize strictly from server-dispatched
+            // CDP input bound to the current document epoch and execution context.
+            if (!gestureMatchesDocument) {
                 await reply({ ok: false, error: "Only after the person taps the page" });
 
                 return;
             }
 
             // Consume the server-tracked gesture so one tap/key serves at most one follow-up attempt.
-            this.#trustedGestureAt = -Infinity;
+            this.#trustedGesture = null;
 
             if (this.capabilities === "present") {
                 await reply({ ok: false, error: "View only" });
@@ -2702,14 +3086,22 @@ export class RenderSession {
         }
 
         if (type === "pocket-state-get" || type === "pocket-state-set") {
+            if (!this.#isCurrentDocument(messageEpoch, messageContextId)) {
+                return;
+            }
+
             const requestId = data.requestId;
 
             if (typeof requestId !== "string" || !REQUEST_ID.test(requestId)) {
                 return;
             }
 
-            const reply = (fields: Record<string, unknown>) =>
-                deliverBridgeReply(
+            const reply = (fields: Record<string, unknown>) => {
+                if (!this.#isCurrentDocument(messageEpoch, messageContextId)) {
+                    return Promise.resolve();
+                }
+
+                return deliverBridgeReply(
                     this.#handle.page,
                     {
                         type: "pocket-state",
@@ -2718,6 +3110,7 @@ export class RenderSession {
                     },
                     this.#bridgeReplyEvent,
                 );
+            };
 
             let schema: string | undefined;
 
@@ -2844,10 +3237,9 @@ export class RenderSession {
             sub.wake?.();
         }
 
-        this.#onClosed(this, reason);
         this.#controller.abort(new Error(`Render session closed (${reason}).`));
 
-        this.#closePromise = (async () => {
+        const closePromise = (async () => {
             try {
                 await this.#handle.close();
             } finally {
@@ -2857,7 +3249,10 @@ export class RenderSession {
             }
         })();
 
-        return this.#closePromise;
+        this.#closePromise = closePromise;
+        this.#onClosed(this, reason, closePromise);
+
+        return closePromise;
     }
 }
 
@@ -2867,6 +3262,7 @@ export class RenderSessionManager {
     readonly #options: ResolvedSessionOptions;
     readonly #sessions = new Map<string, RenderSession>();
     readonly #starting = new Map<string, PendingStart>();
+    readonly #closing = new Set<Promise<void>>();
     readonly #tombstones = new Map<string, SessionTombstone>();
     #disposed = false;
     #disposePromise: Promise<void> | null = null;
@@ -3101,9 +3497,11 @@ export class RenderSessionManager {
                 target: resolved,
                 handle,
                 controller,
-                onClosed: (closedSession, reason) => {
+                onClosed: (closedSession, reason, closePromise) => {
                     this.#sessions.delete(closedSession.sessionId);
                     this.#recordTombstone(closedSession, reason);
+                    this.#closing.add(closePromise);
+                    void closePromise.finally(() => this.#closing.delete(closePromise));
                 },
             });
 
@@ -3115,13 +3513,13 @@ export class RenderSessionManager {
             }
 
             request.signal.throwIfAborted();
-            this.#starting.delete(sessionId);
             this.#sessions.set(sessionId, session);
+            this.#starting.delete(sessionId);
 
             return initial;
         } catch (error) {
-            this.#starting.delete(sessionId);
-
+            // Keep the `#starting` entry registered until cleanup finishes in `finally` so a
+            // concurrent `disposeAll()` always awaits `handle.close()` / `session.close()`.
             if (session !== undefined) {
                 await session.close(this.#disposed ? "disposed" : "stopped").catch(() => {});
                 // Failed startup should not leave a tombstone for an uncreated session.
@@ -3212,6 +3610,7 @@ export class RenderSessionManager {
         this.#disposePromise = (async () => {
             const live = [...this.#sessions.values()];
             const pending = [...this.#starting.values()];
+            const closing = [...this.#closing];
 
             this.#sessions.clear();
 
@@ -3222,6 +3621,7 @@ export class RenderSessionManager {
             await Promise.allSettled([
                 ...live.map((session) => session.close("disposed")),
                 ...pending.map((entry) => entry.done),
+                ...closing,
             ]);
         })();
 

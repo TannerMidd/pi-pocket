@@ -306,7 +306,11 @@ export class DesignPage {
     #pending = 0;
     #networkBytes = 0;
     #slideDisplays: string[] | undefined;
-    #bindingHandler: ((name: string, payload: string) => void) | undefined;
+    #mainFrameId: string | null = null;
+    #mainExecutionContextId: number | null = null;
+    #bindingHandler:
+        ((name: string, payload: string, executionContextId?: number) => void) | undefined;
+    #navigationHandler: (() => void) | undefined;
 
     constructor(
         browser: Chromium,
@@ -323,8 +327,25 @@ export class DesignPage {
         browser.connection.listen(session, (method, params) => this.#event(method, params));
     }
 
-    setBindingHandler(handler: ((name: string, payload: string) => void) | undefined): void {
+    get mainExecutionContextId(): number | null {
+        return this.#mainExecutionContextId;
+    }
+
+    setBindingHandler(
+        handler: ((name: string, payload: string, executionContextId?: number) => void) | undefined,
+    ): void {
         this.#bindingHandler = handler;
+    }
+
+    setNavigationHandler(handler: (() => void) | undefined): void {
+        this.#navigationHandler = handler;
+    }
+
+    detach(): void {
+        this.#bindingHandler = undefined;
+        this.#navigationHandler = undefined;
+        this.#mainExecutionContextId = null;
+        this.#browser.connection.unlisten(this.#session);
     }
 
     #record(list: string[], text: string): void {
@@ -342,7 +363,37 @@ export class DesignPage {
                 typeof params.name === "string" &&
                 typeof params.payload === "string"
             ) {
-                this.#bindingHandler(params.name, params.payload);
+                const executionContextId =
+                    typeof params.executionContextId === "number"
+                        ? params.executionContextId
+                        : undefined;
+
+                this.#bindingHandler(params.name, params.payload, executionContextId);
+            }
+        } else if (method === "Runtime.executionContextCreated") {
+            const context = params.context;
+
+            if (
+                context &&
+                typeof context.id === "number" &&
+                context.auxData?.isDefault === true &&
+                (this.#mainFrameId === null || context.auxData?.frameId === this.#mainFrameId)
+            ) {
+                this.#mainExecutionContextId = context.id;
+            }
+        } else if (method === "Runtime.executionContextDestroyed") {
+            if (params.executionContextId === this.#mainExecutionContextId) {
+                this.#mainExecutionContextId = null;
+            }
+        } else if (method === "Runtime.executionContextsCleared") {
+            this.#mainExecutionContextId = null;
+        } else if (method === "Page.frameNavigated") {
+            if (params.frame && params.frame.parentId === undefined) {
+                if (typeof params.frame.id === "string") {
+                    this.#mainFrameId = params.frame.id;
+                }
+
+                this.#navigationHandler?.();
             }
         } else if (method === "Runtime.exceptionThrown") {
             const error = params.exceptionDetails;
@@ -679,8 +730,13 @@ export class DesignPage {
         });
         await this.send("DOM.enable");
         await this.send("CSS.enable");
+        await this.send("Page.enable");
+        const tree = await this.send("Page.getFrameTree");
+
+        this.#mainFrameId =
+            typeof tree?.frameTree?.frame?.id === "string" ? tree.frameTree.frame.id : null;
+
         await Promise.all([
-            this.send("Page.enable"),
             this.send("Runtime.enable"),
             this.send("Network.enable"),
             this.send("Fetch.enable", { patterns: [{ urlPattern: "*" }] }),
@@ -881,9 +937,15 @@ export class DesignPage {
     }
 }
 
+export interface DesignAuxiliaryPageHandle {
+    readonly page: DesignPage;
+    close(): Promise<void>;
+}
+
 export interface DesignBrowserHandle {
     readonly page: DesignPage;
     readonly browser: Chromium;
+    openAuxiliaryPage?: (signal?: AbortSignal) => Promise<DesignAuxiliaryPageHandle>;
     close(): Promise<void>;
 }
 
@@ -907,7 +969,9 @@ export async function openDesignBrowser(
     let profile: string | undefined;
     let folder: string | undefined;
     let server: Awaited<ReturnType<typeof serveBundle>> | undefined;
+    let mainPage: DesignPage | undefined;
     let closed = false;
+    const auxiliaryClosers = new Set<() => Promise<void>>();
 
     const killOnAbort = () => browser?.kill();
 
@@ -920,6 +984,11 @@ export async function openDesignBrowser(
 
         closed = true;
         signal.removeEventListener("abort", killOnAbort);
+        mainPage?.detach();
+
+        for (const closeAux of [...auxiliaryClosers]) {
+            await closeAux().catch(() => {});
+        }
 
         try {
             browser?.kill();
@@ -959,9 +1028,10 @@ export async function openDesignBrowser(
 
         signal.throwIfAborted();
         const context = await browser.connection.send("Target.createBrowserContext");
+        const browserContextId = String(context.browserContextId);
         const target = await browser.connection.send("Target.createTarget", {
             url: "about:blank",
-            browserContextId: context.browserContextId,
+            browserContextId,
         });
         const attached = await browser.connection.send("Target.attachToTarget", {
             targetId: target.targetId,
@@ -969,11 +1039,109 @@ export async function openDesignBrowser(
         });
         const page = new DesignPage(browser, attached.sessionId, server.url, host, signal);
 
+        mainPage = page;
         await page.init();
+
+        const liveBrowser = browser;
+        const liveServer = server;
+
+        const openAuxiliaryPage = async (
+            auxSignal?: AbortSignal,
+        ): Promise<DesignAuxiliaryPageHandle> => {
+            if (closed || liveBrowser.connection.closed) {
+                throw new Error("The design browser is closed.");
+            }
+
+            signal.throwIfAborted();
+            auxSignal?.throwIfAborted();
+
+            const auxController = new AbortController();
+
+            const abortAux = (reason?: unknown) => {
+                if (!auxController.signal.aborted) {
+                    auxController.abort(reason ?? new Error("The auxiliary design page stopped."));
+                }
+            };
+
+            const onSessionAbort = () => abortAux(signal.reason);
+            const onCallerAbort = () => abortAux(auxSignal?.reason);
+
+            signal.addEventListener("abort", onSessionAbort, { once: true });
+            auxSignal?.addEventListener("abort", onCallerAbort, { once: true });
+
+            let targetId: string | undefined;
+            let sessionId: string | undefined;
+            let auxPage: DesignPage | undefined;
+            let auxClosed = false;
+
+            const closeAux = async () => {
+                if (auxClosed) {
+                    return;
+                }
+
+                auxClosed = true;
+                auxiliaryClosers.delete(closeAux);
+                signal.removeEventListener("abort", onSessionAbort);
+                auxSignal?.removeEventListener("abort", onCallerAbort);
+                abortAux();
+                auxPage?.detach();
+
+                if (!closed && !liveBrowser.connection.closed) {
+                    if (sessionId !== undefined) {
+                        await liveBrowser.connection
+                            .send("Target.detachFromTarget", { sessionId }, undefined, 5_000)
+                            .catch(() => {});
+                    }
+
+                    if (targetId !== undefined) {
+                        await liveBrowser.connection
+                            .send("Target.closeTarget", { targetId }, undefined, 5_000)
+                            .catch(() => {});
+                    }
+                }
+            };
+
+            auxiliaryClosers.add(closeAux);
+
+            try {
+                const auxTarget = await liveBrowser.connection.send("Target.createTarget", {
+                    url: "about:blank",
+                    browserContextId,
+                });
+
+                targetId = String(auxTarget.targetId);
+                auxController.signal.throwIfAborted();
+
+                const auxAttached = await liveBrowser.connection.send("Target.attachToTarget", {
+                    targetId,
+                    flatten: true,
+                });
+
+                sessionId = String(auxAttached.sessionId);
+                auxPage = new DesignPage(
+                    liveBrowser,
+                    sessionId,
+                    liveServer.url,
+                    host,
+                    auxController.signal,
+                );
+                await auxPage.init();
+
+                return {
+                    page: auxPage,
+                    close: closeAux,
+                };
+            } catch (error) {
+                await closeAux();
+
+                throw error;
+            }
+        };
 
         return {
             page,
             browser,
+            openAuxiliaryPage,
             close: cleanup,
         };
     } catch (error) {
