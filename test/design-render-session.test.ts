@@ -1,0 +1,1479 @@
+// Interactive Design render session contract (`/api/x/design/c/:conversation/render/sessions*`):
+// session lifecycle, frame polling (204/200), SSE streaming + ?since= resume, typed commands
+// (slide, goto, highlight, inspect, pick, edit-text + expectedRevision 409 + immediate frame,
+// tweak-set, bounded CDP input, stop), Present capability enforcement, HTML Run state & follow-up
+// bridge (explicit route + in-page parent.postMessage shim + Stop->Run persistence), permissions,
+// pool/user caps + stateless snapshot separation, SSRF/cookie isolation, zero unintended writes,
+// timeouts/410 tombstones, command queue overflow (429), frame coalescing, and dispose cleanup.
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { cleanUp, newSession, openApp, owner, root, scriptedModel } from "./helpers.ts";
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { createServer, type Server } from "node:http";
+import { join } from "node:path";
+import { after, before, test } from "node:test";
+import type { ConversationId, TaskId } from "@earendil-works/pi-durable";
+import { findBrowser } from "../src/server/browser/discovery.ts";
+import {
+    ArtifactAssetDoc,
+    ArtifactBodyDoc,
+    ArtifactsDoc,
+    ChatDoc,
+    DesignCommentsDoc,
+    type ArtifactMeta,
+} from "../src/server/docs.ts";
+import { cleanTarget } from "../src/server/extensions/design.ts";
+import { RenderSessionManager } from "../src/server/extensions/design/render-sessions.ts";
+import type { ConversationWebRequest, PocketHost } from "../src/server/host.ts";
+import { createHandler } from "../src/server/http.ts";
+import { VIEWPORT_SIZES } from "../web/viewport-sizes.js";
+import { landing, publishAll, publishDesign } from "./design-fixtures.ts";
+
+let app: Awaited<ReturnType<typeof openApp>>;
+let server: Server;
+let base = "";
+let session: ConversationId;
+let other: ConversationId;
+const people: Record<string, { token: string; id: string }> = {};
+
+const INTERACTIVE_PAGE = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Interactive App</title>
+<style>
+:root { --accent: #3b6cf6; }
+* { box-sizing: border-box; }
+body { margin: 0; padding: 24px; font: 16px/1.5 system-ui, sans-serif; color: #1c1e26; background: #f6f7fb; }
+.top { display: flex; flex-direction: column; gap: 12px; }
+h1 { margin: 0; font-size: 28px; }
+.btn { width: 180px; height: 40px; border: 0; border-radius: 6px; background: var(--accent); color: #fff; font: 600 14px/1 system-ui, sans-serif; cursor: pointer; }
+input { width: 240px; height: 36px; padding: 6px 10px; font: 14px system-ui, sans-serif; border: 1px solid #889; border-radius: 6px; }
+.spacer { height: 700px; background: linear-gradient(#e7ecf7, #cfd8ee); margin: 20px 0; border-radius: 8px; }
+.footer-card { padding: 24px; background: #1e293b; color: #f8fafc; border-radius: 8px; }
+</style></head><body>
+<main class="top" data-pid="app-main">
+    <h1 data-pid="app-title">Interactive Headline</h1>
+    <p data-pid="app-copy">Original subtitle copy</p>
+    <div id="clicks" data-pid="click-count">Clicks: 0</div>
+    <button id="inc-btn" class="btn" data-pid="inc-btn">Increment</button>
+    <input id="name-input" type="text" placeholder="Type here" data-pid="name-input">
+    <div id="typed-echo" data-pid="typed-echo">Typed: </div>
+    <div class="spacer"></div>
+    <section class="footer-card" data-pid="bottom-section">
+        <h2 data-pid="bottom-heading">Bottom Section</h2>
+    </section>
+</main>
+<script>
+let count = 0;
+document.getElementById("inc-btn").addEventListener("click", () => {
+    count += 1;
+    document.getElementById("clicks").textContent = "Clicks: " + count;
+});
+document.getElementById("name-input").addEventListener("input", (event) => {
+    document.getElementById("typed-echo").textContent = "Typed: " + event.target.value;
+});
+addEventListener("pocket:tweak", (event) => {
+    if (event.detail.name === "shout") {
+        document.getElementById("app-title").style.textTransform = event.detail.value ? "uppercase" : "";
+    }
+});
+</script>
+</body></html>`;
+
+const SUB_PAGE = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Sub Page</title>
+<style>
+:root { --accent: #3b6cf6; }
+body { margin: 0; padding: 24px; font: 18px system-ui, sans-serif; background: #fff; color: #111; }
+.badge { display: inline-block; padding: 8px 14px; background: var(--accent); color: #fff; }
+</style></head><body>
+<h1 data-pid="sub-title">Bundle Sub Page</h1>
+<span class="badge" data-pid="sub-badge">Sub Badge</span>
+</body></html>`;
+
+const BRIDGE_PAGE = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Bridge Demo</title>
+<style>
+body { margin: 0; padding: 24px; font: 16px system-ui, sans-serif; background: #fff; color: #111; }
+button { display: block; width: 200px; height: 42px; margin: 10px 0; border: 0; border-radius: 6px; background: #2563eb; color: #fff; font: 600 14px system-ui, sans-serif; }
+</style></head><body>
+<h1 id="status" data-pid="bridge-status">Count: 0</h1>
+<div id="reply" data-pid="bridge-reply">Idle</div>
+<button id="save-btn" data-pid="bridge-save">Save Count</button>
+<button id="ask-btn" data-pid="bridge-ask">Ask Pi</button>
+<script>
+let count = 0;
+const statusEl = document.getElementById("status");
+const replyEl = document.getElementById("reply");
+window.addEventListener("message", (event) => {
+    const data = event.data;
+    if (!data || typeof data !== "object") return;
+    if (data.type === "pocket-state" && data.requestId === "init") {
+        if (data.ok && data.state && typeof data.state.count === "number") {
+            count = data.state.count;
+            statusEl.textContent = "Count: " + count;
+            replyEl.textContent = "Loaded";
+        }
+    } else if (data.type === "pocket-state" && data.requestId === "save-1") {
+        replyEl.textContent = data.ok ? "Saved" : "Err: " + data.error;
+    } else if (data.type === "pocket-follow-up") {
+        replyEl.textContent = data.ok ? "FollowedUp" : "FollowErr: " + data.error;
+    }
+});
+// Unsolicited follow-up on load must be blocked by the trusted-tap guard.
+parent.postMessage({ type: "pocket-follow-up", text: "Unsolicited spam" }, "*");
+parent.postMessage({ type: "pocket-state-get", requestId: "init", schema: "v1" }, "*");
+document.getElementById("save-btn").addEventListener("click", () => {
+    count += 1;
+    statusEl.textContent = "Count: " + count;
+    parent.postMessage({ type: "pocket-state-set", requestId: "save-1", schema: "v1", state: { count } }, "*");
+});
+document.getElementById("ask-btn").addEventListener("click", () => {
+    parent.postMessage({ type: "pocket-follow-up", text: "Explain count " + count, selection: { count } }, "*");
+});
+</script>
+</body></html>`;
+
+interface ParsedSseEvent {
+    id?: string;
+    event?: string;
+    data?: Record<string, any>;
+}
+
+function openSse(
+    who: string,
+    path: string,
+    signal: AbortSignal,
+): {
+    ready: Promise<Response>;
+    events: ParsedSseEvent[];
+    waitFor: (
+        predicate: (event: ParsedSseEvent) => boolean,
+        timeoutMs?: number,
+    ) => Promise<ParsedSseEvent>;
+    done: Promise<void>;
+} {
+    const events: ParsedSseEvent[] = [];
+    const waiters: Array<() => void> = [];
+
+    const notify = () => {
+        for (const fn of waiters.splice(0)) {
+            fn();
+        }
+    };
+
+    const ready = fetch(`${base}/api/x/design/${path}`, {
+        method: "GET",
+        headers: {
+            authorization: `Bearer ${people[who]!.token}`,
+            "x-pocket": "1",
+        },
+        signal,
+    });
+
+    const done = ready
+        .then(async (response) => {
+            if (response.status !== 200 || response.body === null) {
+                return;
+            }
+
+            const reader = response.body.getReader();
+            const decoder = new TextDecoder();
+            let buffer = "";
+
+            try {
+                for (;;) {
+                    const { done: finished, value } = await reader.read();
+
+                    if (finished) {
+                        break;
+                    }
+
+                    buffer += decoder.decode(value, { stream: true });
+                    let sep = buffer.indexOf("\n\n");
+
+                    while (sep !== -1) {
+                        const chunk = buffer.slice(0, sep);
+
+                        buffer = buffer.slice(sep + 2);
+                        sep = buffer.indexOf("\n\n");
+
+                        if (chunk.trim() === "" || chunk.trim().startsWith(":")) {
+                            continue;
+                        }
+
+                        const parsed: ParsedSseEvent = {};
+
+                        for (const line of chunk.split("\n")) {
+                            if (line.startsWith("id: ")) {
+                                parsed.id = line.slice(4);
+                            } else if (line.startsWith("event: ")) {
+                                parsed.event = line.slice(7);
+                            } else if (line.startsWith("data: ")) {
+                                parsed.data = JSON.parse(line.slice(6)) as Record<string, any>;
+                            }
+                        }
+
+                        if (parsed.event !== undefined || parsed.data !== undefined) {
+                            events.push(parsed);
+                            notify();
+                        }
+                    }
+                }
+            } catch {
+                // Aborted by caller.
+            } finally {
+                reader.releaseLock();
+            }
+        })
+        .catch(() => {});
+
+    const waitFor = async (
+        predicate: (event: ParsedSseEvent) => boolean,
+        timeoutMs = 10_000,
+    ): Promise<ParsedSseEvent> => {
+        const deadline = Date.now() + timeoutMs;
+
+        for (;;) {
+            const found = events.find(predicate);
+
+            if (found !== undefined) {
+                return found;
+            }
+
+            const remaining = deadline - Date.now();
+
+            if (remaining <= 0) {
+                throw new Error(
+                    `Timed out waiting for SSE event. Saw: ${JSON.stringify(events.map((e) => e.event))}`,
+                );
+            }
+
+            await new Promise<void>((resolve) => {
+                const timer = setTimeout(resolve, Math.min(remaining, 250));
+
+                timer.unref();
+                waiters.push(() => {
+                    clearTimeout(timer);
+                    resolve();
+                });
+            });
+        }
+    };
+
+    return { ready, events, waitFor, done };
+}
+
+async function call(who: string, path: string, body?: unknown, method?: string) {
+    const response = await fetch(`${base}/api/x/design/${path}`, {
+        method: method ?? (body === undefined ? "GET" : "POST"),
+        headers: {
+            authorization: `Bearer ${people[who]!.token}`,
+            "x-pocket": "1",
+            ...(body === undefined ? {} : { "content-type": "application/json" }),
+        },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+    const text = await response.text();
+    const data = text === "" ? null : (JSON.parse(text) as Record<string, any>);
+
+    return { status: response.status, data, headers: response.headers };
+}
+
+async function publishBundle(
+    id: string,
+    title: string,
+    content: string,
+    assets: Record<string, { type: string; content: string }>,
+): Promise<void> {
+    await app.harness.commit(async (tx) => {
+        const doc = await tx.doc(ArtifactsDoc, session);
+        const assetMap: Record<string, { hash: string; size: number; type: string }> = {};
+
+        for (const [name, entry] of Object.entries(assets)) {
+            const bytes = Buffer.from(entry.content, "utf8");
+            const hash = createHash("sha256").update(bytes).digest("hex");
+
+            await tx.doc(ArtifactAssetDoc, hash, { base64: bytes.toString("base64") });
+            assetMap[name] = { hash, size: bytes.length, type: entry.type };
+        }
+
+        doc.items[id] = {
+            title,
+            type: "html",
+            versions: [
+                {
+                    version: 1,
+                    taskId: 9200 as unknown as TaskId,
+                    callId: `bundle-${id}`,
+                    size: Buffer.byteLength(content),
+                    createdAt: Date.now(),
+                    assets: assetMap,
+                },
+            ],
+        } as ArtifactMeta;
+        const body = await tx.doc(ArtifactBodyDoc, session, `${id}@1`, { content });
+
+        body.content = content;
+    }, BACKGROUND_CONTEXT);
+}
+
+before(async () => {
+    app = await openApp(scriptedModel(), join(root, "data"));
+    server = createServer(
+        createHandler({ app, listen: { host: "127.0.0.1", port: 0 }, restart: () => {} }),
+    );
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    session = await newSession(app);
+    other = await newSession(app);
+
+    await publishAll(app, session);
+    await publishBundle("interactive", "Interactive App", INTERACTIVE_PAGE, {
+        "sub.html": { type: "text/html; charset=utf-8", content: SUB_PAGE },
+        "notes.txt": { type: "text/plain", content: "not html" },
+    });
+    await publishDesign(app, session, {
+        id: "bridge-demo",
+        title: "Bridge Demo",
+        content: BRIDGE_PAGE,
+    });
+    await publishDesign(app, other, {
+        id: "elsewhere",
+        title: "Elsewhere",
+        content: landing("Other session"),
+    });
+
+    for (const [name, role, sessions] of [
+        ["Gale", "guest", undefined],
+        ["Sam", "guest", undefined],
+        ["Vic", "viewer", undefined],
+        ["Sid", "guest", [String(session)]],
+    ] as const) {
+        const added = app.config.addUser(name, role, sessions ? [...sessions] : undefined);
+
+        people[name] = { token: added.token, id: added.user.id };
+    }
+
+    people.owner = { token: app.config.ownerToken, id: owner(app).id };
+});
+
+after(async () => {
+    server.closeAllConnections();
+    server.close();
+    await app.close();
+    cleanUp();
+});
+
+test("viewport presets match web/viewport-sizes.js and desktop-parity-contract.md (tablet 820x1180)", () => {
+    assert.deepEqual(VIEWPORT_SIZES, {
+        mobile: { width: 390, height: 844 },
+        tablet: { width: 820, height: 1180 },
+        desktop: { width: 1920, height: 1080 },
+    });
+
+    const contractDoc = readFileSync(
+        new URL("../docs/design/desktop-parity-contract.md", import.meta.url),
+        "utf8",
+    );
+
+    assert.ok(contractDoc.includes("820x1180"), "contract doc documents tablet 820x1180");
+    assert.ok(
+        !contractDoc.includes("768x1024"),
+        "contract doc does not list stale tablet 768x1024",
+    );
+    assert.ok(contractDoc.includes("390x844"), "contract doc documents mobile 390x844");
+    assert.ok(contractDoc.includes("1920x1080"), "contract doc documents desktop 1920x1080");
+});
+
+test("session routes enforce auth, X-Pocket header, steer access (Vic/Sid 404), and input validation", async () => {
+    const sessionsPath = `c/${session}/render/sessions`;
+    const fakeId = "0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    // Unauthenticated -> 401; missing X-Pocket -> 403.
+    const unauth = await fetch(`${base}/api/x/design/${sessionsPath}`, {
+        method: "POST",
+        headers: { "x-pocket": "1", "content-type": "application/json" },
+        body: JSON.stringify({ id: "landing" }),
+    });
+
+    assert.equal(unauth.status, 401);
+
+    const noHeader = await fetch(`${base}/api/x/design/${sessionsPath}`, {
+        method: "POST",
+        headers: {
+            authorization: `Bearer ${people.owner!.token}`,
+            "content-type": "application/json",
+        },
+        body: JSON.stringify({ id: "landing" }),
+    });
+
+    assert.equal(noHeader.status, 403);
+
+    // Viewer Vic and session-invited guest Sid get 404 on every session route.
+    for (const actor of ["Vic", "Sid"] as const) {
+        assert.equal((await call(actor, sessionsPath, { id: "landing" })).status, 404);
+        assert.equal((await call(actor, `${sessionsPath}/${fakeId}/frame`)).status, 404);
+        assert.equal((await call(actor, `${sessionsPath}/${fakeId}/events`)).status, 404);
+        assert.equal(
+            (await call(actor, `${sessionsPath}/${fakeId}/commands`, { type: "stop" })).status,
+            404,
+        );
+        assert.equal(
+            (await call(actor, `${sessionsPath}/${fakeId}/bridge`, { op: "state-get" })).status,
+            404,
+        );
+        assert.equal(
+            (await call(actor, `${sessionsPath}/${fakeId}`, undefined, "DELETE")).status,
+            404,
+        );
+    }
+
+    // Validation errors on create.
+    assert.equal(
+        (await call("owner", sessionsPath, { component: { slug: "button" } })).status,
+        400,
+    );
+    assert.equal(
+        (await call("owner", sessionsPath, { id: "landing", capabilities: "admin" })).status,
+        400,
+    );
+    assert.equal((await call("owner", sessionsPath, { id: "missing" })).status, 404);
+    assert.equal((await call("owner", sessionsPath, { id: "elsewhere" })).status, 404);
+    assert.equal((await call("owner", `${sessionsPath}/${fakeId}/frame`)).status, 404);
+    assert.equal((await call("owner", `${sessionsPath}/${fakeId}/frame?since=abc`)).status, 400);
+});
+
+test(
+    "interactive edit session: create, poll/204, SSE + since resume, inspect/pick/edit-text/revert/tweak-set/highlight/goto/input/stop, and tablet preset",
+    { skip: findBrowser() === undefined, timeout: 120_000 },
+    async () => {
+        const sessionsPath = `c/${session}/render/sessions`;
+
+        // Snapshot before session for revision/renderKey parity and zero-mutation verification.
+        const baselineSnap = await call(
+            "owner",
+            `c/${session}/render/snapshot?spec=${encodeURIComponent(
+                JSON.stringify({ id: "interactive", viewport: { width: 800, height: 600 } }),
+            )}`,
+        );
+
+        assert.equal(baselineSnap.status, 200);
+
+        // Viewer Vic can still use stateless GET snapshot for read-only Present.
+        const vicSnap = await call(
+            "Vic",
+            `c/${session}/render/snapshot?spec=${encodeURIComponent(
+                JSON.stringify({ id: "pitch", viewport: "tablet", slide: 1 }),
+            )}`,
+        );
+
+        assert.equal(vicSnap.status, 200);
+        assert.deepEqual(vicSnap.data!.viewport, { width: 820, height: 1180 });
+
+        // Create interactive session.
+        const created = await call("owner", sessionsPath, {
+            id: "interactive",
+            viewport: { width: 800, height: 600 },
+            capabilities: "edit",
+        });
+
+        assert.equal(created.status, 200);
+        const sid = created.data!.sessionId as string;
+
+        assert.match(sid, /^[0-9a-f]{48}$/);
+        assert.equal(created.data!.seq, 0);
+        assert.equal(created.data!.revision, baselineSnap.data!.revision);
+        assert.equal(created.data!.renderKey, baselineSnap.data!.renderKey);
+        assert.equal(created.data!.capabilities, "edit");
+        assert.equal(created.data!.frame.mime, "image/png");
+        assert.equal(created.data!.frame.width, 800);
+        assert.equal(created.data!.frame.height, 600);
+        assert.deepEqual(created.data!.errors, []);
+        assert.deepEqual(created.data!.failedRequests, []);
+
+        // Poll frame with since=0 -> 204; without since -> 200.
+        const pollSame = await call("owner", `${sessionsPath}/${sid}/frame?since=0`);
+
+        assert.equal(pollSame.status, 204);
+        assert.equal(pollSame.data, null);
+
+        const pollCurrent = await call("owner", `${sessionsPath}/${sid}/frame`);
+
+        assert.equal(pollCurrent.status, 200);
+        assert.equal(pollCurrent.data!.seq, 0);
+        assert.equal(pollCurrent.data!.state.inspectEnabled, false);
+
+        // Open SSE stream.
+        const sseAbort = new AbortController();
+        const sse = openSse("owner", `${sessionsPath}/${sid}/events`, sseAbort.signal);
+        const sseRes = await sse.ready;
+
+        assert.equal(sseRes.status, 200);
+        assert.match(sseRes.headers.get("content-type") ?? "", /text\/event-stream/);
+        assert.equal(sseRes.headers.get("cache-control"), "no-store");
+
+        const initialRevision = created.data!.revision as string;
+        const incBtn = created.data!.geometry.find((item: any) => item.pid === "inc-btn");
+        const inputEl = created.data!.geometry.find((item: any) => item.pid === "name-input");
+        const titleEl = created.data!.geometry.find((item: any) => item.pid === "app-title");
+
+        assert.ok(incBtn && inputEl && titleEl, "expected key interactive elements");
+
+        // 1. inspect + hoverPoint (must NOT trigger button click handler).
+        const inspectRes = await call("owner", `${sessionsPath}/${sid}/commands`, {
+            type: "inspect",
+            enabled: true,
+            hoverPoint: {
+                x: incBtn.rect.x + incBtn.rect.width / 2,
+                y: incBtn.rect.y + incBtn.rect.height / 2,
+            },
+        });
+
+        assert.equal(inspectRes.status, 200);
+        assert.equal(inspectRes.data!.result.hovered.pid, "inc-btn");
+        assert.ok(inspectRes.data!.seq > 0);
+        assert.notEqual(inspectRes.data!.revision, initialRevision);
+        await sse.waitFor((e) => e.event === "inspect");
+
+        // 2. pick on Increment button (must NOT trigger click handler, target compatible with cleanTarget).
+        const pickRes = await call("owner", `${sessionsPath}/${sid}/commands`, {
+            type: "pick",
+            point: {
+                x: incBtn.rect.x + incBtn.rect.width / 2,
+                y: incBtn.rect.y + incBtn.rect.height / 2,
+            },
+        });
+
+        assert.equal(pickRes.status, 200);
+        assert.equal(pickRes.data!.result.target.pid, "inc-btn");
+        assert.equal(pickRes.data!.result.textBlock.pid, "inc-btn");
+        const fakeWeb = {
+            error: (status: number, message: string) =>
+                Object.assign(new Error(message), { status }),
+        };
+
+        assert.doesNotThrow(() => cleanTarget(fakeWeb, pickRes.data!.result.target));
+        const pickedEvt = await sse.waitFor((e) => e.event === "picked");
+
+        assert.equal(pickedEvt.data!.target.pid, "inc-btn");
+
+        // Confirm pick did NOT fire the button's click handler.
+        const pollAfterPick = await call("owner", `${sessionsPath}/${sid}/frame`);
+        const clickCountAfterPick = pollAfterPick.data!.textBlocks.find(
+            (b: any) => b.pid === "click-count",
+        );
+
+        assert.equal(clickCountAfterPick.text, "Clicks: 0");
+
+        // 3. edit-text: stale expectedRevision -> 409 without mutating anything!
+        const staleEdit = await call("owner", `${sessionsPath}/${sid}/commands`, {
+            type: "edit-text",
+            expectedRevision: initialRevision,
+            selector: titleEl.selector,
+            text: "Should Not Apply",
+        });
+
+        assert.equal(staleEdit.status, 409);
+
+        // Verify non-editable element rejected with 400.
+        const badEdit = await call("owner", `${sessionsPath}/${sid}/commands`, {
+            type: "edit-text",
+            selector: inputEl.selector,
+            text: "Nope",
+        });
+
+        assert.equal(badEdit.status, 400);
+
+        // Toggle edit-text hints on.
+        const hintsRes = await call("owner", `${sessionsPath}/${sid}/commands`, {
+            type: "edit-text",
+            enabled: true,
+        });
+
+        assert.equal(hintsRes.status, 200);
+        assert.equal(hintsRes.data!.result.enabled, true);
+        assert.ok(hintsRes.data!.result.count > 0);
+
+        // Valid edit-text with matching expectedRevision & optional pid omitted:
+        // must set plain text safely (no HTML injection), return NEW frame & seq directly, emit text-edited.
+        const revBeforeEdit = hintsRes.data!.revision as string;
+        const seqBeforeEdit = hintsRes.data!.seq as number;
+        const editRes = await call("owner", `${sessionsPath}/${sid}/commands`, {
+            type: "edit-text",
+            expectedRevision: revBeforeEdit,
+            selector: titleEl.selector,
+            text: "<b>Updated Plain Headline</b>",
+        });
+
+        assert.equal(editRes.status, 200);
+        assert.equal(editRes.data!.ok, true);
+        assert.ok(editRes.data!.seq > seqBeforeEdit);
+        assert.notEqual(editRes.data!.revision, revBeforeEdit);
+        assert.equal(editRes.data!.result.before, "Interactive Headline");
+        assert.equal(editRes.data!.result.after, "<b>Updated Plain Headline</b>");
+        assert.equal(editRes.data!.result.target.pid, "app-title");
+        assert.ok(
+            !editRes.data!.result.target.html.includes("<b>Updated"),
+            "edit-text must not inject raw HTML tags",
+        );
+        assert.equal(editRes.data!.frame.mime, "image/png");
+        assert.notEqual(editRes.data!.frame.data, hintsRes.data!.frame.data);
+
+        const editedEvt = await sse.waitFor((e) => e.event === "text-edited");
+
+        assert.equal(editedEvt.data!.before, "Interactive Headline");
+        assert.equal(editedEvt.data!.after, "<b>Updated Plain Headline</b>");
+
+        // Revert the text edit preview.
+        const revertRes = await call("owner", `${sessionsPath}/${sid}/commands`, {
+            type: "edit-text",
+            revert: true,
+            selector: titleEl.selector,
+        });
+
+        assert.equal(revertRes.status, 200);
+        assert.equal(revertRes.data!.result.reverted, 1);
+        assert.equal(revertRes.data!.result.items[0].after, "Interactive Headline");
+
+        // 4. tweak-set (set + remove via null).
+        const tweakRes = await call("owner", `${sessionsPath}/${sid}/commands`, {
+            type: "tweak-set",
+            values: { "--accent": "#00aa44", shout: true },
+        });
+
+        assert.equal(tweakRes.status, 200);
+        assert.deepEqual(tweakRes.data!.tweaks, { "--accent": "#00aa44", shout: true });
+        assert.notEqual(tweakRes.data!.renderKey, revertRes.data!.renderKey);
+
+        const pollAfterTweak = await call("owner", `${sessionsPath}/${sid}/frame`);
+        const btnAfterTweak = pollAfterTweak.data!.geometry.find((g: any) => g.pid === "inc-btn");
+
+        assert.equal(btnAfterTweak.styles["background-color"], "rgb(0, 170, 68)");
+
+        const tweakDelRes = await call("owner", `${sessionsPath}/${sid}/commands`, {
+            type: "tweak-set",
+            values: { "--accent": null },
+        });
+
+        assert.equal(tweakDelRes.status, 200);
+        assert.deepEqual(tweakDelRes.data!.tweaks, { shout: true });
+
+        // 5. highlight (overlay in closed shadow root, max 100 validated, [] clears).
+        const tooMany = Array.from({ length: 101 }, (_, i) => ({
+            selector: `div:nth-child(${i + 1})`,
+        }));
+
+        assert.equal(
+            (
+                await call("owner", `${sessionsPath}/${sid}/commands`, {
+                    type: "highlight",
+                    targets: tooMany,
+                })
+            ).status,
+            400,
+        );
+
+        const hlRes = await call("owner", `${sessionsPath}/${sid}/commands`, {
+            type: "highlight",
+            targets: [{ selector: titleEl.selector, label: "P1" }],
+        });
+
+        assert.equal(hlRes.status, 200);
+        assert.equal(hlRes.data!.result.count, 1);
+        assert.equal(hlRes.data!.result.matched, 1);
+        await sse.waitFor((e) => e.event === "highlight");
+
+        const hlClear = await call("owner", `${sessionsPath}/${sid}/commands`, {
+            type: "highlight",
+            targets: [],
+        });
+
+        assert.equal(hlClear.status, 200);
+        assert.equal(hlClear.data!.result.count, 0);
+
+        // 6. input: real CDP mouse click on Increment button + click & insertText into <input>.
+        const clickInput = await call("owner", `${sessionsPath}/${sid}/commands`, {
+            type: "input",
+            events: [
+                {
+                    kind: "click",
+                    x: incBtn.rect.x + incBtn.rect.width / 2,
+                    y: incBtn.rect.y + incBtn.rect.height / 2,
+                },
+                {
+                    kind: "click",
+                    x: inputEl.rect.x + 20,
+                    y: inputEl.rect.y + inputEl.rect.height / 2,
+                },
+                { kind: "insertText", text: "Hello Design" },
+            ],
+        });
+
+        assert.equal(clickInput.status, 200);
+        assert.equal(clickInput.data!.result.dispatched, 3);
+        const pollAfterInput = await call("owner", `${sessionsPath}/${sid}/frame`);
+        const clicksNow = pollAfterInput.data!.textBlocks.find((b: any) => b.pid === "click-count");
+        const typedNow = pollAfterInput.data!.textBlocks.find((b: any) => b.pid === "typed-echo");
+
+        assert.equal(clicksNow.text, "Clicks: 1");
+        assert.equal(typedNow.text, "Typed: Hello Design");
+
+        // Input bounds check: > 16 events -> 400.
+        assert.equal(
+            (
+                await call("owner", `${sessionsPath}/${sid}/commands`, {
+                    type: "input",
+                    events: Array.from({ length: 17 }, () => ({ kind: "move", x: 10, y: 10 })),
+                })
+            ).status,
+            400,
+        );
+
+        // 7. goto scroll & goto bundle HTML page.
+        const scrollRes = await call("owner", `${sessionsPath}/${sid}/commands`, {
+            type: "goto",
+            pid: "bottom-heading",
+        });
+
+        assert.equal(scrollRes.status, 200);
+        assert.ok(scrollRes.data!.scroll.y > 100, "goto scrolled down to bottom section");
+        assert.notEqual(scrollRes.data!.frame.data, clickInput.data!.frame.data);
+
+        // Invalid bundle page -> 404 (missing or non-HTML).
+        assert.equal(
+            (
+                await call("owner", `${sessionsPath}/${sid}/commands`, {
+                    type: "goto",
+                    page: "notes.txt",
+                })
+            ).status,
+            404,
+        );
+
+        const navSub = await call("owner", `${sessionsPath}/${sid}/commands`, {
+            type: "goto",
+            page: "sub.html",
+        });
+
+        assert.equal(navSub.status, 200);
+        assert.equal(navSub.data!.result.page, "sub.html");
+        const pollSub = await call("owner", `${sessionsPath}/${sid}/frame`);
+
+        assert.equal(pollSub.data!.artifact.page, "sub.html");
+        assert.ok(pollSub.data!.textBlocks.some((b: any) => b.pid === "sub-title"));
+
+        // 8. Reconnect SSE with ?since=0 -> replays missed control events + latest frame!
+        sseAbort.abort();
+        const resumeAbort = new AbortController();
+        const resumed = openSse(
+            "owner",
+            `${sessionsPath}/${sid}/events?since=0`,
+            resumeAbort.signal,
+        );
+        const resumedRes = await resumed.ready;
+
+        assert.equal(resumedRes.status, 200);
+        await resumed.waitFor((e) => e.event === "picked");
+        await resumed.waitFor((e) => e.event === "text-edited");
+        await resumed.waitFor((e) => e.event === "frame");
+
+        // 9. stop command -> emits closed, subsequent requests return 410 Gone.
+        const stopped = await call("owner", `${sessionsPath}/${sid}/commands`, { type: "stop" });
+
+        assert.equal(stopped.status, 200);
+        assert.equal(stopped.data!.result.stopped, true);
+        const closedEvt = await resumed.waitFor((e) => e.event === "closed");
+
+        assert.equal(closedEvt.data!.reason, "stopped");
+        resumeAbort.abort();
+
+        assert.equal((await call("owner", `${sessionsPath}/${sid}/frame`)).status, 410);
+        assert.equal(
+            (await call("owner", `${sessionsPath}/${sid}/commands`, { type: "stop" })).status,
+            410,
+        );
+        assert.equal(
+            (await call("owner", `${sessionsPath}/${sid}/bridge`, { op: "state-get" })).status,
+            410,
+        );
+        assert.equal(
+            (await call("owner", `${sessionsPath}/${sid}`, undefined, "DELETE")).status,
+            410,
+        );
+
+        // Verify zero unintended mutations of durable artifacts/comments/chat docs.
+        const artBody = await app.harness.snapshot(
+            ArtifactBodyDoc,
+            session,
+            "interactive@1",
+            BACKGROUND_CONTEXT,
+        );
+
+        assert.equal(artBody?.content, INTERACTIVE_PAGE);
+        const commentsDoc = await app.harness.snapshot(
+            DesignCommentsDoc,
+            session,
+            BACKGROUND_CONTEXT,
+        );
+
+        assert.equal(commentsDoc?.items.interactive, undefined);
+        const chatDoc = await app.harness.snapshot(ChatDoc, session, BACKGROUND_CONTEXT);
+
+        assert.equal(chatDoc?.messages.length ?? 0, 0);
+    },
+);
+
+test(
+    "present capability allows slide/goto/highlight/input/state-get and denies edit commands/writes with 403",
+    { skip: findBrowser() === undefined, timeout: 120_000 },
+    async () => {
+        const sessionsPath = `c/${session}/render/sessions`;
+        const created = await call("owner", sessionsPath, {
+            id: "pitch",
+            viewport: { width: 960, height: 540 },
+            capabilities: "present",
+        });
+
+        assert.equal(created.status, 200);
+        const sid = created.data!.sessionId as string;
+
+        assert.equal(created.data!.capabilities, "present");
+        assert.deepEqual(created.data!.deck, {
+            slide: 1,
+            count: 4,
+            slideSize: { width: 1920, height: 1080 },
+        });
+
+        const seqBeforeDenied = created.data!.seq as number;
+        const revBeforeDenied = created.data!.revision as string;
+
+        // Edit-only commands must fail with 403 without mutating seq/revision.
+        for (const cmd of [
+            { type: "inspect", enabled: true },
+            { type: "pick", point: { x: 100, y: 100 } },
+            { type: "edit-text", selector: "h1", text: "Blocked" },
+            { type: "tweak-set", values: { "--accent": "#111" } },
+        ]) {
+            const res = await call("owner", `${sessionsPath}/${sid}/commands`, cmd);
+
+            assert.equal(res.status, 403, `expected 403 for ${cmd.type} in present mode`);
+        }
+
+        // Edit-only bridge ops denied with 403; state-get allowed.
+        assert.equal(
+            (
+                await call("owner", `${sessionsPath}/${sid}/bridge`, {
+                    op: "state-set",
+                    state: { x: 1 },
+                })
+            ).status,
+            403,
+        );
+        assert.equal(
+            (
+                await call("owner", `${sessionsPath}/${sid}/bridge`, {
+                    op: "follow-up",
+                    text: "Denied",
+                })
+            ).status,
+            403,
+        );
+
+        const pollUnchanged = await call("owner", `${sessionsPath}/${sid}/frame`);
+
+        assert.equal(pollUnchanged.data!.seq, seqBeforeDenied);
+        assert.equal(pollUnchanged.data!.revision, revBeforeDenied);
+
+        const stateGet = await call("owner", `${sessionsPath}/${sid}/bridge`, { op: "state-get" });
+
+        assert.equal(stateGet.status, 200);
+        assert.equal(stateGet.data!.state, null);
+
+        // Slide navigation works in Present mode; out-of-range fails 400.
+        const nextSlide = await call("owner", `${sessionsPath}/${sid}/commands`, {
+            type: "slide",
+            delta: 1,
+        });
+
+        assert.equal(nextSlide.status, 200);
+        assert.equal(nextSlide.data!.deck.slide, 2);
+        assert.notEqual(nextSlide.data!.renderKey, created.data!.renderKey);
+        assert.notEqual(nextSlide.data!.frame.data, created.data!.frame.data);
+
+        const jumpSlide = await call("owner", `${sessionsPath}/${sid}/commands`, {
+            type: "slide",
+            index: 4,
+        });
+
+        assert.equal(jumpSlide.status, 200);
+        assert.equal(jumpSlide.data!.deck.slide, 4);
+
+        assert.equal(
+            (await call("owner", `${sessionsPath}/${sid}/commands`, { type: "slide", index: 5 }))
+                .status,
+            400,
+        );
+        assert.equal(
+            (await call("owner", `${sessionsPath}/${sid}/commands`, { type: "slide", delta: 1 }))
+                .status,
+            400,
+        );
+
+        assert.equal(
+            (await call("owner", `${sessionsPath}/${sid}`, undefined, "DELETE")).status,
+            200,
+        );
+    },
+);
+
+test(
+    "HTML Run state bridge (explicit route + in-page postMessage shim) persists per-user across Stop->Run and bounds follow-ups",
+    { skip: findBrowser() === undefined, timeout: 120_000 },
+    async () => {
+        const sessionsPath = `c/${session}/render/sessions`;
+
+        // Start session 1 for owner on bridge-demo.
+        const run1 = await call("owner", sessionsPath, {
+            id: "bridge-demo",
+            viewport: { width: 640, height: 480 },
+        });
+
+        assert.equal(run1.status, 200);
+        const sid1 = run1.data!.sessionId as string;
+        let sid2: string | undefined;
+        let galeSid: string | undefined;
+        const sseAbort = new AbortController();
+        const sse2Abort = new AbortController();
+
+        try {
+            const sse = openSse("owner", `${sessionsPath}/${sid1}/events`, sseAbort.signal);
+
+            await sse.ready;
+
+            // Explicit bridge: state-get initially null, state-set saves, schema mismatch reads null, >16KB -> 413.
+            const initGet = await call("owner", `${sessionsPath}/${sid1}/bridge`, {
+                op: "state-get",
+                requestId: "r1",
+                schema: "v1",
+            });
+
+            assert.equal(initGet.status, 200);
+            assert.equal(initGet.data!.state, null);
+
+            const big = await call("owner", `${sessionsPath}/${sid1}/bridge`, {
+                op: "state-set",
+                state: { pad: "x".repeat(17_000) },
+            });
+
+            assert.equal(big.status, 413);
+
+            const setRes = await call("owner", `${sessionsPath}/${sid1}/bridge`, {
+                op: "state-set",
+                requestId: "r2",
+                schema: "v1",
+                state: { count: 7 },
+            });
+
+            assert.equal(setRes.status, 200);
+            assert.equal(typeof setRes.data!.at, "number");
+
+            const mismatch = await call("owner", `${sessionsPath}/${sid1}/bridge`, {
+                op: "state-get",
+                schema: "v2",
+            });
+
+            assert.equal(mismatch.status, 200);
+            assert.equal(mismatch.data!.state, null);
+
+            // Explicit follow-up validation + SSE event emission (never writes chat).
+            assert.equal(
+                (
+                    await call("owner", `${sessionsPath}/${sid1}/bridge`, {
+                        op: "follow-up",
+                        text: "   ",
+                    })
+                ).status,
+                400,
+            );
+            assert.equal(
+                (
+                    await call("owner", `${sessionsPath}/${sid1}/bridge`, {
+                        op: "follow-up",
+                        text: "a".repeat(2001),
+                    })
+                ).status,
+                400,
+            );
+
+            const fu = await call("owner", `${sessionsPath}/${sid1}/bridge`, {
+                op: "follow-up",
+                text: "Check metric",
+                selection: { k: 1 },
+            });
+
+            assert.equal(fu.status, 200);
+            const fuEvt = await sse.waitFor((e) => e.event === "follow-up");
+
+            assert.equal(fuEvt.data!.text, "Check metric");
+            assert.deepEqual(fuEvt.data!.selection, { k: 1 });
+
+            // Stop session 1 -> Start session 2 (Run -> Stop -> Run).
+            sseAbort.abort();
+            assert.equal(
+                (await call("owner", `${sessionsPath}/${sid1}`, undefined, "DELETE")).status,
+                200,
+            );
+
+            const run2 = await call("owner", sessionsPath, {
+                id: "bridge-demo",
+                viewport: { width: 640, height: 480 },
+            });
+
+            assert.equal(run2.status, 200);
+            sid2 = run2.data!.sessionId as string;
+
+            // The in-page shim answered `pocket-state-get` on load before frame 0!
+            const statusBlock = run2.data!.textBlocks.find((b: any) => b.pid === "bridge-status");
+
+            assert.equal(statusBlock.text, "Count: 7");
+
+            const sse2 = openSse("owner", `${sessionsPath}/${sid2}/events`, sse2Abort.signal);
+
+            await sse2.ready;
+
+            // Click Save Count button via CDP input -> page calls parent.postMessage(pocket-state-set) -> persists count=8!
+            const saveBtn = run2.data!.geometry.find((g: any) => g.pid === "bridge-save");
+            const askBtn = run2.data!.geometry.find((g: any) => g.pid === "bridge-ask");
+
+            assert.ok(saveBtn && askBtn);
+
+            const clickSave = await call("owner", `${sessionsPath}/${sid2}/commands`, {
+                type: "input",
+                events: [
+                    {
+                        kind: "click",
+                        x: saveBtn.rect.x + saveBtn.rect.width / 2,
+                        y: saveBtn.rect.y + saveBtn.rect.height / 2,
+                    },
+                ],
+            });
+
+            assert.equal(clickSave.status, 200);
+            const afterSaveGet = await call("owner", `${sessionsPath}/${sid2}/bridge`, {
+                op: "state-get",
+                schema: "v1",
+            });
+
+            assert.equal(afterSaveGet.status, 200);
+            assert.deepEqual(afterSaveGet.data!.state, { count: 8 });
+
+            // Verify the unsolicited pocket-follow-up on page load was blocked (never emitted to SSE).
+            assert.ok(
+                !sse2.events.some(
+                    (e) => e.event === "follow-up" && e.data?.text === "Unsolicited spam",
+                ),
+                "unsolicited page follow-up without trusted tap must be blocked",
+            );
+
+            // Click Ask Pi button via trusted CDP input -> page calls parent.postMessage(pocket-follow-up) -> emits SSE follow-up!
+            const clickAsk = await call("owner", `${sessionsPath}/${sid2}/commands`, {
+                type: "input",
+                events: [
+                    {
+                        kind: "click",
+                        x: askBtn.rect.x + askBtn.rect.width / 2,
+                        y: askBtn.rect.y + askBtn.rect.height / 2,
+                    },
+                ],
+            });
+
+            assert.equal(clickAsk.status, 200);
+            const pageFu = await sse2.waitFor(
+                (e) => e.event === "follow-up" && e.data?.text === "Explain count 8",
+            );
+
+            assert.deepEqual(pageFu.data!.selection, { count: 8 });
+
+            // Per-user isolation: Gale starts a session on bridge-demo and must NOT see owner's state!
+            const galeRun = await call("Gale", sessionsPath, {
+                id: "bridge-demo",
+                viewport: { width: 640, height: 480 },
+            });
+
+            assert.equal(galeRun.status, 200);
+            galeSid = galeRun.data!.sessionId as string;
+            const galeState = await call("Gale", `${sessionsPath}/${galeSid}/bridge`, {
+                op: "state-get",
+                schema: "v1",
+            });
+
+            assert.equal(galeState.status, 200);
+            assert.equal(galeState.data!.state, null);
+
+            // Clear owner state with null.
+            const clearRes = await call("owner", `${sessionsPath}/${sid2}/bridge`, {
+                op: "state-set",
+                schema: "v1",
+                state: null,
+            });
+
+            assert.equal(clearRes.status, 200);
+            assert.equal(clearRes.data!.at, null);
+        } finally {
+            sseAbort.abort();
+            sse2Abort.abort();
+            await call("owner", `${sessionsPath}/${sid1}`, undefined, "DELETE").catch(() => {});
+
+            if (sid2 !== undefined) {
+                await call("owner", `${sessionsPath}/${sid2}`, undefined, "DELETE").catch(() => {});
+            }
+
+            if (galeSid !== undefined) {
+                await call("Gale", `${sessionsPath}/${galeSid}`, undefined, "DELETE").catch(
+                    () => {},
+                );
+            }
+        }
+    },
+);
+
+test(
+    "pool caps (1/user+conv 409, 2/server 503), cross-user/conv isolation, owner DELETE, snapshot pool independence, and SSRF/cookie guard",
+    { skip: findBrowser() === undefined, timeout: 120_000 },
+    async () => {
+        const sessionsPath = `c/${session}/render/sessions`;
+
+        // Publish an SSRF/cookie probe page that tries to reach our local server and inspect document.cookie.
+        let hitLocal = false;
+        const probeServer = createServer((_req, res) => {
+            hitLocal = true;
+            res.writeHead(200).end("secret");
+        });
+
+        await new Promise<void>((resolve) => probeServer.listen(0, "127.0.0.1", resolve));
+        const probePort = (probeServer.address() as { port: number }).port;
+
+        await publishDesign(app, session, {
+            id: "ssrf-session",
+            title: "SSRF Probe",
+            content: `<!doctype html><html><body><h1 id="c"></h1><script>
+fetch("http://127.0.0.1:${probePort}/secret").catch(() => {});
+let cookieVal = "blocked";
+try { cookieVal = document.cookie || "empty"; } catch { cookieVal = "opaque"; }
+document.getElementById("c").textContent = "Cookie:" + cookieVal;
+</script></body></html>`,
+        });
+
+        try {
+            // 1. Owner opens session 1.
+            const s1 = await call("owner", sessionsPath, {
+                id: "ssrf-session",
+                viewport: { width: 480, height: 320 },
+            });
+
+            assert.equal(s1.status, 200);
+            const sid1 = s1.data!.sessionId as string;
+
+            assert.equal(hitLocal, false, "SSRF Fetch guard blocked loopback request");
+            assert.ok(
+                s1.data!.failedRequests.some((entry: string) =>
+                    entry.includes(`127.0.0.1:${probePort}`),
+                ),
+                "blocked loopback request recorded in failedRequests",
+            );
+            assert.ok(
+                s1.data!.textBlocks.some(
+                    (b: any) => b.text === "Cookie:opaque" || b.text === "Cookie:empty",
+                ),
+                "no app cookies exposed in opaque sandboxed origin",
+            );
+
+            // 2. Duplicate user+conversation session -> 409 Conflict.
+            const dup = await call("owner", sessionsPath, {
+                id: "landing",
+                viewport: { width: 480, height: 320 },
+            });
+
+            assert.equal(dup.status, 409);
+
+            // 3. Another steer user (Gale) cannot access or DELETE owner's session -> 404.
+            assert.equal((await call("Gale", `${sessionsPath}/${sid1}/frame`)).status, 404);
+            assert.equal((await call("Gale", `${sessionsPath}/${sid1}/events`)).status, 404);
+            assert.equal(
+                (await call("Gale", `${sessionsPath}/${sid1}/commands`, { type: "stop" })).status,
+                404,
+            );
+            assert.equal(
+                (await call("Gale", `${sessionsPath}/${sid1}/bridge`, { op: "state-get" })).status,
+                404,
+            );
+            assert.equal(
+                (await call("Gale", `${sessionsPath}/${sid1}`, undefined, "DELETE")).status,
+                404,
+            );
+
+            // Cross-conversation access by owner -> 404.
+            assert.equal(
+                (await call("owner", `c/${other}/render/sessions/${sid1}/frame`)).status,
+                404,
+            );
+
+            // 4. Gale opens session 2 (server pool now at 2/2).
+            const s2 = await call("Gale", sessionsPath, {
+                id: "landing",
+                viewport: { width: 480, height: 320 },
+            });
+
+            assert.equal(s2.status, 200);
+            const sid2 = s2.data!.sessionId as string;
+
+            // 5. Third steer user (Sam) gets 503 Service Unavailable (server pool cap = 2).
+            const s3 = await call("Sam", sessionsPath, {
+                id: "landing",
+                viewport: { width: 480, height: 320 },
+            });
+
+            assert.equal(s3.status, 503);
+
+            // 6. Stateless GET /render/snapshot STILL works while interactive session pool is full!
+            const snapWhileFull = await call(
+                "Vic",
+                `c/${session}/render/snapshot?id=landing&viewport=480x320`,
+            );
+
+            assert.equal(snapWhileFull.status, 200);
+
+            // 7. Workspace owner can DELETE Gale's session (not read/command it), freeing pool slot.
+            assert.equal((await call("owner", `${sessionsPath}/${sid2}/frame`)).status, 404);
+            assert.equal(
+                (await call("owner", `${sessionsPath}/${sid2}`, undefined, "DELETE")).status,
+                200,
+            );
+            assert.equal((await call("Gale", `${sessionsPath}/${sid2}/frame`)).status, 410);
+
+            assert.equal(
+                (await call("owner", `${sessionsPath}/${sid1}`, undefined, "DELETE")).status,
+                200,
+            );
+        } finally {
+            probeServer.closeAllConnections();
+            probeServer.close();
+        }
+    },
+);
+
+test(
+    "RenderSessionManager lifecycle: idle timeout (410), maxLifetime timeout (410), command queue overflow (429), frame coalescing, and disposeAll cleanup",
+    { skip: findBrowser() === undefined, timeout: 120_000 },
+    async () => {
+        const fakeWeb = {
+            error: (status: number, message: string) =>
+                Object.assign(new Error(message), { status }),
+        };
+        const fakeHost = {
+            fetchPublic: async () => {
+                throw new Error("Blocked in unit test");
+            },
+        } as unknown as PocketHost;
+
+        const makeReq = (body: Record<string, unknown> = {}, signal?: AbortSignal) =>
+            ({
+                method: "POST",
+                params: {},
+                query: new URLSearchParams(),
+                body,
+                user: { id: people.owner!.id, name: "Owner", role: "owner" },
+                signal: signal ?? new AbortController().signal,
+                context: BACKGROUND_CONTEXT,
+                snapshot: (...args: unknown[]) =>
+                    Reflect.apply(app.harness.snapshot, app.harness, args),
+                commit: (fn: Parameters<typeof app.harness.commit>[0]) =>
+                    app.harness.commit(fn, BACKGROUND_CONTEXT),
+                conversation: {
+                    id: session,
+                    title: "Test",
+                    cwd: root,
+                    thinkingLevel: "off",
+                },
+            }) as unknown as ConversationWebRequest;
+
+        // 1. Short idleTimeoutMs -> expires cleanly to 410 and emits SSE closed(idle).
+        const idleMgr = new RenderSessionManager(fakeWeb, fakeHost, {
+            idleTimeoutMs: 250,
+            maxLifetimeMs: 10_000,
+            sseHeartbeatMs: 5_000,
+        });
+
+        try {
+            const created = await idleMgr.createSession(
+                makeReq({ id: "landing", viewport: { width: 480, height: 320 } }),
+            );
+            const sid = created.sessionId as string;
+
+            assert.equal(idleMgr.activeCount, 1);
+
+            const sseSignal = new AbortController();
+            const sseResponse = idleMgr.streamEvents(makeReq({}, sseSignal.signal), sid);
+            const reader = sseResponse.body!.getReader();
+            const decoder = new TextDecoder();
+            let sseText = "";
+
+            while (!sseText.includes('"reason":"idle"')) {
+                const { done, value } = await reader.read();
+
+                if (done) {
+                    break;
+                }
+
+                sseText += decoder.decode(value, { stream: true });
+            }
+
+            reader.releaseLock();
+            assert.ok(sseText.includes("event: closed"), "SSE emitted closed on idle timeout");
+            assert.ok(sseText.includes('"reason":"idle"'));
+            assert.equal(idleMgr.activeCount, 0);
+            assert.throws(
+                () => idleMgr.pollFrame(makeReq(), sid),
+                (err: any) => err?.status === 410,
+            );
+        } finally {
+            await idleMgr.disposeAll();
+        }
+
+        // 2. Short maxLifetimeMs expires even when kept active by polls -> 410 + closed(expired).
+        const lifeMgr = new RenderSessionManager(fakeWeb, fakeHost, {
+            idleTimeoutMs: 10_000,
+            maxLifetimeMs: 350,
+            sseHeartbeatMs: 5_000,
+        });
+
+        try {
+            const created = await lifeMgr.createSession(
+                makeReq({ id: "landing", viewport: "tablet" }),
+            );
+            const sid = created.sessionId as string;
+
+            assert.deepEqual(created.viewport, { width: 820, height: 1180 });
+            assert.equal((created.frame as { width: number }).width, 820);
+            assert.equal((created.frame as { height: number }).height, 1180);
+
+            const sseSignal = new AbortController();
+            const sseResponse = lifeMgr.streamEvents(makeReq({}, sseSignal.signal), sid);
+            const reader = sseResponse.body!.getReader();
+            const decoder = new TextDecoder();
+            let sseText = "";
+
+            // Poll periodically to prove idle timer reset does not override maxLifetimeMs.
+            const poller = setInterval(() => {
+                try {
+                    lifeMgr.pollFrame(makeReq(), sid);
+                } catch {
+                    clearInterval(poller);
+                }
+            }, 80);
+
+            poller.unref();
+
+            try {
+                while (!sseText.includes('"reason":"expired"')) {
+                    const { done, value } = await reader.read();
+
+                    if (done) {
+                        break;
+                    }
+
+                    sseText += decoder.decode(value, { stream: true });
+                }
+            } finally {
+                clearInterval(poller);
+                reader.releaseLock();
+            }
+
+            assert.ok(sseText.includes('"reason":"expired"'), "SSE emitted closed(expired)");
+            assert.equal(lifeMgr.activeCount, 0);
+            assert.throws(
+                () => lifeMgr.pollFrame(makeReq(), sid),
+                (err: any) => err?.status === 410,
+            );
+        } finally {
+            await lifeMgr.disposeAll();
+        }
+
+        // 3. Command queue overflow (429) + frame coalescing + disposeAll().
+        const mgr = new RenderSessionManager(fakeWeb, fakeHost, {
+            idleTimeoutMs: 10_000,
+            maxLifetimeMs: 30_000,
+            maxCommandQueue: 2,
+            minFrameIntervalMs: 300,
+            sseHeartbeatMs: 5_000,
+        });
+
+        try {
+            const created = await mgr.createSession(
+                makeReq({ id: "landing", viewport: { width: 480, height: 320 } }),
+            );
+            const sid = created.sessionId as string;
+            const sseSignal = new AbortController();
+            const sseResponse = mgr.streamEvents(makeReq({}, sseSignal.signal), sid);
+            const reader = sseResponse.body!.getReader();
+            const decoder = new TextDecoder();
+            const chunks: string[] = [];
+            const pump = (async () => {
+                try {
+                    for (;;) {
+                        const { done, value } = await reader.read();
+
+                        if (done) {
+                            break;
+                        }
+
+                        chunks.push(decoder.decode(value, { stream: true }));
+                    }
+                } catch {
+                    // Closed.
+                } finally {
+                    reader.releaseLock();
+                }
+            })();
+
+            // Fire 4 concurrent commands while maxCommandQueue=2: at least one must fail with 429!
+            const burst = await Promise.allSettled([
+                mgr.sendCommand(makeReq({ type: "pick", point: { x: 100, y: 100 } }), sid),
+                mgr.sendCommand(makeReq({ type: "pick", point: { x: 110, y: 100 } }), sid),
+                mgr.sendCommand(makeReq({ type: "pick", point: { x: 120, y: 100 } }), sid),
+                mgr.sendCommand(makeReq({ type: "pick", point: { x: 130, y: 100 } }), sid),
+            ]);
+            const rejected429 = burst.filter(
+                (r) => r.status === "rejected" && (r.reason as { status?: number })?.status === 429,
+            );
+            const fulfilled = burst.filter((r) => r.status === "fulfilled");
+
+            assert.ok(rejected429.length >= 1, "queue overflow returns 429");
+            assert.ok(fulfilled.length >= 2, "accepted commands completed");
+
+            // Wait for coalesced trailing frame timer to flush, then disposeAll.
+            await new Promise((resolve) => setTimeout(resolve, 400));
+            await mgr.disposeAll();
+            await pump;
+
+            const streamText = chunks.join("");
+            const pickedCount = (streamText.match(/event: picked/g) ?? []).length;
+            const frameCount = (streamText.match(/event: frame/g) ?? []).length;
+
+            assert.equal(
+                pickedCount,
+                fulfilled.length,
+                "every picked control event delivered without drops",
+            );
+            assert.ok(frameCount >= 1, "at least one coalesced frame delivered");
+            assert.ok(
+                streamText.includes('"reason":"disposed"'),
+                "disposeAll emits closed(disposed)",
+            );
+            assert.equal(mgr.activeCount, 0);
+        } finally {
+            await mgr.disposeAll();
+        }
+    },
+);

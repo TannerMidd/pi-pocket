@@ -306,6 +306,7 @@ export class DesignPage {
     #pending = 0;
     #networkBytes = 0;
     #slideDisplays: string[] | undefined;
+    #bindingHandler: ((name: string, payload: string) => void) | undefined;
 
     constructor(
         browser: Chromium,
@@ -322,6 +323,10 @@ export class DesignPage {
         browser.connection.listen(session, (method, params) => this.#event(method, params));
     }
 
+    setBindingHandler(handler: ((name: string, payload: string) => void) | undefined): void {
+        this.#bindingHandler = handler;
+    }
+
     #record(list: string[], text: string): void {
         if (list.length < 100) {
             list.push(text.slice(0, 2000));
@@ -331,6 +336,14 @@ export class DesignPage {
     #event(method: string, params: Json): void {
         if (method === "Fetch.requestPaused") {
             void this.#request(params).catch(() => {});
+        } else if (method === "Runtime.bindingCalled") {
+            if (
+                this.#bindingHandler !== undefined &&
+                typeof params.name === "string" &&
+                typeof params.payload === "string"
+            ) {
+                this.#bindingHandler(params.name, params.payload);
+            }
         } else if (method === "Runtime.exceptionThrown") {
             const error = params.exceptionDetails;
 
@@ -570,6 +583,32 @@ export class DesignPage {
         await this.settle();
     }
 
+    /** Apply incremental tweak updates (setting values or removing CSS vars when `null`) on a live page. */
+    async applyTweakDelta(values: Record<string, string | number | boolean | null>): Promise<void> {
+        if (Object.keys(values).length === 0) {
+            return;
+        }
+
+        await this.evaluate(`((values) => {
+            let manifest = [];
+            try { manifest = JSON.parse(document.getElementById('pocket-tweaks')?.textContent ?? '[]'); } catch {}
+            const units = Object.create(null);
+            for (const knob of Array.isArray(manifest) ? manifest.slice(0, 40) : []) {
+                if (knob && typeof knob.name === 'string' && typeof knob.unit === 'string') units[knob.name] = knob.unit;
+            }
+            for (const [name, value] of Object.entries(values)) {
+                if (/^--[A-Za-z0-9_-]{1,78}$/.test(name)) {
+                    const style = document.documentElement.style;
+                    if (value === null) style.removeProperty(name);
+                    else if (typeof value === 'number') style.setProperty(name, value + (units[name] ?? ''));
+                    else style.setProperty(name, typeof value === 'boolean' ? (value ? '1' : '0') : value);
+                }
+                window.dispatchEvent(new CustomEvent('pocket:tweak', { detail: { name, value } }));
+            }
+        })(${JSON.stringify(values)})`);
+        await this.settle();
+    }
+
     async act(actions: DesignAction[]): Promise<string[]> {
         const notes: string[] = [];
 
@@ -664,6 +703,16 @@ export class DesignPage {
             format: "png",
             captureBeyondViewport: true,
             clip: { x: 0, y: 0, width, height, scale },
+        });
+
+        return String(result.data);
+    }
+
+    /** Capture the current visible viewport at its active scroll offset and deviceScaleFactor. */
+    async viewportScreenshot(): Promise<string> {
+        const result = await this.send("Page.captureScreenshot", {
+            format: "png",
+            captureBeyondViewport: false,
         });
 
         return String(result.data);
@@ -832,6 +881,108 @@ export class DesignPage {
     }
 }
 
+export interface DesignBrowserHandle {
+    readonly page: DesignPage;
+    readonly browser: Chromium;
+    close(): Promise<void>;
+}
+
+/**
+ * Launch an isolated incognito Chromium context, private loopback bundle server, and initialized `DesignPage`.
+ * Does NOT consume a stateless `withRender` slot — callers manage their own pool/lifecycle and must call `close()`.
+ */
+export async function openDesignBrowser(
+    bundle: DesignBundle,
+    host: PocketHost,
+    signal: AbortSignal,
+    options: { onClose?: () => void } = {},
+): Promise<DesignBrowserHandle> {
+    const executable = findBrowser();
+
+    if (executable === undefined) {
+        throw new Error("Install Chromium or set PI_POCKET_BROWSER to render designs.");
+    }
+
+    let browser: Chromium | undefined;
+    let profile: string | undefined;
+    let folder: string | undefined;
+    let server: Awaited<ReturnType<typeof serveBundle>> | undefined;
+    let closed = false;
+
+    const killOnAbort = () => browser?.kill();
+
+    signal.addEventListener("abort", killOnAbort, { once: true });
+
+    const cleanup = async () => {
+        if (closed) {
+            return;
+        }
+
+        closed = true;
+        signal.removeEventListener("abort", killOnAbort);
+
+        try {
+            browser?.kill();
+            await browser?.exited;
+        } catch {
+            // Ignore cleanup errors on already exited processes.
+        }
+
+        try {
+            await server?.close();
+        } catch {
+            // Ignore server close errors.
+        }
+
+        if (profile !== undefined) {
+            await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+        }
+
+        if (folder !== undefined) {
+            await rm(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+        }
+    };
+
+    try {
+        signal.throwIfAborted();
+        folder = await mkdtemp(join(tmpdir(), "pocket-design-"));
+        profile = profileFolder(executable, folder);
+        server = await serveBundle(bundle);
+        browser = await Chromium.launch(executable, profile, [
+            "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+            ...(process.env.PI_POCKET_BROWSER_ARGS?.split(/\s+/).filter(Boolean) ?? []),
+        ]);
+
+        if (options.onClose !== undefined) {
+            browser.connection.onClose = options.onClose;
+        }
+
+        signal.throwIfAborted();
+        const context = await browser.connection.send("Target.createBrowserContext");
+        const target = await browser.connection.send("Target.createTarget", {
+            url: "about:blank",
+            browserContextId: context.browserContextId,
+        });
+        const attached = await browser.connection.send("Target.attachToTarget", {
+            targetId: target.targetId,
+            flatten: true,
+        });
+        const page = new DesignPage(browser, attached.sessionId, server.url, host, signal);
+
+        await page.init();
+
+        return {
+            page,
+            browser,
+            close: cleanup,
+        };
+    } catch (error) {
+        await cleanup();
+
+        throw error;
+    }
+}
+
 export async function withRender<T>(
     bundle: DesignBundle,
     host: PocketHost,
@@ -849,62 +1000,22 @@ export async function withRender<T>(
     const controller = new AbortController();
     const abort = () => controller.abort(new Error("The design render stopped."));
     const timer = setTimeout(abort, LIMIT_MS);
-    let browser: Chromium | undefined;
-    let profile: string | undefined;
-    let folder: string | undefined;
-    let server: Awaited<ReturnType<typeof serveBundle>> | undefined;
+    let handle: DesignBrowserHandle | undefined;
 
     signal?.addEventListener("abort", abort, { once: true });
-    controller.signal.addEventListener("abort", () => browser?.kill(), { once: true });
 
     try {
         signal?.throwIfAborted();
-        folder = await mkdtemp(join(tmpdir(), "pocket-design-"));
+        handle = await openDesignBrowser(bundle, host, controller.signal);
 
-        profile = profileFolder(executable, folder);
-        server = await serveBundle(bundle);
-        browser = await Chromium.launch(executable, profile, [
-            "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
-            ...(process.env.PI_POCKET_BROWSER_ARGS?.split(/\s+/).filter(Boolean) ?? []),
-        ]);
-        controller.signal.throwIfAborted();
-        const context = await browser.connection.send("Target.createBrowserContext");
-        const target = await browser.connection.send("Target.createTarget", {
-            url: "about:blank",
-            browserContextId: context.browserContextId,
-        });
-        const attached = await browser.connection.send("Target.attachToTarget", {
-            targetId: target.targetId,
-            flatten: true,
-        });
-        const page = new DesignPage(
-            browser,
-            attached.sessionId,
-            server.url,
-            host,
-            controller.signal,
-        );
-
-        await page.init();
-
-        return await run(page);
+        return await run(handle.page);
     } finally {
         clearTimeout(timer);
         signal?.removeEventListener("abort", abort);
         controller.abort();
 
         try {
-            browser?.kill();
-            await browser?.exited;
-            await server?.close();
-
-            if (profile !== undefined) {
-                await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-            }
-
-            if (folder !== undefined) {
-                await rm(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-            }
+            await handle?.close();
         } finally {
             release();
         }

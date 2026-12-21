@@ -28,18 +28,19 @@ import type { ConversationWebRequest, ExtensionWeb, PocketHost } from "../../hos
 import { loadDesignSystem } from "./system-api.ts";
 import { cleanReport, onlyFixable, revisionOf } from "./system-routes.ts";
 
-const ARTIFACT_ID = /^[a-z0-9][a-z0-9-]{0,63}$/;
+export const ARTIFACT_ID = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const COMPONENT_STATE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/;
 const STRICT_NUMBER = /^-?\d+(?:\.\d+)?$/;
 const STRICT_INT = /^-?\d+$/;
 const MAX_SPEC_CHARS = 16_384;
-const MAX_FRAME_BYTES = 12 * 1024 * 1024;
+
+export const MAX_FRAME_BYTES = 12 * 1024 * 1024;
 const MAX_RENDER_LOGS = 50;
 const MAX_LOG_CHARS = 500;
 const MIN_SCALE = 0.5;
 const MAX_SCALE = 2;
 
-type Errors = Pick<ExtensionWeb, "error">;
+export type RenderErrors = Pick<ExtensionWeb, "error">;
 
 interface CommonRenderInput {
     viewport: DesignViewport;
@@ -48,7 +49,7 @@ interface CommonRenderInput {
     mode?: string;
 }
 
-interface ArtifactRenderInput extends CommonRenderInput {
+export interface ArtifactRenderInput extends CommonRenderInput {
     kind: "artifact";
     id: string;
     version?: number;
@@ -68,7 +69,7 @@ interface ComponentRenderInput extends CommonRenderInput {
 
 type RenderInput = ArtifactRenderInput | ComponentRenderInput;
 
-interface ResolvedArtifactTarget {
+export interface ResolvedArtifactTarget {
     kind: "artifact";
     id: string;
     bundle: DesignBundle;
@@ -106,20 +107,20 @@ type ResolvedTarget = ResolvedArtifactTarget | ResolvedComponentTarget;
 const own = <T>(items: Record<string, T> | undefined, id: string): T | undefined =>
     items !== undefined && Object.hasOwn(items, id) ? items[id] : undefined;
 
-const isPlainObject = (value: unknown): value is Record<string, unknown> =>
+export const isPlainObject = (value: unknown): value is Record<string, unknown> =>
     typeof value === "object" && value !== null && !Array.isArray(value);
 
 function sha256(value: unknown, length: number): string {
     return createHash("sha256").update(JSON.stringify(value)).digest("hex").slice(0, length);
 }
 
-function sanitizeLogs(entries: readonly string[]): string[] {
+export function sanitizeLogs(entries: readonly string[]): string[] {
     return entries
         .slice(0, MAX_RENDER_LOGS)
         .map((entry) => entry.replace(/[\p{Cc}\p{Bidi_Control}]/gu, " ").slice(0, MAX_LOG_CHARS));
 }
 
-function parseViewport(web: Errors, value: unknown): DesignViewport {
+export function parseViewport(web: RenderErrors, value: unknown): DesignViewport {
     if (value === undefined) {
         return viewportOf("desktop");
     }
@@ -150,7 +151,7 @@ function parseViewport(web: Errors, value: unknown): DesignViewport {
     );
 }
 
-function parseScale(web: Errors, value: unknown): number {
+export function parseScale(web: RenderErrors, value: unknown): number {
     if (value === undefined) {
         return 1;
     }
@@ -170,7 +171,7 @@ function parseScale(web: Errors, value: unknown): number {
     return Math.round(value * 100) / 100;
 }
 
-function parseColorScheme(web: Errors, value: unknown): "light" | "dark" | undefined {
+export function parseColorScheme(web: RenderErrors, value: unknown): "light" | "dark" | undefined {
     if (value === undefined) {
         return undefined;
     }
@@ -182,7 +183,7 @@ function parseColorScheme(web: Errors, value: unknown): "light" | "dark" | undef
     return value;
 }
 
-function parseMode(web: Errors, value: unknown): string | undefined {
+export function parseMode(web: RenderErrors, value: unknown): string | undefined {
     if (value === undefined) {
         return undefined;
     }
@@ -194,7 +195,7 @@ function parseMode(web: Errors, value: unknown): string | undefined {
     return value;
 }
 
-function parseCheck(web: Errors, value: unknown): boolean {
+function parseCheck(web: RenderErrors, value: unknown): boolean {
     if (value === undefined || value === false) {
         return false;
     }
@@ -214,7 +215,7 @@ function parseCheck(web: Errors, value: unknown): boolean {
     throw web.error(400, "check must be true, false, or an object.");
 }
 
-function parseQueryBool(web: Errors, name: string, value: string): boolean {
+function parseQueryBool(web: RenderErrors, name: string, value: string): boolean {
     if (value === "true" || value === "1") {
         return true;
     }
@@ -226,7 +227,7 @@ function parseQueryBool(web: Errors, name: string, value: string): boolean {
     throw web.error(400, `${name} must be true, false, 1, or 0.`);
 }
 
-function parseQueryJson(web: Errors, name: string, value: string): unknown {
+function parseQueryJson(web: RenderErrors, name: string, value: string): unknown {
     if (value.length > MAX_SPEC_CHARS) {
         throw web.error(400, `${name} exceeds ${MAX_SPEC_CHARS} characters.`);
     }
@@ -239,7 +240,7 @@ function parseQueryJson(web: Errors, name: string, value: string): unknown {
 }
 
 function parseQueryPayload(
-    web: Errors,
+    web: RenderErrors,
     query: URLSearchParams,
     allowPoint: boolean,
 ): Record<string, unknown> {
@@ -369,8 +370,8 @@ function parseQueryPayload(
     return out;
 }
 
-function parseRenderInput(
-    web: Errors,
+export function parseRenderInput(
+    web: RenderErrors,
     body: Readonly<Record<string, unknown>>,
     allowSnapshotOnly: boolean,
 ): RenderInput {
@@ -497,8 +498,8 @@ function parseRenderInput(
     };
 }
 
-function parsePoint(
-    web: Errors,
+export function parsePoint(
+    web: RenderErrors,
     value: unknown,
     viewport: DesignViewport,
 ): { x: number; y: number } {
@@ -530,7 +531,7 @@ function parsePoint(
     };
 }
 
-function artifactRevision(params: {
+export function artifactRevision(params: {
     id: string;
     version: number;
     page: string | null;
@@ -579,7 +580,7 @@ function componentRevision(params: {
     )}`;
 }
 
-function computeRenderKey(params: {
+export function computeRenderKey(params: {
     revision: string;
     kind: "artifact" | "component";
     target:
@@ -623,8 +624,8 @@ function computeRenderKey(params: {
     )}`;
 }
 
-function pngMetadata(
-    web: Errors,
+export function pngMetadata(
+    web: RenderErrors,
     base64: string,
 ): { width: number; height: number; bytes: number } {
     const bytes = Buffer.from(base64, "base64");
@@ -639,7 +640,7 @@ function pngMetadata(
     return { width, height, bytes: bytes.length };
 }
 
-function renderFailure(web: Errors, error: unknown, fallback: string): Error {
+export function renderFailure(web: RenderErrors, error: unknown, fallback: string): Error {
     if (
         error instanceof Error &&
         "status" in error &&
@@ -661,8 +662,8 @@ function renderFailure(web: Errors, error: unknown, fallback: string): Error {
     return web.error(400, message);
 }
 
-async function resolveTarget(
-    web: Errors,
+export async function resolveTarget(
+    web: RenderErrors,
     host: PocketHost,
     request: ConversationWebRequest,
     input: RenderInput,

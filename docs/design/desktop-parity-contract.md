@@ -3,7 +3,7 @@
 This document defines:
 
 1. **Implemented (v1):** The non-writing server-side preview/snapshot, Design Check, deck slide, component-state, and hit-test HTTP contract under `/api/x/design`.
-2. **Proposed (Not Yet Implemented):** The isolated interactive renderer/session contract for live Run/Stop picking, click-to-edit, tweaks, pin highlights, navigation, and Present mode.
+2. **Implemented (v1):** The isolated interactive renderer/session contract under `/api/x/design/c/:conversation/render/sessions` for live Run/Stop, inspect/pick, plain-text click-to-edit preview, tweaks, pin highlights, scroll/bundle navigation, arbitrary bounded page input, in-app Present, and HTML Run state/follow-up bridge.
 
 ---
 
@@ -46,24 +46,24 @@ GET /api/x/design/c/:conversation/render/hit-test?spec=<URL-encoded JSON object>
 
 #### Mode B: Individual query parameters
 
-| Parameter         | Route    | Encoding                                                                                         | Validation / Notes                                                                                                                                                                                      |
-| ----------------- | -------- | ------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `id`              | both     | string                                                                                           | Artifact kebab-case ID (`/^[a-z0-9][a-z0-9-]{0,63}$/`). Mutually exclusive with `component`.                                                                                                            |
-| `version`         | both     | integer string                                                                                   | Optional positive safe integer (`>= 1`). Defaults to latest version. Artifact targets only.                                                                                                             |
-| `page`            | both     | string                                                                                           | Optional HTML asset name inside the artifact bundle (`1–200` chars). Artifact targets only.                                                                                                             |
-| `slide`           | both     | integer string                                                                                   | Optional 1-based slide index (`1–100`). Decks default to `1`; non-decks reject `slide` with `400`. Artifact targets only.                                                                               |
-| `tweaks`          | both     | JSON object string                                                                               | Optional `Record<string, string \| number \| boolean>` (max 40 keys, key `1–80` chars, string value `<= 200` chars, finite numbers). Artifact targets only.                                             |
-| `component`       | both     | slug string or JSON `{ "slug": string, "state"?: string }`                                       | Component slug (`/^[a-z0-9]+(?:-[a-z0-9]+)*$/`, max 64 chars). Mutually exclusive with `id`. Cannot combine with `version`, `page`, `slide`, `tweaks`, or `check: true`.                                |
-| `state`           | both     | string                                                                                           | Optional component state (`/^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/`). Valid only when `component` is passed as a slug string. Omit to render all states in a grid.                                           |
-| `viewport`        | both     | `"mobile" \| "tablet" \| "desktop"`, `"WIDTHxHEIGHT"`, or JSON `{ "width": int, "height": int }` | Default `"desktop"` (`1920x1080`). Presets: `mobile` (`390x844`), `tablet` (`768x1024`), `desktop` (`1920x1080`). Bounds: width `320–2560`, height `240–2560`. Conflicts with `width`/`height` (`400`). |
-| `width`, `height` | both     | integer strings                                                                                  | Exact viewport dimensions (`320–2560` x `240–2560`). Both required if either is passed; cannot combine with `viewport` (`400`).                                                                         |
-| `scale`           | both     | number string                                                                                    | Optional device scale factor in `[0.5, 2]` (default `1`, rounded to 2 decimal places).                                                                                                                  |
-| `mode`            | both     | string                                                                                           | Optional design-system mode (`1–64` chars), validated against `system.modes`.                                                                                                                           |
-| `colorScheme`     | both     | `"light" \| "dark"`                                                                              | Optional color scheme; resolved with `mode` via `modeFor(system, colorScheme ?? "light", mode)`.                                                                                                        |
-| `fullPage`        | snapshot | `"true" \| "false" \| "1" \| "0"`                                                                | Default `false`. Ignored for decks (decks always render scaled to `viewport`).                                                                                                                          |
-| `check`           | snapshot | `"true" \| "false" \| "1" \| "0"` or JSON `{ "enabled"?: boolean }`                              | Default `false`. Runs `checkPage` on the already-loaded page (no second render) and applies durable accepted findings from `DesignCommentsDoc`. Artifact targets only.                                  |
-| `point`           | hit-test | JSON `{ "x": number, "y": number }` or `"x,y"`                                                   | Required (via `point` or `x`+`y`). Viewport CSS pixels: finite, `0 <= x < viewport.width`, `0 <= y < viewport.height`.                                                                                  |
-| `x`, `y`          | hit-test | number strings                                                                                   | Alternative to `point`. Both required if either is passed; same viewport bounds.                                                                                                                        |
+| Parameter         | Route    | Encoding                                                                                         | Validation / Notes                                                                                                                                                                                                                     |
+| ----------------- | -------- | ------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `id`              | both     | string                                                                                           | Artifact kebab-case ID (`/^[a-z0-9][a-z0-9-]{0,63}$/`). Mutually exclusive with `component`.                                                                                                                                           |
+| `version`         | both     | integer string                                                                                   | Optional positive safe integer (`>= 1`). Defaults to latest version. Artifact targets only.                                                                                                                                            |
+| `page`            | both     | string                                                                                           | Optional HTML asset name inside the artifact bundle (`1–200` chars). Artifact targets only.                                                                                                                                            |
+| `slide`           | both     | integer string                                                                                   | Optional 1-based slide index (`1–100`). Decks default to `1`; non-decks reject `slide` with `400`. Artifact targets only.                                                                                                              |
+| `tweaks`          | both     | JSON object string                                                                               | Optional `Record<string, string \| number \| boolean>` (max 40 keys, key `1–80` chars, string value `<= 200` chars, finite numbers). Artifact targets only.                                                                            |
+| `component`       | both     | slug string or JSON `{ "slug": string, "state"?: string }`                                       | Component slug (`/^[a-z0-9]+(?:-[a-z0-9]+)*$/`, max 64 chars). Mutually exclusive with `id`. Cannot combine with `version`, `page`, `slide`, `tweaks`, or `check: true`.                                                               |
+| `state`           | both     | string                                                                                           | Optional component state (`/^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/`). Valid only when `component` is passed as a slug string. Omit to render all states in a grid.                                                                          |
+| `viewport`        | both     | `"mobile" \| "tablet" \| "desktop"`, `"WIDTHxHEIGHT"`, or JSON `{ "width": int, "height": int }` | Default `"desktop"` (`1920x1080`). Presets (from `web/viewport-sizes.js`): `mobile` (`390x844`), `tablet` (`820x1180`), `desktop` (`1920x1080`). Bounds: width `320–2560`, height `240–2560`. Conflicts with `width`/`height` (`400`). |
+| `width`, `height` | both     | integer strings                                                                                  | Exact viewport dimensions (`320–2560` x `240–2560`). Both required if either is passed; cannot combine with `viewport` (`400`).                                                                                                        |
+| `scale`           | both     | number string                                                                                    | Optional device scale factor in `[0.5, 2]` (default `1`, rounded to 2 decimal places).                                                                                                                                                 |
+| `mode`            | both     | string                                                                                           | Optional design-system mode (`1–64` chars), validated against `system.modes`.                                                                                                                                                          |
+| `colorScheme`     | both     | `"light" \| "dark"`                                                                              | Optional color scheme; resolved with `mode` via `modeFor(system, colorScheme ?? "light", mode)`.                                                                                                                                       |
+| `fullPage`        | snapshot | `"true" \| "false" \| "1" \| "0"`                                                                | Default `false`. Ignored for decks (decks always render scaled to `viewport`).                                                                                                                                                         |
+| `check`           | snapshot | `"true" \| "false" \| "1" \| "0"` or JSON `{ "enabled"?: boolean }`                              | Default `false`. Runs `checkPage` on the already-loaded page (no second render) and applies durable accepted findings from `DesignCommentsDoc`. Artifact targets only.                                                                 |
+| `point`           | hit-test | JSON `{ "x": number, "y": number }` or `"x,y"`                                                   | Required (via `point` or `x`+`y`). Viewport CSS pixels: finite, `0 <= x < viewport.width`, `0 <= y < viewport.height`.                                                                                                                 |
+| `x`, `y`          | hit-test | number strings                                                                                   | Alternative to `point`. Both required if either is passed; same viewport bounds.                                                                                                                                                       |
 
 #### Normalized `spec` JSON Payload Schema
 
@@ -364,54 +364,348 @@ X-Pocket: 1
 
 ---
 
-## 2. Proposed Isolated Interactive Renderer / Session Contract (PROPOSED — NOT YET IMPLEMENTED)
+## 2. Implemented Isolated Interactive Renderer / Session Contract (v1)
 
-> **Status:** Proposed design specification only. **Not implemented** in this branch.
+> **Status:** Implemented in `src/server/extensions/design/render-sessions.ts` and `src/server/design/session-dom.ts`, wired in `src/server/extensions/design.ts`.
 
-Interactive desktop parity (Run/Stop live picking, click-to-edit text bridge, live tweaks, pin highlights, scroll/goto, and Present mode) requires a short-lived stateful Chromium session rather than one-shot stateless snapshots.
+Interactive desktop parity (Run/Stop live picking, click-to-edit plain-text preview, live tweaks, pin highlights, scroll/bundle navigation, arbitrary bounded page input, in-app Present, and HTML Run state/follow-up bridge) uses a short-lived isolated Chromium session separate from stateless `/render/snapshot` renders.
 
 ### Architecture & Isolation
 
-- Each interactive session owns one private incognito `Target.createBrowserContext` + one `DesignPage` served from a per-session random-token loopback bundle server.
-- Same network and cookie isolation as stateless snapshots: Fetch SSRF guard (`host.fetchPublic`), opaque sandboxed origin, WebRTC/WebTransport disabled, zero app cookies/tokens.
-- Clients never speak raw CDP; all interaction goes through a typed, allowlisted command envelope executed in an isolated world (`evaluateIsolated`) on the server.
-- Separate slot pool from stateless snapshots (e.g., max `2` interactive sessions per server, max `1` per user+conversation) so live sessions cannot starve `design_preview` or `render/snapshot`.
+- **Per-session Chromium isolation:** Each session owns one private incognito `Target.createBrowserContext`, one `DesignPage`, and one per-session random-token loopback bundle server (`openDesignBrowser` in `src/server/design/render.ts`).
+- **Network & cookie isolation:** Identical to stateless snapshots — CDP `Fetch` interception routes external requests strictly through `host.fetchPublic` (blocking private/loopback IPs, non-HTTPS URLs, external document navigations, and enforcing request/byte budgets), sandboxed opaque origin (no `document.cookie` / app credentials), and WebRTC/WebTransport disabled before any untrusted script runs.
+- **No raw CDP passthrough:** Clients send strictly typed, allowlisted command envelopes. DOM inspection, overlays, scrolling, and plain-text preview overrides execute in an isolated world (`evaluateIsolated`); overlays render inside a closed shadow root `<pocket-overlay>` using DOM/CSSOM only (no `innerHTML` from untrusted data); bounded page interaction (`input`) dispatches only allowlisted CDP `Input.*` events (never arbitrary JS `eval`).
+- **Separate session pool:** Interactive sessions maintain their own pool (default `maxSessions = 2` server-wide, `maxPerUserConversation = 1`), completely separate from the stateless `withRender` slot pool so live sessions cannot starve `design_preview`, `render/snapshot`, or `render/hit-test`.
+- **Non-writing guarantee:** Interactive sessions never mutate `ArtifactsDoc`, `ArtifactBodyDoc`, `DesignCommentsDoc`, `ChatDoc`, or workspace/export files. The sole durable write is `ArtifactStateDoc` via the explicit `bridge` `state-set` operation (or in-page `pocket-state-set` during an active `edit` interaction), preserving per-person HTML Run state across Stop → Run just like the web artifact bridge.
 
-### Proposed Endpoints
+### Platform Router Note & Role Access
 
-> **Platform router note:** Because `src/server/http/extension-routes.ts` currently requires `steer` on all non-`GET` conversation routes, enabling viewer-accessible interactive Present sessions (`POST` create / `POST` slide command / `DELETE` stop) will require either an explicit core router capability flag for read-only session lifecycle or restricting interactive sessions to `steer` while viewers use stateless `GET /render/snapshot` prefetch for Present mode.
+Pi Pocket's core extension router (`src/server/http/extension-routes.ts`) treats every non-`GET` conversation route as a mutation requiring `steer` access and Take-Turns driver ownership, and hides routes above the caller's access level (`404 Not Found`). Because this contract does not modify the core router:
 
-| Method   | Path                                                                         | Role                                     | Purpose                                                                                                                                                                                                                                                                                   |
-| -------- | ---------------------------------------------------------------------------- | ---------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `POST`   | `/api/x/design/c/:conversation/render/sessions`                              | `view` (present) / `steer` (interactive) | Create an isolated interactive render session for an artifact (`id`, `version?`, `viewport`, `scale?`, `mode?`, `colorScheme?`, `tweaks?`, `slide?`, `capabilities: "present" \| "edit"`). Returns `{ sessionId, revision, renderKey, capabilities, ttlMs, idleTimeoutMs, frame, deck }`. |
-| `GET`    | `/api/x/design/c/:conversation/render/sessions/:sessionId/events`            | session owner                            | SSE stream emitting `frame`, `picked`, `text-edited`, `pin`, `slide`, `error`, and `closed` events with monotonic `seq`, `revision`, and `renderKey`. Supports `Last-Event-ID` resume.                                                                                                    |
-| `GET`    | `/api/x/design/c/:conversation/render/sessions/:sessionId/frame?since=<seq>` | session owner                            | Poll fallback returning `204` / `{ unchanged: true }` when unchanged, or latest coalesced frame + `scroll` + `deck` + `seq` + `renderKey`.                                                                                                                                                |
-| `POST`   | `/api/x/design/c/:conversation/render/sessions/:sessionId/commands`          | per-command (see below)                  | Send one bounded interactive command. Returns `{ ok: true, seq, revision, renderKey, result? }`.                                                                                                                                                                                          |
-| `DELETE` | `/api/x/design/c/:conversation/render/sessions/:sessionId`                   | session owner or `owner`                 | Stop and immediately tear down the Chromium context, temp profile, and bundle server.                                                                                                                                                                                                     |
+- All interactive render-session routes register with `{ conversation: "conversation", access: "steer" }`.
+- **`owner` and app-wide `guest` (steer users):** Can create and drive interactive sessions (`capabilities: "edit"` or `"present"`).
+- **`viewer` users (e.g. Vic):** Receive `404 Not Found` on all `/render/sessions*` routes. For read-only Present mode and slide viewing, viewers continue to use stateless `GET /api/x/design/c/:conversation/render/snapshot` (which uses `access: "view"`).
+- **Session-invited `guest` (e.g. Sid):** Receives `404 Not Found` (extension routes are app-wide).
+- **Server-side session ownership:** Every session is bound to `(conversationId, createdBy)`.
+    - `GET /frame`, `GET /events`, `POST /commands`, and `POST /bridge` are strictly restricted to the **session creator** in the **same conversation** (`404 Not Found` for any other user or conversation, never leaking existence).
+    - `DELETE /sessions/:sessionId` is permitted for the **session creator** OR any user with `role === "owner"` in the same conversation (`404 Not Found` for other steer users or foreign conversations).
+    - Stopped/expired/crashed session tombstones are scoped to the same ownership check and return `410 Gone` only to authorized callers (`404 Not Found` to others).
 
-### Command Schema & Per-Command Role Matrix
+### Endpoints
 
-| Command `type` | Payload                                                                                 | Minimum Role             | Effect / Emitted Event                                                                                                                                                                                                  |
-| -------------- | --------------------------------------------------------------------------------------- | ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `slide`        | `{ index: number } \| { delta: -1 \| 1 }`                                               | `view`                   | Switch active deck slide (`showSlide`), emit `slide` + coalesced `frame`.                                                                                                                                               |
-| `goto`         | `{ selector?: string, pid?: string, scroll?: { x: number, y: number }, page?: string }` | `view`                   | Scroll element into view or navigate within bundle HTML assets; emit `frame` with updated `scroll`.                                                                                                                     |
-| `highlight`    | `{ targets: { selector: string, pid?: string, label?: string, reveal?: boolean }[] }`   | `view`                   | Render ephemeral pin/outline overlay inside closed shadow root (max 100 pins); emit `frame`.                                                                                                                            |
-| `stop`         | `{}`                                                                                    | `view` (session creator) | Terminate session cleanly; emit `closed`.                                                                                                                                                                               |
-| `inspect`      | `{ enabled: boolean, hoverPoint?: { x: number, y: number } }`                           | `steer`                  | Toggle inspect hover outline in isolated world; emit hover target + `frame`.                                                                                                                                            |
-| `pick`         | `{ point: { x: number, y: number } }`                                                   | `steer`                  | Pick topmost element at viewport point without firing page click handlers; returns & emits `picked` with `DesignTarget` (compatible with comment creation).                                                             |
-| `edit-text`    | `{ enabled: boolean } \| { selector: string, pid?: string, text: string }`              | `steer`                  | Toggle editable text-block hints or apply a plain-text edit (bounded <= 2000 chars); emits `text-edited` (`{ target, before, after }`) for desktop to stage/send to Pi (does not directly overwrite `ArtifactBodyDoc`). |
-| `tweak-set`    | `{ values: Record<string, string \| number \| boolean> }`                               | `steer`                  | Apply validated CSS custom properties + `pocket:tweak` event in the live page; updates `renderKey` and emits coalesced `frame`.                                                                                         |
+All endpoints require standard Pi Pocket authentication (`Authorization: Bearer <token>` or sign-in cookie) and `X-Pocket: 1`.
 
-Viewers creating a session are locked to `capabilities: "present"`; any `steer`-only command (`inspect`, `pick`, `edit-text`, `tweak-set`) returns `403` and leaves page state untouched.
+| Method   | Path                                                                          | Access  | Ownership           | Purpose                                                                                                                                |
+| -------- | ----------------------------------------------------------------------------- | ------- | ------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `POST`   | `/api/x/design/c/:conversation/render/sessions`                               | `steer` | authenticated steer | Create an isolated interactive render session for an HTML artifact and return initial `seq: 0` frame, probe geometry, and metadata.    |
+| `GET`    | `/api/x/design/c/:conversation/render/sessions/:sessionId/frame?since=<seq>`  | `steer` | creator only        | Poll latest frame + state (`204 No Content` when `since >= current seq`). Resets idle timeout.                                         |
+| `GET`    | `/api/x/design/c/:conversation/render/sessions/:sessionId/events?since=<seq>` | `steer` | creator only        | SSE (`text/event-stream`, `cache-control: no-store`) stream of typed session events with monotonic `seq`, `revision`, and `renderKey`. |
+| `POST`   | `/api/x/design/c/:conversation/render/sessions/:sessionId/commands`           | `steer` | creator only        | Execute one typed interactive command (serialized queue, optional `expectedRevision` optimistic concurrency check).                    |
+| `POST`   | `/api/x/design/c/:conversation/render/sessions/:sessionId/bridge`             | `steer` | creator only        | Typed HTML Run bridge operations (`state-get`, `state-set`, `follow-up`) scoped to the session owner and artifact.                     |
+| `DELETE` | `/api/x/design/c/:conversation/render/sessions/:sessionId`                    | `steer` | creator or `owner`  | Immediately stop and tear down Chromium, temp profile, loopback server, timers, and SSE streams; emit `closed`.                        |
 
-### Lifecycle, Quotas, Backpressure, & Error Handling
+---
 
-- **TTLs:** `idleTimeoutMs = 120_000` (2 min without command or active SSE/poll), `maxLifetimeMs = 900_000` (15 min hard cap). Browser process killed and temp profile removed unconditionally in `finally`.
-- **Frame-rate & backpressure:** Server coalesces rapid mutations/hover updates to at most `15 fps` (min `66ms` interval) and keeps only the latest pending frame in memory (slot depth `1`). Slow SSE readers drop superseded frames rather than buffering unbounded PNGs, while control events (`picked`, `text-edited`, `closed`) are never dropped.
-- **Command queue:** Per-session serialized command queue with max depth `16`; overflow returns `429 Too Many Requests`.
-- **Revision & cache handles:** Every frame and event includes `{ seq, revision, renderKey }`. Commands may pass optional `expectedRevision` to detect stale views (`409 Conflict`).
-- **Reconnect & errors:**
-    - `409 Conflict`: `expectedRevision` mismatch or Take-Turns driver conflict (for `steer` commands).
-    - `410 Gone`: Session stopped, timed out, or browser crashed (client recreates session from durable artifact/tweak state).
-    - `429 Too Many Requests`: Command queue full or frame-rate limit exceeded.
-    - `503 Service Unavailable`: Interactive session pool exhausted or Chromium unavailable.
+### Route Request & Response Schemas
+
+#### 1. `POST /api/x/design/c/:conversation/render/sessions`
+
+**Request Body (`application/json`):**
+
+```ts
+interface CreateRenderSessionRequest {
+    id: string; // required HTML artifact kebab-case id (/^[a-z0-9][a-z0-9-]{0,63}$/)
+    version?: number; // optional positive safe integer; defaults to latest
+    page?: string; // optional bundle HTML asset name (1–200 chars)
+    viewport?:
+        | "mobile" // 390x844 (from web/viewport-sizes.js)
+        | "tablet" // 820x1180 (from web/viewport-sizes.js)
+        | "desktop" // 1920x1080 (default)
+        | `${number}x${number}`
+        | { width: number; height: number }; // 320–2560 x 240–2560
+    scale?: number; // 0.5..2, default 1
+    mode?: string; // optional design-system mode (1–64 chars)
+    colorScheme?: "light" | "dark";
+    tweaks?: Record<string, string | number | boolean>; // max 40 keys
+    slide?: number; // optional 1–100 (decks default to 1; 400 on non-decks)
+    capabilities?: "present" | "edit"; // optional, default "edit"
+}
+```
+
+> Component targets (`component`) are rejected with `400` on interactive sessions (use `GET /render/snapshot` / `GET /render/hit-test` for components).
+
+**Response (`200 OK`):**
+
+```ts
+interface CreateRenderSessionResponse {
+    sessionId: string; // 48-char random hex (192 bits entropy)
+    seq: number; // 0
+    revision: string; // initial "art:<16 hex>" (identical to GET /render/snapshot revision)
+    renderKey: string; // initial "rnd:<24 hex>" (identical to GET /render/snapshot renderKey with check=false, fullPage=false)
+    capabilities: "present" | "edit";
+    ttlMs: number; // configured idle timeout in ms (default 120_000)
+    idleTimeoutMs: number; // default 120_000
+    maxLifetimeMs: number; // default 900_000
+    createdAt: number;
+    expiresAt: number; // createdAt + maxLifetimeMs
+    coordinateSpace: "page";
+    artifact: ArtifactMetaSummary;
+    viewport: { width: number; height: number };
+    scale: number;
+    colorScheme: "light" | "dark";
+    mode: string | null;
+    tweaks: Record<string, string | number | boolean>;
+    scroll: { x: number; y: number };
+    contentSize: { width: number; height: number };
+    deck: DeckMetaSummary | null;
+    frame: SessionFramePayload; // PNG base64 (<= 12 MiB) + width/height/cssWidth/cssHeight/scale/bytes
+    geometry: DesignTarget[];
+    geometryTruncated: boolean;
+    textBlocks: DesignTextBlock[];
+    textBlocksTruncated: boolean;
+    errors: string[];
+    failedRequests: string[];
+}
+```
+
+#### 2. `GET /api/x/design/c/:conversation/render/sessions/:sessionId/frame?since=<seq>`
+
+- Query parameter `since` (optional): non-negative integer (`400` if invalid).
+- When `since !== undefined && since >= session.seq`, returns **`204 No Content`** with an empty body.
+- Otherwise returns **`200 OK`**:
+
+```ts
+interface PollFrameResponse {
+    sessionId: string;
+    seq: number;
+    revision: string;
+    renderKey: string;
+    capabilities: "present" | "edit";
+    coordinateSpace: "page";
+    artifact: ArtifactMetaSummary;
+    viewport: { width: number; height: number };
+    scale: number;
+    colorScheme: "light" | "dark";
+    mode: string | null;
+    tweaks: Record<string, string | number | boolean>;
+    scroll: { x: number; y: number };
+    contentSize: { width: number; height: number };
+    deck: DeckMetaSummary | null;
+    frame: SessionFramePayload;
+    geometry: DesignTarget[];
+    geometryTruncated: boolean;
+    textBlocks: DesignTextBlock[];
+    textBlocksTruncated: boolean;
+    state: {
+        inspectEnabled: boolean;
+        editTextEnabled: boolean;
+        highlightCount: number;
+        textOverrideCount: number;
+        artifactStateAt: number | null;
+    };
+    errors: string[];
+    failedRequests: string[];
+}
+```
+
+#### 3. `GET /api/x/design/c/:conversation/render/sessions/:sessionId/events?since=<seq>`
+
+- **Resume mechanism:** Because `ConversationWebRequest` does not expose arbitrary raw HTTP request headers, resume uses the query parameter `?since=<seq>` (non-negative integer; `400` if invalid) rather than `Last-Event-ID`. Every SSE event still carries `id: <seq>` and `event: <type>` for standard SSE consumers.
+- On connect, flushes headers (`content-type: text/event-stream; charset=utf-8`, `cache-control: no-store`) and writes an initial comment `: connected seq=<currentSeq>\n\n`.
+- When `since=<seq>` is passed, immediately replays any retained control events with `event.seq > since` in monotonic `seq` order, followed by the latest `frame` event if `lastFrameSeq > since`.
+- Heartbeat comments (`: ping\n\n`) are emitted every `15s` (`sseHeartbeatMs`, unref'd and always cleared on disconnect/close).
+- **Event payload envelope:** Every SSE `data:` JSON object carries `{ type, sessionId, seq, revision, renderKey, at, ... }`:
+    - `frame`: `{ frame, scroll, contentSize, deck, tweaks }`
+    - `picked`: `{ point, target, textBlock, scroll }`
+    - `text-edited`: `{ target, textBlock?, before, after, reverted?: true }`
+    - `inspect`: `{ enabled, hoverPoint, hovered, textBlock }`
+    - `slide`: `{ deck }`
+    - `highlight`: `{ count, matched, revealed }`
+    - `follow-up`: `{ text, selection?, source }`
+    - `state`: `{ op: "get" | "set", schema: string | null, savedAt: number | null, cleared?: boolean }`
+    - `closed`: `{ reason: "stopped" | "idle" | "expired" | "crashed" | "disposed" }`
+    - `error`: `{ message }`
+
+#### 4. `POST /api/x/design/c/:conversation/render/sessions/:sessionId/commands`
+
+**Request Body (`application/json`):**
+
+Accepts either a direct command envelope `{ type, expectedRevision?, ...payload }` (canonical) or `{ command: { type, ...payload }, expectedRevision? }`.
+
+**Response (`200 OK`):**
+
+- Visual commands (`slide`, `goto`, `highlight`, `inspect`, `pick`, `edit-text`, `tweak-set`, `input`) return the newly rendered frame directly alongside `seq`, `revision`, `renderKey`, and `result`:
+
+```ts
+interface CommandResponse<TResult = Record<string, unknown>> {
+    ok: true;
+    seq: number; // matches the newly published frame seq (or close seq on stop)
+    revision: string;
+    renderKey: string;
+    result: TResult;
+    frame?: SessionFramePayload; // present on all visual commands; omitted on stop
+    scroll?: { x: number; y: number };
+    contentSize?: { width: number; height: number };
+    deck?: DeckMetaSummary | null;
+    tweaks?: Record<string, string | number | boolean>;
+}
+```
+
+##### Command Matrix & Capability Rules
+
+| Command `type` | Payload                                                                                                                              | Capabilities          | Behavior, Response `result`, & Emitted SSE Events                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------ | --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `slide`        | `{ index: number } \| { delta: -1 \| 1 }`                                                                                            | `"present"`, `"edit"` | Switch active deck slide via `showSlide`. `400` on non-deck or out-of-range slide (no mutation). Returns `result: { deck }` + new `frame`; emits `slide` + coalesced `frame`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `goto`         | `{ selector?: string, pid?: string, scroll?: { x: number, y: number }, page?: string \| null }`                                      | `"present"`, `"edit"` | Scroll target into view (`404` if missing), `window.scrollTo`, and/or navigate to bundle HTML asset `page` (`null` returns to root page; `404` if asset missing/non-HTML; reapplies mode/tweaks). Returns `result: { page, scroll, target? }` + new `frame`; emits coalesced `frame`.                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `highlight`    | `{ targets: Array<{ selector?: string, pid?: string, label?: string \| number, reveal?: boolean }> }`                                | `"present"`, `"edit"` | Draw ephemeral numbered pin badges & outlines inside closed shadow root `<pocket-overlay>` using DOM/CSSOM only (max `100`, `[]` clears). `reveal: true` scrolls element into view. Returns `result: { count, matched, revealed }` + new `frame`; emits `highlight` + coalesced `frame`.                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `inspect`      | `{ enabled: boolean, hoverPoint?: { x: number, y: number } }`                                                                        | `"edit"` only (`403`) | Toggle inspect hover outline in `<pocket-overlay>`. When `hoverPoint` is supplied, resolves topmost target without firing page click/pointer handlers. Returns `result: { enabled, hoverPoint, hovered, textBlock }` + new `frame`; emits `inspect` + coalesced `frame`.                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `pick`         | `{ point: { x: number, y: number } }`                                                                                                | `"edit"` only (`403`) | Resolve topmost `DesignTarget` (directly compatible with `cleanTarget` comment creation) + enclosing `DesignTextBlock` via isolated probe without firing page click/pointer handlers; draws selected outline. Returns `result: { point, target, textBlock }` + new `frame`; emits `picked` + coalesced `frame`.                                                                                                                                                                                                                                                                                                                                                                                 |
+| `edit-text`    | `{ enabled: boolean }` \| `{ selector?: string, pid?: string, text: string }` \| `{ revert: true, selector?: string, pid?: string }` | `"edit"` only (`403`) | **Hints:** `{ enabled }` toggles editable text-block outlines (`result: { enabled, count }`). **Live preview override:** `{ selector?, pid?, text }` (`selector` or `pid` required; `pid` optional; `text <= 2000` chars) verifies element is an eligible text block (`404` if missing, `400` if non-editable), replaces plain text via `textContent` (never `innerHTML`, never commits `ArtifactBodyDoc`), returns `result: { target, textBlock, before, after }` + NEW `frame` & `seq`, and emits `text-edited` + coalesced `frame`. **Revert:** `{ revert: true, selector?, pid? }` restores original plain text (`result: { reverted, items }`, emits `text-edited` with `reverted: true`). |
+| `tweak-set`    | `{ values: Record<string, string \| number \| boolean \| null> }`                                                                    | `"edit"` only (`403`) | Validate keys/values (`null` deletes key; max `40` active keys), update session tweaks, apply CSS custom properties + dispatch `pocket:tweak` event in live page, update `revision` & `renderKey`. Returns `result: { tweaks }` + new `frame`; emits coalesced `frame`.                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `input`        | `{ events: InputEventSpec[] }` (or `{ event: InputEventSpec }`), 1–16 events                                                         | `"present"`, `"edit"` | Dispatch bounded CDP `Input.dispatchMouseEvent` (`move`, `down`, `up`, `click`, `wheel`), `Input.dispatchKeyEvent` (`keyDown`, `keyUp`, `keyPress`), or `Input.insertText` (`insertText`, `<= 1000` chars). Real page handlers & in-page bridge callbacks execute. Returns `result: { dispatched, notes }` + new `frame`; emits coalesced `frame`.                                                                                                                                                                                                                                                                                                                                              |
+| `stop`         | `{}`                                                                                                                                 | `"present"`, `"edit"` | Cleanly terminate session, emit `closed` (`reason: "stopped"`), and return `{ ok: true, seq, revision, renderKey, result: { stopped: true } }`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+
+**`InputEventSpec` union (bounded; zero arbitrary JS eval):**
+
+```ts
+type InputModifiers = { alt?: boolean; ctrl?: boolean; meta?: boolean; shift?: boolean };
+
+type InputEventSpec =
+    | { kind: "move"; x: number; y: number; modifiers?: InputModifiers }
+    | {
+          kind: "down" | "up" | "click";
+          x: number;
+          y: number;
+          button?: "left" | "middle" | "right";
+          clickCount?: 1 | 2 | 3;
+          modifiers?: InputModifiers;
+      }
+    | {
+          kind: "wheel";
+          x: number;
+          y: number;
+          deltaX?: number; // finite in [-5000, 5000]
+          deltaY?: number; // finite in [-5000, 5000]
+          modifiers?: InputModifiers;
+      }
+    | {
+          kind: "keyDown" | "keyUp" | "keyPress";
+          key: string; // 1–32 chars
+          code?: string; // optional alphanumeric <= 32 chars
+          modifiers?: InputModifiers;
+      }
+    | { kind: "insertText"; text: string }; // 1–1000 chars, no NUL bytes
+```
+
+All pointer coordinates `(x, y)` must satisfy `0 <= x < viewport.width` and `0 <= y < viewport.height`.
+
+#### 5. `POST /api/x/design/c/:conversation/render/sessions/:sessionId/bridge`
+
+Typed HTML Run / state bridge scoped to the session creator and artifact (`ArtifactStateDoc`):
+
+| `op`        | Request Fields                                             | Capabilities          | Behavior & Response                                                                                                                                                                                                                                                                                                                                        |
+| ----------- | ---------------------------------------------------------- | --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `state-get` | `{ op: "state-get", requestId?, schema? }`                 | `"present"`, `"edit"` | Reads this user's saved state for the session's artifact from `ArtifactStateDoc` (`{ ok: true, op: "state-get", requestId?, state, at }`; `null` if absent or schema mismatch). Emits `state` SSE event.                                                                                                                                                   |
+| `state-set` | `{ op: "state-set", requestId?, state, schema? }`          | `"edit"` only (`403`) | Validates `schema` (`/^[A-Za-z0-9._:-]{1,64}$/`), `state` (`<= 16 KB` JSON, `413` if exceeded), rate limit (`20` saves / `10s`, `429`), session cap (`300` entries, `409`). Commits per-user state to `ArtifactStateDoc` (`state: null` clears). Survives Stop → Run. Returns `{ ok: true, op: "state-set", requestId?, at }` and emits `state` SSE event. |
+| `follow-up` | `{ op: "follow-up", text: string, selection?: JsonValue }` | `"edit"` only (`403`) | Validates non-empty `text <= 2000` chars, optional JSON `selection <= 2000` chars, and cooldown (`2s`, `429`). Emits `follow-up` SSE event for desktop to insert into composer (never auto-sends, never writes to chat/transcript). Returns `{ ok: true, op: "follow-up", seq, revision, renderKey, followUp }`.                                           |
+
+**In-page bridge shim (`parent.postMessage`):** Interactive sessions also inject a design-only shim (`installSessionBridge` in `src/server/design/session-dom.ts`) via `Runtime.addBinding` + `Page.addScriptToEvaluateOnNewDocument` (without modifying `src/server/http/artifacts.ts` or `web/artifact-bridge.js`). Artifact HTML calling `parent.postMessage({ type: "pocket-state-get" | "pocket-state-set" | "pocket-follow-up", ... })` receives `{ type: "pocket-state", requestId, ok, state, at, error }` / `{ type: "pocket-follow-up", ok, error }` replies:
+
+- `pocket-state-get` reads saved state on initial load (and on subsequent interactions) and replies before the frame is captured.
+- `pocket-state-set` persists durably to `ArtifactStateDoc` during active `edit`-mode interactions (`input`, `goto`, session load) and is denied in `"present"` mode (`"View only"`).
+- `pocket-follow-up` requires a trusted user gesture (`pointerdown`/`pointerup`/`keydown` with `event.isTrusted` within `5s`) and `"edit"` capability, enforces the same bounds and `2s` cooldown, and emits the `follow-up` SSE event.
+
+#### 6. `DELETE /api/x/design/c/:conversation/render/sessions/:sessionId`
+
+- Permitted for the session creator or workspace `owner` in the same conversation (`404` otherwise; `410` if already closed).
+- Immediately kills Chromium, awaits exit, removes temp profile/directory, closes the loopback bundle server, clears all timers, emits `closed` (`reason: "stopped"`), closes SSE streams, and records a tombstone.
+- Response (`200 OK`): `{ ok: true, sessionId, closed: true, reason: "stopped" }`.
+
+---
+
+### Lifecycle, Quotas, Backpressure, Revisions, & Cleanup
+
+- **Quotas & caps:** Default `maxPerUserConversation = 1` (`409 Conflict` on duplicate active session by the same user in the same conversation) and `maxSessions = 2` server-wide (`503 Service Unavailable` when full). Configurable via `RenderSessionOptions` on `renderSessionRoutes` / `RenderSessionManager`.
+- **TTLs:** `idleTimeoutMs = 120_000` (2 min; reset on create, command, bridge, and frame poll — passive SSE listeners receive `closed` with `reason: "idle"` on expiry), `maxLifetimeMs = 900_000` (15 min hard cap; closes with `reason: "expired"`). Unexpected Chromium exit closes with `reason: "crashed"`.
+- **Tombstones:** Closed sessions retain an owner-scoped tombstone for `10 min` (`tombstoneTtlMs = 600_000`, max `500` entries); subsequent requests from the authorized caller return `410 Gone`.
+- **Serialized command queue & cancellation:** Per-session FIFO command queue with max pending depth `16` (`429 Too Many Requests` on overflow). Aborted queued requests are removed before execution; closing a session immediately rejects queued commands and aborts in-flight CDP calls with `410 Gone`.
+- **Optimistic revision checks:** Initial `revision` equals `art:<16 hex>` (`artifactRevision`). Each state-mutating command advances `revision` (`art:<16 hex>:r<n>`) and recomputes `renderKey` (`rnd:<24 hex>` via `computeRenderKey`). Any command carrying `expectedRevision` that does not match the session's current `revision` fails with `409 Conflict` without mutating DOM, state, `seq`, or `revision`.
+- **Frame coalescing & SSE backpressure:** SSE `frame` broadcasts are rate-limited to at most `15 fps` (`minFrameIntervalMs = 66ms`) with slot depth `1` (newer frames replace unsent frames both at the coalescing timer and inside each subscriber's demand-driven `ReadableStream` queue), preventing unbounded PNG buffering. Control events (`picked`, `text-edited`, `inspect`, `slide`, `highlight`, `follow-up`, `state`, `closed`, `error`) are never dropped due to frame backlog (safety cap `256` per slow subscriber).
+- **Cleanup guarantees:** All timers call `.unref()` and are cleared on close; SSE disconnect cleans up heartbeats and removes the subscriber; `web.onDispose` calls `manager.disposeAll()` to tear down all active Chromium processes, temp profiles, and loopback servers on module reload or server shutdown.
+
+### Session Status Codes
+
+| Status | Meaning                                                                                                                                                      |
+| ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `200`  | Session created, frame/command/bridge succeeded, SSE connected, or session stopped.                                                                          |
+| `204`  | `GET /frame?since=<seq>` unchanged (`since >= current seq`).                                                                                                 |
+| `400`  | Invalid parameters, component target on session create, bad command/bridge/input/since payload, slide on non-deck or out of range, non-editable text target. |
+| `401`  | Not signed in.                                                                                                                                               |
+| `403`  | Missing `X-Pocket: 1` header, or edit-only command/bridge operation attempted on a `"present"` session.                                                      |
+| `404`  | Unknown conversation, viewer/session-guest (`access: "steer"` hidden), unknown/foreign-user/foreign-conversation `sessionId`, missing artifact/page/element. |
+| `409`  | Duplicate active session for `(user, conversation)`, `expectedRevision` mismatch, Take-Turns driver conflict, or artifact-state session cap reached.         |
+| `410`  | Session was stopped, expired (idle/max lifetime), crashed, or disposed.                                                                                      |
+| `413`  | Frame PNG exceeds `12 MiB` or `state-set` JSON exceeds `16 KB`.                                                                                              |
+| `429`  | Command queue full (`> 16`), `state-set` rate limit exceeded (`> 20 / 10s`), or `follow-up` cooldown (`2s`).                                                 |
+| `503`  | Interactive session pool full (`maxSessions`) or Chromium unavailable.                                                                                       |
+| `504`  | Render/command timed out or aborted.                                                                                                                         |
+
+### Session Examples
+
+#### 1. Create interactive edit session
+
+```http
+POST /api/x/design/c/1/render/sessions HTTP/1.1
+Authorization: Bearer <token>
+X-Pocket: 1
+Content-Type: application/json
+
+{
+  "id": "landing",
+  "version": 3,
+  "viewport": "tablet",
+  "scale": 1,
+  "capabilities": "edit"
+}
+```
+
+#### 2. Live plain-text click-to-edit preview with optimistic revision check
+
+```http
+POST /api/x/design/c/1/render/sessions/<sessionId>/commands HTTP/1.1
+Authorization: Bearer <token>
+X-Pocket: 1
+Content-Type: application/json
+
+{
+  "type": "edit-text",
+  "expectedRevision": "art:0123456789abcdef",
+  "selector": "[data-pid=\"headline\"]",
+  "pid": "headline",
+  "text": "Fresh coffee, roasted daily"
+}
+```
+
+#### 3. Resume SSE stream after `seq=4`
+
+```http
+GET /api/x/design/c/1/render/sessions/<sessionId>/events?since=4 HTTP/1.1
+Authorization: Bearer <token>
+X-Pocket: 1
+```
+
+#### 4. Persist HTML Run state & trigger follow-up
+
+```http
+POST /api/x/design/c/1/render/sessions/<sessionId>/bridge HTTP/1.1
+Authorization: Bearer <token>
+X-Pocket: 1
+Content-Type: application/json
+
+{
+  "op": "state-set",
+  "requestId": "save-1",
+  "schema": "v1",
+  "state": { "count": 3, "filter": "active" }
+}
+```

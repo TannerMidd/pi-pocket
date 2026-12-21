@@ -443,7 +443,7 @@ export function sanitizeTarget(value: unknown): DesignTarget | null {
     return target;
 }
 
-function sanitizeTextBlock(value: unknown): DesignTextBlock | null {
+export function sanitizeTextBlock(value: unknown): DesignTextBlock | null {
     if (typeof value !== "object" || value === null || Array.isArray(value)) {
         return null;
     }
@@ -467,7 +467,7 @@ function sanitizeTextBlock(value: unknown): DesignTextBlock | null {
     };
 }
 
-function cleanPoint(value: unknown): { x: number; y: number } {
+export function cleanPoint(value: unknown): { x: number; y: number } {
     const raw =
         typeof value === "object" && value !== null ? (value as Record<string, unknown>) : {};
 
