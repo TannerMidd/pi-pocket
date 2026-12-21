@@ -299,6 +299,7 @@ for (const mobile of [false, true]) {
             radius: number;
             border: string;
             inside: boolean;
+            center: number;
         }>(
             p,
             `(() => {
@@ -307,6 +308,7 @@ for (const mobile of [false, true]) {
                 const style = getComputedStyle(label);
                 const hit = btn.getBoundingClientRect();
                 const box = label.getBoundingClientRect();
+                const line = btn.previousElementSibling.getBoundingClientRect();
                 const ring = parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset);
                 // Layout size, not the drawn box: a row that is still sliding in is transformed.
                 return {
@@ -316,6 +318,7 @@ for (const mobile of [false, true]) {
                     border: style.borderStyle,
                     inside: box.right + ring <= hit.right && box.left - ring >= hit.left &&
                         box.top - ring >= hit.top && box.bottom + ring <= hit.bottom,
+                    center: Math.abs((box.top + box.bottom) / 2 - (line.top + line.bottom) / 2),
                 };
             })()`,
         );
@@ -324,6 +327,7 @@ for (const mobile of [false, true]) {
         assert.equal(control.ring, "solid");
         assert.equal(control.border, "none");
         assert.ok(control.inside && control.radius <= 4);
+        assert.ok(control.center < 0.5, "the count centers on the row's line");
         await shot(p, device + "-recent");
         await enter(p, sidebar + ' [data-family-open="work"]');
         await wait(p, explorer + " .session-row");

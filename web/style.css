@@ -8526,7 +8526,8 @@ pre.diff .del {
  */
 .session-row {
     position: relative;
-    padding-block: 1px;
+    --row-pad: 1px;
+    padding-block: var(--row-pad);
     padding-inline-start: calc(var(--linked-depth, 0) * 14px);
     content-visibility: auto;
     contain-intrinsic-size: auto calc(24px + 12px * var(--space-y));
@@ -8592,18 +8593,33 @@ pre.diff .del {
 
 .session-fold {
     position: absolute;
-    top: 1px;
+    top: var(--row-pad, 0px);
     right: 0;
     display: flex;
-    align-items: flex-start;
+    align-items: center;
     justify-content: flex-end;
     min-width: 44px;
-    min-height: 44px;
     height: var(--row-line);
     padding: 0 11px 0 4px;
     font: 11px var(--mono);
     font-variant-numeric: tabular-nums;
     color: var(--muted);
+}
+
+/* The row's line is taller than its count: keep a 44px hit target around it without moving the label. */
+.session-fold::before {
+    content: "";
+    position: absolute;
+    inset-inline: 0;
+    top: 50%;
+    height: max(44px, 100%);
+    transform: translateY(-50%);
+}
+
+/* The count centers on the row's line, which is the button's height unless chips grow below it. */
+.session-row:not(.with-chips) .session-fold {
+    bottom: var(--row-pad, 0px);
+    height: auto;
 }
 
 .family-browse-label,
@@ -8616,7 +8632,6 @@ pre.diff .del {
 /* Shorter than the line by the focus ring's room on each side: the ring is not cut by the row's edge. */
 .family-browse-label {
     height: calc(var(--row-line) - 8px);
-    margin-top: 4px;
     padding: 0 3px;
     margin-right: -3px;
     border-radius: var(--r-mark);
@@ -23829,14 +23844,10 @@ button.ft-row:active {
     .session-quick {
         height: var(--row-line);
     }
-    .session-quick,
-    .session-fold {
+    .session-quick {
         top: 0;
         min-height: 0;
         align-items: center;
-    }
-    .family-browse-label {
-        margin-top: 0;
     }
     .quick-pill {
         position: static;

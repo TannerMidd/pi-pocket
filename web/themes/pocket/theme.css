@@ -780,7 +780,7 @@
 }
 
 .session-row {
-    padding-block: 0;
+    --row-pad: 0;
 }
 
 @media (pointer: fine) {
@@ -842,11 +842,18 @@
             .session-row:not(.with-chips, .needs-you, .lead-row) {
             --row-line: 48px;
             contain-intrinsic-size: auto var(--row-line);
+        }
 
-            & > .session {
-                height: var(--row-line);
-            }
+        :root[data-density="comfortable"]
+            .sessions:not(.family-explorer)
+            .session-row:not(.with-chips, .needs-you, .lead-row)
+            > .session {
+            height: var(--row-line);
+        }
 
+        :root[data-density="comfortable"]
+            .sessions:not(.family-explorer)
+            .session-row:not(.with-chips, .needs-you, .lead-row) {
             & .session-title[data-project] {
                 display: grid;
                 grid-template-columns: auto minmax(0, 1fr);
