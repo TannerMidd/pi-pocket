@@ -3173,6 +3173,11 @@ export class RenderSession {
             }
 
             const doc = await tx.doc(ArtifactStateDoc, this.conversationId);
+
+            if (this.#closed) {
+                throw this.#web.error(410, "Render session has closed.");
+            }
+
             const hasEntry = Object.hasOwn(doc.items, this.#target.id);
 
             if (value === null) {

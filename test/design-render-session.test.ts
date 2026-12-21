@@ -4661,7 +4661,7 @@ test("concurrent Stop or disposal during delayed adoption aborts without promoti
             commit: (fn: any) => app.harness.commit(fn, BACKGROUND_CONTEXT),
         }) as unknown as ConversationWebRequest;
 
-    for (const mode of ["stop", "dispose"] as const) {
+    for (const mode of ["stop", "dispose", "stale-swap"] as const) {
         let resolveAdoptStarted!: () => void;
         const adoptStarted = new Promise<void>((resolve) => {
             resolveAdoptStarted = resolve;
@@ -4675,6 +4675,9 @@ test("concurrent Stop or disposal during delayed adoption aborts without promoti
         let auxPage: any;
         let auxCloseCalls = 0;
         let handleCloseCalls = 0;
+        let auxTargetClosed = false;
+        let auxiliaryClose: (() => Promise<void>) | undefined;
+        const staleSwap = mode === "stale-swap";
         const mgr = new RenderSessionManager(fakeWeb, fakeHost, {
             minFrameIntervalMs: 0,
             openBrowser: async () =>
@@ -4695,20 +4698,29 @@ test("concurrent Stop or disposal during delayed adoption aborts without promoti
                             },
                         });
 
+                        auxiliaryClose = async () => {
+                            auxCloseCalls += 1;
+                            auxTargetClosed = true;
+                        };
+
                         return {
                             page: auxPage,
-                            close: async () => {
-                                auxCloseCalls += 1;
-                            },
+                            close: auxiliaryClose,
                         };
                     },
                     adoptAuxiliaryPage: async (aux: any) => {
                         resolveAdoptStarted();
                         await adoptGate;
+
+                        if (!staleSwap && auxTargetClosed) {
+                            throw new Error("The auxiliary design page is no longer available.");
+                        }
+
                         activePage = aux.page;
                     },
                     close: async () => {
                         handleCloseCalls += 1;
+                        await auxiliaryClose?.();
                     },
                 }) as unknown as DesignBrowserHandle,
         });
@@ -4745,16 +4757,24 @@ test("concurrent Stop or disposal during delayed adoption aborts without promoti
 
             await adoptStarted;
 
-            if (mode === "stop") {
-                await mgr.stopSession(makeReq(), sid);
-            } else {
+            if (mode === "dispose") {
                 await mgr.disposeAll();
+            } else {
+                await mgr.stopSession(makeReq(), sid);
             }
 
             releaseAdopt();
             await assert.rejects(gotoPromise, (err: any) => err?.status === 410);
             await mgr.disposeAll();
             await pump;
+
+            assert.equal(
+                activePage === mainPage,
+                !staleSwap,
+                staleSwap
+                    ? "stale adoption may swap the fixture, but session guard must block commit"
+                    : `${mode} must abort before swapping the live page`,
+            );
 
             const doc = await app.harness.snapshot(ArtifactStateDoc, session, BACKGROUND_CONTEXT);
 
