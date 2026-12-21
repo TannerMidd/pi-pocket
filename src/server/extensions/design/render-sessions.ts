@@ -19,7 +19,7 @@
 import type { JsonValue } from "@earendil-works/chord/json";
 import { randomBytes } from "node:crypto";
 import type { ConversationId } from "@earendil-works/pi-durable";
-import { recordArtifactStateSave } from "../../artifact-state.ts";
+import { artifactStateSaveBudget, recordArtifactStateSave } from "../../artifact-state.ts";
 import { renderedMode } from "../../design/lint.ts";
 import {
     type DesignTarget,
@@ -28,6 +28,7 @@ import {
     probeSnapshot,
 } from "../../design/probe.ts";
 import {
+    type DesignAuxiliaryPageHandle,
     type DesignBrowserHandle,
     type DesignPage,
     type DesignViewport,
@@ -645,6 +646,26 @@ function validateFollowUp(
     };
 }
 
+function serializeArtifactState(web: RenderErrors, rawState: unknown): { value: JsonValue } {
+    let serialized: string | undefined;
+
+    try {
+        serialized = JSON.stringify(rawState ?? null);
+    } catch {
+        throw web.error(400, "state must be JSON.");
+    }
+
+    if (serialized === undefined) {
+        serialized = "null";
+    }
+
+    if (Buffer.byteLength(serialized, "utf8") > STATE_BYTES) {
+        throw web.error(413, `A page may save up to ${STATE_BYTES / 1024} KB.`);
+    }
+
+    return { value: JSON.parse(serialized) as JsonValue };
+}
+
 function formatSseEvent(event: SessionEvent): string {
     return `id: ${event.seq}\nevent: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`;
 }
@@ -727,6 +748,15 @@ async function drainPageBridge(
             return;
         }
     }
+}
+
+interface PreparedGoto {
+    aux: DesignAuxiliaryPageHandle;
+    replyEvent: string;
+    events: Array<Record<string, unknown>>;
+    isDeck: boolean;
+    deck: SessionDeckSummary | null;
+    target: DesignTarget | null;
 }
 
 export class RenderSession {
@@ -947,7 +977,7 @@ export class RenderSession {
 
     #startTimers(): void {
         this.#lifetimeTimer = setTimeout(() => {
-            void this.close("expired");
+            void this.close("expired").catch(() => {});
         }, this.maxLifetimeMs);
         this.#lifetimeTimer.unref();
         this.touch();
@@ -963,7 +993,7 @@ export class RenderSession {
         }
 
         this.#idleTimer = setTimeout(() => {
-            void this.close("idle");
+            void this.close("idle").catch(() => {});
         }, this.idleTimeoutMs);
         this.#idleTimer.unref();
     }
@@ -1801,16 +1831,13 @@ export class RenderSession {
         nextPage: string | null,
         selector: string | undefined,
         pid: string | undefined,
-    ): Promise<void> {
-        const openAuxiliaryPage = this.#handle.openAuxiliaryPage;
-
-        if (openAuxiliaryPage === undefined) {
-            return;
-        }
-
+        scroll: { x: number; y: number } | undefined,
+    ): Promise<PreparedGoto> {
+        const openAuxiliaryPage = this.#handle.openAuxiliaryPage!;
         const aux = await openAuxiliaryPage(this.#controller.signal);
         const auxBridgeInFlight = new Set<Promise<void>>();
         let auxClosed = false;
+        let handedOff = false;
 
         try {
             const auxReplyEvent = await installSessionBridge(aux.page);
@@ -1819,15 +1846,19 @@ export class RenderSession {
                 commit: request.commit,
                 context: request.context,
             };
+            let staged: { value: JsonValue | null; schema?: string; at: number | null } | undefined;
+            let stagedSaveCount = 0;
+            const stagedEvents: Array<Record<string, unknown>> = [];
 
-            // Read-only bridge shim on the scratch target so state-driven JS DOM renders accurately
-            // during preflight without persisting writes, consuming gestures, or emitting SSE events.
+            // The scratch target uses the real read/write bridge semantics, but durable state writes are
+            // staged and committed only after the destination target passes validation and this exact
+            // document is kept as the live page. Failed goto leaves the old page and stored state intact.
             aux.page.setBindingHandler((name, rawPayload) => {
                 if (
                     name !== SESSION_BRIDGE_BINDING ||
                     auxClosed ||
                     this.#closed ||
-                    rawPayload.length > MAX_BRIDGE_PAYLOAD_CHARS
+                    !this.#acceptBridgeMessage(rawPayload)
                 ) {
                     return;
                 }
@@ -1863,82 +1894,131 @@ export class RenderSession {
                         return;
                     }
 
-                    if (parsed.type === "pocket-state-get" || parsed.type === "pocket-state-set") {
-                        const requestId = parsed.requestId;
+                    if (parsed.type !== "pocket-state-get" && parsed.type !== "pocket-state-set") {
+                        return;
+                    }
 
-                        if (typeof requestId !== "string" || !REQUEST_ID.test(requestId)) {
-                            return;
+                    const requestId = parsed.requestId;
+
+                    if (typeof requestId !== "string" || !REQUEST_ID.test(requestId)) {
+                        return;
+                    }
+
+                    const reply = (fields: Record<string, unknown>) => {
+                        if (auxClosed || this.#closed) {
+                            return Promise.resolve();
                         }
 
-                        if (parsed.type === "pocket-state-set") {
-                            await deliverBridgeReply(
-                                aux.page,
-                                {
-                                    type: "pocket-state",
-                                    requestId,
-                                    ok: false,
-                                    error: "State saves require an active interaction",
-                                },
-                                auxReplyEvent,
-                            );
+                        return deliverBridgeReply(
+                            aux.page,
+                            {
+                                type: "pocket-state",
+                                requestId,
+                                ...fields,
+                            },
+                            auxReplyEvent,
+                        );
+                    };
+
+                    let schema: string | undefined;
+
+                    try {
+                        schema = parseOptionalSchema(this.#web, parsed.schema);
+                    } catch (error) {
+                        await reply({
+                            ok: false,
+                            error: error instanceof Error ? error.message : "Invalid schema",
+                        });
+
+                        return;
+                    }
+
+                    if (parsed.type === "pocket-state-set") {
+                        if (this.capabilities === "present") {
+                            await reply({ ok: false, error: "View only" });
 
                             return;
                         }
-
-                        let schema: string | undefined;
 
                         try {
-                            schema = parseOptionalSchema(this.#web, parsed.schema);
-                        } catch (error) {
-                            await deliverBridgeReply(
-                                aux.page,
-                                {
-                                    type: "pocket-state",
-                                    requestId,
-                                    ok: false,
-                                    error:
-                                        error instanceof Error ? error.message : "Invalid schema",
-                                },
-                                auxReplyEvent,
-                            );
+                            const { value } = serializeArtifactState(this.#web, parsed.state);
+                            const now = Date.now();
 
-                            return;
+                            if (
+                                artifactStateSaveBudget(
+                                    this.conversationId,
+                                    this.createdBy,
+                                    this.#target.id,
+                                    now,
+                                ) <= stagedSaveCount
+                            ) {
+                                throw this.#web.error(
+                                    429,
+                                    "The page saves too often: wait a moment.",
+                                );
+                            }
+
+                            stagedSaveCount += 1;
+                            staged =
+                                value === null
+                                    ? { value: null, schema, at: null }
+                                    : { value, schema, at: now };
+
+                            if (!this.#booting && !this.#suppressBridgeEvents) {
+                                stagedEvents.push({
+                                    op: "set",
+                                    schema: schema ?? null,
+                                    savedAt: value === null ? null : now,
+                                    cleared: value === null,
+                                });
+                            }
+
+                            await reply({ ok: true, at: value === null ? null : now });
+                        } catch (error) {
+                            await reply({
+                                ok: false,
+                                error:
+                                    error instanceof Error ? error.message : "Failed to save state",
+                            });
                         }
 
-                        try {
-                            const saved = await this.#readArtifactState(persistence, schema);
+                        return;
+                    }
 
-                            await deliverBridgeReply(
-                                aux.page,
-                                {
-                                    type: "pocket-state",
-                                    requestId,
-                                    ok: true,
-                                    state: saved.state,
-                                    at: saved.at,
-                                },
-                                auxReplyEvent,
-                            );
-                        } catch (error) {
-                            await deliverBridgeReply(
-                                aux.page,
-                                {
-                                    type: "pocket-state",
-                                    requestId,
-                                    ok: false,
-                                    error:
-                                        error instanceof Error
-                                            ? error.message
-                                            : "Failed to read state",
-                                },
-                                auxReplyEvent,
-                            );
+                    try {
+                        let saved: { state: JsonValue | null; at: number | null };
+
+                        if (staged !== undefined) {
+                            saved =
+                                staged.value === null || staged.schema !== schema
+                                    ? { state: null, at: null }
+                                    : { state: staged.value, at: staged.at };
+                        } else {
+                            saved = await this.#readArtifactState(persistence, schema, false);
                         }
+
+                        if (!this.#booting && !this.#suppressBridgeEvents) {
+                            stagedEvents.push({
+                                op: "get",
+                                schema: schema ?? null,
+                                savedAt: saved.at,
+                            });
+                        }
+
+                        await reply({ ok: true, state: saved.state, at: saved.at });
+                    } catch (error) {
+                        await reply({
+                            ok: false,
+                            error: error instanceof Error ? error.message : "Failed to read state",
+                        });
                     }
                 })().catch(() => {});
 
                 auxBridgeInFlight.add(task);
-                void task.finally(() => auxBridgeInFlight.delete(task));
+                void task.then(
+                    () => auxBridgeInFlight.delete(task),
+                    () => auxBridgeInFlight.delete(task),
+                );
             });
 
             await aux.page.load(this.viewport, {
@@ -1960,8 +2040,13 @@ export class RenderSession {
             );
             await aux.page.settle();
 
-            if (await aux.page.isDeck()) {
-                await aux.page.slides();
+            const isDeck = await aux.page.isDeck();
+            let deck: SessionDeckSummary | null = null;
+
+            if (isDeck) {
+                const slides = await aux.page.slides();
+                const slideSize = await aux.page.slideSize();
+
                 await aux.page.showSlide(1, this.viewport);
                 await aux.page.settle();
                 await drainPageBridge(
@@ -1972,20 +2057,51 @@ export class RenderSession {
                     () => auxClosed || this.#closed,
                 );
                 await aux.page.settle();
+                deck = { slide: 1, count: slides.length, slideSize };
             }
 
-            const checked = await gotoInPage(aux.page, {
-                ...(selector === undefined ? {} : { selector }),
-                ...(pid === undefined ? {} : { pid }),
-            });
+            let target: DesignTarget | null = null;
 
-            if (!checked.found) {
-                throw this.#web.error(404, "No element matches goto target.");
+            if (selector !== undefined || pid !== undefined || scroll !== undefined) {
+                const checked = await gotoInPage(aux.page, {
+                    ...(selector === undefined ? {} : { selector }),
+                    ...(pid === undefined ? {} : { pid }),
+                    ...(scroll === undefined ? {} : { scroll }),
+                });
+
+                if (!checked.found) {
+                    throw this.#web.error(404, "No element matches goto target.");
+                }
+
+                target = checked.target;
             }
-        } finally {
+
+            if (staged !== undefined && stagedSaveCount > 0) {
+                await this.#writeArtifactState(
+                    persistence,
+                    staged.value,
+                    staged.schema,
+                    stagedSaveCount,
+                );
+            }
+
+            handedOff = true;
             auxClosed = true;
-            aux.page.setBindingHandler(undefined);
-            await aux.close().catch(() => {});
+
+            return {
+                aux,
+                replyEvent: auxReplyEvent,
+                events: stagedEvents,
+                isDeck,
+                deck,
+                target,
+            };
+        } finally {
+            if (!handedOff) {
+                auxClosed = true;
+                aux.page.setBindingHandler(undefined);
+                await aux.close();
+            }
         }
     }
 
@@ -1997,6 +2113,11 @@ export class RenderSession {
         const hasPid = body.pid !== undefined;
         const hasScroll = body.scroll !== undefined;
         const hasPage = body.page !== undefined;
+
+        if (hasPage) {
+            // Invalidate any armed gesture on every goto carrying page, before any validation.
+            this.#advanceDocumentEpoch();
+        }
 
         if (!hasSelector && !hasPid && !hasScroll && !hasPage) {
             throw this.#web.error(
@@ -2052,10 +2173,6 @@ export class RenderSession {
         }
 
         if (hasPage) {
-            // Invalidate any armed gesture on every navigation/reload attempt, even if validation
-            // or destination preflight rejects before touching the live page.
-            this.#advanceDocumentEpoch();
-
             if (body.page === null || body.page === "") {
                 nextPage = null;
             } else if (typeof body.page === "string" && body.page.length <= 200) {
@@ -2071,24 +2188,33 @@ export class RenderSession {
             }
         }
 
-        // Preflight cross-page selector/pid destinations in an auxiliary target before navigating
-        // the live page so 404/400 failures leave the live document and JS runtime completely intact.
-        if (
+        // Validate cross-page selector/pid destinations in a scratch target, then promote that exact
+        // loaded target instead of loading a second document whose DOM could differ.
+        const canPreflight =
             nextPage !== undefined &&
             (selector !== undefined || pid !== undefined) &&
-            this.#handle.openAuxiliaryPage !== undefined
-        ) {
-            await this.#preflightGotoDestination(request, nextPage, selector, pid);
+            this.#handle.openAuxiliaryPage !== undefined &&
+            this.#handle.adoptAuxiliaryPage !== undefined;
+        let prepared: PreparedGoto | null = null;
+
+        if (canPreflight) {
+            prepared = await this.#preflightGotoDestination(
+                request,
+                nextPage!,
+                selector,
+                pid,
+                scroll,
+            );
         }
 
         const tentativeNavigation =
             nextPage !== undefined &&
             (selector !== undefined || pid !== undefined) &&
-            this.#handle.openAuxiliaryPage === undefined;
+            !canPreflight;
 
         return this.#withActiveRequest(request, !tentativeNavigation, async () => {
             const savedPrior =
-                nextPage !== undefined
+                nextPage !== undefined && prepared === null
                     ? {
                           pageName: this.#pageName,
                           isDeck: this.#isDeck,
@@ -2110,49 +2236,88 @@ export class RenderSession {
             }
 
             try {
-                if (nextPage !== undefined) {
-                    loadedDestination = true;
-                    this.#advanceDocumentEpoch();
-                    await this.#handle.page.load(this.viewport, {
-                        scale: this.scale,
-                        page: nextPage ?? undefined,
-                    });
-                    await this.#handle.page.applyView({
-                        colorScheme: this.colorScheme,
-                        theme: this.#target.picked?.theme,
-                        forceTheme: this.#target.picked?.named,
-                        tweaks: this.#tweaks,
-                    });
-                    await this.#drainBridge();
-                    await this.#handle.page.settle();
-                    nextIsDeck = await this.#handle.page.isDeck();
+                if (prepared !== null) {
+                    const previousPage = this.#handle.page;
+                    const adopt = this.#handle.adoptAuxiliaryPage!;
+                    const adoption = adopt.call(this.#handle, prepared.aux);
+                    const activePage = this.#handle.page;
 
-                    if (nextIsDeck) {
-                        const slides = await this.#handle.page.slides();
-                        const slideSize = await this.#handle.page.slideSize();
+                    if (activePage === prepared.aux.page) {
+                        if (previousPage !== activePage) {
+                            previousPage.setBindingHandler(undefined);
+                            previousPage.setNavigationHandler?.(undefined);
+                        }
 
-                        await this.#handle.page.showSlide(1, this.viewport);
+                        this.#bridgeReplyEvent = prepared.replyEvent;
+                        activePage.setBindingHandler((name, payload, executionContextId) => {
+                            if (name === SESSION_BRIDGE_BINDING) {
+                                this.#handlePageBridgeMessage(payload, executionContextId);
+                            }
+                        });
+                        activePage.setNavigationHandler?.(() => {
+                            this.#advanceDocumentEpoch();
+                        });
+                        this.#advanceDocumentEpoch();
+                    }
+
+                    await adoption;
+                    nextIsDeck = prepared.isDeck;
+                    nextDeck = prepared.deck;
+                    target = prepared.target;
+
+                    for (const event of prepared.events) {
+                        this.#emitControl("state", event);
+                    }
+                } else {
+                    if (nextPage !== undefined) {
+                        loadedDestination = true;
+                        this.#advanceDocumentEpoch();
+                        await this.#handle.page.load(this.viewport, {
+                            scale: this.scale,
+                            page: nextPage ?? undefined,
+                        });
+                        await this.#handle.page.applyView({
+                            colorScheme: this.colorScheme,
+                            theme: this.#target.picked?.theme,
+                            forceTheme: this.#target.picked?.named,
+                            tweaks: this.#tweaks,
+                        });
+                        await this.#drainBridge();
                         await this.#handle.page.settle();
-                        nextDeck = { slide: 1, count: slides.length, slideSize };
-                    } else {
-                        nextDeck = null;
-                    }
-                }
+                        nextIsDeck = await this.#handle.page.isDeck();
 
-                if (selector !== undefined || pid !== undefined || scroll !== undefined) {
-                    const moved = await gotoInPage(this.#handle.page, {
-                        ...(selector === undefined ? {} : { selector }),
-                        ...(pid === undefined ? {} : { pid }),
-                        ...(scroll === undefined ? {} : { scroll }),
-                    });
+                        if (nextIsDeck) {
+                            const slides = await this.#handle.page.slides();
+                            const slideSize = await this.#handle.page.slideSize();
 
-                    if (!moved.found) {
-                        throw this.#web.error(404, "No element matches goto target.");
+                            await this.#handle.page.showSlide(1, this.viewport);
+                            await this.#handle.page.settle();
+                            nextDeck = { slide: 1, count: slides.length, slideSize };
+                        } else {
+                            nextDeck = null;
+                        }
                     }
 
-                    target = moved.target;
+                    if (selector !== undefined || pid !== undefined || scroll !== undefined) {
+                        const moved = await gotoInPage(this.#handle.page, {
+                            ...(selector === undefined ? {} : { selector }),
+                            ...(pid === undefined ? {} : { pid }),
+                            ...(scroll === undefined ? {} : { scroll }),
+                        });
+
+                        if (!moved.found) {
+                            throw this.#web.error(404, "No element matches goto target.");
+                        }
+
+                        target = moved.target;
+                    }
                 }
             } catch (error) {
+                if (prepared !== null && this.#handle.page !== prepared.aux.page) {
+                    prepared.aux.page.setBindingHandler(undefined);
+                    await prepared.aux.close().catch(() => {});
+                }
+
                 if (loadedDestination && savedPrior !== null) {
                     if (this.#activeRequest !== null) {
                         this.#activeRequest.allowStateWrite = false;
@@ -2842,6 +3007,7 @@ export class RenderSession {
     async #readArtifactState(
         persistence: Pick<ActiveRequestPersistence, "snapshot" | "commit" | "context">,
         schema: string | undefined,
+        updateCache = true,
     ): Promise<{ state: JsonValue | null; at: number | null }> {
         const index = await persistence.snapshot(
             ArtifactsDoc,
@@ -2864,16 +3030,20 @@ export class RenderSession {
                 : undefined;
 
         if (mine === undefined) {
-            this.#cachedArtifactState = null;
+            if (updateCache) {
+                this.#cachedArtifactState = null;
+            }
 
             return { state: null, at: null };
         }
 
-        this.#cachedArtifactState = {
-            value: mine.value,
-            ...(mine.schema === undefined ? {} : { schema: mine.schema }),
-            at: mine.at,
-        };
+        if (updateCache) {
+            this.#cachedArtifactState = {
+                value: mine.value,
+                ...(mine.schema === undefined ? {} : { schema: mine.schema }),
+                at: mine.at,
+            };
+        }
 
         if (mine.schema !== schema) {
             return { state: null, at: null };
@@ -2886,28 +3056,17 @@ export class RenderSession {
         persistence: Pick<ActiveRequestPersistence, "snapshot" | "commit" | "context">,
         rawState: unknown,
         schema: string | undefined,
+        saveCount = 1,
     ): Promise<{ at: number | null }> {
-        let serialized: string | undefined;
-
-        try {
-            serialized = JSON.stringify(rawState ?? null);
-        } catch {
-            throw this.#web.error(400, "state must be JSON.");
-        }
-
-        if (serialized === undefined) {
-            serialized = "null";
-        }
-
-        if (Buffer.byteLength(serialized, "utf8") > STATE_BYTES) {
-            throw this.#web.error(413, `A page may save up to ${STATE_BYTES / 1024} KB.`);
-        }
-
-        const value = JSON.parse(serialized) as JsonValue;
+        const { value } = serializeArtifactState(this.#web, rawState);
         const now = Date.now();
 
-        if (!recordArtifactStateSave(this.conversationId, this.createdBy, this.#target.id, now)) {
-            throw this.#web.error(429, "The page saves too often: wait a moment.");
+        for (let save = 0; save < saveCount; save += 1) {
+            if (
+                !recordArtifactStateSave(this.conversationId, this.createdBy, this.#target.id, now)
+            ) {
+                throw this.#web.error(429, "The page saves too often: wait a moment.");
+            }
         }
 
         const result = await persistence.commit(async (tx) => {
@@ -2963,9 +3122,9 @@ export class RenderSession {
         return result;
     }
 
-    #handlePageBridgeMessage(rawPayload: string, executionContextId?: number): void {
+    #acceptBridgeMessage(rawPayload: string): boolean {
         if (this.#closed || rawPayload.length > MAX_BRIDGE_PAYLOAD_CHARS) {
-            return;
+            return false;
         }
 
         const now = Date.now();
@@ -2977,7 +3136,11 @@ export class RenderSession {
 
         this.#bridgeWindowCount += 1;
 
-        if (this.#bridgeWindowCount > MAX_BRIDGE_PER_SECOND) {
+        return this.#bridgeWindowCount <= MAX_BRIDGE_PER_SECOND;
+    }
+
+    #handlePageBridgeMessage(rawPayload: string, executionContextId?: number): void {
+        if (!this.#acceptBridgeMessage(rawPayload)) {
             return;
         }
 
@@ -3477,7 +3640,7 @@ export class RenderSessionManager {
                 {
                     onClose: () => {
                         if (session !== undefined && !session.closed) {
-                            void session.close("crashed");
+                            void session.close("crashed").catch(() => {});
                         }
                     },
                 },
@@ -3501,7 +3664,12 @@ export class RenderSessionManager {
                     this.#sessions.delete(closedSession.sessionId);
                     this.#recordTombstone(closedSession, reason);
                     this.#closing.add(closePromise);
-                    void closePromise.finally(() => this.#closing.delete(closePromise));
+
+                    const finishClosing = () => {
+                        this.#closing.delete(closePromise);
+                    };
+
+                    void closePromise.then(finishClosing, finishClosing);
                 },
             });
 

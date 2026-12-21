@@ -26,6 +26,19 @@ const SCHEMA = /^[A-Za-z0-9._:-]{1,64}$/;
 /** The recent saves of each person, artifact, and session: memory only, as a limit needs no more. */
 const recent = new Map<string, number[]>();
 
+/** How many saves `(id, userId, artifact)` can still make in the shared sliding window. */
+export function artifactStateSaveBudget(
+    id: ConversationId,
+    userId: string,
+    artifact: string,
+    now = Date.now(),
+): number {
+    const key = `${id}\n${userId}\n${artifact}`;
+    const saves = (recent.get(key) ?? []).filter((at) => at > now - WINDOW_MS);
+
+    return Math.max(0, SAVES - saves.length);
+}
+
 /**
  * Record a state save for `(id, userId, artifact)` in the shared sliding window (`SAVES` per `WINDOW_MS`), used by
  * both the web artifact bridge (`writeState`) and interactive Design render sessions. Returns `false` when over limit.

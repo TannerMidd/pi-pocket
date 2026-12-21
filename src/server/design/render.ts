@@ -946,6 +946,7 @@ export interface DesignBrowserHandle {
     readonly page: DesignPage;
     readonly browser: Chromium;
     openAuxiliaryPage?: (signal?: AbortSignal) => Promise<DesignAuxiliaryPageHandle>;
+    adoptAuxiliaryPage?: (aux: DesignAuxiliaryPageHandle) => Promise<void>;
     close(): Promise<void>;
 }
 
@@ -969,9 +970,151 @@ export async function openDesignBrowser(
     let profile: string | undefined;
     let folder: string | undefined;
     let server: Awaited<ReturnType<typeof serveBundle>> | undefined;
-    let mainPage: DesignPage | undefined;
     let closed = false;
+    let livePage: DesignPage | undefined;
+    let liveTargetId: string | undefined;
+    let liveSessionId: string | undefined;
     const auxiliaryClosers = new Set<() => Promise<void>>();
+    const auxiliaryMeta = new Map<
+        DesignAuxiliaryPageHandle,
+        {
+            page?: DesignPage;
+            targetId?: string;
+            sessionId?: string;
+            promoted: boolean;
+            close: () => Promise<void>;
+        }
+    >();
+    const destroyedTargets = new Set<string>();
+    const targetWatchers = new Map<string, Set<() => void>>();
+
+    const noteDestroyedTarget = (targetId: string) => {
+        destroyedTargets.add(targetId);
+        const watchers = targetWatchers.get(targetId);
+
+        if (watchers !== undefined) {
+            targetWatchers.delete(targetId);
+
+            for (const wake of watchers) {
+                wake();
+            }
+        }
+    };
+
+    const waitForTargetDestroyed = (targetId: string, timeoutMs: number): Promise<boolean> => {
+        if (destroyedTargets.has(targetId)) {
+            return Promise.resolve(true);
+        }
+
+        return new Promise<boolean>((resolve) => {
+            const watchers = targetWatchers.get(targetId) ?? new Set<() => void>();
+            let settled = false;
+            let timer: NodeJS.Timeout | undefined;
+
+            const finish = (value: boolean) => {
+                if (settled) {
+                    return;
+                }
+
+                settled = true;
+
+                if (timer !== undefined) {
+                    clearTimeout(timer);
+                }
+
+                watchers.delete(wake);
+
+                if (watchers.size === 0) {
+                    targetWatchers.delete(targetId);
+                }
+
+                resolve(value);
+            };
+
+            const wake = () => finish(true);
+
+            watchers.add(wake);
+            targetWatchers.set(targetId, watchers);
+            timer = setTimeout(() => finish(false), timeoutMs);
+            timer.unref();
+        });
+    };
+
+    const stopBrowser = async () => {
+        try {
+            browser?.kill();
+            await browser?.exited;
+        } catch {
+            // Ignore cleanup errors on already exited processes.
+        }
+    };
+
+    const closeDesignTarget = async (
+        page: DesignPage | undefined,
+        targetId: string | undefined,
+        sessionId: string | undefined,
+    ): Promise<void> => {
+        const currentBrowser = browser;
+
+        if (currentBrowser === undefined || targetId === undefined) {
+            page?.detach();
+
+            return;
+        }
+
+        const connection = currentBrowser.connection;
+
+        if (connection.closed) {
+            await stopBrowser();
+            page?.detach();
+
+            return;
+        }
+
+        if (destroyedTargets.has(targetId)) {
+            page?.detach();
+
+            return;
+        }
+
+        let confirmed = false;
+
+        try {
+            const result = await connection.send(
+                "Target.closeTarget",
+                { targetId },
+                undefined,
+                5_000,
+            );
+
+            if (result?.success !== false) {
+                // Keep the page session attached and Fetch interception active until the target is gone.
+                confirmed = await waitForTargetDestroyed(targetId, 2_000);
+            }
+        } catch {
+            // The browser may have closed or the target may already be gone.
+        }
+
+        if (!confirmed && connection.closed) {
+            confirmed = true;
+        }
+
+        if (!confirmed) {
+            // A target that does not close could keep running scripts without the page listener.
+            await stopBrowser();
+            page?.detach();
+
+            throw new Error("The design target could not be closed.");
+        }
+
+        page?.detach();
+
+        if (sessionId !== undefined && !connection.closed) {
+            await connection
+                .send("Target.detachFromTarget", { sessionId }, undefined, 1_000)
+                .catch(() => {});
+        }
+    };
 
     const killOnAbort = () => browser?.kill();
 
@@ -984,18 +1127,17 @@ export async function openDesignBrowser(
 
         closed = true;
         signal.removeEventListener("abort", killOnAbort);
-        mainPage?.detach();
 
         for (const closeAux of [...auxiliaryClosers]) {
             await closeAux().catch(() => {});
         }
 
-        try {
-            browser?.kill();
-            await browser?.exited;
-        } catch {
-            // Ignore cleanup errors on already exited processes.
+        if (livePage !== undefined) {
+            await closeDesignTarget(livePage, liveTargetId, liveSessionId).catch(() => {});
         }
+
+        livePage?.detach();
+        await stopBrowser();
 
         try {
             await server?.close();
@@ -1022,6 +1164,12 @@ export async function openDesignBrowser(
             ...(process.env.PI_POCKET_BROWSER_ARGS?.split(/\s+/).filter(Boolean) ?? []),
         ]);
 
+        browser.connection.onEvent = (method, params) => {
+            if (method === "Target.targetDestroyed" && typeof params.targetId === "string") {
+                noteDestroyedTarget(params.targetId);
+            }
+        };
+
         if (options.onClose !== undefined) {
             browser.connection.onClose = options.onClose;
         }
@@ -1039,7 +1187,9 @@ export async function openDesignBrowser(
         });
         const page = new DesignPage(browser, attached.sessionId, server.url, host, signal);
 
-        mainPage = page;
+        livePage = page;
+        liveTargetId = String(target.targetId);
+        liveSessionId = attached.sessionId;
         await page.init();
 
         const liveBrowser = browser;
@@ -1069,13 +1219,20 @@ export async function openDesignBrowser(
             signal.addEventListener("abort", onSessionAbort, { once: true });
             auxSignal?.addEventListener("abort", onCallerAbort, { once: true });
 
-            let targetId: string | undefined;
-            let sessionId: string | undefined;
-            let auxPage: DesignPage | undefined;
+            const record: {
+                page?: DesignPage;
+                targetId?: string;
+                sessionId?: string;
+                promoted: boolean;
+                close: () => Promise<void>;
+            } = {
+                promoted: false,
+                close: async () => {},
+            };
             let auxClosed = false;
 
             const closeAux = async () => {
-                if (auxClosed) {
+                if (auxClosed || record.promoted) {
                     return;
                 }
 
@@ -1084,23 +1241,10 @@ export async function openDesignBrowser(
                 signal.removeEventListener("abort", onSessionAbort);
                 auxSignal?.removeEventListener("abort", onCallerAbort);
                 abortAux();
-                auxPage?.detach();
-
-                if (!closed && !liveBrowser.connection.closed) {
-                    if (sessionId !== undefined) {
-                        await liveBrowser.connection
-                            .send("Target.detachFromTarget", { sessionId }, undefined, 5_000)
-                            .catch(() => {});
-                    }
-
-                    if (targetId !== undefined) {
-                        await liveBrowser.connection
-                            .send("Target.closeTarget", { targetId }, undefined, 5_000)
-                            .catch(() => {});
-                    }
-                }
+                await closeDesignTarget(record.page, record.targetId, record.sessionId);
             };
 
+            record.close = closeAux;
             auxiliaryClosers.add(closeAux);
 
             try {
@@ -1109,39 +1253,81 @@ export async function openDesignBrowser(
                     browserContextId,
                 });
 
-                targetId = String(auxTarget.targetId);
+                record.targetId = String(auxTarget.targetId);
                 auxController.signal.throwIfAborted();
 
                 const auxAttached = await liveBrowser.connection.send("Target.attachToTarget", {
-                    targetId,
+                    targetId: record.targetId,
                     flatten: true,
                 });
 
-                sessionId = String(auxAttached.sessionId);
-                auxPage = new DesignPage(
+                record.sessionId = String(auxAttached.sessionId);
+                const auxPage = new DesignPage(
                     liveBrowser,
-                    sessionId,
+                    record.sessionId,
                     liveServer.url,
                     host,
                     auxController.signal,
                 );
+
+                record.page = auxPage;
                 await auxPage.init();
 
-                return {
+                const handle: DesignAuxiliaryPageHandle = {
                     page: auxPage,
                     close: closeAux,
                 };
+
+                auxiliaryMeta.set(handle, record);
+
+                return handle;
             } catch (error) {
-                await closeAux();
+                await closeAux().catch(() => {});
 
                 throw error;
             }
         };
 
+        const adoptAuxiliaryPage = async (aux: DesignAuxiliaryPageHandle): Promise<void> => {
+            if (closed || liveBrowser.connection.closed) {
+                throw new Error("The design browser is closed.");
+            }
+
+            const record = auxiliaryMeta.get(aux);
+
+            if (
+                record === undefined ||
+                record.promoted ||
+                record.page === undefined ||
+                record.page !== aux.page ||
+                record.page === livePage
+            ) {
+                throw new Error("The auxiliary design page cannot be adopted.");
+            }
+
+            // Swap synchronously before closing the prior target so callers can move handlers immediately.
+            record.promoted = true;
+            auxiliaryClosers.delete(record.close);
+            auxiliaryMeta.delete(aux);
+            const previous = {
+                page: livePage,
+                targetId: liveTargetId,
+                sessionId: liveSessionId,
+            };
+
+            livePage = record.page;
+            liveTargetId = record.targetId;
+            liveSessionId = record.sessionId;
+            await closeDesignTarget(previous.page, previous.targetId, previous.sessionId);
+        };
+
         return {
-            page,
+            get page() {
+                return livePage!;
+            },
             browser,
             openAuxiliaryPage,
+            adoptAuxiliaryPage,
             close: cleanup,
         };
     } catch (error) {

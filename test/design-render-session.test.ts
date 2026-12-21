@@ -25,7 +25,8 @@ import {
     type ArtifactMeta,
 } from "../src/server/docs.ts";
 import { SESSION_BRIDGE_BINDING } from "../src/server/design/session-dom.ts";
-import type { DesignBrowserHandle } from "../src/server/design/render.ts";
+import type { DesignBundle } from "../src/server/design/bundle.ts";
+import { type DesignBrowserHandle, openDesignBrowser } from "../src/server/design/render.ts";
 import { cleanTarget } from "../src/server/extensions/design.ts";
 import { RenderSessionManager } from "../src/server/extensions/design/render-sessions.ts";
 import type { ConversationWebRequest, PocketHost } from "../src/server/host.ts";
@@ -3029,6 +3030,53 @@ document.getElementById("ask-b").addEventListener("click", () => {
                 `failed goto must invalidate armed gesture on page A, got log: ${logA}`,
             );
 
+            // Invalid selector, pid, or scroll on goto carrying page rejects before touching the page,
+            // yet must still invalidate the armed gesture before validation returns 400.
+            let errorCount = (logA.match(/ERR:Only after the person taps the page/g) ?? []).length;
+            const invalidGotos: Array<Record<string, unknown>> = [
+                { page: "page-b.html", selector: "" },
+                { page: "page-b.html", pid: "" },
+                { page: "page-b.html", scroll: { x: -1, y: 0 } },
+            ];
+
+            for (const [index, invalid] of invalidGotos.entries()) {
+                await mgr.sendCommand(
+                    makeReq({
+                        type: "input",
+                        events: [
+                            {
+                                kind: "click",
+                                x: armA.rect.x + armA.rect.width / 2,
+                                y: armA.rect.y + armA.rect.height / 2,
+                            },
+                        ],
+                    }),
+                    sid,
+                );
+                await assert.rejects(
+                    mgr.sendCommand(makeReq({ type: "goto", ...invalid }), sid),
+                    (err: any) => err?.status === 400,
+                );
+                await mgr.sendCommand(
+                    makeReq({ type: "tweak-set", values: { [`--invalid-${index}`]: "1" } }),
+                    sid,
+                );
+                await new Promise((r) => setTimeout(r, 60));
+
+                const pollInvalid = mgr.pollFrame(makeReq(), sid) as Record<string, any>;
+                const logInvalid =
+                    (pollInvalid.textBlocks as any[]).find((b) => b.pid === "ga-log")?.text ?? "";
+                const nextErrorCount = (
+                    logInvalid.match(/ERR:Only after the person taps the page/g) ?? []
+                ).length;
+
+                assert.ok(
+                    nextErrorCount >= errorCount + 1,
+                    `invalid goto ${JSON.stringify(invalid)} must invalidate armed gesture before 400`,
+                );
+                errorCount = nextErrorCount;
+            }
+
             // (b) Arm fresh gesture on page A, then valid navigation to page B:
             // page B load follow-up within 5s window MUST be rejected, then fresh input on B accepted!
             await mgr.sendCommand(
@@ -3601,6 +3649,557 @@ parent.postMessage({ type: "pocket-state-get", requestId: "loop-0", schema: "v1"
             );
         } finally {
             await mgr.disposeAll();
+        }
+    },
+);
+
+const TINY_PNG_BASE64 =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+
+function makeFakeDesignPage(
+    options: {
+        onLoad?: (page: any) => void;
+        gotoFound?: (expr: string) => boolean;
+    } = {},
+): any {
+    let bindingCb:
+        ((name: string, payload: string, executionContextId?: number) => void) | undefined;
+    let navCb: (() => void) | undefined;
+    let currentCtx = 10;
+    const replies: any[] = [];
+    const page: any = {
+        errors: [],
+        failedRequests: [],
+        get mainExecutionContextId() {
+            return currentCtx;
+        },
+        setBindingHandler(
+            cb: ((name: string, payload: string, executionContextId?: number) => void) | undefined,
+        ) {
+            bindingCb = cb;
+        },
+        setNavigationHandler(cb: (() => void) | undefined) {
+            navCb = cb;
+        },
+        async send() {
+            return {};
+        },
+        async load() {
+            currentCtx += 10;
+            navCb?.();
+            options.onLoad?.(page);
+        },
+        async applyView() {},
+        async settle() {},
+        async isDeck() {
+            return false;
+        },
+        async slides() {
+            return [];
+        },
+        async slideSize() {
+            return { width: 1920, height: 1080 };
+        },
+        async showSlide() {},
+        async evaluate() {
+            return null;
+        },
+        async evaluateIsolated(expr: string) {
+            if (expr.includes("document.dispatchEvent")) {
+                const match = /data: ("(?:[^"\\]|\\.)*")/.exec(expr);
+
+                if (match !== null) {
+                    replies.push(JSON.parse(JSON.parse(match[1]!)));
+                }
+
+                return undefined;
+            }
+
+            if (expr.includes("setTimeout")) {
+                return undefined;
+            }
+
+            if (expr.includes("textBlocks")) {
+                return {
+                    scroll: { x: 0, y: 0 },
+                    contentSize: { width: 320, height: 240 },
+                    geometry: [],
+                    geometryTruncated: false,
+                    textBlocks: [],
+                    textBlocksTruncated: false,
+                };
+            }
+
+            if (expr.includes("input.selector")) {
+                const found = options.gotoFound ? options.gotoFound(expr) : true;
+
+                return { found, scroll: { x: 0, y: 0 }, target: null };
+            }
+
+            return { found: true, scroll: { x: 0, y: 0 }, target: null };
+        },
+        async viewportScreenshot() {
+            return TINY_PNG_BASE64;
+        },
+        emitBinding(payload: unknown, executionContextId = currentCtx) {
+            bindingCb?.(
+                SESSION_BRIDGE_BINDING,
+                typeof payload === "string" ? payload : JSON.stringify(payload),
+                executionContextId,
+            );
+        },
+        get replies() {
+            return replies;
+        },
+    };
+
+    return page;
+}
+
+test(
+    "goto preflight keeps the validated target: divergent save DOM fixes failed goto with no state write or page reload",
+    { skip: findBrowser() === undefined, timeout: 120_000 },
+    async () => {
+        const rootPage = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Divergent Root</title>
+<style>
+body { margin: 0; padding: 20px; font: 16px system-ui, sans-serif; }
+button { width: 180px; height: 40px; }
+</style></head><body>
+<div id="root-card" data-pid="root-card">Root Ready</div>
+<button id="root-btn" data-pid="root-btn">Change Root</button>
+<script>
+document.getElementById("root-btn").addEventListener("click", () => {
+    document.getElementById("root-card").textContent = "Root Clicked";
+});
+</script>
+</body></html>`;
+        const destPage = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Divergent Dest</title>
+<style>
+body { margin: 0; padding: 20px; font: 16px system-ui, sans-serif; }
+button, div { width: 220px; min-height: 40px; }
+</style></head><body>
+<h1 data-pid="dest-title">Destination</h1>
+<div id="dest-log" data-pid="dest-log">Loading</div>
+<script>
+const loadTag = Math.random().toString(36).slice(2);
+window.addEventListener("message", (event) => {
+    const data = event.data;
+    if (!data || data.type !== "pocket-state") return;
+    if (data.requestId === "g1") {
+        const base = data.ok && data.state && typeof data.state.count === "number" ? data.state.count : 0;
+        parent.postMessage({ type: "pocket-state-set", requestId: "s1", schema: "v1", state: { count: base + 1, loadTag } }, "*");
+    } else if (data.requestId === "s1") {
+        const log = document.getElementById("dest-log");
+        if (data.ok) {
+            const saved = document.createElement("div");
+            saved.id = "saved";
+            saved.setAttribute("data-pid", "saved");
+            saved.textContent = "Saved 6";
+            log.replaceChildren(saved);
+        } else {
+            const retry = document.createElement("button");
+            retry.id = "retry";
+            retry.setAttribute("data-pid", "retry");
+            retry.textContent = "Retry";
+            log.replaceChildren(retry);
+        }
+    }
+});
+parent.postMessage({ type: "pocket-state-get", requestId: "g1", schema: "v1" }, "*");
+</script>
+</body></html>`;
+
+        await publishBundle("divergent-goto", "Divergent Goto", rootPage, {
+            "dest.html": { type: "text/html; charset=utf-8", content: destPage },
+        });
+        const preSaved = await callCoreApi("owner", `c/${session}/artifact-state/divergent-goto`, {
+            schema: "v1",
+            state: { count: 5 },
+        });
+
+        assert.equal(preSaved.status, 200);
+
+        const sessionsPath = `c/${session}/render/sessions`;
+        const created = await call("owner", sessionsPath, {
+            id: "divergent-goto",
+            viewport: { width: 640, height: 480 },
+        });
+
+        assert.equal(created.status, 200);
+        const sid = created.data!.sessionId as string;
+
+        try {
+            const rootBtn = created.data!.geometry.find((g: any) => g.pid === "root-btn");
+
+            assert.ok(rootBtn);
+            assert.equal(
+                (
+                    await call("owner", `${sessionsPath}/${sid}/commands`, {
+                        type: "input",
+                        events: [
+                            {
+                                kind: "click",
+                                x: rootBtn.rect.x + rootBtn.rect.width / 2,
+                                y: rootBtn.rect.y + rootBtn.rect.height / 2,
+                            },
+                        ],
+                    })
+                ).status,
+                200,
+            );
+
+            const beforeFail = await call("owner", `${sessionsPath}/${sid}/frame`);
+
+            assert.equal(
+                beforeFail.data!.textBlocks.find((b: any) => b.pid === "root-card")?.text,
+                "Root Clicked",
+            );
+
+            // Preflight sees the successful-save DOM, so #retry is absent: 404 with no state write
+            // and no reload of the live root document.
+            const badGoto = await call("owner", `${sessionsPath}/${sid}/commands`, {
+                type: "goto",
+                page: "dest.html",
+                selector: "#retry",
+            });
+
+            assert.equal(badGoto.status, 404);
+
+            const afterFail = await call("owner", `${sessionsPath}/${sid}/frame`);
+
+            assert.equal(
+                afterFail.data!.textBlocks.find((b: any) => b.pid === "root-card")?.text,
+                "Root Clicked",
+                "failed cross-page goto must not reload the old page",
+            );
+            assert.equal(afterFail.data!.seq, beforeFail.data!.seq);
+            assert.equal(afterFail.data!.revision, beforeFail.data!.revision);
+
+            const stateAfterFail = await call("owner", `${sessionsPath}/${sid}/bridge`, {
+                op: "state-get",
+                schema: "v1",
+            });
+
+            assert.equal(stateAfterFail.status, 200);
+            assert.deepEqual(stateAfterFail.data!.state, { count: 5 });
+
+            // The successful-save target validates, commits once, and is retained as the live page.
+            const goodGoto = await call("owner", `${sessionsPath}/${sid}/commands`, {
+                type: "goto",
+                page: "dest.html",
+                selector: "#saved",
+            });
+
+            assert.equal(goodGoto.status, 200);
+            assert.equal(goodGoto.data!.result.page, "dest.html");
+            assert.equal(goodGoto.data!.result.target.text, "Saved 6");
+
+            const stateAfterGoto = await call("owner", `${sessionsPath}/${sid}/bridge`, {
+                op: "state-get",
+                schema: "v1",
+            });
+
+            assert.equal(stateAfterGoto.data!.state.count, 6);
+            assert.equal(typeof stateAfterGoto.data!.state.loadTag, "string");
+        } finally {
+            await call("owner", `${sessionsPath}/${sid}`, undefined, "DELETE").catch(() => {});
+        }
+    },
+);
+
+test("auxiliary bridge requests share the 60/sec limit and do not pollute the live state cache", async () => {
+    await publishBundle("aux-isolation", "Aux Isolation", landing("Aux Isolation"), {
+        "dest.html": { type: "text/html; charset=utf-8", content: landing("Destination") },
+    });
+    const preSaved = await callCoreApi("owner", `c/${session}/artifact-state/aux-isolation`, {
+        schema: "v1",
+        state: { n: 1 },
+    });
+
+    assert.equal(preSaved.status, 200);
+
+    const fakeWeb = {
+        error: (status: number, message: string) => Object.assign(new Error(message), { status }),
+    };
+    const fakeHost = {
+        fetchPublic: async () => {
+            throw new Error("blocked");
+        },
+    } as unknown as PocketHost;
+    const makeReq = (body: Record<string, unknown> = {}) =>
+        ({
+            conversation: { id: session },
+            user: { id: people.owner!.id, name: "Owner", role: "owner" },
+            body,
+            query: new URLSearchParams(),
+            params: {},
+            signal: new AbortController().signal,
+            context: BACKGROUND_CONTEXT,
+            snapshot: app.harness.snapshot.bind(app.harness),
+            commit: (fn: any) => app.harness.commit(fn, BACKGROUND_CONTEXT),
+        }) as unknown as ConversationWebRequest;
+
+    // Rate test: 64 messages from the auxiliary preflight target yield exactly 60 replies,
+    // and a main-target message immediately after is limited by the same window.
+    {
+        const mainPage = makeFakeDesignPage();
+        let auxPage: any;
+        let auxCloseCalls = 0;
+        const mgr = new RenderSessionManager(fakeWeb, fakeHost, {
+            minFrameIntervalMs: 0,
+            openBrowser: async () =>
+                ({
+                    page: mainPage,
+                    browser: {},
+                    openAuxiliaryPage: async () => {
+                        auxPage = makeFakeDesignPage({
+                            gotoFound: () => false,
+                            onLoad: (page) => {
+                                for (let i = 0; i < 64; i += 1) {
+                                    page.emitBinding({
+                                        type: "pocket-follow-up",
+                                        text: "noise-" + i,
+                                    });
+                                }
+                            },
+                        });
+
+                        return {
+                            page: auxPage,
+                            close: async () => {
+                                auxCloseCalls += 1;
+                            },
+                        };
+                    },
+                    adoptAuxiliaryPage: async () => {},
+                    close: async () => {},
+                }) as unknown as DesignBrowserHandle,
+        });
+
+        try {
+            const created = await mgr.createSession(makeReq({ id: "aux-isolation" }));
+            const sid = created.sessionId as string;
+
+            await assert.rejects(
+                mgr.sendCommand(
+                    makeReq({ type: "goto", page: "dest.html", selector: "#missing" }),
+                    sid,
+                ),
+                (err: any) => err?.status === 404,
+            );
+
+            assert.equal(auxCloseCalls, 1);
+            assert.equal(
+                auxPage.replies.length,
+                60,
+                "auxiliary bridge must stop replying past 60 messages/sec",
+            );
+
+            mainPage.emitBinding({
+                type: "pocket-state-get",
+                requestId: "after-aux-rate",
+                schema: "v1",
+            });
+            await new Promise((r) => setTimeout(r, 40));
+
+            assert.equal(
+                mainPage.replies.some((reply: any) => reply.requestId === "after-aux-rate"),
+                false,
+                "main and auxiliary bridge traffic must share the same rate window",
+            );
+        } finally {
+            await mgr.disposeAll();
+        }
+    }
+
+    // Cache isolation: the auxiliary state-get reads durable state {n:2} but leaves the session's
+    // cached state {n:1} for a delayed main page bridge read outside an active request.
+    {
+        const mainPage = makeFakeDesignPage();
+        let auxPage: any;
+        const mgr = new RenderSessionManager(fakeWeb, fakeHost, {
+            minFrameIntervalMs: 0,
+            openBrowser: async () =>
+                ({
+                    page: mainPage,
+                    browser: {},
+                    openAuxiliaryPage: async () => {
+                        auxPage = makeFakeDesignPage({
+                            gotoFound: () => false,
+                            onLoad: (page) => {
+                                page.emitBinding({
+                                    type: "pocket-state-get",
+                                    requestId: "aux-cache-read",
+                                    schema: "v1",
+                                });
+                            },
+                        });
+
+                        return { page: auxPage, close: async () => {} };
+                    },
+                    adoptAuxiliaryPage: async () => {},
+                    close: async () => {},
+                }) as unknown as DesignBrowserHandle,
+        });
+
+        try {
+            const created = await mgr.createSession(makeReq({ id: "aux-isolation" }));
+            const sid = created.sessionId as string;
+            const updated = await callCoreApi(
+                "owner",
+                `c/${session}/artifact-state/aux-isolation`,
+                { schema: "v1", state: { n: 2 } },
+            );
+
+            assert.equal(updated.status, 200);
+
+            await assert.rejects(
+                mgr.sendCommand(
+                    makeReq({ type: "goto", page: "dest.html", selector: "#missing" }),
+                    sid,
+                ),
+                (err: any) => err?.status === 404,
+            );
+
+            const auxRead = auxPage.replies.find(
+                (reply: any) => reply.requestId === "aux-cache-read",
+            );
+
+            assert.equal(auxRead?.ok, true);
+            assert.deepEqual(auxRead?.state, { n: 2 });
+
+            mainPage.emitBinding({
+                type: "pocket-state-get",
+                requestId: "main-cache-read",
+                schema: "v1",
+            });
+            await new Promise((r) => setTimeout(r, 40));
+
+            const mainRead = mainPage.replies.find(
+                (reply: any) => reply.requestId === "main-cache-read",
+            );
+
+            assert.equal(mainRead?.ok, true);
+            assert.deepEqual(
+                mainRead?.state,
+                { n: 1 },
+                "auxiliary state-get must not update the live session cache",
+            );
+        } finally {
+            await mgr.disposeAll();
+        }
+    }
+});
+
+test("cleanup rejection: rejected close promise is handled with no unhandled rejection and clears closing set", async () => {
+    const fakeWeb = {
+        error: (status: number, message: string) => Object.assign(new Error(message), { status }),
+    };
+    const fakeHost = {
+        fetchPublic: async () => {
+            throw new Error("blocked");
+        },
+    } as unknown as PocketHost;
+    const makeReq = (body: Record<string, unknown> = {}) =>
+        ({
+            conversation: { id: session },
+            user: { id: people.owner!.id, name: "Owner", role: "owner" },
+            body,
+            query: new URLSearchParams(),
+            params: {},
+            signal: new AbortController().signal,
+            context: BACKGROUND_CONTEXT,
+            snapshot: app.harness.snapshot.bind(app.harness),
+            commit: (fn: any) => app.harness.commit(fn, BACKGROUND_CONTEXT),
+        }) as unknown as ConversationWebRequest;
+    const unhandled: unknown[] = [];
+
+    const onUnhandled = (reason: unknown) => {
+        unhandled.push(reason);
+    };
+
+    process.on("unhandledRejection", onUnhandled);
+
+    try {
+        const mainPage = makeFakeDesignPage();
+        const mgr = new RenderSessionManager(fakeWeb, fakeHost, {
+            openBrowser: async () =>
+                ({
+                    page: mainPage,
+                    browser: {},
+                    close: async () => {
+                        throw new Error("handle close rejected");
+                    },
+                }) as unknown as DesignBrowserHandle,
+        });
+        const created = await mgr.createSession(makeReq({ id: "interactive" }));
+        const sid = created.sessionId as string;
+
+        await assert.rejects(mgr.stopSession(makeReq(), sid), /handle close rejected/);
+        await new Promise((r) => setTimeout(r, 40));
+        assert.deepEqual(unhandled, []);
+        await mgr.disposeAll();
+    } finally {
+        process.off("unhandledRejection", onUnhandled);
+    }
+});
+
+test(
+    "auxiliary target close failure keeps interception active, kills the browser, and rejects",
+    { skip: findBrowser() === undefined, timeout: 60_000 },
+    async () => {
+        const bundle = {
+            meta: { title: "Aux Close", type: "html", versions: [] },
+            version: 1,
+            content: '<!doctype html><html lang="en"><body><h1 id="ok">OK</h1></body></html>',
+            assets: [],
+        } as unknown as DesignBundle;
+        const host = {
+            fetchPublic: async () => {
+                throw new Error("blocked");
+            },
+        } as unknown as PocketHost;
+        const controller = new AbortController();
+        const handle = await openDesignBrowser(bundle, host, controller.signal);
+
+        try {
+            assert.ok(handle.openAuxiliaryPage);
+            const aux = await handle.openAuxiliaryPage(controller.signal);
+            const connection = handle.browser.connection;
+            const originalSend = connection.send.bind(connection);
+            const calls: string[] = [];
+
+            connection.send = ((
+                method: string,
+                params: Record<string, unknown> = {},
+                sessionId?: string,
+                timeoutMs = 30_000,
+            ) => {
+                calls.push(method);
+
+                if (method === "Target.closeTarget") {
+                    return Promise.reject(new Error("injected target close failure"));
+                }
+
+                return originalSend(method, params, sessionId, timeoutMs);
+            }) as typeof connection.send;
+
+            await assert.rejects(aux.close(), /could not be closed/);
+            assert.equal(
+                connection.closed,
+                true,
+                "failed target close must kill the browser instead of leaving a target running",
+            );
+            assert.equal(
+                calls.includes("Target.detachFromTarget"),
+                false,
+                "target listener must stay attached until target close is confirmed",
+            );
+            await handle.browser.exited;
+        } finally {
+            await handle.close();
         }
     },
 );
