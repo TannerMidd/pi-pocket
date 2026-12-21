@@ -35,32 +35,31 @@ let wire: readonly Message[] = [];
 let result = "";
 let pending: ReturnType<typeof fauxToolCall> | undefined;
 let beforeCall: (() => void) | undefined;
-const app = await openApp(
-    scriptedModel((request) => {
-        const { role, text } = lastText(request as never);
+const model = scriptedModel((request) => {
+    const { role, text } = lastText(request as never);
 
-        if (role === "user" && (text === "probe" || text === "helper probe")) {
-            wire = request.messages;
-            const tool = text === "helper probe" ? fauxToolCall("ui", show) : pending;
+    if (role === "user" && (text === "probe" || text === "helper probe")) {
+        wire = request.messages;
+        const tool = text === "helper probe" ? fauxToolCall("ui", show) : pending;
 
-            pending = undefined;
-            beforeCall?.();
-            beforeCall = undefined;
+        pending = undefined;
+        beforeCall?.();
+        beforeCall = undefined;
 
-            if (tool) {
-                return fauxAssistantMessage([tool], { stopReason: "toolUse" });
-            }
+        if (tool) {
+            return fauxAssistantMessage([tool], { stopReason: "toolUse" });
         }
+    }
 
-        if (role === "toolResult") {
-            result = text;
-        }
+    if (role === "toolResult") {
+        result = text;
+    }
 
-        return fauxAssistantMessage([
-            fauxText(text.includes("worker task") ? "Need a color decision" : "done"),
-        ]);
-    }),
-);
+    return fauxAssistantMessage([
+        fauxText(text.includes("worker task") ? "Need a color decision" : "done"),
+    ]);
+});
+let app = await openApp(model);
 
 after(async () => {
     await app.close();
@@ -124,7 +123,7 @@ test("lead-only cards are on by default: workers cannot discover or run either t
     assert.doesNotMatch(await call(worker, "tool_search", { query: "ui" }), /Loaded ui|^- ui:/m);
     noCards();
     assert.match(
-        system().sections?.["agent-teams"] ?? "",
+        system().sections?.worker_cards ?? "",
         /Report questions and blockers to your lead/,
     );
     assert.ok(tools().includes("team") && tools().includes("bash"));
@@ -201,24 +200,120 @@ test("a worker cannot give its helper a card tool", async () => {
     assert.deepEqual((await app.harness.snapshot(SurfacesDoc, helper, context))?.items ?? {}, {});
 });
 
-test("a linked sandbox reports questions, but a standalone sandbox keeps its cards", async () => {
-    const remove = app.registerWorkspaceProvider("sandbox", {
+test("a policy change after beforeTool blocks execution of a committed intent", async () => {
+    settings({ leadOnlyCards: false });
+    const { worker } = await start();
+
+    await loadTools(app, worker, "ui");
+
+    for (const [name, args] of [
+        ["ui", show],
+        ["ask", ask],
+    ] as const) {
+        settings({ leadOnlyCards: false });
+        let switched = false;
+        const observation = app.harness.observeCommits({
+            advance: ({ changes }) => {
+                for (const change of changes) {
+                    if (change.type !== "task" || change.value.conversationId !== worker) {
+                        continue;
+                    }
+
+                    const intent = change.value.state.checkpoint as { phase?: string } | undefined;
+
+                    if (!switched && intent?.phase === "execute") {
+                        switched = true;
+                        settings({ leadOnlyCards: true });
+                    }
+                }
+            },
+            end: () => {},
+        });
+
+        try {
+            assert.match(await call(worker, name, args), /Report questions and blockers/);
+            assert.equal(switched, true);
+        } finally {
+            observation.detach();
+        }
+    }
+
+    assert.equal(app.approvals.all().length, 0);
+    assert.deepEqual((await app.harness.snapshot(SurfacesDoc, worker, context))?.items ?? {}, {});
+});
+
+test("an existing question survives policy changes and a restart, but a new one is blocked", async () => {
+    settings({ leadOnlyCards: false });
+    const { worker } = await start();
+
+    pending = fauxToolCall("ask", ask);
+    await app.commands.submit(worker, owner(app), {
+        text: "probe",
+        requestId: crypto.randomUUID(),
+    });
+    const cards = () => app.approvals.forConversation(worker);
+
+    await until(() => cards().length === 1, "the worker's question");
+    const id = cards()[0]!.id;
+
+    for (const leadOnlyCards of [true, false, true]) {
+        settings({ leadOnlyCards });
+        assert.deepEqual(
+            cards().map((card) => card.id),
+            [id],
+        );
+    }
+
+    await app.close();
+    app = await openApp(model);
+    await until(() => cards().length === 1, "the restored question");
+    assert.equal(cards()[0]!.id, id);
+    await app.answerApproval(id, true, owner(app), { q1: "Red" });
+    await until(
+        async () => (await modelTexts(app, worker)).some((line) => line.includes("Color: Red")),
+        "the original answer",
+    );
+    assert.match(await call(worker, "ask", ask), /blocked: Report questions/);
+});
+
+test("linked sandboxes and existing workers still report to the lead with Agent Teams off", async () => {
+    settings({ leadOnlyCards: false });
+    const { worker: existing } = await start();
+
+    await say(app, existing, "probe");
+    assert.ok(tools().includes("ask"));
+    await app.setExtensionEnabled(owner(app), "agent-teams.ts", false);
+    assert.equal(app.webs.serviceOf("agent-teams"), undefined);
+    assert.match(await call(existing, "ask", ask), /blocked: Report questions/);
+    noCards();
+    assert.doesNotMatch(JSON.stringify(wire), /ask the person with ask/);
+    assert.doesNotMatch(await call(existing, "tool_search", { query: "ui" }), /Loaded ui|^- ui:/m);
+    assert.match(
+        await call(existing, "codemode", { code: "return await tools.ask({})" }),
+        /does not exist/,
+    );
+
+    // Use the same linkedSessions.start path as Gondolin with an isolated in-process provider.
+    const remove = app.registerWorkspaceProvider("gondolin", {
         isolated: true,
         env: () => new NodeExecutionEnv({ cwd: work }),
         resolveCwd: async (cwd) => cwd,
     });
 
     try {
-        const standalone = await newSession(app, "sandbox://alone/workspace");
+        const standalone = await newSession(app, "gondolin://sb-alone/workspace");
 
         await say(app, standalone, "probe");
         assert.ok(tools().includes("ask"));
-        const { worker } = await start("sandbox://linked/workspace");
+        const { worker } = await start("gondolin://sb-linked/workspace");
 
         assert.equal(app.linkedSessions.role(worker), "isolated");
         assert.match(await call(worker, "ask", ask), /blocked: Report questions/);
         noCards();
-        assert.match(system().sections?.["agent-teams"] ?? "", /final report/);
+        assert.match(system().sections?.worker_cards ?? "", /final report/);
+        await loadTools(app, worker, "ui");
+        assert.match(await call(worker, "ui", show), /blocked: Report questions/);
+        assert.equal(app.approvals.all().length, 0);
     } finally {
         remove();
     }

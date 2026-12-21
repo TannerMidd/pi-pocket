@@ -1886,17 +1886,13 @@ export class LinkedSessions implements LinkedSessionsApi {
         });
     }
 
-    isWorker(source: ConversationId): boolean {
-        return this.#app.sessionMeta(this.#app.rootOf(source))?.linkedFrom !== undefined;
-    }
-
     /** What `source` is in a team, for its prompt (`LinkedSessionsApi.role`). */
     role(source: ConversationId): "lead" | "worker" | "isolated" {
         if (this.#app.isIsolatedConversation(source)) {
             return "isolated";
         }
 
-        return this.isWorker(source) ? "worker" : "lead";
+        return this.#app.sessionMeta(source)?.linkedFrom === undefined ? "lead" : "worker";
     }
 
     /** Only visible sessions connect a family. Names show only when the source's whole audience sees them. */
