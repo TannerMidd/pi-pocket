@@ -8,6 +8,7 @@ export const SIDEBAR = [
             ["docs/extensions.md", "Extension API"],
             ["docs/extensions/first-extension.md", "Your first extension"],
             ["docs/customizing.md", "Changes without code"],
+            ["docs/desktop-app.md", "Pi Pocket Desktop and launchers"],
         ],
     },
     {
@@ -80,7 +81,6 @@ export const SIDEBAR = [
             ["docs/systemd.md", "systemd service"],
             ["docs/windows.md", "Windows installer"],
             ["docs/macos.md", "macOS package"],
-            ["docs/desktop-app.md", "Desktop apps"],
             ["docs/embedders.md", "Embedders"],
             ["docs/self-editing.md", "Changing the code"],
             ["docs/map.md", "Project map"],
