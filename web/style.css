@@ -4834,7 +4834,7 @@ pre.diff .del {
 .pulse {
     width: 7px;
     height: 7px;
-    border-radius: var(--radius);
+    border-radius: 50%;
     background: var(--accent);
     display: inline-block;
     animation: pulse 1.4s infinite;
@@ -22127,7 +22127,7 @@ button.ft-row:active {
     right: 8px;
     width: 6px;
     height: 6px;
-    border-radius: var(--radius);
+    border-radius: 50%;
     background: var(--accent);
     animation: popin var(--t-in) var(--ease-out);
 }

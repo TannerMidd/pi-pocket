@@ -890,6 +890,33 @@ test(
     },
 );
 
+test("phone status dots stay circular with compact control corners", real, async () => {
+    await page.setViewport({ width: 390, height: 844, scale: 1, mobile: true });
+
+    try {
+        await visit(`${base}/s/${session}`);
+        await until(() => has(".composer-row .places-button"), "the phone Places button");
+        assert.deepEqual(
+            await inPage(`
+                const host = document.querySelector('.composer-row .places-button');
+                return JSON.stringify(['pulse', 'browser-dot'].map(name => {
+                    const dot = host.appendChild(document.createElement('span'));
+                    dot.className = name;
+                    const { width, height, borderRadius } = getComputedStyle(dot);
+                    dot.remove();
+                    return [width, height, borderRadius];
+                }));
+            `),
+            [
+                ["7px", "7px", "50%"],
+                ["7px", "7px", "50%"],
+            ],
+        );
+    } finally {
+        await page.setViewport(DESKTOP);
+    }
+});
+
 test("the phone inspector resets only saved overrides, with Undo before Save", real, async () => {
     const saved = () => app.extensionSettings(owner(app), "meter").set;
     const focus = (selector: string) =>
