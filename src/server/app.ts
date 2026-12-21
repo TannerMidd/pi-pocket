@@ -97,6 +97,8 @@ import {
     type SubagentRecord,
     SubagentsDoc,
     SurfacesDoc,
+    ThingsDoc,
+    type ThingRecord,
     TurnsDoc,
 } from "./docs.ts";
 import { describe, HttpError } from "./errors.ts";
@@ -185,6 +187,8 @@ import { BackgroundTasks } from "./background.ts";
 import { SessionCleanup } from "./session-cleanup.ts";
 import { runStartupPurgeIfScheduled } from "./sqlite-purge.ts";
 import { Shares } from "./share.ts";
+import { ThingHub } from "./thing-hub.ts";
+import { Things } from "./things.ts";
 import { CommandEnvs, HiddenValues, wrapEnv } from "./hidden.ts";
 import { TurnNotes } from "./turn-notes.ts";
 import { withQuietLimit } from "./deadline.ts";
@@ -584,6 +588,10 @@ export class PocketApp {
     readonly seen = new SeenLooks(this);
     /** Artifacts published to anyone with their address (`share.ts`), which needs no sign-in. */
     readonly shares = new Shares(this);
+    /** Saved Widget Things: presence and live streams of this process (`thing-hub.ts`). */
+    readonly thingHub = new ThingHub(this);
+    /** Saved Widget Things: durable records, versions, state, access, shares, frames and sends (`things.ts`). */
+    readonly things: Things = new Things(this, this.thingHub);
     readonly sessionCleanup = new SessionCleanup(this);
     /** Extension modules' pages for anyone with the address (`public-links.ts`), which need no sign-in. */
     readonly publicLinks = new PublicLinks(this);
@@ -1355,6 +1363,7 @@ export class PocketApp {
 
         this.background.startSweeping();
         await this.spend.load(conversations);
+        this.things.indexCommitted((await this.harness.snapshot(ThingsDoc, context))?.items);
 
         // An observer that throws is detached for good: one commit's error must not stop the app hearing of the rest.
         const commits = this.harness.observeCommits({
@@ -1464,6 +1473,11 @@ export class PocketApp {
         void sweepAssets(this).catch((error: unknown) =>
             this.#log(`Unused artifact assets could not be removed: ${describe(error)}`),
         );
+        void this.things
+            .sweep()
+            .catch((error: unknown) =>
+                this.#log(`Unused widget data could not be removed: ${describe(error)}`),
+            );
     }
 
     /**
@@ -1774,6 +1788,12 @@ export class PocketApp {
         const value = change.kind === "change" ? change.value : null;
         let sessionsChanged = false;
 
+        if (kind === ThingsDoc.definition.kind) {
+            this.things.indexCommitted(
+                (value as { items: Record<string, ThingRecord> } | null)?.items,
+            );
+        }
+
         if (
             kind === BackgroundDoc.definition.kind &&
             id !== undefined &&
@@ -1924,6 +1944,7 @@ export class PocketApp {
             sessionsChanged = true;
         } else if (kind === SessionsDoc.definition.kind) {
             const before = this.#sessions;
+            let removed = false;
 
             this.#sessions = {
                 ...((value as { items?: Record<string, SessionMeta> } | null)?.items ?? {}),
@@ -1935,7 +1956,12 @@ export class PocketApp {
 
                     this.#steps.delete(num as unknown as ConversationId);
                     this.seen.forgetSession(num);
+                    removed = true;
                 }
+            }
+
+            if (removed) {
+                this.things.revalidateAll();
             }
 
             this.#rebuildLinkedChildren();
@@ -4308,6 +4334,8 @@ export class PocketApp {
 
             this.#removedForks.set(key, record.forkedFrom);
         }
+
+        this.things.revalidateAll();
     }
 
     /** Removed conversations never create log folders. A missing catalogue entry grants no access before recovery. */
@@ -4772,6 +4800,7 @@ export class PocketApp {
             }
         }
 
+        this.things.revalidateAll();
         void this.#refreshUser(userId);
         this.#peopleChanged();
 
@@ -4812,6 +4841,8 @@ export class PocketApp {
     #forget(userId: string): Promise<void> {
         this.config.removeUser(userId);
         const cleanup = this.#accessChanged(userId);
+
+        this.things.revalidateAll();
 
         removeAvatar(this.dataDir, userId);
         this.pushStore?.removeUser(userId);
@@ -5205,6 +5236,7 @@ export class PocketApp {
             this.limits.close();
             this.background.close();
             this.#unsetComponents?.();
+            this.thingHub.closeAll();
             this.#unsubscribeApprovals?.();
             this.#unsubscribeBrowsers?.();
             this.guard.close();

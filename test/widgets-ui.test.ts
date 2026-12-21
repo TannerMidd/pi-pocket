@@ -1,0 +1,579 @@
+import assert from "node:assert/strict";
+import { mkdtempSync } from "node:fs";
+import { createServer } from "node:http";
+import { join } from "node:path";
+import { after, test } from "node:test";
+import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
+import { Browsers } from "../src/server/browser.ts";
+import { findBrowser } from "../src/server/browser/discovery.ts";
+import type { BrowserPage } from "../src/server/browser/page.ts";
+import { VIEWPORTS } from "../src/server/browser/viewport.ts";
+import { createHandler } from "../src/server/http.ts";
+import {
+    cleanUp,
+    lastText,
+    newSession,
+    openApp,
+    owner,
+    root,
+    say,
+    scriptedModel,
+    until,
+} from "./helpers.ts";
+
+const real = { skip: findBrowser() === undefined ? "no Chromium-based browser" : false };
+
+const { parseWidgetVersion } = (await import(
+    new URL("../web/panel-layout.js", import.meta.url).href
+)) as { parseWidgetVersion: (text: string) => number };
+
+after(cleanUp);
+
+test("widget links accept only canonical whole version numbers", () => {
+    assert.equal(parseWidgetVersion("1"), 1);
+    assert.equal(parseWidgetVersion("12"), 12);
+    assert.equal(parseWidgetVersion(String(Number.MAX_SAFE_INTEGER)), Number.MAX_SAFE_INTEGER);
+
+    for (const bad of [
+        "0",
+        "01",
+        "1.0",
+        "1e0",
+        "1E2",
+        "+1",
+        "-1",
+        " 1",
+        "1 ",
+        "",
+        "one",
+        "9007199254740992",
+    ]) {
+        assert.ok(Number.isNaN(parseWidgetVersion(bad)), bad);
+    }
+});
+
+function controls(page: BrowserPage) {
+    const read = (expression: string) => page.evaluate(`return String(${expression})`);
+    const see = (expression: string) =>
+        until(async () => (await read(expression)) === "true", expression);
+    const visible = (selector: string) =>
+        see(`!!document.querySelector(${JSON.stringify(selector)})`);
+
+    const click = async (selector: string) => {
+        await visible(selector);
+        await page.evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
+    };
+
+    const choose = async (selector: string, value: string) => {
+        await visible(selector);
+        await page.evaluate(`{
+            const field = document.querySelector(${JSON.stringify(selector)});
+            field.value = ${JSON.stringify(value)};
+            field.dispatchEvent(new Event('change', {bubbles:true}));
+        }`);
+    };
+
+    const button = async (selector: string, label: string) => {
+        const find = `[...document.querySelectorAll(${JSON.stringify(selector + " button:not(:disabled)")})].find(b => b.textContent.trim() === ${JSON.stringify(label)})`;
+
+        await see(`!!${find}`);
+        await page.evaluate(`${find}.click()`);
+    };
+
+    return { read, see, click, choose, button, visible };
+}
+
+async function checkFrameBoundary(page: BrowserPage) {
+    const result = await page.evaluate(`return await (async () => {
+        const {attachWidget} = await import('/widget-bridge.js');
+        const {store} = await import('/store.js');
+        const frame = Object.assign(new EventTarget(), {contentWindow: window, isConnected:true});
+        const channel = 'pocket-html-widget';
+        const ready = {channel, kind:'ready', ticket:'fixture', thing:'test', version:1};
+        const {port1,port2} = new MessageChannel();
+        const messages = [];
+        const calls = [];
+        const saved = window.fetch;
+        let loads = 0, failures = 0;
+        const bridge = attachWidget(frame, {
+            id:'test', version:1, url:'/widget/frame/test/1?t=fixture', current:()=>true,
+            report:()=>{}, loaded:()=>loads++, failed:()=>failures++,
+        });
+        const update = snapshot => bridge.update({online:true, people:[], snapshot});
+        const dispatch = (data, extras={}) => window.dispatchEvent(new MessageEvent('message',{
+            origin:'null', data, source:window, ports:[port2], ...extras,
+        }));
+        const change = (id, revision, after) => port1.postMessage({channel,kind:'change',id,revision,after,ops:[['s',['key'],id]]});
+        const wait = async predicate => {
+            for (let i=0; i<200; i++) {
+                if (predicate()) return;
+                await new Promise(resolve => setTimeout(resolve,5));
+            }
+            throw Error('Unexpected widget bridge messages: ' + JSON.stringify(messages));
+        };
+        port1.onmessage = ({data}) => messages.push(data);
+        try {
+            update({value:{}, revision:0});
+            dispatch(ready, {origin:location.origin});
+            dispatch(ready, {source:null});
+            dispatch(ready, {ports:[]});
+            dispatch({...ready, ticket:'wrong'});
+            dispatch({...ready, thing:'other'});
+            dispatch({...ready, version:[1]});
+            dispatch({...ready, version:2});
+            if (loads) return 'bad handshake';
+            dispatch(ready);
+            dispatch(ready);
+            frame.dispatchEvent(new Event('load'));
+            await wait(() => messages.some(m => m.kind === 'state'));
+            window.fetch = async (url, options) => {
+                if (url !== '/api/things/test/state') return saved(url,options);
+                const body = JSON.parse(options.body);
+                const revision = body.expectedRevision + 1;
+                calls.push(body.expectedRevision);
+                if (revision === 1) await new Promise(resolve => setTimeout(resolve,30));
+                if (revision === 3 || revision === 4) {
+                    update({revision, requestId:body.requestId, by:{id:revision===3 ? 'other' : store.state.me.id}, value:{key:revision}});
+                    throw Error('Lost response');
+                }
+                return Response.json({revision,value:{key:revision}});
+            };
+            change('first',0);
+            change('stale',0);
+            change('second',1,'first');
+            await wait(() => messages.filter(m => m.kind === 'changed').length === 3);
+            change('wrong-author',2);
+            await wait(() => messages.some(m => m.id === 'wrong-author'));
+            change('orphan',3,'wrong-author');
+            change('our-author',3);
+            await wait(() => messages.some(m => m.id === 'our-author'));
+            frame.dispatchEvent(new Event('load'));
+            dispatch(ready);
+            change('gone',4);
+            await new Promise(resolve => setTimeout(resolve,20));
+            return JSON.stringify({loads,failures,calls,results:Object.fromEntries(messages.filter(m=>m.kind==='changed').map(m=>[m.id,m.ok]))});
+        } finally {
+            window.fetch = saved;
+            bridge.dispose();
+            port1.close();
+        }
+    })()`);
+
+    assert.deepEqual(JSON.parse(result), {
+        loads: 1,
+        failures: 1,
+        calls: [0, 1, 2, 3],
+        results: {
+            first: true,
+            stale: false,
+            second: true,
+            "wrong-author": false,
+            orphan: false,
+            "our-author": true,
+        },
+    });
+}
+
+const source = `<!doctype html><title>Counter</title><p>Counter</p><script>
+    pi.state.watch(s => pi.presence.set({count:s.count || 0, isolated: !canReadParent()}));
+    function canReadParent() { try { return !!parent.document; } catch { return false; } }
+    pi.state.get().then(async state => {
+        if (!state.count) {
+            await pi.state.change(draft => { draft.count = 1; });
+        }
+    });
+</script>`;
+
+test("Web Widgets: two people, pinned history, sends, revocation and reopening", real, async () => {
+    const model = scriptedModel((request) => {
+        const { role, text } = lastText(request as never);
+
+        if (role === "user" && text === "make it") {
+            return fauxAssistantMessage(
+                [fauxToolCall("widget", { action: "make", name: "Counter", html: source })],
+                { stopReason: "toolUse" },
+            );
+        }
+
+        return fauxAssistantMessage("Done.");
+    });
+    const app = await openApp(model);
+    const server = createServer(
+        createHandler({ app, listen: { host: "127.0.0.1", port: 0 }, restart: () => {} }),
+    );
+    const browsers = new Browsers({
+        dataDir: mkdtempSync(join(root, "widget-ui-")),
+        load: async () => undefined,
+        save: () => {},
+    });
+
+    try {
+        const session = await newSession(app);
+        const other = await newSession(app);
+
+        await say(app, session, "make it");
+        const guest = app.config.addUser("Jamie", "guest");
+
+        await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+        const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+        const page = await browsers.open(1);
+        const phone = await browsers.open(2);
+        const { read, see, click, button, choose, visible } = controls(page);
+        const viewer = controls(phone);
+        const sheet = ".sheet:not([data-state=closing])";
+        const panel = ".widget-panel:not(.leaving)";
+        const version = `${panel} [aria-label='Version history']`;
+
+        const share = async () => {
+            await button(panel, "Share");
+            await click(`${sheet} details:nth-of-type(2) > summary`);
+        };
+
+        const close = async () => {
+            await click(`${sheet} button[aria-label=Close]`);
+            await see(`!document.querySelector('.sheet')`);
+        };
+
+        await phone.setViewport(VIEWPORTS.mobile);
+        await page.setViewport(VIEWPORTS.desktop);
+        await page.navigate(`${base}/login?token=${encodeURIComponent(app.config.ownerToken)}`);
+        await page.navigate(`${base}/s/${session}`);
+        await click(".widget-open");
+        await visible(".widget-frame");
+        const id = await read(`(await import('/store.js')).store.state.widgetPanel.id`);
+        const path = `/api/things/${id}`;
+        const get = (key: string) => `(await (await fetch('${path}/${key}')).json())`;
+
+        assert.equal(
+            await read(`document.querySelector('.widget-frame').getAttribute('sandbox')`),
+            "allow-scripts allow-modals",
+        );
+        await see(`${get("state")}.value.count === 1`);
+        await see(`${get("presence")}.people[0]?.value?.isolated === true`);
+        await checkFrameBoundary(page);
+        await share();
+        await click(`${sheet} details:first-of-type > summary`);
+        const scope = `${sheet} details:first-of-type select`;
+
+        await choose(scope, "shared");
+        // Another admin changes scope. Refreshing grants must not attach that revision to our stale fields.
+        await app.things.update(owner(app), id, { scope: "session", conversationId: session });
+        await choose(`${sheet} details:nth-of-type(2) select`, guest.user.id);
+        await button(sheet, "Set access");
+        await visible("[aria-label='Remove grant for Jamie']");
+        await see(
+            `document.querySelector('.sheet').innerText.includes('Discard edits and reload')`,
+        );
+        assert.equal(
+            await read(`document.querySelector('.sheet details:first-of-type .primary').disabled`),
+            "true",
+        );
+        assert.equal(
+            await read(`document.querySelector('.sheet details:first-of-type select').value`),
+            "shared",
+        );
+        await button(sheet, "Discard edits and reload");
+        await see(
+            `document.querySelector('.sheet details:first-of-type select').value === 'session'`,
+        );
+        assert.equal((await app.things.get(owner(app), id)).thing.conversationId, session);
+        await choose(scope, "private");
+        await button(sheet, "Save settings");
+        await see(
+            `document.querySelector('.sheet details:first-of-type summary').innerText.includes('private')`,
+        );
+        // A save in flight disables settings, and its response must not clear a newer edit.
+        await page.evaluate(`{
+            const field = document.querySelector('.sheet details:first-of-type input');
+            field.value = 'Counter pending';
+            field.dispatchEvent(new Event('input', {bubbles: true}));
+        }`);
+        await page.evaluate(`{
+            const send = window.fetch.bind(window);
+            window.__patchSeen = false;
+            window.__releasePatch = null;
+            window.__restoreFetch = () => { window.fetch = send; };
+            window.fetch = async (url, init = {}) => {
+                if (url === '${path}' && init.method === 'PATCH' && !window.__patchSeen) {
+                    window.__patchSeen = true;
+                    await new Promise(resolve => { window.__releasePatch = resolve; });
+                }
+                return send(url, init);
+            };
+        }`);
+        await button(sheet, "Save settings");
+        await see(`window.__patchSeen === true`);
+        await see(
+            `[...document.querySelectorAll('.sheet details:first-of-type input, .sheet details:first-of-type select')].every(field => field.disabled)`,
+        );
+        await page.evaluate(`{
+            const field = document.querySelector('.sheet details:first-of-type input');
+            field.value = 'Counter newer edit';
+            field.dispatchEvent(new Event('input', {bubbles: true}));
+        }`);
+        await page.evaluate(`window.__releasePatch()`);
+        await see(
+            `document.querySelector('.sheet details:first-of-type input').value === 'Counter newer edit'`,
+        );
+        await see(
+            `document.querySelector('.sheet').innerText.includes('Discard edits and reload')`,
+        );
+        await button(sheet, "Discard edits and reload");
+        await see(
+            `document.querySelector('.sheet details:first-of-type input').value === 'Counter pending'`,
+        );
+        await page.evaluate(`window.__restoreFetch()`);
+        // Disconnect and a failed refresh keep the settings draft for a retry.
+        await page.evaluate(`{
+            const field = document.querySelector('.sheet details:first-of-type input');
+            field.value = 'Counter retained through reconnect';
+            field.dispatchEvent(new Event('input', {bubbles: true}));
+        }`);
+        await see(
+            `document.querySelector('.sheet details:first-of-type input').value === 'Counter retained through reconnect'`,
+        );
+        await page.evaluate(`(await import('/store.js')).store.set({connection: 'closed'})`);
+        await see(`document.querySelector('.sheet').innerText.includes('Offline. Reconnecting…')`);
+        await see(`!document.querySelector('.sheet details:first-of-type')`);
+        await page.evaluate(`{
+            const send = window.fetch.bind(window);
+            window.fetch = async (url, init = {}) => {
+                if (url === '${path}/shares' && (!init.method || init.method === 'GET')) {
+                    window.fetch = send;
+                    return new Response(JSON.stringify({error: 'Refresh failed in test'}), {
+                        status: 503,
+                        headers: {'content-type': 'application/json'},
+                    });
+                }
+                return send(url, init);
+            };
+            (await import('/store.js')).store.set({connection: 'open'});
+        }`);
+        await see(`document.querySelector('.sheet').innerText.includes('Refresh failed in test')`);
+        await see(`!document.querySelector('.sheet details:first-of-type')`);
+        await button(sheet, "Retry");
+        await see(
+            `document.querySelector('.sheet details:first-of-type input')?.value === 'Counter retained through reconnect'`,
+        );
+        await button(sheet, "Save settings");
+        await see(`
+            !document.querySelector('.sheet details:first-of-type input').disabled &&
+            document.querySelector('.sheet details:first-of-type .primary').disabled
+        `);
+        // A delayed save and a failed reconnect refresh must not build partial state or drop the draft.
+        await click(`${sheet} details:nth-of-type(3) > summary`);
+        await button(sheet, "Create public link");
+        await visible("input[aria-label='Public link']");
+        await choose(scope, "session");
+        await see(`document.querySelectorAll('.sheet details:first-of-type select').length === 2`);
+        await page.evaluate(`{
+            const field = document.querySelector('.sheet details:first-of-type input');
+            field.value = 'Counter race pending';
+            field.dispatchEvent(new Event('input', {bubbles: true}));
+        }`);
+        await page.evaluate(`{
+            const send = window.fetch.bind(window);
+            window.__racePatchSeen = false;
+            window.__releaseRacePatch = null;
+            window.__raceShareFailures = 0;
+            window.__failRaceShares = true;
+            window.__restoreRaceFetch = () => { window.fetch = send; };
+            window.fetch = async (url, init = {}) => {
+                if (url === '${path}' && init.method === 'PATCH' && !window.__racePatchSeen) {
+                    window.__racePatchSeen = true;
+                    await new Promise(resolve => { window.__releaseRacePatch = resolve; });
+                }
+                if (window.__failRaceShares && url === '${path}/shares' && (!init.method || init.method === 'GET')) {
+                    window.__raceShareFailures++;
+                    return new Response(JSON.stringify({error: 'Race refresh failed in test'}), {
+                        status: 503,
+                        headers: {'content-type': 'application/json'},
+                    });
+                }
+                return send(url, init);
+            };
+        }`);
+        await button(sheet, "Save settings");
+        await see(`window.__racePatchSeen === true`);
+        await see(`
+            [...document.querySelectorAll('.sheet details:first-of-type input, .sheet details:first-of-type select')].every(field => field.disabled) &&
+            document.querySelectorAll('.sheet details:first-of-type select').length === 2 &&
+            document.querySelector("[aria-label='Remove grant for Jamie']")?.disabled === true &&
+            [...document.querySelectorAll('.sheet details:nth-of-type(3) button')].filter(b => ['Create public link', 'Revoke'].includes(b.textContent.trim())).every(b => b.disabled)
+        `);
+        await page.evaluate(`(await import('/store.js')).store.set({connection: 'closed'})`);
+        await see(`document.querySelector('.sheet').innerText.includes('Offline. Reconnecting…')`);
+        await page.evaluate(`(await import('/store.js')).store.set({connection: 'open'})`);
+        await see(
+            `document.querySelector('.sheet').innerText.includes('Race refresh failed in test')`,
+        );
+        await see(`!document.querySelector('.sheet details:first-of-type')`);
+        await page.evaluate(`window.__releaseRacePatch()`);
+        await see(`window.__raceShareFailures >= 2`);
+        await see(
+            `document.querySelector('.sheet').innerText.includes('Race refresh failed in test')`,
+        );
+        await see(`!document.querySelector('.sheet details:first-of-type')`);
+        await app.things.update(owner(app), id, {
+            name: "Counter changed elsewhere",
+            scope: "private",
+        });
+        await page.evaluate(`window.__failRaceShares = false`);
+        await button(sheet, "Retry");
+        await see(
+            `document.querySelector('.sheet details:first-of-type input')?.value === 'Counter race pending'`,
+        );
+        await click(`${sheet} details:first-of-type > summary`);
+        await see(
+            `document.querySelector('.sheet').innerText.includes('Discard edits and reload')`,
+        );
+        await button(sheet, "Discard edits and reload");
+        await see(
+            `document.querySelector('.sheet details:first-of-type input')?.value === 'Counter changed elsewhere'`,
+        );
+        await page.evaluate(`window.__restoreRaceFetch()`);
+        await click(`${sheet} details:nth-of-type(3) > summary`);
+        await button(sheet, "Revoke");
+        await see(`!document.querySelector('input[aria-label="Public link"]')`);
+        await button(sheet, "Create public link");
+        await visible("input[aria-label='Public link']");
+        const link = await read(`document.querySelector('input[aria-label="Public link"]').value`);
+        const published = await fetch(link);
+
+        assert.equal(published.status, 200);
+        assert.equal(await published.text(), source);
+        await button(sheet, "Revoke");
+        await see(`!document.querySelector('input[aria-label="Public link"]')`);
+        assert.equal((await fetch(link)).status, 404);
+        await close();
+        await phone.navigate(`${base}/login?token=${encodeURIComponent(guest.token)}`);
+        await phone.navigate(`${base}/?widget=${id}&version=1`);
+        await viewer.visible(".widget-frame");
+        await viewer.see(`document.querySelector('.widget-panel').innerText.includes('Source')`);
+        await viewer.see(`document.documentElement.scrollWidth <= innerWidth`);
+        await viewer.see(
+            `document.querySelector('.widget-panel').contains(document.activeElement)`,
+        );
+        await viewer.button(panel, "Source");
+        await viewer.see(`document.querySelector('#widget-source')?.readOnly === true`);
+        await phone.press("Escape");
+        await viewer.see(`!document.querySelector('.sheet')`);
+        await see(`document.querySelector('.widget-panel summary').innerText.includes('2 here')`);
+
+        // The agent's result opens the exact version. Switch to live mode, then append a version.
+        await choose(version, "");
+        await button(panel, "Edit");
+        await visible("#widget-source");
+        const next = `<script>
+            pi.state.get().then(async s => {
+                if (s.count !== 1) return;
+                await pi.state.change(d => { d.count = 2; });
+                await pi.send({note:"<b>plain text</b>"});
+            });
+        </script>`;
+
+        await page.type({ selector: "#widget-source" }, next);
+        await button(sheet, "Save new version");
+        await visible(".widget-review");
+        await see(
+            `${get("presence")}.people.some(p => p.name === 'Jamie' && p.value?.count === 2)`,
+        );
+        assert.equal(
+            await viewer.read(`document.querySelector('.widget-tools select').value`),
+            "1",
+        );
+        assert.equal(await read(`!!document.querySelector('.widget-transcript')`), "false");
+        await button(".widget-review", "Send to Pi");
+        await see(`!!document.querySelector('.widget-transcript, .widget-review [role=alert]')`);
+        assert.equal(
+            await read(`document.querySelector('.widget-review [role=alert]')?.textContent ?? ''`),
+            "",
+        );
+        assert.equal(
+            await read(`document.querySelector('.widget-transcript pre').textContent`),
+            '{"note":"<b>plain text</b>"}',
+        );
+        assert.equal(await read(`!!document.querySelector('.widget-transcript b')`), "false");
+        // Interleave a second real write between making the draft and committing it.
+        const conflict = `<script>
+            pi.state.get().then(async () => {
+                try { await pi.state.change(d => { d.count = 3; }); }
+                catch (error) {
+                    await pi.send(error.message).catch(() => {
+                        pi.presence.set({cancelled:true});
+                        console.error('stale counter');
+                    });
+                }
+            });
+        </script>`;
+
+        await page.evaluate(`{
+            const send = window.fetch.bind(window);
+            window.fetch = async (url, init) => {
+                if (url === '${path}/state' && init?.method === 'POST') {
+                    window.fetch = send;
+                    await send(url, {...init, body: JSON.stringify({ops: [['s',['count'],7]]})});
+                }
+                return send(url, init);
+            };
+            await (await import('/store.js')).api('things/${id}/versions', {html: ${JSON.stringify(conflict)}});
+        }`);
+        await visible(".widget-review");
+        assert.match(
+            await read(`document.querySelector('.widget-review').innerText`),
+            /Shared data changed/,
+        );
+        await see(`${get("state")}.value.count === 7`);
+        await see(
+            `${get("presence")}.people.some(p => p.name === 'Jamie' && p.value?.count === 7)`,
+        );
+        await button(".widget-review", "Cancel");
+        await see(`${get("presence")}.people.some(p => p.value?.cancelled === true)`);
+        await see(`document.querySelector('.widget-status summary')?.innerText.includes('Errors')`);
+        assert.equal(await read(`document.querySelectorAll('.widget-transcript').length`), "1");
+        await phone.evaluate(`window.dispatchEvent(new Event('offline'))`);
+        await viewer.see(
+            `document.querySelector('.widget-panel').innerText.includes('Reconnecting')`,
+        );
+        await phone.evaluate(`window.dispatchEvent(new Event('online'))`);
+        await viewer.see(
+            `document.querySelector('.widget-panel summary').innerText.includes('2 here')`,
+        );
+        await share();
+        await click("[aria-label='Remove grant for Jamie']");
+        await viewer.see(
+            `!document.querySelector('.widget-frame') && document.querySelector('.widget-panel').innerText.includes('access removed')`,
+        );
+        await phone.evaluate("history.back()");
+        await viewer.see(`!document.querySelector('.widget-panel')`);
+        await close();
+        await page.navigate(`${base}/s/${other}`);
+        await page.press("Control+k");
+        await page.type({ selector: "[role=combobox]" }, "Widgets");
+        await page.press("Enter");
+        await visible('[aria-label="Search widgets"]');
+        await page.type({ selector: '[aria-label="Search widgets"]' }, "nowhere");
+        await see(`document.querySelector('.sheet').innerText.includes('No matching widgets')`);
+        await page.type({ selector: '[aria-label="Search widgets"]' }, "Counter");
+        await click(".widget-list button");
+        await visible(".widget-frame");
+        assert.equal(await read(`location.pathname`), `/s/${other}`);
+        await page.navigate(`${base}/s/${session}`);
+        await visible(".widget-frame");
+        await click(".widget-panel summary");
+        await button(panel, "Delete widget");
+        await button(sheet, "Delete widget");
+        await see(
+            `document.querySelector('[data-sheet=widgets]')?.innerText.includes('No widgets yet')`,
+        );
+        await button(sheet, "New widget");
+        await button(sheet, "Try a counter");
+        await button(sheet, "Create widget");
+        await see(`document.querySelector('.widget-panel h2')?.textContent === 'Shared counter'`);
+    } finally {
+        await browsers.closeAll({ final: true });
+        server.closeAllConnections();
+        server.close();
+        await app.close();
+    }
+});

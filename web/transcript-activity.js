@@ -11,6 +11,7 @@ import { DiffBlock } from "./diff.js";
 import { fromServer } from "./seen.js";
 import { Highlighted, InlineArtifact } from "./rich.js";
 import { SurfaceCard } from "./surfaces.js";
+import { openWidget } from "./widget-target.js";
 import { actions, attempt, notify, openSheet, store } from "./store.js";
 import { openSubagent, stateOf } from "./subagents.js";
 import { prefs } from "./theme.js";
@@ -1649,10 +1650,23 @@ export function InlineRow({ item, results, slots, approvals, busy, conversationI
         </div>
     </div>`;
 
+    const widget =
+        block.name === "widget" &&
+        !result?.isError &&
+        typeof details?.thing === "string" &&
+        Number.isInteger(details.version);
+
     return html`<div class="inline-row">
         ${item.anchors.map(
             (entryId) => html`<span class="entry-anchor" id=${`entry-${entryId}`}></span>`,
         )}
+        ${
+            widget &&
+            html`<button
+            class="artifact-link widget-open"
+            onClick=${() => openWidget(details.thing, details.version)}
+        >Open ${details.name ?? "widget"} · v${details.version} →</button>`
+        }
         ${
             published
                 ? html`<${InlineArtifact}

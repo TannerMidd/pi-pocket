@@ -3,13 +3,29 @@
 // panel is not a session's: it stays as it is, and its board keeps no layout. `panel-state.js` keeps the layouts (the tab's
 // first, then the device's) and shows a session's as it opens. No imports, so Node tests it.
 
+export const validWidget = (id, version) =>
+    typeof id === "string" &&
+    /^thg_[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id) &&
+    (version === null || (Number.isSafeInteger(version) && version > 0));
+
+/** A positive widget version from canonical decimal URL text, without leading zeros or an exponent. */
+export const parseWidgetVersion = (text) => {
+    if (typeof text !== "string" || !/^[1-9][0-9]*$/.test(text)) {
+        return Number.NaN;
+    }
+
+    const version = Number(text);
+
+    return Number.isSafeInteger(version) ? version : Number.NaN;
+};
+
 /** How many sessions' layouts a tab, and the device, keep: the ones shown longest ago go first. */
 const LAYOUT_MAX = 200;
 
 /** A session that shows no panel: what one never seen before shows. */
 export const NO_LAYOUT = Object.freeze({ panel: null, filesTab: "files" });
 
-const PANELS = new Set(["ext", "browser", "files", "people"]);
+const PANELS = new Set(["ext", "browser", "files", "people", "widget"]);
 
 /**
  * A session's layout, as kept: `{ panel, filesTab }`, and `ext` (`{ module, id }`) for an extension's panel. Anything
@@ -28,6 +44,14 @@ export function readLayout(kept) {
 
     if (!PANELS.has(kept.panel)) {
         return null;
+    }
+
+    if (kept.panel === "widget") {
+        const { id, version } = kept.widget ?? {};
+
+        return validWidget(id, version)
+            ? { panel: "widget", widget: { id, version }, filesTab }
+            : null;
     }
 
     if (kept.panel !== "ext") {
@@ -56,6 +80,10 @@ export function layoutOf(state) {
         return { panel: "files", filesTab };
     }
 
+    if (state.widgetPanel) {
+        return { panel: "widget", widget: state.widgetPanel, filesTab };
+    }
+
     if (state.extPanel !== null) {
         return { panel: "ext", ext: { ...state.extPanel }, filesTab };
     }
@@ -64,8 +92,9 @@ export function layoutOf(state) {
 }
 
 /** What the store's state takes to show `layout`. */
-export function layoutPatch({ panel, ext, filesTab }) {
+export function layoutPatch({ panel, ext, widget, filesTab }) {
     return {
+        widgetPanel: panel === "widget" ? widget : null,
         extPanel: panel === "ext" ? { ...ext } : null,
         browserOpen: panel === "browser",
         filesOpen: panel === "files",

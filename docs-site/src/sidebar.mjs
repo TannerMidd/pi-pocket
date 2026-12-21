@@ -9,6 +9,7 @@ export const SIDEBAR = [
             ["docs/extensions/first-extension.md", "Your first extension"],
             ["docs/customizing.md", "Changes without code"],
             ["docs/desktop-app.md", "Pi Pocket Desktop and launchers"],
+            ["docs/widgets.md", "Saved widgets"],
         ],
     },
     {

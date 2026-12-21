@@ -46,6 +46,7 @@ const ORDER = [
     "prompt.ts",
     "freehand.ts",
     "artifacts.ts",
+    "things.ts",
     "browser.ts",
     "diagrams.ts",
     "subagents.ts",
@@ -106,6 +107,7 @@ const TITLES: Record<string, string> = {
     "prompt.ts": "System prompt",
     "freehand.ts": "Freehand (experimental)",
     "artifacts.ts": "Artifacts",
+    "things.ts": "Widgets",
     "browser.ts": "Browser",
     "diagrams.ts": "Diagrams",
     "subagents.ts": "Subagents",
@@ -158,6 +160,7 @@ export const BUILT_IN_TOOLS: ReadonlySet<string> = new Set([
     "artifact",
     // Not a tool since 0.28.0, but kept: old sessions hold its calls, and a drop-in must not take the name (`legacyInline`).
     "artifact_inline",
+    "widget",
     "browser",
     "subagent",
     "team",

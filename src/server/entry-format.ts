@@ -17,6 +17,43 @@ export const UPLOAD_INPUT = "pocket.upload-input";
 /** The entry kind of a turn note (`turn-notes.ts`): not the person's words. */
 export const TURN_NOTE_ENTRY = "pocket.turn-note";
 
+/** The entry kind of a value a Saved Widget Thing sent to a conversation (`things.ts`, `pi.send`). */
+export const WIDGET_SEND_ENTRY = "pocket.widget-send";
+
+/** What a widget send carries: the Thing, its name and version, the value as compact JSON, and who sent it. */
+export type WidgetSendData = {
+    thing: string;
+    name: string;
+    version: number;
+    json: string;
+    by: string;
+    byName: string;
+};
+
+function xmlAttribute(value: string): string {
+    return value.replace(/[&<>"']/g, (char) => {
+        switch (char) {
+            case "&":
+                return "&amp;";
+            case "<":
+                return "&lt;";
+            case ">":
+                return "&gt;";
+            case '"':
+                return "&quot;";
+            default:
+                return "&apos;";
+        }
+    });
+}
+
+/** The model-facing text of a widget send: a `widget-send` tag the widget cannot close with its value. */
+export function widgetSendTag(data: WidgetSendData): string {
+    const json = data.json.replace(/</g, "\\u003c");
+
+    return `<widget-send widget="${xmlAttribute(data.thing)}" name="${xmlAttribute(data.name)}" version="${data.version}">${json}</widget-send>`;
+}
+
 export type TurnNoteData = { source: string; text: string };
 
 /** The speaker prefix Pi Pocket adds to messages when several people share the server. */

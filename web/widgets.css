@@ -1,0 +1,173 @@
+.widget-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.widget-row > .grow {
+    flex: 1;
+    min-width: 0;
+}
+
+.widget-form,
+.widget-form label {
+    display: grid;
+    gap: 8px;
+    grid-template-columns: minmax(0, 1fr);
+    overflow-wrap: anywhere;
+}
+
+.widget-form {
+    gap: 14px;
+}
+
+.widget-form :is(input, select, textarea),
+.widget-row :is(input, select) {
+    min-width: 0;
+    max-width: 100%;
+    padding: 9px 10px;
+    color: var(--text);
+    background: var(--card);
+    border: 1px solid var(--hair-2);
+    border-radius: var(--r-control);
+    font: inherit;
+}
+
+.widget-row [aria-pressed="true"] {
+    color: var(--accent);
+    border-color: var(--accent-line);
+    background: var(--accent-soft);
+}
+
+.widget-list {
+    margin-top: 14px;
+}
+
+.widget-list .overview-main {
+    display: flex;
+    overflow-wrap: anywhere;
+}
+
+.widget-description {
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    color: var(--body);
+    font-size: 13px;
+}
+
+.widget-editor #widget-source {
+    height: clamp(130px, 33dvh, 480px);
+    resize: vertical;
+    font: 13px/1.55 var(--mono);
+    tab-size: 4;
+}
+
+.widget-panel {
+    overflow: auto;
+    padding-bottom: env(safe-area-inset-bottom);
+}
+
+.widget-panel .ext-panel-bar .icon-button,
+.widget-row .icon-button {
+    width: 40px;
+    height: 40px;
+}
+
+.widget-tools,
+.widget-status,
+.widget-review {
+    padding: 6px 14px;
+    border-bottom: 1px solid var(--hair);
+    flex: none;
+}
+
+.widget-status {
+    overflow-wrap: anywhere;
+    font-size: 13px;
+    max-height: 35dvh;
+    overflow: auto;
+    color: var(--body);
+}
+
+.widget-status summary,
+.widget-form summary {
+    cursor: pointer;
+    color: var(--text);
+    padding: 10px 0;
+    min-height: 40px;
+}
+
+.widget-status .widget-form {
+    padding: 4px 0 12px;
+}
+
+.widget-dot {
+    display: inline-block;
+    width: 7px;
+    height: 7px;
+    margin-inline: 4px;
+    border-radius: 50%;
+    background: var(--muted);
+}
+
+.widget-dot[data-live="true"] {
+    background: var(--ok);
+}
+
+.widget-frame {
+    border: none;
+    width: 100%;
+    flex: 1;
+    min-height: 160px;
+    background: Canvas;
+}
+
+.widget-review,
+.widget-transcript {
+    font-size: 14px;
+    padding: 12px;
+    background: var(--card);
+    overflow-wrap: anywhere;
+}
+
+.widget-review pre,
+.widget-transcript pre {
+    font: 13px/1.55 var(--mono);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    overflow: auto;
+    max-height: 22dvh;
+    margin: 8px 0;
+    user-select: text;
+}
+
+.widget-transcript {
+    margin-block: 12px;
+    border-radius: var(--r-card);
+    border: 1px solid var(--hair-2);
+}
+
+.widget-open {
+    overflow-wrap: anywhere;
+    min-height: 40px;
+}
+
+@media (pointer: coarse) {
+    :is(.widget-row, .widget-form, [data-sheet="widgets"]) :is(input, textarea, select, .button) {
+        min-height: 44px;
+        font-size: 16px;
+    }
+
+    .widget-panel .ext-panel-bar .icon-button,
+    .widget-row .icon-button {
+        width: 44px;
+        height: 44px;
+    }
+
+    .widget-editor #widget-source {
+        font-size: 16px;
+    }
+}

@@ -44,6 +44,7 @@ import {
     readJson,
 } from "./io.ts";
 import { pushRoutes } from "./push-routes.ts";
+import { thingsRoutes } from "./things.ts";
 
 /** How long a symlink's target may take to answer before the folder picker leaves it out. */
 const SYMLINK_STAT_MS = 1000;
@@ -967,6 +968,10 @@ export function createApi(options: HttpOptions, auth: Auth) {
             );
 
             return json(response, 200, { ok: true, repeating });
+        }
+
+        if (first === "things") {
+            return thingsRoutes(route, parts.slice(1));
         }
 
         if (first === "c" && second !== undefined) {

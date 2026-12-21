@@ -138,6 +138,7 @@ export function createPocketHost(
         compaction: app.extensionCompaction,
         cwdOf: (conversationId) => app.cwdOf(conversationId),
         schedules: app.schedules,
+        things: app.things,
         sessionCleanup: app.sessionCleanup,
         background: app.background,
         jobSupervision: (id, after) => readJobSupervision(app, id, undefined, after),

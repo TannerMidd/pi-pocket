@@ -166,6 +166,19 @@ export function resolvedRailPins() {
                 });
                 break;
 
+            case "core:widgets":
+                items.push({
+                    id,
+                    label: "Widgets",
+                    title: "Widgets",
+                    icon: "grid",
+                    badge: "",
+                    open: sheet?.type === "widgets",
+                    toggles: false,
+                    onClick: () => openSheet({ type: "widgets" }),
+                });
+                break;
+
             case "core:all-artifacts":
                 items.push({
                     id,

@@ -340,6 +340,7 @@ const replacesCard = (block) => typeof block.args?.id === "string" && block.args
  * where it is (its `callId` does not change).
  */
 export const isInlineCall = (block) =>
+    (block.name === "widget" && ["make", "write", "edit"].includes(block.args?.action)) ||
     block.name === "artifact_inline" ||
     (block.name === "artifact" && block.args?.inline === true) ||
     (block.name === "ui" && showsCard(block));

@@ -28,6 +28,7 @@ import {
 import { type HttpOptions, json } from "./http/io.ts";
 import { join as joinPage, login, sharePage } from "./http/sign-in.ts";
 import { themeFile } from "./http/theme-routes.ts";
+import { thingRoute } from "./http/thing-frame.ts";
 
 /** The version of the app bridge the web app speaks (`web/host.js`). */
 const BRIDGE_VERSION = 1;
@@ -117,6 +118,11 @@ export function createHandler(options: HttpOptions) {
                     auth.user(request),
                     url.searchParams,
                 );
+            }
+
+            // A Saved Widget Thing's sandboxed frame from its one-use signed address, or a read-only public share.
+            if (parts[0] === "widget") {
+                return await thingRoute(app, request, response, parts.slice(1), url);
             }
 
             // An extension module's browser module, for the people it is for (`extension-web.ts`).

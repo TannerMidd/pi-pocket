@@ -266,6 +266,13 @@ function actionItems() {
             run: () => openSheet({ type: "artifacts" }),
         },
         {
+            label: "Widgets",
+            detail: "all saved widgets across sessions",
+            keywords: "library html shared things",
+            icon: "grid",
+            run: () => openSheet({ type: "widgets" }),
+        },
+        {
             label: "All artifacts",
             detail: "across sessions",
             icon: "artifact",

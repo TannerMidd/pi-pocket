@@ -12,7 +12,8 @@ import { fauxAssistantMessage, fauxText } from "@earendil-works/pi-ai/providers/
 // 0.32.0: Agent Teams' lead part (the session you talk to answers first and delegates), about 300 characters.
 // 0.34.0: Total Recall is on by default: its section and 2 tools, 4,422 characters (about 1,600 tokens).
 // Session plan drafts add two direct tools, about 700 characters, also available to strict leads.
-const LIMIT = 21_000;
+// Saved Widget Things add the `widget` tool and the `widgets` section, about 3,000 characters.
+const LIMIT = 25_000;
 /** Pi's own tools, and the owner's AGENTS.md and skills: not Pi Pocket's to count. */
 const NOT_OURS = new Set(["read", "bash", "edit", "write", "project_context", "skills"]);
 
@@ -46,7 +47,15 @@ test("a new session's sections and tool schemas fit the prompt budget", async ()
     const names = ours.map(([name]) => name);
 
     // A change in the request's shape must fail here, not pass with nothing counted.
-    for (const name of ["preamble", "guidelines", "artifacts", "artifact", "deferred_tools"]) {
+    for (const name of [
+        "preamble",
+        "guidelines",
+        "artifacts",
+        "artifact",
+        "deferred_tools",
+        "widget",
+        "widgets",
+    ]) {
         assert.ok(names.includes(name), `the first request has ${name}`);
     }
 
