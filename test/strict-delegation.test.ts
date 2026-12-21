@@ -210,6 +210,38 @@ test("strict leads skip memory suggestions without disabling lessons elsewhere",
     assert.match((await note(turn)) ?? "", /call the memory tool/);
 });
 
+test("strict leads can load Antigravity and list runs directly and through Codemode", async () => {
+    strict(true);
+    await app.setExtensionEnabled(owner(app), "antigravity.ts", true);
+
+    try {
+        for (const mode of ["on", "only"]) {
+            app.setExtensionSettings(owner(app), "codemode", { mode });
+            const id = await newSession(app);
+
+            await say(app, id, "first");
+            assert.match(system?.sections?.deferred_tools ?? "", /antigravity/);
+            assert.equal(system?.sections?.antigravity, undefined);
+            assert.match(
+                await call(id, "tool_search", { query: "antigravity" }),
+                /Loaded antigravity/,
+            );
+            assert.ok(tools().includes("antigravity"), `direct tool in Codemode ${mode}`);
+            assert.match(system?.sections?.antigravity ?? "", /When delegating/);
+            assert.match(await call(id, "antigravity", { action: "list" }), /No Antigravity runs/);
+            const code = 'return await tools.antigravity({action:"list"})';
+
+            assert.match(await call(id, "codemode", { code }), /No Antigravity runs/);
+            assert.ok(
+                !tools().some((name) => ["bash", "edit", "write", "background"].includes(name)),
+            );
+        }
+    } finally {
+        app.setExtensionSettings(owner(app), "codemode", { mode: "on" });
+        await app.setExtensionEnabled(owner(app), "antigravity.ts", false);
+    }
+});
+
 test("strict leads can discover and call both relay tools without gaining a connector", async () => {
     strict(true);
     const id = await newSession(app);
@@ -393,6 +425,10 @@ test("the lead still needs plan approval to delegate, and workers keep their too
     try {
         assert.match(await call(id, "bash", { command: "echo worker" }), /Strict delegation/);
         assert.equal(app.approvals.all().length, 0);
+        assert.match(
+            await call(child, "team", { action: "start", message: "nested worker" }),
+            /A linked session cannot start sessions/,
+        );
         const run = call(child, "bash", { command: "echo worker" });
 
         await until(() => app.approvals.all().length === 1, "the worker's approval");
