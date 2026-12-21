@@ -72,6 +72,7 @@ import { Commands } from "./commands.ts";
 import { ExtensionCompaction } from "./extension-compaction.ts";
 import { ExtensionSessions } from "./extension-sessions.ts";
 import { isolatedToolBlock } from "./isolated-workspace.ts";
+import { workerCardPolicy } from "./team-tool-policy.ts";
 import { LinkedSessions } from "./linked-sessions.ts";
 import { removeAvatar, saveAvatar } from "./avatars.ts";
 import { APP_ROOT, ConfigStore, helloUser, modulesWith, type User } from "./config.ts";
@@ -1172,6 +1173,7 @@ export class PocketApp {
         await this.syncUsageEligibility();
 
         const registry = createRegistry();
+        const cards = workerCardPolicy(this);
 
         registry.install(await codingTools(this.#log));
         // Durable work of the app itself, whatever extension modules are on.
@@ -1185,8 +1187,11 @@ export class PocketApp {
                     this.commands.followTask,
                     this.extensionCommands.task,
                 ],
-                // Core security hooks: isolate untrusted workspaces before tool execution, and hide secrets on results.
+                sections: cards.sections,
+                wraps: cards.wraps,
+                // Core security hooks: restrict worker cards, isolate workspaces and hide secrets on results.
                 hooks: [
+                    ...cards.hooks,
                     hook(ToolTask, {
                         beforeTool: async (call, api, context) => {
                             const agent = await api.snapshot(AgentDoc, api.conversationId, context);

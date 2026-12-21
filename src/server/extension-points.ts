@@ -62,7 +62,7 @@ function choicesOf(given: unknown): AskChoice[] {
 }
 
 /** One person per asking task. The document retires with the task; answers never enter it. */
-const AskRequester = defineDoc<{ by?: string | null; at?: number }>({
+export const AskRequester = defineDoc<{ by?: string | null; at?: number }>({
     kind: "pocket.ask-requester",
     version: 1,
     scope: "task",
