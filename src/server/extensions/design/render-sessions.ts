@@ -19,6 +19,7 @@
 import type { JsonValue } from "@earendil-works/chord/json";
 import { randomBytes } from "node:crypto";
 import type { ConversationId } from "@earendil-works/pi-durable";
+import { recordArtifactStateSave } from "../../artifact-state.ts";
 import { renderedMode } from "../../design/lint.ts";
 import {
     type DesignTarget,
@@ -79,7 +80,13 @@ export interface RenderSessionOptions {
     maxSseControlQueue?: number;
     maxReplayEvents?: number;
     followUpCooldownMs?: number;
+    followUpGestureWindowMs?: number;
+    openBrowser?: typeof openDesignBrowser;
 }
+
+type ResolvedSessionOptions = Required<Omit<RenderSessionOptions, "openBrowser">> & {
+    openBrowser: typeof openDesignBrowser;
+};
 
 export interface SessionFramePayload {
     mime: "image/png";
@@ -173,6 +180,7 @@ interface QueuedCommand {
 interface SseSubscriber {
     controlQueue: SessionEvent[];
     pendingFrame: SessionEvent | null;
+    lastSentSeq: number;
     closed: boolean;
     wake: (() => void) | null;
     cleanup: () => void;
@@ -182,6 +190,14 @@ interface ActiveRequestPersistence {
     snapshot: ConversationWebRequest["snapshot"];
     commit: ConversationWebRequest["commit"];
     context: ConversationWebRequest["context"];
+    allowStateWrite: boolean;
+}
+
+interface PendingStart {
+    conversationId: ConversationId;
+    userId: string;
+    controller: AbortController;
+    done: Promise<void>;
 }
 
 const SESSION_ID = /^[0-9a-f]{16,64}$/;
@@ -190,8 +206,6 @@ const REQUEST_ID = /^[\w.:-]{1,64}$/;
 const STATE_SCHEMA = /^[A-Za-z0-9._:-]{1,64}$/;
 const STATE_BYTES = 16 * 1024;
 const MAX_STATE_VALUES = 300;
-const STATE_SAVE_LIMIT = 20;
-const STATE_SAVE_WINDOW_MS = 10_000;
 const MAX_FOLLOW_UP_TEXT = 2000;
 const MAX_FOLLOW_UP_SELECTION = 2000;
 const MAX_EDIT_TEXT = 2000;
@@ -203,7 +217,7 @@ const MAX_TOMBSTONES = 500;
 const MAX_BRIDGE_PER_SECOND = 60;
 const MAX_BRIDGE_PAYLOAD_CHARS = 32_768;
 
-const DEFAULT_OPTIONS: Required<RenderSessionOptions> = {
+const DEFAULT_OPTIONS: ResolvedSessionOptions = {
     maxSessions: 2,
     maxPerUserConversation: 1,
     idleTimeoutMs: 120_000,
@@ -215,6 +229,8 @@ const DEFAULT_OPTIONS: Required<RenderSessionOptions> = {
     maxSseControlQueue: 256,
     maxReplayEvents: 128,
     followUpCooldownMs: 2_000,
+    followUpGestureWindowMs: 5_000,
+    openBrowser: openDesignBrowser,
 };
 
 const EDIT_ONLY_COMMANDS = new Set(["inspect", "pick", "edit-text", "tweak-set"]);
@@ -235,33 +251,6 @@ const SPECIAL_KEYS: Record<string, { code: string; keyCode: number; text?: strin
     PageDown: { code: "PageDown", keyCode: 34 },
     " ": { code: "Space", keyCode: 32, text: " " },
 };
-
-const stateSaveTimes = new Map<string, number[]>();
-
-function checkStateSaveRate(
-    web: RenderErrors,
-    conversationId: ConversationId,
-    userId: string,
-    artifactId: string,
-): void {
-    const now = Date.now();
-    const key = `${conversationId}\n${userId}\n${artifactId}`;
-    const saves = (stateSaveTimes.get(key) ?? []).filter((at) => at > now - STATE_SAVE_WINDOW_MS);
-
-    if (saves.length >= STATE_SAVE_LIMIT) {
-        throw web.error(429, "The page saves too often: wait a moment.");
-    }
-
-    stateSaveTimes.set(key, [...saves, now]);
-
-    if (stateSaveTimes.size > 5000) {
-        for (const [entryKey, times] of stateSaveTimes) {
-            if ((times.at(-1) ?? 0) <= now - STATE_SAVE_WINDOW_MS) {
-                stateSaveTimes.delete(entryKey);
-            }
-        }
-    }
-}
 
 function parseOptionalSchema(web: RenderErrors, schema: unknown): string | undefined {
     if (schema === undefined || schema === null || schema === "") {
@@ -669,7 +658,7 @@ export class RenderSession {
     readonly colorScheme: "light" | "dark";
 
     readonly #web: RenderErrors;
-    readonly #options: Required<RenderSessionOptions>;
+    readonly #options: ResolvedSessionOptions;
     readonly #target: ResolvedArtifactTarget;
     readonly #handle: DesignBrowserHandle;
     readonly #controller: AbortController;
@@ -700,9 +689,16 @@ export class RenderSession {
     #pins: OverlayPinSpec[] = [];
     #hoverRef: OverlayRef | null = null;
     #pickedRef: OverlayRef | null = null;
-    #textOverrides = new Map<string, { selector: string; pid?: string; originalText: string }>();
+    #textOverrides = new Map<
+        string,
+        { selector: string; pid?: string; originalText: string; currentText: string }
+    >();
 
     // Bridge state & rate limits
+    #bridgeReplyEvent = "";
+    #booting = true;
+    #suppressBridgeEvents = false;
+    #trustedGestureAt = -Infinity;
     #activeRequest: ActiveRequestPersistence | null = null;
     #cachedArtifactState: { value: JsonValue; schema?: string; at: number } | null = null;
     #lastFollowUpAt = 0;
@@ -733,7 +729,7 @@ export class RenderSession {
         createdBy: string;
         capabilities: SessionCapabilities;
         web: RenderErrors;
-        options: Required<RenderSessionOptions>;
+        options: ResolvedSessionOptions;
         target: ResolvedArtifactTarget;
         handle: DesignBrowserHandle;
         controller: AbortController;
@@ -871,11 +867,16 @@ export class RenderSession {
         this.#idleTimer.unref();
     }
 
-    async #withActiveRequest<T>(request: ConversationWebRequest, fn: () => Promise<T>): Promise<T> {
+    async #withActiveRequest<T>(
+        request: ConversationWebRequest,
+        allowStateWrite: boolean,
+        fn: () => Promise<T>,
+    ): Promise<T> {
         this.#activeRequest = {
             snapshot: request.snapshot,
             commit: request.commit,
             context: request.context,
+            allowStateWrite,
         };
 
         try {
@@ -945,53 +946,63 @@ export class RenderSession {
             };
         }
 
-        await this.#withActiveRequest(request, async () => {
-            await installSessionBridge(this.#handle.page);
-            await this.#handle.page.load(this.viewport, {
-                scale: this.scale,
-                page: this.#pageName ?? undefined,
-            });
-            await this.#handle.page.applyView({
-                colorScheme: this.colorScheme,
-                theme: this.#target.picked?.theme,
-                forceTheme: this.#target.picked?.named,
-                tweaks: this.#tweaks,
-            });
-            await this.#drainBridge();
-            await this.#handle.page.settle();
+        this.#booting = true;
 
-            this.#isDeck = await this.#handle.page.isDeck();
+        try {
+            await this.#withActiveRequest(request, true, async () => {
+                this.#bridgeReplyEvent = await installSessionBridge(this.#handle.page);
+                await this.#handle.page.load(this.viewport, {
+                    scale: this.scale,
+                    page: this.#pageName ?? undefined,
+                });
+                await this.#handle.page.applyView({
+                    colorScheme: this.colorScheme,
+                    theme: this.#target.picked?.theme,
+                    forceTheme: this.#target.picked?.named,
+                    tweaks: this.#tweaks,
+                });
+                await this.#drainBridge();
+                await this.#handle.page.settle();
 
-            if (this.#isDeck) {
-                const slides = await this.#handle.page.slides();
-                const slideSize = await this.#handle.page.slideSize();
-                const slide = this.#target.slide ?? 1;
-
-                if (slide < 1 || slide > slides.length) {
-                    throw this.#web.error(400, `Slide must be between 1 and ${slides.length}.`);
+                if (this.#activeRequest !== null) {
+                    this.#activeRequest.allowStateWrite = false;
                 }
 
-                await this.#handle.page.showSlide(slide, this.viewport);
-                await this.#handle.page.settle();
-                this.#deck = { slide, count: slides.length, slideSize };
-            } else if (this.#target.slide !== undefined) {
-                throw this.#web.error(400, "Slide is only valid for a deck.");
-            }
+                this.#isDeck = await this.#handle.page.isDeck();
 
-            this.#mode =
-                this.#target.system === undefined
-                    ? null
-                    : ((await renderedMode(
-                          this.#handle.page,
-                          this.#target.system,
-                          this.#target.requestedMode,
-                          this.#target.picked?.mode,
-                      )) ?? null);
-            this.#baseRevision = this.#computeBaseRevision();
-            this.#revision = this.#baseRevision;
-            this.#renderKey = this.#computeCurrentRenderKey();
-            await this.#captureFrameAndProbe(true);
-        });
+                if (this.#isDeck) {
+                    const slides = await this.#handle.page.slides();
+                    const slideSize = await this.#handle.page.slideSize();
+                    const slide = this.#target.slide ?? 1;
+
+                    if (slide < 1 || slide > slides.length) {
+                        throw this.#web.error(400, `Slide must be between 1 and ${slides.length}.`);
+                    }
+
+                    await this.#handle.page.showSlide(slide, this.viewport);
+                    await this.#handle.page.settle();
+                    this.#deck = { slide, count: slides.length, slideSize };
+                } else if (this.#target.slide !== undefined) {
+                    throw this.#web.error(400, "Slide is only valid for a deck.");
+                }
+
+                this.#mode =
+                    this.#target.system === undefined
+                        ? null
+                        : ((await renderedMode(
+                              this.#handle.page,
+                              this.#target.system,
+                              this.#target.requestedMode,
+                              this.#target.picked?.mode,
+                          )) ?? null);
+                this.#baseRevision = this.#computeBaseRevision();
+                this.#revision = this.#baseRevision;
+                this.#renderKey = this.#computeCurrentRenderKey();
+                await this.#captureFrameAndProbe(true);
+            });
+        } finally {
+            this.#booting = false;
+        }
 
         this.#latestFrameEvent = this.#buildFrameEvent(0);
         this.#lastFrameSeq = 0;
@@ -1125,7 +1136,16 @@ export class RenderSession {
                 continue;
             }
 
-            // Slot depth 1: supersede any unsent frame for slow readers instead of buffering PNGs.
+            // Never emit a frame whose seq is not strictly greater than what this subscriber already received.
+            if (event.seq <= sub.lastSentSeq) {
+                continue;
+            }
+
+            if (sub.pendingFrame !== null && event.seq <= sub.pendingFrame.seq) {
+                continue;
+            }
+
+            // Slot depth 1: supersede any unsent older frame for slow readers instead of buffering PNGs.
             sub.pendingFrame = event;
             sub.wake?.();
         }
@@ -1179,6 +1199,7 @@ export class RenderSession {
         const subscriber: SseSubscriber = {
             controlQueue: [],
             pendingFrame: null,
+            lastSentSeq: since ?? this.#seq,
             closed: false,
             wake: null,
             cleanup: () => {
@@ -1226,18 +1247,37 @@ export class RenderSession {
                 streamController.desiredSize !== null &&
                 streamController.desiredSize > 0
             ) {
-                const next =
-                    subscriber.controlQueue.length > 0
-                        ? subscriber.controlQueue.shift()!
-                        : subscriber.pendingFrame !== null
-                          ? (() => {
-                                const frame = subscriber.pendingFrame!;
+                if (
+                    subscriber.pendingFrame !== null &&
+                    subscriber.pendingFrame.seq <= subscriber.lastSentSeq
+                ) {
+                    subscriber.pendingFrame = null;
+                }
 
-                                subscriber.pendingFrame = null;
+                while (
+                    subscriber.controlQueue.length > 0 &&
+                    subscriber.controlQueue[0]!.seq <= subscriber.lastSentSeq
+                ) {
+                    subscriber.controlQueue.shift();
+                }
 
-                                return frame;
-                            })()
-                          : null;
+                const headControl = subscriber.controlQueue[0] ?? null;
+                const frame = subscriber.pendingFrame;
+                let next: SessionEvent | null = null;
+
+                if (headControl !== null && frame !== null) {
+                    if (frame.seq < headControl.seq) {
+                        next = frame;
+                        subscriber.pendingFrame = null;
+                    } else {
+                        next = subscriber.controlQueue.shift()!;
+                    }
+                } else if (headControl !== null) {
+                    next = subscriber.controlQueue.shift()!;
+                } else if (frame !== null) {
+                    next = frame;
+                    subscriber.pendingFrame = null;
+                }
 
                 if (next === null) {
                     if (this.#closed) {
@@ -1246,6 +1286,8 @@ export class RenderSession {
 
                     return;
                 }
+
+                subscriber.lastSentSeq = next.seq;
 
                 try {
                     streamController.enqueue(encoder.encode(formatSseEvent(next)));
@@ -1474,28 +1516,26 @@ export class RenderSession {
             };
         }
 
-        return this.#withActiveRequest(request, async () => {
-            switch (type) {
-                case "slide":
-                    return this.#cmdSlide(body);
-                case "goto":
-                    return this.#cmdGoto(body);
-                case "highlight":
-                    return this.#cmdHighlight(body);
-                case "inspect":
-                    return this.#cmdInspect(body);
-                case "pick":
-                    return this.#cmdPick(body);
-                case "edit-text":
-                    return this.#cmdEditText(body);
-                case "tweak-set":
-                    return this.#cmdTweakSet(body);
-                case "input":
-                    return this.#cmdInput(body);
-                default:
-                    throw this.#web.error(400, `Unknown command type "${type}".`);
-            }
-        });
+        switch (type) {
+            case "slide":
+                return this.#cmdSlide(body);
+            case "goto":
+                return this.#cmdGoto(request, body);
+            case "highlight":
+                return this.#cmdHighlight(body);
+            case "inspect":
+                return this.#cmdInspect(body);
+            case "pick":
+                return this.#cmdPick(body);
+            case "edit-text":
+                return this.#cmdEditText(body);
+            case "tweak-set":
+                return this.#cmdTweakSet(body);
+            case "input":
+                return this.#withActiveRequest(request, true, () => this.#cmdInput(body));
+            default:
+                throw this.#web.error(400, `Unknown command type "${type}".`);
+        }
     }
 
     async #cmdSlide(body: Readonly<Record<string, unknown>>): Promise<Record<string, unknown>> {
@@ -1553,7 +1593,69 @@ export class RenderSession {
         };
     }
 
-    async #cmdGoto(body: Readonly<Record<string, unknown>>): Promise<Record<string, unknown>> {
+    async #restorePageAfterFailedGoto(saved: {
+        pageName: string | null;
+        isDeck: boolean;
+        deck: SessionDeckSummary | null;
+        scroll: { x: number; y: number };
+        textOverrides: Array<{
+            selector: string;
+            pid?: string;
+            originalText: string;
+            currentText: string;
+        }>;
+    }): Promise<void> {
+        if (this.#closed) {
+            return;
+        }
+
+        const prevSuppress = this.#suppressBridgeEvents;
+
+        this.#suppressBridgeEvents = true;
+
+        try {
+            await this.#handle.page.load(this.viewport, {
+                scale: this.scale,
+                page: saved.pageName ?? undefined,
+            });
+            await this.#handle.page.applyView({
+                colorScheme: this.colorScheme,
+                theme: this.#target.picked?.theme,
+                forceTheme: this.#target.picked?.named,
+                tweaks: this.#tweaks,
+            });
+            await this.#drainBridge();
+            await this.#handle.page.settle();
+
+            if (saved.isDeck && saved.deck !== null) {
+                await this.#handle.page.showSlide(saved.deck.slide, this.viewport);
+                await this.#handle.page.settle();
+            }
+
+            for (const entry of saved.textOverrides) {
+                await applyTextEditInPage(this.#handle.page, {
+                    selector: entry.selector,
+                    ...(entry.pid === undefined ? {} : { pid: entry.pid }),
+                    text: entry.currentText,
+                    alreadyEdited: true,
+                });
+            }
+
+            if (saved.scroll.x !== 0 || saved.scroll.y !== 0) {
+                await gotoInPage(this.#handle.page, { scroll: saved.scroll });
+            }
+
+            await syncSessionOverlay(this.#handle.page, this.#overlayState());
+            await this.#handle.page.settle();
+        } finally {
+            this.#suppressBridgeEvents = prevSuppress;
+        }
+    }
+
+    async #cmdGoto(
+        request: ConversationWebRequest,
+        body: Readonly<Record<string, unknown>>,
+    ): Promise<Record<string, unknown>> {
         const hasSelector = body.selector !== undefined;
         const hasPid = body.pid !== undefined;
         const hasScroll = body.scroll !== undefined;
@@ -1628,77 +1730,127 @@ export class RenderSession {
             }
         }
 
-        if (nextPage !== undefined) {
-            await this.#handle.page.load(this.viewport, {
-                scale: this.scale,
-                page: nextPage ?? undefined,
-            });
-            await this.#handle.page.applyView({
-                colorScheme: this.colorScheme,
-                theme: this.#target.picked?.theme,
-                forceTheme: this.#target.picked?.named,
-                tweaks: this.#tweaks,
-            });
+        const tentativeNavigation =
+            nextPage !== undefined && (selector !== undefined || pid !== undefined);
+
+        return this.#withActiveRequest(request, !tentativeNavigation, async () => {
+            const savedPrior =
+                nextPage !== undefined
+                    ? {
+                          pageName: this.#pageName,
+                          isDeck: this.#isDeck,
+                          deck: this.#deck === null ? null : { ...this.#deck },
+                          scroll: { ...this.#scroll },
+                          textOverrides: [...this.#textOverrides.values()].map((entry) => ({
+                              ...entry,
+                          })),
+                      }
+                    : null;
+            let loadedDestination = false;
+            let nextIsDeck = this.#isDeck;
+            let nextDeck = this.#deck;
+            let target: DesignTarget | null = null;
+            const prevSuppress = this.#suppressBridgeEvents;
+
+            if (tentativeNavigation) {
+                this.#suppressBridgeEvents = true;
+            }
+
+            try {
+                if (nextPage !== undefined) {
+                    loadedDestination = true;
+                    await this.#handle.page.load(this.viewport, {
+                        scale: this.scale,
+                        page: nextPage ?? undefined,
+                    });
+                    await this.#handle.page.applyView({
+                        colorScheme: this.colorScheme,
+                        theme: this.#target.picked?.theme,
+                        forceTheme: this.#target.picked?.named,
+                        tweaks: this.#tweaks,
+                    });
+                    await this.#drainBridge();
+                    await this.#handle.page.settle();
+                    nextIsDeck = await this.#handle.page.isDeck();
+
+                    if (nextIsDeck) {
+                        const slides = await this.#handle.page.slides();
+                        const slideSize = await this.#handle.page.slideSize();
+
+                        await this.#handle.page.showSlide(1, this.viewport);
+                        await this.#handle.page.settle();
+                        nextDeck = { slide: 1, count: slides.length, slideSize };
+                    } else {
+                        nextDeck = null;
+                    }
+                }
+
+                if (selector !== undefined || pid !== undefined || scroll !== undefined) {
+                    const moved = await gotoInPage(this.#handle.page, {
+                        ...(selector === undefined ? {} : { selector }),
+                        ...(pid === undefined ? {} : { pid }),
+                        ...(scroll === undefined ? {} : { scroll }),
+                    });
+
+                    if (!moved.found) {
+                        throw this.#web.error(404, "No element matches goto target.");
+                    }
+
+                    target = moved.target;
+                }
+            } catch (error) {
+                if (loadedDestination && savedPrior !== null) {
+                    if (this.#activeRequest !== null) {
+                        this.#activeRequest.allowStateWrite = false;
+                    }
+
+                    await this.#restorePageAfterFailedGoto(savedPrior).catch(() => {});
+                }
+
+                throw error;
+            } finally {
+                this.#suppressBridgeEvents = prevSuppress;
+            }
+
+            if (nextPage !== undefined) {
+                this.#pageName = nextPage;
+                this.#baseRevision = this.#computeBaseRevision();
+                this.#pins = [];
+                this.#hoverRef = null;
+                this.#pickedRef = null;
+                this.#textOverrides.clear();
+                this.#isDeck = nextIsDeck;
+                this.#deck = nextDeck;
+            }
+
+            if (this.#activeRequest !== null) {
+                this.#activeRequest.allowStateWrite = true;
+            }
+
             await this.#drainBridge();
             await this.#handle.page.settle();
-            this.#pageName = nextPage;
-            this.#baseRevision = this.#computeBaseRevision();
-            this.#pins = [];
-            this.#hoverRef = null;
-            this.#pickedRef = null;
-            this.#textOverrides.clear();
-            this.#isDeck = await this.#handle.page.isDeck();
+            await syncSessionOverlay(this.#handle.page, this.#overlayState());
+            this.#advanceRevision();
+            await this.#captureFrameAndProbe(true);
+            const frameEvent = this.#publishFrameEvent();
 
-            if (this.#isDeck) {
-                const slides = await this.#handle.page.slides();
-                const slideSize = await this.#handle.page.slideSize();
-
-                await this.#handle.page.showSlide(1, this.viewport);
-                await this.#handle.page.settle();
-                this.#deck = { slide: 1, count: slides.length, slideSize };
-            } else {
-                this.#deck = null;
-            }
-        }
-
-        let target: DesignTarget | null = null;
-
-        if (selector !== undefined || pid !== undefined || scroll !== undefined) {
-            const moved = await gotoInPage(this.#handle.page, {
-                ...(selector === undefined ? {} : { selector }),
-                ...(pid === undefined ? {} : { pid }),
-                ...(scroll === undefined ? {} : { scroll }),
-            });
-
-            if (!moved.found) {
-                throw this.#web.error(404, "No element matches goto target.");
-            }
-
-            target = moved.target;
-        }
-
-        await this.#handle.page.settle();
-        await syncSessionOverlay(this.#handle.page, this.#overlayState());
-        this.#advanceRevision();
-        await this.#captureFrameAndProbe(true);
-        const frameEvent = this.#publishFrameEvent();
-
-        return {
-            ok: true,
-            seq: frameEvent.seq,
-            revision: this.#revision,
-            renderKey: this.#renderKey,
-            result: {
-                page: this.#pageName,
+            return {
+                ok: true,
+                seq: frameEvent.seq,
+                revision: this.#revision,
+                renderKey: this.#renderKey,
+                result: {
+                    page: this.#pageName,
+                    scroll: this.#scroll,
+                    ...(target === null ? {} : { target }),
+                },
+                frame: this.#frame,
                 scroll: this.#scroll,
-                ...(target === null ? {} : { target }),
-            },
-            frame: this.#frame,
-            scroll: this.#scroll,
-            contentSize: this.#contentSize,
-            deck: this.#deck,
-            tweaks: { ...this.#tweaks },
-        };
+                contentSize: this.#contentSize,
+                deck: this.#deck,
+                tweaks: { ...this.#tweaks },
+            };
+        });
     }
 
     async #cmdHighlight(body: Readonly<Record<string, unknown>>): Promise<Record<string, unknown>> {
@@ -2003,13 +2155,17 @@ export class RenderSession {
         }
 
         const key = edited.target.selector;
+        const existingOverride = this.#textOverrides.get(key);
 
-        if (!this.#textOverrides.has(key)) {
+        if (existingOverride === undefined) {
             this.#textOverrides.set(key, {
                 selector: edited.target.selector,
                 ...(edited.target.pid ? { pid: edited.target.pid } : {}),
                 originalText: edited.originalText,
+                currentText: cleanPlainText,
             });
+        } else {
+            existingOverride.currentText = cleanPlainText;
         }
 
         await syncSessionOverlay(this.#handle.page, this.#overlayState());
@@ -2070,6 +2226,7 @@ export class RenderSession {
     async #cmdInput(body: Readonly<Record<string, unknown>>): Promise<Record<string, unknown>> {
         const events = parseInputEvents(this.#web, body, this.viewport);
         const notes: string[] = [];
+        let sawPointerDown = false;
 
         for (const event of events) {
             if (event.kind === "move") {
@@ -2082,6 +2239,13 @@ export class RenderSession {
                     modifiers: event.modifiers,
                 });
             } else if (event.kind === "down" || event.kind === "up") {
+                if (event.kind === "down") {
+                    sawPointerDown = true;
+                    this.#trustedGestureAt = Date.now();
+                } else if (!sawPointerDown) {
+                    this.#trustedGestureAt = Date.now();
+                }
+
                 await this.#handle.page.send("Input.dispatchMouseEvent", {
                     type: event.kind === "down" ? "mousePressed" : "mouseReleased",
                     x: event.x,
@@ -2100,6 +2264,10 @@ export class RenderSession {
                     pointerType: "mouse",
                     modifiers: event.modifiers,
                 });
+                // Flush any binding calls triggered by mouseMoved before arming the trusted press gesture.
+                await this.#handle.page.evaluateIsolated("0");
+                await this.#drainBridge();
+                this.#trustedGestureAt = Date.now();
                 await this.#handle.page.send("Input.dispatchMouseEvent", {
                     type: "mousePressed",
                     x: event.x,
@@ -2129,6 +2297,10 @@ export class RenderSession {
                     modifiers: event.modifiers,
                 });
             } else if (event.kind === "keyDown" || event.kind === "keyUp") {
+                if (event.kind === "keyDown" && event.key !== "Escape") {
+                    this.#trustedGestureAt = Date.now();
+                }
+
                 await this.#handle.page.send("Input.dispatchKeyEvent", {
                     type:
                         event.kind === "keyUp"
@@ -2150,6 +2322,10 @@ export class RenderSession {
                     modifiers: event.modifiers,
                 });
             } else if (event.kind === "keyPress") {
+                if (event.key !== "Escape") {
+                    this.#trustedGestureAt = Date.now();
+                }
+
                 await this.#handle.page.send("Input.dispatchKeyEvent", {
                     type: event.text !== undefined ? "keyDown" : "rawKeyDown",
                     key: event.key,
@@ -2310,7 +2486,7 @@ export class RenderSession {
     }
 
     async #readArtifactState(
-        persistence: ActiveRequestPersistence,
+        persistence: Pick<ActiveRequestPersistence, "snapshot" | "commit" | "context">,
         schema: string | undefined,
     ): Promise<{ state: JsonValue | null; at: number | null }> {
         const index = await persistence.snapshot(
@@ -2353,7 +2529,7 @@ export class RenderSession {
     }
 
     async #writeArtifactState(
-        persistence: ActiveRequestPersistence,
+        persistence: Pick<ActiveRequestPersistence, "snapshot" | "commit" | "context">,
         rawState: unknown,
         schema: string | undefined,
     ): Promise<{ at: number | null }> {
@@ -2374,10 +2550,12 @@ export class RenderSession {
         }
 
         const value = JSON.parse(serialized) as JsonValue;
-
-        checkStateSaveRate(this.#web, this.conversationId, this.createdBy, this.#target.id);
-
         const now = Date.now();
+
+        if (!recordArtifactStateSave(this.conversationId, this.createdBy, this.#target.id, now)) {
+            throw this.#web.error(429, "The page saves too often: wait a moment.");
+        }
+
         const result = await persistence.commit(async (tx) => {
             const artifacts = await tx.doc(ArtifactsDoc, this.conversationId);
 
@@ -2472,21 +2650,28 @@ export class RenderSession {
 
         if (type === "pocket-follow-up") {
             const reply = (fields: Record<string, unknown>) =>
-                deliverBridgeReply(this.#handle.page, { type: "pocket-follow-up", ...fields });
+                deliverBridgeReply(
+                    this.#handle.page,
+                    { type: "pocket-follow-up", ...fields },
+                    this.#bridgeReplyEvent,
+                );
+            const now = Date.now();
 
-            if (data.trusted !== true) {
+            // Never trust any page-supplied `trusted` flag: authorize strictly from server-dispatched CDP input.
+            if (now - this.#trustedGestureAt > this.#options.followUpGestureWindowMs) {
                 await reply({ ok: false, error: "Only after the person taps the page" });
 
                 return;
             }
+
+            // Consume the server-tracked gesture so one tap/key serves at most one follow-up attempt.
+            this.#trustedGestureAt = -Infinity;
 
             if (this.capabilities === "present") {
                 await reply({ ok: false, error: "View only" });
 
                 return;
             }
-
-            const now = Date.now();
 
             if (now - this.#lastFollowUpAt < this.#options.followUpCooldownMs) {
                 await reply({ ok: false, error: "Too soon" });
@@ -2524,11 +2709,15 @@ export class RenderSession {
             }
 
             const reply = (fields: Record<string, unknown>) =>
-                deliverBridgeReply(this.#handle.page, {
-                    type: "pocket-state",
-                    requestId,
-                    ...fields,
-                });
+                deliverBridgeReply(
+                    this.#handle.page,
+                    {
+                        type: "pocket-state",
+                        requestId,
+                        ...fields,
+                    },
+                    this.#bridgeReplyEvent,
+                );
 
             let schema: string | undefined;
 
@@ -2556,11 +2745,14 @@ export class RenderSession {
                                 }
                               : { state: null, at: null };
 
-                    this.#emitControl("state", {
-                        op: "get",
-                        schema: schema ?? null,
-                        savedAt: saved.at,
-                    });
+                    if (!this.#booting && !this.#suppressBridgeEvents) {
+                        this.#emitControl("state", {
+                            op: "get",
+                            schema: schema ?? null,
+                            savedAt: saved.at,
+                        });
+                    }
+
                     await reply({ ok: true, state: saved.state, at: saved.at });
                 } catch (error) {
                     await reply({
@@ -2578,7 +2770,7 @@ export class RenderSession {
                 return;
             }
 
-            if (this.#activeRequest === null) {
+            if (this.#activeRequest === null || !this.#activeRequest.allowStateWrite) {
                 await reply({ ok: false, error: "State saves require an active interaction" });
 
                 return;
@@ -2591,12 +2783,15 @@ export class RenderSession {
                     schema,
                 );
 
-                this.#emitControl("state", {
-                    op: "set",
-                    schema: schema ?? null,
-                    savedAt: written.at,
-                    cleared: written.at === null,
-                });
+                if (!this.#booting && !this.#suppressBridgeEvents) {
+                    this.#emitControl("state", {
+                        op: "set",
+                        schema: schema ?? null,
+                        savedAt: written.at,
+                        cleared: written.at === null,
+                    });
+                }
+
                 await reply({ ok: true, at: written.at });
             } catch (error) {
                 await reply({
@@ -2669,15 +2864,21 @@ export class RenderSession {
 export class RenderSessionManager {
     readonly #web: RenderErrors;
     readonly #host: PocketHost;
-    readonly #options: Required<RenderSessionOptions>;
+    readonly #options: ResolvedSessionOptions;
     readonly #sessions = new Map<string, RenderSession>();
-    readonly #starting = new Map<string, { conversationId: ConversationId; userId: string }>();
+    readonly #starting = new Map<string, PendingStart>();
     readonly #tombstones = new Map<string, SessionTombstone>();
+    #disposed = false;
+    #disposePromise: Promise<void> | null = null;
 
     constructor(web: RenderErrors, host: PocketHost, options: RenderSessionOptions = {}) {
         this.#web = web;
         this.#host = host;
         this.#options = { ...DEFAULT_OPTIONS, ...options };
+    }
+
+    get disposed(): boolean {
+        return this.#disposed;
     }
 
     get activeCount(): number {
@@ -2784,6 +2985,10 @@ export class RenderSessionManager {
     }
 
     async createSession(request: ConversationWebRequest): Promise<Record<string, unknown>> {
+        if (this.#disposed) {
+            throw this.#web.error(503, "Render session manager has been disposed.");
+        }
+
         const body = request.body;
 
         if (body.component !== undefined) {
@@ -2821,6 +3026,10 @@ export class RenderSessionManager {
 
         const resolved = await resolveTarget(this.#web, this.#host, request, input);
 
+        if (this.#disposed) {
+            throw this.#web.error(503, "Render session manager has been disposed.");
+        }
+
         if (resolved.kind !== "artifact") {
             throw this.#web.error(
                 400,
@@ -2848,10 +3057,16 @@ export class RenderSessionManager {
         const sessionId = randomBytes(24).toString("hex");
         const controller = new AbortController();
         const onCreateAbort = () => controller.abort(new Error("The render session stopped."));
+        let markDone!: () => void;
+        const done = new Promise<void>((resolve) => {
+            markDone = resolve;
+        });
 
         this.#starting.set(sessionId, {
             conversationId: request.conversation.id,
             userId: request.user.id,
+            controller,
+            done,
         });
         request.signal.addEventListener("abort", onCreateAbort, { once: true });
 
@@ -2859,13 +3074,23 @@ export class RenderSessionManager {
         let handle: DesignBrowserHandle | undefined;
 
         try {
-            handle = await openDesignBrowser(resolved.bundle, this.#host, controller.signal, {
-                onClose: () => {
-                    if (session !== undefined && !session.closed) {
-                        void session.close("crashed");
-                    }
+            handle = await this.#options.openBrowser(
+                resolved.bundle,
+                this.#host,
+                controller.signal,
+                {
+                    onClose: () => {
+                        if (session !== undefined && !session.closed) {
+                            void session.close("crashed");
+                        }
+                    },
                 },
-            });
+            );
+
+            if (this.#disposed || controller.signal.aborted || request.signal.aborted) {
+                throw new Error("Render session start cancelled.");
+            }
+
             session = new RenderSession({
                 sessionId,
                 conversationId: request.conversation.id,
@@ -2884,7 +3109,11 @@ export class RenderSessionManager {
 
             const initial = await session.initialize(request);
 
-            // Only register in the live map once initialization succeeded and caller did not abort.
+            // Only register in the live map once initialization succeeded and neither caller nor manager disposed/aborted.
+            if (this.#disposed || controller.signal.aborted) {
+                throw new Error("Render session start cancelled.");
+            }
+
             request.signal.throwIfAborted();
             this.#starting.delete(sessionId);
             this.#sessions.set(sessionId, session);
@@ -2894,11 +3123,15 @@ export class RenderSessionManager {
             this.#starting.delete(sessionId);
 
             if (session !== undefined) {
-                await session.close("stopped").catch(() => {});
+                await session.close(this.#disposed ? "disposed" : "stopped").catch(() => {});
                 // Failed startup should not leave a tombstone for an uncreated session.
                 this.#tombstones.delete(sessionId);
             } else {
                 await handle?.close().catch(() => {});
+            }
+
+            if (this.#disposed) {
+                throw this.#web.error(503, "Render session manager has been disposed.");
             }
 
             if (request.signal.aborted) {
@@ -2907,7 +3140,9 @@ export class RenderSessionManager {
 
             throw renderFailure(this.#web, error, "The render session could not start.");
         } finally {
+            this.#starting.delete(sessionId);
             request.signal.removeEventListener("abort", onCreateAbort);
+            markDone();
         }
     }
 
@@ -2968,10 +3203,29 @@ export class RenderSessionManager {
     }
 
     async disposeAll(): Promise<void> {
-        const live = [...this.#sessions.values()];
+        this.#disposed = true;
 
-        this.#sessions.clear();
-        await Promise.allSettled(live.map((session) => session.close("disposed")));
+        if (this.#disposePromise !== null) {
+            return this.#disposePromise;
+        }
+
+        this.#disposePromise = (async () => {
+            const live = [...this.#sessions.values()];
+            const pending = [...this.#starting.values()];
+
+            this.#sessions.clear();
+
+            for (const entry of pending) {
+                entry.controller.abort(new Error("Render session manager disposed."));
+            }
+
+            await Promise.allSettled([
+                ...live.map((session) => session.close("disposed")),
+                ...pending.map((entry) => entry.done),
+            ]);
+        })();
+
+        return this.#disposePromise;
     }
 }
 

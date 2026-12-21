@@ -5,6 +5,7 @@
  * - `edit-text` plain-text live override & revert (never `innerHTML`, never mutates stored artifacts)
  * - Design-only page bridge shim (`parent.postMessage` <-> `Runtime.addBinding`) for HTML Run state & follow-ups
  */
+import { randomBytes } from "node:crypto";
 import {
     cleanPoint,
     type DesignTarget,
@@ -666,41 +667,270 @@ ${DOM_HELPERS_SOURCE}
 })`;
 
 /**
- * Design-only page bridge shim injected before any untrusted page script runs in an interactive render session.
- * Mirrors `ARTIFACT_BRIDGE` (`src/server/http/artifacts.ts`) without modifying general artifact serving:
- * captures and deletes the private CDP binding, tracks trusted user gestures for follow-ups, and intercepts
- * `window.parent.postMessage` for `pocket-state-get`, `pocket-state-set`, and `pocket-follow-up`.
+ * Build the design-only page bridge shim injected before any untrusted page script runs in an interactive render
+ * session. Captures all required intrinsics upfront, deletes/hides the private CDP binding immediately, serializes
+ * messages exclusively with captured intrinsics (immune to global/prototype monkey-patching), never attaches
+ * client-asserted trust flags (the server enforces trusted gestures solely from CDP `input` commands it dispatched),
+ * and receives server replies over a private isolated-world `InputEvent` channel on `document`.
  */
-const PAGE_BRIDGE_SHIM = `(() => {
+function buildPageBridgeShim(replyEvent: string): string {
+    return `(() => {
     "use strict";
-    const sendRaw = globalThis[${JSON.stringify(SESSION_BRIDGE_BINDING)}];
-    try { delete globalThis[${JSON.stringify(SESSION_BRIDGE_BINDING)}]; } catch {}
+    const bindingName = ${JSON.stringify(SESSION_BRIDGE_BINDING)};
+    const replyEvent = ${JSON.stringify(replyEvent)};
+    const sendRaw = globalThis[bindingName];
+    let deleted = false;
+
+    try {
+        deleted = delete globalThis[bindingName];
+    } catch {}
+
+    if (!deleted || bindingName in globalThis) {
+        try {
+            Object.defineProperty(globalThis, bindingName, {
+                value: undefined,
+                writable: false,
+                configurable: false,
+                enumerable: false,
+            });
+        } catch {}
+    }
+
     if (typeof sendRaw !== "function") {
         return;
     }
-    const clone = structuredClone;
-    const listen = EventTarget.prototype.addEventListener.bind(window);
+
+    const clone = globalThis.structuredClone;
+    const isArray = Array.isArray;
+    const objectKeys = Object.keys;
+    const hasOwn = Object.hasOwn;
+    const createNull = Object.create.bind(null, null);
+    const stringifyPrimitive = JSON.stringify;
+    const parseJson = JSON.parse;
+    const isFiniteNum = Number.isFinite;
+    const defineProperty = Object.defineProperty;
+    const objToString = Function.prototype.call.bind(Object.prototype.toString);
+    const dateToISO = Function.prototype.call.bind(Date.prototype.toISOString);
+    const dateGetTime = Function.prototype.call.bind(Date.prototype.getTime);
+    const listenDoc = EventTarget.prototype.addEventListener.bind(document);
     const fire = EventTarget.prototype.dispatchEvent.bind(window);
+    const stopImmediate = Function.prototype.call.bind(Event.prototype.stopImmediatePropagation);
+    const inputDataDesc = Object.getOwnPropertyDescriptor(InputEvent.prototype, "data");
+    const getInputData =
+        inputDataDesc && typeof inputDataDesc.get === "function"
+            ? Function.prototype.call.bind(inputDataDesc.get)
+            : null;
     const later = window.setTimeout.bind(window);
-    const now = performance.now.bind(performance);
     const Heard = MessageEvent;
     const stand = new MessageChannel().port1;
     const origin = location.origin;
-    let tapped = -Infinity;
+    const MAX_CHARS = 32768;
 
-    const tap = (event) => {
-        if (event && event.isTrusted) {
-            tapped = now();
+    const serializeValue = (value, budget, depth) => {
+        if (depth > 32) {
+            return null;
         }
+
+        if (value === null) {
+            if (budget.left < 4) {
+                return null;
+            }
+
+            budget.left -= 4;
+
+            return "null";
+        }
+
+        const kind = typeof value;
+
+        if (kind === "boolean") {
+            const out = value ? "true" : "false";
+
+            if (budget.left < out.length) {
+                return null;
+            }
+
+            budget.left -= out.length;
+
+            return out;
+        }
+
+        if (kind === "number") {
+            const out = isFiniteNum(value) ? stringifyPrimitive(value) : "null";
+
+            if (budget.left < out.length) {
+                return null;
+            }
+
+            budget.left -= out.length;
+
+            return out;
+        }
+
+        if (kind === "string") {
+            const out = stringifyPrimitive(value);
+
+            if (budget.left < out.length) {
+                return null;
+            }
+
+            budget.left -= out.length;
+
+            return out;
+        }
+
+        if (kind !== "object") {
+            return undefined;
+        }
+
+        if (objToString(value) === "[object Date]") {
+            const out = isFiniteNum(dateGetTime(value))
+                ? stringifyPrimitive(dateToISO(value))
+                : "null";
+
+            if (budget.left < out.length) {
+                return null;
+            }
+
+            budget.left -= out.length;
+
+            return out;
+        }
+
+        if (isArray(value)) {
+            if (budget.left < 2) {
+                return null;
+            }
+
+            budget.left -= 2;
+            let out = "[";
+
+            for (let i = 0; i < value.length; i += 1) {
+                if (i > 0) {
+                    if (budget.left < 1) {
+                        return null;
+                    }
+
+                    budget.left -= 1;
+                    out += ",";
+                }
+
+                const item = hasOwn(value, i) ? value[i] : undefined;
+                const encoded = serializeValue(item, budget, depth + 1);
+
+                if (encoded === null) {
+                    return null;
+                }
+
+                if (encoded === undefined) {
+                    if (budget.left < 4) {
+                        return null;
+                    }
+
+                    budget.left -= 4;
+                    out += "null";
+                } else {
+                    out += encoded;
+                }
+            }
+
+            return out + "]";
+        }
+
+        if (budget.left < 2) {
+            return null;
+        }
+
+        budget.left -= 2;
+        let out = "{";
+        let first = true;
+        const keys = objectKeys(value);
+
+        for (let i = 0; i < keys.length; i += 1) {
+            const k = keys[i];
+
+            if (!hasOwn(value, k)) {
+                continue;
+            }
+
+            const v = value[k];
+
+            if (v === undefined || typeof v === "function" || typeof v === "symbol") {
+                continue;
+            }
+
+            const encodedKey = stringifyPrimitive(k);
+            const sepLen = first ? 1 : 2;
+
+            if (budget.left < encodedKey.length + sepLen) {
+                return null;
+            }
+
+            budget.left -= encodedKey.length + sepLen;
+            const encodedVal = serializeValue(v, budget, depth + 1);
+
+            if (encodedVal === null) {
+                return null;
+            }
+
+            if (encodedVal === undefined) {
+                continue;
+            }
+
+            out += (first ? "" : ",") + encodedKey + ":" + encodedVal;
+            first = false;
+        }
+
+        return out + "}";
     };
 
-    listen("keydown", (event) => event.key !== "Escape" && !event.repeat && tap(event), true);
-    listen("pointerdown", (event) => event.pointerType === "mouse" && tap(event), true);
-    listen("pointerup", (event) => event.pointerType !== "mouse" && tap(event), true);
+    const safeSerialize = (obj) => {
+        const budget = { left: MAX_CHARS };
+        const serialized = serializeValue(obj, budget, 0);
 
-    const tell = (data) => fire(new Heard("message", { data, source: stand, origin }));
+        return typeof serialized === "string" && serialized.length <= MAX_CHARS ? serialized : null;
+    };
 
-    Object.defineProperty(stand, "postMessage", {
+    const tell = (data) => {
+        const init = createNull();
+
+        init.data = data;
+        init.source = stand;
+        init.origin = origin;
+        fire(new Heard("message", init));
+    };
+
+    listenDoc(
+        replyEvent,
+        (event) => {
+            if (!event || getInputData === null) {
+                return;
+            }
+
+            try {
+                stopImmediate(event);
+            } catch {}
+
+            let raw;
+
+            try {
+                raw = getInputData(event);
+            } catch {
+                return;
+            }
+
+            if (typeof raw !== "string" || raw.length === 0) {
+                return;
+            }
+
+            try {
+                tell(parseJson(raw));
+            } catch {}
+        },
+        true,
+    );
+
+    defineProperty(stand, "postMessage", {
         value: (message) => {
             let copy;
 
@@ -710,56 +940,73 @@ const PAGE_BRIDGE_SHIM = `(() => {
                 return;
             }
 
-            const type = copy !== null && typeof copy === "object" ? copy.type : undefined;
+            if (copy === null || typeof copy !== "object") {
+                return;
+            }
+
+            const type = hasOwn(copy, "type") ? copy.type : undefined;
 
             if (type === "pocket-follow-up") {
-                if (now() - tapped > 5000) {
-                    later(
-                        () => tell({ type, ok: false, error: "Only after the person taps the page" }),
-                        0,
-                    );
+                const payload = createNull();
 
-                    return;
+                payload.type = type;
+
+                if (hasOwn(copy, "text")) {
+                    payload.text = copy.text;
                 }
 
-                tapped = -Infinity;
+                if (hasOwn(copy, "selection") && copy.selection !== undefined) {
+                    payload.selection = copy.selection;
+                }
 
-                try {
-                    const serialized = JSON.stringify({
-                        type,
-                        text: copy.text,
-                        ...(copy.selection === undefined ? {} : { selection: copy.selection }),
-                        trusted: true,
-                    });
+                const serialized = safeSerialize(payload);
 
-                    if (serialized.length <= 32768) {
+                if (serialized !== null) {
+                    try {
                         sendRaw(serialized);
-                    }
-                } catch {}
+                    } catch {}
+                } else {
+                    later(
+                        () => tell({ type, ok: false, error: "Follow-up payload is too large" }),
+                        0,
+                    );
+                }
             } else if (type === "pocket-state-get" || type === "pocket-state-set") {
-                try {
-                    const serialized = JSON.stringify({
-                        type,
-                        requestId: copy.requestId,
-                        schema: copy.schema,
-                        ...(type === "pocket-state-set" ? { state: copy.state } : {}),
-                    });
+                const requestId = hasOwn(copy, "requestId") ? copy.requestId : undefined;
+                const payload = createNull();
 
-                    if (serialized.length <= 32768) {
+                payload.type = type;
+
+                if (requestId !== undefined) {
+                    payload.requestId = requestId;
+                }
+
+                if (hasOwn(copy, "schema") && copy.schema !== undefined) {
+                    payload.schema = copy.schema;
+                }
+
+                if (type === "pocket-state-set" && hasOwn(copy, "state")) {
+                    payload.state = copy.state;
+                }
+
+                const serialized = safeSerialize(payload);
+
+                if (serialized !== null) {
+                    try {
                         sendRaw(serialized);
-                    } else if (type === "pocket-state-set" && typeof copy.requestId === "string") {
-                        later(
-                            () =>
-                                tell({
-                                    type: "pocket-state",
-                                    requestId: copy.requestId,
-                                    ok: false,
-                                    error: "A page may save up to 16 KB",
-                                }),
-                            0,
-                        );
-                    }
-                } catch {}
+                    } catch {}
+                } else if (type === "pocket-state-set" && typeof requestId === "string") {
+                    later(
+                        () =>
+                            tell({
+                                type: "pocket-state",
+                                requestId,
+                                ok: false,
+                                error: "A page may save up to 16 KB",
+                            }),
+                        0,
+                    );
+                }
             }
         },
         enumerable: false,
@@ -768,21 +1015,29 @@ const PAGE_BRIDGE_SHIM = `(() => {
     });
 
     try {
-        Object.defineProperty(window, "parent", { get: () => stand, configurable: false });
+        defineProperty(window, "parent", { get: () => stand, configurable: false });
     } catch {}
 })();`;
+}
 
-export async function installSessionBridge(page: DesignPage): Promise<void> {
+export async function installSessionBridge(page: DesignPage): Promise<string> {
+    const replyEvent = `pocket-bridge-reply-${randomBytes(16).toString("hex")}`;
+
     await page.send("Runtime.addBinding", { name: SESSION_BRIDGE_BINDING });
-    await page.send("Page.addScriptToEvaluateOnNewDocument", { source: PAGE_BRIDGE_SHIM });
+    await page.send("Page.addScriptToEvaluateOnNewDocument", {
+        source: buildPageBridgeShim(replyEvent),
+    });
+
+    return replyEvent;
 }
 
 export async function deliverBridgeReply(
     page: DesignPage,
     payload: Record<string, unknown>,
+    replyEvent: string,
 ): Promise<void> {
-    await page.evaluate(
-        `window.dispatchEvent(new MessageEvent("message", { data: ${JSON.stringify(payload)}, source: window.parent, origin: location.origin }))`,
+    await page.evaluateIsolated(
+        `document.dispatchEvent(new InputEvent(${JSON.stringify(replyEvent)}, { data: ${JSON.stringify(JSON.stringify(payload))} }))`,
     );
 }
 

@@ -99,7 +99,7 @@ export function cleanTarget(web: Pick<ExtensionWeb, "error">, value: unknown) {
         styles,
     };
 
-    if (JSON.stringify(clean).length > MAX_TARGET) {
+    if (Buffer.byteLength(JSON.stringify(clean), "utf8") > MAX_TARGET) {
         throw web.error(400, "That element is too large to point at.");
     }
 

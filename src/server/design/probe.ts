@@ -369,10 +369,67 @@ const PROBE_SCRIPT = String.raw`((input) => {
     };
 })`;
 
+function sliceSafeUtf16(value: string, end: number): string {
+    if (end <= 0) {
+        return "";
+    }
+
+    if (end >= value.length) {
+        return value;
+    }
+
+    let safeEnd = end;
+    const last = value.charCodeAt(safeEnd - 1);
+
+    // Do not split a UTF-16 surrogate pair at the truncation boundary.
+    if (last >= 0xd800 && last <= 0xdbff) {
+        safeEnd -= 1;
+    }
+
+    return value.slice(0, safeEnd);
+}
+
 function cleanText(value: unknown, max: number): string {
-    return typeof value === "string"
-        ? value.replace(/[\p{Cc}\p{Bidi_Control}]/gu, " ").slice(0, max)
-        : "";
+    if (typeof value !== "string") {
+        return "";
+    }
+
+    const cleaned = value.replace(/[\p{Cc}\p{Bidi_Control}]/gu, " ");
+
+    return sliceSafeUtf16(cleaned, max).toWellFormed();
+}
+
+function jsonUtf8Bytes(value: unknown): number {
+    return Buffer.byteLength(JSON.stringify(value), "utf8");
+}
+
+function fitStringFieldToTargetBudget(
+    target: DesignTarget,
+    field: "html" | "text" | "selector",
+    maxBytes: number,
+): void {
+    const original = target[field];
+
+    if (original === "" || jsonUtf8Bytes(target) <= maxBytes) {
+        return;
+    }
+
+    let lo = 0;
+    let hi = original.length;
+
+    while (lo < hi) {
+        const mid = Math.ceil((lo + hi) / 2);
+
+        target[field] = sliceSafeUtf16(original, mid);
+
+        if (jsonUtf8Bytes(target) <= maxBytes) {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+
+    target[field] = sliceSafeUtf16(original, lo);
 }
 
 function cleanNumber(value: unknown): number {
@@ -426,17 +483,34 @@ export function sanitizeTarget(value: unknown): DesignTarget | null {
         styles,
     };
 
-    // Keep every target within the same `MAX_TARGET` budget enforced by comment creation (`extensions/design.ts`).
-    const serialized = JSON.stringify(target);
+    // Keep every target within the `MAX_TARGET` (4000 UTF-8 bytes) budget enforced by comment creation.
+    if (jsonUtf8Bytes(target) > PROBE_LIMITS.targetBytes) {
+        fitStringFieldToTargetBudget(target, "html", PROBE_LIMITS.targetBytes);
 
-    if (serialized.length > PROBE_LIMITS.targetBytes) {
-        const overflow = serialized.length - PROBE_LIMITS.targetBytes;
+        if (jsonUtf8Bytes(target) > PROBE_LIMITS.targetBytes) {
+            fitStringFieldToTargetBudget(target, "text", PROBE_LIMITS.targetBytes);
+        }
 
-        target.html = target.html.slice(0, Math.max(0, target.html.length - overflow - 32));
+        if (jsonUtf8Bytes(target) > PROBE_LIMITS.targetBytes) {
+            for (const name of Object.keys(target.styles).reverse()) {
+                delete target.styles[name];
 
-        if (JSON.stringify(target).length > PROBE_LIMITS.targetBytes) {
-            target.html = "";
-            target.text = target.text.slice(0, 120);
+                if (jsonUtf8Bytes(target) <= PROBE_LIMITS.targetBytes) {
+                    break;
+                }
+            }
+        }
+
+        if (jsonUtf8Bytes(target) > PROBE_LIMITS.targetBytes && target.pid !== undefined) {
+            delete target.pid;
+        }
+
+        if (jsonUtf8Bytes(target) > PROBE_LIMITS.targetBytes) {
+            fitStringFieldToTargetBudget(target, "selector", PROBE_LIMITS.targetBytes);
+
+            if (target.selector.trim() === "") {
+                return null;
+            }
         }
     }
 

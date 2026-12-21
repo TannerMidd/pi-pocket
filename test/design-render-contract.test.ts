@@ -11,6 +11,7 @@ import { join } from "node:path";
 import { after, before, test } from "node:test";
 import type { ConversationId, TaskId } from "@earendil-works/pi-durable";
 import { findBrowser } from "../src/server/browser/discovery.ts";
+import { PROBE_LIMITS, sanitizeTarget } from "../src/server/design/probe.ts";
 import { buildSpecimenDocument, SPECIMEN_CSP } from "../src/server/design/specimen.ts";
 import { writeDesignSystem } from "../src/server/design/tokens.ts";
 import {
@@ -925,5 +926,154 @@ test(
             trap.closeAllConnections();
             trap.close();
         }
+    },
+);
+
+test("sanitizeTarget and cleanTarget enforce 4000 UTF-8 byte cap without splitting surrogate pairs", () => {
+    const fakeWeb = {
+        error: (status: number, message: string) => Object.assign(new Error(message), { status }),
+    };
+
+    // 1000 CJK chars in html + 200 CJK chars in text + styles has UTF-16 length < 4000 but UTF-8 bytes > 4000.
+    const cjkHtml = `<div>${"漢".repeat(990)}</div>`;
+    const emojiText = "😀".repeat(100);
+    const rawOversized = {
+        pid: "mb-target",
+        selector: '[data-pid="mb-target"]',
+        tag: "div",
+        text: emojiText,
+        html: cjkHtml,
+        rect: { x: 10, y: 20, width: 300, height: 100 },
+        styles: {
+            color: "rgb(17, 17, 17)",
+            "font-family": `"${"字".repeat(190)}"`,
+            "background-color": "rgb(255, 255, 255)",
+        },
+    };
+
+    assert.ok(
+        JSON.stringify(rawOversized).length < PROBE_LIMITS.targetBytes,
+        "precondition: UTF-16 length is below 4000",
+    );
+    assert.ok(
+        Buffer.byteLength(JSON.stringify(rawOversized), "utf8") > PROBE_LIMITS.targetBytes,
+        "precondition: UTF-8 byte length exceeds 4000",
+    );
+
+    const sanitized = sanitizeTarget(rawOversized);
+
+    assert.ok(sanitized !== null);
+    assert.ok(
+        Buffer.byteLength(JSON.stringify(sanitized), "utf8") <= PROBE_LIMITS.targetBytes,
+        "sanitized target fits within 4000 UTF-8 bytes",
+    );
+    assert.equal(sanitized.html.isWellFormed(), true, "html has no broken surrogate pairs");
+    assert.equal(sanitized.text.isWellFormed(), true, "text has no broken surrogate pairs");
+
+    // Must be directly accepted by cleanTarget without throwing.
+    const cleaned = cleanTarget(fakeWeb, sanitized);
+
+    assert.equal(cleaned.selector, sanitized.selector);
+
+    // Raw target exceeding 4000 UTF-8 bytes (even with UTF-16 length < 4000) must be rejected by cleanTarget.
+    assert.throws(
+        () => cleanTarget(fakeWeb, rawOversized),
+        (err: any) => err?.status === 400,
+    );
+
+    // Emoji-heavy html right around truncation boundary must never split a surrogate pair.
+    const emojiHtml = `<p>${"🚀".repeat(495)}</p>`;
+    const sanitizedEmoji = sanitizeTarget({
+        selector: "p",
+        tag: "p",
+        text: "🚀".repeat(100),
+        html: emojiHtml,
+        rect: { x: 0, y: 0, width: 100, height: 40 },
+        styles: { "font-family": `"${"🚀".repeat(95)}"`, color: `"${"漢".repeat(195)}"` },
+    });
+
+    assert.ok(sanitizedEmoji !== null);
+    assert.ok(
+        Buffer.byteLength(JSON.stringify(sanitizedEmoji), "utf8") <= PROBE_LIMITS.targetBytes,
+    );
+    assert.equal(sanitizedEmoji.html.isWellFormed(), true);
+    assert.equal(sanitizedEmoji.text.isWellFormed(), true);
+    assert.doesNotThrow(() => cleanTarget(fakeWeb, sanitizedEmoji));
+
+    // Target strictly within <= 4000 UTF-8 bytes is preserved intact.
+    const withinCap = {
+        selector: "div.ok",
+        tag: "div",
+        text: "Hello 漢字 😀",
+        html: '<div class="ok">Hello 漢字 😀</div>',
+        rect: { x: 0, y: 0, width: 100, height: 40 },
+        styles: { color: "rgb(0, 0, 0)" },
+    };
+    const preserved = sanitizeTarget(withinCap);
+
+    assert.ok(preserved !== null);
+    assert.equal(preserved.html, withinCap.html);
+    assert.equal(preserved.text, withinCap.text);
+    assert.doesNotThrow(() => cleanTarget(fakeWeb, preserved));
+});
+
+test(
+    "snapshot and hit-test enforce 4000 UTF-8 byte target cap on multibyte CJK/emoji DOM elements",
+    { skip: findBrowser() === undefined, timeout: 60_000 },
+    async () => {
+        const fakeWeb = {
+            error: (status: number, message: string) =>
+                Object.assign(new Error(message), { status }),
+        };
+        const bigCjk = "漢字テスト😀".repeat(220);
+        const mbHtml = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><style>
+body { margin: 0; padding: 20px; font-family: "${"字".repeat(180)}", sans-serif; }
+.mb { width: 320px; height: 120px; padding: 12px; background: #eef2ff; overflow: hidden; }
+</style></head><body>
+<div class="mb" data-pid="mb-box" data-info="${"漢".repeat(400)}">${bigCjk}</div>
+</body></html>`;
+
+        await publishDesign(app, session, {
+            id: "multibyte-probe",
+            title: "Multibyte Probe",
+            content: mbHtml,
+        });
+
+        const snap = await renderGet("owner", `c/${session}/render/snapshot`, {
+            id: "multibyte-probe",
+            viewport: { width: 480, height: 320 },
+        });
+
+        assert.equal(snap.status, 200);
+        const target = snap.data.geometry.find((g: any) => g.pid === "mb-box");
+
+        assert.ok(target !== undefined, "multibyte target found in geometry");
+        assert.ok(
+            Buffer.byteLength(JSON.stringify(target), "utf8") <= PROBE_LIMITS.targetBytes,
+            "geometry target respects 4000 UTF-8 byte cap",
+        );
+        assert.equal(target.html.isWellFormed(), true);
+        assert.equal(target.text.isWellFormed(), true);
+        assert.doesNotThrow(() => cleanTarget(fakeWeb, target));
+
+        const hit = await renderGet("owner", `c/${session}/render/hit-test`, {
+            id: "multibyte-probe",
+            viewport: { width: 480, height: 320 },
+            point: {
+                x: Math.round(target.rect.x + target.rect.width / 2),
+                y: Math.round(target.rect.y + target.rect.height / 2),
+            },
+        });
+
+        assert.equal(hit.status, 200);
+        assert.ok(hit.data.target !== null);
+        assert.ok(
+            Buffer.byteLength(JSON.stringify(hit.data.target), "utf8") <= PROBE_LIMITS.targetBytes,
+            "hit-test target respects 4000 UTF-8 byte cap",
+        );
+        assert.equal(hit.data.target.html.isWellFormed(), true);
+        assert.equal(hit.data.target.text.isWellFormed(), true);
+        assert.doesNotThrow(() => cleanTarget(fakeWeb, hit.data.target));
     },
 );
