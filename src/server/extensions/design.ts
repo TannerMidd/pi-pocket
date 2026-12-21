@@ -17,6 +17,7 @@ import {
     type DesignItem,
 } from "../docs.ts";
 import type { ConversationWebRequest, ExtensionWeb, PocketHost } from "../host.ts";
+import { renderRoutes } from "./design/render-routes.ts";
 import { systemRoutes } from "./design/system-routes.ts";
 
 /** An artifact as the index keeps it, with the fields of bundles (`group`, `kind`) that an older index lacks. */
@@ -701,6 +702,7 @@ export default async function createDesign(host: PocketHost, web?: ExtensionWeb)
 
     // Export (`POST export`) is the agent side's; the file comes through core's download route.
     designRoutes(web, host);
+    renderRoutes(web, host);
     systemRoutes(web, host);
 
     return extension;

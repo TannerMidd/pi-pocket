@@ -349,7 +349,7 @@ function viewOf(system: DesignSystem) {
 }
 
 // A finding is marked as one a tap can fix only if the fix would change it: the same rule as the fix itself.
-function onlyFixable(
+export function onlyFixable(
     bundle: { content: string },
     system: DesignSystem | undefined,
     report: CheckReport,
