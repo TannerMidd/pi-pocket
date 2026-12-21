@@ -2,7 +2,11 @@
 
 Pi Pocket ships a stable release every Friday. Between two Fridays, the next release comes out as betas that people can choose to run.
 
-**Latest patch: [0.36.11](https://github.com/TannerMidd/pi-pocket/releases/tag/v0.36.11).** With **Lead-only cards** on by default, linked workers report questions to the lead instead of asking you in a separate session. Subagents always report to their parent. To let linked workers ask you directly, turn off **Lead-only cards** in **Menu → Extensions → Agent Teams**. **Strict delegation** always keeps it on. Existing cards and tool approvals do not change ([#641](https://github.com/TannerMidd/pi-pocket/pull/641)).
+**Latest patch: [0.36.12](https://github.com/TannerMidd/pi-pocket/releases/tag/v0.36.12).** Ask Pi to save a plan, even with **Strict delegation** on. Open **Plan · v1** by the message box to copy it or request changes. In Plan mode, approve the revision you reviewed. Saving a draft does not change files or approve work ([#644](https://github.com/TannerMidd/pi-pocket/pull/644)).
+
+The web app uses smaller corners across panels, menus and buttons. You can undo an extension setting reset before saving ([#645](https://github.com/TannerMidd/pi-pocket/pull/645)). The website and docs now link to [Pi Pocket Desktop](desktop-app.md) ([#643](https://github.com/TannerMidd/pi-pocket/pull/643)).
+
+**[0.36.11](https://github.com/TannerMidd/pi-pocket/releases/tag/v0.36.11).** With **Lead-only cards** on by default, linked workers report questions to the lead instead of asking you in a separate session. Subagents always report to their parent. To let linked workers ask you directly, turn off **Lead-only cards** in **Menu → Extensions → Agent Teams**. **Strict delegation** always keeps it on. Existing cards and tool approvals do not change ([#641](https://github.com/TannerMidd/pi-pocket/pull/641)).
 
 **[0.36.10](https://github.com/TannerMidd/pi-pocket/releases/tag/v0.36.10).** With **Strict delegation** on, leads can now delegate tasks to **Antigravity** and manage its runs when the owner enables it and asks for it. Leads still cannot run commands or edit files directly.
 
