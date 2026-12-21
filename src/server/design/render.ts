@@ -982,6 +982,7 @@ export async function openDesignBrowser(
             targetId?: string;
             sessionId?: string;
             promoted: boolean;
+            closed: boolean;
             handle?: DesignAuxiliaryPageHandle;
             detachAbort?: () => void;
             close: () => Promise<void>;
@@ -1222,11 +1223,13 @@ export async function openDesignBrowser(
                 targetId?: string;
                 sessionId?: string;
                 promoted: boolean;
+                closed: boolean;
                 handle?: DesignAuxiliaryPageHandle;
                 detachAbort?: () => void;
                 close: () => Promise<void>;
             } = {
                 promoted: false,
+                closed: false,
                 close: async () => {},
             };
 
@@ -1244,6 +1247,7 @@ export async function openDesignBrowser(
                 }
 
                 auxClosed = true;
+                record.closed = true;
                 auxiliaryClosers.delete(closeAux);
                 detachAbort();
 
@@ -1325,6 +1329,25 @@ export async function openDesignBrowser(
 
             // Confirm the prior target is gone before swapping or allowing any commit.
             await closeDesignTarget(previous.page, previous.targetId, previous.sessionId);
+
+            // Recheck ownership and liveness after the await: concurrent close, Stop, or disposal
+            // may have closed the auxiliary target or the browser during the wait.
+            if (
+                closed ||
+                liveBrowser.connection.closed ||
+                record.closed ||
+                record.promoted ||
+                record.page === undefined ||
+                record.page !== aux.page ||
+                record.targetId === undefined ||
+                destroyedTargets.has(record.targetId) ||
+                auxiliaryMeta.get(aux) !== record
+            ) {
+                await stopBrowser();
+
+                throw new Error("The auxiliary design page is no longer available.");
+            }
+
             record.promoted = true;
             record.detachAbort?.();
             auxiliaryClosers.delete(record.close);

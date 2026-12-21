@@ -2215,212 +2215,249 @@ export class RenderSession {
             this.#handle.openAuxiliaryPage !== undefined &&
             this.#handle.adoptAuxiliaryPage !== undefined;
         let prepared: PreparedGoto | null = null;
+        let stateWriteGuard = false;
 
         if (canPreflight) {
-            prepared = await this.#preflightGotoDestination(
-                request,
-                nextPage!,
-                selector,
-                pid,
-                scroll,
-            );
-        }
-
-        const tentativeNavigation =
-            nextPage !== undefined &&
-            (selector !== undefined || pid !== undefined) &&
-            !canPreflight;
-
-        return this.#withActiveRequest(request, !tentativeNavigation, async () => {
-            const savedPrior =
-                nextPage !== undefined && prepared === null
-                    ? {
-                          pageName: this.#pageName,
-                          isDeck: this.#isDeck,
-                          deck: this.#deck === null ? null : { ...this.#deck },
-                          scroll: { ...this.#scroll },
-                          textOverrides: [...this.#textOverrides.values()].map((entry) => ({
-                              ...entry,
-                          })),
-                      }
-                    : null;
-            let loadedDestination = false;
-            let preparedAdopted = false;
-            let nextIsDeck = this.#isDeck;
-            let nextDeck = this.#deck;
-            let target: DesignTarget | null = null;
-            const prevSuppress = this.#suppressBridgeEvents;
-
-            if (tentativeNavigation) {
-                this.#suppressBridgeEvents = true;
-            }
+            // Freeze all state writes (live page, preview target, and explicit bridge route) for
+            // the whole preflight/adoption/commit window.
+            this.#stateSavePending = true;
+            stateWriteGuard = true;
 
             try {
-                if (prepared !== null) {
-                    const previousPage = this.#handle.page;
-                    const adopt = this.#handle.adoptAuxiliaryPage!;
-
-                    // Confirm target promotion first: a previous-target close failure leaves no durable
-                    // state write, no SSE event, and no live-page swap.
-                    await adopt.call(this.#handle, prepared.aux);
-                    const activePage = this.#handle.page;
-
-                    if (activePage !== prepared.aux.page) {
-                        throw new Error("The auxiliary design page was not adopted.");
-                    }
-
-                    preparedAdopted = true;
-
-                    if (previousPage !== activePage) {
-                        previousPage.setBindingHandler(undefined);
-                        previousPage.setNavigationHandler?.(undefined);
-                    }
-
-                    this.#bridgeReplyEvent = prepared.replyEvent;
-                    activePage.setBindingHandler((name, payload, executionContextId) => {
-                        if (name === SESSION_BRIDGE_BINDING) {
-                            this.#handlePageBridgeMessage(payload, executionContextId);
-                        }
-                    });
-                    activePage.setNavigationHandler?.(() => {
-                        this.#advanceDocumentEpoch();
-                    });
-                    this.#advanceDocumentEpoch();
-
-                    if (prepared.stateCommit !== null) {
-                        this.#stateSavePending = true;
-
-                        try {
-                            await this.#writeArtifactState(
-                                {
-                                    snapshot: request.snapshot,
-                                    commit: request.commit,
-                                    context: request.context,
-                                },
-                                prepared.stateCommit.value,
-                                prepared.stateCommit.schema,
-                                prepared.stateCommit.saveCount,
-                            );
-                        } catch (error) {
-                            // The promoted DOM already showed provisional save success; fail closed so
-                            // no live page claims unpersisted state.
-                            await this.close("crashed").catch(() => {});
-
-                            throw error;
-                        } finally {
-                            this.#stateSavePending = false;
-                        }
-                    }
-
-                    nextIsDeck = prepared.isDeck;
-                    nextDeck = prepared.deck;
-                    target = prepared.target;
-
-                    for (const event of prepared.events) {
-                        this.#emitControl("state", event);
-                    }
-                } else {
-                    if (nextPage !== undefined) {
-                        loadedDestination = true;
-                        this.#advanceDocumentEpoch();
-                        await this.#handle.page.load(this.viewport, {
-                            scale: this.scale,
-                            page: nextPage ?? undefined,
-                        });
-                        await this.#handle.page.applyView({
-                            colorScheme: this.colorScheme,
-                            theme: this.#target.picked?.theme,
-                            forceTheme: this.#target.picked?.named,
-                            tweaks: this.#tweaks,
-                        });
-                        await this.#drainBridge();
-                        await this.#handle.page.settle();
-                        nextIsDeck = await this.#handle.page.isDeck();
-
-                        if (nextIsDeck) {
-                            const slides = await this.#handle.page.slides();
-                            const slideSize = await this.#handle.page.slideSize();
-
-                            await this.#handle.page.showSlide(1, this.viewport);
-                            await this.#handle.page.settle();
-                            nextDeck = { slide: 1, count: slides.length, slideSize };
-                        } else {
-                            nextDeck = null;
-                        }
-                    }
-
-                    if (selector !== undefined || pid !== undefined || scroll !== undefined) {
-                        const moved = await gotoInPage(this.#handle.page, {
-                            ...(selector === undefined ? {} : { selector }),
-                            ...(pid === undefined ? {} : { pid }),
-                            ...(scroll === undefined ? {} : { scroll }),
-                        });
-
-                        if (!moved.found) {
-                            throw this.#web.error(404, "No element matches goto target.");
-                        }
-
-                        target = moved.target;
-                    }
-                }
+                prepared = await this.#preflightGotoDestination(
+                    request,
+                    nextPage!,
+                    selector,
+                    pid,
+                    scroll,
+                );
             } catch (error) {
-                if (prepared !== null && !preparedAdopted) {
-                    prepared.aux.page.setBindingHandler(undefined);
-                    await prepared.aux.close().catch(() => {});
-                }
-
-                if (loadedDestination && savedPrior !== null) {
-                    if (this.#activeRequest !== null) {
-                        this.#activeRequest.allowStateWrite = false;
-                    }
-
-                    await this.#restorePageAfterFailedGoto(savedPrior).catch(() => {});
-                }
+                this.#stateSavePending = false;
 
                 throw error;
-            } finally {
-                this.#suppressBridgeEvents = prevSuppress;
+            }
+        }
+
+        try {
+            if (prepared !== null && (this.#closed || this.#controller.signal.aborted)) {
+                await prepared.aux.close().catch(() => {});
+
+                throw this.#web.error(410, "Render session has closed.");
             }
 
-            if (nextPage !== undefined) {
-                this.#pageName = nextPage;
-                this.#baseRevision = this.#computeBaseRevision();
-                this.#pins = [];
-                this.#hoverRef = null;
-                this.#pickedRef = null;
-                this.#textOverrides.clear();
-                this.#isDeck = nextIsDeck;
-                this.#deck = nextDeck;
-            }
+            const tentativeNavigation =
+                nextPage !== undefined &&
+                (selector !== undefined || pid !== undefined) &&
+                !canPreflight;
 
-            if (this.#activeRequest !== null) {
-                this.#activeRequest.allowStateWrite = true;
-            }
+            return await this.#withActiveRequest(request, !tentativeNavigation, async () => {
+                const savedPrior =
+                    nextPage !== undefined && prepared === null
+                        ? {
+                              pageName: this.#pageName,
+                              isDeck: this.#isDeck,
+                              deck: this.#deck === null ? null : { ...this.#deck },
+                              scroll: { ...this.#scroll },
+                              textOverrides: [...this.#textOverrides.values()].map((entry) => ({
+                                  ...entry,
+                              })),
+                          }
+                        : null;
+                let loadedDestination = false;
+                let preparedAdopted = false;
+                let nextIsDeck = this.#isDeck;
+                let nextDeck = this.#deck;
+                let target: DesignTarget | null = null;
+                const prevSuppress = this.#suppressBridgeEvents;
 
-            await this.#drainBridge();
-            await this.#handle.page.settle();
-            await syncSessionOverlay(this.#handle.page, this.#overlayState());
-            this.#advanceRevision();
-            await this.#captureFrameAndProbe(true);
-            const frameEvent = this.#publishFrameEvent();
+                if (tentativeNavigation) {
+                    this.#suppressBridgeEvents = true;
+                }
 
-            return {
-                ok: true,
-                seq: frameEvent.seq,
-                revision: this.#revision,
-                renderKey: this.#renderKey,
-                result: {
-                    page: this.#pageName,
+                try {
+                    if (prepared !== null) {
+                        if (this.#closed || this.#controller.signal.aborted) {
+                            throw this.#web.error(410, "Render session has closed.");
+                        }
+
+                        const previousPage = this.#handle.page;
+                        const adopt = this.#handle.adoptAuxiliaryPage!;
+
+                        // Confirm target promotion first: a previous-target close failure leaves no durable
+                        // state write, no SSE event, and no live-page swap.
+                        await adopt.call(this.#handle, prepared.aux);
+
+                        if (this.#closed || this.#controller.signal.aborted) {
+                            throw this.#web.error(410, "Render session has closed.");
+                        }
+
+                        const activePage = this.#handle.page;
+
+                        if (activePage !== prepared.aux.page) {
+                            throw new Error("The auxiliary design page was not adopted.");
+                        }
+
+                        preparedAdopted = true;
+
+                        if (previousPage !== activePage) {
+                            previousPage.setBindingHandler(undefined);
+                            previousPage.setNavigationHandler?.(undefined);
+                        }
+
+                        this.#bridgeReplyEvent = prepared.replyEvent;
+                        activePage.setBindingHandler((name, payload, executionContextId) => {
+                            if (name === SESSION_BRIDGE_BINDING) {
+                                this.#handlePageBridgeMessage(payload, executionContextId);
+                            }
+                        });
+                        activePage.setNavigationHandler?.(() => {
+                            this.#advanceDocumentEpoch();
+                        });
+                        this.#advanceDocumentEpoch();
+
+                        if (prepared.stateCommit !== null) {
+                            if (this.#closed || this.#controller.signal.aborted) {
+                                throw this.#web.error(410, "Render session has closed.");
+                            }
+
+                            try {
+                                await this.#writeArtifactState(
+                                    {
+                                        snapshot: request.snapshot,
+                                        commit: request.commit,
+                                        context: request.context,
+                                    },
+                                    prepared.stateCommit.value,
+                                    prepared.stateCommit.schema,
+                                    prepared.stateCommit.saveCount,
+                                );
+                            } catch (error) {
+                                // The promoted DOM already showed provisional save success; fail closed so
+                                // no live page claims unpersisted state.
+                                await this.close("crashed").catch(() => {});
+
+                                throw error;
+                            }
+
+                            if (this.#closed || this.#controller.signal.aborted) {
+                                throw this.#web.error(410, "Render session has closed.");
+                            }
+                        }
+
+                        nextIsDeck = prepared.isDeck;
+                        nextDeck = prepared.deck;
+                        target = prepared.target;
+
+                        for (const event of prepared.events) {
+                            this.#emitControl("state", event);
+                        }
+                    } else {
+                        if (nextPage !== undefined) {
+                            loadedDestination = true;
+                            this.#advanceDocumentEpoch();
+                            await this.#handle.page.load(this.viewport, {
+                                scale: this.scale,
+                                page: nextPage ?? undefined,
+                            });
+                            await this.#handle.page.applyView({
+                                colorScheme: this.colorScheme,
+                                theme: this.#target.picked?.theme,
+                                forceTheme: this.#target.picked?.named,
+                                tweaks: this.#tweaks,
+                            });
+                            await this.#drainBridge();
+                            await this.#handle.page.settle();
+                            nextIsDeck = await this.#handle.page.isDeck();
+
+                            if (nextIsDeck) {
+                                const slides = await this.#handle.page.slides();
+                                const slideSize = await this.#handle.page.slideSize();
+
+                                await this.#handle.page.showSlide(1, this.viewport);
+                                await this.#handle.page.settle();
+                                nextDeck = { slide: 1, count: slides.length, slideSize };
+                            } else {
+                                nextDeck = null;
+                            }
+                        }
+
+                        if (selector !== undefined || pid !== undefined || scroll !== undefined) {
+                            const moved = await gotoInPage(this.#handle.page, {
+                                ...(selector === undefined ? {} : { selector }),
+                                ...(pid === undefined ? {} : { pid }),
+                                ...(scroll === undefined ? {} : { scroll }),
+                            });
+
+                            if (!moved.found) {
+                                throw this.#web.error(404, "No element matches goto target.");
+                            }
+
+                            target = moved.target;
+                        }
+                    }
+                } catch (error) {
+                    if (prepared !== null && !preparedAdopted) {
+                        prepared.aux.page.setBindingHandler(undefined);
+                        await prepared.aux.close().catch(() => {});
+                    }
+
+                    if (loadedDestination && savedPrior !== null) {
+                        if (this.#activeRequest !== null) {
+                            this.#activeRequest.allowStateWrite = false;
+                        }
+
+                        await this.#restorePageAfterFailedGoto(savedPrior).catch(() => {});
+                    }
+
+                    throw error;
+                } finally {
+                    this.#suppressBridgeEvents = prevSuppress;
+                }
+
+                if (nextPage !== undefined) {
+                    this.#pageName = nextPage;
+                    this.#baseRevision = this.#computeBaseRevision();
+                    this.#pins = [];
+                    this.#hoverRef = null;
+                    this.#pickedRef = null;
+                    this.#textOverrides.clear();
+                    this.#isDeck = nextIsDeck;
+                    this.#deck = nextDeck;
+                }
+
+                if (this.#activeRequest !== null) {
+                    this.#activeRequest.allowStateWrite = true;
+                }
+
+                await this.#drainBridge();
+                await this.#handle.page.settle();
+                await syncSessionOverlay(this.#handle.page, this.#overlayState());
+                this.#advanceRevision();
+                await this.#captureFrameAndProbe(true);
+                const frameEvent = this.#publishFrameEvent();
+
+                return {
+                    ok: true,
+                    seq: frameEvent.seq,
+                    revision: this.#revision,
+                    renderKey: this.#renderKey,
+                    result: {
+                        page: this.#pageName,
+                        scroll: this.#scroll,
+                        ...(target === null ? {} : { target }),
+                    },
+                    frame: this.#frame,
                     scroll: this.#scroll,
-                    ...(target === null ? {} : { target }),
-                },
-                frame: this.#frame,
-                scroll: this.#scroll,
-                contentSize: this.#contentSize,
-                deck: this.#deck,
-                tweaks: { ...this.#tweaks },
-            };
-        });
+                    contentSize: this.#contentSize,
+                    deck: this.#deck,
+                    tweaks: { ...this.#tweaks },
+                };
+            });
+        } finally {
+            if (stateWriteGuard) {
+                this.#stateSavePending = false;
+            }
+        }
     }
 
     async #cmdHighlight(body: Readonly<Record<string, unknown>>): Promise<Record<string, unknown>> {
@@ -3125,6 +3162,10 @@ export class RenderSession {
         }
 
         const result = await persistence.commit(async (tx) => {
+            if (this.#closed) {
+                throw this.#web.error(410, "Render session has closed.");
+            }
+
             const artifacts = await tx.doc(ArtifactsDoc, this.conversationId);
 
             if (!Object.hasOwn(artifacts.items, this.#target.id)) {

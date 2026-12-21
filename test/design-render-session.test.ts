@@ -4378,7 +4378,17 @@ test("overlapping saves during delayed adoption or commitment are rejected witho
                 return app.harness.commit(fn, BACKGROUND_CONTEXT);
             },
         }) as unknown as ConversationWebRequest;
-    const mainPage = makeFakeDesignPage();
+
+    const onReply = (payload: any) => {
+        const waiter = replyWaiters.get(payload.requestId);
+
+        if (waiter !== undefined) {
+            replyWaiters.delete(payload.requestId);
+            waiter(payload);
+        }
+    };
+
+    const mainPage = makeFakeDesignPage({ onReply });
     let activePage: any = mainPage;
     let auxPage: any;
     const mgr = new RenderSessionManager(fakeWeb, fakeHost, {
@@ -4399,14 +4409,7 @@ test("overlapping saves during delayed adoption or commitment are rejected witho
                                 state: { n: 1 },
                             });
                         },
-                        onReply: (payload) => {
-                            const waiter = replyWaiters.get(payload.requestId);
-
-                            if (waiter !== undefined) {
-                                replyWaiters.delete(payload.requestId);
-                                waiter(payload);
-                            }
-                        },
+                        onReply,
                     });
 
                     return { page: auxPage, close: async () => {} };
@@ -4465,6 +4468,20 @@ test("overlapping saves during delayed adoption or commitment are rejected witho
         });
         assert.equal((await secondReply).ok, false);
 
+        const outgoingReply = waitForReply("save-outgoing");
+
+        mainPage.emitBinding({
+            type: "pocket-state-set",
+            requestId: "save-outgoing",
+            schema: "v1",
+            state: { n: 7 },
+        });
+        assert.equal((await outgoingReply).ok, false);
+        await assert.rejects(
+            mgr.sendBridge(makeReq({ op: "state-set", schema: "v1", state: { n: 9 } }), sid),
+            (err: any) => err?.status === 409,
+        );
+
         const midDoc = await app.harness.snapshot(ArtifactStateDoc, session, BACKGROUND_CONTEXT);
 
         assert.equal(midDoc?.items["atomic-commit"]?.[people.owner!.id], undefined);
@@ -4482,6 +4499,10 @@ test("overlapping saves during delayed adoption or commitment are rejected witho
             state: { n: 3 },
         });
         assert.equal((await thirdReply).ok, false);
+        await assert.rejects(
+            mgr.sendBridge(makeReq({ op: "state-set", schema: "v1", state: { n: 10 } }), sid),
+            (err: any) => err?.status === 409,
+        );
 
         const pendingDoc = await app.harness.snapshot(
             ArtifactStateDoc,
@@ -4501,8 +4522,10 @@ test("overlapping saves during delayed adoption or commitment are rejected witho
 
         assert.deepEqual(finalDoc?.items["atomic-commit"]?.[people.owner!.id]?.value, { n: 1 });
         assert.equal(
-            auxPage.replies.filter(
-                (reply: any) => ["save-2", "save-3"].includes(reply.requestId) && reply.ok === true,
+            [...auxPage.replies, ...mainPage.replies].filter(
+                (reply: any) =>
+                    ["save-2", "save-3", "save-outgoing"].includes(reply.requestId) &&
+                    reply.ok === true,
             ).length,
             0,
             "overlapping saves must never receive an OK reply",
@@ -4612,3 +4635,263 @@ test(
         }
     },
 );
+
+test("concurrent Stop or disposal during delayed adoption aborts without promotion or state commit", async () => {
+    await publishBundle("adopt-cancel", "Adopt Cancel", landing("Adopt Cancel"), {
+        "dest.html": { type: "text/html; charset=utf-8", content: landing("Destination") },
+    });
+    const fakeWeb = {
+        error: (status: number, message: string) => Object.assign(new Error(message), { status }),
+    };
+    const fakeHost = {
+        fetchPublic: async () => {
+            throw new Error("blocked");
+        },
+    } as unknown as PocketHost;
+    const makeReq = (body: Record<string, unknown> = {}, signal?: AbortSignal) =>
+        ({
+            conversation: { id: session },
+            user: { id: people.owner!.id, name: "Owner", role: "owner" },
+            body,
+            query: new URLSearchParams(),
+            params: {},
+            signal: signal ?? new AbortController().signal,
+            context: BACKGROUND_CONTEXT,
+            snapshot: app.harness.snapshot.bind(app.harness),
+            commit: (fn: any) => app.harness.commit(fn, BACKGROUND_CONTEXT),
+        }) as unknown as ConversationWebRequest;
+
+    for (const mode of ["stop", "dispose"] as const) {
+        let resolveAdoptStarted!: () => void;
+        const adoptStarted = new Promise<void>((resolve) => {
+            resolveAdoptStarted = resolve;
+        });
+        let releaseAdopt!: () => void;
+        const adoptGate = new Promise<void>((resolve) => {
+            releaseAdopt = resolve;
+        });
+        const mainPage = makeFakeDesignPage();
+        let activePage: any = mainPage;
+        let auxPage: any;
+        let auxCloseCalls = 0;
+        let handleCloseCalls = 0;
+        const mgr = new RenderSessionManager(fakeWeb, fakeHost, {
+            minFrameIntervalMs: 0,
+            openBrowser: async () =>
+                ({
+                    get page() {
+                        return activePage;
+                    },
+                    browser: {},
+                    openAuxiliaryPage: async () => {
+                        auxPage = makeFakeDesignPage({
+                            onLoad: (page) => {
+                                page.emitBinding({
+                                    type: "pocket-state-set",
+                                    requestId: "save-before-cancel",
+                                    schema: "v1",
+                                    state: { n: 1 },
+                                });
+                            },
+                        });
+
+                        return {
+                            page: auxPage,
+                            close: async () => {
+                                auxCloseCalls += 1;
+                            },
+                        };
+                    },
+                    adoptAuxiliaryPage: async (aux: any) => {
+                        resolveAdoptStarted();
+                        await adoptGate;
+                        activePage = aux.page;
+                    },
+                    close: async () => {
+                        handleCloseCalls += 1;
+                    },
+                }) as unknown as DesignBrowserHandle,
+        });
+
+        try {
+            const created = await mgr.createSession(makeReq({ id: "adopt-cancel" }));
+            const sid = created.sessionId as string;
+            const sseSignal = new AbortController();
+            const sseResp = mgr.streamEvents(makeReq({}, sseSignal.signal), sid);
+            const reader = sseResp.body!.getReader();
+            const decoder = new TextDecoder();
+            const rawChunks: string[] = [];
+            const pump = (async () => {
+                try {
+                    for (;;) {
+                        const { done, value } = await reader.read();
+
+                        if (done) {
+                            break;
+                        }
+
+                        rawChunks.push(decoder.decode(value, { stream: true }));
+                    }
+                } catch {
+                    // Closed.
+                } finally {
+                    reader.releaseLock();
+                }
+            })();
+            const gotoPromise = mgr.sendCommand(
+                makeReq({ type: "goto", page: "dest.html", selector: "#ok" }),
+                sid,
+            );
+
+            await adoptStarted;
+
+            if (mode === "stop") {
+                await mgr.stopSession(makeReq(), sid);
+            } else {
+                await mgr.disposeAll();
+            }
+
+            releaseAdopt();
+            await assert.rejects(gotoPromise, (err: any) => err?.status === 410);
+            await mgr.disposeAll();
+            await pump;
+
+            const doc = await app.harness.snapshot(ArtifactStateDoc, session, BACKGROUND_CONTEXT);
+
+            assert.equal(
+                doc?.items["adopt-cancel"]?.[people.owner!.id],
+                undefined,
+                `${mode} must prevent staged state commit`,
+            );
+            assert.ok(auxCloseCalls >= 1);
+            assert.ok(handleCloseCalls >= 1);
+            assert.equal(
+                parseSseStreamText(rawChunks.join("")).filter((event) => event.event === "state")
+                    .length,
+                0,
+                `${mode} must not emit committed state events`,
+            );
+        } finally {
+            await mgr.disposeAll();
+        }
+    }
+});
+
+test("post-adoption commit failure fails closed without SSE state event or live phantom save", async () => {
+    await publishBundle("commit-failure", "Commit Failure", landing("Commit Failure"), {
+        "dest.html": { type: "text/html; charset=utf-8", content: landing("Destination") },
+    });
+    const fakeWeb = {
+        error: (status: number, message: string) => Object.assign(new Error(message), { status }),
+    };
+    const fakeHost = {
+        fetchPublic: async () => {
+            throw new Error("blocked");
+        },
+    } as unknown as PocketHost;
+    let handleCloseCalls = 0;
+    const makeReq = (body: Record<string, unknown> = {}, signal?: AbortSignal) =>
+        ({
+            conversation: { id: session },
+            user: { id: people.owner!.id, name: "Owner", role: "owner" },
+            body,
+            query: new URLSearchParams(),
+            params: {},
+            signal: signal ?? new AbortController().signal,
+            context: BACKGROUND_CONTEXT,
+            snapshot: app.harness.snapshot.bind(app.harness),
+            commit: async () => {
+                throw new Error("commit failed after adoption");
+            },
+        }) as unknown as ConversationWebRequest;
+    const mainPage = makeFakeDesignPage();
+    let activePage: any = mainPage;
+    let auxPage: any;
+    const mgr = new RenderSessionManager(fakeWeb, fakeHost, {
+        minFrameIntervalMs: 0,
+        openBrowser: async () =>
+            ({
+                get page() {
+                    return activePage;
+                },
+                browser: {},
+                openAuxiliaryPage: async () => {
+                    auxPage = makeFakeDesignPage({
+                        onLoad: (page) => {
+                            page.emitBinding({
+                                type: "pocket-state-set",
+                                requestId: "save-commit-fail",
+                                schema: "v1",
+                                state: { n: 1 },
+                            });
+                        },
+                    });
+
+                    return { page: auxPage, close: async () => {} };
+                },
+                adoptAuxiliaryPage: async (aux: any) => {
+                    activePage = aux.page;
+                },
+                close: async () => {
+                    handleCloseCalls += 1;
+                },
+            }) as unknown as DesignBrowserHandle,
+    });
+
+    try {
+        const created = await mgr.createSession(makeReq({ id: "commit-failure" }));
+        const sid = created.sessionId as string;
+        const sseSignal = new AbortController();
+        const sseResp = mgr.streamEvents(makeReq({}, sseSignal.signal), sid);
+        const reader = sseResp.body!.getReader();
+        const decoder = new TextDecoder();
+        const rawChunks: string[] = [];
+        const pump = (async () => {
+            try {
+                for (;;) {
+                    const { done, value } = await reader.read();
+
+                    if (done) {
+                        break;
+                    }
+
+                    rawChunks.push(decoder.decode(value, { stream: true }));
+                }
+            } catch {
+                // Closed.
+            } finally {
+                reader.releaseLock();
+            }
+        })();
+
+        await assert.rejects(
+            mgr.sendCommand(makeReq({ type: "goto", page: "dest.html", selector: "#ok" }), sid),
+            (err: any) => err?.status === 410 || err?.status === 400,
+        );
+        await mgr.disposeAll();
+        await pump;
+
+        const doc = await app.harness.snapshot(ArtifactStateDoc, session, BACKGROUND_CONTEXT);
+
+        assert.equal(doc?.items["commit-failure"]?.[people.owner!.id], undefined);
+        assert.ok(handleCloseCalls >= 1, "commit failure must close the session handle");
+
+        const events = parseSseStreamText(rawChunks.join(""));
+
+        assert.equal(
+            events.filter((event) => event.event === "state").length,
+            0,
+            "failed commit must not emit state SSE events",
+        );
+        assert.ok(
+            events.some((event) => event.event === "closed" && event.data?.reason === "crashed"),
+            "post-adoption commit failure must close the session",
+        );
+        assert.throws(
+            () => mgr.pollFrame(makeReq(), sid),
+            (err: any) => err?.status === 410,
+        );
+    } finally {
+        await mgr.disposeAll();
+    }
+});
