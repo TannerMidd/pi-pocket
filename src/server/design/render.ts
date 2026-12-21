@@ -982,6 +982,8 @@ export async function openDesignBrowser(
             targetId?: string;
             sessionId?: string;
             promoted: boolean;
+            handle?: DesignAuxiliaryPageHandle;
+            detachAbort?: () => void;
             close: () => Promise<void>;
         }
     >();
@@ -1093,10 +1095,6 @@ export async function openDesignBrowser(
             }
         } catch {
             // The browser may have closed or the target may already be gone.
-        }
-
-        if (!confirmed && connection.closed) {
-            confirmed = true;
         }
 
         if (!confirmed) {
@@ -1224,11 +1222,20 @@ export async function openDesignBrowser(
                 targetId?: string;
                 sessionId?: string;
                 promoted: boolean;
+                handle?: DesignAuxiliaryPageHandle;
+                detachAbort?: () => void;
                 close: () => Promise<void>;
             } = {
                 promoted: false,
                 close: async () => {},
             };
+
+            const detachAbort = () => {
+                signal.removeEventListener("abort", onSessionAbort);
+                auxSignal?.removeEventListener("abort", onCallerAbort);
+            };
+
+            record.detachAbort = detachAbort;
             let auxClosed = false;
 
             const closeAux = async () => {
@@ -1238,8 +1245,12 @@ export async function openDesignBrowser(
 
                 auxClosed = true;
                 auxiliaryClosers.delete(closeAux);
-                signal.removeEventListener("abort", onSessionAbort);
-                auxSignal?.removeEventListener("abort", onCallerAbort);
+                detachAbort();
+
+                if (record.handle !== undefined) {
+                    auxiliaryMeta.delete(record.handle);
+                }
+
                 abortAux();
                 await closeDesignTarget(record.page, record.targetId, record.sessionId);
             };
@@ -1278,6 +1289,7 @@ export async function openDesignBrowser(
                     close: closeAux,
                 };
 
+                record.handle = handle;
                 auxiliaryMeta.set(handle, record);
 
                 return handle;
@@ -1305,20 +1317,21 @@ export async function openDesignBrowser(
                 throw new Error("The auxiliary design page cannot be adopted.");
             }
 
-            // Swap synchronously before closing the prior target so callers can move handlers immediately.
-            record.promoted = true;
-            auxiliaryClosers.delete(record.close);
-            auxiliaryMeta.delete(aux);
             const previous = {
                 page: livePage,
                 targetId: liveTargetId,
                 sessionId: liveSessionId,
             };
 
+            // Confirm the prior target is gone before swapping or allowing any commit.
+            await closeDesignTarget(previous.page, previous.targetId, previous.sessionId);
+            record.promoted = true;
+            record.detachAbort?.();
+            auxiliaryClosers.delete(record.close);
+            auxiliaryMeta.delete(aux);
             livePage = record.page;
             liveTargetId = record.targetId;
             liveSessionId = record.sessionId;
-            await closeDesignTarget(previous.page, previous.targetId, previous.sessionId);
         };
 
         return {

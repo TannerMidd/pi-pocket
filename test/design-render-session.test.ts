@@ -9,6 +9,7 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { cleanUp, newSession, openApp, owner, root, scriptedModel } from "./helpers.ts";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { getEventListeners } from "node:events";
 import { readFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { join } from "node:path";
@@ -3660,6 +3661,7 @@ function makeFakeDesignPage(
     options: {
         onLoad?: (page: any) => void;
         gotoFound?: (expr: string) => boolean;
+        onReply?: (payload: any) => void;
     } = {},
 ): any {
     let bindingCb:
@@ -3709,7 +3711,10 @@ function makeFakeDesignPage(
                 const match = /data: ("(?:[^"\\]|\\.)*")/.exec(expr);
 
                 if (match !== null) {
-                    replies.push(JSON.parse(JSON.parse(match[1]!)));
+                    const payload = JSON.parse(JSON.parse(match[1]!));
+
+                    replies.push(payload);
+                    options.onReply?.(payload);
                 }
 
                 return undefined;
@@ -4198,6 +4203,410 @@ test(
                 "target listener must stay attached until target close is confirmed",
             );
             await handle.browser.exited;
+        } finally {
+            await handle.close();
+        }
+    },
+);
+
+test("goto adoption failure after validation leaves no state write, no SSE event, and closes aux", async () => {
+    await publishBundle("adopt-failure", "Adopt Failure", landing("Adopt Failure"), {
+        "dest.html": { type: "text/html; charset=utf-8", content: landing("Destination") },
+    });
+    const fakeWeb = {
+        error: (status: number, message: string) => Object.assign(new Error(message), { status }),
+    };
+    const fakeHost = {
+        fetchPublic: async () => {
+            throw new Error("blocked");
+        },
+    } as unknown as PocketHost;
+    const makeReq = (body: Record<string, unknown> = {}, signal?: AbortSignal) =>
+        ({
+            conversation: { id: session },
+            user: { id: people.owner!.id, name: "Owner", role: "owner" },
+            body,
+            query: new URLSearchParams(),
+            params: {},
+            signal: signal ?? new AbortController().signal,
+            context: BACKGROUND_CONTEXT,
+            snapshot: app.harness.snapshot.bind(app.harness),
+            commit: (fn: any) => app.harness.commit(fn, BACKGROUND_CONTEXT),
+        }) as unknown as ConversationWebRequest;
+    const mainPage = makeFakeDesignPage();
+    let auxPage: any;
+    let auxCloseCalls = 0;
+    const mgr = new RenderSessionManager(fakeWeb, fakeHost, {
+        minFrameIntervalMs: 0,
+        openBrowser: async () =>
+            ({
+                page: mainPage,
+                browser: {},
+                openAuxiliaryPage: async () => {
+                    auxPage = makeFakeDesignPage({
+                        onLoad: (page) => {
+                            page.emitBinding({
+                                type: "pocket-state-set",
+                                requestId: "first-save",
+                                schema: "v1",
+                                state: { n: 1 },
+                            });
+                        },
+                    });
+
+                    return {
+                        page: auxPage,
+                        close: async () => {
+                            auxCloseCalls += 1;
+                        },
+                    };
+                },
+                adoptAuxiliaryPage: async () => {
+                    throw new Error("previous target close failed");
+                },
+                close: async () => {},
+            }) as unknown as DesignBrowserHandle,
+    });
+
+    try {
+        const created = await mgr.createSession(makeReq({ id: "adopt-failure" }));
+        const sid = created.sessionId as string;
+        const sseSignal = new AbortController();
+        const sseResp = mgr.streamEvents(makeReq({}, sseSignal.signal), sid);
+        const reader = sseResp.body!.getReader();
+        const decoder = new TextDecoder();
+        const rawChunks: string[] = [];
+        const pump = (async () => {
+            try {
+                for (;;) {
+                    const { done, value } = await reader.read();
+
+                    if (done) {
+                        break;
+                    }
+
+                    rawChunks.push(decoder.decode(value, { stream: true }));
+                }
+            } catch {
+                // Closed.
+            } finally {
+                reader.releaseLock();
+            }
+        })();
+
+        await assert.rejects(
+            mgr.sendCommand(makeReq({ type: "goto", page: "dest.html", selector: "#ok" }), sid),
+            /previous target close failed/,
+        );
+        await new Promise((r) => setTimeout(r, 40));
+        await mgr.disposeAll();
+        await pump;
+
+        assert.equal(auxCloseCalls, 1);
+        const doc = await app.harness.snapshot(ArtifactStateDoc, session, BACKGROUND_CONTEXT);
+        const mine = doc?.items["adopt-failure"]?.[people.owner!.id];
+
+        assert.equal(mine, undefined, "adoption failure must not persist staged state");
+        assert.ok(
+            auxPage.replies.some(
+                (reply: any) => reply.requestId === "first-save" && reply.ok === true,
+            ),
+            "staging must render the target DOM in the scratch target",
+        );
+        assert.equal(
+            parseSseStreamText(rawChunks.join("")).filter((event) => event.event === "state")
+                .length,
+            0,
+            "adoption failure must not emit committed state SSE events",
+        );
+    } finally {
+        await mgr.disposeAll();
+    }
+});
+
+test("overlapping saves during delayed adoption or commitment are rejected without OK, SSE, or phantom state", async () => {
+    await publishBundle("atomic-commit", "Atomic Commit", landing("Atomic Commit"), {
+        "dest.html": { type: "text/html; charset=utf-8", content: landing("Destination") },
+    });
+    const fakeWeb = {
+        error: (status: number, message: string) => Object.assign(new Error(message), { status }),
+    };
+    const fakeHost = {
+        fetchPublic: async () => {
+            throw new Error("blocked");
+        },
+    } as unknown as PocketHost;
+    let resolveAdoptStarted!: () => void;
+    const adoptStarted = new Promise<void>((resolve) => {
+        resolveAdoptStarted = resolve;
+    });
+    let releaseAdopt!: () => void;
+    const adoptGate = new Promise<void>((resolve) => {
+        releaseAdopt = resolve;
+    });
+    let resolveCommitStarted!: () => void;
+    const commitStarted = new Promise<void>((resolve) => {
+        resolveCommitStarted = resolve;
+    });
+    let releaseCommit!: () => void;
+    const commitGate = new Promise<void>((resolve) => {
+        releaseCommit = resolve;
+    });
+    let commitSeen = false;
+    const replyWaiters = new Map<string, (payload: any) => void>();
+    const waitForReply = (requestId: string) =>
+        new Promise<any>((resolve) => {
+            replyWaiters.set(requestId, resolve);
+        });
+    const makeReq = (body: Record<string, unknown> = {}, signal?: AbortSignal) =>
+        ({
+            conversation: { id: session },
+            user: { id: people.owner!.id, name: "Owner", role: "owner" },
+            body,
+            query: new URLSearchParams(),
+            params: {},
+            signal: signal ?? new AbortController().signal,
+            context: BACKGROUND_CONTEXT,
+            snapshot: app.harness.snapshot.bind(app.harness),
+            commit: async (fn: any) => {
+                if (!commitSeen) {
+                    commitSeen = true;
+                    resolveCommitStarted();
+                    await commitGate;
+                }
+
+                return app.harness.commit(fn, BACKGROUND_CONTEXT);
+            },
+        }) as unknown as ConversationWebRequest;
+    const mainPage = makeFakeDesignPage();
+    let activePage: any = mainPage;
+    let auxPage: any;
+    const mgr = new RenderSessionManager(fakeWeb, fakeHost, {
+        minFrameIntervalMs: 0,
+        openBrowser: async () =>
+            ({
+                get page() {
+                    return activePage;
+                },
+                browser: {},
+                openAuxiliaryPage: async () => {
+                    auxPage = makeFakeDesignPage({
+                        onLoad: (page) => {
+                            page.emitBinding({
+                                type: "pocket-state-set",
+                                requestId: "save-1",
+                                schema: "v1",
+                                state: { n: 1 },
+                            });
+                        },
+                        onReply: (payload) => {
+                            const waiter = replyWaiters.get(payload.requestId);
+
+                            if (waiter !== undefined) {
+                                replyWaiters.delete(payload.requestId);
+                                waiter(payload);
+                            }
+                        },
+                    });
+
+                    return { page: auxPage, close: async () => {} };
+                },
+                adoptAuxiliaryPage: async (aux: any) => {
+                    resolveAdoptStarted();
+                    await adoptGate;
+                    activePage = aux.page;
+                },
+                close: async () => {},
+            }) as unknown as DesignBrowserHandle,
+    });
+
+    try {
+        const created = await mgr.createSession(makeReq({ id: "atomic-commit" }));
+        const sid = created.sessionId as string;
+        const sseSignal = new AbortController();
+        const sseResp = mgr.streamEvents(makeReq({}, sseSignal.signal), sid);
+        const reader = sseResp.body!.getReader();
+        const decoder = new TextDecoder();
+        const rawChunks: string[] = [];
+        const pump = (async () => {
+            try {
+                for (;;) {
+                    const { done, value } = await reader.read();
+
+                    if (done) {
+                        break;
+                    }
+
+                    rawChunks.push(decoder.decode(value, { stream: true }));
+                }
+            } catch {
+                // Closed.
+            } finally {
+                reader.releaseLock();
+            }
+        })();
+
+        const firstReply = waitForReply("save-1");
+        const gotoPromise = mgr.sendCommand(
+            makeReq({ type: "goto", page: "dest.html", selector: "#ok" }),
+            sid,
+        );
+
+        assert.equal((await firstReply).ok, true);
+        await adoptStarted;
+
+        const secondReply = waitForReply("save-2");
+
+        auxPage.emitBinding({
+            type: "pocket-state-set",
+            requestId: "save-2",
+            schema: "v1",
+            state: { n: 2 },
+        });
+        assert.equal((await secondReply).ok, false);
+
+        const midDoc = await app.harness.snapshot(ArtifactStateDoc, session, BACKGROUND_CONTEXT);
+
+        assert.equal(midDoc?.items["atomic-commit"]?.[people.owner!.id], undefined);
+
+        releaseAdopt();
+        await commitStarted;
+        await new Promise((r) => setTimeout(r, 20));
+
+        const thirdReply = waitForReply("save-3");
+
+        auxPage.emitBinding({
+            type: "pocket-state-set",
+            requestId: "save-3",
+            schema: "v1",
+            state: { n: 3 },
+        });
+        assert.equal((await thirdReply).ok, false);
+
+        const pendingDoc = await app.harness.snapshot(
+            ArtifactStateDoc,
+            session,
+            BACKGROUND_CONTEXT,
+        );
+
+        assert.equal(pendingDoc?.items["atomic-commit"]?.[people.owner!.id], undefined);
+
+        releaseCommit();
+
+        const result = await gotoPromise;
+
+        assert.equal((result as any).ok, true);
+
+        const finalDoc = await app.harness.snapshot(ArtifactStateDoc, session, BACKGROUND_CONTEXT);
+
+        assert.deepEqual(finalDoc?.items["atomic-commit"]?.[people.owner!.id]?.value, { n: 1 });
+        assert.equal(
+            auxPage.replies.filter(
+                (reply: any) => ["save-2", "save-3"].includes(reply.requestId) && reply.ok === true,
+            ).length,
+            0,
+            "overlapping saves must never receive an OK reply",
+        );
+
+        await mgr.disposeAll();
+        await pump;
+        const stateEvents = parseSseStreamText(rawChunks.join("")).filter(
+            (event) => event.event === "state",
+        );
+
+        assert.equal(stateEvents.length, 1);
+        assert.equal(stateEvents[0]!.data!.op, "set");
+    } finally {
+        await mgr.disposeAll();
+    }
+});
+
+test(
+    "target destruction timeout kills the browser and rejects target close",
+    { skip: findBrowser() === undefined, timeout: 60_000 },
+    async () => {
+        const bundle = {
+            meta: { title: "Target Timeout", type: "html", versions: [] },
+            version: 1,
+            content: '<!doctype html><html lang="en"><body><h1 id="ok">OK</h1></body></html>',
+            assets: [],
+        } as unknown as DesignBundle;
+        const host = {
+            fetchPublic: async () => {
+                throw new Error("blocked");
+            },
+        } as unknown as PocketHost;
+        const controller = new AbortController();
+        const handle = await openDesignBrowser(bundle, host, controller.signal);
+
+        try {
+            assert.ok(handle.openAuxiliaryPage);
+            const aux = await handle.openAuxiliaryPage(controller.signal);
+            const connection = handle.browser.connection;
+            const originalOnEvent = connection.onEvent;
+
+            connection.onEvent = (method, params) => {
+                if (method === "Target.targetDestroyed") {
+                    return;
+                }
+
+                originalOnEvent?.(method, params);
+            };
+
+            const startedAt = Date.now();
+
+            await assert.rejects(aux.close(), /could not be closed/);
+            assert.ok(
+                Date.now() - startedAt >= 1_500,
+                "target close must wait for confirmation timeout",
+            );
+            assert.equal(
+                connection.closed,
+                true,
+                "unconfirmed target destruction must kill the browser process",
+            );
+            await handle.browser.exited;
+        } finally {
+            await handle.close();
+        }
+    },
+);
+
+test(
+    "successful target promotion clears auxiliary abort listeners and rejects re-adoption",
+    { skip: findBrowser() === undefined, timeout: 60_000 },
+    async () => {
+        const bundle = {
+            meta: { title: "Promotion Cleanup", type: "html", versions: [] },
+            version: 1,
+            content: '<!doctype html><html lang="en"><body><h1 id="ok">OK</h1></body></html>',
+            assets: [],
+        } as unknown as DesignBundle;
+        const host = {
+            fetchPublic: async () => {
+                throw new Error("blocked");
+            },
+        } as unknown as PocketHost;
+        const controller = new AbortController();
+        const handle = await openDesignBrowser(bundle, host, controller.signal);
+
+        try {
+            assert.ok(handle.openAuxiliaryPage && handle.adoptAuxiliaryPage);
+            const baseline = getEventListeners(controller.signal, "abort").length;
+            const aux = await handle.openAuxiliaryPage(controller.signal);
+
+            assert.equal(getEventListeners(controller.signal, "abort").length, baseline + 2);
+
+            await handle.adoptAuxiliaryPage(aux);
+            assert.equal(
+                getEventListeners(controller.signal, "abort").length,
+                baseline,
+                "promoted auxiliary target must remove its abort listeners",
+            );
+            assert.equal(handle.page, aux.page);
+            await assert.rejects(handle.adoptAuxiliaryPage(aux), /cannot be adopted/);
+            await aux.close();
+            assert.equal(handle.page, aux.page);
         } finally {
             await handle.close();
         }

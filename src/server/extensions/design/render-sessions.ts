@@ -757,6 +757,11 @@ interface PreparedGoto {
     isDeck: boolean;
     deck: SessionDeckSummary | null;
     target: DesignTarget | null;
+    stateCommit: {
+        value: JsonValue | null;
+        schema?: string;
+        saveCount: number;
+    } | null;
 }
 
 export class RenderSession {
@@ -824,6 +829,7 @@ export class RenderSession {
         executionContextId: number | null;
     } | null = null;
     #activeRequest: ActiveRequestPersistence | null = null;
+    #stateSavePending = false;
     #cachedArtifactState: { value: JsonValue; schema?: string; at: number } | null = null;
     #lastFollowUpAt = 0;
     #bridgeWindowStart = 0;
@@ -1848,6 +1854,8 @@ export class RenderSession {
             };
             let staged: { value: JsonValue | null; schema?: string; at: number | null } | undefined;
             let stagedSaveCount = 0;
+            let frozen = false;
+            let stagingSaveInFlight = false;
             const stagedEvents: Array<Record<string, unknown>> = [];
 
             // The scratch target uses the real read/write bridge semantics, but durable state writes are
@@ -1933,12 +1941,26 @@ export class RenderSession {
                         return;
                     }
 
+                    if (frozen) {
+                        await reply({ ok: false, error: "A state save is in progress." });
+
+                        return;
+                    }
+
                     if (parsed.type === "pocket-state-set") {
                         if (this.capabilities === "present") {
                             await reply({ ok: false, error: "View only" });
 
                             return;
                         }
+
+                        if (stagingSaveInFlight) {
+                            await reply({ ok: false, error: "A state save is in progress." });
+
+                            return;
+                        }
+
+                        stagingSaveInFlight = true;
 
                         try {
                             const { value } = serializeArtifactState(this.#web, parsed.state);
@@ -1980,6 +2002,8 @@ export class RenderSession {
                                 error:
                                     error instanceof Error ? error.message : "Failed to save state",
                             });
+                        } finally {
+                            stagingSaveInFlight = false;
                         }
 
                         return;
@@ -2076,17 +2100,8 @@ export class RenderSession {
                 target = checked.target;
             }
 
-            if (staged !== undefined && stagedSaveCount > 0) {
-                await this.#writeArtifactState(
-                    persistence,
-                    staged.value,
-                    staged.schema,
-                    stagedSaveCount,
-                );
-            }
-
+            frozen = true;
             handedOff = true;
-            auxClosed = true;
 
             return {
                 aux,
@@ -2095,6 +2110,10 @@ export class RenderSession {
                 isDeck,
                 deck,
                 target,
+                stateCommit:
+                    staged !== undefined && stagedSaveCount > 0
+                        ? { value: staged.value, schema: staged.schema, saveCount: stagedSaveCount }
+                        : null,
             };
         } finally {
             if (!handedOff) {
@@ -2226,6 +2245,7 @@ export class RenderSession {
                       }
                     : null;
             let loadedDestination = false;
+            let preparedAdopted = false;
             let nextIsDeck = this.#isDeck;
             let nextDeck = this.#deck;
             let target: DesignTarget | null = null;
@@ -2239,28 +2259,59 @@ export class RenderSession {
                 if (prepared !== null) {
                     const previousPage = this.#handle.page;
                     const adopt = this.#handle.adoptAuxiliaryPage!;
-                    const adoption = adopt.call(this.#handle, prepared.aux);
+
+                    // Confirm target promotion first: a previous-target close failure leaves no durable
+                    // state write, no SSE event, and no live-page swap.
+                    await adopt.call(this.#handle, prepared.aux);
                     const activePage = this.#handle.page;
 
-                    if (activePage === prepared.aux.page) {
-                        if (previousPage !== activePage) {
-                            previousPage.setBindingHandler(undefined);
-                            previousPage.setNavigationHandler?.(undefined);
-                        }
-
-                        this.#bridgeReplyEvent = prepared.replyEvent;
-                        activePage.setBindingHandler((name, payload, executionContextId) => {
-                            if (name === SESSION_BRIDGE_BINDING) {
-                                this.#handlePageBridgeMessage(payload, executionContextId);
-                            }
-                        });
-                        activePage.setNavigationHandler?.(() => {
-                            this.#advanceDocumentEpoch();
-                        });
-                        this.#advanceDocumentEpoch();
+                    if (activePage !== prepared.aux.page) {
+                        throw new Error("The auxiliary design page was not adopted.");
                     }
 
-                    await adoption;
+                    preparedAdopted = true;
+
+                    if (previousPage !== activePage) {
+                        previousPage.setBindingHandler(undefined);
+                        previousPage.setNavigationHandler?.(undefined);
+                    }
+
+                    this.#bridgeReplyEvent = prepared.replyEvent;
+                    activePage.setBindingHandler((name, payload, executionContextId) => {
+                        if (name === SESSION_BRIDGE_BINDING) {
+                            this.#handlePageBridgeMessage(payload, executionContextId);
+                        }
+                    });
+                    activePage.setNavigationHandler?.(() => {
+                        this.#advanceDocumentEpoch();
+                    });
+                    this.#advanceDocumentEpoch();
+
+                    if (prepared.stateCommit !== null) {
+                        this.#stateSavePending = true;
+
+                        try {
+                            await this.#writeArtifactState(
+                                {
+                                    snapshot: request.snapshot,
+                                    commit: request.commit,
+                                    context: request.context,
+                                },
+                                prepared.stateCommit.value,
+                                prepared.stateCommit.schema,
+                                prepared.stateCommit.saveCount,
+                            );
+                        } catch (error) {
+                            // The promoted DOM already showed provisional save success; fail closed so
+                            // no live page claims unpersisted state.
+                            await this.close("crashed").catch(() => {});
+
+                            throw error;
+                        } finally {
+                            this.#stateSavePending = false;
+                        }
+                    }
+
                     nextIsDeck = prepared.isDeck;
                     nextDeck = prepared.deck;
                     target = prepared.target;
@@ -2313,7 +2364,7 @@ export class RenderSession {
                     }
                 }
             } catch (error) {
-                if (prepared !== null && this.#handle.page !== prepared.aux.page) {
+                if (prepared !== null && !preparedAdopted) {
                     prepared.aux.page.setBindingHandler(undefined);
                     await prepared.aux.close().catch(() => {});
                 }
@@ -2955,6 +3006,10 @@ export class RenderSession {
         }
 
         if (op === "state-set") {
+            if (this.#stateSavePending) {
+                throw this.#web.error(409, "A state save is in progress.");
+            }
+
             const requestId = parseOptionalRequestId(this.#web, body.requestId);
             const schema = parseOptionalSchema(this.#web, body.schema);
             const written = await this.#writeArtifactState(
@@ -3328,6 +3383,12 @@ export class RenderSession {
 
             if (this.#activeRequest === null || !this.#activeRequest.allowStateWrite) {
                 await reply({ ok: false, error: "State saves require an active interaction" });
+
+                return;
+            }
+
+            if (this.#stateSavePending) {
+                await reply({ ok: false, error: "A state save is in progress." });
 
                 return;
             }
