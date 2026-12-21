@@ -12,7 +12,7 @@ Start a coding session on your computer, check its diff on your phone, and invit
 
 <a name="documentation"></a>
 
-[Quick start](#quick-start) · [Highlights](#highlights) · [Feature tour](docs/features.md) · [Website](https://tannermidd.github.io/pi-pocket/) · [Docs](https://tannermidd.github.io/pi-pocket/docs/)
+[Quick start](#quick-start) · [Pi Pocket Desktop](#pi-pocket-desktop) · [Highlights](#highlights) · [Feature tour](docs/features.md) · [Website](https://tannermidd.github.io/pi-pocket/) · [Docs](https://tannermidd.github.io/pi-pocket/docs/)
 
 <img src="https://tannermidd.github.io/pi-pocket/shots/desktop.webp" alt="Desktop: review a test diff while another session waits for approval to push." width="74%"> <img src="https://tannermidd.github.io/pi-pocket/shots/pip-phone.webp" alt="Phone: check in on other sessions with PiP." width="21%">
 
@@ -39,7 +39,7 @@ pi-pocket
 
 Or try `npx pi-pocket`. Choose how your devices should connect, then open the launcher's sign-in link or scan its QR code. **Keep that link private: it signs you in as the owner.** In the app, open **Providers** to connect a model provider (or use an existing Pi sign-in), optionally install **Pulse Nano** for local classification, and start a session in the folder you want Pi to work in.
 
-**Prefer a desktop app?** Download the [latest stable release](https://github.com/TannerMidd/pi-pocket/releases/latest). Both installers include Node.js and install for your account without admin rights. They are unsigned; the platform guides cover verification and first launch.
+**Web app in its own window.** Download the [stable Windows or macOS installer](https://github.com/TannerMidd/pi-pocket/releases/latest). Both installers include Node.js and install for your account without admin rights. They are unsigned; the platform guides cover verification and first launch.
 
 - <a name="windows-installer"></a>**Windows:** [`Pi-Pocket-Setup-<version>.exe`](docs/windows.md). Install Git for Windows if you need Pi's shell tools and don't already have Bash.
 - <a name="macos-package"></a>**macOS:** [`Pi-Pocket-<version>.pkg`](docs/macos.md) for Apple silicon or Intel, macOS 13.5 or newer.
@@ -47,9 +47,17 @@ Or try `npx pi-pocket`. Choose how your devices should connect, then open the la
 
 **Updates and cleanup:** Menu → **Update Pi Pocket** handles supported installs (including Docker with its persistent npm-global volume). Menu → **Clean up archived sessions** removes old worktrees, uploads, and schedules, with optional next-restart SQLite purge and compaction. See [updates and backups](docs/running.md#updates-and-backups).
 
+## Pi Pocket Desktop
+
+[**Pi Pocket Desktop**](https://github.com/TannerMidd/pi-pocket-desktop) is a separate native app. Connect to your existing Pi Pocket server or let Desktop start one locally. **Back up `~/.pi-pocket` before first launch**: the local server shares your sessions and settings.
+
+[Download v0.1.0-alpha.9](https://github.com/TannerMidd/pi-pocket-desktop/releases/tag/v0.1.0-alpha.9) for Linux x86_64, Windows x64 or Apple silicon. Intel Mac builds ended at alpha.2. [All Desktop releases](https://github.com/TannerMidd/pi-pocket-desktop/releases).
+
+This is an alpha. Expect rough edges. The [feature comparison](https://github.com/TannerMidd/pi-pocket-desktop/blob/a72b428b9d38c138fe64d7181a1d7cc0e289e3ed/docs/parity.md) reports 97% feature coverage against the 0.36.7 web app. That measures what is in the source, not what passed live tests. Use the web app for interactive HTML and third-party JavaScript extension interfaces.
+
 ## Remote access
 
-Choose `local` for this machine, `lan` for a trusted local network (plain HTTP), `tailscale` or `tailscale-serve` for your tailnet, or `cloudflare` for a public HTTPS tunnel that still requires sign-in. The [launcher guide](docs/running.md#remote-access) lists prerequisites and flags. In the desktop app, use **Menu → Sign in another device**.
+Choose `local` for this machine, `lan` for a trusted local network (plain HTTP), `tailscale` or `tailscale-serve` for your tailnet, or `cloudflare` for a public HTTPS tunnel that still requires sign-in. The [launcher guide](docs/running.md#remote-access) lists prerequisites and flags. In the web app, use **Menu → Sign in another device**.
 
 > [!WARNING]
 > Anyone who can steer Pi can run commands as your user. A session invite limits what someone sees in the app, not which files Pi can reach. Give steering access only to people you would trust at your keyboard. [Security model](SECURITY.md).

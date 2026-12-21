@@ -1,4 +1,12 @@
-# The desktop apps
+# Pi Pocket on the desktop
+
+## Native app (alpha)
+
+[Pi Pocket Desktop](https://github.com/TannerMidd/pi-pocket-desktop) connects to a local or remote Pi Pocket server, or starts one for you. It is a separate app from the installers below. **Back up `~/.pi-pocket` before you try it**: the local server uses the same data folder.
+
+[Desktop releases](https://github.com/TannerMidd/pi-pocket-desktop/releases) include builds for Linux x86_64, Windows x64 and Apple silicon. The last Intel Mac build was alpha.2. Expect rough edges. For interactive HTML, live Design previews and third-party JavaScript extension interfaces, use the web app. See the [feature comparison](https://github.com/TannerMidd/pi-pocket-desktop/blob/main/docs/parity.md).
+
+## Web app in its own window
 
 The Windows installer and the macOS package install a desktop app: **Pi Pocket**. It opens like any other app, with no console or Terminal window. It runs the server on this computer only, shows Pi Pocket in a window of its own that is already signed in, and puts an icon in the notification area (Windows) or the menu bar (macOS) with **Open**, **Restart server**, and **Quit**. [windows.md](windows.md) and [macos.md](macos.md) say how to install and remove it; this page says how it works.
 
