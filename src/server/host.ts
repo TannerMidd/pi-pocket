@@ -789,6 +789,8 @@ export interface PocketHost {
     roleOf(personId: string): Role | undefined;
     /** Internal: check the current steering access of the person recorded on deferred work. */
     canSteer(conversationId: ConversationId, personId: string | undefined): boolean;
+    /** Internal: a session that can keep a plan draft, never a worker or subagent. */
+    canDraftPlan?(conversationId: ConversationId): boolean;
     /**
      * Listen to what happens in the app: sessions made, renamed, and archived, messages people send to Pi, and
      * runs that start and end. Returns how to stop; pass that to `web.onDispose`. PiP's conversations send none.

@@ -14807,6 +14807,40 @@ textarea.notes {
     margin-left: auto;
 }
 
+.button.plan-review,
+.sheet[data-sheet="plan-draft"] .button {
+    min-height: 40px;
+}
+
+.dock > .plan-review {
+    align-self: flex-start;
+    margin-bottom: 5px;
+}
+
+.sheet-body > :is(.plan-preview, .plan-plain) {
+    min-height: 5rem;
+    flex-shrink: 1;
+    overflow: auto;
+    overflow-wrap: anywhere;
+    user-select: text;
+}
+
+.plan-plain {
+    white-space: pre-wrap;
+}
+
+.plan-pages {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.plan-actions {
+    flex-wrap: wrap;
+}
+
 /* Messages a Stop held: their words, then Show and Send; the list under them scrolls past a few rows. */
 .held-bar {
     --tone: var(--accent);

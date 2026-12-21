@@ -36,6 +36,7 @@ import {
     type Pin,
     PinsDoc,
     PlanDoc,
+    PlanDraftDoc,
     type PrWatch,
     ReactionsDoc,
     type Schedule,
@@ -89,6 +90,7 @@ export const ROOM_DOCS = new Set(
         TurnsDoc,
         DecisionsDoc,
         PlanDoc,
+        PlanDraftDoc,
         ScheduleDoc,
         GoalDoc,
         WatchDoc,
@@ -405,6 +407,7 @@ export class Room {
     turns: Turns = { on: false, asks: [] };
     decisions: Record<string, Decision> = {};
     plan: { on: boolean; by?: string; at?: number } = { on: false };
+    #planRev = 0;
     schedules: Record<string, Schedule> = {};
     /** The messages a Stop held out of the queue, in their order. */
     held: HeldMessage[] = [];
@@ -489,6 +492,7 @@ export class Room {
             ...((await harness.snapshot(DecisionsDoc, this.id, context))?.calls ?? {}),
         };
         this.plan = { ...((await harness.snapshot(PlanDoc, this.id, context)) ?? { on: false }) };
+        this.#planRev = (await harness.snapshot(PlanDraftDoc, this.id, context))?.rev ?? 0;
         this.schedules = {
             ...((await harness.snapshot(ScheduleDoc, this.id, context))?.items ?? {}),
         };
@@ -564,6 +568,8 @@ export class Room {
             this.decisions = { ...((value?.calls as Record<string, Decision>) ?? {}) };
         } else if (kind === PlanDoc.definition.kind) {
             this.plan = { on: false, ...((value as Room["plan"] | null) ?? {}) };
+        } else if (kind === PlanDraftDoc.definition.kind) {
+            this.#planRev = Number(value?.rev ?? 0);
         } else if (kind === ScheduleDoc.definition.kind) {
             this.schedules = { ...((value?.items as Record<string, Schedule>) ?? {}) };
         } else if (kind === HeldDoc.definition.kind) {
@@ -899,7 +905,7 @@ export class Room {
             pins: this.pins,
             turns: this.turns,
             decisions: this.decisions,
-            plan: this.plan,
+            plan: this.#planRev ? { ...this.plan, draft: { rev: this.#planRev } } : this.plan,
             schedules: Object.values(this.schedules)
                 .sort((a, b) => a.next - b.next)
                 // `every` and `zone` as data too, for the Schedules sheet's editor, and `version`, which each edit

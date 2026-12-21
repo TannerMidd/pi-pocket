@@ -151,7 +151,10 @@ marked.setOptions({ gfm: true });
 const ESCAPES = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
 
 /** Text as HTML that shows it as written. */
-const escapeHtml = (text) => String(text).replace(/[&<>"']/g, (char) => ESCAPES[char]);
+export const escapeHtml = (text) => String(text).replace(/[&<>"']/g, (char) => ESCAPES[char]);
+
+/** Task list boxes as characters: the sanitizer drops form controls. */
+export const taskCheckbox = ({ checked }) => (checked ? "☑ " : "☐ ");
 
 /** A fence's language as it may be kept: a short name of safe characters, or nothing. */
 const FENCE_NAME = /^[\w+#.-]{1,24}$/;
@@ -198,8 +201,7 @@ marked.use({
         },
     ],
     renderer: {
-        // Task list boxes as characters: the sanitizer drops form controls.
-        checkbox: ({ checked }) => (checked ? "☑ " : "☐ "),
+        checkbox: taskCheckbox,
         // A code block keeps its language as data (the sanitizer drops classes), for colors and a label.
         code({ text, lang, escaped }) {
             const name = (lang ?? "").trim().split(/\s+/)[0];

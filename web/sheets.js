@@ -28,6 +28,7 @@ import { MessageSheet } from "./sheets/message.js";
 import { ModelPicker } from "./sheets/model.js";
 import { ModelsSheet } from "./sheets/models.js";
 import { InviteSheet, MyPhoto, PeopleSheet } from "./sheets/people.js";
+import { PlanSheet } from "./sheets/plan.js";
 import { AuthDialog, ProvidersSheet } from "./sheets/providers.js";
 import { UsageSheet } from "./sheets/usage.js";
 import { HooksSheet } from "./sheets/hooks.js";
@@ -456,6 +457,9 @@ function sheetBody(sheet) {
             break;
         case "cwd":
             body = html`<${CwdSheet} mode=${sheet.mode} fromList=${sheet.fromList === true} />`;
+            break;
+        case "plan-draft":
+            body = html`<${PlanSheet} key=${`${sheet.id}:${sheet.draft.rev}`} sheet=${sheet} />`;
             break;
         case "artifacts":
             body = html`<${ArtifactsSheet} />`;

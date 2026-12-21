@@ -43,6 +43,8 @@ import { literal } from "../tool-schema.ts";
 // Scripts and search only see this same list, including when Codemode is set to Only.
 const LEAD_TOOLS = new Set([
     "read",
+    "read_plan",
+    "write_plan",
     "team",
     "antigravity",
     "transcript_search",
@@ -68,7 +70,7 @@ const STRICT = {
         "design_mode",
         "gondolin_sandbox",
     ],
-    reason: "Strict delegation: read and coordinate only. Delegate all edits, commands and checks to linked workers with team start.",
+    reason: "Strict delegation: read, plan and coordinate only. Delegate file edits, commands and checks to linked workers with team start.",
 };
 
 export type AgentTeams = { strictDelegation(id: number): boolean; leadOnlyCards(): boolean };
