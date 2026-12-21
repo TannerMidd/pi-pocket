@@ -20,6 +20,7 @@ import { getCurrentSystemMessage } from "@earendil-works/pi-ai/utils/transcript"
 import type { ConversationId } from "@earendil-works/pi-durable";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { SubagentsDoc, SurfacesDoc } from "../src/server/docs.ts";
+import { SurfaceActed } from "../src/server/surfaces/signal.ts";
 
 const ask = {
     questions: [
@@ -274,6 +275,48 @@ test("an existing question survives policy changes and a restart, but a new one 
         "the original answer",
     );
     assert.match(await call(worker, "ask", ask), /blocked: Report questions/);
+});
+
+test("a worker can finish a parked ui wait after lead-only cards turns on, but cannot show a new card", async () => {
+    settings({ leadOnlyCards: false });
+    const { worker } = await start();
+
+    await loadTools(app, worker, "ui");
+    const run = call(worker, "ui", {
+        ...show,
+        wait: true,
+        components: [{ type: "Button", label: "Red", action: { event: { name: "red" } } }],
+    });
+    const cards = async () =>
+        (await app.harness.snapshot(SurfacesDoc, worker, context))?.items ?? {};
+
+    await until(async () => {
+        const wait = (await cards()).s1?.wait;
+
+        return (
+            wait !== undefined &&
+            (await app.harness.commit((tx) => tx.task(wait.taskId as never), context))?.state
+                .status === "sleeping"
+        );
+    }, "the worker's ui task to park");
+    const wait = (await cards()).s1!.wait!;
+
+    settings({ leadOnlyCards: true });
+    const delivered = await app.harness.commit(
+        (tx) =>
+            tx.signal(wait.taskId as never, SurfaceActed, wait.key, {
+                name: "red",
+                by: owner(app).name,
+                at: Date.now(),
+                values: {},
+            }),
+        context,
+    );
+
+    assert.equal(delivered, "delivered");
+    assert.match(await run, /<surface-values surface="s1" action="red"/);
+    assert.match(await call(worker, "ui", show), /blocked: Report questions/);
+    assert.deepEqual(Object.keys(await cards()), ["s1"]);
 });
 
 test("linked sandboxes and existing workers still report to the lead with Agent Teams off", async () => {
