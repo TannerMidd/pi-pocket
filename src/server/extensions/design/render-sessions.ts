@@ -543,7 +543,6 @@ function parseTweakDelta(
         throw web.error(400, "Tweaks can keep at most 40 active values.");
     }
 
-    // Re-validate merged map with shared `tweakValues`.
     try {
         return { delta, next: tweakValues(next) };
     } catch (error) {
@@ -841,7 +840,6 @@ export class RenderSession {
     #textBlocks: DesignTextBlock[] = [];
     #textBlocksTruncated = false;
 
-    // Overlay & interactive modes
     #inspectEnabled = false;
     #editTextEnabled = false;
     #pins: OverlayPinSpec[] = [];
@@ -852,7 +850,6 @@ export class RenderSession {
         { selector: string; pid?: string; originalText: string; currentText: string }
     >();
 
-    // Bridge state & rate limits
     #bridgeReplyEvent = "";
     #booting = true;
     #pendingPageSave?: StagedSave;
@@ -870,11 +867,9 @@ export class RenderSession {
     #bridgeWindowCount = 0;
     #bridgeInFlight = new Set<Promise<void>>();
 
-    // Serialized command queue
     #queue: QueuedCommand[] = [];
     #runningCommand = false;
 
-    // SSE subscribers, replay ring, frame coalescing, lifecycle timers
     #subscribers = new Set<SseSubscriber>();
     #replayControl: SessionEvent[] = [];
     #latestFrameEvent: SessionEvent | null = null;
@@ -2541,7 +2536,6 @@ export class RenderSession {
     }
 
     async #cmdEditText(body: Readonly<Record<string, unknown>>): Promise<Record<string, unknown>> {
-        // Mode A: toggle editable text-block hints.
         if (body.enabled !== undefined && body.text === undefined && body.revert !== true) {
             if (typeof body.enabled !== "boolean") {
                 throw this.#web.error(400, "edit-text.enabled must be a boolean.");
@@ -2574,7 +2568,6 @@ export class RenderSession {
 
         const { selector, pid } = parseTextRef(this.#web, "edit-text", body);
 
-        // Mode B: revert one or all plain-text preview overrides.
         if (body.revert === true) {
             const keysToRevert: string[] = [];
 
@@ -2644,7 +2637,6 @@ export class RenderSession {
             };
         }
 
-        // Mode C: apply a plain-text preview override.
         if (selector === undefined && pid === undefined) {
             throw this.#web.error(400, "edit-text requires selector or pid.");
         }
@@ -2996,7 +2988,6 @@ export class RenderSession {
             };
         }
 
-        // op === "follow-up"
         const validated = validateFollowUp(this.#web, body.text, body.selection);
         const now = Date.now();
 
@@ -3457,7 +3448,6 @@ export class RenderSession {
             this.#coalescedFrameEvent = null;
         }
 
-        // Reject all queued commands immediately.
         const queued = this.#queue.splice(0);
 
         for (const item of queued) {
@@ -3537,7 +3527,6 @@ export class RenderSessionManager {
             closedAt: now,
         });
 
-        // Evict expired or excess tombstones.
         for (const [id, entry] of this.#tombstones) {
             if (
                 now - entry.closedAt > this.#options.tombstoneTtlMs ||
