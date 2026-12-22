@@ -194,6 +194,44 @@ test("skills run as /skill:name with the request, as Pi sends them", async () =>
     assert.match(seen, /<\/skill>\\n\\nto staging/);
 });
 
+test("leading and inline skill references expand once each, only in the person's prose", async () => {
+    for (const [name, body] of [
+        ["check-tone", "Check the tone."],
+        ["check-sources", "Check the sources."],
+        ["quoted-skill", "Do not expand this in code or quotes."],
+    ]) {
+        const skill = join(process.env.PI_CODING_AGENT_DIR!, "skills", name!);
+
+        mkdirSync(skill, { recursive: true });
+        writeFileSync(
+            join(skill, "SKILL.md"),
+            `---\nname: ${name}\ndescription: ${body}\n---\n${body}\n`,
+        );
+    }
+
+    const id = await newSession(app, folder);
+    const request = [
+        "Review with /skill:check-sources, then /skill:check-tone and keep /skill:missing as written.",
+        "`/skill:quoted-skill`",
+        "> /skill:quoted-skill",
+        "```text\n/skill:quoted-skill\n```",
+        "~/notes/skill:quoted-skill",
+    ].join("\n\n");
+
+    await say(app, id, `/skill:check-tone ${request}`);
+    const seen = (await modelTexts(app, id)).join("\n");
+    const user = (await entries(id)).find((entry) => entry.kind === "user");
+
+    assert.ok(user?.kind === "user");
+    assert.deepEqual(
+        [...user.text.matchAll(/<skill name="([^"]+)"/g)].map((match) => match[1]),
+        ["check-tone", "check-sources"],
+    );
+    assert.ok(user.text.endsWith(request));
+    assert.match(seen, /Check the tone/);
+    assert.match(seen, /Check the sources/);
+});
+
 test("a command cut off by a restart is not run again, and its entry says so", async () => {
     const data = join(root, "qol-restart");
     const marker = join(folder, "runs.txt");

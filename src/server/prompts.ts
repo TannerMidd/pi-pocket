@@ -7,13 +7,13 @@
  * This follows `dist/core/prompt-templates.js` in @earendil-works/pi-coding-agent, which the package does not export:
  * check it against that file when updating Pi.
  *
- * Skills are commands too, as `/skill:name [what to do]`: the skill's instructions go to Pi with the request, as
- * `_expandSkillCommand` in `dist/core/agent-session.js` writes them.
+ * A person can use `/skill:name` anywhere in a request. Each named skill goes to Pi in Pi's `<skill>` format.
  */
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { CONFIG_DIR_NAME, parseFrontmatter } from "@earendil-works/pi-coding-agent";
 import { expandHome } from "./paths.ts";
+import { skillText, splitSkillBlocks } from "../../web/skill-text.js";
 
 export type PromptTemplate = {
     name: string;
@@ -225,31 +225,56 @@ export function expandPromptTemplate(
 /** A skill Pi has in a session's folder (`skills.ts` finds them), to run as `/skill:name`. */
 export type SkillCommand = { name: string; description: string; path: string; baseDir: string };
 
-/** `/skill:name request` with the skill's instructions, as Pi sends it; undefined when the text is not one. */
+/** Put each named skill before the request. Inline references stay as written; a leading command is taken off. */
 export function expandSkillCommand(
     text: string,
     skills: readonly SkillCommand[],
 ): string | undefined {
-    const match = /^\/skill:(\S+)(?:\s+([\s\S]*))?$/.exec(text);
-    const skill = match === null ? undefined : skills.find((each) => each.name === match[1]);
+    const byName = new Map(skills.map((skill) => [skill.name, skill]));
+    const blocks = new Map<string, string>();
+    let requestStart = 0;
 
-    if (skill === undefined) {
+    for (const match of skillText(text).matchAll(
+        /(?<!\S)\/skill:([\w-]+)(?=$|\s|[,;.!?](?=$|\s))/g,
+    )) {
+        const skill = byName.get(match[1]!);
+
+        if (skill === undefined) {
+            continue;
+        }
+
+        if (!blocks.has(skill.name)) {
+            try {
+                const { body } = parseFrontmatter(readFileSync(skill.path, "utf8")) as {
+                    body: string;
+                };
+
+                blocks.set(
+                    skill.name,
+                    `<skill name="${skill.name}" location="${skill.path}">\nReferences are relative to ${skill.baseDir}.\n\n${body.trim()}\n</skill>`,
+                );
+            } catch {
+                continue;
+            }
+        }
+
+        const end = match.index + match[0].length;
+
+        if (
+            text.slice(requestStart, match.index).trim() === "" &&
+            /^(\s|$)/.test(text.slice(end))
+        ) {
+            requestStart = end;
+        }
+    }
+
+    if (blocks.size === 0) {
         return undefined;
     }
 
-    let body: string;
+    const request = text.slice(requestStart).trim();
 
-    try {
-        body = (parseFrontmatter(readFileSync(skill.path, "utf8")) as { body: string }).body.trim();
-    } catch {
-        return undefined;
-    }
-
-    // `unwrapSkill` takes this wrapper off again: change both together.
-    const block = `<skill name="${skill.name}" location="${skill.path}">\nReferences are relative to ${skill.baseDir}.\n\n${body}\n</skill>`;
-    const request = (match![2] ?? "").trim();
-
-    return request === "" ? block : `${block}\n\n${request}`;
+    return [...blocks.values(), ...(request === "" ? [] : [request])].join("\n\n");
 }
 
 /**
@@ -257,8 +282,10 @@ export function expandSkillCommand(
  * session's title. Other text comes back as it is.
  */
 export function unwrapSkill(text: string): string {
-    return text.replace(
-        /^<skill name="[^"]*" location="[^"]*">\nReferences are relative to [^\n]*\n\n([\s\S]*?)\n<\/skill>/,
-        "$1",
+    const { skills, request } = splitSkillBlocks(text);
+    const bodies = skills.map((skill) =>
+        skill.body.replace(/^References are relative to [^\n]*\n\n/, ""),
     );
+
+    return [...bodies, ...(request === "" ? [] : [request])].join("\n\n");
 }

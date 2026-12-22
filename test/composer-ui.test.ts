@@ -1,6 +1,6 @@
 import { cleanUp, newSession, openApp, root, scriptedModel, until, work } from "./helpers.ts";
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { after, test } from "node:test";
@@ -127,6 +127,82 @@ test("a prompt template named until stays hidden while Freehand hides /until", r
         }
     });
 });
+
+test(
+    "complete two inline skills without losing the request, then show both in the transcript",
+    real,
+    async () => {
+        for (const name of ["check-tone", "check-sources"]) {
+            const skill = join(root, "agent", "skills", name);
+
+            mkdirSync(skill, { recursive: true });
+            writeFileSync(
+                join(skill, "SKILL.md"),
+                `---\nname: ${name}\ndescription: Review ${name}.\n---\nSkill body for ${name}.\n`,
+            );
+        }
+
+        await withComposer(async (page) => {
+            await page.setViewport({ width: 390, height: 844, scale: 1, mobile: true });
+            const box = { selector: ".composer textarea" };
+            const written = () =>
+                page.evaluate(`return document.querySelector(".composer textarea").value`);
+
+            await page.type(box, "Review the report with /tone");
+            await until(
+                async () =>
+                    (await page.evaluate(
+                        `return document.querySelector('.command-name')?.textContent`,
+                    )) === "/skill:check-tone",
+                "the first inline skill",
+            );
+            await page.press("Tab");
+            await until(
+                async () => (await written()) === "Review the report with /skill:check-tone ",
+                "the first completion",
+            );
+
+            await page.type(
+                box,
+                "Review the report with /skill:check-tone and /skill:check-sou tomorrow",
+            );
+            await page.evaluate(`
+            const box = document.querySelector(".composer textarea");
+            const at = box.value.indexOf(" tomorrow");
+            box.setSelectionRange(at, at);
+            box.dispatchEvent(new KeyboardEvent("keyup", { key: "ArrowLeft", bubbles: true }));
+        `);
+            await until(
+                async () =>
+                    (await page.evaluate(
+                        `return document.querySelector('.command-name')?.textContent`,
+                    )) === "/skill:check-sources",
+                "the second inline skill at the caret",
+            );
+            await page.click({ selector: ".composer-wrap .command.on" });
+            await until(
+                async () =>
+                    (await written()) ===
+                    "Review the report with /skill:check-tone and /skill:check-sources tomorrow",
+                "the completed request with its suffix",
+            );
+            await page.click({ selector: ".send-button.ready" });
+            await until(
+                async () =>
+                    (await page.evaluate(
+                        `return document.querySelectorAll('.skill-chip').length`,
+                    )) === "2",
+                "both skill chips in the transcript",
+            );
+            assert.equal(
+                await page.evaluate(
+                    `return document.querySelector('.prompt-body .user-text').textContent.trim()`,
+                ),
+                "Review the report with /skill:check-tone and /skill:check-sources tomorrow",
+            );
+        });
+    },
+);
 
 test("send mode changes keep focus and tap targets in place", real, async () => {
     await withComposer(async (page) => {

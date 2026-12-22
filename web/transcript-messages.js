@@ -16,6 +16,7 @@ import {
 import { avatarSrc, initials, personColor } from "./avatar.js";
 import { quoteParts } from "./quote-text.js";
 import { Highlighted } from "./rich.js";
+import { splitSkillBlocks } from "./skill-text.js";
 import { actions, attempt, navigate, openSheet, store } from "./store.js";
 import { openSubagent } from "./subagents.js";
 import {
@@ -65,9 +66,6 @@ function FencedText({ text }) {
 
     return parts;
 }
-
-/** A skill run with `/skill:name`, as Pi gets it (see `expandSkillCommand` in src/server/prompts.ts): its name, file, and the request. */
-const SKILL = /^<skill name="([^"]+)" location="([^"]+)">\n[\s\S]*?\n<\/skill>(?:\n\n([\s\S]+))?$/;
 
 /** An @mention of a file or folder in a message, as the message box writes it. */
 const MENTION = /(^|[\s([{])@(?:"([^"\n]+)"|([^\s"]+))/g;
@@ -525,9 +523,7 @@ function UserMessage({ entry, view, users }) {
     // A message through a label that has no card (an unknown envelope): its label and its words as they came.
     const via = authorId === undefined ? VIA.exec(written) : null;
     const sent = via ? written.slice(via[0].length) : written;
-    const body = sent;
-    // `/skill:name request`: the skill by name, and the request.
-    const skill = SKILL.exec(body);
+    const { skills, request: body } = splitSkillBlocks(sent);
     const name = author;
     // Your own messages take the accent; someone else's, their color; one from someone the app does not know (a name
     // the message carries, the main agent, Pi's own schedule), a quiet one.
@@ -540,7 +536,11 @@ function UserMessage({ entry, view, users }) {
 
     const picture = avatarSrc({ id: authorId });
     const singleLine =
-        !body.includes("\n") && !attachments && !entry.images && !entry.files?.length;
+        skills.length === 0 &&
+        !body.includes("\n") &&
+        !attachments &&
+        !entry.images &&
+        !entry.files?.length;
 
     // Who it is from, for themes: you, someone else, or no one the app knows (Pi's schedule, the main agent, a watch or a
     // webhook). A linked session's message is `linked` (`LinkedMessage`).
@@ -590,23 +590,23 @@ function UserMessage({ entry, view, users }) {
                 ${via && html`<span class="prompt-time">· via ${via[1]}</span>`}
             </span>
             <div class="prompt-body" data-part="prompt-text">
-                ${
-                    skill &&
-                    html`<button
+                ${skills.map(
+                    (skill) => html`<button
+                        key=${skill.path}
                         class="chip skill-chip"
-                        title=${skill[2]}
-                        onClick=${() => openFile(skill[2])}
+                        title=${skill.path}
+                        onClick=${() => openFile(skill.path)}
                     >
-                        ⚡ ${skill[1]}
-                    </button>`
-                }
+                        ⚡ ${skill.name}
+                    </button>`,
+                )}
                 ${
-                    (skill ? skill[3] : body) &&
+                    body &&
                     html`<div class="user-text">
                         ${
                             via
                                 ? html`<${FencedText} text=${body} />`
-                                : html`<${QuotedText} text=${skill ? skill[3] : body} />`
+                                : html`<${QuotedText} text=${body} />`
                         }
                     </div>`
                 }

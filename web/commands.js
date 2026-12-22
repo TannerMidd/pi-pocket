@@ -579,7 +579,7 @@ export function parseTemplate(text) {
 }
 
 /** Commands to offer while someone types a command name: "/" lists them all, then Pi's prompt templates and skills. */
-export function suggestCommands(text) {
+export function suggestCommands(text, { skillsOnly = false } = {}) {
     const match = /^\/([\w:-]*)$/.exec(text);
 
     if (!match) {
@@ -591,10 +591,14 @@ export function suggestCommands(text) {
     // A template named until stays hidden too, since it would offer the command that parseCommand rejects.
     const all = available();
     const own = all.filter((command) => command.name !== "until" || !freehandOn());
-    const commands = [
-        ...own,
-        ...templates().filter((template) => !all.some((command) => command.name === template.name)),
-    ];
+    const commands = skillsOnly
+        ? templates().filter((template) => template.skill)
+        : [
+              ...own,
+              ...templates().filter(
+                  (template) => !all.some((command) => command.name === template.name),
+              ),
+          ];
     const starts = commands.filter((each) => each.name.startsWith(prefix));
     // Two letters or more also find names that contain them: "/py" finds /copy.
     const contains =
