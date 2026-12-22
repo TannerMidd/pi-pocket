@@ -32,6 +32,7 @@ import type { FetchPublic } from "./public-fetch.ts";
 import type { BrowserControl } from "./browser/page.ts";
 import type { CommandEnvProvider, HiddenValue } from "./hidden.ts";
 import type { TurnAnnotator } from "./turn-notes.ts";
+import type { LinkedSessions } from "./linked-sessions.ts";
 import type { AppEventName, AppEvents } from "./app-events.ts";
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import type { SettingField, SettingValue } from "./extension-settings.ts";
@@ -138,6 +139,9 @@ export interface LinkedActivity {
  * with their checks; a call made again with the same `key` acts once, and returns what the first did.
  */
 export interface LinkedSessionsApi {
+    /** Internal Agent Teams path; an ordinary send cannot assert an approval. */
+    approveSend?: LinkedSessions["approveSend"];
+    ownerApprovals?: Pick<LinkedSessions["ownerApprovals"], "available" | "run">;
     /**
      * Start a session linked to `source`, in `cwd` or its folder, with a copy of its agent settings but not its history,
      * and send it `message` as its first message. `model` is `provider/modelId`; `thinking` any level; one the model lacks becomes its nearest lower one, else its lowest.
@@ -403,7 +407,7 @@ export interface ApprovalRequest {
     createdAt: number;
     /** Who Pi was working for when the call asked: set by `Approvals`, not by the asker. */
     requestedBy?: string;
-    /** Only the owner can allow this call; anyone who can steer can still decline it. */
+    /** Only the owner can see this review and allow or decline it. */
     ownerOnly?: boolean;
     /**
      * A question for a person instead of a call to allow (`host.ask`): what the card asks, and its fields. Only the
@@ -416,7 +420,12 @@ export interface ApprovalRequest {
 export type AskForm = { title: string; text?: string; fields: AskField[]; submit: string };
 
 /** The answer to an approval; an ask's also carries what the person typed, which no one else sees. */
-export type ApprovalAnswer = { allow: boolean; by: string; values?: Record<string, string> };
+export type ApprovalAnswer = {
+    allow: boolean;
+    by: string;
+    userId?: string;
+    values?: Record<string, string>;
+};
 
 /** An answer to pick on an ask's card (`AskField.choices`): a button with its label, and a line under it. */
 export interface AskChoice {

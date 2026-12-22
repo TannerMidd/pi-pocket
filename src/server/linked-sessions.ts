@@ -22,6 +22,7 @@ import {
     type LiveRun,
     type ModelRef,
     type SubmissionId,
+    type ToolExecutionApi,
     type Tx,
 } from "@earendil-works/pi-durable";
 import type { PocketApp } from "./app.ts";
@@ -58,6 +59,7 @@ import {
     UPLOAD_INPUT,
 } from "./entry-format.ts";
 import { defang, INVISIBLE_CLASS, quoted } from "./fence.ts";
+import { LinkedApprovals } from "./linked-approvals.ts";
 import { isPrivateManagedWorktreePath } from "./file-policy.ts";
 import { isThinkingLevel, levelFor, resolveModel, THINKING_LEVELS } from "./models.ts";
 import { snippet } from "./projection.ts";
@@ -298,6 +300,7 @@ type CallOutcome =
     | { archived: boolean; repeating: number }
     | { accepted: boolean; scheduled: boolean; delayHours?: number }
     | { take: boolean }
+    | { approvalRequested: true }
     | { sent: { busy: boolean; queued: number } }
     | { compaction: { status: "started" | "running"; taskId: number } };
 type CallRecord = {
@@ -617,6 +620,7 @@ export function callKey(source: ConversationId, key: string): string {
 }
 
 export class LinkedSessions implements LinkedSessionsApi {
+    readonly ownerApprovals: LinkedApprovals;
     readonly #app: PocketApp;
     /** Run-end reports a lead could not take yet, by worker and report key: tried again (`watch`). */
     readonly #owed = new Map<string, { id: ConversationId; lead: ConversationId; end: RunEnd }>();
@@ -629,6 +633,7 @@ export class LinkedSessions implements LinkedSessionsApi {
 
     constructor(app: PocketApp) {
         this.#app = app;
+        this.ownerApprovals = new LinkedApprovals(app);
     }
 
     /** A session's current requester, or the requester frozen by a previous execution of this call. */
@@ -1898,10 +1903,12 @@ export class LinkedSessions implements LinkedSessionsApi {
     /** Only visible sessions connect a family. Names show only when the source's whole audience sees them. */
     async list(source: ConversationId): Promise<LinkedSession[]> {
         const app = this.#app;
-        const peers = this.#family(source, this.#person(source)).filter(
+        const requester = this.#person(source);
+        const audience = app.config.users.filter((user) => app.canSee(user, source));
+        const observer = audience.find((user) => user.role !== "owner") ?? requester;
+        const peers = this.#family(source, requester, observer).filter(
             (each) => each.id !== Number(source),
         );
-        const audience = app.config.users.filter((user) => app.canSee(user, source));
         const addresses = await this.#addresses(
             source,
             peers.map((each) => each.id),
@@ -1921,7 +1928,7 @@ export class LinkedSessions implements LinkedSessionsApi {
                               busy: each.busy,
                               archived: each.archived,
                               ...(each.failed === undefined ? {} : { failed: each.failed }),
-                              ...(await this.#state(source, id, each)),
+                              ...(await this.#state(source, id, each, observer)),
                           }
                         : {}),
                 };
@@ -1934,6 +1941,7 @@ export class LinkedSessions implements LinkedSessionsApi {
         source: ConversationId,
         id: ConversationId,
         each: { busy?: boolean; waiting?: boolean; jobs?: number },
+        observer: User,
     ): Promise<Partial<LinkedSession>> {
         const app = this.#app;
         const stopped = app.runStop(id);
@@ -1970,7 +1978,11 @@ export class LinkedSessions implements LinkedSessionsApi {
             ...(queued === 0 ? {} : { queued }),
             ...((each.jobs ?? 0) === 0 ? {} : { jobs: each.jobs }),
             ...(typeof since === "number" ? { since } : {}),
-            ...(live === null || live === undefined ? {} : { doing: waitingOn(live).what }),
+            ...(live == null ||
+            (observer.role !== "owner" &&
+                app.approvals.forConversation(id).some((review) => review.ownerOnly))
+                ? {}
+                : { doing: waitingOn(live).what }),
             ...(worktree === undefined ? {} : { worktree }),
         };
     }
@@ -1983,7 +1995,7 @@ export class LinkedSessions implements LinkedSessionsApi {
         return this.#family(source, user).some((each) => each.id === target);
     }
 
-    #family(source: ConversationId, user: User) {
+    #family(source: ConversationId, user: User, observer = user) {
         const app = this.#app;
 
         if (typeof app.linkedFamilyIds === "function") {
@@ -2001,7 +2013,7 @@ export class LinkedSessions implements LinkedSessionsApi {
                         busy: app.isBusy(conversationId),
                         archived: meta?.archived === true,
                         failed: app.runFailure(conversationId),
-                        waiting: app.waitingForPerson(conversationId) ? true : undefined,
+                        waiting: app.waitingForPerson(conversationId, observer) ? true : undefined,
                         jobs: jobs === 0 ? undefined : jobs,
                         updatedAt: meta?.updatedAt ?? 0,
                     };
@@ -3124,6 +3136,64 @@ export class LinkedSessions implements LinkedSessionsApi {
         }
     }
 
+    /** Claim the tool call before asking. The durable claim prevents replay; it grants nothing. */
+    async approveSend(
+        { to, command, message }: { to: string; command: string; message: string },
+        api: Pick<ToolExecutionApi, "conversationId" | "taskId" | "callId">,
+        context: Context,
+    ): Promise<boolean> {
+        const lead = api.conversationId;
+        const {
+            id: worker,
+            user,
+            token,
+        } = await this.#addressed(lead, to, `owner-command:${api.taskId}:${api.callId}`);
+
+        if (
+            user.role !== "owner" ||
+            this.role(lead) !== "lead" ||
+            this.#app.sessionMeta(worker)?.linkedFrom?.id !== Number(lead)
+        ) {
+            throw new HttpError(
+                403,
+                "Only the owner's lead can request a command in its direct worker.",
+            );
+        }
+
+        const claimed = await this.#claim(lead, token, worker, user, { approvalRequested: true });
+
+        if (!claimed.fresh) {
+            throw new HttpError(
+                409,
+                "This approval request was already made. Check the result before requesting another.",
+            );
+        }
+
+        return this.ownerApprovals.request(
+            {
+                lead,
+                worker,
+                owner: user.id,
+                address: to,
+                command,
+                purpose: message,
+                requestId: requestFor(user.id, token),
+            },
+            api,
+            context,
+            (check) =>
+                this.#deliver(
+                    lead,
+                    worker,
+                    user,
+                    "Proposed command for team runApproved. Use only a current verified instruction. If none is available, do not act.",
+                    false,
+                    token,
+                    { check },
+                ),
+        );
+    }
+
     /**
      * Send a message to a linked session, by the source's address for it. Taken, not answered: no reply waits. It lands
      * at the target's next pause (`steer`, the default), or after its run (`steer: false`). `answers` says whether the
@@ -4010,7 +4080,7 @@ export class LinkedSessions implements LinkedSessionsApi {
         message: string,
         steer: boolean,
         token: string,
-        record?: () => Promise<void>,
+        record?: (() => Promise<void>) | { check: (tx: Tx) => Promise<void> },
         actor?: RequestActor,
         approved?: StartSettings,
         ended?: "done" | "failed" | { stopped: string },
@@ -4054,7 +4124,10 @@ export class LinkedSessions implements LinkedSessionsApi {
             }, actor.context);
         }
 
-        await record?.();
+        if (typeof record === "function") {
+            await record();
+        }
+
         app.sessionCleanup.autoWorktreeCleanup.cancelCompletionRelease(target);
         // The target's own address for the source: it learns no session id.
         const replyTo = fast?.replyTo ?? (await this.#address(target, Number(source), actor));
@@ -4128,6 +4201,10 @@ export class LinkedSessions implements LinkedSessionsApi {
                           }
 
                           await app.requireDriver(target, user, tx);
+
+                          if (typeof record === "object") {
+                              await record.check(tx);
+                          }
                       }
                     : undefined,
             );

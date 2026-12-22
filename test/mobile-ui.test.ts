@@ -855,10 +855,11 @@ test(
 
         writeFileSync(join(cwd, "apple.txt"), "edition 1 of note\nsecond line\n");
         await say(app, id, "automatic update");
-        await until(
-            async () => (await snapshot()).apple.text.includes("second line"),
-            "apple.txt reloaded automatically",
-        );
+        await until(async () => {
+            const { apple } = await snapshot();
+
+            return apple.text.includes("second line") && apple.tail === "+2";
+        }, "apple.txt and its tree count reloaded automatically");
         state = await snapshot();
         assert.equal(state.summary, "0 of 2 viewed");
         assert.deepEqual(

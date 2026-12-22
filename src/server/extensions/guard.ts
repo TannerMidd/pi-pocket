@@ -86,6 +86,10 @@ export default function createGuard(host: PocketHost) {
                                 taskId: api.taskId,
                                 callId: call.id,
                                 tool: call.name,
+                                ...(call.name === "bash" &&
+                                call.id.endsWith("/linked-owner-command")
+                                    ? { ownerOnly: true }
+                                    : {}),
                                 subject,
                                 reason: `${decision.reason}${scored}`,
                                 ...(decision.score === undefined ? {} : { score: decision.score }),

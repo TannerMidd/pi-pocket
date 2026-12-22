@@ -36,6 +36,7 @@ import { type BackgroundTask, type ByteRange, duration, outcome } from "../backg
 import { defang, quoted } from "../fence.ts";
 import type { ApprovalAnswer, ExtensionWeb, PocketHost } from "../host.ts";
 import { literal } from "../tool-schema.ts";
+import { secretKinds } from "../secret-kinds.ts";
 import {
     ANSI,
     CONVERSATION_ID,
@@ -787,19 +788,7 @@ export function summarizeAgyEnd(tail: string, id: string): string | undefined {
  * Kinds of secret that `text` seems to hold. Google may review what Antigravity is sent, so a task or a steering
  * message with one is refused before it reaches `agy`.
  */
-export function secretKinds(text: string): string[] {
-    const patterns: [string, RegExp][] = [
-        ["a private key", /-----BEGIN [A-Z ]*PRIVATE KEY-----/],
-        ["a GitHub token", /\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{40,})\b/],
-        ["a Hugging Face token", /\bhf_[A-Za-z0-9]{30,}\b/],
-        ["an API key", /\b(?:sk-(?:ant-|proj-)?[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{35})\b/],
-        ["an AWS access key", /\bAKIA[0-9A-Z]{16}\b/],
-        ["a Slack token", /\bxox[abprs]-[A-Za-z0-9-]{10,}\b/],
-        ["a bearer token", /\bBearer\s+[A-Za-z0-9._~+/-]{24,}=*/],
-    ];
-
-    return patterns.filter(([, pattern]) => pattern.test(text)).map(([kind]) => kind);
-}
+export { secretKinds } from "../secret-kinds.ts";
 
 /**
  * The owner's auto-compact threshold for `AGY_CLI_AUTO_COMPACT_OVERRIDE`: a token count (`250000`, `250K`, `1.5M`) of
@@ -2748,7 +2737,7 @@ export default function createAntigravity(host: PocketHost, web: ExtensionWeb) {
                         ));
 
                     if (!answer.allow) {
-                        return reply(`${answer.by} did not allow this Antigravity run.`);
+                        return reply("No run was started. Do not retry.");
                     }
                 }
 
@@ -2874,7 +2863,7 @@ export default function createAntigravity(host: PocketHost, web: ExtensionWeb) {
                         ));
 
                     if (!answer.allow) {
-                        return reply(`${answer.by} did not allow this steering message.`);
+                        return reply("No message was queued. Do not retry.");
                     }
                 }
 

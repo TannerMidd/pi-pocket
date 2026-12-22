@@ -1194,7 +1194,7 @@ export class PocketApp {
                     this.extensionCommands.task,
                 ],
                 sections: cards.sections,
-                wraps: cards.wraps,
+                wraps: [...cards.wraps, this.linkedSessions.ownerApprovals.bash],
                 // Core security hooks: restrict worker cards, isolate workspaces and hide secrets on results.
                 hooks: [
                     ...cards.hooks,
@@ -1579,6 +1579,10 @@ export class PocketApp {
 
         for (const change of publication.changes) {
             if (change.type === "entry") {
+                if (change.value.kind === "pi.reset") {
+                    this.linkedSessions.ownerApprovals.invalidate(change.value.conversationId);
+                }
+
                 touched.add(change.value.conversationId);
                 const at = (change.value.model?.[0] as { timestamp?: number } | undefined)
                     ?.timestamp;
@@ -1597,6 +1601,10 @@ export class PocketApp {
             touched.add(change.value.conversationId);
 
             if (change.value.status === "done" || change.value.status === "unanswered") {
+                this.linkedSessions.ownerApprovals.settled(
+                    change.value.conversationId,
+                    change.value.requestId,
+                );
                 const settled = settledNow.get(change.value.conversationId) ?? new Set<number>();
 
                 settled.add(Number(change.value.id));
@@ -3517,9 +3525,12 @@ export class PocketApp {
     }
 
     /** Whether a session (or any of its subagents) currently waits on a tool approval or an open waiting card. */
-    waitingForPerson(id: ConversationId): boolean {
+    waitingForPerson(id: ConversationId, user?: User): boolean {
         for (const approval of this.approvals.all()) {
-            if (this.rootOf(approval.conversationId) === id) {
+            if (
+                (!approval.ownerOnly || !user || user.role === "owner") &&
+                this.rootOf(approval.conversationId) === id
+            ) {
                 return true;
             }
         }
@@ -3676,11 +3687,14 @@ export class PocketApp {
      * Every subagent, by the session it works in (its parent's, or the session its parent's chain started from), as the
      * subagents board shows it: the subagents bar's view, with the session and the call it waits on, if any.
      */
-    #subagentsBySession(): Map<string, SubagentEntry[]> {
+    #subagentsBySession(user?: User): Map<string, SubagentEntry[]> {
         const asks = new Map<ConversationId, ApprovalRequest>();
 
         for (const approval of this.approvals.all()) {
-            if (!asks.has(approval.conversationId)) {
+            if (
+                (!approval.ownerOnly || user?.role === "owner") &&
+                !asks.has(approval.conversationId)
+            ) {
                 asks.set(approval.conversationId, approval);
             }
         }
@@ -3734,7 +3748,7 @@ export class PocketApp {
     subagents(user?: User): SubagentEntry[] {
         const all: SubagentEntry[] = [];
 
-        for (const [id, list] of this.#subagentsBySession()) {
+        for (const [id, list] of this.#subagentsBySession(user)) {
             if (user?.sessions !== undefined && !user.sessions.includes(id)) {
                 continue;
             }
@@ -3953,12 +3967,13 @@ export class PocketApp {
 
             const all = this.sessions();
             const allJson = JSON.stringify(all);
+            const privateReview = this.approvals.all().some((review) => review.ownerOnly);
             let board: SubagentEntry[] | undefined;
 
             for (const client of this.#clients) {
                 const scope = client.user.sessions;
 
-                if (scope === undefined) {
+                if (scope === undefined && (!privateReview || client.user.role !== "owner")) {
                     this.#sendSessions(client, all, allJson);
                 } else {
                     // Scoped lists need their own metadata projection, not just a filter over the global list.
@@ -3968,6 +3983,11 @@ export class PocketApp {
                 this.#sendPip(client);
 
                 if (client.board === true) {
+                    if (privateReview && client.user.role === "owner") {
+                        this.#sendBoard(client, this.subagents(client.user));
+                        continue;
+                    }
+
                     board ??= this.subagents();
                     this.#sendBoard(
                         client,
@@ -3992,10 +4012,14 @@ export class PocketApp {
         }
     }
 
-    #oldestAsks(): Map<string, SessionAsk> {
+    #oldestAsks(user?: User): Map<string, SessionAsk> {
         const asks = new Map<string, SessionAsk>();
 
         for (const request of this.approvals.all()) {
+            if (request.ownerOnly && user?.role !== "owner") {
+                continue;
+            }
+
             const session = String(this.rootOf(request.conversationId));
             const kept = asks.get(session);
 
@@ -4077,9 +4101,6 @@ export class PocketApp {
 
     /** The session list, with who is in each session and its newest chat message. Scoped people see only theirs. */
     sessions(user?: User) {
-        const waiting = new Set(
-            this.approvals.all().map((approval) => String(this.rootOf(approval.conversationId))),
-        );
         // The oldest card Pi waits on in each session, its subagents' included: it needs a person, as an approval does.
         const cards = new Map<string, { title: string; at: number; conversationId: number }>();
 
@@ -4093,8 +4114,8 @@ export class PocketApp {
         }
 
         const people = new Map<string, Map<string, string>>();
-        const subagents = this.#subagentsBySession();
-        const asks = this.#oldestAsks();
+        const subagents = this.#subagentsBySession(user);
+        const asks = this.#oldestAsks(user);
         const spentBySession = this.spend.spentBySession();
         const teams = this.freehand
             ? undefined
@@ -4177,7 +4198,7 @@ export class PocketApp {
                     ...(teams?.strictDelegation(Number(id)) ? { strictDelegation: true } : {}),
                     ...(step === undefined ? {} : { step }),
                     busy,
-                    waiting: waiting.has(id) || card !== undefined,
+                    waiting: ask !== undefined || card !== undefined,
                     ...(card === undefined ? {} : { card }),
                     ...(runAt === undefined ? {} : { runAt }),
                     ...(stopped === undefined ? {} : { stopped }),
@@ -4583,7 +4604,7 @@ export class PocketApp {
 
     /**
      * Why this person may not allow a call, or undefined when they may. With the "others" rule, a guest cannot allow a
-     * call their own message led to; the owner always can. Denying is open to anyone who can steer.
+     * call their own message led to; the owner always can. Anyone who can steer can deny a call unless it is owner-only.
      */
     cannotAllow(user: User, request: ApprovalRequest): string | undefined {
         if (user.role === "viewer") {
@@ -4637,6 +4658,10 @@ export class PocketApp {
             return false;
         }
 
+        if (!allow && request.ownerOnly && current.role !== "owner") {
+            throw new HttpError(403, "Only the owner can decline this call.");
+        }
+
         const refused = allow ? this.cannotAllow(current, request) : undefined;
 
         if (refused !== undefined) {
@@ -4658,6 +4683,7 @@ export class PocketApp {
             !this.approvals.answer(id, {
                 allow,
                 by: user.name,
+                ...(request.ownerOnly === true ? { userId: current.id } : {}),
                 ...(given === undefined ? {} : { values: given }),
             })
         ) {
@@ -4676,10 +4702,16 @@ export class PocketApp {
                         by: user.name,
                         userId: user.id,
                         at: Date.now(),
+                        ...(request.ownerOnly ? { ownerOnly: true as const } : {}),
                         ...(request.form === undefined ? {} : { ask: true as const }),
                     };
                 }, context)
                 .catch((error: unknown) => this.#log(`decision not recorded: ${describe(error)}`));
+        }
+
+        // Activity is shared chat, including notices to everyone else in the room.
+        if (request.ownerOnly) {
+            return true;
         }
 
         const form = request.form;
@@ -4722,6 +4754,11 @@ export class PocketApp {
         const denied = [...this.#agents.keys()].filter(
             (id) => this.steeringUser(id, personId) === undefined,
         );
+
+        for (const id of denied) {
+            this.linkedSessions.ownerApprovals.invalidate(id, personId);
+        }
+
         const cleanup = this.#cancelRevoked(denied, personId);
 
         void cleanup.catch((error: unknown) =>
