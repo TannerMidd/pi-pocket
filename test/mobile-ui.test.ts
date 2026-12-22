@@ -838,7 +838,7 @@ test(
         await until(async () => {
             const next = await snapshot();
 
-            return next.berry.text.includes("edition 2") && next.apple.folded;
+            return next.berry.text.includes("edition 2") && next.apple.folded && next.apple.seen;
         }, "swapped editions reloaded");
         state = await snapshot();
         assert.equal(state.summary, "1 of 2 viewed", "totals stay equal across the swap");
