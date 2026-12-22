@@ -20,6 +20,7 @@ import {
     DesignCommentsDoc,
     type ArtifactMeta,
 } from "../src/server/docs.ts";
+import { renderFailure } from "../src/server/extensions/design/render-routes.ts";
 import { cleanTarget } from "../src/server/extensions/design.ts";
 import { createHandler } from "../src/server/http.ts";
 import { landing, publishAll, publishDesign } from "./design-fixtures.ts";
@@ -119,6 +120,7 @@ html[data-theme="dark"] .panel { background: #1c1e26; }
 before(async () => {
     app = await openApp(scriptedModel(), join(root, "data"));
     server = createServer(
+        { maxHeaderSize: 64 * 1024 }, // Let the route enforce the decoded spec limit.
         createHandler({ app, listen: { host: "127.0.0.1", port: 0 }, restart: () => {} }),
     );
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -271,6 +273,103 @@ test("specimen builder sanitizes untrusted markup, enforces strict no-script/no-
     assert.equal(single.scheme, "dark");
     assert.equal(all.sourceDigest, repeat.sourceDigest);
     assert.notEqual(all.sourceDigest, single.sourceDigest);
+});
+
+test("render queries reject duplicate, mixed and conflicting parameters", async () => {
+    const snap = `c/${session}/render/snapshot`;
+    const hit = `c/${session}/render/hit-test`;
+    const spec = new URLSearchParams({ spec: JSON.stringify({ id: "missing" }) }).toString();
+    const component = { slug: "missing", state: "default" };
+
+    for (const query of [
+        `${spec}&${spec}`,
+        `${spec}&id=missing`,
+        "id=missing&id=missing",
+        "id=missing&scale=1&scale=2",
+        "id=missing&point=1,2",
+        "id=missing&x=1&y=2",
+        "id=missing&state=hover",
+        new URLSearchParams({ component: JSON.stringify(component), state: "hover" }).toString(),
+        { component, state: "hover" },
+        { id: "missing", state: "hover" },
+        { id: "missing", point: { x: 1, y: 2 } },
+        { id: "missing", viewport: "desktop", width: 800, height: 600 },
+    ]) {
+        assert.equal((await renderGet("owner", snap, query)).status, 400, JSON.stringify(query));
+    }
+
+    assert.equal((await renderGet("owner", hit, "id=missing&point=1,2&x=3&y=4")).status, 400);
+    assert.equal((await renderGet("owner", snap, "component=missing&state=hover")).status, 404);
+});
+
+test("render spec limit counts decoded UTF-8 bytes, including multibyte characters", async () => {
+    const snap = `c/${session}/render/snapshot`;
+    const json = JSON.stringify({ id: "missing", tweaks: { label: "世界" } });
+    const limit = json + " ".repeat(16_384 - Buffer.byteLength(json));
+    const query = (spec: string) => new URLSearchParams({ spec }).toString();
+
+    assert.equal((await renderGet("owner", snap, query(limit))).status, 404);
+    assert.equal((await renderGet("owner", snap, query(limit + " "))).status, 400);
+});
+
+test("hit-test rejects snapshot flags in both encodings, including disabled or invalid values", async () => {
+    const hit = `c/${session}/render/hit-test`;
+    const point = { x: 1, y: 2 };
+
+    for (const flag of ["fullPage", "check"]) {
+        for (const value of [true, false, null, {}, { enabled: "no" }]) {
+            const spec = { id: "missing", point, [flag]: value };
+            const flat = new URLSearchParams({
+                id: "missing",
+                point: "1,2",
+                [flag]: JSON.stringify(value),
+            });
+
+            assert.equal((await renderGet("owner", hit, spec)).status, 400, JSON.stringify(spec));
+            assert.equal(
+                (await renderGet("owner", hit, flat.toString())).status,
+                400,
+                flat.toString(),
+            );
+        }
+    }
+});
+
+test("snapshot validates flag types and reserves check for artifacts", async () => {
+    const snap = `c/${session}/render/snapshot`;
+
+    for (const query of [
+        { id: "missing", fullPage: "true" },
+        { id: "missing", fullPage: {} },
+        { id: "missing", check: 1 },
+        { id: "missing", check: { enabled: "true" } },
+        { id: "missing", check: { typo: false } },
+        { component: { slug: "missing" }, check: false },
+        { component: { slug: "missing" }, check: { enabled: false } },
+        "component=missing&check=0",
+        'id=missing&check={"enabled":1}',
+        "id=missing&fullPage={}",
+    ]) {
+        assert.equal((await renderGet("owner", snap, query)).status, 400, JSON.stringify(query));
+    }
+
+    assert.equal((await renderGet("owner", snap, "id=missing&check=0&fullPage=1")).status, 404);
+});
+
+test("renderFailure distinguishes a CDP timeout from a stopped browser", () => {
+    const web = {
+        error: (status: number, message: string) => Object.assign(new Error(message), { status }),
+    };
+
+    for (const [message, status] of [
+        ["The browser did not answer Page.captureScreenshot in time.", 504],
+        ["The browser stopped.", 503],
+    ] as const) {
+        const failure = renderFailure(web, new Error(message), "Render failed.");
+
+        assert.equal("status" in failure && failure.status, status);
+        assert.equal(failure.message, message);
+    }
 });
 
 test("request validation, target exclusivity, permissions, and 400/404 status codes", async () => {

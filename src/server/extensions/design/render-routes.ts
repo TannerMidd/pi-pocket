@@ -32,7 +32,19 @@ export const ARTIFACT_ID = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const COMPONENT_STATE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/;
 const STRICT_NUMBER = /^-?\d+(?:\.\d+)?$/;
 const STRICT_INT = /^-?\d+$/;
-const MAX_SPEC_CHARS = 16_384;
+const MAX_QUERY_JSON_BYTES = 16_384;
+const RENDER_FIELDS = [
+    "id",
+    "version",
+    "page",
+    "slide",
+    "tweaks",
+    "component",
+    "viewport",
+    "scale",
+    "mode",
+    "colorScheme",
+];
 
 export const MAX_FRAME_BYTES = 12 * 1024 * 1024;
 const MAX_RENDER_LOGS = 50;
@@ -205,6 +217,10 @@ function parseCheck(web: RenderErrors, value: unknown): boolean {
     }
 
     if (isPlainObject(value)) {
+        if (Object.keys(value).some((key) => key !== "enabled")) {
+            throw web.error(400, "Only enabled is valid in check.");
+        }
+
         if (value.enabled !== undefined && typeof value.enabled !== "boolean") {
             throw web.error(400, "check.enabled must be true or false.");
         }
@@ -228,8 +244,8 @@ function parseQueryBool(web: RenderErrors, name: string, value: string): boolean
 }
 
 function parseQueryJson(web: RenderErrors, name: string, value: string): unknown {
-    if (value.length > MAX_SPEC_CHARS) {
-        throw web.error(400, `${name} exceeds ${MAX_SPEC_CHARS} characters.`);
+    if (Buffer.byteLength(value, "utf8") > MAX_QUERY_JSON_BYTES) {
+        throw web.error(400, `${name} exceeds ${MAX_QUERY_JSON_BYTES} UTF-8 bytes.`);
     }
 
     try {
@@ -244,10 +260,15 @@ function parseQueryPayload(
     query: URLSearchParams,
     allowPoint: boolean,
 ): Record<string, unknown> {
-    if (query.has("spec")) {
-        const extra = [...query.keys()].filter((key) => key !== "spec");
+    const keys = new Set(query.keys());
+    const fields = [...RENDER_FIELDS, ...(allowPoint ? ["point"] : ["fullPage", "check"])];
 
-        if (extra.length > 0) {
+    if (keys.size !== query.size) {
+        throw web.error(400, "Pass each render query parameter only once.");
+    }
+
+    if (query.has("spec")) {
+        if (keys.size !== 1) {
             throw web.error(400, "Pass either spec JSON or individual query parameters, not both.");
         }
 
@@ -257,7 +278,17 @@ function parseQueryPayload(
             throw web.error(400, "spec must be a JSON object.");
         }
 
+        if (Object.keys(parsed).some((key) => !fields.includes(key))) {
+            throw web.error(400, "Unsupported field in render spec.");
+        }
+
         return parsed;
+    }
+
+    const flatFields = [...fields, "state", "width", "height", ...(allowPoint ? ["x", "y"] : [])];
+
+    if ([...keys].some((key) => !flatFields.includes(key))) {
+        throw web.error(400, "Unsupported render query parameter.");
     }
 
     const out: Record<string, unknown> = {};
@@ -276,6 +307,10 @@ function parseQueryPayload(
         const raw = query.get("component")!;
 
         if (raw.startsWith("{")) {
+            if (query.has("state")) {
+                throw web.error(400, "Pass state inside the component object.");
+            }
+
             out.component = parseQueryJson(web, "component", raw);
         } else {
             out.component = {
@@ -347,6 +382,10 @@ function parseQueryPayload(
 
     if (allowPoint) {
         if (query.has("point")) {
+            if (query.has("x") || query.has("y")) {
+                throw web.error(400, "Pass either point or x/y, not both.");
+            }
+
             const raw = query.get("point")!;
 
             if (raw.startsWith("{")) {
@@ -393,14 +432,12 @@ export function parseRenderInput(
     }
 
     if (hasComponent) {
-        const checkEnabled = allowSnapshotOnly ? parseCheck(web, body.check) : false;
-
         if (
             body.version !== undefined ||
             body.page !== undefined ||
             body.slide !== undefined ||
             body.tweaks !== undefined ||
-            checkEnabled
+            body.check !== undefined
         ) {
             throw web.error(
                 400,
@@ -651,11 +688,13 @@ export function renderFailure(web: RenderErrors, error: unknown, fallback: strin
 
     const message = error instanceof Error ? error.message.slice(0, 300) : fallback;
 
-    if (/Install Chromium|PI_POCKET_BROWSER|already waiting/.test(message)) {
+    if (
+        /Install Chromium|PI_POCKET_BROWSER|already waiting|^The browser stopped\.$/.test(message)
+    ) {
         return web.error(503, message);
     }
 
-    if (/Waited too long|render stopped/.test(message)) {
+    if (/Waited too long|render stopped|^The browser did not answer /.test(message)) {
         return web.error(504, message);
     }
 
