@@ -5,6 +5,8 @@ name: Docs
 on:
     pull_request:
         paths:
+            - "README.md"
+            - "site/**"
             - "docs/**"
             - "docs-site/**"
             - "types/**"
