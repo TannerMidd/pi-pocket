@@ -188,6 +188,10 @@ export function transcriptMarkdown(input: ExportInput): string {
                     ? userMarkdown(entry, input.authors[entry.id])
                     : presentedMarkdown(entry, input.authors[entry.id]),
             );
+        } else if (entry.kind === "widgetSend") {
+            sections.push(
+                `**${escapeSummary(entry.byName)}** sent from ${escapeSummary(entry.name)} (v${entry.version}):\n\n${fence(entry.json, "json")}`,
+            );
         } else if (entry.kind === "compaction") {
             sections.push(
                 `<details><summary>Context compacted</summary>\n\n${entry.summary}\n\n</details>`,

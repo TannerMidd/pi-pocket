@@ -236,6 +236,19 @@ export const THING_BRIDGE_SCRIPT = `(() => {
         return value;
     };
 
+    const sameJson = (a, b) => {
+        if (a === b) {
+            return true;
+        }
+
+        if (!a || !b || typeof a !== "object" || typeof b !== "object" || Array.isArray(a) !== Array.isArray(b)) {
+            return false;
+        }
+
+        const keys = Object.keys(a);
+        return keys.length === Object.keys(b).length && keys.every((key) => hasOwn(b, key) && sameJson(a[key], b[key]));
+    };
+
     const diff = (before, after, path, ops) => {
         if (Object.is(before, after)) {
             return;
@@ -265,7 +278,7 @@ export const THING_BRIDGE_SCRIPT = `(() => {
         }
 
         if (Array.isArray(before) && Array.isArray(after)) {
-            if (before.length === after.length && before.every((item, index) => Object.is(item, after[index]))) {
+            if (sameJson(before, after)) {
                 return;
             }
 
@@ -314,20 +327,25 @@ export const THING_BRIDGE_SCRIPT = `(() => {
         }
     };
 
-    const settle = (id, ok, revision, error) => {
+    const settle = ({ id, ok, revision, error, value }) => {
         const index = pending.findIndex((batch) => batch.id === id);
 
         if (index < 0) {
             return;
         }
 
-        const batch = pending[index];
-        pending.splice(index, 1);
-
-        if (ok) {
-            batch.resolve(revision);
+        if (ok === true) {
+            pending.splice(index, 1)[0].resolve(revision);
         } else {
-            batch.reject(new Error(String(error || "The state change was refused")));
+            if (typeof revision === "number" && revision > serverRevision && isObject(value)) {
+                serverValue = clone(value);
+                serverRevision = revision;
+            }
+
+            // Every later draft depends on this one, including changes still on their way to the parent.
+            for (const batch of pending.splice(index)) {
+                batch.reject(new Error(String(error || "The state change was refused")));
+            }
         }
 
         refresh();
@@ -549,7 +567,7 @@ export const THING_BRIDGE_SCRIPT = `(() => {
                 return;
             }
 
-            settle(message.id, message.ok === true, message.revision, message.error);
+            settle(message);
             return;
         }
 
