@@ -782,7 +782,14 @@ export const TurnsDoc = defineDoc<Turns>({
 });
 
 /** `ask`: an extension's question (`host.ask`), answered or declined rather than allowed or denied. Since 0.22.0. */
-export type Decision = { allow: boolean; by: string; userId: string; at: number; ask?: true };
+export type Decision = {
+    allow: boolean;
+    by: string;
+    userId: string;
+    at: number;
+    ask?: true;
+    ownerOnly?: true;
+};
 
 /** Who allowed or denied each tool call Lancet Guard asked about, by tool call id. */
 export const DecisionsDoc = defineDoc<{ calls: Record<string, Decision> }>({

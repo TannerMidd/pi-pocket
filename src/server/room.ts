@@ -904,7 +904,14 @@ export class Room {
             reactions: this.reactions,
             pins: this.pins,
             turns: this.turns,
-            decisions: this.decisions,
+            decisions:
+                client.user.role === "owner"
+                    ? this.decisions
+                    : Object.fromEntries(
+                          Object.entries(this.decisions).filter(
+                              ([, decision]) => !decision.ownerOnly,
+                          ),
+                      ),
             plan: this.#planRev ? { ...this.plan, draft: { rev: this.#planRev } } : this.plan,
             schedules: Object.values(this.schedules)
                 .sort((a, b) => a.next - b.next)

@@ -19,7 +19,7 @@ import type { FauxResponseStep } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import type { ConversationId } from "@earendil-works/pi-durable";
 import type { User } from "../src/server/config.ts";
-import { AuthorsDoc, SubagentsDoc } from "../src/server/docs.ts";
+import { AuthorsDoc, ChatDoc, SubagentsDoc } from "../src/server/docs.ts";
 import type { PushMessage } from "../src/server/push.ts";
 
 /** Asked to, Pi starts a helper subagent, which takes two seconds over its work; anything else is echoed. */
@@ -374,6 +374,7 @@ test("only the owner receives a private review in room events, session lists, pu
         const review = app.approvals.request(
             {
                 id: "private-review",
+                callId: "private-call-id",
                 conversationId: id,
                 taskId: ++calls as never,
                 ownerOnly: true,
@@ -394,18 +395,45 @@ test("only the owner receives a private review in room events, session lists, pu
         assert.equal(JSON.stringify(app.sessions(alex)).includes(subject), false);
         assert.equal(JSON.stringify(app.sessions(owner(app))).includes(subject), true);
         const room = fakeTab(id, alex);
+        const own = fakeTab(id, owner(app));
 
         await app.attach(room.client);
+        await app.attach(own.client);
 
         try {
             assert.deepEqual(room.field("approvals"), []);
-            assert.equal(JSON.stringify(room.events).includes(subject), false);
+            const before = await app.harness.snapshot(ChatDoc, id, context);
+
+            assert.equal(await app.answerApproval("private-review", false, owner(app)), true);
+            await review;
+            assert.deepEqual(await app.harness.snapshot(ChatDoc, id, context), before);
+            await until(
+                () => JSON.stringify(own.field("decisions"))?.includes("private-call-id"),
+                "owner decision",
+            );
+            assert.deepEqual(room.field("decisions"), {});
+            assert.ok(!room.events.some(({ event }) => event === "notice"));
+
+            // A later ordinary decision must still arrive, without the private decision alongside it.
+            const ordinary = ask(id, "echo shared");
+
+            assert.equal(await app.answerApproval(ordinary.request.id, false, owner(app)), true);
+            await ordinary.answered;
+            await until(
+                () => JSON.stringify(room.field("decisions"))?.includes(ordinary.request.callId),
+                "ordinary decision",
+            );
+            assert.deepEqual(Object.keys(room.field("decisions") as object), [
+                ordinary.request.callId,
+            ]);
+            assert.doesNotMatch(
+                JSON.stringify([...room.events, ...tab.events]),
+                /private-review|private-call-id|Allow once/,
+            );
         } finally {
+            app.detach(own.client);
             app.detach(room.client);
         }
-
-        await app.answerApproval("private-review", false, owner(app));
-        await review;
     } finally {
         app.detach(client);
         store.notify = notify;

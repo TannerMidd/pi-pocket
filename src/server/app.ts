@@ -4694,10 +4694,16 @@ export class PocketApp {
                         by: user.name,
                         userId: user.id,
                         at: Date.now(),
+                        ...(request.ownerOnly ? { ownerOnly: true as const } : {}),
                         ...(request.form === undefined ? {} : { ask: true as const }),
                     };
                 }, context)
                 .catch((error: unknown) => this.#log(`decision not recorded: ${describe(error)}`));
+        }
+
+        // Activity is shared chat, including notices to everyone else in the room.
+        if (request.ownerOnly) {
+            return true;
         }
 
         const form = request.form;
