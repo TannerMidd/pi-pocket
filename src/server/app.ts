@@ -3525,9 +3525,12 @@ export class PocketApp {
     }
 
     /** Whether a session (or any of its subagents) currently waits on a tool approval or an open waiting card. */
-    waitingForPerson(id: ConversationId): boolean {
+    waitingForPerson(id: ConversationId, user?: User): boolean {
         for (const approval of this.approvals.all()) {
-            if (this.rootOf(approval.conversationId) === id) {
+            if (
+                (!approval.ownerOnly || !user || user.role === "owner") &&
+                this.rootOf(approval.conversationId) === id
+            ) {
                 return true;
             }
         }
@@ -4098,9 +4101,6 @@ export class PocketApp {
 
     /** The session list, with who is in each session and its newest chat message. Scoped people see only theirs. */
     sessions(user?: User) {
-        const waiting = new Set(
-            this.approvals.all().map((approval) => String(this.rootOf(approval.conversationId))),
-        );
         // The oldest card Pi waits on in each session, its subagents' included: it needs a person, as an approval does.
         const cards = new Map<string, { title: string; at: number; conversationId: number }>();
 
@@ -4198,7 +4198,7 @@ export class PocketApp {
                     ...(teams?.strictDelegation(Number(id)) ? { strictDelegation: true } : {}),
                     ...(step === undefined ? {} : { step }),
                     busy,
-                    waiting: waiting.has(id) || card !== undefined,
+                    waiting: ask !== undefined || card !== undefined,
                     ...(card === undefined ? {} : { card }),
                     ...(runAt === undefined ? {} : { runAt }),
                     ...(stopped === undefined ? {} : { stopped }),

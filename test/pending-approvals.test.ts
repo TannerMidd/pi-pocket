@@ -167,6 +167,63 @@ test("list and created give immutable, redacted snapshots; decisions emit resolv
     }
 });
 
+test("owner-only snapshots and both events require an owner requester and an owner-only source at delivery", async () => {
+    const api = await approvalApi();
+    const target = await source();
+    const privateSource = await source();
+    const shared = await source();
+    const guest = app.config.addUser("Participant", "guest").user;
+    const guestSource = await source(guest);
+    const viewer = app.config.addUser("Reader", "viewer", [String(shared), String(target)]).user;
+    const visibleToGuest = [String(target), String(guestSource)];
+
+    await app.setAccess(owner(app), guest.id, { sessions: visibleToGuest });
+    const seen: string[] = [];
+    const off = [privateSource, shared, guestSource].flatMap((id) => [
+        api.on(id, "created", (value) => seen.push(id + ":created:" + value.id)),
+        api.on(id, "resolved", (value) => seen.push(id + ":" + value.outcome + ":" + value.id)),
+    ]);
+
+    try {
+        const first = ask(target, { ownerOnly: true });
+
+        assert.deepEqual(api.list(shared), []);
+        assert.deepEqual(api.list(guestSource), []);
+        assert.equal(api.list(privateSource)[0]?.id, first.request.id);
+        await tick();
+        await app.answerApproval(first.request.id, true, owner(app));
+        await first.answer;
+        await tick();
+        assert.deepEqual(seen, [
+            privateSource + ":created:" + first.request.id,
+            privateSource + ":allowed:" + first.request.id,
+        ]);
+        seen.length = 0;
+        const second = ask(target, { ownerOnly: true });
+
+        // Change the audience after the event is queued, before its listener runs.
+        app.config.updateUser(guest.id, { sessions: [...visibleToGuest, String(privateSource)] });
+        await tick();
+        assert.deepEqual(api.list(privateSource), []);
+        await app.answerApproval(second.request.id, false, owner(app));
+        await second.answer;
+        await tick();
+        assert.deepEqual(seen, []);
+        const ordinary = ask(target);
+
+        assert.equal(api.list(guestSource)[0]?.id, ordinary.request.id);
+        assert.equal(api.list(shared)[0]?.id, ordinary.request.id);
+        await app.answerApproval(ordinary.request.id, false, owner(app));
+        await ordinary.answer;
+        await tick();
+        assert.equal(seen.length, 6);
+    } finally {
+        off.forEach((dispose) => dispose());
+        app.config.removeUser(guest.id);
+        app.config.removeUser(viewer.id);
+    }
+});
+
 test("form contents, unknown tool names, and answer values are never observed", async () => {
     const api = await approvalApi();
     const id = await source();

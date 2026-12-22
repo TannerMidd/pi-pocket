@@ -21,6 +21,7 @@ import type { ConversationId } from "@earendil-works/pi-durable";
 import type { User } from "../src/server/config.ts";
 import { AuthorsDoc, ChatDoc, SubagentsDoc } from "../src/server/docs.ts";
 import type { PushMessage } from "../src/server/push.ts";
+import { runningNow } from "../src/server/running.ts";
 
 /** Asked to, Pi starts a helper subagent, which takes two seconds over its work; anything else is echoed. */
 const route: FauxResponseStep = (request) => {
@@ -394,6 +395,19 @@ test("only the owner receives a private review in room events, session lists, pu
         );
         assert.equal(JSON.stringify(app.sessions(alex)).includes(subject), false);
         assert.equal(JSON.stringify(app.sessions(owner(app))).includes(subject), true);
+        assert.equal(app.sessions(alex).find((entry) => entry.id === Number(id))?.waiting, false);
+        assert.equal(
+            app.sessions(owner(app)).find((entry) => entry.id === Number(id))?.waiting,
+            true,
+        );
+        assert.equal(
+            (await runningNow(app, alex)).find((entry) => entry.id === Number(id))?.approvals ?? 0,
+            0,
+        );
+        assert.equal(
+            (await runningNow(app, owner(app))).find((entry) => entry.id === Number(id))?.approvals,
+            1,
+        );
         const room = fakeTab(id, alex);
         const own = fakeTab(id, owner(app));
 

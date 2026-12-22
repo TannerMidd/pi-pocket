@@ -27,7 +27,7 @@ export default function createApprovalMonitor(host: Host, web: Web) {
                 defineTool({
                     name: "approval_status",
                     description:
-                        "List visible approval waits and watch for human decisions. Never answers a card.",
+                        "List visible approval waits and watch for changes. Never answers a card.",
                     parameters: obj({}),
                     replay: "safe",
                     execute: async (_args, api) => {
@@ -54,12 +54,9 @@ export default function createApprovalMonitor(host: Host, web: Web) {
                                         source,
                                     );
                                 }),
-                                approvals.on(source, "resolved", (approval) => {
-                                    host.notice(
-                                        "info",
-                                        `Approval wait ended: ${approval.outcome}`,
-                                        source,
-                                    );
+                                approvals.on(source, "resolved", () => {
+                                    // A notice reaches the whole room. Do not forward a person's decision.
+                                    host.notice("info", "Approval wait ended.", source);
                                 }),
                             );
                             watching.add(source);
