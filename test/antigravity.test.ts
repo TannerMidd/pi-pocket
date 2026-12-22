@@ -3,6 +3,7 @@ import {
     type App,
     cleanUp,
     context,
+    fakeTab,
     lastText,
     loadTools,
     newSession,
@@ -32,7 +33,7 @@ import type { FauxResponseStep } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import type { ConversationId } from "@earendil-works/pi-durable";
 import type { User } from "../src/server/config.ts";
-import { BackgroundDoc } from "../src/server/docs.ts";
+import { BackgroundDoc, SubagentsDoc } from "../src/server/docs.ts";
 import {
     agyCommand,
     autoCompactValue,
@@ -60,6 +61,34 @@ const route: FauxResponseStep = async (request) => {
 
     if (role === "toolResult") {
         return fauxAssistantMessage([fauxText(`tool said: ${text}`)]);
+    }
+
+    if (role === "user" && text.endsWith("run delegated review")) {
+        return fauxAssistantMessage(
+            [
+                fauxToolCall("subagent", {
+                    action: "spawn",
+                    name: "reviewer",
+                    message: "request private run",
+                    tools: ["antigravity"],
+                }),
+            ],
+            { stopReason: "toolUse" },
+        );
+    }
+
+    if (role === "user" && text.endsWith("check delegated status")) {
+        return fauxAssistantMessage(
+            [fauxToolCall("subagent", { action: "status", name: "reviewer" })],
+            { stopReason: "toolUse" },
+        );
+    }
+
+    if (role === "user" && text.endsWith("request private run")) {
+        return fauxAssistantMessage(
+            [fauxToolCall("antigravity", { action: "start", task: "private-review-argument" })],
+            { stopReason: "toolUse" },
+        );
     }
 
     const args = /^(?:\[from: [^\]]+\] )?ag (\{.*\})$/s.exec(text)?.[1];
@@ -569,11 +598,76 @@ test(
         };
 
         await asked(false);
-        assert.match(await answers(id), /Owner did not allow this Antigravity run/);
+        assert.match(await answers(id), /No run was started. Do not retry/);
         assert.equal((await runs(id)).length, 0);
         await asked(true);
         assert.match(await answers(id), /Started Antigravity run/);
         await settings({ approve: false });
+    },
+);
+
+test(
+    "a real owner-only Antigravity review stays private in shared subagent status and results",
+    { skip },
+    async () => {
+        const id = await session();
+
+        await loadTools(app, id, "subagent");
+        await settings({ approve: true });
+        const parent = fakeTab(id, guest);
+        const own = fakeTab(id, owner(app));
+
+        await app.attach(parent.client);
+        await app.attach(own.client);
+
+        try {
+            await say(id, "run delegated review");
+            const helper = (await app.harness.snapshot(SubagentsDoc, id, context))!.agents.reviewer!
+                .conversationId;
+            const child = fakeTab(helper, guest);
+
+            await app.attach(child.client);
+
+            try {
+                await until(
+                    () => app.approvals.forConversation(helper).length === 1,
+                    "real Antigravity review",
+                );
+                const [card] = app.approvals.forConversation(helper);
+
+                assert.equal(card!.ownerOnly, true);
+                assert.match(card!.subject, /private-review-argument/);
+                await until(
+                    () =>
+                        JSON.stringify(own.field("subagents")).includes("private-review-argument"),
+                    "owner sees request",
+                );
+                await say(id, "check delegated status");
+                assert.match(await answers(id), /reviewer: working/);
+                assert.doesNotMatch(
+                    await answers(id),
+                    /waiting for a person to allow|waiting on antigravity/,
+                );
+                assert.equal(await app.answerApproval(card!.id, false, owner(app)), true);
+                await until(
+                    () => JSON.stringify(child.events).includes("No run was started"),
+                    "neutral tool result",
+                );
+                await until(() => !app.isBusy(helper) && !app.isBusy(id), "helper done");
+                assert.doesNotMatch(
+                    JSON.stringify([...child.events, ...parent.events]),
+                    /private-review-argument|did not allow|Owner denied|waiting on antigravity|waiting for a person to allow/,
+                );
+                assert.deepEqual(child.field("decisions"), {});
+                assert.equal((await runs(helper)).length, 0);
+            } finally {
+                app.detach(child.client);
+            }
+        } finally {
+            app.detach(parent.client);
+            app.detach(own.client);
+            await settings({ approve: false });
+        }
     },
 );
 

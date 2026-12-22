@@ -68,6 +68,8 @@ import {
     projectLimit,
     projectLive,
     projectStats,
+    sharedEntry,
+    sharedLive,
     turnStart,
 } from "./projection.ts";
 import { describeRepeat } from "./when.ts";
@@ -814,7 +816,9 @@ export class Room {
                 partial = true;
             }
 
-            entries.push(lighter ?? entry);
+            entries.push(
+                client.user.role === "owner" ? (lighter ?? entry) : sharedEntry(lighter ?? entry),
+            );
         });
 
         // That update goes at once, after the rest of what a tab gets as it opens the session (`PocketApp.attach`).
@@ -1223,7 +1227,8 @@ export class Room {
      * update; older code, the whole message each time.
      */
     #liveFor(client: Client, state: LiveState | undefined): ClientLiveUpdate {
-        const live = this.#projectLive(state);
+        const original = this.#projectLive(state);
+        const live = client.user.role === "owner" ? original : sharedLive(original);
         const generation = live.generation;
         const sent = client.liveBlocks;
 
@@ -1379,7 +1384,7 @@ export class Room {
             const projected = this.#entry(view.entries[index]!);
 
             if (projected !== null) {
-                recent.push(projected);
+                recent.push(owner ? projected : sharedEntry(projected));
 
                 if (recent.length === PEEK_ENTRIES) {
                     break;
@@ -1387,6 +1392,7 @@ export class Room {
             }
         }
 
+        const live = this.#projectLive(view.docs["pi.live"] as LiveState | undefined);
         const approvals = this.#app.approvals.all().filter((review) => !review.ownerOnly || owner);
         const waiting = new Set(
             approvals
@@ -1396,10 +1402,7 @@ export class Room {
 
         return {
             conversationId: this.id,
-            lines: peekLines(
-                recent.reverse(),
-                this.#projectLive(view.docs["pi.live"] as LiveState | undefined),
-            ),
+            lines: peekLines(recent.reverse(), owner ? live : sharedLive(live)),
             // The subagents at work here, as the subagents bar lists them: the tile rows get what each does from
             // their own peeks, which the tab asks for while the rows are on its screen.
             agents: Object.entries(this.subagents)

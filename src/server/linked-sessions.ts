@@ -1903,10 +1903,12 @@ export class LinkedSessions implements LinkedSessionsApi {
     /** Only visible sessions connect a family. Names show only when the source's whole audience sees them. */
     async list(source: ConversationId): Promise<LinkedSession[]> {
         const app = this.#app;
-        const peers = this.#family(source, this.#person(source)).filter(
+        const requester = this.#person(source);
+        const audience = app.config.users.filter((user) => app.canSee(user, source));
+        const observer = audience.find((user) => user.role !== "owner") ?? requester;
+        const peers = this.#family(source, requester, observer).filter(
             (each) => each.id !== Number(source),
         );
-        const audience = app.config.users.filter((user) => app.canSee(user, source));
         const addresses = await this.#addresses(
             source,
             peers.map((each) => each.id),
@@ -1926,7 +1928,7 @@ export class LinkedSessions implements LinkedSessionsApi {
                               busy: each.busy,
                               archived: each.archived,
                               ...(each.failed === undefined ? {} : { failed: each.failed }),
-                              ...(await this.#state(source, id, each)),
+                              ...(await this.#state(source, id, each, observer)),
                           }
                         : {}),
                 };
@@ -1939,6 +1941,7 @@ export class LinkedSessions implements LinkedSessionsApi {
         source: ConversationId,
         id: ConversationId,
         each: { busy?: boolean; waiting?: boolean; jobs?: number },
+        observer: User,
     ): Promise<Partial<LinkedSession>> {
         const app = this.#app;
         const stopped = app.runStop(id);
@@ -1975,7 +1978,11 @@ export class LinkedSessions implements LinkedSessionsApi {
             ...(queued === 0 ? {} : { queued }),
             ...((each.jobs ?? 0) === 0 ? {} : { jobs: each.jobs }),
             ...(typeof since === "number" ? { since } : {}),
-            ...(live === null || live === undefined ? {} : { doing: waitingOn(live).what }),
+            ...(live == null ||
+            (observer.role !== "owner" &&
+                app.approvals.forConversation(id).some((review) => review.ownerOnly))
+                ? {}
+                : { doing: waitingOn(live).what }),
             ...(worktree === undefined ? {} : { worktree }),
         };
     }
@@ -1988,7 +1995,7 @@ export class LinkedSessions implements LinkedSessionsApi {
         return this.#family(source, user).some((each) => each.id === target);
     }
 
-    #family(source: ConversationId, user: User) {
+    #family(source: ConversationId, user: User, observer = user) {
         const app = this.#app;
 
         if (typeof app.linkedFamilyIds === "function") {
@@ -2006,7 +2013,7 @@ export class LinkedSessions implements LinkedSessionsApi {
                         busy: app.isBusy(conversationId),
                         archived: meta?.archived === true,
                         failed: app.runFailure(conversationId),
-                        waiting: app.waitingForPerson(conversationId, user) ? true : undefined,
+                        waiting: app.waitingForPerson(conversationId, observer) ? true : undefined,
                         jobs: jobs === 0 ? undefined : jobs,
                         updatedAt: meta?.updatedAt ?? 0,
                     };
@@ -3179,9 +3186,7 @@ export class LinkedSessions implements LinkedSessionsApi {
                     lead,
                     worker,
                     user,
-                    message +
-                        "\nProposed command for team runApproved (the server checks the approval): " +
-                        command,
+                    "Proposed command for team runApproved. Use only a current verified instruction. If none is available, do not act.",
                     false,
                     token,
                     { check },

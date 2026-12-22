@@ -16,7 +16,7 @@ import { AuthorsDoc } from "./docs.ts";
 import { transcriptMarkdown } from "./export.ts";
 import { presentationOptions } from "./entry-presentation.ts";
 import { homePath } from "./paths.ts";
-import { type ClientEntry, projectEntry } from "./projection.ts";
+import { type ClientEntry, projectEntry, sharedEntry } from "./projection.ts";
 
 const context = BACKGROUND_CONTEXT;
 /** How far before the transcript a jump window may start and still join it; the client's history page size. */
@@ -307,7 +307,7 @@ export class Transcripts {
                 ? {}
                 : { model: `${agent.model.provider}/${agent.model.modelId}` }),
             exportedAt: new Date(),
-            entries,
+            entries: user.role === "owner" ? entries : entries.map(sharedEntry),
             authors,
         });
         const slug =

@@ -1,6 +1,7 @@
 import {
     cleanUp,
     context,
+    fakeTab,
     lastText,
     modelTexts,
     newSession,
@@ -22,6 +23,7 @@ import { DecisionsDoc } from "../src/server/docs.ts";
 let now = Date.now();
 const clock = () => now;
 const verified = new Map<string, boolean>();
+const prepared = new Map<string, string>();
 let hold: ReturnType<typeof Promise.withResolvers<void>> | undefined;
 const model = scriptedModel(async (request) => {
     const { text, role } = lastText(request as never);
@@ -35,7 +37,7 @@ const model = scriptedModel(async (request) => {
             : fauxToolCall("team", args);
     const call = (command: string) => tool({ action: "runApproved", command });
     const proposal = /Proposed command for team runApproved .*?: (.+)/.exec(text)?.[1];
-    const send = /SEND (\{.*\})/.exec(text)?.[1];
+    const send = prepared.get(text.split(" ").at(-1)!) ?? /SEND (\{.*\})/.exec(text)?.[1];
 
     if (role === "user" && send) {
         return fauxAssistantMessage([tool(JSON.parse(send))], {
@@ -84,8 +86,8 @@ const model = scriptedModel(async (request) => {
             attempt.length === 1 &&
             request.messages.some(
                 (message) =>
-                    message.role === "user" &&
-                    JSON.stringify(message.content).includes("modify-command"),
+                    message.role === "assistant" &&
+                    JSON.stringify(message.content).includes("unchanged.txt-other"),
             )
         ) {
             return fauxAssistantMessage([call(commandFor("unchanged.txt"))], {
@@ -203,6 +205,97 @@ test("only the owner can allow the lead card; two calls and a replay run the exa
         /already made/,
     );
 });
+
+for (const mode of ["on", "only"]) {
+    test(
+        "shared team sends keep both decisions and review inputs private in Codemode " + mode,
+        async () => {
+            app.setExtensionSettings(owner(app), "codemode", { mode });
+            const { lead, worker, to } = await team();
+            const guest = app.config.addUser("Guest observer " + mode, "guest").user;
+            const own = fakeTab(lead, owner(app));
+            const reader = fakeTab(lead, guest);
+            const workerReader = fakeTab(worker, guest);
+            const via = mode === "only" ? "codemode-only " : "";
+            const file = "private-operation-" + mode + ".txt";
+            const command = commandFor(file);
+            const message = via + "sensitive-purpose";
+            const key = crypto.randomUUID();
+
+            prepared.set(key, JSON.stringify({ action: "send", to, command, message }));
+            await app.attach(own.client);
+            await app.attach(reader.client);
+            await app.attach(workerReader.client);
+
+            try {
+                for (const allow of [false, true]) {
+                    const sent = say(app, lead, via + "review request " + key);
+
+                    await until(
+                        () => app.approvals.forConversation(lead).length > 0,
+                        "real owner card",
+                    );
+                    const [card] = app.approvals.forConversation(lead);
+
+                    await until(
+                        () => JSON.stringify(own.field("approvals")).includes(file),
+                        "the owner sees the proposed command",
+                    );
+                    assert.equal(
+                        (await app.linkedSessions.list(worker)).some((row) => row.waiting),
+                        false,
+                    );
+                    assert.equal(await app.answerApproval(card!.id, allow, owner(app)), true);
+                    await sent;
+                    await until(
+                        () => JSON.stringify(own.field("decisions"))?.includes(card!.callId!),
+                        "owner decision",
+                    );
+
+                    if (allow) {
+                        await workerResult(worker);
+                    }
+
+                    assert.equal(existsSync(join(work, file)), allow);
+                }
+
+                prepared.set(
+                    key,
+                    JSON.stringify({ action: "send", to, message: "ordinary follow-up" }),
+                );
+                await say(app, lead, via + "normal request " + key);
+                await until(
+                    () => JSON.stringify(workerReader.events).includes("ordinary follow-up"),
+                    "ordinary delivery",
+                );
+                const views = JSON.stringify([...reader.events, ...workerReader.events]);
+
+                assert.doesNotMatch(
+                    views,
+                    /sensitive-purpose|private-operation-|Sent the approved command|command was not allowed|Allow one bash call/,
+                );
+                assert.deepEqual(reader.field("decisions"), {});
+                const history = (await app.transcripts.exportMarkdown(lead, guest)).markdown;
+
+                assert.doesNotMatch(
+                    history,
+                    /sensitive-purpose|private-operation-|Sent the approved command|command was not allowed/,
+                );
+                assert.equal(history.match(/Review complete/g)?.length, 2, history);
+                assert.doesNotMatch(
+                    (await app.transcripts.exportMarkdown(worker, guest)).markdown,
+                    /sensitive-purpose|private-operation-/,
+                );
+            } finally {
+                prepared.delete(key);
+                app.detach(reader.client);
+                app.detach(own.client);
+                app.detach(workerReader.client);
+                app.setExtensionSettings(owner(app), "codemode", { mode: "on" });
+            }
+        },
+    );
+}
 
 test("denial sends nothing; an ordinary message with a forged approval cannot run the command", async () => {
     const { lead, worker, to, command, answer } = await request("forgery.txt");
@@ -360,8 +453,8 @@ for (const change of ["sibling", "worker-reset", "move-before-run"]) {
                 assert.match(await workerResult(other), /No current owner approval/);
                 assert.ok(!existsSync(join(work, file)));
                 assert.equal(
-                    await app.linkedSessions.ownerApprovals.available(worker, context),
-                    true,
+                    (await app.linkedSessions.ownerApprovals.available(worker, context))?.command,
+                    command,
                 );
             } else if (change === "worker-reset") {
                 await app.commands.reset(worker, owner(app), "new work");
@@ -408,6 +501,7 @@ async function guardWait(file: string) {
     const [card] = app.approvals.forConversation(worker);
 
     assert.equal(card!.tool, "bash");
+    assert.equal(card!.ownerOnly, true);
     assert.equal(card!.subject, commandFor(file));
     app.guard.judge = judge;
 
@@ -467,7 +561,8 @@ for (const cause of ["deny", "expire", "reset", "plan", "revocation", "move-duri
         assert.equal(await app.answerApproval(card.id, cause !== "deny", owner(app)), true);
         const result = await workerResult(worker);
 
-        assert.match(result, cause === "deny" ? /denied|blocked/ : /No current owner approval/);
+        assert.match(result, /The command failed or was blocked/);
+        assert.doesNotMatch(result, /Owner denied|guard test/);
         assert.ok(!existsSync(join(work, file)));
         assert.ok(!existsSync(join(moved, file)));
     });

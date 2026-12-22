@@ -310,6 +310,50 @@ export type ClientLive = {
     }[];
 };
 
+// Tool arguments can precede a review, including in streamed partial calls. A script can construct
+// an owner request dynamically, so it is not safe to decide which scripts to publish by parsing JS.
+function sharedBlocks(blocks: ClientBlock[], streaming: boolean): ClientBlock[] {
+    return blocks.map((block) => {
+        if (block.type !== "toolCall") {
+            return block;
+        }
+
+        const { name, args } = block;
+
+        if (
+            name === "codemode" ||
+            (name === "team" &&
+                (streaming || args.command !== undefined || args.action === "runApproved")) ||
+            (name === "antigravity" &&
+                (streaming || args.action === "start" || args.action === "steer"))
+        ) {
+            return { type: "toolCall", name, id: block.id, args: {} };
+        }
+
+        return block;
+    });
+}
+
+export function sharedEntry(entry: ClientEntry): ClientEntry {
+    return entry.kind === "assistant"
+        ? { ...entry, blocks: sharedBlocks(entry.blocks, false) }
+        : entry;
+}
+
+export function sharedLive(live: ClientLive): ClientLive {
+    const generation = live.generation;
+
+    return generation?.message === undefined
+        ? live
+        : {
+              ...live,
+              generation: {
+                  ...generation,
+                  message: { blocks: sharedBlocks(generation.message.blocks, true) },
+              },
+          };
+}
+
 const ARG_LIMIT = 1500;
 const OUTPUT_LIMIT = 8000;
 const LIVE_OUTPUT_LIMIT = 4000;

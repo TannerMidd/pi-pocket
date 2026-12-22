@@ -231,19 +231,24 @@ export class LinkedApprovals {
     }
 
     /** Only the current request gets this indication; never store it in a prompt or a message. */
-    async available(worker: ConversationId, context: Context): Promise<boolean> {
+    async available(
+        worker: ConversationId,
+        context: Context,
+    ): Promise<Pick<Review, "command" | "purpose"> | undefined> {
         const review = this.#reviews.get(worker);
 
         if (!review || review.approvedAt === undefined || review.running !== undefined) {
-            return false;
+            return undefined;
         }
 
         try {
             await this.#app.harness.commit((tx) => this.#check(tx, review, "run"), context);
 
-            return this.#reviews.get(worker) === review;
+            return this.#reviews.get(worker) === review && review.running === undefined
+                ? { command: review.command, purpose: review.purpose }
+                : undefined;
         } catch {
-            return false;
+            return undefined;
         }
     }
 

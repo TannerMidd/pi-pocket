@@ -2737,7 +2737,7 @@ export default function createAntigravity(host: PocketHost, web: ExtensionWeb) {
                         ));
 
                     if (!answer.allow) {
-                        return reply(`${answer.by} did not allow this Antigravity run.`);
+                        return reply("No run was started. Do not retry.");
                     }
                 }
 
@@ -2863,7 +2863,7 @@ export default function createAntigravity(host: PocketHost, web: ExtensionWeb) {
                         ));
 
                     if (!answer.allow) {
-                        return reply(`${answer.by} did not allow this steering message.`);
+                        return reply("No message was queued. Do not retry.");
                     }
                 }
 
