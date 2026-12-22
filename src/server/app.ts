@@ -4665,7 +4665,7 @@ export class PocketApp {
         if (
             !this.approvals.answer(id, {
                 allow,
-                by: current.name,
+                by: user.name,
                 ...(request.ownerOnly === true ? { userId: current.id } : {}),
                 ...(given === undefined ? {} : { values: given }),
             })
