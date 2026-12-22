@@ -22,7 +22,7 @@ import {
     viewSynced,
 } from "./store.js";
 import { motionLevel, prefs } from "./theme.js";
-import { itemsOf, rowsBefore, says, STOPPED } from "./turns.js";
+import { itemsOf, loadedSkills, rowsBefore, says, STOPPED } from "./turns.js";
 import { Boot, html, Icon, shortPath, Spinner, usePresence } from "./ui.js";
 import { agentsKey, COARSE, Memo, settle } from "./transcript-shared.js";
 import { ApprovalCard, pendingLabel } from "./transcript-approvals.js";
@@ -415,8 +415,14 @@ function Items({ items, results, slots, approvals, busy, past = false, conversat
         }
     });
 
+    const seenSkills = new Set();
+
     return items.flatMap((item, index) => {
         if (item.type === "row") {
+            if (item.entry.kind === "user") {
+                seenSkills.clear();
+            }
+
             return html`<${Memo} key=${item.key} deps=${rowDeps(item.entry)}>
                 <${EntryView} entry=${item.entry} />
             <//>`;
@@ -474,7 +480,17 @@ function Items({ items, results, slots, approvals, busy, past = false, conversat
         // When what came before it was stored: a group still streaming began about then, also before a reload.
         const before = items[index - 1];
         const after = before?.entry?.at ?? before?.step?.entry?.at;
+        const skills = [];
+
+        for (const name of loadedSkills([...item.before, ...item.steps], results, slots)) {
+            if (!seenSkills.has(name)) {
+                seenSkills.add(name);
+                skills.push(name);
+            }
+        }
+
         const deps = [
+            skills.join(),
             item.steps.length,
             item.before.length,
             item.before[0]?.block,
@@ -510,6 +526,7 @@ function Items({ items, results, slots, approvals, busy, past = false, conversat
         const group = html`<${Memo} key=${item.key} deps=${deps}>
             <${ActivityGroup}
                 item=${item}
+                skills=${skills}
                 live=${live}
                 newest=${newest}
                 after=${after}

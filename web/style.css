@@ -3662,6 +3662,18 @@ button.pop-menu-row.on[data-touch-press] {
     border-bottom: 1px solid var(--hair);
 }
 
+.activity-skills {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.3rem;
+    padding: 0.3rem calc(12px * var(--space-x));
+}
+
+.activity-skills bdi {
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
 @media (hover: hover) {
     .activity-head:hover:where(:not([data-touch-hover])) {
         color: var(--text);

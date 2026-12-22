@@ -21,7 +21,13 @@ type Item = {
     step?: Step;
 };
 type Items = Item[] & { state: unknown };
+type SkillResult = { isError?: boolean; details?: { calls: object[] } };
 type Turns = {
+    loadedSkills: (
+        steps: { block: Block }[],
+        results: Map<string, SkillResult>,
+        slots: Map<string, SkillResult>,
+    ) => Set<string>;
     itemsOf: (
         rows: Entry[],
         partial: Entry | null,
@@ -55,6 +61,43 @@ const shape = (items: Items) =>
     );
 /** The tool of that name before 0.28: its calls are still in old sessions. */
 const INLINE = "artifact_inline";
+
+test("only successful skill reads count, including completed calls in a live script", () => {
+    const path = (name: string) => `/home/pi/.agents/skills/${name}/SKILL.md`;
+    const steps = [
+        call("direct", "read", { path: path("visual-explainer") }),
+        call("failed", "read", { path: path("failed") }),
+        call("pending", "read", { path: path("pending") }),
+        call("not-skill", "read", { path: "/docs/random/SKILL.md" }),
+        call("script", "codemode"),
+    ].map((block) => ({ block }));
+    const results = new Map([
+        ["direct", {}],
+        ["failed", { isError: true }],
+        ["not-skill", {}],
+    ]);
+    const slots = new Map([
+        [
+            "script",
+            {
+                details: {
+                    calls: [
+                        { name: "read", path: path("visual-explainer"), status: "ok" },
+                        { name: "read", path: path("artifact-design"), status: "ok" },
+                        { name: "read", path: path("cancelled"), status: "cancelled" },
+                        { name: "read", path: path("running"), status: "running" },
+                        { name: "write", path: path("not-a-read"), status: "ok" },
+                    ],
+                },
+            },
+        ],
+    ]);
+
+    assert.deepEqual(
+        [...turns.loadedSkills(steps, results, slots)],
+        ["visual-explainer", "artifact-design"],
+    );
+});
 
 test("Pi's calls across answers fold into one group, and words end it", () => {
     const rows = [

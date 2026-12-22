@@ -345,6 +345,53 @@ export const isInlineCall = (block) =>
     (block.name === "artifact" && block.args?.inline === true) ||
     (block.name === "ui" && showsCard(block));
 
+// A conventional skill path, not a mention of a skill in the model's words or script.
+const SKILL_FILE = /(?:^|[/\\])skills[/\\]([a-z0-9]+(?:-[a-z0-9]+)*)[/\\]SKILL\.md$/;
+
+/** Skill files Pi successfully read in these steps, including reads inside a script. */
+export function loadedSkills(steps, results, slots) {
+    const names = new Set();
+
+    const add = (path) => {
+        const name = typeof path === "string" && SKILL_FILE.exec(path)?.[1];
+
+        if (name) {
+            names.add(name);
+        }
+    };
+
+    for (const { block } of steps) {
+        if (block.type !== "toolCall") {
+            continue;
+        }
+
+        const result = results.get(block.id);
+
+        if (
+            block.name === "read" &&
+            result &&
+            !result.isError &&
+            !STOPPED.test(result.text ?? "")
+        ) {
+            add(block.args?.path);
+        }
+
+        if (block.name === "codemode") {
+            const calls = result?.details?.calls ?? slots.get(block.id)?.details?.calls;
+
+            if (Array.isArray(calls)) {
+                for (const call of calls) {
+                    if (call?.name === "read" && call.status === "ok") {
+                        add(call.path);
+                    }
+                }
+            }
+        }
+    }
+
+    return names;
+}
+
 /** Words worth showing: a model can send an empty or blank text block between its calls. */
 export const says = (block) => block.type === "text" && block.text.trim() !== "";
 
