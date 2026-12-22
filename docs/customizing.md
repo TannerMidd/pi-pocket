@@ -36,9 +36,7 @@ Since 0.28.0, agents write to each other in the language of the person they work
 
 ## Skills: procedures that Pi follows on request
 
-A skill is a folder with a `SKILL.md`: a name and a description at the top, and the steps below. Its name and description go into the system prompt. Pi reads the rest when a task matches it, or when a person sends `/skill:name` in a message.
-
-Type `/` and part of a skill name anywhere in the message box. You can use several in one request: `Review this with /skill:check-sources and /skill:check-tone`. References in Markdown code or blockquotes stay literal.
+A skill is a folder with a `SKILL.md` that gives its name, description, and instructions. Pi sees the name and description in its system prompt and reads the instructions when the task matches or you name the skill. Type `/` and part of a skill name anywhere in the message box, and use as many skills as you need: `Review this with /skill:check-sources and /skill:check-tone`. References in Markdown code or blockquotes stay literal.
 
 Put a skill in one of these folders:
 
