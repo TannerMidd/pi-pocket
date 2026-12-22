@@ -1,6 +1,6 @@
 /**
- * Tool search keeps tools that few conversations use out of every request until Pi asks for them.
- * Off by default.
+ * Tool search keeps tools that few conversations use out of every request until Pi asks for them; it is off by
+ * default.
  */
 import type { Context } from "@earendil-works/chord/context";
 import { num, obj, opt, str } from "@earendil-works/pi-schema";

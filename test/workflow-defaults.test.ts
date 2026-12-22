@@ -172,6 +172,43 @@ test("an existing profile that explicitly enabled tool search keeps it on, with 
     }
 });
 
+test("an existing profile that explicitly disabled tool search keeps it off", async () => {
+    const data = join(root, "tool-search-legacy-off");
+    const token = "isolated-tool-search-off-token";
+    const saved = JSON.stringify({
+        version: 1,
+        ownerToken: token,
+        users: [
+            {
+                id: "legacy-owner",
+                name: "Owner",
+                role: "owner",
+                tokenHash: createHash("sha256").update(token).digest("hex"),
+                createdAt: 1,
+            },
+        ],
+        disabledExtensions: ["tool-search.ts"],
+    });
+
+    mkdirSync(data);
+    writeFileSync(join(data, "config.json"), saved);
+    const app = await openApp(scriptedModel(), data);
+
+    try {
+        assert.equal(app.config.extensionChoice("tool-search.ts"), false);
+        checkModules(app, ["tool-search.ts"], false);
+        checkModules(app, alreadyOn, true);
+        checkModules(
+            app,
+            ["guard.ts", "anthropic-subscription.ts", "session-tags.ts", "ask-someone.ts"],
+            false,
+        );
+        assert.equal(readFileSync(join(data, "config.json"), "utf8"), saved, "no migration write");
+    } finally {
+        await app.close();
+    }
+});
+
 test("upgrades keep legacy implicit off, explicit on, explicit off, and mixed choices", async () => {
     const choices = [
         {},
