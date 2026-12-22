@@ -609,17 +609,41 @@ function parseHighlights(web: RenderErrors, raw: unknown): OverlayPinSpec[] {
     });
 }
 
+function parseTextRef(web: RenderErrors, command: string, body: Readonly<Record<string, unknown>>) {
+    const field = (name: "selector" | "pid", max: number) => {
+        const value = body[name];
+
+        if (value === undefined) {
+            return undefined;
+        }
+
+        if (typeof value !== "string" || value.trim() === "" || value.length > max) {
+            throw web.error(400, command + "." + name + " must be 1 to " + max + " characters.");
+        }
+
+        return value.trim();
+    };
+
+    return { selector: field("selector", 500), pid: field("pid", 100) };
+}
+
 function validateFollowUp(
     web: RenderErrors,
     textValue: unknown,
     selectionValue: unknown,
 ): { text: string; selection?: JsonValue } {
-    if (typeof textValue !== "string" || textValue.trim() === "") {
+    if (typeof textValue !== "string") {
         throw web.error(400, "A follow-up needs non-empty text.");
     }
 
     if (textValue.length > MAX_FOLLOW_UP_TEXT) {
         throw web.error(400, `A follow-up's text is up to ${MAX_FOLLOW_UP_TEXT} characters.`);
+    }
+
+    const text = textValue.replace(/[\p{Bidi_Control}\u2028\u2029]|[^\P{Cc}\n\t]/gu, "").trim();
+
+    if (text === "") {
+        throw web.error(400, "A follow-up needs non-empty text.");
     }
 
     let selection: JsonValue | undefined;
@@ -644,7 +668,7 @@ function validateFollowUp(
     }
 
     return {
-        text: textValue.replace(/[\p{Bidi_Control}\u2028\u2029]|[^\P{Cc}\n\t]/gu, "").trim(),
+        text,
         ...(selection === undefined ? {} : { selection }),
     };
 }
@@ -2193,30 +2217,9 @@ export class RenderSession {
             );
         }
 
-        let selector: string | undefined;
-        let pid: string | undefined;
+        const { selector, pid } = parseTextRef(this.#web, "goto", body);
         let scroll: { x: number; y: number } | undefined;
         let nextPage: string | null | undefined;
-
-        if (hasSelector) {
-            if (
-                typeof body.selector !== "string" ||
-                body.selector.trim() === "" ||
-                body.selector.length > 500
-            ) {
-                throw this.#web.error(400, "goto.selector must be 1 to 500 characters.");
-            }
-
-            selector = body.selector.trim();
-        }
-
-        if (hasPid) {
-            if (typeof body.pid !== "string" || body.pid.trim() === "" || body.pid.length > 100) {
-                throw this.#web.error(400, "goto.pid must be 1 to 100 characters.");
-            }
-
-            pid = body.pid.trim();
-        }
 
         if (hasScroll) {
             if (
@@ -2367,8 +2370,13 @@ export class RenderSession {
     async #cmdHighlight(body: Readonly<Record<string, unknown>>): Promise<Record<string, unknown>> {
         const pins = parseHighlights(this.#web, body.targets);
 
-        this.#pins = pins;
-        const overlay = await syncSessionOverlay(this.#handle.page, this.#overlayState());
+        const overlay = await syncSessionOverlay(this.#handle.page, {
+            ...this.#overlayState(),
+            pins,
+        });
+
+        // Reveal is a one-time scroll, not a property of subsequent overlay refreshes.
+        this.#pins = pins.map((pin) => ({ ...pin, reveal: false }));
 
         await this.#handle.page.settle();
         this.#scroll = overlay.scroll;
@@ -2530,16 +2538,10 @@ export class RenderSession {
             };
         }
 
+        const { selector, pid } = parseTextRef(this.#web, "edit-text", body);
+
         // Mode B: revert one or all plain-text preview overrides.
         if (body.revert === true) {
-            const selector =
-                typeof body.selector === "string" && body.selector.trim() !== ""
-                    ? body.selector.trim()
-                    : undefined;
-            const pid =
-                typeof body.pid === "string" && body.pid.trim() !== ""
-                    ? body.pid.trim()
-                    : undefined;
             const keysToRevert: string[] = [];
 
             if (selector !== undefined || pid !== undefined) {
@@ -2606,24 +2608,9 @@ export class RenderSession {
             };
         }
 
-        // Mode C: apply plain-text override preview (`{ selector?, pid?, text }`).
-        const selector =
-            typeof body.selector === "string" && body.selector.trim() !== ""
-                ? body.selector.trim()
-                : undefined;
-        const pid =
-            typeof body.pid === "string" && body.pid.trim() !== "" ? body.pid.trim() : undefined;
-
+        // Mode C: apply a plain-text preview override.
         if (selector === undefined && pid === undefined) {
             throw this.#web.error(400, "edit-text requires selector or pid.");
-        }
-
-        if (selector !== undefined && selector.length > 500) {
-            throw this.#web.error(400, "edit-text.selector exceeds 500 characters.");
-        }
-
-        if (pid !== undefined && pid.length > 100) {
-            throw this.#web.error(400, "edit-text.pid exceeds 100 characters.");
         }
 
         if (typeof body.text !== "string") {
@@ -3223,14 +3210,14 @@ export class RenderSession {
                 return;
             }
 
-            if (now - this.#lastFollowUpAt < this.#options.followUpCooldownMs) {
-                await reply({ ok: false, error: "Too soon" });
-
-                return;
-            }
-
             try {
                 const validated = validateFollowUp(this.#web, data.text, data.selection);
+
+                if (now - this.#lastFollowUpAt < this.#options.followUpCooldownMs) {
+                    await reply({ ok: false, error: "Too soon" });
+
+                    return;
+                }
 
                 this.#lastFollowUpAt = now;
                 this.#emitControl("follow-up", {

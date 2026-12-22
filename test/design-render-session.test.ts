@@ -65,7 +65,7 @@ input { width: 240px; height: 36px; padding: 6px 10px; font: 14px system-ui, san
 .footer-card { padding: 24px; background: #1e293b; color: #f8fafc; border-radius: 8px; }
 </style></head><body>
 <main class="top" data-pid="app-main">
-    <h1 data-pid="app-title">Interactive Headline</h1>
+    <h1 data-pid="app-title">Interactive${" ".repeat(2200)}Headline</h1>
     <p data-pid="app-copy">Original subtitle copy</p>
     <div id="clicks" data-pid="click-count">Clicks: 0</div>
     <button id="inc-btn" class="btn" data-pid="inc-btn">Increment</button>
@@ -114,6 +114,7 @@ button { display: block; width: 200px; height: 42px; margin: 10px 0; border: 0; 
 <div id="reply" data-pid="bridge-reply">Idle</div>
 <button id="save-btn" data-pid="bridge-save">Save Count</button>
 <button id="ask-btn" data-pid="bridge-ask">Ask Pi</button>
+<button id="empty-btn" data-pid="bridge-empty">Send controls</button>
 <script>
 let count = 0;
 const statusEl = document.getElementById("status");
@@ -140,6 +141,9 @@ document.getElementById("save-btn").addEventListener("click", () => {
     count += 1;
     statusEl.textContent = "Count: " + count;
     parent.postMessage({ type: "pocket-state-set", requestId: "save-1", schema: "v1", state: { count } }, "*");
+});
+document.getElementById("empty-btn").addEventListener("click", () => {
+    parent.postMessage({ type: "pocket-follow-up", text: String.fromCharCode(0, 1, 0x202e) }, "*");
 });
 document.getElementById("ask-btn").addEventListener("click", () => {
     parent.postMessage({ type: "pocket-follow-up", text: "Explain count " + count, selection: { count } }, "*");
@@ -638,7 +642,33 @@ test(
         assert.equal(editedEvt.data!.before, "Interactive Headline");
         assert.equal(editedEvt.data!.after, "<b>Updated Plain Headline</b>");
 
-        // Revert the text edit preview.
+        // A malformed target is not an instruction to revert every override.
+        for (const target of [
+            { selector: null },
+            { selector: "  " },
+            { selector: 7 },
+            { selector: "x".repeat(501) },
+            { pid: null },
+            { pid: "" },
+            { pid: false },
+            { pid: "x".repeat(101) },
+            { selector: titleEl.selector, pid: null },
+        ]) {
+            const invalid = await call("owner", `${sessionsPath}/${sid}/commands`, {
+                type: "edit-text",
+                revert: true,
+                ...target,
+            });
+
+            assert.equal(invalid.status, 400);
+        }
+
+        const unchanged = await call("owner", `${sessionsPath}/${sid}/frame`);
+
+        assert.equal(unchanged.data!.state.textOverrideCount, 1);
+        assert.equal(unchanged.data!.revision, editRes.data!.revision);
+
+        // Revert the text edit preview, including the suffix beyond 2,000 raw characters.
         const revertRes = await call("owner", `${sessionsPath}/${sid}/commands`, {
             type: "edit-text",
             revert: true,
@@ -697,6 +727,18 @@ test(
         assert.equal(hlRes.data!.result.matched, 1);
         await sse.waitFor((e) => e.event === "highlight");
 
+        const reveal = await call("owner", `${sessionsPath}/${sid}/commands`, {
+            type: "highlight",
+            targets: [{ pid: "bottom-heading", reveal: true }],
+        });
+
+        assert.ok(reveal.data!.scroll.y > 100);
+        const back = await call("owner", `${sessionsPath}/${sid}/commands`, {
+            type: "goto",
+            scroll: { x: 0, y: 0 },
+        });
+
+        assert.equal(back.data!.scroll.y, 0);
         const hlClear = await call("owner", `${sessionsPath}/${sid}/commands`, {
             type: "highlight",
             targets: [],
@@ -1019,6 +1061,12 @@ test(
                 400,
             );
 
+            const empty = await call("owner", `${sessionsPath}/${sid1}/bridge`, {
+                op: "follow-up",
+                text: "\u0000\u0001\u202e",
+            });
+
+            assert.equal(empty.status, 400);
             const fu = await call("owner", `${sessionsPath}/${sid1}/bridge`, {
                 op: "follow-up",
                 text: "Check metric",
@@ -1089,7 +1137,22 @@ test(
                 "unsolicited page follow-up without trusted tap must be blocked",
             );
 
-            // Click Ask Pi button via trusted CDP input -> page calls parent.postMessage(pocket-follow-up) -> emits SSE follow-up!
+            const bad = run2.data!.geometry.find((g: any) => g.pid === "bridge-empty");
+            const controls = await call("owner", `${sessionsPath}/${sid2}/commands`, {
+                type: "input",
+                event: { kind: "click", x: bad.rect.x + 5, y: bad.rect.y + 5 },
+            });
+
+            assert.equal(controls.status, 200);
+            const rejected = await call("owner", `${sessionsPath}/${sid2}/frame`);
+
+            assert.match(
+                rejected.data!.textBlocks.find((block: any) => block.pid === "bridge-reply").text,
+                /non-empty text/,
+            );
+            assert.ok(!sse2.events.some((e) => e.event === "follow-up"));
+
+            // A valid gesture must still work immediately, without a cooldown from the empty one.
             const clickAsk = await call("owner", `${sessionsPath}/${sid2}/commands`, {
                 type: "input",
                 events: [

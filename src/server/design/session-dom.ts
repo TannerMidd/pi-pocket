@@ -10,8 +10,10 @@ import {
     cleanPoint,
     type DesignTarget,
     type DesignTextBlock,
+    PROBE_LIMITS,
     sanitizeTarget,
     sanitizeTextBlock,
+    TEXT_BLOCK_WALKER,
 } from "./probe.ts";
 import type { DesignPage } from "./render.ts";
 
@@ -71,7 +73,7 @@ export interface RevertTextDomResult {
 
 /**
  * Shared DOM helpers embedded inside isolated-world scripts: selector resolution, target extraction, and
- * text-block eligibility matching `src/server/design/probe.ts` and `src/server/http/artifact-inspect.ts`.
+ * text-block eligibility matching `src/server/design/probe.ts`.
  */
 const DOM_HELPERS_SOURCE = String.raw`
     const doc = document;
@@ -279,6 +281,10 @@ const DOM_HELPERS_SOURCE = String.raw`
             return false;
         }
 
+        if (el.textContent.length > ${PROBE_LIMITS.originalTextChars}) {
+            return false;
+        }
+
         if (allowEmpty) {
             return true;
         }
@@ -291,51 +297,7 @@ const DOM_HELPERS_SOURCE = String.raw`
         return own && words !== "" && words.length <= 2000;
     };
 
-    const collectTextBlocks = (limit) => {
-        const found = [];
-
-        const walk = (el) => {
-            if (found.length >= limit || NOT_TEXT.has(el.localName) || el.isContentEditable) {
-                return;
-            }
-
-            const style = win.getComputedStyle(el);
-
-            if (style.display === "none" || style.visibility === "hidden" || style.visibility === "collapse") {
-                return;
-            }
-
-            if (el.getClientRects().length === 0) {
-                return;
-            }
-
-            const own = [...el.childNodes].some(
-                (node) => node.nodeType === 3 && (node.nodeValue ?? "").trim() !== "",
-            );
-
-            if (own && [...el.querySelectorAll("*")].every((child) => INLINE.has(child.localName))) {
-                const words = squash(el.textContent);
-
-                if (words !== "" && words.length <= 2000) {
-                    found.push(el);
-                }
-
-                return;
-            }
-
-            for (const child of el.children) {
-                walk(child);
-            }
-        };
-
-        if (doc.body) {
-            for (const child of doc.body.children) {
-                walk(child);
-            }
-        }
-
-        return found;
-    };
+${TEXT_BLOCK_WALKER}
 
     const currentScroll = () => ({ x: round1(win.scrollX), y: round1(win.scrollY) });
 `;
@@ -373,7 +335,7 @@ ${DOM_HELPERS_SOURCE}
 
     const hoverEl = input.hover ? findElement(input.hover) : null;
     const pickedEl = input.picked ? findElement(input.picked) : null;
-    const editBlocks = input.editHints === true ? collectTextBlocks(300) : [];
+    const editBlocks = input.editHints === true ? collectTextBlocks(${PROBE_LIMITS.textBlocks}).elements : [];
     const pinResolved = [];
 
     for (let index = 0; index < pinSpecs.length; index += 1) {
@@ -1112,7 +1074,7 @@ export async function applyTextEditInPage(
         textBlock: sanitizeTextBlock(raw.textBlock),
         before: typeof raw.before === "string" ? raw.before.slice(0, 2000) : "",
         after: typeof raw.after === "string" ? raw.after.slice(0, 2000) : "",
-        originalText: typeof raw.originalText === "string" ? raw.originalText.slice(0, 2000) : "",
+        originalText: typeof raw.originalText === "string" ? raw.originalText : "",
         scroll: cleanPoint(raw.scroll),
     };
 }
