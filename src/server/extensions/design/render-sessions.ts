@@ -80,6 +80,7 @@ export interface RenderSessionOptions {
     tombstoneTtlMs?: number;
     sseHeartbeatMs?: number;
     maxSseControlQueue?: number;
+    maxSubscribers?: number;
     maxReplayEvents?: number;
     followUpCooldownMs?: number;
     followUpGestureWindowMs?: number;
@@ -174,6 +175,7 @@ type InputEventSpec =
     | { kind: "insertText"; text: string };
 
 interface QueuedCommand {
+    stop: boolean;
     run: () => Promise<unknown>;
     resolve: (value: unknown) => void;
     reject: (error: unknown) => void;
@@ -188,6 +190,7 @@ interface SseSubscriber {
     closed: boolean;
     wake: (() => void) | null;
     cleanup: () => void;
+    finish: (event: SessionEvent) => void;
 }
 
 interface ActiveRequestPersistence {
@@ -231,6 +234,7 @@ const DEFAULT_OPTIONS: ResolvedSessionOptions = {
     tombstoneTtlMs: 600_000,
     sseHeartbeatMs: 15_000,
     maxSseControlQueue: 256,
+    maxSubscribers: 4,
     maxReplayEvents: 128,
     followUpCooldownMs: 2_000,
     followUpGestureWindowMs: 5_000,
@@ -606,17 +610,41 @@ function parseHighlights(web: RenderErrors, raw: unknown): OverlayPinSpec[] {
     });
 }
 
+function parseTextRef(web: RenderErrors, command: string, body: Readonly<Record<string, unknown>>) {
+    const field = (name: "selector" | "pid", max: number) => {
+        const value = body[name];
+
+        if (value === undefined) {
+            return undefined;
+        }
+
+        if (typeof value !== "string" || value.trim() === "" || value.length > max) {
+            throw web.error(400, command + "." + name + " must be 1 to " + max + " characters.");
+        }
+
+        return value.trim();
+    };
+
+    return { selector: field("selector", 500), pid: field("pid", 100) };
+}
+
 function validateFollowUp(
     web: RenderErrors,
     textValue: unknown,
     selectionValue: unknown,
 ): { text: string; selection?: JsonValue } {
-    if (typeof textValue !== "string" || textValue.trim() === "") {
+    if (typeof textValue !== "string") {
         throw web.error(400, "A follow-up needs non-empty text.");
     }
 
     if (textValue.length > MAX_FOLLOW_UP_TEXT) {
         throw web.error(400, `A follow-up's text is up to ${MAX_FOLLOW_UP_TEXT} characters.`);
+    }
+
+    const text = textValue.replace(/[\p{Bidi_Control}\u2028\u2029]|[^\P{Cc}\n\t]/gu, "").trim();
+
+    if (text === "") {
+        throw web.error(400, "A follow-up needs non-empty text.");
     }
 
     let selection: JsonValue | undefined;
@@ -641,7 +669,7 @@ function validateFollowUp(
     }
 
     return {
-        text: textValue.replace(/[\p{Bidi_Control}\u2028\u2029]|[^\P{Cc}\n\t]/gu, "").trim(),
+        text,
         ...(selection === undefined ? {} : { selection }),
     };
 }
@@ -750,6 +778,13 @@ async function drainPageBridge(
     }
 }
 
+interface StagedSave {
+    value: JsonValue;
+    schema?: string;
+    at: number | null;
+    saveCount: number;
+}
+
 interface PreparedGoto {
     aux: DesignAuxiliaryPageHandle;
     replyEvent: string;
@@ -757,11 +792,7 @@ interface PreparedGoto {
     isDeck: boolean;
     deck: SessionDeckSummary | null;
     target: DesignTarget | null;
-    stateCommit: {
-        value: JsonValue | null;
-        schema?: string;
-        saveCount: number;
-    } | null;
+    stateCommit?: StagedSave;
 }
 
 export class RenderSession {
@@ -802,6 +833,9 @@ export class RenderSession {
     #scroll: { x: number; y: number } = { x: 0, y: 0 };
     #contentSize: { width: number; height: number } = { width: 0, height: 0 };
     #frame!: SessionFramePayload;
+    #published!: Record<string, unknown> & { state: Record<string, unknown> };
+    // Only the FIFO command in progress can mutate the live page. Validation leaves it clean.
+    #unpublishedMutation = false;
     #geometry: DesignTarget[] = [];
     #geometryTruncated = false;
     #textBlocks: DesignTextBlock[] = [];
@@ -821,7 +855,7 @@ export class RenderSession {
     // Bridge state & rate limits
     #bridgeReplyEvent = "";
     #booting = true;
-    #suppressBridgeEvents = false;
+    #pendingPageSave?: StagedSave;
     #documentEpoch = 0;
     #trustedGesture: {
         at: number;
@@ -847,6 +881,8 @@ export class RenderSession {
     #lastFrameBroadcastAt = 0;
     #coalesceTimer: NodeJS.Timeout | null = null;
     #coalescedFrameEvent: SessionEvent | null = null;
+    readonly #canDrive: () => Promise<boolean>;
+    #accessTimer: NodeJS.Timeout | null = null;
     #idleTimer: NodeJS.Timeout | null = null;
     #lifetimeTimer: NodeJS.Timeout | null = null;
     #closed = false;
@@ -862,6 +898,7 @@ export class RenderSession {
         options: ResolvedSessionOptions;
         target: ResolvedArtifactTarget;
         handle: DesignBrowserHandle;
+        canDrive: PocketHost["canDriveDesign"];
         controller: AbortController;
         onClosed: (
             session: RenderSession,
@@ -885,6 +922,7 @@ export class RenderSession {
         this.#options = params.options;
         this.#target = params.target;
         this.#handle = params.handle;
+        this.#canDrive = params.canDrive.bind(null, this.conversationId, this.createdBy);
         this.#controller = params.controller;
         this.#onClosed = params.onClosed;
 
@@ -895,12 +933,16 @@ export class RenderSession {
         this.#revision = this.#baseRevision;
         this.#renderKey = this.#computeCurrentRenderKey();
 
-        this.#handle.page.setBindingHandler((name, payload, executionContextId) => {
+        this.#bindPage(this.#handle.page);
+    }
+
+    #bindPage(page: DesignPage): void {
+        page.setBindingHandler((name, payload, executionContextId) => {
             if (name === SESSION_BRIDGE_BINDING) {
                 this.#handlePageBridgeMessage(payload, executionContextId);
             }
         });
-        this.#handle.page.setNavigationHandler?.(() => {
+        page.setNavigationHandler?.(() => {
             this.#advanceDocumentEpoch();
         });
     }
@@ -981,7 +1023,35 @@ export class RenderSession {
         this.#renderKey = this.#computeCurrentRenderKey();
     }
 
+    async #verifyAccess(): Promise<boolean> {
+        if (this.#closed) {
+            return false;
+        }
+
+        if (!(await this.#canDrive().catch(() => false))) {
+            // Do not flush pending frames, replay, or terminal events to a former driver.
+            for (const sub of this.#subscribers) {
+                sub.cleanup();
+            }
+
+            void this.close("stopped").catch(() => {});
+
+            return false;
+        }
+
+        return !this.#closed;
+    }
+
     #startTimers(): void {
+        const checkAccess = async () => {
+            if (await this.#verifyAccess()) {
+                this.#accessTimer = setTimeout(checkAccess, 1000);
+                this.#accessTimer.unref();
+            }
+        };
+
+        this.#accessTimer = setTimeout(checkAccess, 1000);
+        this.#accessTimer.unref();
         this.#lifetimeTimer = setTimeout(() => {
             void this.close("expired").catch(() => {});
         }, this.maxLifetimeMs);
@@ -1018,8 +1088,13 @@ export class RenderSession {
 
         try {
             return await fn();
-        } finally {
+        } catch (error) {
+            // A failed interaction must not admit saves while the bridge finishes its replies.
+            this.#activeRequest.allowStateWrite = false;
             await this.#drainBridge();
+
+            throw error;
+        } finally {
             this.#activeRequest = null;
         }
     }
@@ -1074,9 +1149,21 @@ export class RenderSession {
     }
 
     async #captureFrameAndProbe(refreshProbe = true): Promise<void> {
-        if (refreshProbe) {
-            const probed = await probeSnapshot(this.#handle.page);
+        const probed = refreshProbe ? await probeSnapshot(this.#handle.page) : undefined;
+        const pngBase64 = await this.#handle.page.viewportScreenshot();
+        const info = pngMetadata(this.#web, pngBase64);
 
+        // Drain before checking access and publishing, not after sending the frame to subscribers.
+        if (this.#activeRequest !== null) {
+            await this.#drainBridge();
+            this.#activeRequest.allowStateWrite = false;
+        }
+
+        if (!(await this.#verifyAccess())) {
+            throw this.#web.error(410, "Render session has closed.");
+        }
+
+        if (probed !== undefined) {
             this.#scroll = probed.scroll;
             this.#contentSize = probed.contentSize;
             this.#geometry = probed.geometry;
@@ -1084,9 +1171,6 @@ export class RenderSession {
             this.#textBlocks = probed.textBlocks;
             this.#textBlocksTruncated = probed.textBlocksTruncated;
         }
-
-        const pngBase64 = await this.#handle.page.viewportScreenshot();
-        const info = pngMetadata(this.#web, pngBase64);
 
         this.#frame = {
             mime: "image/png",
@@ -1099,6 +1183,10 @@ export class RenderSession {
             scale: this.scale,
             bytes: info.bytes,
         };
+
+        if (!this.#booting && !this.#stateSavePending) {
+            this.#advanceRevision();
+        }
     }
 
     async initialize(request: ConversationWebRequest): Promise<Record<string, unknown>> {
@@ -1179,10 +1267,20 @@ export class RenderSession {
                 this.#renderKey = this.#computeCurrentRenderKey();
                 await this.#captureFrameAndProbe(true);
             });
+
+            if (this.#pendingPageSave !== undefined) {
+                await this.#commitStaged(request, this.#pendingPageSave);
+            }
+
+            if (!(await this.#verifyAccess())) {
+                throw this.#web.error(410, "Render session has closed.");
+            }
         } finally {
+            this.#pendingPageSave = undefined;
             this.#booting = false;
         }
 
+        this.#published = this.#frameSnapshot();
         this.#latestFrameEvent = this.#buildFrameEvent(0);
         this.#lastFrameSeq = 0;
         this.#startTimers();
@@ -1260,6 +1358,11 @@ export class RenderSession {
                 continue;
             }
 
+            if (type === "closed" || type === "error") {
+                sub.finish(event);
+                continue;
+            }
+
             if (sub.controlQueue.length >= this.#options.maxSseControlQueue) {
                 sub.cleanup();
                 continue;
@@ -1274,6 +1377,9 @@ export class RenderSession {
 
     #publishFrameEvent(): SessionEvent {
         const seq = ++this.#seq;
+
+        this.#published = this.#frameSnapshot();
+        this.#unpublishedMutation = false;
         const event = this.#buildFrameEvent(seq);
 
         this.#latestFrameEvent = event;
@@ -1330,7 +1436,11 @@ export class RenderSession {
         }
     }
 
-    pollFrame(since?: number): Response | Record<string, unknown> {
+    async pollFrame(since?: number): Promise<Response | Record<string, unknown>> {
+        if (!(await this.#verifyAccess())) {
+            throw this.#web.error(410, "Render session has closed.");
+        }
+
         this.touch();
 
         if (since !== undefined && since >= this.#seq) {
@@ -1338,8 +1448,18 @@ export class RenderSession {
         }
 
         return {
-            sessionId: this.sessionId,
+            ...this.#published,
             seq: this.#seq,
+            state: {
+                ...this.#published.state,
+                artifactStateAt: this.#cachedArtifactState?.at ?? null,
+            },
+        };
+    }
+
+    #frameSnapshot() {
+        return {
+            sessionId: this.sessionId,
             revision: this.#revision,
             renderKey: this.#renderKey,
             capabilities: this.capabilities,
@@ -1363,7 +1483,6 @@ export class RenderSession {
                 editTextEnabled: this.#editTextEnabled,
                 highlightCount: this.#pins.length,
                 textOverrideCount: this.#textOverrides.size,
-                artifactStateAt: this.#cachedArtifactState?.at ?? null,
             },
             errors: sanitizeLogs(this.#handle.page.errors),
             failedRequests: sanitizeLogs(this.#handle.page.failedRequests),
@@ -1371,7 +1490,13 @@ export class RenderSession {
     }
 
     createEventStream(signal: AbortSignal, since?: number): Response {
+        if (this.#subscribers.size >= this.#options.maxSubscribers) {
+            throw this.#web.error(429, "Too many render event streams.");
+        }
+
         const encoder = new TextEncoder();
+        let waiting = false;
+        let checking = false;
         let heartbeat: NodeJS.Timeout | null = null;
         let streamController: ReadableStreamDefaultController<Uint8Array> | null = null;
 
@@ -1381,6 +1506,16 @@ export class RenderSession {
             lastSentSeq: since ?? this.#seq,
             closed: false,
             wake: null,
+            finish: (event) => {
+                if (event.seq > subscriber.lastSentSeq) {
+                    streamController?.enqueue(encoder.encode(formatSseEvent(event)));
+                    subscriber.lastSentSeq = event.seq;
+                }
+
+                if (event.type === "closed") {
+                    subscriber.cleanup();
+                }
+            },
             cleanup: () => {
                 if (subscriber.closed) {
                     return;
@@ -1388,6 +1523,8 @@ export class RenderSession {
 
                 subscriber.closed = true;
                 this.#subscribers.delete(subscriber);
+                subscriber.pendingFrame = null;
+                subscriber.controlQueue.length = 0;
 
                 if (heartbeat !== null) {
                     clearInterval(heartbeat);
@@ -1416,65 +1553,71 @@ export class RenderSession {
             }
         }
 
-        const drain = () => {
-            if (subscriber.closed || streamController === null) {
+        const drain = async () => {
+            if (
+                !waiting ||
+                checking ||
+                subscriber.closed ||
+                streamController === null ||
+                (!subscriber.pendingFrame && !subscriber.controlQueue.length)
+            ) {
                 return;
             }
 
-            while (
-                !subscriber.closed &&
-                streamController.desiredSize !== null &&
-                streamController.desiredSize > 0
+            checking = true;
+            const allowed = await this.#verifyAccess();
+
+            checking = false;
+
+            if (!allowed || subscriber.closed) {
+                return;
+            }
+
+            if (
+                subscriber.pendingFrame !== null &&
+                subscriber.pendingFrame.seq <= subscriber.lastSentSeq
             ) {
-                if (
-                    subscriber.pendingFrame !== null &&
-                    subscriber.pendingFrame.seq <= subscriber.lastSentSeq
-                ) {
-                    subscriber.pendingFrame = null;
-                }
+                subscriber.pendingFrame = null;
+            }
 
-                while (
-                    subscriber.controlQueue.length > 0 &&
-                    subscriber.controlQueue[0]!.seq <= subscriber.lastSentSeq
-                ) {
-                    subscriber.controlQueue.shift();
-                }
+            while (
+                subscriber.controlQueue.length > 0 &&
+                subscriber.controlQueue[0]!.seq <= subscriber.lastSentSeq
+            ) {
+                subscriber.controlQueue.shift();
+            }
 
-                const headControl = subscriber.controlQueue[0] ?? null;
-                const frame = subscriber.pendingFrame;
-                let next: SessionEvent | null = null;
+            const headControl = subscriber.controlQueue[0] ?? null;
+            const frame = subscriber.pendingFrame;
+            let next: SessionEvent | null = null;
 
-                if (headControl !== null && frame !== null) {
-                    if (frame.seq < headControl.seq) {
-                        next = frame;
-                        subscriber.pendingFrame = null;
-                    } else {
-                        next = subscriber.controlQueue.shift()!;
-                    }
-                } else if (headControl !== null) {
-                    next = subscriber.controlQueue.shift()!;
-                } else if (frame !== null) {
+            if (headControl !== null && frame !== null) {
+                if (frame.seq < headControl.seq) {
                     next = frame;
                     subscriber.pendingFrame = null;
+                } else {
+                    next = subscriber.controlQueue.shift()!;
                 }
+            } else if (headControl !== null) {
+                next = subscriber.controlQueue.shift()!;
+            } else if (frame !== null) {
+                next = frame;
+                subscriber.pendingFrame = null;
+            }
 
-                if (next === null) {
-                    if (this.#closed) {
-                        subscriber.cleanup();
-                    }
+            if (next === null) {
+                return;
+            }
 
-                    return;
-                }
+            waiting = false;
+            subscriber.lastSentSeq = next.seq;
 
-                subscriber.lastSentSeq = next.seq;
+            try {
+                streamController.enqueue(encoder.encode(formatSseEvent(next)));
+            } catch {
+                subscriber.cleanup();
 
-                try {
-                    streamController.enqueue(encoder.encode(formatSseEvent(next)));
-                } catch {
-                    subscriber.cleanup();
-
-                    return;
-                }
+                return;
             }
         };
 
@@ -1499,10 +1642,9 @@ export class RenderSession {
                             return;
                         }
 
-                        if (
-                            streamController.desiredSize !== null &&
-                            streamController.desiredSize > 0
-                        ) {
+                        if (waiting && !checking) {
+                            waiting = false;
+
                             try {
                                 streamController.enqueue(encoder.encode(": ping\n\n"));
                             } catch {
@@ -1511,16 +1653,17 @@ export class RenderSession {
                         }
                     }, this.#options.sseHeartbeatMs);
                     heartbeat.unref();
-                    drain();
                 },
                 pull: () => {
-                    drain();
+                    waiting = true;
+
+                    return drain();
                 },
                 cancel: () => {
                     subscriber.cleanup();
                 },
             },
-            new CountQueuingStrategy({ highWaterMark: 4 }),
+            new CountQueuingStrategy({ highWaterMark: 0 }),
         );
 
         return new Response(stream, {
@@ -1582,6 +1725,7 @@ export class RenderSession {
 
         return new Promise((resolve, reject) => {
             const item: QueuedCommand = {
+                stop: type === "stop",
                 run: () => this.#executeCommand(request, type, envelope, expectedRevision),
                 resolve,
                 reject,
@@ -1637,13 +1781,24 @@ export class RenderSession {
                 try {
                     const result = await item.run();
 
+                    // Authorization must still hold when the command response leaves the queue.
+                    if (!item.stop && (!(await this.#verifyAccess()) || this.#closed)) {
+                        throw this.#web.error(410, "Render session has closed.");
+                    }
+
                     item.resolve(result);
                 } catch (error) {
                     if (this.#closed) {
                         item.reject(this.#web.error(410, "Render session has closed."));
-                    } else {
-                        item.reject(error);
+                        continue;
                     }
+
+                    if (this.#unpublishedMutation) {
+                        // Live input and scripts cannot be rolled back, even if capture never started.
+                        await this.close("crashed", "Frame update failed.").catch(() => {});
+                    }
+
+                    item.reject(error);
                 }
             }
         } finally {
@@ -1669,6 +1824,12 @@ export class RenderSession {
         if (this.#closed) {
             throw this.#web.error(410, "Render session has closed.");
         }
+
+        if (!(await this.#verifyAccess())) {
+            throw this.#web.error(410, "Render session has closed.");
+        }
+
+        request.signal.throwIfAborted();
 
         if (expectedRevision !== undefined && expectedRevision !== this.#revision) {
             throw this.#web.error(
@@ -1749,11 +1910,11 @@ export class RenderSession {
             throw this.#web.error(400, `Slide must be between 1 and ${this.#deck.count}.`);
         }
 
+        this.#unpublishedMutation = true;
         await this.#handle.page.showSlide(targetSlide, this.viewport);
         await this.#handle.page.settle();
         this.#deck = { ...this.#deck, slide: targetSlide };
         await syncSessionOverlay(this.#handle.page, this.#overlayState());
-        this.#advanceRevision();
         await this.#captureFrameAndProbe(true);
         this.#emitControl("slide", { deck: this.#deck });
         const frameEvent = this.#publishFrameEvent();
@@ -1772,64 +1933,25 @@ export class RenderSession {
         };
     }
 
-    async #restorePageAfterFailedGoto(saved: {
-        pageName: string | null;
-        isDeck: boolean;
-        deck: SessionDeckSummary | null;
-        scroll: { x: number; y: number };
-        textOverrides: Array<{
-            selector: string;
-            pid?: string;
-            originalText: string;
-            currentText: string;
-        }>;
-    }): Promise<void> {
-        if (this.#closed) {
-            return;
+    #stageSave(raw: unknown, schema: string | undefined, previous?: StagedSave): StagedSave {
+        const { value } = serializeArtifactState(this.#web, raw);
+        const now = Date.now();
+        const saveCount = (previous?.saveCount ?? 0) + 1;
+
+        if (
+            artifactStateSaveBudget(this.conversationId, this.createdBy, this.#target.id, now) <
+            saveCount
+        ) {
+            throw this.#web.error(429, "The page saves too often: wait a moment.");
         }
 
-        const prevSuppress = this.#suppressBridgeEvents;
+        return { value, schema, at: value === null ? null : now, saveCount };
+    }
 
-        this.#suppressBridgeEvents = true;
-
-        try {
-            this.#advanceDocumentEpoch();
-            await this.#handle.page.load(this.viewport, {
-                scale: this.scale,
-                page: saved.pageName ?? undefined,
-            });
-            await this.#handle.page.applyView({
-                colorScheme: this.colorScheme,
-                theme: this.#target.picked?.theme,
-                forceTheme: this.#target.picked?.named,
-                tweaks: this.#tweaks,
-            });
-            await this.#drainBridge();
-            await this.#handle.page.settle();
-
-            if (saved.isDeck && saved.deck !== null) {
-                await this.#handle.page.showSlide(saved.deck.slide, this.viewport);
-                await this.#handle.page.settle();
-            }
-
-            for (const entry of saved.textOverrides) {
-                await applyTextEditInPage(this.#handle.page, {
-                    selector: entry.selector,
-                    ...(entry.pid === undefined ? {} : { pid: entry.pid }),
-                    text: entry.currentText,
-                    alreadyEdited: true,
-                });
-            }
-
-            if (saved.scroll.x !== 0 || saved.scroll.y !== 0) {
-                await gotoInPage(this.#handle.page, { scroll: saved.scroll });
-            }
-
-            await syncSessionOverlay(this.#handle.page, this.#overlayState());
-            await this.#handle.page.settle();
-        } finally {
-            this.#suppressBridgeEvents = prevSuppress;
-        }
+    async #commitStaged(request: ConversationWebRequest, staged: StagedSave): Promise<void> {
+        request.signal.throwIfAborted();
+        this.#controller.signal.throwIfAborted();
+        await this.#writeArtifactState(request, staged.value, staged.schema, staged.saveCount);
     }
 
     async #preflightGotoDestination(
@@ -1839,8 +1961,11 @@ export class RenderSession {
         pid: string | undefined,
         scroll: { x: number; y: number } | undefined,
     ): Promise<PreparedGoto> {
-        const openAuxiliaryPage = this.#handle.openAuxiliaryPage!;
-        const aux = await openAuxiliaryPage(this.#controller.signal);
+        if (!this.#handle.openAuxiliaryPage || !this.#handle.adoptAuxiliaryPage) {
+            throw this.#web.error(503, "The renderer does not support isolated navigation.");
+        }
+
+        const aux = await this.#handle.openAuxiliaryPage(this.#controller.signal);
         const auxBridgeInFlight = new Set<Promise<void>>();
         let auxClosed = false;
         let handedOff = false;
@@ -1852,8 +1977,7 @@ export class RenderSession {
                 commit: request.commit,
                 context: request.context,
             };
-            let staged: { value: JsonValue | null; schema?: string; at: number | null } | undefined;
-            let stagedSaveCount = 0;
+            let staged: StagedSave | undefined;
             let frozen = false;
             let stagingSaveInFlight = false;
             const stagedEvents: Array<Record<string, unknown>> = [];
@@ -1963,39 +2087,14 @@ export class RenderSession {
                         stagingSaveInFlight = true;
 
                         try {
-                            const { value } = serializeArtifactState(this.#web, parsed.state);
-                            const now = Date.now();
-
-                            if (
-                                artifactStateSaveBudget(
-                                    this.conversationId,
-                                    this.createdBy,
-                                    this.#target.id,
-                                    now,
-                                ) <= stagedSaveCount
-                            ) {
-                                throw this.#web.error(
-                                    429,
-                                    "The page saves too often: wait a moment.",
-                                );
-                            }
-
-                            stagedSaveCount += 1;
-                            staged =
-                                value === null
-                                    ? { value: null, schema, at: null }
-                                    : { value, schema, at: now };
-
-                            if (!this.#booting && !this.#suppressBridgeEvents) {
-                                stagedEvents.push({
-                                    op: "set",
-                                    schema: schema ?? null,
-                                    savedAt: value === null ? null : now,
-                                    cleared: value === null,
-                                });
-                            }
-
-                            await reply({ ok: true, at: value === null ? null : now });
+                            staged = this.#stageSave(parsed.state, schema, staged);
+                            stagedEvents.push({
+                                op: "set",
+                                schema: schema ?? null,
+                                savedAt: staged.at,
+                                cleared: staged.value === null,
+                            });
+                            await reply({ ok: true, at: staged.at });
                         } catch (error) {
                             await reply({
                                 ok: false,
@@ -2021,13 +2120,11 @@ export class RenderSession {
                             saved = await this.#readArtifactState(persistence, schema, false);
                         }
 
-                        if (!this.#booting && !this.#suppressBridgeEvents) {
-                            stagedEvents.push({
-                                op: "get",
-                                schema: schema ?? null,
-                                savedAt: saved.at,
-                            });
-                        }
+                        stagedEvents.push({
+                            op: "get",
+                            schema: schema ?? null,
+                            savedAt: saved.at,
+                        });
 
                         await reply({ ok: true, state: saved.state, at: saved.at });
                     } catch (error) {
@@ -2110,10 +2207,7 @@ export class RenderSession {
                 isDeck,
                 deck,
                 target,
-                stateCommit:
-                    staged !== undefined && stagedSaveCount > 0
-                        ? { value: staged.value, schema: staged.schema, saveCount: stagedSaveCount }
-                        : null,
+                stateCommit: staged,
             };
         } finally {
             if (!handedOff) {
@@ -2145,30 +2239,9 @@ export class RenderSession {
             );
         }
 
-        let selector: string | undefined;
-        let pid: string | undefined;
+        const { selector, pid } = parseTextRef(this.#web, "goto", body);
         let scroll: { x: number; y: number } | undefined;
         let nextPage: string | null | undefined;
-
-        if (hasSelector) {
-            if (
-                typeof body.selector !== "string" ||
-                body.selector.trim() === "" ||
-                body.selector.length > 500
-            ) {
-                throw this.#web.error(400, "goto.selector must be 1 to 500 characters.");
-            }
-
-            selector = body.selector.trim();
-        }
-
-        if (hasPid) {
-            if (typeof body.pid !== "string" || body.pid.trim() === "" || body.pid.length > 100) {
-                throw this.#web.error(400, "goto.pid must be 1 to 100 characters.");
-            }
-
-            pid = body.pid.trim();
-        }
 
         if (hasScroll) {
             if (
@@ -2207,233 +2280,91 @@ export class RenderSession {
             }
         }
 
-        // Validate cross-page selector/pid destinations in a scratch target, then promote that exact
-        // loaded target instead of loading a second document whose DOM could differ.
-        const canPreflight =
-            nextPage !== undefined &&
-            (selector !== undefined || pid !== undefined) &&
-            this.#handle.openAuxiliaryPage !== undefined &&
-            this.#handle.adoptAuxiliaryPage !== undefined;
-        let prepared: PreparedGoto | null = null;
-        let stateWriteGuard = false;
+        // Every destination can run scripts and save on load, even without a selector.
+        this.#stateSavePending = nextPage !== undefined;
+        let prepared: PreparedGoto | undefined;
+        let adopted = false;
 
-        if (canPreflight) {
-            // Freeze all state writes (live page, preview target, and explicit bridge route) for
-            // the whole preflight/adoption/commit window.
-            this.#stateSavePending = true;
-            stateWriteGuard = true;
-
-            try {
+        try {
+            if (nextPage !== undefined) {
                 prepared = await this.#preflightGotoDestination(
                     request,
-                    nextPage!,
+                    nextPage,
                     selector,
                     pid,
                     scroll,
                 );
-            } catch (error) {
-                this.#stateSavePending = false;
-
-                throw error;
-            }
-        }
-
-        try {
-            if (prepared !== null && (this.#closed || this.#controller.signal.aborted)) {
-                await prepared.aux.close().catch(() => {});
-
-                throw this.#web.error(410, "Render session has closed.");
             }
 
-            const tentativeNavigation =
-                nextPage !== undefined &&
-                (selector !== undefined || pid !== undefined) &&
-                !canPreflight;
-
-            return await this.#withActiveRequest(request, !tentativeNavigation, async () => {
-                const savedPrior =
-                    nextPage !== undefined && prepared === null
-                        ? {
-                              pageName: this.#pageName,
-                              isDeck: this.#isDeck,
-                              deck: this.#deck === null ? null : { ...this.#deck },
-                              scroll: { ...this.#scroll },
-                              textOverrides: [...this.#textOverrides.values()].map((entry) => ({
-                                  ...entry,
-                              })),
-                          }
-                        : null;
-                let loadedDestination = false;
-                let preparedAdopted = false;
-                let nextIsDeck = this.#isDeck;
-                let nextDeck = this.#deck;
+            return await this.#withActiveRequest(request, true, async () => {
                 let target: DesignTarget | null = null;
-                const prevSuppress = this.#suppressBridgeEvents;
 
-                if (tentativeNavigation) {
-                    this.#suppressBridgeEvents = true;
-                }
+                if (prepared !== undefined && nextPage !== undefined) {
+                    const previousPage = this.#handle.page;
 
-                try {
-                    if (prepared !== null) {
-                        if (this.#closed || this.#controller.signal.aborted) {
-                            throw this.#web.error(410, "Render session has closed.");
-                        }
+                    this.#controller.signal.throwIfAborted();
+                    request.signal.throwIfAborted();
+                    await this.#handle.adoptAuxiliaryPage!(prepared.aux);
+                    // Promotion is irreversible even if cancellation wins the next check.
+                    adopted = true;
+                    this.#unpublishedMutation = true;
+                    this.#controller.signal.throwIfAborted();
+                    request.signal.throwIfAborted();
+                    const activePage = this.#handle.page;
 
-                        const previousPage = this.#handle.page;
-                        const adopt = this.#handle.adoptAuxiliaryPage!;
-
-                        // Confirm target promotion first: a previous-target close failure leaves no durable
-                        // state write, no SSE event, and no live-page swap.
-                        await adopt.call(this.#handle, prepared.aux);
-
-                        if (this.#closed || this.#controller.signal.aborted) {
-                            throw this.#web.error(410, "Render session has closed.");
-                        }
-
-                        const activePage = this.#handle.page;
-
-                        if (activePage !== prepared.aux.page) {
-                            throw new Error("The auxiliary design page was not adopted.");
-                        }
-
-                        preparedAdopted = true;
-
-                        if (previousPage !== activePage) {
-                            previousPage.setBindingHandler(undefined);
-                            previousPage.setNavigationHandler?.(undefined);
-                        }
-
-                        this.#bridgeReplyEvent = prepared.replyEvent;
-                        activePage.setBindingHandler((name, payload, executionContextId) => {
-                            if (name === SESSION_BRIDGE_BINDING) {
-                                this.#handlePageBridgeMessage(payload, executionContextId);
-                            }
-                        });
-                        activePage.setNavigationHandler?.(() => {
-                            this.#advanceDocumentEpoch();
-                        });
-                        this.#advanceDocumentEpoch();
-
-                        if (prepared.stateCommit !== null) {
-                            if (this.#closed || this.#controller.signal.aborted) {
-                                throw this.#web.error(410, "Render session has closed.");
-                            }
-
-                            try {
-                                await this.#writeArtifactState(
-                                    {
-                                        snapshot: request.snapshot,
-                                        commit: request.commit,
-                                        context: request.context,
-                                    },
-                                    prepared.stateCommit.value,
-                                    prepared.stateCommit.schema,
-                                    prepared.stateCommit.saveCount,
-                                );
-                            } catch (error) {
-                                // The promoted DOM already showed provisional save success; fail closed so
-                                // no live page claims unpersisted state.
-                                await this.close("crashed").catch(() => {});
-
-                                throw error;
-                            }
-
-                            if (this.#closed || this.#controller.signal.aborted) {
-                                throw this.#web.error(410, "Render session has closed.");
-                            }
-                        }
-
-                        nextIsDeck = prepared.isDeck;
-                        nextDeck = prepared.deck;
-                        target = prepared.target;
-
-                        for (const event of prepared.events) {
-                            this.#emitControl("state", event);
-                        }
-                    } else {
-                        if (nextPage !== undefined) {
-                            loadedDestination = true;
-                            this.#advanceDocumentEpoch();
-                            await this.#handle.page.load(this.viewport, {
-                                scale: this.scale,
-                                page: nextPage ?? undefined,
-                            });
-                            await this.#handle.page.applyView({
-                                colorScheme: this.colorScheme,
-                                theme: this.#target.picked?.theme,
-                                forceTheme: this.#target.picked?.named,
-                                tweaks: this.#tweaks,
-                            });
-                            await this.#drainBridge();
-                            await this.#handle.page.settle();
-                            nextIsDeck = await this.#handle.page.isDeck();
-
-                            if (nextIsDeck) {
-                                const slides = await this.#handle.page.slides();
-                                const slideSize = await this.#handle.page.slideSize();
-
-                                await this.#handle.page.showSlide(1, this.viewport);
-                                await this.#handle.page.settle();
-                                nextDeck = { slide: 1, count: slides.length, slideSize };
-                            } else {
-                                nextDeck = null;
-                            }
-                        }
-
-                        if (selector !== undefined || pid !== undefined || scroll !== undefined) {
-                            const moved = await gotoInPage(this.#handle.page, {
-                                ...(selector === undefined ? {} : { selector }),
-                                ...(pid === undefined ? {} : { pid }),
-                                ...(scroll === undefined ? {} : { scroll }),
-                            });
-
-                            if (!moved.found) {
-                                throw this.#web.error(404, "No element matches goto target.");
-                            }
-
-                            target = moved.target;
-                        }
-                    }
-                } catch (error) {
-                    if (prepared !== null && !preparedAdopted) {
-                        prepared.aux.page.setBindingHandler(undefined);
-                        await prepared.aux.close().catch(() => {});
+                    if (activePage !== prepared.aux.page) {
+                        throw new Error("The auxiliary design page was not adopted.");
                     }
 
-                    if (loadedDestination && savedPrior !== null) {
-                        if (this.#activeRequest !== null) {
-                            this.#activeRequest.allowStateWrite = false;
-                        }
-
-                        await this.#restorePageAfterFailedGoto(savedPrior).catch(() => {});
-                    }
-
-                    throw error;
-                } finally {
-                    this.#suppressBridgeEvents = prevSuppress;
-                }
-
-                if (nextPage !== undefined) {
+                    previousPage.setBindingHandler(undefined);
+                    previousPage.setNavigationHandler?.(undefined);
+                    this.#pendingPageSave = prepared.stateCommit;
+                    this.#bridgeReplyEvent = prepared.replyEvent;
+                    this.#bindPage(activePage);
+                    this.#advanceDocumentEpoch();
                     this.#pageName = nextPage;
                     this.#baseRevision = this.#computeBaseRevision();
                     this.#pins = [];
                     this.#hoverRef = null;
                     this.#pickedRef = null;
                     this.#textOverrides.clear();
-                    this.#isDeck = nextIsDeck;
-                    this.#deck = nextDeck;
-                }
+                    this.#isDeck = prepared.isDeck;
+                    this.#deck = prepared.deck;
+                    target = prepared.target;
+                } else {
+                    this.#unpublishedMutation = true;
+                    const moved = await gotoInPage(this.#handle.page, { selector, pid, scroll });
 
-                if (this.#activeRequest !== null) {
-                    this.#activeRequest.allowStateWrite = true;
+                    if (!moved.found) {
+                        this.#unpublishedMutation = false;
+
+                        throw this.#web.error(404, "No element matches goto target.");
+                    }
+
+                    target = moved.target;
                 }
 
                 await this.#drainBridge();
                 await this.#handle.page.settle();
                 await syncSessionOverlay(this.#handle.page, this.#overlayState());
-                this.#advanceRevision();
                 await this.#captureFrameAndProbe(true);
+
+                if (prepared !== undefined) {
+                    if (prepared.stateCommit !== undefined) {
+                        await this.#commitStaged(request, prepared.stateCommit);
+
+                        if (!(await this.#verifyAccess())) {
+                            throw this.#web.error(410, "Render session has closed.");
+                        }
+                    }
+
+                    this.#advanceRevision();
+
+                    for (const event of prepared.events) {
+                        this.#emitControl("state", event);
+                    }
+                }
+
                 const frameEvent = this.#publishFrameEvent();
 
                 return {
@@ -2453,22 +2384,33 @@ export class RenderSession {
                     tweaks: { ...this.#tweaks },
                 };
             });
-        } finally {
-            if (stateWriteGuard) {
-                this.#stateSavePending = false;
+        } catch (error) {
+            if (!adopted && prepared !== undefined) {
+                prepared.aux.page.setBindingHandler(undefined);
+                await prepared.aux.close().catch(() => {});
             }
+
+            throw error;
+        } finally {
+            this.#pendingPageSave = undefined;
+            this.#stateSavePending = false;
         }
     }
 
     async #cmdHighlight(body: Readonly<Record<string, unknown>>): Promise<Record<string, unknown>> {
         const pins = parseHighlights(this.#web, body.targets);
 
+        this.#unpublishedMutation = true;
+        const overlay = await syncSessionOverlay(this.#handle.page, {
+            ...this.#overlayState(),
+            pins,
+            scrollToPins: true,
+        });
+
         this.#pins = pins;
-        const overlay = await syncSessionOverlay(this.#handle.page, this.#overlayState());
 
         await this.#handle.page.settle();
         this.#scroll = overlay.scroll;
-        this.#advanceRevision();
         await this.#captureFrameAndProbe(overlay.revealed.length > 0);
         this.#emitControl("highlight", {
             count: overlay.pinCount,
@@ -2506,6 +2448,7 @@ export class RenderSession {
                 ? undefined
                 : parsePoint(this.#web, body.hoverPoint, this.viewport);
 
+        this.#unpublishedMutation = true;
         this.#inspectEnabled = enabled;
         let hovered: DesignTarget | null = null;
         let textBlock: DesignTextBlock | null = null;
@@ -2527,7 +2470,6 @@ export class RenderSession {
 
         await syncSessionOverlay(this.#handle.page, this.#overlayState());
         await this.#handle.page.settle();
-        this.#advanceRevision();
         await this.#captureFrameAndProbe(false);
         this.#emitControl("inspect", {
             enabled,
@@ -2560,6 +2502,7 @@ export class RenderSession {
         const point = parsePoint(this.#web, body.point, this.viewport);
         const hit = await probeHitTest(this.#handle.page, point);
 
+        this.#unpublishedMutation = true;
         this.#scroll = hit.scroll;
         this.#pickedRef =
             hit.target === null
@@ -2570,7 +2513,6 @@ export class RenderSession {
                   };
         await syncSessionOverlay(this.#handle.page, this.#overlayState());
         await this.#handle.page.settle();
-        this.#advanceRevision();
         await this.#captureFrameAndProbe(false);
         this.#emitControl("picked", {
             point,
@@ -2605,11 +2547,11 @@ export class RenderSession {
                 throw this.#web.error(400, "edit-text.enabled must be a boolean.");
             }
 
+            this.#unpublishedMutation = true;
             this.#editTextEnabled = body.enabled;
             const overlay = await syncSessionOverlay(this.#handle.page, this.#overlayState());
 
             await this.#handle.page.settle();
-            this.#advanceRevision();
             await this.#captureFrameAndProbe(false);
             const frameEvent = this.#publishFrameEvent();
 
@@ -2630,16 +2572,10 @@ export class RenderSession {
             };
         }
 
+        const { selector, pid } = parseTextRef(this.#web, "edit-text", body);
+
         // Mode B: revert one or all plain-text preview overrides.
         if (body.revert === true) {
-            const selector =
-                typeof body.selector === "string" && body.selector.trim() !== ""
-                    ? body.selector.trim()
-                    : undefined;
-            const pid =
-                typeof body.pid === "string" && body.pid.trim() !== ""
-                    ? body.pid.trim()
-                    : undefined;
             const keysToRevert: string[] = [];
 
             if (selector !== undefined || pid !== undefined) {
@@ -2656,6 +2592,8 @@ export class RenderSession {
             }
 
             const reverted: Array<{ target: DesignTarget; before: string; after: string }> = [];
+
+            this.#unpublishedMutation = true;
 
             for (const key of keysToRevert) {
                 const entry = this.#textOverrides.get(key);
@@ -2679,7 +2617,6 @@ export class RenderSession {
 
             await syncSessionOverlay(this.#handle.page, this.#overlayState());
             await this.#handle.page.settle();
-            this.#advanceRevision();
             await this.#captureFrameAndProbe(true);
 
             for (const item of reverted) {
@@ -2707,24 +2644,9 @@ export class RenderSession {
             };
         }
 
-        // Mode C: apply plain-text override preview (`{ selector?, pid?, text }`).
-        const selector =
-            typeof body.selector === "string" && body.selector.trim() !== ""
-                ? body.selector.trim()
-                : undefined;
-        const pid =
-            typeof body.pid === "string" && body.pid.trim() !== "" ? body.pid.trim() : undefined;
-
+        // Mode C: apply a plain-text preview override.
         if (selector === undefined && pid === undefined) {
             throw this.#web.error(400, "edit-text requires selector or pid.");
-        }
-
-        if (selector !== undefined && selector.length > 500) {
-            throw this.#web.error(400, "edit-text.selector exceeds 500 characters.");
-        }
-
-        if (pid !== undefined && pid.length > 100) {
-            throw this.#web.error(400, "edit-text.pid exceeds 100 characters.");
         }
 
         if (typeof body.text !== "string") {
@@ -2746,12 +2668,16 @@ export class RenderSession {
             (selector !== undefined && this.#textOverrides.has(selector)) ||
             (pid !== undefined &&
                 [...this.#textOverrides.values()].some((entry) => entry.pid === pid));
+
+        this.#unpublishedMutation = true;
         const edited = await applyTextEditInPage(this.#handle.page, {
             ...(selector === undefined ? {} : { selector }),
             ...(pid === undefined ? {} : { pid }),
             text: cleanPlainText,
             alreadyEdited,
         });
+
+        this.#unpublishedMutation = edited.status === "ok";
 
         if (edited.status === "not_found") {
             throw this.#web.error(404, "No element matches edit-text target.");
@@ -2777,7 +2703,6 @@ export class RenderSession {
 
         await syncSessionOverlay(this.#handle.page, this.#overlayState());
         await this.#handle.page.settle();
-        this.#advanceRevision();
         await this.#captureFrameAndProbe(true);
         this.#emitControl("text-edited", {
             target: edited.target,
@@ -2809,10 +2734,10 @@ export class RenderSession {
     async #cmdTweakSet(body: Readonly<Record<string, unknown>>): Promise<Record<string, unknown>> {
         const { delta, next } = parseTweakDelta(this.#web, body.values, this.#tweaks);
 
+        this.#unpublishedMutation = true;
         this.#tweaks = next;
         await this.#handle.page.applyTweakDelta(delta);
         await syncSessionOverlay(this.#handle.page, this.#overlayState());
-        this.#advanceRevision();
         await this.#captureFrameAndProbe(true);
         const frameEvent = this.#publishFrameEvent();
 
@@ -2834,6 +2759,8 @@ export class RenderSession {
         const events = parseInputEvents(this.#web, body, this.viewport);
         const notes: string[] = [];
         let sawPointerDown = false;
+
+        this.#unpublishedMutation = true;
 
         for (const event of events) {
             if (event.kind === "move") {
@@ -2975,7 +2902,6 @@ export class RenderSession {
         await this.#handle.page.settle();
         await this.#drainBridge();
         await syncSessionOverlay(this.#handle.page, this.#overlayState());
-        this.#advanceRevision();
         await this.#captureFrameAndProbe(true);
         const frameEvent = this.#publishFrameEvent();
 
@@ -3101,6 +3027,13 @@ export class RenderSession {
         schema: string | undefined,
         updateCache = true,
     ): Promise<{ state: JsonValue | null; at: number | null }> {
+        // Only the staged document sees provisional values. Explicit bridge reads stay durable.
+        if (this.#pendingPageSave !== undefined && persistence === this.#activeRequest) {
+            return this.#pendingPageSave.schema === schema
+                ? { state: this.#pendingPageSave.value, at: this.#pendingPageSave.at }
+                : { state: null, at: null };
+        }
+
         const index = await persistence.snapshot(
             ArtifactsDoc,
             this.conversationId,
@@ -3176,6 +3109,10 @@ export class RenderSession {
 
             if (this.#closed) {
                 throw this.#web.error(410, "Render session has closed.");
+            }
+
+            if ("allowStateWrite" in persistence && !persistence.allowStateWrite) {
+                throw this.#web.error(409, "State saves require an active interaction");
             }
 
             const hasEntry = Object.hasOwn(doc.items, this.#target.id);
@@ -3321,14 +3258,14 @@ export class RenderSession {
                 return;
             }
 
-            if (now - this.#lastFollowUpAt < this.#options.followUpCooldownMs) {
-                await reply({ ok: false, error: "Too soon" });
-
-                return;
-            }
-
             try {
                 const validated = validateFollowUp(this.#web, data.text, data.selection);
+
+                if (now - this.#lastFollowUpAt < this.#options.followUpCooldownMs) {
+                    await reply({ ok: false, error: "Too soon" });
+
+                    return;
+                }
 
                 this.#lastFollowUpAt = now;
                 this.#emitControl("follow-up", {
@@ -3402,7 +3339,7 @@ export class RenderSession {
                                 }
                               : { state: null, at: null };
 
-                    if (!this.#booting && !this.#suppressBridgeEvents) {
+                    if (!this.#booting && !this.#stateSavePending) {
                         this.#emitControl("state", {
                             op: "get",
                             schema: schema ?? null,
@@ -3440,20 +3377,29 @@ export class RenderSession {
             }
 
             try {
+                if (this.#booting) {
+                    this.#pendingPageSave = this.#stageSave(
+                        data.state,
+                        schema,
+                        this.#pendingPageSave,
+                    );
+                    await reply({ ok: true, at: this.#pendingPageSave.at });
+
+                    return;
+                }
+
                 const written = await this.#writeArtifactState(
                     this.#activeRequest,
                     data.state,
                     schema,
                 );
 
-                if (!this.#booting && !this.#suppressBridgeEvents) {
-                    this.#emitControl("state", {
-                        op: "set",
-                        schema: schema ?? null,
-                        savedAt: written.at,
-                        cleared: written.at === null,
-                    });
-                }
+                this.#emitControl("state", {
+                    op: "set",
+                    schema: schema ?? null,
+                    savedAt: written.at,
+                    cleared: written.at === null,
+                });
 
                 await reply({ ok: true, at: written.at });
             } catch (error) {
@@ -3465,13 +3411,35 @@ export class RenderSession {
         }
     }
 
-    close(reason: SessionCloseReason): Promise<void> {
+    async #finishStreams(reason: SessionCloseReason, failure?: string): Promise<void> {
+        // The session is already closed. Recheck the driver without reopening or touching it.
+        if (this.#subscribers.size && !(await this.#canDrive().catch(() => false))) {
+            for (const sub of this.#subscribers) {
+                sub.cleanup();
+            }
+
+            return;
+        }
+
+        if (failure !== undefined) {
+            this.#emitControl("error", { message: failure });
+        }
+
+        this.#emitControl("closed", { reason });
+    }
+
+    close(reason: SessionCloseReason, failure?: string): Promise<void> {
         if (this.#closePromise !== null) {
             return this.#closePromise;
         }
 
         this.#closed = true;
         this.#closeReason = reason;
+
+        if (this.#accessTimer !== null) {
+            clearTimeout(this.#accessTimer);
+            this.#accessTimer = null;
+        }
 
         if (this.#idleTimer !== null) {
             clearTimeout(this.#idleTimer);
@@ -3500,24 +3468,10 @@ export class RenderSession {
             item.reject(this.#web.error(410, `Render session closed (${reason}).`));
         }
 
-        // Notify live SSE subscribers and close their streams.
-        this.#emitControl("closed", { reason });
-
-        for (const sub of [...this.#subscribers]) {
-            sub.wake?.();
-        }
+        const streams = this.#finishStreams(reason, failure);
 
         this.#controller.abort(new Error(`Render session closed (${reason}).`));
-
-        const closePromise = (async () => {
-            try {
-                await this.#handle.close();
-            } finally {
-                for (const sub of [...this.#subscribers]) {
-                    sub.cleanup();
-                }
-            }
-        })();
+        const closePromise = this.#handle.close().finally(() => streams);
 
         this.#closePromise = closePromise;
         this.#onClosed(this, reason, closePromise);
@@ -3720,6 +3674,10 @@ export class RenderSessionManager {
             );
         }
 
+        if (typeof this.#host.canDriveDesign !== "function") {
+            throw this.#web.error(503, "Restart the server to enable interactive Design sessions.");
+        }
+
         const sessionId = randomBytes(24).toString("hex");
         const controller = new AbortController();
         const onCreateAbort = () => controller.abort(new Error("The render session stopped."));
@@ -3766,6 +3724,7 @@ export class RenderSessionManager {
                 options: this.#options,
                 target: resolved,
                 handle,
+                canDrive: this.#host.canDriveDesign,
                 controller,
                 onClosed: (closedSession, reason, closePromise) => {
                     this.#sessions.delete(closedSession.sessionId);
@@ -3819,10 +3778,10 @@ export class RenderSessionManager {
         }
     }
 
-    pollFrame(
+    async pollFrame(
         request: ConversationWebRequest,
         sessionId: string,
-    ): Response | Record<string, unknown> {
+    ): Promise<Response | Record<string, unknown>> {
         const since = parseSinceQuery(this.#web, request.query);
         const session = this.#lookupSession(request, sessionId, false);
 

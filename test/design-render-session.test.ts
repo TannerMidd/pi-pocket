@@ -15,6 +15,7 @@ import { createServer, type Server } from "node:http";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import type { ConversationId, TaskId } from "@earendil-works/pi-durable";
+import { canDriveDesign } from "../src/server/app/host-factory.ts";
 import { findBrowser } from "../src/server/browser/discovery.ts";
 import {
     ArtifactAssetDoc,
@@ -42,6 +43,13 @@ let session: ConversationId;
 let other: ConversationId;
 const people: Record<string, { token: string; id: string }> = {};
 
+const fakeHost = {
+    canDriveDesign: (id: ConversationId, person: string) => canDriveDesign(app, id, person),
+    fetchPublic: async () => {
+        throw new Error("blocked");
+    },
+} as unknown as PocketHost;
+
 const INTERACTIVE_PAGE = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Interactive App</title>
@@ -57,7 +65,7 @@ input { width: 240px; height: 36px; padding: 6px 10px; font: 14px system-ui, san
 .footer-card { padding: 24px; background: #1e293b; color: #f8fafc; border-radius: 8px; }
 </style></head><body>
 <main class="top" data-pid="app-main">
-    <h1 data-pid="app-title">Interactive Headline</h1>
+    <h1 data-pid="app-title">Interactive${" ".repeat(2200)}Headline</h1>
     <p data-pid="app-copy">Original subtitle copy</p>
     <div id="clicks" data-pid="click-count">Clicks: 0</div>
     <button id="inc-btn" class="btn" data-pid="inc-btn">Increment</button>
@@ -106,6 +114,7 @@ button { display: block; width: 200px; height: 42px; margin: 10px 0; border: 0; 
 <div id="reply" data-pid="bridge-reply">Idle</div>
 <button id="save-btn" data-pid="bridge-save">Save Count</button>
 <button id="ask-btn" data-pid="bridge-ask">Ask Pi</button>
+<button id="empty-btn" data-pid="bridge-empty">Send controls</button>
 <script>
 let count = 0;
 const statusEl = document.getElementById("status");
@@ -132,6 +141,9 @@ document.getElementById("save-btn").addEventListener("click", () => {
     count += 1;
     statusEl.textContent = "Count: " + count;
     parent.postMessage({ type: "pocket-state-set", requestId: "save-1", schema: "v1", state: { count } }, "*");
+});
+document.getElementById("empty-btn").addEventListener("click", () => {
+    parent.postMessage({ type: "pocket-follow-up", text: String.fromCharCode(0, 1, 0x202e) }, "*");
 });
 document.getElementById("ask-btn").addEventListener("click", () => {
     parent.postMessage({ type: "pocket-follow-up", text: "Explain count " + count, selection: { count } }, "*");
@@ -630,7 +642,33 @@ test(
         assert.equal(editedEvt.data!.before, "Interactive Headline");
         assert.equal(editedEvt.data!.after, "<b>Updated Plain Headline</b>");
 
-        // Revert the text edit preview.
+        // A malformed target is not an instruction to revert every override.
+        for (const target of [
+            { selector: null },
+            { selector: "  " },
+            { selector: 7 },
+            { selector: "x".repeat(501) },
+            { pid: null },
+            { pid: "" },
+            { pid: false },
+            { pid: "x".repeat(101) },
+            { selector: titleEl.selector, pid: null },
+        ]) {
+            const invalid = await call("owner", `${sessionsPath}/${sid}/commands`, {
+                type: "edit-text",
+                revert: true,
+                ...target,
+            });
+
+            assert.equal(invalid.status, 400);
+        }
+
+        const unchanged = await call("owner", `${sessionsPath}/${sid}/frame`);
+
+        assert.equal(unchanged.data!.state.textOverrideCount, 1);
+        assert.equal(unchanged.data!.revision, editRes.data!.revision);
+
+        // Revert the text edit preview, including the suffix beyond 2,000 raw characters.
         const revertRes = await call("owner", `${sessionsPath}/${sid}/commands`, {
             type: "edit-text",
             revert: true,
@@ -689,6 +727,27 @@ test(
         assert.equal(hlRes.data!.result.matched, 1);
         await sse.waitFor((e) => e.event === "highlight");
 
+        const reveal = await call("owner", `${sessionsPath}/${sid}/commands`, {
+            type: "highlight",
+            targets: [{ pid: "bottom-heading", reveal: true }],
+        });
+
+        assert.ok(reveal.data!.scroll.y > 100);
+        const refreshed = await call("owner", `${sessionsPath}/${sid}/commands`, {
+            type: "goto",
+            scroll: reveal.data!.scroll,
+        });
+
+        assert.ok(
+            refreshed.data!.frame.data === reveal.data!.frame.data,
+            "refresh preserves the emphasized pin",
+        );
+        const back = await call("owner", `${sessionsPath}/${sid}/commands`, {
+            type: "goto",
+            scroll: { x: 0, y: 0 },
+        });
+
+        assert.equal(back.data!.scroll.y, 0);
         const hlClear = await call("owner", `${sessionsPath}/${sid}/commands`, {
             type: "highlight",
             targets: [],
@@ -1011,6 +1070,12 @@ test(
                 400,
             );
 
+            const empty = await call("owner", `${sessionsPath}/${sid1}/bridge`, {
+                op: "follow-up",
+                text: "\u0000\u0001\u202e",
+            });
+
+            assert.equal(empty.status, 400);
             const fu = await call("owner", `${sessionsPath}/${sid1}/bridge`, {
                 op: "follow-up",
                 text: "Check metric",
@@ -1081,7 +1146,22 @@ test(
                 "unsolicited page follow-up without trusted tap must be blocked",
             );
 
-            // Click Ask Pi button via trusted CDP input -> page calls parent.postMessage(pocket-follow-up) -> emits SSE follow-up!
+            const bad = run2.data!.geometry.find((g: any) => g.pid === "bridge-empty");
+            const controls = await call("owner", `${sessionsPath}/${sid2}/commands`, {
+                type: "input",
+                event: { kind: "click", x: bad.rect.x + 5, y: bad.rect.y + 5 },
+            });
+
+            assert.equal(controls.status, 200);
+            const rejected = await call("owner", `${sessionsPath}/${sid2}/frame`);
+
+            assert.match(
+                rejected.data!.textBlocks.find((block: any) => block.pid === "bridge-reply").text,
+                /non-empty text/,
+            );
+            assert.ok(!sse2.events.some((e) => e.event === "follow-up"));
+
+            // A valid gesture must still work immediately, without a cooldown from the empty one.
             const clickAsk = await call("owner", `${sessionsPath}/${sid2}/commands`, {
                 type: "input",
                 events: [
@@ -1276,11 +1356,6 @@ test(
             error: (status: number, message: string) =>
                 Object.assign(new Error(message), { status }),
         };
-        const fakeHost = {
-            fetchPublic: async () => {
-                throw new Error("Blocked in unit test");
-            },
-        } as unknown as PocketHost;
 
         const makeReq = (body: Record<string, unknown> = {}, signal?: AbortSignal) =>
             ({
@@ -1338,7 +1413,7 @@ test(
             assert.ok(sseText.includes("event: closed"), "SSE emitted closed on idle timeout");
             assert.ok(sseText.includes('"reason":"idle"'));
             assert.equal(idleMgr.activeCount, 0);
-            assert.throws(
+            await assert.rejects(
                 () => idleMgr.pollFrame(makeReq(), sid),
                 (err: any) => err?.status === 410,
             );
@@ -1370,9 +1445,9 @@ test(
             let sseText = "";
 
             // Poll periodically to prove idle timer reset does not override maxLifetimeMs.
-            const poller = setInterval(() => {
+            const poller = setInterval(async () => {
                 try {
-                    lifeMgr.pollFrame(makeReq(), sid);
+                    await lifeMgr.pollFrame(makeReq(), sid);
                 } catch {
                     clearInterval(poller);
                 }
@@ -1397,7 +1472,7 @@ test(
 
             assert.ok(sseText.includes('"reason":"expired"'), "SSE emitted closed(expired)");
             assert.equal(lifeMgr.activeCount, 0);
-            assert.throws(
+            await assert.rejects(
                 () => lifeMgr.pollFrame(makeReq(), sid),
                 (err: any) => err?.status === 410,
             );
@@ -1637,11 +1712,6 @@ origAddEventListener.call(document.getElementById("real-ask"), "mousemove", () =
             error: (status: number, message: string) =>
                 Object.assign(new Error(message), { status }),
         };
-        const fakeHost = {
-            fetchPublic: async () => {
-                throw new Error("blocked");
-            },
-        } as unknown as PocketHost;
         const mgr = new RenderSessionManager(fakeWeb, fakeHost, {
             followUpCooldownMs: 50,
             followUpGestureWindowMs: 250,
@@ -1695,7 +1765,7 @@ origAddEventListener.call(document.getElementById("real-ask"), "mousemove", () =
             })();
 
             // Poll confirms forged replies got ok:false even while globals were monkey-patched.
-            const initialPoll = mgr.pollFrame(makeReq(), sid) as Record<string, any>;
+            const initialPoll = (await mgr.pollFrame(makeReq(), sid)) as Record<string, any>;
             const logBlock = (initialPoll.textBlocks as any[]).find((b) => b.pid === "reply-log");
 
             assert.ok(
@@ -1792,11 +1862,6 @@ test("disposeAll cancels and awaits pending session starts, closes late handles,
     const fakeWeb = {
         error: (status: number, message: string) => Object.assign(new Error(message), { status }),
     };
-    const fakeHost = {
-        fetchPublic: async () => {
-            throw new Error("blocked");
-        },
-    } as unknown as PocketHost;
 
     let openCalls = 0;
     let capturedSignal: AbortSignal | undefined;
@@ -2014,11 +2079,6 @@ test(
             error: (status: number, message: string) =>
                 Object.assign(new Error(message), { status }),
         };
-        const fakeHost = {
-            fetchPublic: async () => {
-                throw new Error("blocked");
-            },
-        } as unknown as PocketHost;
         const makeReq = (
             body: Record<string, unknown> = {},
             query: Record<string, string> = {},
@@ -2901,11 +2961,6 @@ document.getElementById("ask-b").addEventListener("click", () => {
             error: (status: number, message: string) =>
                 Object.assign(new Error(message), { status }),
         };
-        const fakeHost = {
-            fetchPublic: async () => {
-                throw new Error("blocked");
-            },
-        } as unknown as PocketHost;
         const mgr = new RenderSessionManager(fakeWeb, fakeHost, {
             followUpCooldownMs: 40,
             followUpGestureWindowMs: 5_000,
@@ -3023,7 +3078,7 @@ document.getElementById("ask-b").addEventListener("click", () => {
             );
             await new Promise((r) => setTimeout(r, 260));
 
-            const pollA = mgr.pollFrame(makeReq(), sid) as Record<string, any>;
+            const pollA = (await mgr.pollFrame(makeReq(), sid)) as Record<string, any>;
             const logA = (pollA.textBlocks as any[]).find((b) => b.pid === "ga-log")?.text ?? "";
 
             assert.ok(
@@ -3064,7 +3119,7 @@ document.getElementById("ask-b").addEventListener("click", () => {
                 );
                 await new Promise((r) => setTimeout(r, 60));
 
-                const pollInvalid = mgr.pollFrame(makeReq(), sid) as Record<string, any>;
+                const pollInvalid = (await mgr.pollFrame(makeReq(), sid)) as Record<string, any>;
                 const logInvalid =
                     (pollInvalid.textBlocks as any[]).find((b) => b.pid === "ga-log")?.text ?? "";
                 const nextErrorCount = (
@@ -3096,7 +3151,7 @@ document.getElementById("ask-b").addEventListener("click", () => {
             await mgr.sendCommand(makeReq({ type: "goto", page: "page-b.html" }), sid);
             await new Promise((r) => setTimeout(r, 60));
 
-            const pollB = mgr.pollFrame(makeReq(), sid) as Record<string, any>;
+            const pollB = (await mgr.pollFrame(makeReq(), sid)) as Record<string, any>;
             const logB = (pollB.textBlocks as any[]).find((b) => b.pid === "gb-log")?.text ?? "";
 
             assert.ok(
@@ -3142,11 +3197,6 @@ test("stale queued binding message from old executionContextId cannot consume or
     const fakeWeb = {
         error: (status: number, message: string) => Object.assign(new Error(message), { status }),
     };
-    const fakeHost = {
-        fetchPublic: async () => {
-            throw new Error("blocked");
-        },
-    } as unknown as PocketHost;
 
     // 1x1 valid PNG (same minimal structure accepted by pngMetadata).
     const tinyPngBase64 = Buffer.from(
@@ -3223,6 +3273,8 @@ test("stale queued binding message from old executionContextId cannot consume or
         openBrowser: async () =>
             ({
                 page: fakePage,
+                openAuxiliaryPage: async () => ({ page: fakePage, close: async () => {} }),
+                adoptAuxiliaryPage: async () => {},
                 browser: {},
                 close: async () => {},
             }) as unknown as DesignBrowserHandle,
@@ -3330,11 +3382,6 @@ test("failed-start cleanup race: disposeAll awaits deferred handle.close() durin
     const fakeWeb = {
         error: (status: number, message: string) => Object.assign(new Error(message), { status }),
     };
-    const fakeHost = {
-        fetchPublic: async () => {
-            throw new Error("blocked");
-        },
-    } as unknown as PocketHost;
     const makeReq = (body: Record<string, unknown>, signal?: AbortSignal) =>
         ({
             conversation: { id: session },
@@ -3614,11 +3661,6 @@ parent.postMessage({ type: "pocket-state-get", requestId: "loop-0", schema: "v1"
             error: (status: number, message: string) =>
                 Object.assign(new Error(message), { status }),
         };
-        const fakeHost = {
-            fetchPublic: async () => {
-                throw new Error("blocked");
-            },
-        } as unknown as PocketHost;
         const mgr = new RenderSessionManager(fakeWeb, fakeHost, {
             bridgeDrainMaxRounds: 10,
             bridgeDrainTimeoutMs: 400,
@@ -3653,6 +3695,556 @@ parent.postMessage({ type: "pocket-state-get", requestId: "loop-0", schema: "v1"
         }
     },
 );
+
+function renderRequest(body: Record<string, unknown> = {}, person = people.owner!.id) {
+    return {
+        conversation: { id: session },
+        user: app.config.userById(person)!,
+        body,
+        query: new URLSearchParams(),
+        params: {},
+        signal: new AbortController().signal,
+        context: BACKGROUND_CONTEXT,
+        snapshot: app.harness.snapshot.bind(app.harness),
+        commit: (fn: any) => app.harness.commit(fn, BACKGROUND_CONTEXT),
+    } as unknown as ConversationWebRequest;
+}
+
+const renderWeb = {
+    error: (status: number, message: string) => Object.assign(new Error(message), { status }),
+};
+
+for (const change of ["demotion", "removal", "session-only", "handover"]) {
+    test(`open SSE and queued commands stop on ${change}`, { timeout: 10_000 }, async () => {
+        const { user } = app.config.addUser("Driver", "guest");
+        const req = (body: Record<string, unknown> = {}) => renderRequest(body, user.id);
+        const delayed = Promise.withResolvers<void>();
+        const unblock = Promise.withResolvers<void>();
+        let screenshots = 0;
+        let closed = 0;
+        const page = makeFakeDesignPage();
+
+        page.viewportScreenshot = async () => {
+            screenshots += 1;
+
+            if (screenshots === 2) {
+                delayed.resolve();
+                await unblock.promise;
+            }
+
+            return TINY_PNG_BASE64;
+        };
+
+        const mgr = new RenderSessionManager(renderWeb, fakeHost, {
+            openBrowser: async () =>
+                ({
+                    page,
+                    close: async () => {
+                        closed += 1;
+                    },
+                }) as unknown as DesignBrowserHandle,
+        });
+
+        try {
+            if (change === "handover") {
+                await app.collab.turns(session, user, { action: "on" });
+            }
+
+            const created = await mgr.createSession(req({ id: "interactive" }));
+            const sid = created.sessionId as string;
+            const reader = mgr.streamEvents(req(), sid).body!.getReader();
+
+            assert.match(new TextDecoder().decode((await reader.read()).value), /: connected/);
+            const command = () => mgr.sendCommand(req({ type: "inspect", enabled: true }), sid);
+            const active = assert.rejects(command(), { status: 410 });
+
+            await delayed.promise;
+            const queued = assert.rejects(command(), { status: 410 });
+
+            if (change === "handover") {
+                await app.collab.turns(session, user, { action: "handover", to: owner(app).id });
+                // The capture is still blocked. A GET must not return the cached PNG either.
+                await assert.rejects(mgr.pollFrame(req(), sid), { status: 410 });
+            } else if (change === "session-only") {
+                app.config.updateUser(user.id, { sessions: [String(session)] });
+            } else if (change === "removal") {
+                app.config.removeUser(user.id);
+            } else {
+                app.config.updateUser(user.id, { role: "viewer" });
+            }
+
+            // Even with the active command blocked and no incoming events, the stream ends.
+            if (change !== "demotion") {
+                unblock.resolve();
+            }
+
+            assert.equal((await reader.read()).done, true);
+            unblock.resolve();
+            await Promise.all([active, queued]);
+            assert.equal(screenshots, 2);
+            assert.equal(closed, 1);
+            assert.equal(mgr.activeCount, 0);
+        } finally {
+            unblock.resolve();
+            await mgr.disposeAll();
+            await app.collab.turns(session, owner(app), { action: "off" });
+            app.config.removeUser(user.id);
+        }
+    });
+}
+
+test("a slow SSE reader keeps only the latest frame and subscribers are bounded", async () => {
+    const page = makeFakeDesignPage();
+    const mgr = new RenderSessionManager(renderWeb, fakeHost, {
+        maxSubscribers: 1,
+        minFrameIntervalMs: 0,
+        openBrowser: async () =>
+            ({ page, close: async () => {} }) as unknown as DesignBrowserHandle,
+    });
+
+    try {
+        const created = await mgr.createSession(renderRequest({ id: "interactive" }));
+        const sid = created.sessionId as string;
+        const subscribe = () => mgr.streamEvents(renderRequest(), sid).body!.getReader();
+        const reader = subscribe();
+
+        assert.throws(subscribe, { status: 429 });
+        await reader.read();
+
+        for (let index = 0; index < 6; index++) {
+            await mgr.sendCommand(
+                renderRequest({ type: "edit-text", enabled: Boolean(index % 2) }),
+                sid,
+            );
+        }
+
+        const events = parseSseStreamText(new TextDecoder().decode((await reader.read()).value));
+
+        assert.equal(events[0]?.event, "frame");
+        assert.equal(events[0]?.data?.seq, 6);
+        await reader.cancel();
+        await subscribe().cancel();
+    } finally {
+        await mgr.disposeAll();
+    }
+});
+
+for (const failure of ["oversize", "timeout"]) {
+    test(
+        "failed second capture closes the renderer without publishing mixed state: " + failure,
+        async () => {
+            const started = Promise.withResolvers<void>();
+            const unblock = Promise.withResolvers<void>();
+            const page = makeFakeDesignPage();
+            let captures = 0;
+            let closed = false;
+
+            page.applyTweakDelta = async () => {};
+
+            page.viewportScreenshot = async () => {
+                if (++captures === 1) {
+                    return TINY_PNG_BASE64;
+                }
+
+                started.resolve();
+                await unblock.promise;
+
+                if (failure === "oversize") {
+                    return "A".repeat(16 * 1024 * 1024 + 4);
+                }
+
+                throw new Error("The browser did not answer Page.captureScreenshot.");
+            };
+
+            const mgr = new RenderSessionManager(renderWeb, fakeHost, {
+                openBrowser: async () =>
+                    ({
+                        page,
+                        close: async () => {
+                            closed = true;
+                        },
+                    }) as unknown as DesignBrowserHandle,
+            });
+
+            try {
+                const created = await mgr.createSession(renderRequest({ id: "interactive" }));
+                const sid = created.sessionId as string;
+                const poll = () => mgr.pollFrame(renderRequest(), sid);
+                const prior = await poll();
+                const stream = mgr.streamEvents(renderRequest(), sid).text();
+                const command = mgr.sendCommand(
+                    renderRequest({ type: "tweak-set", values: { shout: true } }),
+                    sid,
+                );
+
+                await started.promise;
+                assert.deepEqual(await poll(), prior);
+                unblock.resolve();
+                await assert.rejects(command, { status: failure === "oversize" ? 413 : 504 });
+                assert.equal(closed, true);
+                await assert.rejects(poll(), { status: 410 });
+                const events = parseSseStreamText(await stream);
+
+                assert.deepEqual(
+                    events.map((event) => event.event),
+                    ["error", "closed"],
+                );
+                assert.equal(events[0]!.data?.revision, created.revision);
+                assert.equal(events[1]!.data?.reason, "crashed");
+            } finally {
+                unblock.resolve();
+                await mgr.disposeAll();
+            }
+        },
+    );
+}
+
+test(
+    "a save on a zero-slide deck cannot persist on failed creation or page-only goto",
+    { skip: findBrowser() === undefined, timeout: 60_000 },
+    async () => {
+        const id = "failed-load";
+        const broken = `<!doctype html><meta name="pocket-kind" content="deck"><body>
+            <script>parent.postMessage({ type: "pocket-state-set", requestId: "early", state: { replace: true } }, "*");</script>`;
+        const page = "broken.html";
+        const path = "c/" + session + "/render/sessions";
+        const saved = { value: { seed: true }, at: Date.now() };
+        const read = async () =>
+            (await app.harness.snapshot(ArtifactStateDoc, session, BACKGROUND_CONTEXT))?.items[
+                id
+            ]?.[owner(app).id];
+
+        await publishBundle(id, "Failed load", landing("Start"), {
+            [page]: { type: "text/html", content: broken },
+        });
+        await app.harness.commit(async (tx) => {
+            const doc = await tx.doc(ArtifactStateDoc, session);
+
+            doc.items[id] = { [owner(app).id]: saved };
+        }, BACKGROUND_CONTEXT);
+        const failed = await call("owner", path, { id, page, viewport: "mobile" });
+
+        assert.equal(failed.status, 400);
+        assert.deepEqual(await read(), saved);
+        const created = await call("owner", path, { id, viewport: "mobile" });
+
+        assert.equal(created.status, 200);
+        const sid = path + "/" + created.data!.sessionId;
+        const stream = openSse("owner", sid + "/events", new AbortController().signal);
+
+        try {
+            await stream.ready;
+            const go = await call("owner", sid + "/commands", { type: "goto", page });
+
+            assert.equal(go.status, 400);
+            assert.deepEqual(await read(), saved);
+            assert.equal((await call("owner", sid + "/frame?since=0")).status, 204);
+        } finally {
+            await call("owner", sid, undefined, "DELETE");
+            await stream.done;
+        }
+
+        assert.deepEqual(
+            stream.events.map((event) => event.event),
+            ["closed"],
+        );
+    },
+);
+
+test(
+    "revocation during the final bridge drain withholds the command PNG and SSE frame",
+    { timeout: 10_000 },
+    async () => {
+        const { user } = app.config.addUser("Final drain", "guest");
+        const req = (body: Record<string, unknown>) => renderRequest(body, user.id);
+        const page = makeFakeDesignPage();
+        const evaluate = page.evaluateIsolated;
+        const draining = Promise.withResolvers<void>();
+        const resume = Promise.withResolvers<void>();
+        let captures = 0;
+
+        page.viewportScreenshot = async () => {
+            captures++;
+
+            return TINY_PNG_BASE64;
+        };
+
+        page.evaluateIsolated = async (expr: string) => {
+            if (captures === 2 && expr.startsWith("new Promise((resolve) => setTimeout")) {
+                draining.resolve();
+                await resume.promise;
+            }
+
+            return evaluate(expr);
+        };
+
+        const mgr = new RenderSessionManager(renderWeb, fakeHost, {
+            openBrowser: async () =>
+                ({ page, close: async () => {} }) as unknown as DesignBrowserHandle,
+        });
+
+        try {
+            const created = await mgr.createSession(req({ id: "interactive" }));
+            const sid = created.sessionId as string;
+            const stream = mgr.streamEvents(req({}), sid).text();
+            const pending = mgr.sendCommand(
+                req({ type: "input", event: { kind: "insertText", text: "ok" } }),
+                sid,
+            );
+
+            await draining.promise;
+            app.config.updateUser(user.id, { role: "viewer" });
+            resume.resolve();
+            await assert.rejects(pending, { status: 410 });
+            assert.deepEqual(parseSseStreamText(await stream), []);
+            assert.equal(mgr.activeCount, 0);
+        } finally {
+            resume.resolve();
+            await mgr.disposeAll();
+            app.config.removeUser(user.id);
+        }
+    },
+);
+
+test("capture failure sends no terminal SSE payload after access is revoked", async () => {
+    const { user } = app.config.addUser("Terminal events", "guest");
+    const req = (body: Record<string, unknown> = {}) => renderRequest(body, user.id);
+    const page = makeFakeDesignPage();
+    const mgr = new RenderSessionManager(renderWeb, fakeHost, {
+        openBrowser: async () =>
+            ({ page, close: async () => {} }) as unknown as DesignBrowserHandle,
+    });
+
+    try {
+        const created = await mgr.createSession(req({ id: "interactive" }));
+        const sid = created.sessionId as string;
+        const stream = mgr.streamEvents(req(), sid).text();
+
+        page.viewportScreenshot = async () => {
+            app.config.updateUser(user.id, { role: "viewer" });
+
+            throw new Error("The browser did not answer Page.captureScreenshot.");
+        };
+
+        await assert.rejects(mgr.sendCommand(req({ type: "inspect", enabled: true }), sid));
+        assert.deepEqual(parseSseStreamText(await stream), []);
+        assert.equal(mgr.activeCount, 0);
+    } finally {
+        await mgr.disposeAll();
+        app.config.removeUser(user.id);
+    }
+});
+
+test("a tweak that fails after changing the DOM terminates the renderer before capture", async () => {
+    const page = makeFakeDesignPage();
+    let applied = false;
+    let captures = 0;
+    let closed = false;
+
+    page.viewportScreenshot = async () => {
+        captures++;
+
+        return TINY_PNG_BASE64;
+    };
+
+    page.applyTweakDelta = async () => {
+        applied = true;
+
+        throw new Error("The browser did not answer Runtime.evaluate in time.");
+    };
+
+    const mgr = new RenderSessionManager(renderWeb, fakeHost, {
+        openBrowser: async () =>
+            ({
+                page,
+                close: async () => {
+                    closed = true;
+                },
+            }) as unknown as DesignBrowserHandle,
+    });
+
+    try {
+        const created = await mgr.createSession(renderRequest({ id: "interactive" }));
+        const sid = created.sessionId as string;
+        const stream = mgr.streamEvents(renderRequest(), sid).text();
+
+        await assert.rejects(
+            mgr.sendCommand(renderRequest({ type: "tweak-set", values: { shout: true } }), sid),
+            { status: 504 },
+        );
+        assert.ok(applied && closed);
+        assert.equal(captures, 1);
+        await assert.rejects(
+            mgr.sendCommand(renderRequest({ type: "inspect", enabled: true }), sid),
+            { status: 410 },
+        );
+        await assert.rejects(() => mgr.pollFrame(renderRequest(), sid), { status: 410 });
+        const events = parseSseStreamText(await stream);
+
+        assert.deepEqual(
+            events.map((event) => event.event),
+            ["error", "closed"],
+        );
+        assert.equal(events[0]!.data?.revision, created.revision);
+    } finally {
+        await mgr.disposeAll();
+    }
+});
+
+test(
+    "the isolated walker and edit hints agree at the original-text limit and ignore body text",
+    { skip: findBrowser() === undefined, timeout: 30_000 },
+    async () => {
+        const id = "walker-limits";
+        const path = "c/" + session + "/render/sessions";
+        const atLimit = "a" + " ".repeat(16_382) + "b";
+        const content =
+            '<!doctype html><body>loose text<span id="fits">' +
+            atLimit +
+            '</span><span id="large">' +
+            atLimit +
+            "c</span></body>";
+
+        await publishDesign(app, session, { id, title: "Text limits", content });
+        const created = await call("owner", path, { id, viewport: "mobile" });
+
+        assert.equal(created.status, 200);
+        const sid = path + "/" + created.data!.sessionId;
+        const edit = (body: Record<string, unknown>) =>
+            call("owner", sid + "/commands", { type: "edit-text", ...body });
+
+        try {
+            assert.deepEqual(
+                created.data!.textBlocks.map((block: any) => block.selector),
+                ["#fits"],
+            );
+            assert.equal((await edit({ enabled: true })).data!.result.count, 1);
+            assert.equal((await edit({ selector: "#large", text: "Too large" })).status, 400);
+            assert.equal((await edit({ selector: "#fits", text: "Fits" })).status, 200);
+            const reverted = await edit({ selector: "#fits", revert: true });
+
+            assert.equal(reverted.data!.result.items[0].after, "a b");
+        } finally {
+            await call("owner", sid, undefined, "DELETE");
+        }
+    },
+);
+
+test("failed input capture disables bridge saves before the final drain", async () => {
+    const id = "failed-input-drain";
+
+    await publishDesign(app, session, { id, title: "Failed save", content: landing("Save") });
+    const page = makeFakeDesignPage();
+    const evaluate = page.evaluateIsolated;
+    let captures = 0;
+    let injected = false;
+
+    page.viewportScreenshot = async () => {
+        if (++captures === 2) {
+            throw new Error("The browser did not answer Page.captureScreenshot.");
+        }
+
+        return TINY_PNG_BASE64;
+    };
+
+    page.evaluateIsolated = async (expr: string) => {
+        if (!injected && captures === 2 && expr.startsWith("new Promise((resolve) => setTimeout")) {
+            injected = true;
+            page.emitBinding({
+                type: "pocket-state-set",
+                requestId: "too-late",
+                state: { stale: true },
+            });
+        }
+
+        return evaluate(expr);
+    };
+
+    const mgr = new RenderSessionManager(renderWeb, fakeHost, {
+        openBrowser: async () =>
+            ({ page, close: async () => {} }) as unknown as DesignBrowserHandle,
+    });
+
+    try {
+        const created = await mgr.createSession(renderRequest({ id }));
+        const sid = created.sessionId as string;
+        const stream = mgr.streamEvents(renderRequest(), sid).text();
+
+        await assert.rejects(
+            mgr.sendCommand(
+                renderRequest({ type: "input", event: { kind: "insertText", text: "x" } }),
+                sid,
+            ),
+            { status: 504 },
+        );
+        assert.ok(injected);
+        assert.equal(page.replies.find((entry: any) => entry.requestId === "too-late")?.ok, false);
+        assert.deepEqual(
+            parseSseStreamText(await stream).map((e) => e.event),
+            ["error", "closed"],
+        );
+        const doc = await app.harness.snapshot(ArtifactStateDoc, session, BACKGROUND_CONTEXT);
+
+        assert.equal(doc?.items[id]?.[people.owner!.id], undefined);
+    } finally {
+        await mgr.disposeAll();
+    }
+});
+
+test("request cancellation at page promotion closes the session before a frame or save", async () => {
+    const id = "cancel-promoted";
+
+    await publishBundle(id, "Cancel promoted", landing("Home"), {
+        "dest.html": { type: "text/html; charset=utf-8", content: landing("Destination") },
+    });
+    const cancel = new AbortController();
+    const aux = makeFakeDesignPage({
+        onLoad: (page) =>
+            page.emitBinding({ type: "pocket-state-set", requestId: "on-load", state: { n: 1 } }),
+    });
+    let active = makeFakeDesignPage();
+    let closed = false;
+    const mgr = new RenderSessionManager(renderWeb, fakeHost, {
+        openBrowser: async () =>
+            ({
+                get page() {
+                    return active;
+                },
+                openAuxiliaryPage: async () => ({ page: aux, close: async () => {} }),
+                adoptAuxiliaryPage: async () => {
+                    active = aux;
+                    cancel.abort(new Error("Cancelled during promotion"));
+                },
+                close: async () => {
+                    closed = true;
+                },
+            }) as unknown as DesignBrowserHandle,
+    });
+
+    try {
+        const created = await mgr.createSession(renderRequest({ id }));
+        const sid = created.sessionId as string;
+        const stream = mgr.streamEvents(renderRequest(), sid).text();
+        const req = {
+            ...renderRequest({ type: "goto", page: "dest.html" }),
+            signal: cancel.signal,
+        };
+
+        await assert.rejects(mgr.sendCommand(req, sid), /Cancelled during promotion/);
+        assert.equal(active, aux);
+        assert.ok(closed);
+        await assert.rejects(mgr.pollFrame(renderRequest(), sid), { status: 410 });
+        assert.deepEqual(
+            parseSseStreamText(await stream).map((e) => e.event),
+            ["error", "closed"],
+        );
+        const doc = await app.harness.snapshot(ArtifactStateDoc, session, BACKGROUND_CONTEXT);
+
+        assert.equal(doc?.items[id]?.[people.owner!.id], undefined);
+    } finally {
+        await mgr.disposeAll();
+    }
+});
 
 const TINY_PNG_BASE64 =
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
@@ -3928,11 +4520,6 @@ test("auxiliary bridge requests share the 60/sec limit and do not pollute the li
     const fakeWeb = {
         error: (status: number, message: string) => Object.assign(new Error(message), { status }),
     };
-    const fakeHost = {
-        fetchPublic: async () => {
-            throw new Error("blocked");
-        },
-    } as unknown as PocketHost;
     const makeReq = (body: Record<string, unknown> = {}) =>
         ({
             conversation: { id: session },
@@ -4102,11 +4689,6 @@ test("cleanup rejection: rejected close promise is handled with no unhandled rej
     const fakeWeb = {
         error: (status: number, message: string) => Object.assign(new Error(message), { status }),
     };
-    const fakeHost = {
-        fetchPublic: async () => {
-            throw new Error("blocked");
-        },
-    } as unknown as PocketHost;
     const makeReq = (body: Record<string, unknown> = {}) =>
         ({
             conversation: { id: session },
@@ -4216,11 +4798,6 @@ test("goto adoption failure after validation leaves no state write, no SSE event
     const fakeWeb = {
         error: (status: number, message: string) => Object.assign(new Error(message), { status }),
     };
-    const fakeHost = {
-        fetchPublic: async () => {
-            throw new Error("blocked");
-        },
-    } as unknown as PocketHost;
     const makeReq = (body: Record<string, unknown> = {}, signal?: AbortSignal) =>
         ({
             conversation: { id: session },
@@ -4331,11 +4908,6 @@ test("overlapping saves during delayed adoption or commitment are rejected witho
     const fakeWeb = {
         error: (status: number, message: string) => Object.assign(new Error(message), { status }),
     };
-    const fakeHost = {
-        fetchPublic: async () => {
-            throw new Error("blocked");
-        },
-    } as unknown as PocketHost;
     let resolveAdoptStarted!: () => void;
     const adoptStarted = new Promise<void>((resolve) => {
         resolveAdoptStarted = resolve;
@@ -4488,7 +5060,17 @@ test("overlapping saves during delayed adoption or commitment are rejected witho
 
         releaseAdopt();
         await commitStarted;
-        await new Promise((r) => setTimeout(r, 20));
+        const read = waitForReply("read-during-commit");
+
+        auxPage.emitBinding({
+            type: "pocket-state-get",
+            requestId: "read-during-commit",
+            schema: "v1",
+        });
+        const staged = await read;
+
+        assert.equal(staged.ok, true);
+        assert.deepEqual(staged.state, { n: 1 });
 
         const thirdReply = waitForReply("save-3");
 
@@ -4643,11 +5225,6 @@ test("concurrent Stop or disposal during delayed adoption aborts without promoti
     const fakeWeb = {
         error: (status: number, message: string) => Object.assign(new Error(message), { status }),
     };
-    const fakeHost = {
-        fetchPublic: async () => {
-            throw new Error("blocked");
-        },
-    } as unknown as PocketHost;
     const makeReq = (body: Record<string, unknown> = {}, signal?: AbortSignal) =>
         ({
             conversation: { id: session },
@@ -4804,11 +5381,6 @@ test("post-adoption commit failure fails closed without SSE state event or live 
     const fakeWeb = {
         error: (status: number, message: string) => Object.assign(new Error(message), { status }),
     };
-    const fakeHost = {
-        fetchPublic: async () => {
-            throw new Error("blocked");
-        },
-    } as unknown as PocketHost;
     let handleCloseCalls = 0;
     const makeReq = (body: Record<string, unknown> = {}, signal?: AbortSignal) =>
         ({
@@ -4907,7 +5479,7 @@ test("post-adoption commit failure fails closed without SSE state event or live 
             events.some((event) => event.event === "closed" && event.data?.reason === "crashed"),
             "post-adoption commit failure must close the session",
         );
-        assert.throws(
+        await assert.rejects(
             () => mgr.pollFrame(makeReq(), sid),
             (err: any) => err?.status === 410,
         );
