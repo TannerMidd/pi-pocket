@@ -296,19 +296,6 @@ export class ThingHub {
         }
     }
 
-    /** Sends a per-connection event to one Thing's streams, computing its payload from that person's fresh access. */
-    each(thingId: string, event: string, payload: (user: User | undefined) => unknown): void {
-        const state = this.#things.get(thingId);
-
-        if (state === undefined) {
-            return;
-        }
-
-        for (const connection of [...state.connections.values()]) {
-            this.#send(connection, event, payload(this.#app.config.userById(connection.userId)));
-        }
-    }
-
     /** Tells every stream the Thing was deleted, closes them, and clears its presence. */
     deleted(thingId: string): void {
         const state = this.#things.get(thingId);
