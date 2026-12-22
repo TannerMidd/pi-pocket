@@ -29,7 +29,6 @@ export function skillText(text) {
     });
 }
 
-/** The current slash word, to replace without changing the rest of the draft. */
 export function skillTokenAt(text, caret) {
     const match = /(?:^|\s)(\/[\w:-]*)$/.exec(text.slice(0, caret));
 
@@ -47,7 +46,6 @@ export function skillTokenAt(text, caret) {
     return { start, end, prefix: match[1] };
 }
 
-/** The prepended skill blocks (also in older messages) and the request after them. */
 export function splitSkillBlocks(text) {
     const block = /^<skill name="([^"]+)" location="([^"]+)">\n([\s\S]*?)\n<\/skill>(?:\n\n|$)/;
     const skills = [];

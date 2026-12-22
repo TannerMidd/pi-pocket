@@ -38,7 +38,7 @@ Since 0.28.0, agents write to each other in the language of the person they work
 
 A skill is a folder with a `SKILL.md`: a name and a description at the top, and the steps below. Its name and description go into the system prompt. Pi reads the rest when a task matches it, or when a person sends `/skill:name` in a message.
 
-Type `/` and part of a skill's name anywhere in the message box to find it. Select a suggestion to insert `/skill:name` without replacing the rest of your draft. You can name several skills in one message, such as `Review this with /skill:check-sources and /skill:check-tone`. Pi gets each named skill once. A reference in Markdown code or a blockquote stays literal.
+Type `/` and part of a skill name anywhere in the message box. You can use several in one request: `Review this with /skill:check-sources and /skill:check-tone`. References in Markdown code or blockquotes stay literal.
 
 Put a skill in one of these folders:
 

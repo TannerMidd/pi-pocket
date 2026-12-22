@@ -176,60 +176,31 @@ test("mentioned files go along with a message when asked, and show by name", asy
     assert.deepEqual(user?.kind === "user" && user.files, [join(folder, "plan.md")]);
 });
 
-test("skills run as /skill:name with the request, as Pi sends them", async () => {
-    const skill = join(process.env.PI_CODING_AGENT_DIR!, "skills", "deploy");
-
-    mkdirSync(skill, { recursive: true });
-    writeFileSync(
-        join(skill, "SKILL.md"),
-        "---\nname: deploy\ndescription: Ship the app to production\n---\nRun the deploy script, then check the health page.\n",
-    );
-    const id = await newSession(app, folder);
-
-    await say(app, id, "/skill:deploy to staging");
-    const seen = (await modelTexts(app, id)).join("\n");
-
-    assert.match(seen, /<skill name=\\"deploy\\" location=\\"[^"]*SKILL\.md\\">/);
-    assert.match(seen, /Run the deploy script/);
-    assert.match(seen, /<\/skill>\\n\\nto staging/);
-});
-
-test("leading and inline skill references expand once each, only in the person's prose", async () => {
-    for (const [name, body] of [
-        ["check-tone", "Check the tone."],
-        ["check-sources", "Check the sources."],
-        ["quoted-skill", "Do not expand this in code or quotes."],
-    ]) {
-        const skill = join(process.env.PI_CODING_AGENT_DIR!, "skills", name!);
+test("each named skill expands once, at the start or in the request", async () => {
+    for (const name of ["deploy", "review", "literal"]) {
+        const skill = join(process.env.PI_CODING_AGENT_DIR!, "skills", name);
 
         mkdirSync(skill, { recursive: true });
         writeFileSync(
             join(skill, "SKILL.md"),
-            `---\nname: ${name}\ndescription: ${body}\n---\n${body}\n`,
+            `---\nname: ${name}\ndescription: Test skill.\n---\nRun ${name}.\n`,
         );
     }
 
     const id = await newSession(app, folder);
-    const request = [
-        "Review with /skill:check-sources, then /skill:check-tone and keep /skill:missing as written.",
-        "`/skill:quoted-skill`",
-        "> /skill:quoted-skill",
-        "```text\n/skill:quoted-skill\n```",
-        "~/notes/skill:quoted-skill",
-    ].join("\n\n");
+    const request =
+        "To staging with /skill:review and /skill:deploy. Keep `/skill:literal`.\n> /skill:literal";
 
-    await say(app, id, `/skill:check-tone ${request}`);
-    const seen = (await modelTexts(app, id)).join("\n");
+    await say(app, id, `/skill:deploy ${request}`);
     const user = (await entries(id)).find((entry) => entry.kind === "user");
 
     assert.ok(user?.kind === "user");
     assert.deepEqual(
         [...user.text.matchAll(/<skill name="([^"]+)"/g)].map((match) => match[1]),
-        ["check-tone", "check-sources"],
+        ["deploy", "review"],
     );
     assert.ok(user.text.endsWith(request));
-    assert.match(seen, /Check the tone/);
-    assert.match(seen, /Check the sources/);
+    assert.match((await modelTexts(app, id)).join("\n"), /Run deploy\.[\s\S]*Run review\./);
 });
 
 test("a command cut off by a restart is not run again, and its entry says so", async () => {

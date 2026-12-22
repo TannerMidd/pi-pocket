@@ -298,7 +298,6 @@ export class Commands {
 
         const conversation = await app.conversation(id);
         const typed = request.text.trim();
-        // Prompt templates keep their leading command. Otherwise, a request can name skills anywhere in its text.
         const template =
             typed.startsWith("/") && !typed.startsWith("/skill:")
                 ? expandPromptTemplate(typed, app.promptTemplates(id))
