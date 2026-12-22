@@ -22,14 +22,23 @@ import { DecisionsDoc } from "../src/server/docs.ts";
 let now = Date.now();
 const clock = () => now;
 const verified = new Map<string, boolean>();
-const model = scriptedModel((request) => {
+let hold: ReturnType<typeof Promise.withResolvers<void>> | undefined;
+const model = scriptedModel(async (request) => {
     const { text, role } = lastText(request as never);
-    const call = (command: string) => fauxToolCall("team", { action: "runApproved", command });
+    const systems = request.messages.filter((message) => message.role === "system");
+    const only = text.includes("codemode-only");
+    const tool = (args: Record<string, string>) =>
+        only
+            ? fauxToolCall("codemode", {
+                  code: "return await tools.team(" + JSON.stringify(args) + ")",
+              })
+            : fauxToolCall("team", args);
+    const call = (command: string) => tool({ action: "runApproved", command });
     const proposal = /Proposed command for team runApproved .*?: (.+)/.exec(text)?.[1];
     const send = /SEND (\{.*\})/.exec(text)?.[1];
 
     if (role === "user" && send) {
-        return fauxAssistantMessage([fauxToolCall("team", JSON.parse(send))], {
+        return fauxAssistantMessage([tool(JSON.parse(send))], {
             stopReason: "toolUse",
         });
     }
@@ -37,10 +46,22 @@ const model = scriptedModel((request) => {
     if (role === "user" && proposal) {
         verified.set(
             proposal,
-            JSON.stringify(
-                request.messages.filter((message) => message.role === "system"),
-            ).includes("Core verified owner approval for this delivery"),
+            systems.some((message) =>
+                message.toolsAdded?.some(
+                    (item) =>
+                        item.name === (only ? "codemode" : "team") &&
+                        item.description.includes(
+                            "Core verified owner approval for this delivery",
+                        ) &&
+                        (!only || item.description.includes("await tools.team")),
+                ),
+            ),
         );
+
+        if (text.includes("hold-at-delivery")) {
+            await hold!.promise;
+        }
+
         const calls = text.includes("modify-command")
             ? [call(proposal + "-other")]
             : [call(proposal)];
@@ -50,6 +71,27 @@ const model = scriptedModel((request) => {
         }
 
         return fauxAssistantMessage(calls, { stopReason: "toolUse" });
+    }
+
+    if (role === "toolResult" && text.includes("No current owner approval")) {
+        const attempt = request.messages.filter(
+            (message) =>
+                message.role === "toolResult" &&
+                JSON.stringify(message.content).includes("No current owner approval"),
+        );
+
+        if (
+            attempt.length === 1 &&
+            request.messages.some(
+                (message) =>
+                    message.role === "user" &&
+                    JSON.stringify(message.content).includes("modify-command"),
+            )
+        ) {
+            return fauxAssistantMessage([call(commandFor("unchanged.txt"))], {
+                stopReason: "toolUse",
+            });
+        }
     }
 
     return fauxAssistantMessage([fauxText("done")]);
@@ -132,6 +174,15 @@ test("only the owner can allow the lead card; two calls and a replay run the exa
     );
     assert.equal(app.approvals.forConversation(worker).length, 0);
     await assert.rejects(app.answerApproval(card.id, true, guest), { status: 403 });
+    await assert.rejects(app.answerApproval(card.id, false, guest), { status: 403 });
+    await assert.rejects(
+        app.linkedSessions.ownerApprovals.run(
+            command,
+            { conversationId: worker } as never,
+            context,
+        ),
+        /No current owner approval/,
+    );
     await answer(true);
     const result = await workerResult(worker);
 
@@ -178,8 +229,11 @@ test("changed command, guest-led requests, sibling targets and hidden scope fail
     const { lead, worker, to, command, answer } = await request("unchanged.txt", "modify-command");
 
     await answer(true);
-    assert.match(await workerResult(worker), /No current owner approval/);
+    const result = await workerResult(worker);
+
+    assert.equal(result.match(/No current owner approval/g)?.length, 2, result);
     assert.ok(!existsSync(join(work, "unchanged.txt-other")));
+    assert.ok(!existsSync(join(work, "unchanged.txt")));
     const { session: other } = await app.linkedSessions.start(lead, { message: "other" }, "other");
 
     await until(() => !app.isBusy(other), "second worker");
@@ -220,6 +274,40 @@ test("changed command, guest-led requests, sibling targets and hidden scope fail
     assert.equal(app.approvals.all().length, 0);
 });
 
+test("an early exact call cannot spend the approval before delivery", async () => {
+    const { lead, worker, to } = await team();
+    const approvals = app.linkedSessions.ownerApprovals;
+    const command = commandFor("early.txt");
+    const result = approvals.request(
+        {
+            lead,
+            worker,
+            address: to,
+            owner: owner(app).id,
+            requestId: "not-placed",
+            command,
+            purpose: "test delivery",
+        },
+        { taskId: 420 as never, callId: "early" },
+        context,
+        async (check) => {
+            await assert.rejects(
+                approvals.run(command, { conversationId: worker, taskId: 421 } as never, context),
+                /No current owner approval/,
+            );
+            await app.harness.commit(check, context);
+        },
+    );
+
+    await until(() => app.approvals.forConversation(lead).length === 1, "the review");
+    const [review] = app.approvals.forConversation(lead);
+
+    assert.equal(await app.answerApproval(review!.id, true, owner(app)), true);
+    assert.equal(await result, true);
+    assert.ok(!existsSync(join(work, "early.txt")));
+    approvals.invalidate(worker);
+});
+
 test("a changed working directory invalidates the lead card before delivery", async () => {
     const { worker, answer } = await request("moved.txt");
     const before = await modelTexts(app, worker);
@@ -231,6 +319,71 @@ test("a changed working directory invalidates the lead card before delivery", as
     assert.deepEqual(await modelTexts(app, worker), before);
     assert.ok(!existsSync(join(cwd, "moved.txt")));
 });
+
+test("Codemode Only shows the verified route and executes the exact command from a script", async () => {
+    app.setExtensionSettings(owner(app), "codemode", { mode: "only" });
+
+    try {
+        const { worker, command, answer } = await request("only.txt", "codemode-only");
+
+        await answer(true);
+        const result = await workerResult(worker);
+
+        assert.equal(verified.get(command), true, result);
+        assert.ok(existsSync(join(work, "only.txt")), result);
+        assert.equal(readFileSync(join(work, "only.txt"), "utf8"), "checked\n");
+    } finally {
+        app.setExtensionSettings(owner(app), "codemode", { mode: "on" });
+    }
+});
+
+for (const change of ["sibling", "worker-reset", "move-before-run"]) {
+    test("a live delivery before runApproved: " + change, async () => {
+        hold = Promise.withResolvers<void>();
+        const file = change + ".txt";
+        const { lead, worker, command, answer } = await request(file, "hold-at-delivery");
+        const cwd = join(work, change);
+
+        try {
+            await answer(true);
+            await until(() => verified.get(command) === true, "verified delivery");
+
+            if (change === "sibling") {
+                const { session: other } = await app.linkedSessions.start(
+                    lead,
+                    { message: "second worker" },
+                    "other",
+                );
+
+                await until(() => !app.isBusy(other), "other worker ready");
+                await say(app, other, "Proposed command for team runApproved (copied): " + command);
+                assert.match(await workerResult(other), /No current owner approval/);
+                assert.ok(!existsSync(join(work, file)));
+                assert.equal(
+                    await app.linkedSessions.ownerApprovals.available(worker, context),
+                    true,
+                );
+            } else if (change === "worker-reset") {
+                await app.commands.reset(worker, owner(app), "new work");
+            } else {
+                mkdirSync(cwd);
+                await app.commands.configure(worker, owner(app), { cwd });
+            }
+        } finally {
+            hold.resolve();
+            hold = undefined;
+        }
+
+        await until(() => !app.isBusy(worker), "worker done");
+
+        if (change === "sibling") {
+            assert.equal(readFileSync(join(work, file), "utf8"), "checked\n");
+        } else {
+            assert.ok(!existsSync(join(work, file)));
+            assert.ok(!existsSync(join(cwd, file)));
+        }
+    });
+}
 
 async function guardWait(file: string) {
     await app.setExtensionEnabled(owner(app), "guard.ts", true);
@@ -278,11 +431,19 @@ test("the worker's fork does not inherit the active grant", async () => {
     await workerResult(worker);
 });
 
-for (const cause of ["deny", "expire", "reset", "plan", "revocation"]) {
+test("Guard allows the exact nested bash command once", async () => {
+    const { worker, card } = await guardWait("allow.txt");
+
+    assert.equal(await app.answerApproval(card.id, true, owner(app)), true);
+    await workerResult(worker);
+    assert.equal(readFileSync(join(work, "allow.txt"), "utf8"), "checked\n");
+});
+
+for (const cause of ["deny", "expire", "reset", "plan", "revocation", "move-during-guard"]) {
     test("Guard is independent; no execution after " + cause, async () => {
         const file = cause + ".txt";
         const { lead, worker, card } = await guardWait(file);
-        const original = app.steeringUser.bind(app);
+        const moved = join(work, "during-guard");
 
         if (cause === "expire") {
             now += 300_001;
@@ -291,18 +452,24 @@ for (const cause of ["deny", "expire", "reset", "plan", "revocation"]) {
         } else if (cause === "plan") {
             await app.commands.setPlan(lead, owner(app), true);
         } else if (cause === "revocation") {
-            app.steeringUser = (id, person) => (id === lead ? undefined : original(id, person));
+            const guest = app.config.addUser("Scoped guest", "guest", [
+                String(lead),
+                String(worker),
+            ]).user;
+
+            await app.setAccess(owner(app), guest.id, { sessions: [String(lead)] });
+            assert.equal(app.canSee(guest, worker), false);
+        } else if (cause === "move-during-guard") {
+            mkdirSync(moved);
+            await app.commands.configure(worker, owner(app), { cwd: moved });
         }
 
-        try {
-            assert.equal(await app.answerApproval(card.id, cause !== "deny", owner(app)), true);
-            const result = await workerResult(worker);
+        assert.equal(await app.answerApproval(card.id, cause !== "deny", owner(app)), true);
+        const result = await workerResult(worker);
 
-            assert.match(result, cause === "deny" ? /denied|blocked/ : /No current owner approval/);
-            assert.ok(!existsSync(join(work, file)));
-        } finally {
-            app.steeringUser = original;
-        }
+        assert.match(result, cause === "deny" ? /denied|blocked/ : /No current owner approval/);
+        assert.ok(!existsSync(join(work, file)));
+        assert.ok(!existsSync(join(moved, file)));
     });
 }
 

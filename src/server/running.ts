@@ -504,7 +504,10 @@ export async function runningBoard(app: PocketApp, user: User): Promise<RunningB
     >();
 
     for (const approval of app.approvals.all()) {
-        if (!app.canSee(user, approval.conversationId)) {
+        if (
+            (approval.ownerOnly && user.role !== "owner") ||
+            !app.canSee(user, approval.conversationId)
+        ) {
             continue;
         }
 

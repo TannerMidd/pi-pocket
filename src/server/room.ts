@@ -1033,7 +1033,9 @@ export class Room {
             stats: projectStats(view.docs["pi.usage"] as UsageState | undefined, view.entries),
             clients: [...new Set([...this.clients].map((each) => each.id))].length,
             viewers: [...new Set([...this.clients].map((each) => each.user.name))],
-            approvals: this.#app.approvals.forConversation(this.id),
+            approvals: this.#app.approvals
+                .forConversation(this.id)
+                .filter((review) => !review.ownerOnly || client.user.role === "owner"),
             ...fields,
         });
     }
@@ -1312,16 +1314,24 @@ export class Room {
 
         this.#peekTimer = setTimeout(() => {
             this.#peekTimer = undefined;
-            const summary = this.peek();
-
-            if (summary === undefined) {
-                return;
-            }
-
-            const json = JSON.stringify(summary);
+            const summaries = new Map<boolean, { summary: PeekSummary; json: string }>();
 
             for (const client of this.peekers) {
-                this.#sendPeek(client, summary, json);
+                const owner = client.user.role === "owner";
+                let tile = summaries.get(owner);
+
+                if (!tile) {
+                    const summary = this.peek(owner);
+
+                    if (!summary) {
+                        return;
+                    }
+
+                    tile = { summary, json: JSON.stringify(summary) };
+                    summaries.set(owner, tile);
+                }
+
+                this.#sendPeek(client, tile.summary, tile.json);
             }
         }, PEEK_MS);
         this.#peekTimer.unref();
@@ -1329,7 +1339,7 @@ export class Room {
 
     /** Send one peeker the tile now, as it starts showing it. */
     pushPeek(client: Client): void {
-        const summary = this.peek();
+        const summary = this.peek(client.user.role === "owner");
 
         if (summary !== undefined) {
             this.#peekSent.delete(client);
@@ -1347,7 +1357,7 @@ export class Room {
     }
 
     /** This session as a peek tile shows it, from the newest few entries: cheap however long the session is. */
-    peek(): PeekSummary | undefined {
+    peek(owner = false): PeekSummary | undefined {
         const view = this.#view;
 
         if (view === undefined) {
@@ -1368,7 +1378,7 @@ export class Room {
             }
         }
 
-        const approvals = this.#app.approvals.all();
+        const approvals = this.#app.approvals.all().filter((review) => !review.ownerOnly || owner);
         const waiting = new Set(
             approvals
                 .filter((request) => request.conversationId !== this.id)

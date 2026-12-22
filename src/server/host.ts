@@ -407,7 +407,7 @@ export interface ApprovalRequest {
     createdAt: number;
     /** Who Pi was working for when the call asked: set by `Approvals`, not by the asker. */
     requestedBy?: string;
-    /** Only the owner can allow this call; anyone who can steer can still decline it. */
+    /** Only the owner can see this review and allow or decline it. */
     ownerOnly?: boolean;
     /**
      * A question for a person instead of a call to allow (`host.ask`): what the card asks, and its fields. Only the

@@ -5,6 +5,7 @@ import {
     AgentDoc,
     InboxDoc,
     LiveDoc,
+    ResetEntry,
     wrapTool,
     type ConversationId,
     type TaskId,
@@ -83,6 +84,9 @@ export class LinkedApprovals {
 
             if (
                 (await tx.doc(PlanDoc, id)).on ||
+                (await tx.doc(InboxDoc, id)).items.some(
+                    (item) => item.mode === "write" && item.entry.kind === ResetEntry.kind,
+                ) ||
                 app.workspaceScheme(app.cwdOf(id)) !== undefined ||
                 app.sessionMeta(id)?.archived
             ) {
@@ -243,17 +247,26 @@ export class LinkedApprovals {
         }
     }
 
-    async run(command: string, api: ToolExecutionApi, context: Context) {
+    async run(command: string | undefined, api: ToolExecutionApi, context: Context) {
         const review = this.#reviews.get(api.conversationId);
 
-        if (!review || review.command !== command || review.running !== undefined) {
+        if (!review || review.approvedAt === undefined || review.running !== undefined) {
+            throw new Error(REFUSED);
+        }
+
+        // Only the live delivery can spend its attempt. Recheck the claim after the asynchronous check.
+        await this.#app.harness.commit((tx) => this.#check(tx, review, "run"), context);
+
+        if (this.#reviews.get(review.worker) !== review || review.running !== undefined) {
             throw new Error(REFUSED);
         }
 
         review.running = api.taskId;
 
         try {
-            await this.#app.harness.commit((tx) => this.#check(tx, review, "run"), context);
+            if (command !== review.command) {
+                throw new Error(REFUSED);
+            }
 
             return await api.executeTool("bash", { command }, context, { key: KEY });
         } finally {

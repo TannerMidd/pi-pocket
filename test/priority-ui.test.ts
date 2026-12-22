@@ -901,6 +901,33 @@ test("the owner reviews a complete worker command in the lead", real, async () =
     await present(".approval .approval-ask", "the owner review");
     assert.equal(await text(".approval .approval-ask"), "Review worker command");
     assert.equal(await text(".approval .cmd"), subject);
+    const viewer = app.config.addUser("Shared guest", "guest", [String(id)]);
+    const guests = new Browsers({
+        dataDir: mkdtempSync(join(root, "review-guest-")),
+        load: async () => undefined,
+        save: () => {},
+    });
+
+    try {
+        const guest = await guests.open(1);
+
+        await guest.navigate(`${base}/login?token=${encodeURIComponent(viewer.token)}`);
+        await guest.navigate(`${base}/s/${id}`);
+        assert.ok(
+            await guest.waitFor({ text: "review the worker command" }),
+            await guest.evaluate("return document.body.innerText"),
+        );
+        assert.equal(
+            await guest.evaluate(`return JSON.stringify({
+            actions: document.querySelectorAll(".approval-actions button").length,
+            command: document.body.innerText.includes("echo reviewed"),
+        })`),
+            JSON.stringify({ actions: 0, command: false }),
+        );
+    } finally {
+        await guests.closeAll({ final: true });
+    }
+
     await click(".approval .approval-actions .primary");
     assert.equal((await answer).userId, owner(app).id);
 });

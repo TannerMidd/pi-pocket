@@ -3,6 +3,7 @@ import {
     type App,
     cleanUp,
     context,
+    fakeTab,
     lastText,
     modelTexts,
     newSession,
@@ -340,6 +341,75 @@ test("a call inside a codemode script, whose approval id has a slash, is answere
         assert.equal((await answered).allow, true);
     } finally {
         server.close();
+    }
+});
+
+test("only the owner receives a private review in room events, session lists, push and embedder notifications", async () => {
+    const id = await newSession(app);
+    const alex = app.config.addUser("Guest notification", "guest").user;
+
+    await sayAs(alex, id, "guest participates");
+    await sayAs(owner(app), id, "owner participates");
+    const tab = fakeTab(undefined, alex);
+    const client = { ...tab.client, embedder: "embedder-notify" as const };
+    const store = app.pushStore!;
+    const notify = store.notify;
+    const subscriptions = store.subscriptions;
+    const recipients: string[] = [];
+    const subject = "echo private-review-marker";
+
+    store.subscriptions = (() => [{}]) as never;
+
+    store.notify = async (user, message) => {
+        if (message.approval) {
+            recipients.push(user);
+        }
+
+        return 1;
+    };
+
+    await app.attach(client);
+
+    try {
+        const review = app.approvals.request(
+            {
+                id: "private-review",
+                conversationId: id,
+                taskId: ++calls as never,
+                ownerOnly: true,
+                tool: "team",
+                subject,
+                reason: "Allow once",
+                createdAt: Date.now(),
+            },
+            context,
+        );
+
+        await until(() => recipients.includes(owner(app).id), "owner push");
+        assert.deepEqual(recipients, [owner(app).id]);
+        assert.equal(
+            tab.events.some((event) => event.event === "embedder-notify" && event.data.approval),
+            false,
+        );
+        assert.equal(JSON.stringify(app.sessions(alex)).includes(subject), false);
+        assert.equal(JSON.stringify(app.sessions(owner(app))).includes(subject), true);
+        const room = fakeTab(id, alex);
+
+        await app.attach(room.client);
+
+        try {
+            assert.deepEqual(room.field("approvals"), []);
+            assert.equal(JSON.stringify(room.events).includes(subject), false);
+        } finally {
+            app.detach(room.client);
+        }
+
+        await app.answerApproval("private-review", false, owner(app));
+        await review;
+    } finally {
+        app.detach(client);
+        store.notify = notify;
+        store.subscriptions = subscriptions;
     }
 });
 

@@ -309,7 +309,11 @@ export class Alerts {
                 for (const userId of people) {
                     const user = app.config.userById(userId);
 
-                    if (user === undefined || user.role === "viewer") {
+                    if (
+                        user === undefined ||
+                        user.role === "viewer" ||
+                        (approval.ownerOnly && user.role !== "owner")
+                    ) {
                         continue;
                     }
 

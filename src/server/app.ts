@@ -3961,12 +3961,13 @@ export class PocketApp {
 
             const all = this.sessions();
             const allJson = JSON.stringify(all);
+            const privateReview = this.approvals.all().some((review) => review.ownerOnly);
             let board: SubagentEntry[] | undefined;
 
             for (const client of this.#clients) {
                 const scope = client.user.sessions;
 
-                if (scope === undefined) {
+                if (scope === undefined && (!privateReview || client.user.role !== "owner")) {
                     this.#sendSessions(client, all, allJson);
                 } else {
                     // Scoped lists need their own metadata projection, not just a filter over the global list.
@@ -4000,10 +4001,14 @@ export class PocketApp {
         }
     }
 
-    #oldestAsks(): Map<string, SessionAsk> {
+    #oldestAsks(user?: User): Map<string, SessionAsk> {
         const asks = new Map<string, SessionAsk>();
 
         for (const request of this.approvals.all()) {
+            if (request.ownerOnly && user?.role !== "owner") {
+                continue;
+            }
+
             const session = String(this.rootOf(request.conversationId));
             const kept = asks.get(session);
 
@@ -4102,7 +4107,7 @@ export class PocketApp {
 
         const people = new Map<string, Map<string, string>>();
         const subagents = this.#subagentsBySession();
-        const asks = this.#oldestAsks();
+        const asks = this.#oldestAsks(user);
         const spentBySession = this.spend.spentBySession();
         const teams = this.freehand
             ? undefined
@@ -4591,7 +4596,7 @@ export class PocketApp {
 
     /**
      * Why this person may not allow a call, or undefined when they may. With the "others" rule, a guest cannot allow a
-     * call their own message led to; the owner always can. Denying is open to anyone who can steer.
+     * call their own message led to; the owner always can. Anyone who can steer can deny a call unless it is owner-only.
      */
     cannotAllow(user: User, request: ApprovalRequest): string | undefined {
         if (user.role === "viewer") {
@@ -4643,6 +4648,10 @@ export class PocketApp {
 
         if (request === undefined || !this.canSee(current, request.conversationId)) {
             return false;
+        }
+
+        if (!allow && request.ownerOnly && current.role !== "owner") {
+            throw new HttpError(403, "Only the owner can decline this call.");
         }
 
         const refused = allow ? this.cannotAllow(current, request) : undefined;

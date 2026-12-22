@@ -454,7 +454,10 @@ export function ApprovalCard({ approval }) {
         me?.role !== "owner" &&
         approval.requestedBy === me?.id;
 
-    const ownerOnly = approval.ownerOnly && me?.role !== "owner";
+    if (approval.ownerOnly && me?.role !== "owner") {
+        return null;
+    }
+
     const review = approval.tool === "team" && approval.ownerOnly;
 
     return html`<div class=${`approval ${fresh ? "arriving" : ""}`} data-part="approval">
@@ -472,10 +475,8 @@ export function ApprovalCard({ approval }) {
             !canSteer()
                 ? html`<div class="muted small">Waiting for someone who can steer to answer.</div>`
                 : html`${
-                      ownerOnly
-                          ? html`<div class="muted small">Only the owner can allow this.</div>`
-                          : ownCall &&
-                            html`<div class="muted small">
+                      ownCall &&
+                      html`<div class="muted small">
                                 Someone else has to allow this: it came from your message. You can deny it.
                             </div>`
                   }
@@ -484,7 +485,6 @@ export function ApprovalCard({ approval }) {
                         Deny
                     </button>
                     ${
-                        !ownerOnly &&
                         !ownCall &&
                         html`<button
                             class="button primary"
