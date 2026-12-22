@@ -442,6 +442,12 @@ export default function createPip(host: PocketHost, web?: ExtensionWeb) {
                             "Only a model your person named for this, as provider/model. Otherwise leave it out: the session starts on the default model.",
                     }),
                 ),
+                thinking: opt(
+                    str({
+                        description:
+                            "Only a thinking level your person named for this: off, minimal, low, medium, high, xhigh, or max. A model without it gets a lower one. Otherwise leave it out.",
+                    }),
+                ),
                 report,
             },
             { open: true },
@@ -456,6 +462,13 @@ export default function createPip(host: PocketHost, web?: ExtensionWeb) {
                 );
             }
 
+            // A server started before PiP could set a level would leave it out without a word.
+            if (args.thinking !== undefined && typeof host.pip.startedOn !== "function") {
+                throw new Error(
+                    "Starting a session with a thinking level needs a restart of the server (menu → Restart server).",
+                );
+            }
+
             let id = await api.memo<number>("pip.session", context);
 
             if (id === undefined) {
@@ -465,9 +478,14 @@ export default function createPip(host: PocketHost, web?: ExtensionWeb) {
             }
 
             const link = `/s/${String(id)}`;
+            // Read before the message goes: what the session starts on.
+            const on =
+                typeof host.pip.startedOn === "function"
+                    ? ` The session is on ${await host.pip.startedOn(id)}.`
+                    : "";
 
             if (args.message === undefined || args.message.trim() === "") {
-                return reply(`Started session ${link}.`);
+                return reply(`Started session ${link}.${on}`);
             }
 
             const sent = await host.pip.send(
@@ -480,13 +498,13 @@ export default function createPip(host: PocketHost, web?: ExtensionWeb) {
             );
 
             if (args.report === false) {
-                return reply(`Started session ${link} and sent the message.`);
+                return reply(`Started session ${link} and sent the message.${on}`);
             }
 
             await host.pip.follow(api.conversationId, id, sent.requestId, key(api));
 
             return reply(
-                `Started session ${link} and sent the message; a report comes back when Pi answers.`,
+                `Started session ${link} and sent the message; a report comes back when Pi answers.${on}`,
             );
         },
     });
