@@ -179,6 +179,22 @@ test("complete two inline skills without replacing surrounding text", real, asyn
                 "2",
             "both skill chips",
         );
+        await page.evaluate(`
+            Object.defineProperty(navigator, 'clipboard', {
+                value: { writeText: async text => { globalThis.copiedSkillRequest = text; } },
+            });
+        `);
+        await page.click({ selector: '[data-part="prompt"]' });
+        const copy = () =>
+            page.evaluate(`
+            const button = [...document.querySelectorAll('button.list-item')]
+                .find(button => button.textContent.trim() === 'Copy text');
+            button?.click();
+            return String(Boolean(button));
+        `);
+
+        await until(async () => (await copy()) === "true", "the Copy text action");
+        assert.equal(await page.evaluate(`return globalThis.copiedSkillRequest`), request);
     });
 });
 
