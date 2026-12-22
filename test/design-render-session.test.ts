@@ -4022,6 +4022,101 @@ test("capture failure sends no terminal SSE payload after access is revoked", as
     }
 });
 
+test("a tweak that fails after changing the DOM terminates the renderer before capture", async () => {
+    const page = makeFakeDesignPage();
+    let applied = false;
+    let captures = 0;
+    let closed = false;
+
+    page.viewportScreenshot = async () => {
+        captures++;
+
+        return TINY_PNG_BASE64;
+    };
+
+    page.applyTweakDelta = async () => {
+        applied = true;
+
+        throw new Error("The browser did not answer Runtime.evaluate in time.");
+    };
+
+    const mgr = new RenderSessionManager(renderWeb, fakeHost, {
+        openBrowser: async () =>
+            ({
+                page,
+                close: async () => {
+                    closed = true;
+                },
+            }) as unknown as DesignBrowserHandle,
+    });
+
+    try {
+        const created = await mgr.createSession(renderRequest({ id: "interactive" }));
+        const sid = created.sessionId as string;
+        const stream = mgr.streamEvents(renderRequest(), sid).text();
+
+        await assert.rejects(
+            mgr.sendCommand(renderRequest({ type: "tweak-set", values: { shout: true } }), sid),
+            { status: 504 },
+        );
+        assert.ok(applied && closed);
+        assert.equal(captures, 1);
+        await assert.rejects(
+            mgr.sendCommand(renderRequest({ type: "inspect", enabled: true }), sid),
+            { status: 410 },
+        );
+        assert.throws(() => mgr.pollFrame(renderRequest(), sid), { status: 410 });
+        const events = parseSseStreamText(await stream);
+
+        assert.deepEqual(
+            events.map((event) => event.event),
+            ["error", "closed"],
+        );
+        assert.equal(events[0]!.data?.revision, created.revision);
+    } finally {
+        await mgr.disposeAll();
+    }
+});
+
+test(
+    "the isolated walker and edit hints agree at the original-text limit and ignore body text",
+    { skip: findBrowser() === undefined, timeout: 30_000 },
+    async () => {
+        const id = "walker-limits";
+        const path = "c/" + session + "/render/sessions";
+        const atLimit = "a" + " ".repeat(16_382) + "b";
+        const content =
+            '<!doctype html><body>loose text<span id="fits">' +
+            atLimit +
+            '</span><span id="large">' +
+            atLimit +
+            "c</span></body>";
+
+        await publishDesign(app, session, { id, title: "Text limits", content });
+        const created = await call("owner", path, { id, viewport: "mobile" });
+
+        assert.equal(created.status, 200);
+        const sid = path + "/" + created.data!.sessionId;
+        const edit = (body: Record<string, unknown>) =>
+            call("owner", sid + "/commands", { type: "edit-text", ...body });
+
+        try {
+            assert.deepEqual(
+                created.data!.textBlocks.map((block: any) => block.selector),
+                ["#fits"],
+            );
+            assert.equal((await edit({ enabled: true })).data!.result.count, 1);
+            assert.equal((await edit({ selector: "#large", text: "Too large" })).status, 400);
+            assert.equal((await edit({ selector: "#fits", text: "Fits" })).status, 200);
+            const reverted = await edit({ selector: "#fits", revert: true });
+
+            assert.equal(reverted.data!.result.items[0].after, "a b");
+        } finally {
+            await call("owner", sid, undefined, "DELETE");
+        }
+    },
+);
+
 const TINY_PNG_BASE64 =
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
 
@@ -4836,7 +4931,17 @@ test("overlapping saves during delayed adoption or commitment are rejected witho
 
         releaseAdopt();
         await commitStarted;
-        await new Promise((r) => setTimeout(r, 20));
+        const read = waitForReply("read-during-commit");
+
+        auxPage.emitBinding({
+            type: "pocket-state-get",
+            requestId: "read-during-commit",
+            schema: "v1",
+        });
+        const staged = await read;
+
+        assert.equal(staged.ok, true);
+        assert.deepEqual(staged.state, { n: 1 });
 
         const thirdReply = waitForReply("save-3");
 

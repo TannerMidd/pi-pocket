@@ -33,6 +33,7 @@ export interface OverlayRef {
 
 export interface SessionOverlayState {
     pins: readonly OverlayPinSpec[];
+    scrollToPins?: boolean;
     hover: OverlayRef | null;
     picked: OverlayRef | null;
     editHints: boolean;
@@ -323,7 +324,7 @@ ${DOM_HELPERS_SOURCE}
 
     // Reveal requested pin target(s) before computing viewport bounding rects.
     for (const spec of pinSpecs) {
-        if (spec && spec.reveal === true) {
+        if (input.scrollToPins && spec && spec.reveal === true) {
             const el = findElement(spec);
 
             if (el && typeof el.scrollIntoView === "function") {

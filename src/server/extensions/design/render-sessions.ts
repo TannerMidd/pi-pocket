@@ -834,7 +834,8 @@ export class RenderSession {
     #contentSize: { width: number; height: number } = { width: 0, height: 0 };
     #frame!: SessionFramePayload;
     #published!: Record<string, unknown> & { state: Record<string, unknown> };
-    #captureFailure?: Error;
+    // Only the FIFO command in progress can mutate the live page. Validation leaves it clean.
+    #unpublishedMutation = false;
     #geometry: DesignTarget[] = [];
     #geometryTruncated = false;
     #textBlocks: DesignTextBlock[] = [];
@@ -854,7 +855,7 @@ export class RenderSession {
     // Bridge state & rate limits
     #bridgeReplyEvent = "";
     #booting = true;
-    #bootSave?: StagedSave;
+    #pendingPageSave?: StagedSave;
     #documentEpoch = 0;
     #trustedGesture: {
         at: number;
@@ -1143,49 +1144,37 @@ export class RenderSession {
     }
 
     async #captureFrameAndProbe(refreshProbe = true): Promise<void> {
-        try {
-            const probed = refreshProbe ? await probeSnapshot(this.#handle.page) : undefined;
-            const pngBase64 = await this.#handle.page.viewportScreenshot();
-            const info = pngMetadata(this.#web, pngBase64);
+        const probed = refreshProbe ? await probeSnapshot(this.#handle.page) : undefined;
+        const pngBase64 = await this.#handle.page.viewportScreenshot();
+        const info = pngMetadata(this.#web, pngBase64);
 
-            if (!(await this.#verifyAccess())) {
-                throw this.#web.error(410, "Render session has closed.");
-            }
+        if (!(await this.#verifyAccess())) {
+            throw this.#web.error(410, "Render session has closed.");
+        }
 
-            if (probed !== undefined) {
-                this.#scroll = probed.scroll;
-                this.#contentSize = probed.contentSize;
-                this.#geometry = probed.geometry;
-                this.#geometryTruncated = probed.geometryTruncated;
-                this.#textBlocks = probed.textBlocks;
-                this.#textBlocksTruncated = probed.textBlocksTruncated;
-            }
+        if (probed !== undefined) {
+            this.#scroll = probed.scroll;
+            this.#contentSize = probed.contentSize;
+            this.#geometry = probed.geometry;
+            this.#geometryTruncated = probed.geometryTruncated;
+            this.#textBlocks = probed.textBlocks;
+            this.#textBlocksTruncated = probed.textBlocksTruncated;
+        }
 
-            this.#frame = {
-                mime: "image/png",
-                encoding: "base64",
-                data: pngBase64,
-                width: info.width,
-                height: info.height,
-                cssWidth: this.viewport.width,
-                cssHeight: this.viewport.height,
-                scale: this.scale,
-                bytes: info.bytes,
-            };
+        this.#frame = {
+            mime: "image/png",
+            encoding: "base64",
+            data: pngBase64,
+            width: info.width,
+            height: info.height,
+            cssWidth: this.viewport.width,
+            cssHeight: this.viewport.height,
+            scale: this.scale,
+            bytes: info.bytes,
+        };
 
-            if (!this.#booting && !this.#stateSavePending) {
-                this.#advanceRevision();
-            }
-        } catch (error) {
-            if (!this.#booting && !this.#closed) {
-                // Page scripts and input cannot be rolled back. Never reuse a mutated, uncaptured DOM.
-                this.#captureFailure = renderFailure(this.#web, error, "Frame capture failed.");
-                await this.close("crashed", "Frame capture failed.").catch(() => {});
-
-                throw this.#captureFailure;
-            }
-
-            throw error;
+        if (!this.#booting && !this.#stateSavePending) {
+            this.#advanceRevision();
         }
     }
 
@@ -1268,15 +1257,15 @@ export class RenderSession {
                 await this.#captureFrameAndProbe(true);
             });
 
-            if (this.#bootSave !== undefined) {
-                await this.#commitStaged(request, this.#bootSave);
+            if (this.#pendingPageSave !== undefined) {
+                await this.#commitStaged(request, this.#pendingPageSave);
             }
 
             if (!(await this.#verifyAccess())) {
                 throw this.#web.error(410, "Render session has closed.");
             }
         } finally {
-            this.#bootSave = undefined;
+            this.#pendingPageSave = undefined;
             this.#booting = false;
         }
 
@@ -1379,6 +1368,7 @@ export class RenderSession {
         const seq = ++this.#seq;
 
         this.#published = this.#frameSnapshot();
+        this.#unpublishedMutation = false;
         const event = this.#buildFrameEvent(seq);
 
         this.#latestFrameEvent = event;
@@ -1783,11 +1773,17 @@ export class RenderSession {
 
                     item.resolve(result);
                 } catch (error) {
-                    if (this.#closed && error !== this.#captureFailure) {
+                    if (this.#closed) {
                         item.reject(this.#web.error(410, "Render session has closed."));
-                    } else {
-                        item.reject(error);
+                        continue;
                     }
+
+                    if (this.#unpublishedMutation) {
+                        // Live input and scripts cannot be rolled back, even if capture never started.
+                        await this.close("crashed", "Frame update failed.").catch(() => {});
+                    }
+
+                    item.reject(error);
                 }
             }
         } finally {
@@ -1899,6 +1895,7 @@ export class RenderSession {
             throw this.#web.error(400, `Slide must be between 1 and ${this.#deck.count}.`);
         }
 
+        this.#unpublishedMutation = true;
         await this.#handle.page.showSlide(targetSlide, this.viewport);
         await this.#handle.page.settle();
         this.#deck = { ...this.#deck, slide: targetSlide };
@@ -2301,8 +2298,10 @@ export class RenderSession {
                     }
 
                     adopted = true;
+                    this.#unpublishedMutation = true;
                     previousPage.setBindingHandler(undefined);
                     previousPage.setNavigationHandler?.(undefined);
+                    this.#pendingPageSave = prepared.stateCommit;
                     this.#bridgeReplyEvent = prepared.replyEvent;
                     this.#bindPage(activePage);
                     this.#advanceDocumentEpoch();
@@ -2316,9 +2315,12 @@ export class RenderSession {
                     this.#deck = prepared.deck;
                     target = prepared.target;
                 } else {
+                    this.#unpublishedMutation = true;
                     const moved = await gotoInPage(this.#handle.page, { selector, pid, scroll });
 
                     if (!moved.found) {
+                        this.#unpublishedMutation = false;
+
                         throw this.#web.error(404, "No element matches goto target.");
                     }
 
@@ -2363,16 +2365,14 @@ export class RenderSession {
                 };
             });
         } catch (error) {
-            if (adopted) {
-                // A promoted page can show provisional saves. Do not keep it after a failed commit.
-                await this.close("crashed").catch(() => {});
-            } else if (prepared !== undefined) {
+            if (!adopted && prepared !== undefined) {
                 prepared.aux.page.setBindingHandler(undefined);
                 await prepared.aux.close().catch(() => {});
             }
 
             throw error;
         } finally {
+            this.#pendingPageSave = undefined;
             this.#stateSavePending = false;
         }
     }
@@ -2380,13 +2380,14 @@ export class RenderSession {
     async #cmdHighlight(body: Readonly<Record<string, unknown>>): Promise<Record<string, unknown>> {
         const pins = parseHighlights(this.#web, body.targets);
 
+        this.#unpublishedMutation = true;
         const overlay = await syncSessionOverlay(this.#handle.page, {
             ...this.#overlayState(),
             pins,
+            scrollToPins: true,
         });
 
-        // Reveal is a one-time scroll, not a property of subsequent overlay refreshes.
-        this.#pins = pins.map((pin) => ({ ...pin, reveal: false }));
+        this.#pins = pins;
 
         await this.#handle.page.settle();
         this.#scroll = overlay.scroll;
@@ -2427,6 +2428,7 @@ export class RenderSession {
                 ? undefined
                 : parsePoint(this.#web, body.hoverPoint, this.viewport);
 
+        this.#unpublishedMutation = true;
         this.#inspectEnabled = enabled;
         let hovered: DesignTarget | null = null;
         let textBlock: DesignTextBlock | null = null;
@@ -2480,6 +2482,7 @@ export class RenderSession {
         const point = parsePoint(this.#web, body.point, this.viewport);
         const hit = await probeHitTest(this.#handle.page, point);
 
+        this.#unpublishedMutation = true;
         this.#scroll = hit.scroll;
         this.#pickedRef =
             hit.target === null
@@ -2524,6 +2527,7 @@ export class RenderSession {
                 throw this.#web.error(400, "edit-text.enabled must be a boolean.");
             }
 
+            this.#unpublishedMutation = true;
             this.#editTextEnabled = body.enabled;
             const overlay = await syncSessionOverlay(this.#handle.page, this.#overlayState());
 
@@ -2568,6 +2572,8 @@ export class RenderSession {
             }
 
             const reverted: Array<{ target: DesignTarget; before: string; after: string }> = [];
+
+            this.#unpublishedMutation = true;
 
             for (const key of keysToRevert) {
                 const entry = this.#textOverrides.get(key);
@@ -2642,12 +2648,16 @@ export class RenderSession {
             (selector !== undefined && this.#textOverrides.has(selector)) ||
             (pid !== undefined &&
                 [...this.#textOverrides.values()].some((entry) => entry.pid === pid));
+
+        this.#unpublishedMutation = true;
         const edited = await applyTextEditInPage(this.#handle.page, {
             ...(selector === undefined ? {} : { selector }),
             ...(pid === undefined ? {} : { pid }),
             text: cleanPlainText,
             alreadyEdited,
         });
+
+        this.#unpublishedMutation = edited.status === "ok";
 
         if (edited.status === "not_found") {
             throw this.#web.error(404, "No element matches edit-text target.");
@@ -2704,6 +2714,7 @@ export class RenderSession {
     async #cmdTweakSet(body: Readonly<Record<string, unknown>>): Promise<Record<string, unknown>> {
         const { delta, next } = parseTweakDelta(this.#web, body.values, this.#tweaks);
 
+        this.#unpublishedMutation = true;
         this.#tweaks = next;
         await this.#handle.page.applyTweakDelta(delta);
         await syncSessionOverlay(this.#handle.page, this.#overlayState());
@@ -2728,6 +2739,8 @@ export class RenderSession {
         const events = parseInputEvents(this.#web, body, this.viewport);
         const notes: string[] = [];
         let sawPointerDown = false;
+
+        this.#unpublishedMutation = true;
 
         for (const event of events) {
             if (event.kind === "move") {
@@ -2994,9 +3007,10 @@ export class RenderSession {
         schema: string | undefined,
         updateCache = true,
     ): Promise<{ state: JsonValue | null; at: number | null }> {
-        if (this.#bootSave !== undefined) {
-            return this.#bootSave.schema === schema
-                ? { state: this.#bootSave.value, at: this.#bootSave.at }
+        // Only the staged document sees provisional values. Explicit bridge reads stay durable.
+        if (this.#pendingPageSave !== undefined && persistence === this.#activeRequest) {
+            return this.#pendingPageSave.schema === schema
+                ? { state: this.#pendingPageSave.value, at: this.#pendingPageSave.at }
                 : { state: null, at: null };
         }
 
@@ -3340,8 +3354,12 @@ export class RenderSession {
 
             try {
                 if (this.#booting) {
-                    this.#bootSave = this.#stageSave(data.state, schema, this.#bootSave);
-                    await reply({ ok: true, at: this.#bootSave.at });
+                    this.#pendingPageSave = this.#stageSave(
+                        data.state,
+                        schema,
+                        this.#pendingPageSave,
+                    );
+                    await reply({ ok: true, at: this.#pendingPageSave.at });
 
                     return;
                 }
