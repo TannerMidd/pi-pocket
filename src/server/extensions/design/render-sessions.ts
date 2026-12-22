@@ -175,6 +175,7 @@ type InputEventSpec =
     | { kind: "insertText"; text: string };
 
 interface QueuedCommand {
+    stop: boolean;
     run: () => Promise<unknown>;
     resolve: (value: unknown) => void;
     reject: (error: unknown) => void;
@@ -1179,8 +1180,7 @@ export class RenderSession {
             if (!this.#booting && !this.#closed) {
                 // Page scripts and input cannot be rolled back. Never reuse a mutated, uncaptured DOM.
                 this.#captureFailure = renderFailure(this.#web, error, "Frame capture failed.");
-                this.#emitControl("error", { message: "Frame capture failed." });
-                await this.close("crashed").catch(() => {});
+                await this.close("crashed", "Frame capture failed.").catch(() => {});
 
                 throw this.#captureFailure;
             }
@@ -1270,6 +1270,10 @@ export class RenderSession {
 
             if (this.#bootSave !== undefined) {
                 await this.#commitStaged(request, this.#bootSave);
+            }
+
+            if (!(await this.#verifyAccess())) {
+                throw this.#web.error(410, "Render session has closed.");
             }
         } finally {
             this.#bootSave = undefined;
@@ -1716,6 +1720,7 @@ export class RenderSession {
 
         return new Promise((resolve, reject) => {
             const item: QueuedCommand = {
+                stop: type === "stop",
                 run: () => this.#executeCommand(request, type, envelope, expectedRevision),
                 resolve,
                 reject,
@@ -1770,6 +1775,11 @@ export class RenderSession {
 
                 try {
                     const result = await item.run();
+
+                    // Input and goto can still wait for bridge replies after their frame is ready.
+                    if (!item.stop && (!(await this.#verifyAccess()) || this.#closed)) {
+                        throw this.#web.error(410, "Render session has closed.");
+                    }
 
                     item.resolve(result);
                 } catch (error) {
@@ -3359,7 +3369,24 @@ export class RenderSession {
         }
     }
 
-    close(reason: SessionCloseReason): Promise<void> {
+    async #finishStreams(reason: SessionCloseReason, failure?: string): Promise<void> {
+        // The session is already closed. Recheck the driver without reopening or touching it.
+        if (this.#subscribers.size && !(await this.#canDrive().catch(() => false))) {
+            for (const sub of this.#subscribers) {
+                sub.cleanup();
+            }
+
+            return;
+        }
+
+        if (failure !== undefined) {
+            this.#emitControl("error", { message: failure });
+        }
+
+        this.#emitControl("closed", { reason });
+    }
+
+    close(reason: SessionCloseReason, failure?: string): Promise<void> {
         if (this.#closePromise !== null) {
             return this.#closePromise;
         }
@@ -3399,9 +3426,10 @@ export class RenderSession {
             item.reject(this.#web.error(410, `Render session closed (${reason}).`));
         }
 
-        this.#emitControl("closed", { reason });
+        const streams = this.#finishStreams(reason, failure);
+
         this.#controller.abort(new Error(`Render session closed (${reason}).`));
-        const closePromise = this.#handle.close();
+        const closePromise = this.#handle.close().finally(() => streams);
 
         this.#closePromise = closePromise;
         this.#onClosed(this, reason, closePromise);

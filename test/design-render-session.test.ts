@@ -3940,6 +3940,88 @@ test(
     },
 );
 
+test(
+    "revocation during the final bridge drain withholds the command PNG",
+    { timeout: 10_000 },
+    async () => {
+        const { user } = app.config.addUser("Final drain", "guest");
+        const req = (body: Record<string, unknown>) => renderRequest(body, user.id);
+        const page = makeFakeDesignPage();
+        const evaluate = page.evaluateIsolated;
+        const draining = Promise.withResolvers<void>();
+        const resume = Promise.withResolvers<void>();
+        let captures = 0;
+
+        page.viewportScreenshot = async () => {
+            captures++;
+
+            return TINY_PNG_BASE64;
+        };
+
+        page.evaluateIsolated = async (expr: string) => {
+            if (captures === 2 && expr.startsWith("new Promise((resolve) => setTimeout")) {
+                draining.resolve();
+                await resume.promise;
+            }
+
+            return evaluate(expr);
+        };
+
+        const mgr = new RenderSessionManager(renderWeb, fakeHost, {
+            openBrowser: async () =>
+                ({ page, close: async () => {} }) as unknown as DesignBrowserHandle,
+        });
+
+        try {
+            const created = await mgr.createSession(req({ id: "interactive" }));
+            const sid = created.sessionId as string;
+            const pending = mgr.sendCommand(
+                req({ type: "input", event: { kind: "insertText", text: "ok" } }),
+                sid,
+            );
+
+            await draining.promise;
+            app.config.updateUser(user.id, { role: "viewer" });
+            resume.resolve();
+            await assert.rejects(pending, { status: 410 });
+            assert.equal(mgr.activeCount, 0);
+        } finally {
+            resume.resolve();
+            await mgr.disposeAll();
+            app.config.removeUser(user.id);
+        }
+    },
+);
+
+test("capture failure sends no terminal SSE payload after access is revoked", async () => {
+    const { user } = app.config.addUser("Terminal events", "guest");
+    const req = (body: Record<string, unknown> = {}) => renderRequest(body, user.id);
+    const page = makeFakeDesignPage();
+    const mgr = new RenderSessionManager(renderWeb, fakeHost, {
+        openBrowser: async () =>
+            ({ page, close: async () => {} }) as unknown as DesignBrowserHandle,
+    });
+
+    try {
+        const created = await mgr.createSession(req({ id: "interactive" }));
+        const sid = created.sessionId as string;
+        const stream = mgr.streamEvents(req(), sid).text();
+
+        page.viewportScreenshot = async () => {
+            app.config.updateUser(user.id, { role: "viewer" });
+
+            throw new Error("The browser did not answer Page.captureScreenshot.");
+        };
+
+        await assert.rejects(mgr.sendCommand(req({ type: "inspect", enabled: true }), sid));
+        assert.deepEqual(parseSseStreamText(await stream), []);
+        assert.equal(mgr.activeCount, 0);
+    } finally {
+        await mgr.disposeAll();
+        app.config.removeUser(user.id);
+    }
+});
+
 const TINY_PNG_BASE64 =
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
 
