@@ -87,6 +87,7 @@ type Internal =
     | "memory"
     | "surfaces"
     | "canSteer"
+    | "canDriveDesign"
     | "canDraftPlan"
     | "toolNames"
     | "stopToolCall"

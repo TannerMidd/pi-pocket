@@ -790,6 +790,8 @@ export interface PocketHost {
     roleOf(personId: string): Role | undefined;
     /** Internal: check the current steering access of the person recorded on deferred work. */
     canSteer(conversationId: ConversationId, personId: string | undefined): boolean;
+    /** Internal: recheck the Design renderer creator's app-wide access and turn after the opening request ends. */
+    canDriveDesign(conversationId: ConversationId, personId: string): Promise<boolean>;
     /** Internal: a session that can keep a plan draft, never a worker or subagent. */
     canDraftPlan?(conversationId: ConversationId): boolean;
     /**

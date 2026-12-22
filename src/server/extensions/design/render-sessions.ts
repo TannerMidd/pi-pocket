@@ -80,6 +80,7 @@ export interface RenderSessionOptions {
     tombstoneTtlMs?: number;
     sseHeartbeatMs?: number;
     maxSseControlQueue?: number;
+    maxSubscribers?: number;
     maxReplayEvents?: number;
     followUpCooldownMs?: number;
     followUpGestureWindowMs?: number;
@@ -188,6 +189,7 @@ interface SseSubscriber {
     closed: boolean;
     wake: (() => void) | null;
     cleanup: () => void;
+    finish: (event: SessionEvent) => void;
 }
 
 interface ActiveRequestPersistence {
@@ -231,6 +233,7 @@ const DEFAULT_OPTIONS: ResolvedSessionOptions = {
     tombstoneTtlMs: 600_000,
     sseHeartbeatMs: 15_000,
     maxSseControlQueue: 256,
+    maxSubscribers: 4,
     maxReplayEvents: 128,
     followUpCooldownMs: 2_000,
     followUpGestureWindowMs: 5_000,
@@ -847,6 +850,8 @@ export class RenderSession {
     #lastFrameBroadcastAt = 0;
     #coalesceTimer: NodeJS.Timeout | null = null;
     #coalescedFrameEvent: SessionEvent | null = null;
+    readonly #canDrive: () => Promise<boolean>;
+    #accessTimer: NodeJS.Timeout | null = null;
     #idleTimer: NodeJS.Timeout | null = null;
     #lifetimeTimer: NodeJS.Timeout | null = null;
     #closed = false;
@@ -862,6 +867,7 @@ export class RenderSession {
         options: ResolvedSessionOptions;
         target: ResolvedArtifactTarget;
         handle: DesignBrowserHandle;
+        canDrive: PocketHost["canDriveDesign"];
         controller: AbortController;
         onClosed: (
             session: RenderSession,
@@ -885,6 +891,7 @@ export class RenderSession {
         this.#options = params.options;
         this.#target = params.target;
         this.#handle = params.handle;
+        this.#canDrive = params.canDrive.bind(null, this.conversationId, this.createdBy);
         this.#controller = params.controller;
         this.#onClosed = params.onClosed;
 
@@ -981,7 +988,35 @@ export class RenderSession {
         this.#renderKey = this.#computeCurrentRenderKey();
     }
 
+    async #verifyAccess(): Promise<boolean> {
+        if (this.#closed) {
+            return false;
+        }
+
+        if (!(await this.#canDrive().catch(() => false))) {
+            // Do not flush pending frames, replay, or terminal events to a former driver.
+            for (const sub of this.#subscribers) {
+                sub.cleanup();
+            }
+
+            void this.close("stopped").catch(() => {});
+
+            return false;
+        }
+
+        return !this.#closed;
+    }
+
     #startTimers(): void {
+        const checkAccess = async () => {
+            if (await this.#verifyAccess()) {
+                this.#accessTimer = setTimeout(checkAccess, 1000);
+                this.#accessTimer.unref();
+            }
+        };
+
+        this.#accessTimer = setTimeout(checkAccess, 1000);
+        this.#accessTimer.unref();
         this.#lifetimeTimer = setTimeout(() => {
             void this.close("expired").catch(() => {});
         }, this.maxLifetimeMs);
@@ -1087,6 +1122,10 @@ export class RenderSession {
 
         const pngBase64 = await this.#handle.page.viewportScreenshot();
         const info = pngMetadata(this.#web, pngBase64);
+
+        if (!(await this.#verifyAccess())) {
+            throw this.#web.error(410, "Render session has closed.");
+        }
 
         this.#frame = {
             mime: "image/png",
@@ -1260,6 +1299,11 @@ export class RenderSession {
                 continue;
             }
 
+            if (type === "closed") {
+                sub.finish(event);
+                continue;
+            }
+
             if (sub.controlQueue.length >= this.#options.maxSseControlQueue) {
                 sub.cleanup();
                 continue;
@@ -1371,7 +1415,13 @@ export class RenderSession {
     }
 
     createEventStream(signal: AbortSignal, since?: number): Response {
+        if (this.#subscribers.size >= this.#options.maxSubscribers) {
+            throw this.#web.error(429, "Too many render event streams.");
+        }
+
         const encoder = new TextEncoder();
+        let waiting = false;
+        let checking = false;
         let heartbeat: NodeJS.Timeout | null = null;
         let streamController: ReadableStreamDefaultController<Uint8Array> | null = null;
 
@@ -1381,6 +1431,13 @@ export class RenderSession {
             lastSentSeq: since ?? this.#seq,
             closed: false,
             wake: null,
+            finish: (event) => {
+                if (event.seq > subscriber.lastSentSeq) {
+                    streamController?.enqueue(encoder.encode(formatSseEvent(event)));
+                }
+
+                subscriber.cleanup();
+            },
             cleanup: () => {
                 if (subscriber.closed) {
                     return;
@@ -1388,6 +1445,8 @@ export class RenderSession {
 
                 subscriber.closed = true;
                 this.#subscribers.delete(subscriber);
+                subscriber.pendingFrame = null;
+                subscriber.controlQueue.length = 0;
 
                 if (heartbeat !== null) {
                     clearInterval(heartbeat);
@@ -1416,65 +1475,71 @@ export class RenderSession {
             }
         }
 
-        const drain = () => {
-            if (subscriber.closed || streamController === null) {
+        const drain = async () => {
+            if (
+                !waiting ||
+                checking ||
+                subscriber.closed ||
+                streamController === null ||
+                (!subscriber.pendingFrame && !subscriber.controlQueue.length)
+            ) {
                 return;
             }
 
-            while (
-                !subscriber.closed &&
-                streamController.desiredSize !== null &&
-                streamController.desiredSize > 0
+            checking = true;
+            const allowed = await this.#verifyAccess();
+
+            checking = false;
+
+            if (!allowed || subscriber.closed) {
+                return;
+            }
+
+            if (
+                subscriber.pendingFrame !== null &&
+                subscriber.pendingFrame.seq <= subscriber.lastSentSeq
             ) {
-                if (
-                    subscriber.pendingFrame !== null &&
-                    subscriber.pendingFrame.seq <= subscriber.lastSentSeq
-                ) {
-                    subscriber.pendingFrame = null;
-                }
+                subscriber.pendingFrame = null;
+            }
 
-                while (
-                    subscriber.controlQueue.length > 0 &&
-                    subscriber.controlQueue[0]!.seq <= subscriber.lastSentSeq
-                ) {
-                    subscriber.controlQueue.shift();
-                }
+            while (
+                subscriber.controlQueue.length > 0 &&
+                subscriber.controlQueue[0]!.seq <= subscriber.lastSentSeq
+            ) {
+                subscriber.controlQueue.shift();
+            }
 
-                const headControl = subscriber.controlQueue[0] ?? null;
-                const frame = subscriber.pendingFrame;
-                let next: SessionEvent | null = null;
+            const headControl = subscriber.controlQueue[0] ?? null;
+            const frame = subscriber.pendingFrame;
+            let next: SessionEvent | null = null;
 
-                if (headControl !== null && frame !== null) {
-                    if (frame.seq < headControl.seq) {
-                        next = frame;
-                        subscriber.pendingFrame = null;
-                    } else {
-                        next = subscriber.controlQueue.shift()!;
-                    }
-                } else if (headControl !== null) {
-                    next = subscriber.controlQueue.shift()!;
-                } else if (frame !== null) {
+            if (headControl !== null && frame !== null) {
+                if (frame.seq < headControl.seq) {
                     next = frame;
                     subscriber.pendingFrame = null;
+                } else {
+                    next = subscriber.controlQueue.shift()!;
                 }
+            } else if (headControl !== null) {
+                next = subscriber.controlQueue.shift()!;
+            } else if (frame !== null) {
+                next = frame;
+                subscriber.pendingFrame = null;
+            }
 
-                if (next === null) {
-                    if (this.#closed) {
-                        subscriber.cleanup();
-                    }
+            if (next === null) {
+                return;
+            }
 
-                    return;
-                }
+            waiting = false;
+            subscriber.lastSentSeq = next.seq;
 
-                subscriber.lastSentSeq = next.seq;
+            try {
+                streamController.enqueue(encoder.encode(formatSseEvent(next)));
+            } catch {
+                subscriber.cleanup();
 
-                try {
-                    streamController.enqueue(encoder.encode(formatSseEvent(next)));
-                } catch {
-                    subscriber.cleanup();
-
-                    return;
-                }
+                return;
             }
         };
 
@@ -1499,10 +1564,9 @@ export class RenderSession {
                             return;
                         }
 
-                        if (
-                            streamController.desiredSize !== null &&
-                            streamController.desiredSize > 0
-                        ) {
+                        if (waiting && !checking) {
+                            waiting = false;
+
                             try {
                                 streamController.enqueue(encoder.encode(": ping\n\n"));
                             } catch {
@@ -1511,16 +1575,17 @@ export class RenderSession {
                         }
                     }, this.#options.sseHeartbeatMs);
                     heartbeat.unref();
-                    drain();
                 },
                 pull: () => {
-                    drain();
+                    waiting = true;
+
+                    return drain();
                 },
                 cancel: () => {
                     subscriber.cleanup();
                 },
             },
-            new CountQueuingStrategy({ highWaterMark: 4 }),
+            new CountQueuingStrategy({ highWaterMark: 0 }),
         );
 
         return new Response(stream, {
@@ -1669,6 +1734,12 @@ export class RenderSession {
         if (this.#closed) {
             throw this.#web.error(410, "Render session has closed.");
         }
+
+        if (!(await this.#verifyAccess())) {
+            throw this.#web.error(410, "Render session has closed.");
+        }
+
+        request.signal.throwIfAborted();
 
         if (expectedRevision !== undefined && expectedRevision !== this.#revision) {
             throw this.#web.error(
@@ -3473,6 +3544,11 @@ export class RenderSession {
         this.#closed = true;
         this.#closeReason = reason;
 
+        if (this.#accessTimer !== null) {
+            clearTimeout(this.#accessTimer);
+            this.#accessTimer = null;
+        }
+
         if (this.#idleTimer !== null) {
             clearTimeout(this.#idleTimer);
             this.#idleTimer = null;
@@ -3720,6 +3796,10 @@ export class RenderSessionManager {
             );
         }
 
+        if (typeof this.#host.canDriveDesign !== "function") {
+            throw this.#web.error(503, "Restart the server to enable interactive Design sessions.");
+        }
+
         const sessionId = randomBytes(24).toString("hex");
         const controller = new AbortController();
         const onCreateAbort = () => controller.abort(new Error("The render session stopped."));
@@ -3766,6 +3846,7 @@ export class RenderSessionManager {
                 options: this.#options,
                 target: resolved,
                 handle,
+                canDrive: this.#host.canDriveDesign,
                 controller,
                 onClosed: (closedSession, reason, closePromise) => {
                     this.#sessions.delete(closedSession.sessionId);

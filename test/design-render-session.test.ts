@@ -15,6 +15,7 @@ import { createServer, type Server } from "node:http";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import type { ConversationId, TaskId } from "@earendil-works/pi-durable";
+import { canDriveDesign } from "../src/server/app/host-factory.ts";
 import { findBrowser } from "../src/server/browser/discovery.ts";
 import {
     ArtifactAssetDoc,
@@ -41,6 +42,13 @@ let base = "";
 let session: ConversationId;
 let other: ConversationId;
 const people: Record<string, { token: string; id: string }> = {};
+
+const fakeHost = {
+    canDriveDesign: (id: ConversationId, person: string) => canDriveDesign(app, id, person),
+    fetchPublic: async () => {
+        throw new Error("blocked");
+    },
+} as unknown as PocketHost;
 
 const INTERACTIVE_PAGE = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
@@ -1276,11 +1284,6 @@ test(
             error: (status: number, message: string) =>
                 Object.assign(new Error(message), { status }),
         };
-        const fakeHost = {
-            fetchPublic: async () => {
-                throw new Error("Blocked in unit test");
-            },
-        } as unknown as PocketHost;
 
         const makeReq = (body: Record<string, unknown> = {}, signal?: AbortSignal) =>
             ({
@@ -1637,11 +1640,6 @@ origAddEventListener.call(document.getElementById("real-ask"), "mousemove", () =
             error: (status: number, message: string) =>
                 Object.assign(new Error(message), { status }),
         };
-        const fakeHost = {
-            fetchPublic: async () => {
-                throw new Error("blocked");
-            },
-        } as unknown as PocketHost;
         const mgr = new RenderSessionManager(fakeWeb, fakeHost, {
             followUpCooldownMs: 50,
             followUpGestureWindowMs: 250,
@@ -1792,11 +1790,6 @@ test("disposeAll cancels and awaits pending session starts, closes late handles,
     const fakeWeb = {
         error: (status: number, message: string) => Object.assign(new Error(message), { status }),
     };
-    const fakeHost = {
-        fetchPublic: async () => {
-            throw new Error("blocked");
-        },
-    } as unknown as PocketHost;
 
     let openCalls = 0;
     let capturedSignal: AbortSignal | undefined;
@@ -2014,11 +2007,6 @@ test(
             error: (status: number, message: string) =>
                 Object.assign(new Error(message), { status }),
         };
-        const fakeHost = {
-            fetchPublic: async () => {
-                throw new Error("blocked");
-            },
-        } as unknown as PocketHost;
         const makeReq = (
             body: Record<string, unknown> = {},
             query: Record<string, string> = {},
@@ -2901,11 +2889,6 @@ document.getElementById("ask-b").addEventListener("click", () => {
             error: (status: number, message: string) =>
                 Object.assign(new Error(message), { status }),
         };
-        const fakeHost = {
-            fetchPublic: async () => {
-                throw new Error("blocked");
-            },
-        } as unknown as PocketHost;
         const mgr = new RenderSessionManager(fakeWeb, fakeHost, {
             followUpCooldownMs: 40,
             followUpGestureWindowMs: 5_000,
@@ -3142,11 +3125,6 @@ test("stale queued binding message from old executionContextId cannot consume or
     const fakeWeb = {
         error: (status: number, message: string) => Object.assign(new Error(message), { status }),
     };
-    const fakeHost = {
-        fetchPublic: async () => {
-            throw new Error("blocked");
-        },
-    } as unknown as PocketHost;
 
     // 1x1 valid PNG (same minimal structure accepted by pngMetadata).
     const tinyPngBase64 = Buffer.from(
@@ -3330,11 +3308,6 @@ test("failed-start cleanup race: disposeAll awaits deferred handle.close() durin
     const fakeWeb = {
         error: (status: number, message: string) => Object.assign(new Error(message), { status }),
     };
-    const fakeHost = {
-        fetchPublic: async () => {
-            throw new Error("blocked");
-        },
-    } as unknown as PocketHost;
     const makeReq = (body: Record<string, unknown>, signal?: AbortSignal) =>
         ({
             conversation: { id: session },
@@ -3614,11 +3587,6 @@ parent.postMessage({ type: "pocket-state-get", requestId: "loop-0", schema: "v1"
             error: (status: number, message: string) =>
                 Object.assign(new Error(message), { status }),
         };
-        const fakeHost = {
-            fetchPublic: async () => {
-                throw new Error("blocked");
-            },
-        } as unknown as PocketHost;
         const mgr = new RenderSessionManager(fakeWeb, fakeHost, {
             bridgeDrainMaxRounds: 10,
             bridgeDrainTimeoutMs: 400,
@@ -3653,6 +3621,137 @@ parent.postMessage({ type: "pocket-state-get", requestId: "loop-0", schema: "v1"
         }
     },
 );
+
+function renderRequest(body: Record<string, unknown> = {}, person = people.owner!.id) {
+    return {
+        conversation: { id: session },
+        user: app.config.userById(person)!,
+        body,
+        query: new URLSearchParams(),
+        params: {},
+        signal: new AbortController().signal,
+        context: BACKGROUND_CONTEXT,
+        snapshot: app.harness.snapshot.bind(app.harness),
+        commit: (fn: any) => app.harness.commit(fn, BACKGROUND_CONTEXT),
+    } as unknown as ConversationWebRequest;
+}
+
+const renderWeb = {
+    error: (status: number, message: string) => Object.assign(new Error(message), { status }),
+};
+
+for (const change of ["demotion", "removal", "session-only", "handover"]) {
+    test(`open SSE and queued commands stop on ${change}`, { timeout: 10_000 }, async () => {
+        const { user } = app.config.addUser("Driver", "guest");
+        const req = (body: Record<string, unknown> = {}) => renderRequest(body, user.id);
+        const delayed = Promise.withResolvers<void>();
+        const unblock = Promise.withResolvers<void>();
+        let screenshots = 0;
+        let closed = 0;
+        const page = makeFakeDesignPage();
+
+        page.viewportScreenshot = async () => {
+            screenshots += 1;
+
+            if (screenshots === 2) {
+                delayed.resolve();
+                await unblock.promise;
+            }
+
+            return TINY_PNG_BASE64;
+        };
+
+        const mgr = new RenderSessionManager(renderWeb, fakeHost, {
+            openBrowser: async () =>
+                ({
+                    page,
+                    close: async () => {
+                        closed += 1;
+                    },
+                }) as unknown as DesignBrowserHandle,
+        });
+
+        try {
+            if (change === "handover") {
+                await app.collab.turns(session, user, { action: "on" });
+            }
+
+            const created = await mgr.createSession(req({ id: "interactive" }));
+            const sid = created.sessionId as string;
+            const reader = mgr.streamEvents(req(), sid).body!.getReader();
+
+            assert.match(new TextDecoder().decode((await reader.read()).value), /: connected/);
+            const command = () => mgr.sendCommand(req({ type: "inspect", enabled: true }), sid);
+            const active = assert.rejects(command(), { status: 410 });
+
+            await delayed.promise;
+            const queued = assert.rejects(command(), { status: 410 });
+
+            if (change === "handover") {
+                await app.collab.turns(session, user, { action: "handover", to: owner(app).id });
+            } else if (change === "session-only") {
+                app.config.updateUser(user.id, { sessions: [String(session)] });
+            } else if (change === "removal") {
+                app.config.removeUser(user.id);
+            } else {
+                app.config.updateUser(user.id, { role: "viewer" });
+            }
+
+            // Even with the active command blocked and no incoming events, the stream ends.
+            if (change !== "demotion") {
+                unblock.resolve();
+            }
+
+            assert.equal((await reader.read()).done, true);
+            unblock.resolve();
+            await Promise.all([active, queued]);
+            assert.equal(screenshots, 2);
+            assert.equal(closed, 1);
+            assert.equal(mgr.activeCount, 0);
+        } finally {
+            unblock.resolve();
+            await mgr.disposeAll();
+            await app.collab.turns(session, owner(app), { action: "off" });
+            app.config.removeUser(user.id);
+        }
+    });
+}
+
+test("a slow SSE reader keeps only the latest frame and subscribers are bounded", async () => {
+    const page = makeFakeDesignPage();
+    const mgr = new RenderSessionManager(renderWeb, fakeHost, {
+        maxSubscribers: 1,
+        minFrameIntervalMs: 0,
+        openBrowser: async () =>
+            ({ page, close: async () => {} }) as unknown as DesignBrowserHandle,
+    });
+
+    try {
+        const created = await mgr.createSession(renderRequest({ id: "interactive" }));
+        const sid = created.sessionId as string;
+        const subscribe = () => mgr.streamEvents(renderRequest(), sid).body!.getReader();
+        const reader = subscribe();
+
+        assert.throws(subscribe, { status: 429 });
+        await reader.read();
+
+        for (let index = 0; index < 6; index++) {
+            await mgr.sendCommand(
+                renderRequest({ type: "edit-text", enabled: Boolean(index % 2) }),
+                sid,
+            );
+        }
+
+        const events = parseSseStreamText(new TextDecoder().decode((await reader.read()).value));
+
+        assert.equal(events[0]?.event, "frame");
+        assert.equal(events[0]?.data?.seq, 6);
+        await reader.cancel();
+        await subscribe().cancel();
+    } finally {
+        await mgr.disposeAll();
+    }
+});
 
 const TINY_PNG_BASE64 =
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
@@ -3928,11 +4027,6 @@ test("auxiliary bridge requests share the 60/sec limit and do not pollute the li
     const fakeWeb = {
         error: (status: number, message: string) => Object.assign(new Error(message), { status }),
     };
-    const fakeHost = {
-        fetchPublic: async () => {
-            throw new Error("blocked");
-        },
-    } as unknown as PocketHost;
     const makeReq = (body: Record<string, unknown> = {}) =>
         ({
             conversation: { id: session },
@@ -4102,11 +4196,6 @@ test("cleanup rejection: rejected close promise is handled with no unhandled rej
     const fakeWeb = {
         error: (status: number, message: string) => Object.assign(new Error(message), { status }),
     };
-    const fakeHost = {
-        fetchPublic: async () => {
-            throw new Error("blocked");
-        },
-    } as unknown as PocketHost;
     const makeReq = (body: Record<string, unknown> = {}) =>
         ({
             conversation: { id: session },
@@ -4216,11 +4305,6 @@ test("goto adoption failure after validation leaves no state write, no SSE event
     const fakeWeb = {
         error: (status: number, message: string) => Object.assign(new Error(message), { status }),
     };
-    const fakeHost = {
-        fetchPublic: async () => {
-            throw new Error("blocked");
-        },
-    } as unknown as PocketHost;
     const makeReq = (body: Record<string, unknown> = {}, signal?: AbortSignal) =>
         ({
             conversation: { id: session },
@@ -4331,11 +4415,6 @@ test("overlapping saves during delayed adoption or commitment are rejected witho
     const fakeWeb = {
         error: (status: number, message: string) => Object.assign(new Error(message), { status }),
     };
-    const fakeHost = {
-        fetchPublic: async () => {
-            throw new Error("blocked");
-        },
-    } as unknown as PocketHost;
     let resolveAdoptStarted!: () => void;
     const adoptStarted = new Promise<void>((resolve) => {
         resolveAdoptStarted = resolve;
@@ -4643,11 +4722,6 @@ test("concurrent Stop or disposal during delayed adoption aborts without promoti
     const fakeWeb = {
         error: (status: number, message: string) => Object.assign(new Error(message), { status }),
     };
-    const fakeHost = {
-        fetchPublic: async () => {
-            throw new Error("blocked");
-        },
-    } as unknown as PocketHost;
     const makeReq = (body: Record<string, unknown> = {}, signal?: AbortSignal) =>
         ({
             conversation: { id: session },
@@ -4804,11 +4878,6 @@ test("post-adoption commit failure fails closed without SSE state event or live 
     const fakeWeb = {
         error: (status: number, message: string) => Object.assign(new Error(message), { status }),
     };
-    const fakeHost = {
-        fetchPublic: async () => {
-            throw new Error("blocked");
-        },
-    } as unknown as PocketHost;
     let handleCloseCalls = 0;
     const makeReq = (body: Record<string, unknown> = {}, signal?: AbortSignal) =>
         ({
