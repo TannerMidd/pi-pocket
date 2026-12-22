@@ -1,5 +1,3 @@
-// Saved Widget Things: global identity, immutable versions, grants/scope/share, signed frames/CSP, shared state,
-// presence/SSE, error reports, sends into conversations, agent tool, limits, cleanup and restart.
 import {
     type App,
     cleanUp,
@@ -252,7 +250,6 @@ test("create, list/search, details, immutable versions, edits, grants, and delet
         403,
     );
 
-    // Owner lists and searches.
     const listed = await call(me, "GET", "/api/things?q=counter");
 
     assert.equal(listed.status, 200);
@@ -306,7 +303,6 @@ test("create, list/search, details, immutable versions, edits, grants, and delet
         Buffer.byteLength("<!doctype html><h1>two</h1><p>a</p><p>a</p>"),
     );
 
-    // Exact edits applied to the newest; a refused edit writes nothing.
     const edited = await call(guest.token, "POST", `/api/things/${made.id}/versions`, {
         edits: [{ old: "<h1>two</h1>", new: "<h1>three</h1>" }],
     });
@@ -336,7 +332,6 @@ test("create, list/search, details, immutable versions, edits, grants, and delet
         beforeBad.json.items,
     );
 
-    // Stale expectedVersion refuses; current expectedVersion accepts.
     assert.equal(
         (
             await call(guest.token, "POST", `/api/things/${made.id}/versions`, {
@@ -540,7 +535,6 @@ test("signed frames are one-use, opaque-origin sandboxed, and public shares are 
     assert.equal((await fetch(`${base()}${ticket.json.url}`)).status, 410);
     assert.equal((await call(me, "GET", `/api/things/${made.id}/versions/1`)).json.html, html);
 
-    // Expiry and access revocation.
     const expiredTicket = await call(me, "POST", `/api/things/${made.id}/frame`, {});
 
     now += 61_000;
@@ -1051,7 +1045,6 @@ test("streams: presence per person, full state events, version, metadata, close 
         429,
     );
 
-    // State event carries full value and ops to everyone; POST response carries full value too.
     const changed = await call(guest.token, "POST", `/api/things/${made.id}/state`, {
         ops: [["s", ["count"], 7]],
         requestId: "req-1",
@@ -1069,7 +1062,6 @@ test("streams: presence per person, full state events, version, metadata, close 
 
     assert.deepEqual(eventB.value, { count: 7 });
 
-    // New version, metadata/grants changes arrive as events.
     await call(me, "POST", `/api/things/${made.id}/versions`, { html: "<p>v2</p>" });
     const versionEvent = await a.waitFor("version", (data) => data.version.version === 2);
 
@@ -1104,7 +1096,6 @@ test("streams: presence per person, full state events, version, metadata, close 
     assert.equal(goneClosed.reason, "forbidden");
     await until(() => g.isClosed(), "removed person's stream to close");
 
-    // Deleting the Thing tells open streams and closes them.
     await call(me, "DELETE", `/api/things/${made.id}`);
     const deleted = await a.waitFor("deleted");
 
@@ -1541,14 +1532,12 @@ test("agent widget tool authorizes as the requester and replays safely", async (
 
     assert.equal(errors.errors[0]!.text, "oops");
 
-    // The extension's tool executes through the same host slice.
     const host = {
         things: app.things,
         requesterOf: (id: ConversationId) => app.attribution.requesterOf(id),
     } as unknown as PocketHost;
     const tool = createThings(host).tools![0]!;
 
-    // The built-in module is loaded by the real app with its tool and prompt section.
     const extensions = await call(me, "GET", "/api/extensions");
     const module = extensions.json.modules.find((each: any) => each.file === "things.ts");
 
@@ -1669,7 +1658,6 @@ test("expired tickets and shares are swept, and Things, versions, state, shares 
         html: "<!doctype html><p>restart 2</p>",
     });
 
-    // A second ticket for a later expiry sweeps away.
     const later = await call(me, "POST", `/api/things/${made.id}/frame`, {});
 
     now += 25 * 60 * 60 * 1000;
@@ -1680,7 +1668,6 @@ test("expired tickets and shares are swept, and Things, versions, state, shares 
     assert.equal((await fetch(`${base()}${later.json.url}`)).status, 410);
     now -= 25 * 60 * 60 * 1000;
 
-    // Build a fresh share and consume-after-restart ticket with the real clock, then restart the app.
     now = Date.now();
     const freshShare = await call(me, "POST", `/api/things/${made.id}/shares`, { hours: 24 });
     const freshTicket = await call(me, "POST", `/api/things/${made.id}/frame`, {});
@@ -1768,7 +1755,6 @@ test("expired tickets and shares are swept, and Things, versions, state, shares 
     firstServer.close();
     await first.close();
 
-    // Reopen the same data folder (restart).
     now = Date.now();
     const second = await openApp(scriptedModel(), dataDir2);
     const secondServer = createServer(createHandlerBridge(second));
@@ -1827,7 +1813,6 @@ test("expired tickets and shares are swept, and Things, versions, state, shares 
 });
 
 function createHandlerBridge(target: App) {
-    // Synchronous require of createHandler via a module-level cache set in before().
     return (request: any, response: any) => handler(target, request, response);
 }
 

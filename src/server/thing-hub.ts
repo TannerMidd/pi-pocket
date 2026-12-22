@@ -33,7 +33,6 @@ export type HubConnection = {
     readonly role: ThingRole;
     /** Writes one SSE frame; false when the response is gone or too far behind. */
     send(event: string, data: unknown): boolean;
-    /** Ends the response. */
     close(): void;
 };
 
@@ -80,7 +79,6 @@ export class ThingHub {
         return state;
     }
 
-    /** Adds one open stream for `user` on `thingId`; returns its connection id. */
     add(
         thingId: string,
         user: User,
@@ -295,19 +293,6 @@ export class ThingHub {
                 thing: checked.thing,
                 access: checked.access,
             });
-        }
-    }
-
-    /** Sends a per-connection event to one Thing's streams, computing its payload from that person's fresh access. */
-    each(thingId: string, event: string, payload: (user: User | undefined) => unknown): void {
-        const state = this.#things.get(thingId);
-
-        if (state === undefined) {
-            return;
-        }
-
-        for (const connection of [...state.connections.values()]) {
-            this.#send(connection, event, payload(this.#app.config.userById(connection.userId)));
         }
     }
 

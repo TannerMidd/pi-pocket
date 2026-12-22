@@ -164,7 +164,6 @@ before(async () => {
         await tx.doc(ArtifactBodyDoc, session, "notes-md@1", { content: "# Hello note" });
     }, BACKGROUND_CONTEXT);
 
-    // Create a real project design system in `work/.pi/design` with light & dark modes and a button component.
     writeDesignSystem(work, {
         name: "Contract System",
         tokens: SYSTEM_TOKENS,
@@ -206,7 +205,6 @@ async function call(who: string, path: string, body?: unknown, method?: string) 
     return { status: response.status, data: (await response.json()) as Record<string, any> };
 }
 
-/** Call a read-only GET render route with a JSON `spec` payload or raw query string. */
 async function renderGet(who: string, path: string, specOrQuery: Record<string, unknown> | string) {
     const query =
         typeof specOrQuery === "string"
@@ -411,7 +409,6 @@ test("request validation, target exclusivity, permissions, and 400/404 status co
     const snap = `c/${session}/render/snapshot`;
     const hit = `c/${session}/render/hit-test`;
 
-    // Target exclusivity & query validation.
     assert.equal((await renderGet("owner", snap, {})).status, 400);
     assert.equal(
         (await renderGet("owner", snap, { id: "landing", component: { slug: "button" } })).status,
@@ -421,7 +418,6 @@ test("request validation, target exclusivity, permissions, and 400/404 status co
     assert.equal((await renderGet("owner", snap, "spec=%7B%7D&id=landing")).status, 400);
     assert.equal((await call("owner", snap, { id: "landing" }, "POST")).status, 405);
 
-    // Invalid viewport, scale, colorScheme, mode, tweaks, slide, version, point.
     assert.equal(
         (await renderGet("owner", snap, { id: "landing", viewport: "giant" })).status,
         400,
@@ -464,7 +460,6 @@ test("request validation, target exclusivity, permissions, and 400/404 status co
     assert.equal((await renderGet("owner", snap, { id: "landing", version: 0 })).status, 400);
     assert.equal((await renderGet("owner", snap, { id: "landing", version: 99 })).status, 404);
 
-    // Hit-test point validation.
     assert.equal(
         (await renderGet("owner", hit, { id: "landing", viewport: { width: 800, height: 600 } }))
             .status,
@@ -505,7 +500,6 @@ test("request validation, target exclusivity, permissions, and 400/404 status co
         404,
     );
 
-    // Component validation.
     assert.equal((await renderGet("owner", snap, { component: { slug: "Bad_Slug" } })).status, 400);
     assert.equal((await renderGet("owner", snap, { component: { slug: "nope" } })).status, 404);
     assert.equal(
@@ -618,7 +612,6 @@ test(
         assert.equal(png.length, body.frame.bytes);
         assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], [800, 600]);
 
-        // Every geometry entry conforms to Design Target shape (`cleanTarget`).
         assert.ok(Array.isArray(body.geometry) && body.geometry.length > 5);
         const fakeWeb = {
             error: (status: number, message: string) =>
@@ -653,10 +646,8 @@ test(
             !headline.html.includes("\u2039"),
             "html must not replace angle brackets with U+2039",
         );
-        // Verify tweaks actually applied to computed styles!
         assert.equal(cta.styles["background-color"], "rgb(255, 0, 0)");
 
-        // Text blocks include headline & CTA, exclude scripts/styles.
         assert.ok(body.textBlocks.some((block: any) => block.pid === "headline"));
         assert.ok(body.textBlocks.some((block: any) => block.pid === "cta"));
         assert.ok(!body.textBlocks.some((block: any) => block.tag === "script"));
@@ -698,7 +689,6 @@ test(
         assert.equal(scaled.data.frame.cssHeight, 300);
         assert.notEqual(scaled.data.renderKey, body.renderKey);
 
-        // Mode rendering changes frame and renderKey.
         const lightTheme = await renderGet("owner", snap, {
             id: "themed",
             viewport: { width: 640, height: 360 },
@@ -719,7 +709,6 @@ test(
         assert.notEqual(lightTheme.data.renderKey, darkTheme.data.renderKey);
         assert.notEqual(lightTheme.data.frame.data, darkTheme.data.frame.data);
 
-        // Hit-test exact known elements, nested element, and blank area; verify renderKey & rect alignment.
         const hitHeadline = await renderGet("owner", hit, {
             id: "landing",
             version: 3,
@@ -740,7 +729,6 @@ test(
         assert.deepEqual(hitHeadline.data.target.rect, headline.rect);
         assert.equal(hitHeadline.data.textBlock?.pid, "headline");
 
-        // Hit-test target is directly accepted by the comment creation route without adaptation.
         const commentFromHit = await call("owner", `c/${session}/designs/landing/comments`, {
             version: 3,
             text: "Tighten tracking",
@@ -750,7 +738,6 @@ test(
         assert.equal(commentFromHit.status, 200);
         assert.equal(commentFromHit.data.comment.target.pid, "headline");
 
-        // Nested element inside card-1 (using flat x/y query params).
         const hitNested = await renderGet(
             "owner",
             hit,
@@ -797,7 +784,6 @@ test(
             "inputs excluded from textBlocks",
         );
 
-        // Find grouped off-system-color finding and verify both primary rect and elements[].rect align with geometry.
         const offColor = report.findings.find(
             (finding: any) => finding.rule === "off-system-color" && finding.id,
         );
@@ -816,7 +802,6 @@ test(
             assert.ok(offColor.elements.every((el: any) => el.rect && el.rect.width > 0));
         }
 
-        // Accept this finding via the steer route, then re-snapshot with check: true.
         const accepted = await call("owner", `c/${session}/designs/audit/accepted`, {
             id: offColor.id,
             rule: offColor.rule,
@@ -881,7 +866,6 @@ test(
         );
         assert.ok(slide4.data.textBlocks.some((block: any) => block.text.includes("Next")));
 
-        // Out-of-range slide for 4-slide deck and slide on non-deck page reject with 400.
         assert.equal((await renderGet("owner", snap, { id: "pitch", slide: 5 })).status, 400);
         assert.equal((await renderGet("owner", snap, { id: "landing", slide: 1 })).status, 400);
     },
@@ -985,7 +969,6 @@ test(
                 content: probeHtml,
             });
 
-            // Capture exact before snapshots of durable docs and session directory.
             const beforeArtifacts = JSON.stringify(
                 await app.harness.snapshot(ArtifactsDoc, session, BACKGROUND_CONTEXT),
             );
@@ -1104,7 +1087,6 @@ test("sanitizeTarget and cleanTarget enforce 4000 UTF-8 byte cap without splitti
     assert.equal(sanitized.html.isWellFormed(), true, "html has no broken surrogate pairs");
     assert.equal(sanitized.text.isWellFormed(), true, "text has no broken surrogate pairs");
 
-    // Must be directly accepted by cleanTarget without throwing.
     const cleaned = cleanTarget(fakeWeb, sanitized);
 
     assert.equal(cleaned.selector, sanitized.selector);

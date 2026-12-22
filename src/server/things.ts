@@ -461,7 +461,6 @@ function conversationFrom(value: unknown): ConversationId {
     return number as unknown as ConversationId;
 }
 
-/** Saved Widget Things: durable records, versions, state, access, shares, frames and sends. */
 export class Things {
     readonly #app: PocketApp;
     readonly #hub: ThingHub;
@@ -667,8 +666,6 @@ export class Things {
 
         return changed.result;
     }
-
-    // ─── CRUD ──────────────────────────────────────────────────────────────
 
     async create(
         user: User,
@@ -1023,8 +1020,6 @@ export class Things {
         return { versions };
     }
 
-    // ─── Grants ────────────────────────────────────────────────────────────
-
     async listGrants(user: User, thingId: string): Promise<ThingGrantView[]> {
         const fresh = this.#app.config.userById(user.id);
         const record = await this.#snapshot(thingId);
@@ -1123,8 +1118,6 @@ export class Things {
 
         return { removed };
     }
-
-    // ─── Versions ──────────────────────────────────────────────────────────
 
     async listVersions(user: User, thingId: string): Promise<ThingVersionMeta[]> {
         const fresh = this.#app.config.userById(user.id);
@@ -1276,8 +1269,6 @@ export class Things {
             };
         });
     }
-
-    // ─── Shares ────────────────────────────────────────────────────────────
 
     #shareView(token: string, share: ThingShare, name: string): ThingShareView {
         return {
@@ -1432,8 +1423,6 @@ export class Things {
         return { name: record.name, version, html: body.html };
     }
 
-    // ─── Signed frame addresses ────────────────────────────────────────────
-
     async frameTicket(
         user: User,
         thingId: string,
@@ -1577,8 +1566,6 @@ export class Things {
         return { thingId, version, name: record.name, html: body.html, meta };
     }
 
-    // ─── Shared state ──────────────────────────────────────────────────────
-
     async getState(user: User, thingId: string): Promise<{ value: JsonValue; revision: number }> {
         const fresh = this.#app.config.userById(user.id);
         const record = await this.#snapshot(thingId);
@@ -1662,8 +1649,6 @@ export class Things {
             };
         });
     }
-
-    // ─── Errors ────────────────────────────────────────────────────────────
 
     #plainErrors(
         errors: ThingRecord["errors"] | undefined,
@@ -1760,8 +1745,6 @@ export class Things {
 
         return { kept: changed.added, errors: changed.errors };
     }
-
-    // ─── Sends ─────────────────────────────────────────────────────────────
 
     async send(
         user: User,
@@ -1866,8 +1849,6 @@ export class Things {
         return sent;
     }
 
-    // ─── Presence (ephemeral, via the hub) ────────────────────────────────
-
     async people(user: User, thingId: string): Promise<PresencePerson[]> {
         const fresh = this.#app.config.userById(user.id);
         const record = await this.#snapshot(thingId);
@@ -1886,8 +1867,6 @@ export class Things {
 
         this.#hub.setPresence(thingId, fresh!, value);
     }
-
-    // ─── Streams / live access ─────────────────────────────────────────────
 
     // The coordinator replaces this immutable snapshot synchronously, before any queued frame can drain.
     #records: Record<string, ThingRecord> = {};
@@ -1956,8 +1935,6 @@ export class Things {
             this.#publishThing(thingId);
         }
     }
-
-    // ─── Agent tool ────────────────────────────────────────────────────────
 
     /**
      * One `widget` tool call, acting as the person Pi works for in `conversationId`. Every action checks that the
@@ -2125,8 +2102,6 @@ export class Things {
                 );
         }
     }
-
-    // ─── Cleanup ───────────────────────────────────────────────────────────
 
     async #sweepOrphans(): Promise<void> {
         const storage = this.#app.durableStorage();
