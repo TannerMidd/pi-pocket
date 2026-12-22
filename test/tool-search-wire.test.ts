@@ -130,6 +130,8 @@ const app = await PocketApp.open({
     home,
 });
 
+await app.setExtensionEnabled(owner(app), "tool-search.ts", true);
+
 after(async () => {
     await app.close();
     endpoint.close();

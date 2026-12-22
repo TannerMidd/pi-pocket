@@ -98,6 +98,7 @@ const OFF_BY_DEFAULT = new Set([
     "pocket-relay.ts",
     "relay-triage.ts",
     "run-outcomes.ts",
+    "tool-search.ts",
     "gondolin.ts",
     "hush.ts",
     "pippen-voice.ts",

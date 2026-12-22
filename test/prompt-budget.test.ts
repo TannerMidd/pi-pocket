@@ -1,4 +1,4 @@
-import { cleanUp, newSession, openApp, say, scriptedModel } from "./helpers.ts";
+import { cleanUp, newSession, openApp, owner, say, scriptedModel } from "./helpers.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { fauxAssistantMessage, fauxText } from "@earendil-works/pi-ai/providers/faux";
@@ -29,6 +29,8 @@ test("a new session's sections and tool schemas fit the prompt budget", async ()
             return fauxAssistantMessage([fauxText("ok")]);
         }),
     );
+
+    await app.setExtensionEnabled(owner(app), "tool-search.ts", true);
 
     await say(app, await newSession(app), "hello");
     await app.close();

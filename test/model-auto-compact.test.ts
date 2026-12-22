@@ -172,6 +172,7 @@ test("HTTP validation, non-looping 40k compaction under default 20k retention, i
     };
 
     app = await openApp(makeProvider() as never, dataDir);
+    await app.setExtensionEnabled(owner(app), "tool-search.ts", true);
     const me = owner(app);
     const { token: guestToken } = app.config.addUser("Guest", "guest");
     const server = createServer(

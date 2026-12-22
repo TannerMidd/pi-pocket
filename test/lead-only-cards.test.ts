@@ -62,6 +62,8 @@ const model = scriptedModel((request) => {
 });
 let app = await openApp(model);
 
+await app.setExtensionEnabled(owner(app), "tool-search.ts", true);
+
 after(async () => {
     await app.close();
     cleanUp();
@@ -267,6 +269,7 @@ test("an existing question survives policy changes and a restart, but a new one 
 
     await app.close();
     app = await openApp(model);
+    await app.setExtensionEnabled(owner(app), "tool-search.ts", true);
     await until(() => cards().length === 1, "the restored question");
     assert.equal(cards()[0]!.id, id);
     await app.answerApproval(id, true, owner(app), { q1: "Red" });

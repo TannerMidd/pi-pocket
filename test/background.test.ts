@@ -93,6 +93,7 @@ function quick(): void {
 
 before(async () => {
     app = await openApp(model, dataDir);
+    await app.setExtensionEnabled(owner(app), "tool-search.ts", true);
     quick();
 });
 
