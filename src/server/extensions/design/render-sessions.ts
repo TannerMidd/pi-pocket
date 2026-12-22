@@ -1088,8 +1088,13 @@ export class RenderSession {
 
         try {
             return await fn();
-        } finally {
+        } catch (error) {
+            // A failed interaction must not admit saves while the bridge finishes its replies.
+            this.#activeRequest.allowStateWrite = false;
             await this.#drainBridge();
+
+            throw error;
+        } finally {
             this.#activeRequest = null;
         }
     }
@@ -1147,6 +1152,12 @@ export class RenderSession {
         const probed = refreshProbe ? await probeSnapshot(this.#handle.page) : undefined;
         const pngBase64 = await this.#handle.page.viewportScreenshot();
         const info = pngMetadata(this.#web, pngBase64);
+
+        // Drain before checking access and publishing, not after sending the frame to subscribers.
+        if (this.#activeRequest !== null) {
+            await this.#drainBridge();
+            this.#activeRequest.allowStateWrite = false;
+        }
 
         if (!(await this.#verifyAccess())) {
             throw this.#web.error(410, "Render session has closed.");
@@ -1425,7 +1436,11 @@ export class RenderSession {
         }
     }
 
-    pollFrame(since?: number): Response | Record<string, unknown> {
+    async pollFrame(since?: number): Promise<Response | Record<string, unknown>> {
+        if (!(await this.#verifyAccess())) {
+            throw this.#web.error(410, "Render session has closed.");
+        }
+
         this.touch();
 
         if (since !== undefined && since >= this.#seq) {
@@ -1766,7 +1781,7 @@ export class RenderSession {
                 try {
                     const result = await item.run();
 
-                    // Input and goto can still wait for bridge replies after their frame is ready.
+                    // Authorization must still hold when the command response leaves the queue.
                     if (!item.stop && (!(await this.#verifyAccess()) || this.#closed)) {
                         throw this.#web.error(410, "Render session has closed.");
                     }
@@ -2290,15 +2305,17 @@ export class RenderSession {
                     this.#controller.signal.throwIfAborted();
                     request.signal.throwIfAborted();
                     await this.#handle.adoptAuxiliaryPage!(prepared.aux);
+                    // Promotion is irreversible even if cancellation wins the next check.
+                    adopted = true;
+                    this.#unpublishedMutation = true;
                     this.#controller.signal.throwIfAborted();
+                    request.signal.throwIfAborted();
                     const activePage = this.#handle.page;
 
                     if (activePage !== prepared.aux.page) {
                         throw new Error("The auxiliary design page was not adopted.");
                     }
 
-                    adopted = true;
-                    this.#unpublishedMutation = true;
                     previousPage.setBindingHandler(undefined);
                     previousPage.setNavigationHandler?.(undefined);
                     this.#pendingPageSave = prepared.stateCommit;
@@ -2335,7 +2352,10 @@ export class RenderSession {
                 if (prepared !== undefined) {
                     if (prepared.stateCommit !== undefined) {
                         await this.#commitStaged(request, prepared.stateCommit);
-                        this.#controller.signal.throwIfAborted();
+
+                        if (!(await this.#verifyAccess())) {
+                            throw this.#web.error(410, "Render session has closed.");
+                        }
                     }
 
                     this.#advanceRevision();
@@ -3091,6 +3111,10 @@ export class RenderSession {
                 throw this.#web.error(410, "Render session has closed.");
             }
 
+            if ("allowStateWrite" in persistence && !persistence.allowStateWrite) {
+                throw this.#web.error(409, "State saves require an active interaction");
+            }
+
             const hasEntry = Object.hasOwn(doc.items, this.#target.id);
 
             if (value === null) {
@@ -3754,10 +3778,10 @@ export class RenderSessionManager {
         }
     }
 
-    pollFrame(
+    async pollFrame(
         request: ConversationWebRequest,
         sessionId: string,
-    ): Response | Record<string, unknown> {
+    ): Promise<Response | Record<string, unknown>> {
         const since = parseSinceQuery(this.#web, request.query);
         const session = this.#lookupSession(request, sessionId, false);
 

@@ -733,6 +733,15 @@ test(
         });
 
         assert.ok(reveal.data!.scroll.y > 100);
+        const refreshed = await call("owner", `${sessionsPath}/${sid}/commands`, {
+            type: "goto",
+            scroll: reveal.data!.scroll,
+        });
+
+        assert.ok(
+            refreshed.data!.frame.data === reveal.data!.frame.data,
+            "refresh preserves the emphasized pin",
+        );
         const back = await call("owner", `${sessionsPath}/${sid}/commands`, {
             type: "goto",
             scroll: { x: 0, y: 0 },
@@ -1404,7 +1413,7 @@ test(
             assert.ok(sseText.includes("event: closed"), "SSE emitted closed on idle timeout");
             assert.ok(sseText.includes('"reason":"idle"'));
             assert.equal(idleMgr.activeCount, 0);
-            assert.throws(
+            await assert.rejects(
                 () => idleMgr.pollFrame(makeReq(), sid),
                 (err: any) => err?.status === 410,
             );
@@ -1436,9 +1445,9 @@ test(
             let sseText = "";
 
             // Poll periodically to prove idle timer reset does not override maxLifetimeMs.
-            const poller = setInterval(() => {
+            const poller = setInterval(async () => {
                 try {
-                    lifeMgr.pollFrame(makeReq(), sid);
+                    await lifeMgr.pollFrame(makeReq(), sid);
                 } catch {
                     clearInterval(poller);
                 }
@@ -1463,7 +1472,7 @@ test(
 
             assert.ok(sseText.includes('"reason":"expired"'), "SSE emitted closed(expired)");
             assert.equal(lifeMgr.activeCount, 0);
-            assert.throws(
+            await assert.rejects(
                 () => lifeMgr.pollFrame(makeReq(), sid),
                 (err: any) => err?.status === 410,
             );
@@ -1756,7 +1765,7 @@ origAddEventListener.call(document.getElementById("real-ask"), "mousemove", () =
             })();
 
             // Poll confirms forged replies got ok:false even while globals were monkey-patched.
-            const initialPoll = mgr.pollFrame(makeReq(), sid) as Record<string, any>;
+            const initialPoll = (await mgr.pollFrame(makeReq(), sid)) as Record<string, any>;
             const logBlock = (initialPoll.textBlocks as any[]).find((b) => b.pid === "reply-log");
 
             assert.ok(
@@ -3069,7 +3078,7 @@ document.getElementById("ask-b").addEventListener("click", () => {
             );
             await new Promise((r) => setTimeout(r, 260));
 
-            const pollA = mgr.pollFrame(makeReq(), sid) as Record<string, any>;
+            const pollA = (await mgr.pollFrame(makeReq(), sid)) as Record<string, any>;
             const logA = (pollA.textBlocks as any[]).find((b) => b.pid === "ga-log")?.text ?? "";
 
             assert.ok(
@@ -3110,7 +3119,7 @@ document.getElementById("ask-b").addEventListener("click", () => {
                 );
                 await new Promise((r) => setTimeout(r, 60));
 
-                const pollInvalid = mgr.pollFrame(makeReq(), sid) as Record<string, any>;
+                const pollInvalid = (await mgr.pollFrame(makeReq(), sid)) as Record<string, any>;
                 const logInvalid =
                     (pollInvalid.textBlocks as any[]).find((b) => b.pid === "ga-log")?.text ?? "";
                 const nextErrorCount = (
@@ -3142,7 +3151,7 @@ document.getElementById("ask-b").addEventListener("click", () => {
             await mgr.sendCommand(makeReq({ type: "goto", page: "page-b.html" }), sid);
             await new Promise((r) => setTimeout(r, 60));
 
-            const pollB = mgr.pollFrame(makeReq(), sid) as Record<string, any>;
+            const pollB = (await mgr.pollFrame(makeReq(), sid)) as Record<string, any>;
             const logB = (pollB.textBlocks as any[]).find((b) => b.pid === "gb-log")?.text ?? "";
 
             assert.ok(
@@ -3754,6 +3763,8 @@ for (const change of ["demotion", "removal", "session-only", "handover"]) {
 
             if (change === "handover") {
                 await app.collab.turns(session, user, { action: "handover", to: owner(app).id });
+                // The capture is still blocked. A GET must not return the cached PNG either.
+                await assert.rejects(mgr.pollFrame(req(), sid), { status: 410 });
             } else if (change === "session-only") {
                 app.config.updateUser(user.id, { sessions: [String(session)] });
             } else if (change === "removal") {
@@ -3859,7 +3870,7 @@ for (const failure of ["oversize", "timeout"]) {
                 const created = await mgr.createSession(renderRequest({ id: "interactive" }));
                 const sid = created.sessionId as string;
                 const poll = () => mgr.pollFrame(renderRequest(), sid);
-                const prior = poll();
+                const prior = await poll();
                 const stream = mgr.streamEvents(renderRequest(), sid).text();
                 const command = mgr.sendCommand(
                     renderRequest({ type: "tweak-set", values: { shout: true } }),
@@ -3867,11 +3878,11 @@ for (const failure of ["oversize", "timeout"]) {
                 );
 
                 await started.promise;
-                assert.deepEqual(poll(), prior);
+                assert.deepEqual(await poll(), prior);
                 unblock.resolve();
                 await assert.rejects(command, { status: failure === "oversize" ? 413 : 504 });
                 assert.equal(closed, true);
-                assert.throws(poll, { status: 410 });
+                await assert.rejects(poll(), { status: 410 });
                 const events = parseSseStreamText(await stream);
 
                 assert.deepEqual(
@@ -3941,7 +3952,7 @@ test(
 );
 
 test(
-    "revocation during the final bridge drain withholds the command PNG",
+    "revocation during the final bridge drain withholds the command PNG and SSE frame",
     { timeout: 10_000 },
     async () => {
         const { user } = app.config.addUser("Final drain", "guest");
@@ -3975,6 +3986,7 @@ test(
         try {
             const created = await mgr.createSession(req({ id: "interactive" }));
             const sid = created.sessionId as string;
+            const stream = mgr.streamEvents(req({}), sid).text();
             const pending = mgr.sendCommand(
                 req({ type: "input", event: { kind: "insertText", text: "ok" } }),
                 sid,
@@ -3984,6 +3996,7 @@ test(
             app.config.updateUser(user.id, { role: "viewer" });
             resume.resolve();
             await assert.rejects(pending, { status: 410 });
+            assert.deepEqual(parseSseStreamText(await stream), []);
             assert.equal(mgr.activeCount, 0);
         } finally {
             resume.resolve();
@@ -4065,7 +4078,7 @@ test("a tweak that fails after changing the DOM terminates the renderer before c
             mgr.sendCommand(renderRequest({ type: "inspect", enabled: true }), sid),
             { status: 410 },
         );
-        assert.throws(() => mgr.pollFrame(renderRequest(), sid), { status: 410 });
+        await assert.rejects(() => mgr.pollFrame(renderRequest(), sid), { status: 410 });
         const events = parseSseStreamText(await stream);
 
         assert.deepEqual(
@@ -4116,6 +4129,122 @@ test(
         }
     },
 );
+
+test("failed input capture disables bridge saves before the final drain", async () => {
+    const id = "failed-input-drain";
+
+    await publishDesign(app, session, { id, title: "Failed save", content: landing("Save") });
+    const page = makeFakeDesignPage();
+    const evaluate = page.evaluateIsolated;
+    let captures = 0;
+    let injected = false;
+
+    page.viewportScreenshot = async () => {
+        if (++captures === 2) {
+            throw new Error("The browser did not answer Page.captureScreenshot.");
+        }
+
+        return TINY_PNG_BASE64;
+    };
+
+    page.evaluateIsolated = async (expr: string) => {
+        if (!injected && captures === 2 && expr.startsWith("new Promise((resolve) => setTimeout")) {
+            injected = true;
+            page.emitBinding({
+                type: "pocket-state-set",
+                requestId: "too-late",
+                state: { stale: true },
+            });
+        }
+
+        return evaluate(expr);
+    };
+
+    const mgr = new RenderSessionManager(renderWeb, fakeHost, {
+        openBrowser: async () =>
+            ({ page, close: async () => {} }) as unknown as DesignBrowserHandle,
+    });
+
+    try {
+        const created = await mgr.createSession(renderRequest({ id }));
+        const sid = created.sessionId as string;
+        const stream = mgr.streamEvents(renderRequest(), sid).text();
+
+        await assert.rejects(
+            mgr.sendCommand(
+                renderRequest({ type: "input", event: { kind: "insertText", text: "x" } }),
+                sid,
+            ),
+            { status: 504 },
+        );
+        assert.ok(injected);
+        assert.equal(page.replies.find((entry: any) => entry.requestId === "too-late")?.ok, false);
+        assert.deepEqual(
+            parseSseStreamText(await stream).map((e) => e.event),
+            ["error", "closed"],
+        );
+        const doc = await app.harness.snapshot(ArtifactStateDoc, session, BACKGROUND_CONTEXT);
+
+        assert.equal(doc?.items[id]?.[people.owner!.id], undefined);
+    } finally {
+        await mgr.disposeAll();
+    }
+});
+
+test("request cancellation at page promotion closes the session before a frame or save", async () => {
+    const id = "cancel-promoted";
+
+    await publishBundle(id, "Cancel promoted", landing("Home"), {
+        "dest.html": { type: "text/html; charset=utf-8", content: landing("Destination") },
+    });
+    const cancel = new AbortController();
+    const aux = makeFakeDesignPage({
+        onLoad: (page) =>
+            page.emitBinding({ type: "pocket-state-set", requestId: "on-load", state: { n: 1 } }),
+    });
+    let active = makeFakeDesignPage();
+    let closed = false;
+    const mgr = new RenderSessionManager(renderWeb, fakeHost, {
+        openBrowser: async () =>
+            ({
+                get page() {
+                    return active;
+                },
+                openAuxiliaryPage: async () => ({ page: aux, close: async () => {} }),
+                adoptAuxiliaryPage: async () => {
+                    active = aux;
+                    cancel.abort(new Error("Cancelled during promotion"));
+                },
+                close: async () => {
+                    closed = true;
+                },
+            }) as unknown as DesignBrowserHandle,
+    });
+
+    try {
+        const created = await mgr.createSession(renderRequest({ id }));
+        const sid = created.sessionId as string;
+        const stream = mgr.streamEvents(renderRequest(), sid).text();
+        const req = {
+            ...renderRequest({ type: "goto", page: "dest.html" }),
+            signal: cancel.signal,
+        };
+
+        await assert.rejects(mgr.sendCommand(req, sid), /Cancelled during promotion/);
+        assert.equal(active, aux);
+        assert.ok(closed);
+        await assert.rejects(mgr.pollFrame(renderRequest(), sid), { status: 410 });
+        assert.deepEqual(
+            parseSseStreamText(await stream).map((e) => e.event),
+            ["error", "closed"],
+        );
+        const doc = await app.harness.snapshot(ArtifactStateDoc, session, BACKGROUND_CONTEXT);
+
+        assert.equal(doc?.items[id]?.[people.owner!.id], undefined);
+    } finally {
+        await mgr.disposeAll();
+    }
+});
 
 const TINY_PNG_BASE64 =
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
@@ -5350,7 +5479,7 @@ test("post-adoption commit failure fails closed without SSE state event or live 
             events.some((event) => event.event === "closed" && event.data?.reason === "crashed"),
             "post-adoption commit failure must close the session",
         );
-        assert.throws(
+        await assert.rejects(
             () => mgr.pollFrame(makeReq(), sid),
             (err: any) => err?.status === 410,
         );
