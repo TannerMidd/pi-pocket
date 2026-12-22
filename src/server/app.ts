@@ -3684,11 +3684,14 @@ export class PocketApp {
      * Every subagent, by the session it works in (its parent's, or the session its parent's chain started from), as the
      * subagents board shows it: the subagents bar's view, with the session and the call it waits on, if any.
      */
-    #subagentsBySession(): Map<string, SubagentEntry[]> {
+    #subagentsBySession(user?: User): Map<string, SubagentEntry[]> {
         const asks = new Map<ConversationId, ApprovalRequest>();
 
         for (const approval of this.approvals.all()) {
-            if (!asks.has(approval.conversationId)) {
+            if (
+                (!approval.ownerOnly || user?.role === "owner") &&
+                !asks.has(approval.conversationId)
+            ) {
                 asks.set(approval.conversationId, approval);
             }
         }
@@ -3742,7 +3745,7 @@ export class PocketApp {
     subagents(user?: User): SubagentEntry[] {
         const all: SubagentEntry[] = [];
 
-        for (const [id, list] of this.#subagentsBySession()) {
+        for (const [id, list] of this.#subagentsBySession(user)) {
             if (user?.sessions !== undefined && !user.sessions.includes(id)) {
                 continue;
             }
@@ -3977,6 +3980,11 @@ export class PocketApp {
                 this.#sendPip(client);
 
                 if (client.board === true) {
+                    if (privateReview && client.user.role === "owner") {
+                        this.#sendBoard(client, this.subagents(client.user));
+                        continue;
+                    }
+
                     board ??= this.subagents();
                     this.#sendBoard(
                         client,
@@ -4106,7 +4114,7 @@ export class PocketApp {
         }
 
         const people = new Map<string, Map<string, string>>();
-        const subagents = this.#subagentsBySession();
+        const subagents = this.#subagentsBySession(user);
         const asks = this.#oldestAsks(user);
         const spentBySession = this.spend.spentBySession();
         const teams = this.freehand

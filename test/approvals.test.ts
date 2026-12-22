@@ -441,6 +441,69 @@ test("only the owner receives a private review in room events, session lists, pu
     }
 });
 
+test("a subagent's owner-only Antigravity review stays off guest boards and parent and child rooms", async () => {
+    const id = await newSession(app);
+    const guest = app.config.addUser("Guest on subagent board", "guest").user;
+
+    await sayAs(owner(app), id, "start a helper");
+    const helper = (await app.harness.snapshot(SubagentsDoc, id, context))!.agents.helper!
+        .conversationId;
+    const parent = fakeTab(id, guest);
+    const child = fakeTab(helper, guest);
+    const own = fakeTab(id, owner(app));
+    const subject = "private-antigravity-task";
+    const callId = "private-antigravity-decision";
+
+    await app.attach(parent.client);
+    await app.attach(child.client);
+    await app.attach(own.client);
+    app.setBoard(guest, parent.client.connection, true);
+    app.setBoard(owner(app), own.client.connection, true);
+
+    try {
+        const answer = app.approvals.request(
+            {
+                id: "private-antigravity-card",
+                callId,
+                conversationId: helper,
+                taskId: ++calls as never,
+                tool: "antigravity",
+                ownerOnly: true,
+                subject,
+                reason: "private-antigravity-reason",
+                createdAt: Date.now(),
+            },
+            context,
+        );
+
+        await until(
+            () =>
+                JSON.stringify(own.field("subagents"))?.includes(subject) &&
+                JSON.stringify(own.last("subagents"))?.includes(subject),
+            "owner sees both the bar and the updated board",
+        );
+        app.setBoard(guest, parent.client.connection, true);
+        assert.ok(JSON.stringify(parent.last("subagents")).includes("helper"));
+        assert.ok(JSON.stringify(parent.field("subagents")).includes("helper"));
+        assert.deepEqual(child.field("approvals"), []);
+        assert.equal(await app.answerApproval("private-antigravity-card", true, owner(app)), true);
+        assert.equal((await answer).allow, true);
+        await until(
+            () => !JSON.stringify(own.last("subagents")).includes(subject),
+            "owner board clears",
+        );
+        assert.deepEqual(child.field("decisions"), {});
+        assert.doesNotMatch(
+            JSON.stringify([...parent.events, ...child.events]),
+            /private-antigravity/,
+        );
+    } finally {
+        app.detach(own.client);
+        app.detach(child.client);
+        app.detach(parent.client);
+    }
+});
+
 test("an approval notification offers Allow only to people who may allow, and only when the whole call shows", async () => {
     const store = app.pushStore!;
     const sent: { userId: string; message: PushMessage }[] = [];

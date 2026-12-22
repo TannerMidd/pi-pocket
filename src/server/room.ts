@@ -872,7 +872,9 @@ export class Room {
             })),
             artifactsEnded: this.artifactsEnded,
             subagents: Object.entries(this.subagents).map(([name, record]) => {
-                const ask = this.#app.approvals.forConversation(record.conversationId)[0];
+                const ask = this.#app.approvals
+                    .forConversation(record.conversationId)
+                    .find((review) => !review.ownerOnly || client.user.role === "owner");
 
                 return {
                     ...subagentView(
