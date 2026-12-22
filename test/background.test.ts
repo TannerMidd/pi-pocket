@@ -93,6 +93,7 @@ function quick(): void {
 
 before(async () => {
     app = await openApp(model, dataDir);
+    await app.setExtensionEnabled(owner(app), "tool-search.ts", true);
     quick();
 });
 
@@ -2381,7 +2382,10 @@ test("background_tasks section is gated on background tool availability and note
     const gatingApp = await openApp(gatingModel, join(root, "background-section-gating"));
 
     try {
-        await gatingApp.setExtensionEnabled(owner(gatingApp), "tool-search.ts", false);
+        assert.equal(
+            gatingApp.loader.list().find((each) => each.file === "tool-search.ts")!.enabled,
+            false,
+        );
         const parent = await newSession(gatingApp);
         const parentAgent = await (await gatingApp.conversation(parent)).agent(context);
         const backgroundTool = parentAgent.tools.find((tool) => tool.name === "background");

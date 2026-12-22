@@ -72,6 +72,7 @@ before(async () => {
             return fauxAssistantMessage([fauxText("done")]);
         }),
     );
+    await app.setExtensionEnabled(owner(app), "tool-search.ts", true);
     writeFileSync(join(work, "notes.txt"), "readable notes");
 });
 after(async () => {

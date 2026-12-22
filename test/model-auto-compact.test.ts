@@ -172,6 +172,7 @@ test("HTTP validation, non-looping 40k compaction under default 20k retention, i
     };
 
     app = await openApp(makeProvider() as never, dataDir);
+    await app.setExtensionEnabled(owner(app), "tool-search.ts", true);
     const me = owner(app);
     const { token: guestToken } = app.config.addUser("Guest", "guest");
     const server = createServer(
@@ -272,6 +273,62 @@ test("HTTP validation, non-looping 40k compaction under default 20k retention, i
 
     await new Promise((resolve) => setTimeout(resolve, 250));
     assert.equal(await compactionsOf(app, idCleared), 0);
+});
+
+test("with tool search off by default, 40k auto-compaction still compacts once, shrinks, and does not loop", async () => {
+    await closeApp();
+
+    const dataDir = join(root, "session-threshold-default");
+    const summaryMaxTokens: number[] = [];
+    const promptSizes: number[] = [];
+    const faux = fauxProvider({
+        tokensPerSecond: 100_000,
+        models: [{ id: "model-a", contextWindow: 200_000, maxTokens: 128_000 }],
+    });
+
+    faux.setResponses(
+        Array.from({ length: 120 }, () => (req, options) => {
+            if (JSON.stringify(req.messages[0]).includes("context summarization assistant")) {
+                summaryMaxTokens.push(options?.maxTokens ?? 0);
+
+                return fauxAssistantMessage([fauxText("## Goal\nShort summary.")]);
+            }
+
+            promptSizes.push(JSON.stringify(req.messages).length);
+
+            return fauxAssistantMessage([fauxText("ok")]);
+        }),
+    );
+
+    app = await openApp(faux as never, dataDir);
+
+    try {
+        assert.equal(
+            app.loader.list().find((each) => each.file === "tool-search.ts")!.enabled,
+            false,
+            "tool search is off by default",
+        );
+        await app.setModelAutoCompactAt(owner(app), "faux/model-a", 40_000);
+        const id = await sessionOn(app, "model-a");
+
+        for (let i = 0; i < 12 && (await compactionsOf(app, id)) === 0; i++) {
+            await say(app, id, `default-${i} `.repeat(2_000));
+        }
+
+        assert.equal(await compactionsOf(app, id), 1);
+
+        const peakPrompt = Math.max(...promptSizes);
+
+        promptSizes.length = 0;
+        await say(app, id, "normal follow-up turn after compaction");
+        await new Promise((resolve) => setTimeout(resolve, 250));
+
+        assert.equal(await compactionsOf(app, id), 1, "subsequent turn must not loop compaction");
+        assert.ok(promptSizes[0]! < peakPrompt, "compaction shrinks the default prompt");
+        assert.ok(summaryMaxTokens.length === 1 && summaryMaxTokens[0]! <= 26_214);
+    } finally {
+        await closeApp();
+    }
 });
 
 test("PiP stays isolated from ordinary-session thresholds and keeps pipCompactAt independent", async () => {
