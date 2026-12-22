@@ -176,22 +176,31 @@ test("mentioned files go along with a message when asked, and show by name", asy
     assert.deepEqual(user?.kind === "user" && user.files, [join(folder, "plan.md")]);
 });
 
-test("skills run as /skill:name with the request, as Pi sends them", async () => {
-    const skill = join(process.env.PI_CODING_AGENT_DIR!, "skills", "deploy");
+test("each named skill expands once, at the start or in the request", async () => {
+    for (const name of ["deploy", "review", "literal"]) {
+        const skill = join(process.env.PI_CODING_AGENT_DIR!, "skills", name);
 
-    mkdirSync(skill, { recursive: true });
-    writeFileSync(
-        join(skill, "SKILL.md"),
-        "---\nname: deploy\ndescription: Ship the app to production\n---\nRun the deploy script, then check the health page.\n",
-    );
+        mkdirSync(skill, { recursive: true });
+        writeFileSync(
+            join(skill, "SKILL.md"),
+            `---\nname: ${name}\ndescription: Test skill.\n---\nRun ${name}.\n`,
+        );
+    }
+
     const id = await newSession(app, folder);
+    const request =
+        "To staging with /skill:review and /skill:deploy. Keep `/skill:literal`.\n> /skill:literal";
 
-    await say(app, id, "/skill:deploy to staging");
-    const seen = (await modelTexts(app, id)).join("\n");
+    await say(app, id, `/skill:deploy ${request}`);
+    const user = (await entries(id)).find((entry) => entry.kind === "user");
 
-    assert.match(seen, /<skill name=\\"deploy\\" location=\\"[^"]*SKILL\.md\\">/);
-    assert.match(seen, /Run the deploy script/);
-    assert.match(seen, /<\/skill>\\n\\nto staging/);
+    assert.ok(user?.kind === "user");
+    assert.deepEqual(
+        [...user.text.matchAll(/<skill name="([^"]+)"/g)].map((match) => match[1]),
+        ["deploy", "review"],
+    );
+    assert.ok(user.text.endsWith(request));
+    assert.match((await modelTexts(app, id)).join("\n"), /Run deploy\.[\s\S]*Run review\./);
 });
 
 test("a command cut off by a restart is not run again, and its entry says so", async () => {

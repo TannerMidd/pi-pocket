@@ -1,6 +1,6 @@
 import { cleanUp, newSession, openApp, root, scriptedModel, until, work } from "./helpers.ts";
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { after, test } from "node:test";
@@ -125,6 +125,76 @@ test("a prompt template named until stays hidden while Freehand hides /until", r
                 parsed: true,
             });
         }
+    });
+});
+
+test("complete two inline skills without replacing surrounding text", real, async () => {
+    for (const name of ["check-tone", "check-sources"]) {
+        const skill = join(root, "agent", "skills", name);
+
+        mkdirSync(skill, { recursive: true });
+        writeFileSync(
+            join(skill, "SKILL.md"),
+            `---\nname: ${name}\ndescription: Test skill.\n---\nRun ${name}.\n`,
+        );
+    }
+
+    await withComposer(async (page) => {
+        await page.setViewport({ width: 390, height: 844, scale: 1, mobile: true });
+        const box = { selector: ".composer textarea" };
+        const written = () =>
+            page.evaluate(`return document.querySelector('.composer textarea').value`);
+        const find = (name: string) =>
+            until(
+                async () =>
+                    (await page.evaluate(
+                        `return document.querySelector('.command.on .command-name')?.textContent`,
+                    )) === `/skill:${name}`,
+                name,
+            );
+        const first = "Review with /skill:check-tone ";
+        const request = `${first}and /skill:check-sources tomorrow`;
+
+        await page.type(box, "Review with /tone");
+        await find("check-tone");
+        await page.press("Tab");
+        await until(async () => (await written()) === first, "the first completion");
+        await page.type(box, `${first}and /skill:check-sou tomorrow`);
+        await page.evaluate(`
+            const box = document.querySelector('.composer textarea');
+            const at = box.value.indexOf(' tomorrow');
+            box.setSelectionRange(at, at);
+            box.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true }));
+        `);
+        await find("check-sources");
+        await page.click({ selector: ".composer-wrap .command.on" });
+        await until(
+            async () => (await written()) === request,
+            "both completions and the original text",
+        );
+        await page.click({ selector: ".send-button.ready" });
+        await until(
+            async () =>
+                (await page.evaluate(`return document.querySelectorAll('.skill-chip').length`)) ===
+                "2",
+            "both skill chips",
+        );
+        await page.evaluate(`
+            Object.defineProperty(navigator, 'clipboard', {
+                value: { writeText: async text => { globalThis.copiedSkillRequest = text; } },
+            });
+        `);
+        await page.click({ selector: '[data-part="prompt"]' });
+        const copy = () =>
+            page.evaluate(`
+            const button = [...document.querySelectorAll('button.list-item')]
+                .find(button => button.textContent.trim() === 'Copy text');
+            button?.click();
+            return String(Boolean(button));
+        `);
+
+        await until(async () => (await copy()) === "true", "the Copy text action");
+        assert.equal(await page.evaluate(`return globalThis.copiedSkillRequest`), request);
     });
 });
 

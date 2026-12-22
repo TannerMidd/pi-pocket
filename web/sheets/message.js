@@ -1,5 +1,6 @@
 // What a message's menu does: copy, fork from here, and send again (with this model or another).
 import { useEffect, useRef, useState } from "preact/hooks";
+import { splitSkillBlocks } from "../skill-text.js";
 import {
     actions,
     attempt,
@@ -341,8 +342,18 @@ export function MessageSheet({ entryId }) {
     const prompt = toPi ? entry : promptBefore(entryId, view);
 
     const copy = () => {
+        let copied = text;
+
+        if (toPi && !fromAgent) {
+            const { skills, request } = splitSkillBlocks(text);
+
+            if (skills.length > 0) {
+                copied = request || skills.map((skill) => `/skill:${skill.name}`).join(" ");
+            }
+        }
+
         closeSheet();
-        copyText(text).then(
+        copyText(copied).then(
             () => notify("info", "Copied."),
             () => notify("error", "Could not copy."),
         );

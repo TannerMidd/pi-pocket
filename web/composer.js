@@ -51,6 +51,7 @@ import { defineItem } from "./slots.js";
 import { ReleasedDraft } from "./session-draft.js";
 import { TeamBar } from "./team-bar.js";
 import { TrustBar } from "./trust.js";
+import { skillTokenAt } from "./skill-text.js";
 import { StatusLine } from "./status-line.js";
 import { fingerprint } from "./text-hash.js";
 import { prefs } from "./theme.js";
@@ -926,7 +927,7 @@ export function Composer({ focusOnOpen = true }) {
         drafts.set(conversationId, value);
         setPick(0);
 
-        if (!value.startsWith("/") || value === "/") {
+        if (!value.startsWith("/") || value === "/" || /\s/.test(value)) {
             setHideCommands(false);
         }
 
@@ -960,8 +961,6 @@ export function Composer({ focusOnOpen = true }) {
     // Ctrl+R: what was sent before that has the words in the box.
     const recalled = searching ? searchHistory(searchQuery, historyScope) : [];
     const chosenRecall = recalled[Math.min(pick, recalled.length - 1)];
-    const suggestions = hideCommands || searching ? [] : suggestCommands(text);
-    const chosen = suggestions[Math.min(pick, suggestions.length - 1)];
     const parsed = searching ? null : parseCommand(text);
     const template = parsed || searching ? null : parseTemplate(text);
     const unknownCommand =
@@ -983,6 +982,19 @@ export function Composer({ focusOnOpen = true }) {
     // The quotes of the box that are pieces: drawn under its text, and each kept whole. An @ in one is the passage's.
     const quoted = searching ? [] : piecesIn(text, pieces);
     const inQuote = quoted.some((block) => caret > block.start && caret <= block.end);
+    const skillToken =
+        !searching && !shell && !parsed && (!template || template.skill) && !inQuote
+            ? skillTokenAt(text, caret)
+            : null;
+    const inlineSkill =
+        skillToken && (skillToken.start > 0 || skillToken.end < text.length) ? skillToken : null;
+    const suggestions =
+        hideCommands || searching
+            ? []
+            : inlineSkill
+              ? suggestCommands(inlineSkill.prefix, { skillsOnly: true })
+              : suggestCommands(text);
+    const chosen = suggestions[Math.min(pick, suggestions.length - 1)];
     const typed =
         suggestions.length === 0 && !searching && !shell && !inQuote
             ? mentionAt(text, caret)
@@ -999,6 +1011,12 @@ export function Composer({ focusOnOpen = true }) {
           : matches.length || found?.loading
             ? "file"
             : null;
+
+    useEffect(() => {
+        if (inlineSkill) {
+            loadTemplates();
+        }
+    }, [inlineSkill?.start, conversationId, agent?.cwd]);
 
     // A new mention checks the folder's list again, in the background; a hidden one shows again once it is gone.
     useEffect(() => {
@@ -1071,7 +1089,18 @@ export function Composer({ focusOnOpen = true }) {
 
     /** A tapped suggestion: commands that take text, and prompt templates, fill the box; the others run at once unless `completeOnly`. */
     const choose = (command, { completeOnly = false } = {}) => {
-        if (completeOnly || command.args || command.template) {
+        if (inlineSkill && command.skill) {
+            const rest = text.slice(inlineSkill.end);
+            const written = `/${command.name}${rest === "" ? " " : ""}`;
+            const at = inlineSkill.start + written.length;
+
+            edit(`${text.slice(0, inlineSkill.start)}${written}${rest}`, at);
+            setHideCommands(true);
+            requestAnimationFrame(() => {
+                box.current?.focus();
+                box.current?.setSelectionRange(at, at);
+            });
+        } else if (completeOnly || command.args || command.template) {
             const space = command.args || command.template ? " " : "";
 
             edit(`/${command.name}${space}`);

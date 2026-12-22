@@ -298,12 +298,16 @@ export class Commands {
 
         const conversation = await app.conversation(id);
         const typed = request.text.trim();
-        // `/skill:name request` sends the skill with the request; `/name arguments`, Pi's prompt template of that name.
-        const expanded = typed.startsWith("/skill:")
-            ? (expandSkillCommand(typed, app.skillCommands(id)) ?? typed)
-            : typed.startsWith("/")
-              ? (expandPromptTemplate(typed, app.promptTemplates(id)) ?? typed)
-              : typed;
+        const template =
+            typed.startsWith("/") && !typed.startsWith("/skill:")
+                ? expandPromptTemplate(typed, app.promptTemplates(id))
+                : undefined;
+        const expanded =
+            template ??
+            (typed.includes("/skill:")
+                ? expandSkillCommand(typed, app.skillCommands(id))
+                : undefined) ??
+            typed;
         // A value an extension hides (`host.hide`), pasted into the message, is never stored nor sent to the model.
         const text = app.hidden.replace(expanded, id);
         const attachments = await checkedUploads(app, id, {
