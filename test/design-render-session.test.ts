@@ -3201,6 +3201,8 @@ test("stale queued binding message from old executionContextId cannot consume or
         openBrowser: async () =>
             ({
                 page: fakePage,
+                openAuxiliaryPage: async () => ({ page: fakePage, close: async () => {} }),
+                adoptAuxiliaryPage: async () => {},
                 browser: {},
                 close: async () => {},
             }) as unknown as DesignBrowserHandle,
@@ -3752,6 +3754,128 @@ test("a slow SSE reader keeps only the latest frame and subscribers are bounded"
         await mgr.disposeAll();
     }
 });
+
+for (const failure of ["oversize", "timeout"]) {
+    test(
+        "failed second capture closes the renderer without publishing mixed state: " + failure,
+        async () => {
+            const started = Promise.withResolvers<void>();
+            const unblock = Promise.withResolvers<void>();
+            const page = makeFakeDesignPage();
+            let captures = 0;
+            let closed = false;
+
+            page.applyTweakDelta = async () => {};
+
+            page.viewportScreenshot = async () => {
+                if (++captures === 1) {
+                    return TINY_PNG_BASE64;
+                }
+
+                started.resolve();
+                await unblock.promise;
+
+                if (failure === "oversize") {
+                    return "A".repeat(16 * 1024 * 1024 + 4);
+                }
+
+                throw new Error("The browser did not answer Page.captureScreenshot.");
+            };
+
+            const mgr = new RenderSessionManager(renderWeb, fakeHost, {
+                openBrowser: async () =>
+                    ({
+                        page,
+                        close: async () => {
+                            closed = true;
+                        },
+                    }) as unknown as DesignBrowserHandle,
+            });
+
+            try {
+                const created = await mgr.createSession(renderRequest({ id: "interactive" }));
+                const sid = created.sessionId as string;
+                const poll = () => mgr.pollFrame(renderRequest(), sid);
+                const prior = poll();
+                const stream = mgr.streamEvents(renderRequest(), sid).text();
+                const command = mgr.sendCommand(
+                    renderRequest({ type: "tweak-set", values: { shout: true } }),
+                    sid,
+                );
+
+                await started.promise;
+                assert.deepEqual(poll(), prior);
+                unblock.resolve();
+                await assert.rejects(command, { status: failure === "oversize" ? 413 : 504 });
+                assert.equal(closed, true);
+                assert.throws(poll, { status: 410 });
+                const events = parseSseStreamText(await stream);
+
+                assert.deepEqual(
+                    events.map((event) => event.event),
+                    ["error", "closed"],
+                );
+                assert.equal(events[0]!.data?.revision, created.revision);
+                assert.equal(events[1]!.data?.reason, "crashed");
+            } finally {
+                unblock.resolve();
+                await mgr.disposeAll();
+            }
+        },
+    );
+}
+
+test(
+    "a save on a zero-slide deck cannot persist on failed creation or page-only goto",
+    { skip: findBrowser() === undefined, timeout: 60_000 },
+    async () => {
+        const id = "failed-load";
+        const broken = `<!doctype html><meta name="pocket-kind" content="deck"><body>
+            <script>parent.postMessage({ type: "pocket-state-set", requestId: "early", state: { replace: true } }, "*");</script>`;
+        const page = "broken.html";
+        const path = "c/" + session + "/render/sessions";
+        const saved = { value: { seed: true }, at: Date.now() };
+        const read = async () =>
+            (await app.harness.snapshot(ArtifactStateDoc, session, BACKGROUND_CONTEXT))?.items[
+                id
+            ]?.[owner(app).id];
+
+        await publishBundle(id, "Failed load", landing("Start"), {
+            [page]: { type: "text/html", content: broken },
+        });
+        await app.harness.commit(async (tx) => {
+            const doc = await tx.doc(ArtifactStateDoc, session);
+
+            doc.items[id] = { [owner(app).id]: saved };
+        }, BACKGROUND_CONTEXT);
+        const failed = await call("owner", path, { id, page, viewport: "mobile" });
+
+        assert.equal(failed.status, 400);
+        assert.deepEqual(await read(), saved);
+        const created = await call("owner", path, { id, viewport: "mobile" });
+
+        assert.equal(created.status, 200);
+        const sid = path + "/" + created.data!.sessionId;
+        const stream = openSse("owner", sid + "/events", new AbortController().signal);
+
+        try {
+            await stream.ready;
+            const go = await call("owner", sid + "/commands", { type: "goto", page });
+
+            assert.equal(go.status, 400);
+            assert.deepEqual(await read(), saved);
+            assert.equal((await call("owner", sid + "/frame?since=0")).status, 204);
+        } finally {
+            await call("owner", sid, undefined, "DELETE");
+            await stream.done;
+        }
+
+        assert.deepEqual(
+            stream.events.map((event) => event.event),
+            ["closed"],
+        );
+    },
+);
 
 const TINY_PNG_BASE64 =
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
