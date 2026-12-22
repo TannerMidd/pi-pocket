@@ -689,7 +689,9 @@ export function renderFailure(web: RenderErrors, error: unknown, fallback: strin
     const message = error instanceof Error ? error.message.slice(0, 300) : fallback;
 
     if (
-        /Install Chromium|PI_POCKET_BROWSER|already waiting|^The browser stopped\.$/.test(message)
+        /Install Chromium|PI_POCKET_BROWSER|already waiting|^The browser (?:stopped|closed)\.$|^Could not start |^The browser exited as it started /.test(
+            message,
+        )
     ) {
         return web.error(503, message);
     }

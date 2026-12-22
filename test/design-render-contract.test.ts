@@ -6,7 +6,7 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { cleanUp, newSession, openApp, owner, root, scriptedModel, work } from "./helpers.ts";
 import assert from "node:assert/strict";
 import { existsSync, readdirSync } from "node:fs";
-import { createServer, type Server } from "node:http";
+import { createServer, maxHeaderSize, type Server } from "node:http";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import type { ConversationId, TaskId } from "@earendil-works/pi-durable";
@@ -120,7 +120,6 @@ html[data-theme="dark"] .panel { background: #1c1e26; }
 before(async () => {
     app = await openApp(scriptedModel(), join(root, "data"));
     server = createServer(
-        { maxHeaderSize: 64 * 1024 }, // Let the route enforce the decoded spec limit.
         createHandler({ app, listen: { host: "127.0.0.1", port: 0 }, restart: () => {} }),
     );
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -302,14 +301,47 @@ test("render queries reject duplicate, mixed and conflicting parameters", async 
     assert.equal((await renderGet("owner", snap, "component=missing&state=hover")).status, 404);
 });
 
-test("render spec limit counts decoded UTF-8 bytes, including multibyte characters", async () => {
-    const snap = `c/${session}/render/snapshot`;
-    const json = JSON.stringify({ id: "missing", tweaks: { label: "世界" } });
-    const limit = json + " ".repeat(16_384 - Buffer.byteLength(json));
-    const query = (spec: string) => new URLSearchParams({ spec }).toString();
+test("the production Node header limit can reject an encoded spec before the route", async () => {
+    // Each tab expands to %09, so the URL can exceed the transport limit even for short JSON.
+    const spec = JSON.stringify({ id: "missing" }) + "\t".repeat(Math.ceil(maxHeaderSize / 3));
+    const query = new URLSearchParams({ spec });
+    const response = await fetch(`${base}/api/x/design/c/${session}/render/snapshot?${query}`, {
+        headers: { authorization: `Bearer ${people.owner!.token}`, "x-pocket": "1" },
+    });
 
-    assert.equal((await renderGet("owner", snap, query(limit))).status, 404);
-    assert.equal((await renderGet("owner", snap, query(limit + " "))).status, 400);
+    assert.equal(response.status, 431);
+    await response.body?.cancel();
+});
+
+test("render spec limit counts decoded UTF-8 bytes on a transport with a larger limit", async () => {
+    const listener = createServer(
+        { maxHeaderSize: 64 * 1024 },
+        createHandler({ app, listen: { host: "127.0.0.1", port: 0 }, restart: () => {} }),
+    );
+
+    await new Promise<void>((resolve) => listener.listen(0, "127.0.0.1", resolve));
+
+    try {
+        const { port } = listener.address() as { port: number };
+        const snap = `http://127.0.0.1:${port}/api/x/design/c/${session}/render/snapshot`;
+        const json = JSON.stringify({ id: "missing", tweaks: { label: "世界" } });
+        const limit = json + " ".repeat(16_384 - Buffer.byteLength(json));
+
+        for (const [spec, status] of [
+            [limit, 404],
+            [limit + " ", 400],
+        ] as const) {
+            const response = await fetch(`${snap}?${new URLSearchParams({ spec })}`, {
+                headers: { authorization: `Bearer ${people.owner!.token}`, "x-pocket": "1" },
+            });
+
+            assert.equal(response.status, status);
+            await response.body?.cancel();
+        }
+    } finally {
+        listener.closeAllConnections();
+        listener.close();
+    }
 });
 
 test("hit-test rejects snapshot flags in both encodings, including disabled or invalid values", async () => {
@@ -364,6 +396,9 @@ test("renderFailure distinguishes a CDP timeout from a stopped browser", () => {
     for (const [message, status] of [
         ["The browser did not answer Page.captureScreenshot in time.", 504],
         ["The browser stopped.", 503],
+        ["The browser closed.", 503],
+        ["Could not start /opt/chromium: spawn EACCES", 503],
+        ["The browser exited as it started (code 1).", 503],
     ] as const) {
         const failure = renderFailure(web, new Error(message), "Render failed.");
 
