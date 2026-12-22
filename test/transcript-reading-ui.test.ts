@@ -27,19 +27,13 @@ test(
     "skill reads are visible in folded activity and deduplicated within a turn",
     { skip: findBrowser() === undefined ? "Chromium not installed" : false },
     async (t) => {
-        const manual = join(work, "skills", "visual-explainer", "SKILL.md");
-        const batch = join(work, "skills", "artifact-design", "SKILL.md");
-        const missing = join(work, "skills", "missing", "SKILL.md");
+        const path = (name: string) => join(work, "skills", name, "SKILL.md");
+        const direct = path("visual-explainer");
+        const batched = [direct, path("artifact-design"), path("missing")];
 
-        for (const [name, path] of [
-            ["visual-explainer", manual],
-            ["artifact-design", batch],
-        ] as const) {
-            mkdirSync(join(path, ".."), { recursive: true });
-            writeFileSync(
-                path,
-                `---\nname: ${name}\ndescription: A test skill.\n---\nTest instructions.`,
-            );
+        for (const name of ["visual-explainer", "artifact-design"]) {
+            mkdirSync(join(work, "skills", name), { recursive: true });
+            writeFileSync(path(name), `---\nname: ${name}\ndescription: Test skill.\n---\n`);
         }
 
         let round = 0;
@@ -47,13 +41,13 @@ test(
             if (lastText(request as never).role === "user") {
                 round = 0;
 
-                return fauxAssistantMessage([fauxToolCall("read", { path: manual })], {
+                return fauxAssistantMessage([fauxToolCall("read", { path: direct })], {
                     stopReason: "toolUse",
                 });
             }
 
             if (round++ === 0) {
-                const code = `await Promise.allSettled(${JSON.stringify([manual, batch, missing])}.map(path => tools.read({path})));`;
+                const code = `await Promise.allSettled(${JSON.stringify(batched)}.map(path => tools.read({path})));`;
 
                 return fauxAssistantMessage(
                     [fauxText("I'll check one more skill."), fauxToolCall("codemode", { code })],
@@ -99,19 +93,17 @@ test(
         `);
         assert.ok(await page.waitFor({ selector: ".activity-skills" }));
         const visible = await page.evaluate(`JSON.stringify(
-            [...document.querySelectorAll('.activity-skills .chip')].map(chip => ({
-                text: chip.textContent.trim().replace(/\\s+/g, ' '),
-                folded: chip.closest('.activity').querySelector('.activity-head').ariaExpanded,
-                visible: chip.getBoundingClientRect().height > 0,
-            }))
+            [...document.querySelectorAll('.activity:not(.open) .activity-skills .chip')]
+                .filter(chip => chip.checkVisibility())
+                .map(chip => chip.textContent.trim())
         )`);
 
-        assert.deepEqual(
-            JSON.parse(visible),
-            ["visual-explainer", "artifact-design", "visual-explainer", "artifact-design"].map(
-                (name) => ({ text: `Loaded skill: ${name}`, folded: "false", visible: true }),
-            ),
-        );
+        assert.deepEqual(JSON.parse(visible), [
+            "Loaded skill: visual-explainer",
+            "Loaded skill: artifact-design",
+            "Loaded skill: visual-explainer",
+            "Loaded skill: artifact-design",
+        ]);
     },
 );
 

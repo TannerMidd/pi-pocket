@@ -1513,12 +1513,8 @@ export function ActivityGroup({
         </button>
         ${
             skills.length > 0 &&
-            html`<div class="activity-skills" data-part="activity-skills">
-                ${skills.map(
-                    (name) => html`<span key=${name} class="chip" title=${name}>
-                        Loaded skill: <bdi>${name}</bdi>
-                    </span>`,
-                )}
+            html`<div class="activity-skills">
+                ${skills.map((name) => html`<span key=${name} class="chip">Loaded skill: ${name}</span>`)}
             </div>`
         }
         ${

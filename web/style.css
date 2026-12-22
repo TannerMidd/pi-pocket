@@ -3669,9 +3669,9 @@ button.pop-menu-row.on[data-touch-press] {
     padding: 0.3rem calc(12px * var(--space-x));
 }
 
-.activity-skills bdi {
-    overflow: hidden;
-    text-overflow: ellipsis;
+.activity-skills .chip {
+    white-space: normal;
+    overflow-wrap: anywhere;
 }
 
 @media (hover: hover) {
