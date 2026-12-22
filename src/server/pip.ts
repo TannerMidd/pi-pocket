@@ -46,7 +46,7 @@ import { clip, defang, quoted } from "./fence.ts";
 import { git } from "./git.ts";
 import { originRepo, parseRepo, requirePush, sameRepo } from "./github.ts";
 import { indexed, modelsNamed, personNamed, sharePhrase, words } from "./model-names.ts";
-import { findModel } from "./models.ts";
+import { findModel, isThinkingLevel, levelFor, THINKING_LEVELS } from "./models.ts";
 import { homePath } from "./paths.ts";
 import { type ClientEntry, projectEntry, snippet } from "./projection.ts";
 import type { RepoWatchRequest, RepoWatchView } from "./repo-watches.ts";
@@ -1091,8 +1091,9 @@ export class Pip {
 
     /**
      * Start a session for PiP's person, in a folder (the default one when absent), with a model only when its person
-     * named it. Its first message goes with `send`, so a replayed call that made the session sends it once; it is checked
-     * here first (`message`), so a message that names a model nobody chose leaves no session behind.
+     * named it, and at a thinking level when given one. Its first message goes with `send`, so a replayed call that made
+     * the session sends it once; it is checked here first (`message`), so a message that names a model nobody chose leaves
+     * no session behind.
      */
     async start(
         pipId: ConversationId,
@@ -1102,6 +1103,7 @@ export class Pip {
             title?: string;
             worktree?: boolean;
             model?: string;
+            thinking?: string;
             message?: string;
         },
     ): Promise<ConversationId> {
@@ -1110,6 +1112,12 @@ export class Pip {
 
         if (request.worktree === true) {
             app.requireWorktreesEnabled();
+        }
+
+        const thinking = request.thinking?.trim() || undefined;
+
+        if (thinking !== undefined && !isThinkingLevel(thinking)) {
+            throw new Error(`Thinking must be one of: ${THINKING_LEVELS.join(", ")}.`);
         }
 
         // Before anything is made: a model that is not there, or that nobody chose, leaves no session behind.
@@ -1138,17 +1146,47 @@ export class Pip {
                 ...(request.title === undefined ? {} : { title: request.title }),
                 worktree: request.worktree === true,
             },
-            { projectDefaults: model === undefined },
+            {
+                projectDefaults: model === undefined,
+                // On the default model, the level goes in with the session, so it does not become the last picked one.
+                ...(thinking === undefined || model !== undefined
+                    ? {}
+                    : {
+                          init: async (tx: Tx, made: ConversationId) => {
+                              const agent = await tx.doc(AgentDoc, made);
+                              const starts =
+                                  agent.model &&
+                                  app.models.getModel(agent.model.provider, agent.model.modelId);
+
+                              agent.thinkingLevel = starts ? levelFor(starts, thinking) : thinking;
+                          },
+                      }),
+            },
         );
 
         if (model !== undefined) {
-            await app.commands.configure(id, user, { model });
+            // Lowered here: `configure` alone can raise a level the model lacks.
+            const named = app.models.getModel(model.provider, model.modelId)!;
+
+            await app.commands.configure(id, user, {
+                model,
+                ...(thinking === undefined ? {} : { thinkingLevel: levelFor(named, thinking) }),
+            });
         }
 
         // PiP made it, and knows what it is doing: nothing yet.
         this.#looked(pipId, id);
 
         return id;
+    }
+
+    /** The model and thinking level a session PiP just started is set to, in words. */
+    async startedOn(sessionId: number): Promise<string> {
+        const agent = await this.#app.agentState(sessionId as unknown as ConversationId);
+
+        return agent?.model === undefined
+            ? "no model yet"
+            : `${agent.model.provider}/${agent.model.modelId} with thinking ${agent.thinkingLevel ?? "off"}`;
     }
 
     /**
