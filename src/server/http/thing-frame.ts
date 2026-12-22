@@ -327,20 +327,25 @@ export const THING_BRIDGE_SCRIPT = `(() => {
         }
     };
 
-    const settle = (id, ok, revision, error) => {
+    const settle = ({ id, ok, revision, error, value }) => {
         const index = pending.findIndex((batch) => batch.id === id);
 
         if (index < 0) {
             return;
         }
 
-        const batch = pending[index];
-        pending.splice(index, 1);
-
-        if (ok) {
-            batch.resolve(revision);
+        if (ok === true) {
+            pending.splice(index, 1)[0].resolve(revision);
         } else {
-            batch.reject(new Error(String(error || "The state change was refused")));
+            if (typeof revision === "number" && revision > serverRevision && isObject(value)) {
+                serverValue = clone(value);
+                serverRevision = revision;
+            }
+
+            // Every later draft depends on this one, including changes still on their way to the parent.
+            for (const batch of pending.splice(index)) {
+                batch.reject(new Error(String(error || "The state change was refused")));
+            }
         }
 
         refresh();
@@ -562,7 +567,7 @@ export const THING_BRIDGE_SCRIPT = `(() => {
                 return;
             }
 
-            settle(message.id, message.ok === true, message.revision, message.error);
+            settle(message);
             return;
         }
 

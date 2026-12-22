@@ -99,7 +99,9 @@ async function checkFrameBoundary(page: BrowserPage) {
             id:'test', version:1, url:'/widget/frame/test/1?t=fixture', current:()=>true,
             report:()=>{}, loaded:()=>loads++, failed:()=>failures++,
         });
-        const update = snapshot => bridge.update({online:true, people:[], snapshot});
+        const update = snapshot => bridge.update({
+            online:true, people:[{personId:'guest', name:'Jamie', since:1, value:{count:1}}], snapshot,
+        });
         const dispatch = (data, extras={}) => window.dispatchEvent(new MessageEvent('message',{
             origin:'null', data, source:window, ports:[port2], ...extras,
         }));
@@ -151,7 +153,8 @@ async function checkFrameBoundary(page: BrowserPage) {
             dispatch(ready);
             change('gone',4);
             await new Promise(resolve => setTimeout(resolve,20));
-            return JSON.stringify({loads,failures,calls,results:Object.fromEntries(messages.filter(m=>m.kind==='changed').map(m=>[m.id,m.ok]))});
+            const presenceNotices = messages.filter(m => m.kind === 'presence').length;
+            return JSON.stringify({loads,failures,calls,presenceNotices,results:Object.fromEntries(messages.filter(m=>m.kind==='changed').map(m=>[m.id,m.ok]))});
         } finally {
             window.fetch = saved;
             bridge.dispose();
@@ -163,6 +166,7 @@ async function checkFrameBoundary(page: BrowserPage) {
         loads: 1,
         failures: 1,
         calls: [0, 1, 2, 3],
+        presenceNotices: 1,
         results: {
             first: true,
             stale: false,
@@ -195,7 +199,9 @@ test("Web Widgets: two people, pinned history, sends, revocation and reopening",
             );
         }
 
-        return fauxAssistantMessage("Done.");
+        return fauxAssistantMessage(
+            text.includes("<widget-send") ? "Plain text received." : "Plain text ready.",
+        );
     });
     const app = await openApp(model);
     const server = createServer(
@@ -498,26 +504,31 @@ test("Web Widgets: two people, pinned history, sends, revocation and reopening",
         );
         assert.equal(await read(`!!document.querySelector('.widget-transcript b')`), "false");
         await page.evaluate(
-            `(await import('/store.js')).openSheet({type:'find',query:'<b>plain text</b>'})`,
+            `(await import('/store.js')).openSheet({type:'find',query:'plain text'})`,
         );
-        await visible(".find-result");
-        assert.equal(await read(`document.querySelector('.find-who').textContent`), "Owner");
+        await see(`document.querySelectorAll('.find-result').length === 3`);
         assert.match(
-            await read(`document.querySelector('.find-snippet').textContent`),
-            /"note":"<b>plain text<\/b>"/,
+            await read(`[...document.querySelectorAll('.find-result')].map(row =>
+                row.querySelector('.find-who').textContent + ':' + row.querySelector('.find-snippet').textContent
+            ).join('|')`),
+            /^Pi:Plain text received\.\|Owner:.*\{"note":"<b>plain text<\/b>"\}\|Pi:Plain text ready\.$/,
         );
         await close();
-        // Interleave a second real write between making the draft and committing it.
+        // Interleave a competing write before the first of two dependent drafts commits.
         const conflict = `<script>
             pi.state.get().then(async () => {
-                try { await pi.state.change(d => { d.count = 3; }); }
-                catch (error) {
-                    const latest = await pi.state.get();
-                    await pi.send({error:error.message, count:latest.count}).catch(() => {
-                        pi.presence.set({cancelled:true});
-                        console.error('stale counter');
-                    });
-                }
+                const change = async count => {
+                    try { await pi.state.change(d => { d.count = count; }); }
+                    catch (error) {
+                        const latest = await pi.state.get();
+                        return {error:error.message, count:latest.count, pending:pi.state.pending};
+                    }
+                };
+                const results = await Promise.all([change(3), change(4)]);
+                await pi.send(results).catch(() => {
+                    pi.presence.set({cancelled:true});
+                    console.error('stale counter');
+                });
             });
         </script>`;
 
@@ -533,16 +544,18 @@ test("Web Widgets: two people, pinned history, sends, revocation and reopening",
             await (await import('/store.js')).api('things/${id}/versions', {html: ${JSON.stringify(conflict)}});
         }`);
         await visible(".widget-review");
-        assert.match(
-            await read(`document.querySelector('.widget-review').innerText`),
-            /Shared data changed/,
+        const rejected = JSON.parse(
+            await read(`document.querySelector('.widget-review pre').textContent`),
         );
-        assert.equal(
-            await read(
-                `JSON.parse(document.querySelector('.widget-review pre').textContent).count`,
-            ),
-            "7",
-        );
+
+        assert.equal(rejected.length, 2);
+
+        for (const result of rejected) {
+            assert.match(result.error, /Shared data changed/);
+            assert.equal(result.count, 7);
+            assert.equal(result.pending, 0);
+        }
+
         await see(`${get("state")}.value.count === 7`);
         await see(
             `${get("presence")}.people.some(p => p.name === 'Jamie' && p.value?.count === 7)`,
@@ -559,11 +572,13 @@ test("Web Widgets: two people, pinned history, sends, revocation and reopening",
         await viewer.see(
             `document.querySelector('.widget-panel summary').innerText.includes('2 here')`,
         );
-        // A buffering tunnel opens a stream on the server, but delivers none of its events.
+        // Hold real stream events, then deliver the delayed opening snapshot after a newer poll.
         await phone.evaluate(`{
+            window.buffered = [];
             window.EventSource = class extends EventSource {
-                addEventListener(...args) {
-                    if (!this.url.includes('${path}/stream')) super.addEventListener(...args);
+                addEventListener(name, handler) {
+                    if (!this.url.includes('${path}/stream')) return super.addEventListener(name, handler);
+                    super.addEventListener(name, event => window.buffered.push({name, deliver: () => handler(event)}));
                 }
             };
             window.previousFrame = document.querySelector('.widget-frame');
@@ -575,9 +590,20 @@ test("Web Widgets: two people, pinned history, sends, revocation and reopening",
         await see(
             `${get("presence")}.people.some(p => p.name === 'Jamie' && p.value?.count === 7)`,
         );
-        await app.things.changeState(owner(app), id, { ops: [["s", ["count"], 8]] });
+        const changed = await app.things.changeState(owner(app), id, {
+            ops: [["s", ["count"], 8]],
+        });
+
         await see(
             `${get("presence")}.people.some(p => p.name === 'Jamie' && p.value?.count === 8)`,
+        );
+        await phone.evaluate(`window.buffered.find(event => event.name === 'ready').deliver();
+            await new Promise(resolve => requestAnimationFrame(resolve))`);
+        assert.equal(
+            await viewer.read(
+                `document.querySelector('.widget-status').textContent.includes('Shared data r${changed.revision}.')`,
+            ),
+            "true",
         );
         await share();
         await click("[aria-label='Remove grant for Jamie']");

@@ -101,6 +101,7 @@ export function attachWidget(
     let revision = -1;
     let lastCommit;
     let presence;
+    let presenceKey;
     let status;
     let nextPresence = 0;
     let presenceTimer;
@@ -182,16 +183,19 @@ export function attachWidget(
 
         if (presence !== view.people) {
             presence = view.people;
-            reply({
-                kind: "presence",
-                people: presence.map(({ personId, name, since, value }) => ({
-                    person: personId,
-                    name,
-                    since,
-                    value,
-                    me: personId === store.state.me?.id,
-                })),
-            });
+            const people = presence.map(({ personId, name, since, value }) => ({
+                person: personId,
+                name,
+                since,
+                value,
+                me: personId === store.state.me?.id,
+            }));
+            const key = JSON.stringify(people);
+
+            if (key !== presenceKey) {
+                presenceKey = key;
+                reply({ kind: "presence", people });
+            }
         }
 
         if (reconnect) {
@@ -238,14 +242,17 @@ export function attachWidget(
                     await api(`${path}/state`, undefined, { signal }).then(receive, () => {});
                 }
 
-                const rejected = queue.splice(0);
-
-                // Install the refreshed snapshot before a catch handler can read the state.
-                flush();
-
-                for (const item of rejected) {
-                    reply({ kind: "changed", id: item.id, ok: false, error });
-                }
+                // Roll back the entire dependent chain and install the snapshot in one frame turn.
+                queue.length = 0;
+                revision = snapshot.revision;
+                reply({
+                    kind: "changed",
+                    id: change.id,
+                    ok: false,
+                    error,
+                    revision,
+                    value: snapshot.value,
+                });
 
                 if (active()) {
                     report(error);
