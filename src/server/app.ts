@@ -588,9 +588,7 @@ export class PocketApp {
     readonly seen = new SeenLooks(this);
     /** Artifacts published to anyone with their address (`share.ts`), which needs no sign-in. */
     readonly shares = new Shares(this);
-    /** Saved Widget Things: presence and live streams of this process (`thing-hub.ts`). */
     readonly thingHub = new ThingHub(this);
-    /** Saved Widget Things: durable records, versions, state, access, shares, frames and sends (`things.ts`). */
     readonly things: Things = new Things(this, this.thingHub);
     readonly sessionCleanup = new SessionCleanup(this);
     /** Extension modules' pages for anyone with the address (`public-links.ts`), which need no sign-in. */
