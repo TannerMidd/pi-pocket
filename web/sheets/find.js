@@ -67,6 +67,8 @@ function searchText(entry, whole) {
     switch (entry.kind) {
         case "user":
             return userSearchText(entry.presentation, whole ?? writtenText(entry));
+        case "widgetSend":
+            return `${entry.name}\n${entry.json}`;
         case "assistant":
             return entry.blocks
                 .map((block) =>
@@ -100,6 +102,10 @@ function speaker(entry) {
 
     if (entry.kind === "assistant") {
         return "Pi";
+    }
+
+    if (entry.kind === "widgetSend") {
+        return entry.byName;
     }
 
     if (entry.kind === "shell" || entry.kind === "command" || entry.kind === "note") {

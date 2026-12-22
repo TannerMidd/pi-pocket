@@ -238,7 +238,12 @@ export function attachWidget(
                     await api(`${path}/state`, undefined, { signal }).then(receive, () => {});
                 }
 
-                for (const item of queue.splice(0)) {
+                const rejected = queue.splice(0);
+
+                // Install the refreshed snapshot before a catch handler can read the state.
+                flush();
+
+                for (const item of rejected) {
                     reply({ kind: "changed", id: item.id, ok: false, error });
                 }
 

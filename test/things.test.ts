@@ -1178,6 +1178,7 @@ test("widget sends insert one attributed visible entry and queue into the conver
     const guest = app.config.addUser("Sendy", "guest");
     const viewer = app.config.addUser("Viewy", "viewer");
 
+    await say(app, conv, "Before the widget send");
     await call(me, "PUT", `/api/things/${made.id}/grants/${viewer.user.id}`, { role: "viewer" });
 
     const sent = await call(me, "POST", `/api/things/${made.id}/send`, {
@@ -1204,6 +1205,16 @@ test("widget sends insert one attributed visible entry and queue into the conver
     assert.equal(projected.json, '{" answer":42,"tag":"<b>"}');
     assert.equal(projected.by, owner(app).id);
     assert.equal(projected.byName, "Owner");
+
+    await (await app.harness.submission(sent.json.submissionId, context))!.wait(context);
+    const { markdown } = await app.transcripts.exportMarkdown(conv, owner(app));
+
+    assert.ok(
+        markdown.includes(
+            '**Pi**\n\nok\n\n**Owner** sent from Send widget (v1):\n\n```json\n{" answer":42,"tag":"<b>"}\n```\n\n**Pi**\n\nok',
+        ),
+        markdown,
+    );
 
     const rawEntries = (
         await (await app.harness.conversation(conv, context))!.entries({}, 100, undefined, context)

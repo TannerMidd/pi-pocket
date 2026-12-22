@@ -11,6 +11,7 @@ export function watchWidget(id, draw) {
     let refresh = 0;
     let retry;
     let watchdog;
+    let polling = false;
     let failures = 0;
     let stopped = false;
     let ended = false;
@@ -74,9 +75,12 @@ export function watchWidget(id, draw) {
         retry = setTimeout(connect, Math.min(15000, 1000 * 2 ** failures++));
     };
 
-    const heard = () => {
-        clearTimeout(watchdog);
+    // A tunnel can hold the first event or stop forwarding small events later. Keep the
+    // stream open for presence, but do not replay buffered data over a newer poll.
+    const poll = () => {
+        polling = true;
         watchdog = setTimeout(disconnected, 40000);
+        metadata();
     };
 
     const metadata = async () => {
@@ -84,14 +88,27 @@ export function watchWidget(id, draw) {
         const { signal } = request;
 
         try {
-            const detail = await api(path, undefined, { signal });
+            const read = (url) => api(url, undefined, { signal });
+            const [detail, snapshot, presence] = await Promise.all([
+                read(path),
+                polling && read(`${path}/state`),
+                polling && read(`${path}/presence`),
+            ]);
 
             if (signal.aborted || seq !== refresh) {
                 return;
             }
 
             dismiss(detail.access.capabilities);
-            update({ detail });
+
+            if (polling) {
+                failures = 0;
+                clearTimeout(watchdog);
+                retry = setTimeout(poll, 2000);
+                update({ detail, snapshot, people: presence.people, online: true, error: "" });
+            } else {
+                update({ detail });
+            }
         } catch (error) {
             if (!signal.aborted && seq === refresh) {
                 disconnected(error);
@@ -103,10 +120,18 @@ export function watchWidget(id, draw) {
         const active = stream;
 
         active.addEventListener(name, (event) => {
-            if (stream === active) {
-                heard();
-                handler(JSON.parse(event.data));
+            if (stream !== active) {
+                return;
             }
+
+            if (!polling) {
+                clearTimeout(watchdog);
+                watchdog = setTimeout(poll, 40000);
+            } else if (name !== "closed" && name !== "deleted") {
+                return;
+            }
+
+            handler(JSON.parse(event.data));
         });
     };
 
@@ -116,7 +141,8 @@ export function watchWidget(id, draw) {
         }
 
         clear();
-        heard();
+        polling = false;
+        watchdog = setTimeout(disconnected, 40000);
         request = new AbortController();
         const { signal } = request;
 
@@ -130,8 +156,11 @@ export function watchWidget(id, draw) {
         stream = new EventSource(`/api/${path}/stream?client=${client}`);
         const active = stream;
 
+        clearTimeout(watchdog);
+        watchdog = setTimeout(poll, 2000);
+
         stream.onerror = () => {
-            if (active === stream) {
+            if (active === stream && !polling) {
                 disconnected();
             }
         };

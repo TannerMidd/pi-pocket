@@ -464,10 +464,12 @@ test("Web Widgets: two people, pinned history, sends, revocation and reopening",
         await choose(version, "");
         await button(panel, "Edit");
         await visible("#widget-source");
+        const before = await app.things.getState(owner(app), id);
         const next = `<script>
             pi.state.get().then(async s => {
                 if (s.count !== 1) return;
-                await pi.state.change(d => { d.count = 2; });
+                await pi.state.change(d => { d.count = 2; d.items = [{id:1}]; });
+                await pi.state.change(() => {});
                 await pi.send({note:"<b>plain text</b>"});
             });
         </script>`;
@@ -475,6 +477,7 @@ test("Web Widgets: two people, pinned history, sends, revocation and reopening",
         await page.type({ selector: "#widget-source" }, next);
         await button(sheet, "Save new version");
         await visible(".widget-review");
+        assert.equal((await app.things.getState(owner(app), id)).revision, before.revision + 1);
         await see(
             `${get("presence")}.people.some(p => p.name === 'Jamie' && p.value?.count === 2)`,
         );
@@ -494,12 +497,23 @@ test("Web Widgets: two people, pinned history, sends, revocation and reopening",
             '{"note":"<b>plain text</b>"}',
         );
         assert.equal(await read(`!!document.querySelector('.widget-transcript b')`), "false");
+        await page.evaluate(
+            `(await import('/store.js')).openSheet({type:'find',query:'<b>plain text</b>'})`,
+        );
+        await visible(".find-result");
+        assert.equal(await read(`document.querySelector('.find-who').textContent`), "Owner");
+        assert.match(
+            await read(`document.querySelector('.find-snippet').textContent`),
+            /"note":"<b>plain text<\/b>"/,
+        );
+        await close();
         // Interleave a second real write between making the draft and committing it.
         const conflict = `<script>
             pi.state.get().then(async () => {
                 try { await pi.state.change(d => { d.count = 3; }); }
                 catch (error) {
-                    await pi.send(error.message).catch(() => {
+                    const latest = await pi.state.get();
+                    await pi.send({error:error.message, count:latest.count}).catch(() => {
                         pi.presence.set({cancelled:true});
                         console.error('stale counter');
                     });
@@ -523,6 +537,12 @@ test("Web Widgets: two people, pinned history, sends, revocation and reopening",
             await read(`document.querySelector('.widget-review').innerText`),
             /Shared data changed/,
         );
+        assert.equal(
+            await read(
+                `JSON.parse(document.querySelector('.widget-review pre').textContent).count`,
+            ),
+            "7",
+        );
         await see(`${get("state")}.value.count === 7`);
         await see(
             `${get("presence")}.people.some(p => p.name === 'Jamie' && p.value?.count === 7)`,
@@ -538,6 +558,26 @@ test("Web Widgets: two people, pinned history, sends, revocation and reopening",
         await phone.evaluate(`window.dispatchEvent(new Event('online'))`);
         await viewer.see(
             `document.querySelector('.widget-panel summary').innerText.includes('2 here')`,
+        );
+        // A buffering tunnel opens a stream on the server, but delivers none of its events.
+        await phone.evaluate(`{
+            window.EventSource = class extends EventSource {
+                addEventListener(...args) {
+                    if (!this.url.includes('${path}/stream')) super.addEventListener(...args);
+                }
+            };
+            window.previousFrame = document.querySelector('.widget-frame');
+        }`);
+        await viewer.click("[aria-label='Reload widget']");
+        await viewer.see(
+            `!window.previousFrame.isConnected && !!document.querySelector('.widget-frame')`,
+        );
+        await see(
+            `${get("presence")}.people.some(p => p.name === 'Jamie' && p.value?.count === 7)`,
+        );
+        await app.things.changeState(owner(app), id, { ops: [["s", ["count"], 8]] });
+        await see(
+            `${get("presence")}.people.some(p => p.name === 'Jamie' && p.value?.count === 8)`,
         );
         await share();
         await click("[aria-label='Remove grant for Jamie']");
