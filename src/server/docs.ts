@@ -293,6 +293,7 @@ export const LinkedSessionCallsDoc = defineDoc<{
                 | { archived: boolean; repeating: number }
                 | { accepted: boolean; scheduled: boolean; delayHours?: number }
                 | { take: boolean }
+                | { approvalRequested: true }
                 | { sent: { busy: boolean; queued: number } }
                 | { compaction: { status: "started" | "running"; taskId: number } };
         }

@@ -879,3 +879,28 @@ test(
         }
     },
 );
+
+test("the owner reviews a complete worker command in the lead", real, async () => {
+    const id = await finished("review the worker command");
+    const subject = "Worker: example\nFolder: /tmp/example\nPurpose: test\nCommand: echo reviewed";
+    const answer = app.approvals.request(
+        {
+            id: "review-worker",
+            conversationId: id,
+            taskId: ++calls as never,
+            tool: "team",
+            ownerOnly: true,
+            subject,
+            reason: "Allow once",
+            createdAt: Date.now(),
+        },
+        context,
+    );
+
+    await page.navigate(`${base}/s/${id}`);
+    await present(".approval .approval-ask", "the owner review");
+    assert.equal(await text(".approval .approval-ask"), "Review worker command");
+    assert.equal(await text(".approval .cmd"), subject);
+    await click(".approval .approval-actions .primary");
+    assert.equal((await answer).userId, owner(app).id);
+});

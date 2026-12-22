@@ -1194,7 +1194,7 @@ export class PocketApp {
                     this.extensionCommands.task,
                 ],
                 sections: cards.sections,
-                wraps: cards.wraps,
+                wraps: [...cards.wraps, this.linkedSessions.ownerApprovals.bash],
                 // Core security hooks: restrict worker cards, isolate workspaces and hide secrets on results.
                 hooks: [
                     ...cards.hooks,
@@ -1579,6 +1579,10 @@ export class PocketApp {
 
         for (const change of publication.changes) {
             if (change.type === "entry") {
+                if (change.value.kind === "pi.reset") {
+                    this.linkedSessions.ownerApprovals.invalidate(change.value.conversationId);
+                }
+
                 touched.add(change.value.conversationId);
                 const at = (change.value.model?.[0] as { timestamp?: number } | undefined)
                     ?.timestamp;
@@ -1597,6 +1601,10 @@ export class PocketApp {
             touched.add(change.value.conversationId);
 
             if (change.value.status === "done" || change.value.status === "unanswered") {
+                this.linkedSessions.ownerApprovals.settled(
+                    change.value.conversationId,
+                    change.value.requestId,
+                );
                 const settled = settledNow.get(change.value.conversationId) ?? new Set<number>();
 
                 settled.add(Number(change.value.id));
@@ -4657,7 +4665,8 @@ export class PocketApp {
         if (
             !this.approvals.answer(id, {
                 allow,
-                by: user.name,
+                by: current.name,
+                ...(request.ownerOnly === true ? { userId: current.id } : {}),
                 ...(given === undefined ? {} : { values: given }),
             })
         ) {
@@ -4722,6 +4731,11 @@ export class PocketApp {
         const denied = [...this.#agents.keys()].filter(
             (id) => this.steeringUser(id, personId) === undefined,
         );
+
+        for (const id of denied) {
+            this.linkedSessions.ownerApprovals.invalidate(id, personId);
+        }
+
         const cleanup = this.#cancelRevoked(denied, personId);
 
         void cleanup.catch((error: unknown) =>
