@@ -834,7 +834,8 @@ function linkedPath(href) {
         return null;
     }
 
-    const withoutLine = path.replace(/:\d+(?:-\d+)?$/, "");
+    const withoutFragment = path.replace(/#.*$/, "");
+    const withoutLine = withoutFragment.replace(/:\d+(?:-\d+)?$/, "");
 
     if (
         /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(withoutLine) ||
@@ -843,7 +844,7 @@ function linkedPath(href) {
         return null;
     }
 
-    return looksLikePath(path, true) ? path : null;
+    return looksLikePath(withoutFragment, true) ? withoutFragment : null;
 }
 
 /** The folder of the Markdown file being rendered (`Markdown`'s `base`): its relative links name its neighbors. */
