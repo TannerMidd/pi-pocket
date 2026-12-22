@@ -14,7 +14,7 @@ Start a coding session on your computer, check its diff on your phone, and invit
 
 [Quick start](#quick-start) · [Pi Pocket Desktop](#pi-pocket-desktop) · [Highlights](#highlights) · [Feature tour](docs/features.md) · [Website](https://tannermidd.github.io/pi-pocket/) · [Docs](https://tannermidd.github.io/pi-pocket/docs/)
 
-<img src="https://tannermidd.github.io/pi-pocket/shots/desktop.webp" alt="Desktop: review a test diff while another session waits for approval to push." width="74%"> <img src="https://tannermidd.github.io/pi-pocket/shots/pip-phone.webp" alt="Phone: check in on other sessions with PiP." width="21%">
+<img src="site/shots/hero/desktop.webp" alt="Pi Pocket in a desktop browser: Pi fixes the $50 free shipping rule and runs the tests." width="74%"> <img src="site/shots/hero/phone.webp" alt="The same session on a phone, showing the one-line diff and three passing tests." width="24%">
 
 </div>
 
