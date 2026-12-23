@@ -854,6 +854,16 @@ function AppearanceSettings({ p, desktop }) {
                     )}
                 </div>
             <//>
+            <${SettingRow}
+                title="Session details"
+                detail="Show the folder and tags under each session title."
+            >
+                <${Switch}
+                    on=${p.sessionDetails}
+                    label="Session details"
+                    onChange=${() => setPrefs({ sessionDetails: !p.sessionDetails })}
+                />
+            <//>
         </div>
         <div class="label">Conversation</div>
         <div class="sheet-list">

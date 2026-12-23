@@ -60,6 +60,8 @@ const DEFAULTS = {
     text: 15,
     /** How much room the spacing takes: "comfortable", "compact", or "tight". Font sizes stay. */
     density: "comfortable",
+    /** The folder and tags under each title in the session list. Off, a session is one line, and its tooltip has them. */
+    sessionDetails: false,
     /**
      * How wide the conversation and the message box are on a wide screen: "comfortable" (the theme's width, which grows
      * with the pane), "wide" (most of the pane), or "full" (all of it).

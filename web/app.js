@@ -63,7 +63,7 @@ import {
     togglePip,
 } from "./pip.js";
 import { LinkedSessions } from "./linked-sessions.js";
-import { Drawer, RailNav, ResizeHandle, SessionList, toSessions } from "./sessions.js";
+import { Drawer, RailNav, ResizeHandle, SessionList, sessionMark, toSessions } from "./sessions.js";
 import { SessionTabs } from "./session-tabs.js";
 // Loaded for what it does: it gives replies' Markdown the component for pages, images, and diffs in code blocks.
 import "./rich.js";
@@ -73,7 +73,7 @@ import { PinnedRailShortcuts } from "./rail-pins.js";
 import { isRailNavigation, sheetScrimState, Sheets, SidebarNavigation } from "./sheets.js";
 import { artifactsAvailable, subagentsAvailable } from "./features.js";
 import { defineItem, slotItems } from "./slots.js";
-import { branchAvailable, headLabel } from "./sheets/branch.js";
+import { headLabel } from "./sheets/branch.js";
 import { nameOf } from "./sheets/paths.js";
 import { SignIn } from "./signin.js";
 import { openSubagents } from "./subagents.js";
@@ -117,6 +117,7 @@ import {
     usePresence,
     WIDE,
 } from "./ui.js";
+import { useBarFit } from "./top-bar-fit.js";
 import { toggleDictation } from "./voice.js";
 
 /** What changed in the session's folder: lines added and removed, and how many files. It opens Changes. */
@@ -138,23 +139,24 @@ function ChangesButton() {
 
     return html`<button
         class="changes-button"
-        title="Uncommitted changes in this session's folder"
+        title=${`Uncommitted changes in this session's folder: ${counted}`}
         aria-label=${`Changes: ${counted}${lines ? `, ${added} lines added and ${removed} removed` : ""}`}
         onClick=${() => setFilesOpen(true, "changes")}
     >
-        <span class="changes-dot" aria-hidden="true"></span>
         ${added > 0 && html`<span class="added">+${added}</span>`}
         ${removed > 0 && html`<span class="removed">−${removed}</span>`}
-        <span class=${lines ? "changes-files" : ""}>
-            ${counted}<span class="changes-caption"> changed</span>
-        </span>
+        ${!lines && html`<span>${counted}</span>`}
     </button>`;
 }
 
 // The top bar's buttons after the title: the app's own items of the `topbar` slot (slots.js), which a person can hide
-// and reorder in Appearance, with extensions' between them. The menu stays last.
+// and reorder in Appearance, with extensions' between them. The menu stays last. It is quiet: find, files and changes,
+// people while others are here, and the menu. The rest is in the menu (`IN_MENU`), and shows here for who turns it on.
+const IN_MENU = { optional: true, note: "In the menu" };
+
 defineItem("topbar", {
     id: "core:subagents",
+    ...IN_MENU,
     label: "Subagents working",
     // The list leaves out PiP and quiet archived sessions, and the open session can be one.
     available: () => subagentsAvailable() || (store.state.view.subagents?.length ?? 0) > 0,
@@ -184,6 +186,22 @@ defineItem("topbar", {
     },
 });
 defineItem("topbar", {
+    id: "core:find",
+    label: "Find",
+    order: 150,
+    render: () =>
+        html`<button
+            class="icon-button top-toggle find-toggle"
+            aria-label="Find in this session"
+            aria-expanded=${store.state.sheet?.type === "find"}
+            title=${`Find in this session (${APPLE ? "⌘F" : "Ctrl+F"})`}
+            disabled=${!store.state.view.conversation}
+            onClick=${() => openSheet({ type: "find" })}
+        >
+            <${Icon} name="search" size=${17} />
+        </button>`,
+});
+defineItem("topbar", {
     id: "core:changes",
     label: "Changes",
     order: 200,
@@ -191,6 +209,7 @@ defineItem("topbar", {
 });
 defineItem("topbar", {
     id: "core:peeks",
+    ...IN_MENU,
     label: "Peek tiles",
     order: 300,
     render: () => html`<${PeeksButton} />`,
@@ -203,6 +222,7 @@ defineItem("topbar", {
 });
 defineItem("topbar", {
     id: "core:browser",
+    ...IN_MENU,
     label: "Browser",
     available: browserAvailable,
     order: 500,
@@ -210,6 +230,7 @@ defineItem("topbar", {
 });
 defineItem("topbar", {
     id: "core:artifacts",
+    ...IN_MENU,
     label: "Artifacts",
     available: artifactsAvailable,
     order: 600,
@@ -246,7 +267,7 @@ defineItem("topbar", {
             aria-expanded=${store.state.sheet?.type === "menu" && !store.state.sheet.section}
             onClick=${() => toggleNavigation({ type: "menu" })}
         >
-            <${Icon} name="more" size=${16} /><span>Menu</span>
+            <${Icon} name="more" size=${18} />
         </button>`,
 });
 
@@ -268,6 +289,32 @@ defineItem("topbar", {
             <${Icon} name="close" />
         </button>`,
 });
+
+/** After a subagent's name: the session it works for, which a tap opens, and its model. */
+function SubagentPlace({ conversation, agent }) {
+    const { parent } = conversation;
+    const of = `subagent of ${parent?.title ?? "?"}`;
+
+    return html`${
+        parent?.id
+            ? html`<button
+                      class="title-parent"
+                      title=${`Back to ${parent.title ?? "parent session"}`}
+                      onClick=${() => navigateUp(parent.id)}
+                  >
+                      ${of}
+                  </button>`
+            : html`<span class="title-parent">${of}</span>`
+    }
+        <button
+            class="title-model"
+            aria-label=${`Model: ${modelLabel(agent)}: change it`}
+            title=${`Model: ${modelLabel(agent)}`}
+            onClick=${() => openSheet({ type: "model" })}
+        >
+            ${shortModel(agent)}
+        </button>`;
+}
 
 function Topbar({ jumpSlot }) {
     const [jump, setJump] = useState(null);
@@ -310,8 +357,17 @@ function Topbar({ jumpSlot }) {
     const title =
         conversation?.title ?? listed?.title ?? (store.state.missing ? "Not found" : "Loading…");
     const label = listed?.strictDelegation ? `Strict lead · ${title}` : title;
+    const place = folder ? `, in ${folder}${branch ? ` on ${branch}` : ""}` : "";
+    const path = [cwd && shortPath(cwd, server?.home), branch && `Branch ${branch}`];
+    // Only a state with something to say: what is open is read.
+    const mark = listed && sessionMark(listed);
+    const state = mark && !["seen", "fresh"].includes(mark.shape) ? mark : null;
     // How far down it reaches: PiP's window on a short wide screen stops below its buttons.
     const edge = useEdge("--topbar-h", (rect) => rect.bottom);
+
+    const titleRef = useRef(null);
+
+    useBarFit(titleRef);
 
     return html`<header class="topbar" data-part="topbar" ref=${edge}>
         <button
@@ -323,83 +379,39 @@ function Topbar({ jumpSlot }) {
             <${Icon} name="back" size=${22} />
             ${!fromIndex && waiting > 0 && html`<span class="badge warn">${waiting}</span>`}
         </button>
-        <div class="title">
+        <div class="title" ref=${titleRef}>
             <button
                 class="title-open"
-                aria-label=${`${label}${folder ? `, in ${folder}` : ""}: session menu`}
-                title=${cwd ? `${label}\n${shortPath(cwd, server?.home)}\nSession menu` : "Session menu"}
+                aria-label=${`${label}${place}: session menu`}
+                title=${[...(cwd ? [label, ...path] : []), "Session menu"].filter(Boolean).join("\n")}
                 disabled=${!conversation || store.state.me == null}
                 onClick=${() => toggleNavigation({ type: "menu" })}
             ></button>
+            ${
+                state &&
+                html`<span
+                    class=${`state-mark ${state.shape}`}
+                    style=${`--folder:${folderColor(cwd)}`}
+                    role="img"
+                    aria-label=${state.label}
+                ></span>`
+            }
             <span class="title-main" data-part="topbar-title" aria-hidden="true">${label}</span>
             <span class="title-sub" data-part="topbar-sub">
                 ${
-                    folder &&
-                    html`<span
-                        class="folder-mark"
-                        style=${`--folder:${folderColor(cwd)}`}
-                        aria-hidden="true"
-                    ></span>`
-                }
-                ${
                     conversation?.kind === "subagent"
-                        ? html`${
-                              conversation.parent?.id
-                                  ? html`<button
-                                        class="title-folder title-parent"
-                                        title=${`Back to ${conversation.parent.title ?? "parent session"}`}
-                                        onClick=${() => navigateUp(conversation.parent.id)}
-                                    >
-                                        subagent of ${conversation.parent.title ?? "?"}
-                                    </button>`
-                                  : html`<span class="title-folder title-parent">
-                                        subagent of ${conversation.parent?.title ?? "?"}
-                                    </span>`
-                          }
-                          <button
-                              class="title-model"
-                              aria-label=${`Model: ${modelLabel(view.agent)}: change it`}
-                              title=${`Model: ${modelLabel(view.agent)}`}
-                              onClick=${() => openSheet({ type: "model" })}
-                          >
-                              <span class="title-model-name">${shortModel(view.agent)}</span>
-                          </button>`
-                        : html`${
-                              folder &&
-                              html`<span class="title-folder" aria-hidden="true">${folder}</span>`
-                          }
-                          ${
-                              branch &&
-                              (branchAvailable()
-                                  ? html`<button
-                                        class="title-branch"
-                                        aria-label=${view.branch?.detached ? `No branch, at ${branch}: switch to one` : `Branch ${branch}: switch or make a branch`}
-                                        title=${`${branch}\n${view.branch?.detached ? "No branch: switch to one" : "Switch or make a branch"}`}
-                                        onClick=${() => openSheet({ type: "branch" })}
-                                    >
-                                        <${Icon} name="fork" size=${10} /><span class="title-branch-name">${branch}</span>
-                                    </button>`
-                                  : html`<span class="title-branch" title=${branch}>
-                                        <${Icon} name="fork" size=${10} /><span class="title-branch-name">${branch}</span>
-                                    </span>`)
-                          }
-                          ${
-                              activeWorktree &&
-                              html`<button
-                                  class="title-worktree"
-                                  title=${
-                                      source
-                                          ? `Inspect or remove this git worktree of ${shortPath(source, server?.home)}`
-                                          : "Inspect or remove this git worktree"
-                                  }
-                                  onClick=${() => openSheet({ type: "worktree" })}
-                              >
-                                  worktree${
-                                      source &&
-                                      html`<span class="worktree-source"> of ${nameOf(source, server?.home)}</span>`
-                                  }
-                              </button>`
-                          }`
+                        ? html`<${SubagentPlace} conversation=${conversation} agent=${view.agent} />`
+                        : activeWorktree
+                          ? html`<button
+                                class="title-worktree"
+                                aria-label=${`Worktree${branch ? ` on ${branch}` : ""}: inspect or remove it`}
+                                title=${`Git worktree${source ? ` of ${shortPath(source, server?.home)}` : ""}${branch ? `\nBranch ${branch}` : ""}\nInspect or remove it`}
+                                onClick=${() => openSheet({ type: "worktree" })}
+                            >
+                                <${Icon} name="fork" size=${11} />${branch || "worktree"}
+                            </button>`
+                          : folder &&
+                            html`<span class="title-folder" aria-hidden="true">${folder}</span>`
                 }
             </span>
         </div>

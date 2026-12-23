@@ -185,31 +185,20 @@
     }
 }
 
-/* Leave chip and approval rows at their measured heights. Fixed space for two lines keeps
-   adjacent rows still when keyboard or hover actions temporarily narrow a title. */
-@container sessions (min-width: 280px) {
-    :root[data-density="comfortable"] .sidebar .session-row:not(.with-chips, .needs-you) {
-        --row-line: 48px;
-        contain-intrinsic-size: auto 48px;
-    }
+/* A thumb's room on a wide touch screen. */
+@media (pointer: coarse) {
+    @container sessions (min-width: 280px) {
+        :root[data-density="comfortable"] .sidebar .session-row:not(.with-chips, .needs-you) {
+            --row-line: 48px;
+            contain-intrinsic-size: auto 48px;
+        }
 
-    :root[data-density="comfortable"]
-        .sidebar
-        .session-row:not(.with-chips, .needs-you)
-        > .session {
-        height: 48px;
-    }
-
-    :root[data-density="comfortable"]
-        .sidebar
-        .session-row:not(.with-chips, .needs-you)
-        .session-title:not(.with-hit, .with-crumb) {
-        display: -webkit-box;
-        -webkit-box-orient: vertical;
-        -webkit-line-clamp: 2;
-        white-space: normal;
-        overflow-wrap: anywhere;
-        line-height: 1.4;
+        :root[data-density="comfortable"]
+            .sidebar
+            .session-row:not(.with-chips, .needs-you)
+            > .session {
+            height: 48px;
+        }
     }
 }
 

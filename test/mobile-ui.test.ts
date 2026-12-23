@@ -1180,7 +1180,7 @@ test(
             assert.ok(await guest.waitFor({ selector: '.topbar [aria-label="Menu"]' }));
             await guest.click({ selector: '.topbar [aria-label="Menu"]' });
             assert.ok(await guest.waitFor({ selector: '.nav-menu .place[data-place="find"]' }));
-            assert.deepEqual(await places(), ["find"]);
+            assert.deepEqual(await places(), ["browser", "artifacts", "find", "peeks"]);
             await clickNavigation(guest, { selector: ".nav-menu .menu-all" });
             assert.ok(
                 await guest.waitFor({ selector: '.nav-menu .place[data-place="artifacts"]' }),
@@ -3177,6 +3177,72 @@ test(
             assert.equal(loaded.styles, 1);
             assert.equal(loaded.meta, "#b2c3d4");
             assert.equal(loaded.cache, "#b2c3d4");
+        } finally {
+            tab.chrome.kill();
+            await tab.chrome.exited;
+        }
+    },
+);
+
+test(
+    "with forced colors, the top bar's active button has the system's Highlight",
+    real,
+    async () => {
+        const tab = await separateTab("forced-colors");
+
+        try {
+            await tab.send("Emulation.setDeviceMetricsOverride", {
+                width: 1440,
+                height: 900,
+                deviceScaleFactor: 1,
+                mobile: false,
+            });
+            await tab.send("Page.navigate", {
+                url: `${base}/login?token=${encodeURIComponent(app.config.ownerToken)}`,
+            });
+            await until(
+                async () =>
+                    (await tab.poll(`Boolean(document.querySelector(".session-row"))`)) === true,
+                "the signed-in app",
+                20_000,
+            );
+            await tab.send("Emulation.setEmulatedMedia", {
+                features: [{ name: "forced-colors", value: "active" }],
+            });
+            await tab.send("Page.navigate", { url: `${base}/s/${first}` });
+            await until(
+                async () =>
+                    (await tab.poll(
+                        `Boolean(document.querySelector('.topbar [aria-label="Menu"]'))`,
+                    )) === true,
+                "the top bar",
+                20_000,
+            );
+            await tab.run(`document.querySelector('.topbar [aria-label="Menu"]').click()`);
+            await until(
+                async () =>
+                    (await tab.poll(`(() => {
+                    const probe = document.createElement("i");
+
+                    probe.style.cssText =
+                        "forced-color-adjust: none; background: Highlight; color: HighlightText";
+                    document.body.append(probe);
+                    const [wanted, shown] = [
+                        probe,
+                        document.querySelector('.topbar [aria-label="Menu"][aria-expanded="true"]'),
+                    ].map((each) => {
+                        const { backgroundColor, color } = getComputedStyle(each);
+
+                        return backgroundColor + color;
+                    });
+
+                    probe.remove();
+
+                    return matchMedia("(forced-colors: active)").matches && shown === wanted;
+                })()`)) === true,
+                "Highlight on the open Menu's button",
+                10_000,
+            );
         } finally {
             tab.chrome.kill();
             await tab.chrome.exited;

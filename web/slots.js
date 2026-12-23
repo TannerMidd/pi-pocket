@@ -2,7 +2,8 @@
 // extensions can change. The app's items have `core:` names (`core:files`, `core:cache`), extensions' `ext:<module>:<id>`.
 // What shows, and where, comes in layers: each item's default place, then where an extension asked to put its own item
 // (`before`, `after`), then what extensions arranged (`pocket.arrange`), then this browser's person's own choices
-// (Appearance → Layout), which win. Fixed items (the menu, Lancet Guard) always show, in their own place.
+// (Appearance → Layout), which win. An `optional` item is hidden until the person shows or orders it. Fixed items (the
+// menu, Lancet Guard) always show, in their own place.
 import { Fragment, h } from "preact";
 import { prefs, setPrefs } from "./theme.js";
 
@@ -16,7 +17,7 @@ export const SLOTS = {
 };
 
 /**
- * The app's own items, by slot: `{ id, label, order, fixed, available(), render(context), detail(context) }`. `available`
+ * The app's own items, by slot: `{ id, label, order, fixed, optional, available(), render(context), detail(context) }`. `available`
  * says whether its feature is there at all: without it the item is not drawn, and Layout does not list it. `render` gives
  * what shows, or null when it has nothing to show now; `detail`, what a tap on the status line says of it. `context` is
  * what the place that draws the slot gives: the answer, for the actions under one.
@@ -142,10 +143,12 @@ function arrange(slot) {
     return list.map((item) => {
         const by = arrangements.find((each) => each.hide?.includes(item.id));
         const choice = mine.hidden?.[item.id];
+        // An order saved while it showed (before it was optional) keeps it: `move` says which ones were hidden.
+        const optional = item.optional === true && !mine.order?.includes(item.id);
 
         return {
             item,
-            hidden: !item.fixed && (choice ?? by !== undefined),
+            hidden: !item.fixed && (choice ?? (optional || by !== undefined)),
             hiddenBy: !item.fixed && choice === undefined && by ? by.title : null,
         };
     });
@@ -219,7 +222,14 @@ export function move(slot, id, by) {
     const to = ids.indexOf(other);
 
     [ids[at], ids[to]] = [ids[to], ids[at]];
-    saveMine(slot, (mine) => ({ ...mine, order: ids }));
+    // The order names every item: an optional one that is hidden now must stay so.
+    const off = arranged(slot).filter(({ item, hidden }) => item.optional === true && hidden);
+
+    saveMine(slot, (mine) => ({
+        ...mine,
+        order: ids,
+        hidden: { ...Object.fromEntries(off.map(({ item }) => [item.id, true])), ...mine.hidden },
+    }));
 }
 
 /** Back to the defaults and what extensions arranged. */

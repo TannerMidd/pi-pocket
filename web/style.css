@@ -1174,13 +1174,18 @@ kbd {
     app-region: drag;
 }
 
-/* The title's button lies over its text, and an embedder reads drag regions in page order: the whole title is no-drag.
- * It takes its text's width, which a size container does not have: here it is no container. */
+/* The title's button lies over its text, and an embedder reads drag regions in page order: the whole title is no-drag. */
 :root:is([data-window-controls="left"], [data-window-controls="right"]) .topbar > .title {
-    container-type: normal;
-    flex: 0 1 auto;
-    margin-right: auto;
     app-region: no-drag;
+}
+
+/* What the bar holds is centered on the window's buttons, as far as it stays in the bar (`--bar-top`: where it starts). */
+.topbar[data-under-controls="bar"] {
+    padding-bottom: clamp(
+        0px,
+        calc(var(--bar-h) - 1px - var(--controls-h) + 2 * var(--bar-top, 0px)),
+        calc(var(--bar-h) - 1px - var(--bar-button))
+    );
 }
 
 /* The app's own room (`--controls-room`) wins over a theme's padding. */
@@ -1256,30 +1261,64 @@ kbd {
 /* ─── Top bar ──────────────────────────────────────────────── */
 
 /*
- * The session's title over its folder and branch, what changed, the toggles, who is here, and the menu. The bar is as
- * wide as its pane and answers to that width, not the screen's: the room left decides which buttons show.
+ * One slim, flat line: the session's title and, in quiet words, its folder, then plain icons. The bar is as wide as
+ * its pane and answers to that width, not the screen's. A panel docked beside it has a bar as tall (`--panel-bar-h`).
+ * The window's own buttons fit in it (`--controls-h`).
  */
+:root {
+    /* 40px, 38px, and 37px. */
+    --bar-h: max(calc(34px + 6px * var(--space-y)), var(--controls-h, 0px));
+    --bar-button: 30px;
+    --panel-bar-h: 58px;
+}
+
+@media (pointer: coarse) {
+    :root {
+        --bar-h: max(calc(44px + 4px * var(--space-y)), var(--controls-h, 0px));
+        --bar-button: 44px;
+    }
+}
+
+@media (min-width: 960px) {
+    :root {
+        --panel-bar-h: var(--bar-h);
+    }
+    :is(.people-head, .files-bar, .ext-panel-bar) .icon-button {
+        max-width: var(--bar-button);
+        max-height: var(--bar-button);
+    }
+}
+
 .topbar {
     container: topbar / inline-size;
     position: relative;
     display: flex;
     align-items: center;
-    gap: 6px;
-    min-height: calc(46px + 12px * var(--space-y) + env(safe-area-inset-top));
+    gap: 4px;
+    min-height: calc(var(--bar-h) + env(safe-area-inset-top));
     padding: env(safe-area-inset-top) var(--inset-r) 0 var(--inset-l);
     border-bottom: 1px solid var(--hair);
     background: var(--bg);
 }
 
-/* Its room is the container's: the margins, not padding, keep the buttons off the edges. */
-.topbar > :last-child {
-    margin-right: 10px;
+@media (pointer: coarse) {
+    .topbar {
+        gap: 0;
+    }
 }
 
-/*
- * The top bar keeps only the buttons with something to say (a page open, artifacts made, people here): the menu's
- * tiles open the rest. The peek and Files toggles always show where there is room (`top-toggle`, below).
- */
+/* Its room is the container's: the margins, not padding, keep the buttons off the edges. */
+.topbar > :last-child {
+    margin-right: 12px;
+}
+
+@media (pointer: coarse) {
+    .topbar > :last-child {
+        margin-right: 4px;
+    }
+}
+
+/* A button that a person put here shows only with something to say (a page open, artifacts made, people here). */
 .topbar .quiet {
     display: none;
 }
@@ -1313,7 +1352,7 @@ kbd {
 
 /* The strip has the safe area now: the bar under it does not take it again. */
 .tabstrip + .topbar {
-    min-height: calc(46px + 12px * var(--space-y));
+    min-height: var(--bar-h);
     padding-top: 0;
 }
 
@@ -1481,41 +1520,78 @@ kbd {
     }
 }
 
-/* Its buttons: quiet, and lit in the accent while what they open is open. */
-.topbar .icon-button {
-    width: 36px;
-    height: 36px;
-    color: var(--muted);
-}
-
-@media (hover: hover) {
-    .topbar .icon-button:hover:where(:not(:disabled, [aria-disabled="true"], [data-touch-hover])) {
-        color: var(--text);
-    }
-}
-
-.topbar .icon-button.on {
-    background: var(--accent-soft);
-    color: var(--accent);
-}
-
-/* Who is here: an avatar with its online mark, and how many more, in a pill that lights while the panel is open. */
-.topbar .people-button {
-    height: 36px;
-    min-width: 36px;
-    padding: 0 4px;
+/* Its buttons: plain icons, on a quiet fill under the pointer and while what they open is open. */
+.topbar :is(.icon-button, .people-button, .changes-button) {
+    flex: none;
+    width: var(--bar-button);
+    min-width: var(--bar-button);
+    height: var(--bar-button);
     border-radius: var(--r-control);
     color: var(--muted);
 }
 
-.topbar .people-button.on {
-    background: var(--accent-soft);
+@media (hover: hover) {
+    .topbar
+        :is(.icon-button, .people-button, .changes-button):hover:where(
+            :not(:disabled, [aria-disabled="true"], [data-touch-hover])
+        ) {
+        background: var(--hover);
+        color: var(--text);
+    }
+}
+
+.topbar :is(.icon-button, .people-button).on,
+.topbar .icon-button[aria-expanded="true"] {
+    background: var(--hover);
     color: var(--accent);
 }
 
+@media (forced-colors: active) {
+    .topbar :is(.icon-button, .people-button).on,
+    .topbar .icon-button[aria-expanded="true"] {
+        forced-color-adjust: none;
+        background: Highlight;
+        color: HighlightText;
+    }
+}
+
+/* Three dots, as strong as the lines of the icons beside them. */
+.topbar .navigation-trigger .icon {
+    stroke-width: 3;
+}
+
+/* Who is here: an avatar with its online mark, and how many more. */
+.topbar .people-button {
+    width: auto;
+    padding: 0 4px;
+}
+
 .topbar .online-mark {
-    width: 8px;
-    height: 8px;
+    width: 7px;
+    height: 7px;
+}
+
+.topbar .icon-button .count {
+    position: static;
+    min-width: 0;
+    height: auto;
+    padding: 0;
+    background: none;
+    color: inherit;
+    font-size: 12px;
+}
+
+.topbar .icon-button:has(> .count) {
+    grid-auto-flow: column;
+    place-content: center;
+    gap: 5px;
+}
+
+.topbar .badge-host .badge {
+    top: -1px;
+    right: -2px;
+    min-width: 15px;
+    height: 15px;
 }
 
 .topbar .avatar,
@@ -1523,79 +1599,70 @@ kbd {
     font-size: 11px;
 }
 
-/* Below the sidebar's width the top bar leads back to the session list, each button a thumb wide. */
-@media (max-width: 959px) {
-    .topbar {
-        gap: 2px;
+@media (pointer: coarse) {
+    .topbar .badge-host .badge {
+        top: 4px;
+        right: 2px;
     }
+}
+
+/* Below the sidebar's width the top bar leads back to the session list. */
+@media (max-width: 959px) {
     .topbar > :first-child {
         margin-left: 4px;
     }
-    .topbar > :last-child {
-        margin-right: 6px;
-    }
     .topbar > .title {
-        margin-left: -8px;
+        margin-left: 0;
     }
-    .topbar > .topbar-back:has(> .badge) + .title {
-        margin-left: -2px;
+    @media (pointer: coarse) {
+        .topbar > .title {
+            margin-left: -8px;
+        }
     }
-    .topbar > .icon-button {
-        width: 44px;
-        min-width: 44px;
-        height: 44px;
-    }
-    /* As wide as who is here: an avatar, and how many more. */
-    .topbar > .people-button {
-        min-width: 44px;
-        height: 44px;
-    }
-    /* Over the title's button, whose box reaches a little under it. */
+    /* Over the title's button. */
     .topbar > .topbar-back {
         z-index: 1;
         color: var(--text);
     }
-    /* Out past the chevron's tip, so it covers neither the arrow nor the title. */
-    .topbar > .topbar-back .badge {
-        top: -2px;
-        right: 0;
-    }
 }
 
-/* The room in the pane: the changes lose their count of files under 560px, the toggles go under 480px, then the
- * avatars under 420px. The widths are the pane's less its 2px of border (tiled windows). */
-@container topbar (max-width: 557px) {
-    .changes-button .changes-files {
-        display: none;
-    }
+/* A button without room, which `top-bar-fit.js` marks: the menu has it. */
+.topbar > [data-no-room] {
+    display: none;
 }
 
-@container topbar (max-width: 477px) {
-    .topbar .top-toggle {
-        display: none;
-    }
-}
-
-@media (min-width: 700px) {
-    @container topbar (max-width: 417px) {
-        .topbar .people-button {
+/* A phone's title gets their room, all at once. */
+@media (pointer: coarse) {
+    @container topbar (max-width: 477px) {
+        .topbar .top-toggle {
             display: none;
         }
     }
 }
 
-/* The title opens the menu. The buttons on its second line take their own taps. */
+/*
+ * The title opens the menu. What follows it (the folder) shows only whole: without the room, it wraps to a second line,
+ * which is out of sight, so a long title keeps the bar's whole width. The state's mark is in the margin before the
+ * title, which does not move as it comes and goes.
+ */
 .title {
-    container: session-title / inline-size;
     position: relative;
-    flex: 1 1 120px;
-    min-width: 68px;
     display: flex;
-    flex-direction: column;
-    gap: 2px;
-    padding: calc(4px * var(--space-y)) 8px;
-    margin-left: 12px;
-    border-radius: var(--r-row);
+    flex: 0 1 auto;
+    flex-wrap: wrap;
+    align-content: flex-start;
+    gap: var(--bar-button) 10px;
+    min-width: 68px;
+    height: var(--bar-button);
+    padding: calc((var(--bar-button) - 22px) / 2) 8px;
+    padding-left: 20px;
+    margin-left: 2px;
+    margin-right: auto;
+    overflow: hidden;
+    overflow: clip;
+    border-radius: var(--r-control);
+    line-height: 22px;
+    white-space: nowrap;
     transition: background-color var(--t-hover) var(--ease-out);
 }
 
@@ -1605,7 +1672,7 @@ kbd {
     }
 }
 
-/* Over the whole title, under the branch. */
+/* Over the whole title, under what follows it. */
 .title-open {
     position: absolute;
     inset: 0;
@@ -1616,294 +1683,95 @@ kbd {
     outline-offset: -1px;
 }
 
+.title > .state-mark {
+    position: absolute;
+    left: 3px;
+    top: calc(50% - 4px);
+}
+
 .title-main {
-    font-weight: 600;
-    font-size: 15px;
-    line-height: 1.3;
-    color: var(--text);
-    white-space: nowrap;
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 100%;
     overflow: hidden;
     text-overflow: ellipsis;
+    font-weight: 600;
+    font-size: 14px;
+    color: var(--text);
 }
 
-/* The folder's color and last part, then the branch. Keep its row while loading so the title stays put. */
 .title-sub {
     display: flex;
-    align-items: center;
-    gap: 8px;
-    min-width: 0;
-    min-height: 20px;
-    font-size: 12px;
-    line-height: 20px;
+    flex: none;
+    gap: 10px;
+    max-width: min(100%, 420px);
+    font-size: 12.5px;
     color: var(--muted);
+}
+
+.title-sub > * {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
     white-space: nowrap;
 }
 
-.title-sub > span {
+.title-sub > .title-model {
     flex: none;
 }
 
-.title-sub > .folder-mark {
-    width: 7px;
-    height: 7px;
-    border-radius: 50%;
-    background: var(--folder, var(--accent));
-}
-
-/* A very long branch must not squeeze the folder to zero. Reserve room for both actions. */
-.title-sub > .title-folder {
-    max-width: 45%;
-    overflow: hidden;
-    text-overflow: ellipsis;
-}
-
-.title-sub:has(.title-worktree) > .title-folder {
-    max-width: min(34%, 100% - 122px);
-}
-
-.title-sub:not(:has(.title-branch, .title-worktree)) > .title-folder {
-    flex: 0 1 auto;
-    max-width: none;
-    min-width: 0;
-}
-
-.title-sub > button.title-parent {
-    position: relative;
-    z-index: 1;
-    color: var(--muted);
-    text-align: left;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    border-radius: var(--r-mark);
-}
-
-@media (hover: hover) {
-    .title-sub > button.title-parent:hover {
-        color: var(--accent);
-        text-decoration: underline;
-        text-underline-offset: 2px;
-    }
-}
-
-/* The branch: a small tag with the fork mark, cut short from its end when the room is short. */
-.title-sub > .title-branch {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    flex: 0 1 auto;
-    min-width: 40px;
-    height: 20px;
-    padding: 0 7px;
-    border-radius: calc(var(--r-tag) + 1px);
-    background: var(--card);
-    font: 11px / 1 var(--mono);
-    color: var(--muted);
-    transition:
-        color var(--t-hover) var(--ease-out),
-        background-color var(--t-hover) var(--ease-out);
-}
-
-.title-branch-name,
-.title-model-name {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
+/* A branch, not a folder. */
+.title-worktree > .icon {
+    margin-right: 4px;
+    vertical-align: -1px;
 }
 
 /* Over the title's button, which takes the taps around it. */
-.title-sub > button.title-branch {
-    position: relative;
-    z-index: 1;
-}
-
-@media (hover: hover) {
-    .title-sub > button.title-branch:hover:where(:not([data-touch-hover])) {
-        color: var(--accent);
-        background: var(--card-2);
-    }
-}
-
-.title-sub > .title-worktree {
-    flex: none;
-    font-size: 11.5px;
-    color: var(--muted);
-}
-
-.title-sub > button.title-worktree {
-    position: relative;
-    z-index: 1;
-    padding: 0 4px;
-    border-radius: var(--r-mark);
-}
-
-@media (hover: hover) {
-    .title-sub > button.title-worktree:hover {
-        color: var(--accent);
-        background: var(--hover);
-    }
-}
-
 .title-sub > button {
-    min-height: 24px;
-    margin-block: -2px;
-}
-
-/* The composer hides the model on a phone while Pi works, so a subagent's line names it. */
-.title-sub > button.title-model {
     position: relative;
     z-index: 1;
-    display: inline-flex;
-    align-items: center;
-    flex: none;
-    max-width: 50%;
-    height: 20px;
-    padding: 0 7px;
-    border-radius: calc(var(--r-tag) + 1px);
-    background: var(--card);
-    font: 11px / 1 var(--mono);
-    color: var(--muted);
-    transition:
-        color var(--t-hover) var(--ease-out),
-        background-color var(--t-hover) var(--ease-out);
+    border-radius: var(--r-mark);
+    color: inherit;
+    font: inherit;
 }
 
 @media (hover: hover) {
-    .title-sub > button.title-model:hover {
-        color: var(--accent);
-        background: var(--card-2);
+    .title-sub > button:hover {
+        color: var(--text);
+        text-decoration: underline;
+        text-underline-offset: 3px;
     }
 }
 
-.title-worktree .worktree-source {
-    display: none;
+/* The keyboard's focus on what is out of sight brings it in. */
+.title:has(.title-sub > :focus-visible) {
+    flex-wrap: nowrap;
 }
 
-/* A percentage of a shrink-wrapped line would cut the source name with room to spare. */
-@container session-title (min-width: 540px) {
-    .title-sub > .title-worktree {
-        flex: 0 1 auto;
-        min-width: 4.5em;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-    }
-    .title-worktree .worktree-source {
-        display: inline;
-    }
+.title-sub > :focus-visible {
+    outline-offset: -2px;
 }
 
-/* The title's own width accounts for counts, avatars and extension buttons beside it. */
-@container session-title (max-width: 215px) {
-    .title-sub {
-        gap: 5px;
-    }
-    .title-sub > button.title-worktree {
-        padding-inline: 2px;
-    }
-}
-
-/* Keep both actions when space runs out. The title still gives the full folder path. */
-@container session-title (max-width: 150px) {
-    .title-sub:has(.title-worktree) .title-folder {
-        display: none;
-    }
-}
-
-@container session-title (max-width: 112px) {
-    .title-sub > .folder-mark {
-        display: none;
-    }
-    .title-sub > :is(.title-branch, .title-worktree) {
-        min-width: 0;
-        max-width: calc(50% - 2.5px);
-    }
-    .title-sub > .title-worktree {
-        overflow: hidden;
-        text-overflow: ellipsis;
-    }
-}
-
-@container topbar (min-width: 700px) {
-    .title-main {
-        font-size: 16px;
-        line-height: 1.25;
-    }
-    .title-sub {
-        font-size: 13px;
-    }
-    .title-sub > :is(.title-branch, .title-worktree, .title-model) {
-        font-size: 12px;
-        color: var(--body);
-    }
-}
-
-@container topbar (max-width: 699px) {
-    .title-sub > .title-branch {
-        padding: 0;
-        background: none;
-        color: var(--body);
-    }
-    .title-branch .icon {
-        display: none;
-    }
-    @media (hover: hover) {
-        .title-sub > button.title-branch:hover:where(:not([data-touch-hover])) {
-            background: none;
-        }
-    }
-}
-
-/*
- * A thumb's height on a touch screen, with its look kept: a layer past the branch takes the tap. The line under the
- * title is a little taller there, so that room stays in the top bar; the layer reaches into the bottom of the title's
- * line above (its descenders), and the rest of the title opens the menu.
- */
+/* A thumb's height. */
 @media (pointer: coarse) {
-    .title {
-        padding-block: 0;
-    }
-    .title-sub {
-        min-height: 24px;
-    }
-    .title-sub > button.title-parent,
-    .title-sub > button.title-worktree {
-        min-height: 36px;
-        margin-block: -8px;
-        outline-offset: -2px;
-    }
-    .title-sub > button.title-branch::after,
-    .title-sub > button.title-model::after {
-        content: "";
-        position: absolute;
-        inset: -8px -2px calc(-3px - 4px * var(--space-y));
+    .title-sub > button {
+        min-width: 44px;
+        margin-block: -11px;
+        padding-block: 11px;
+        text-align: left;
     }
 }
 
-/* What changed in the session's folder: lines added and removed, and how many files. */
-.changes-button {
-    flex: none;
+/* What changed in the session's folder: lines added and removed. */
+.topbar .changes-button {
     display: inline-flex;
     align-items: center;
-    gap: 8px;
-    height: 30px;
-    padding: 0 12px;
-    border: 1px solid var(--hair);
-    border-radius: var(--r-control);
-    background: var(--card);
+    justify-content: center;
+    gap: 6px;
+    width: auto;
+    padding: 0 6px;
     font-size: 12px;
-    color: var(--muted);
-    transition: border-color var(--t-hover) var(--ease-out);
-}
-
-@media (hover: hover) {
-    .changes-button:hover {
-        border-color: var(--hair-2);
-    }
-}
-
-.changes-button .changes-dot {
-    display: none;
+    white-space: nowrap;
 }
 
 .changes-button .added,
@@ -1916,59 +1784,7 @@ kbd {
 }
 
 .changes-button .removed {
-    margin-left: -3px;
     color: var(--err);
-}
-
-@media (max-width: 959px) {
-    .changes-button {
-        margin-right: 4px;
-    }
-}
-
-.changes-button .changes-caption {
-    display: none;
-}
-
-@container topbar (min-width: 900px) {
-    .changes-button {
-        height: 36px;
-        border-radius: var(--r-control);
-        font-size: 13px;
-        color: var(--body);
-    }
-    .changes-button .changes-files {
-        order: -1;
-        margin-right: 4px;
-    }
-    .changes-button .changes-caption {
-        display: inline;
-    }
-}
-
-@container topbar (max-width: 557px) {
-    .changes-button {
-        flex-shrink: 4;
-        flex-wrap: wrap;
-        justify-content: center;
-        row-gap: 0;
-        height: auto;
-        min-height: 28px;
-        padding-inline: 6px;
-        font-size: 11.5px;
-        line-height: 16px;
-    }
-}
-
-@media (pointer: coarse) {
-    .changes-button {
-        min-width: 44px;
-    }
-    .changes-button::before {
-        content: "";
-        position: absolute;
-        inset: min(0px, 50% - 22px) 0;
-    }
 }
 
 .icon-button {
@@ -4866,21 +4682,17 @@ pre.diff .del {
 }
 
 .topbar .jump {
-    color: var(--accent);
+    width: var(--bar-button);
+    height: var(--bar-button);
     border-color: transparent;
-    background: var(--accent-soft);
+    border-radius: var(--r-control);
+    background: none;
     box-shadow: none;
+    color: var(--accent);
 }
 
 .topbar .jump-new {
-    border-color: var(--accent-line);
-}
-
-@media (pointer: coarse) {
-    .topbar .jump {
-        width: 44px;
-        height: 44px;
-    }
+    background: var(--accent-soft);
 }
 
 .scroller:focus-visible {
@@ -6628,7 +6440,6 @@ pre.diff .del {
 .status-line[data-short~="words"]:not([data-short~="guard"]) .background-now .dot,
 .status-line[data-short~="words"] .background-now .long,
 .status-line[data-short~="words"] .speed .long,
-.status-line[data-short~="here"] .here.alone,
 .status-line[data-short~="guard"] .guard .word,
 .status-line[data-short~="guard"] .background-now .word,
 .status-line[data-short~="guard"] .schedules-now .word,
@@ -8463,6 +8274,11 @@ pre.diff .del {
     color: var(--muted);
 }
 
+/* No count there: the name takes its place at the left. */
+.group-name:not(:has(~ .group-count)) {
+    margin-right: auto;
+}
+
 /* A dot on a folded group: a session inside needs you, or failed. */
 .group-trouble {
     flex: none;
@@ -8587,6 +8403,8 @@ pre.diff .del {
  */
 .session-row {
     --row-line: calc(24px + 12px * var(--space-y));
+    /* Where a row's title starts, past the room for its mark: the line between rows and the chips start there too. */
+    --title-x: 25px;
 }
 
 .session-fold {
@@ -8703,7 +8521,7 @@ pre.diff .del {
     display: grid;
     grid-template-columns: 8px minmax(0, 1fr) auto;
     align-items: center;
-    gap: 0 11px;
+    gap: 0 6px;
     width: 100%;
     /* 36px, 32px, and 29px. */
     height: calc(24px + 12px * var(--space-y));
@@ -8756,7 +8574,7 @@ pre.diff .del {
     content: "";
     position: absolute;
     top: 0;
-    inset-inline-start: calc(var(--linked-depth, 0) * 14px + 10px);
+    inset-inline-start: calc(var(--linked-depth, 0) * 14px + var(--title-x));
     inset-inline-end: 10px;
     border-top: 1px solid var(--hair);
     pointer-events: none;
@@ -8795,7 +8613,7 @@ pre.diff .del {
 
 /*
  * A session's square: its folder's color (--folder), 8px with softly rounded corners, in the shape of its state. Solid:
- * finished, not read yet. Hollow and dim: read, or never run. Quadrants with one lit: working. Two bars: waiting for
+ * finished, not read yet. Hollow and dim: read, or never run (nothing in the session list). Quadrants with one lit: working. Two bars: waiting for
  * you. A hollow square with a dot: waiting for a provider's limit to clear. A cross: failed, cut out of a solid square while not read, drawn once read.
  */
 .state-mark {
@@ -8817,6 +8635,11 @@ pre.diff .del {
 .state-mark.seen {
     box-shadow: inset 0 0 0 var(--line-w) currentColor;
     opacity: 0.55;
+}
+
+/* A quiet session that is read has nothing to tell: no mark in the list, and its room stays, so titles line up. */
+.session-mark .state-mark.seen:not(.failed) {
+    box-shadow: none;
 }
 
 /* Pi Pocket's spinner, in the folder's color: one lit quadrant stepping around the four. */
@@ -8993,6 +8816,51 @@ pre.diff .del {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
     gap: 2px;
+}
+
+/* Appearance's Session details: the folder on a second line, after the draft's mark when there is one. */
+.sessions .session-items .session-row.with-details {
+    --row-line: calc(32px + 16px * var(--space-y));
+    contain-intrinsic-size: auto var(--row-line);
+}
+.session-row.with-details > .session {
+    height: var(--row-line);
+}
+.session-row.with-details .session-title {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    row-gap: calc(3px * var(--space-y));
+    line-height: 1.25;
+}
+.session-row.with-details .session-name {
+    grid-area: 1 / 1 / 2 / -1;
+}
+.session-row.with-details .session-draft {
+    grid-area: 2 / 1;
+    font-weight: 600;
+}
+.session-row.with-details .session-draft:not(:empty)::after {
+    content: "·" / "";
+    color: var(--muted);
+    margin-left: 7px;
+}
+.session-row.with-details .session-title::after {
+    content: attr(data-project) / "";
+    grid-area: 2 / 2;
+    color: var(--muted);
+    font: 450 12px/1.3 var(--sans);
+    letter-spacing: normal;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.session-row.with-details > .session-chips {
+    margin-top: 2px;
+}
+
+@media (pointer: coarse) {
+    .sessions .session-items .session-row.with-details {
+        --row-line: max(44px, calc(32px + 16px * var(--space-y)));
+    }
 }
 
 .session-title.with-crumb .session-name {
@@ -9217,7 +9085,9 @@ pre.diff .del {
         }
     }
     @supports selector(&) {
-        .sidebar .session-row:not(.lead-row) > .session:not(:has(.with-hit, .with-crumb)) {
+        .sidebar
+            .session-row:not(.lead-row, .with-details)
+            > .session:not(:has(.with-hit, .with-crumb)) {
             grid-template-rows: repeat(2, calc((var(--row-line) - 2px) / 2));
 
             & .session-title {
@@ -9371,7 +9241,7 @@ pre.diff .del {
     flex-wrap: wrap;
     gap: 4px;
     min-width: 0;
-    margin: calc(-1px - 2px * var(--space-y)) 10px calc(5px + 2px * var(--space-y)) 30px;
+    margin: calc(-1px - 2px * var(--space-y)) 10px calc(5px + 2px * var(--space-y)) var(--title-x);
     pointer-events: none;
 }
 
@@ -14205,11 +14075,6 @@ body.plain-page {
     top: -6px;
     right: -9px;
     z-index: 1;
-}
-
-.people-button .people-here + .people-more {
-    align-self: flex-end;
-    margin-bottom: 4px;
 }
 
 .avatar {
@@ -19144,7 +19009,7 @@ textarea.notes {
     display: flex;
     align-items: center;
     gap: 8px;
-    height: 58px;
+    height: var(--panel-bar-h);
     flex: none;
     padding: 0 10px 0 16px;
     border-bottom: 1px solid var(--hair);
@@ -21383,7 +21248,7 @@ button.ft-row:active {
     align-items: center;
     gap: 8px;
     flex: none;
-    height: calc(58px + env(safe-area-inset-top));
+    height: calc(var(--panel-bar-h) + env(safe-area-inset-top));
     padding: env(safe-area-inset-top) 10px 0 14px;
     border-bottom: 1px solid var(--hair);
 }
@@ -21439,7 +21304,7 @@ button.ft-row:active {
     align-items: center;
     gap: 8px;
     flex: none;
-    height: calc(58px + env(safe-area-inset-top));
+    height: calc(var(--panel-bar-h) + env(safe-area-inset-top));
     padding: env(safe-area-inset-top) 10px 0 14px;
     border-bottom: 1px solid var(--hair);
 }
@@ -22054,7 +21919,7 @@ button.ft-row:active {
     display: flex;
     align-items: center;
     gap: 4px;
-    min-height: 58px;
+    min-height: var(--panel-bar-h);
     flex: none;
     padding: env(safe-area-inset-top) 8px 0 10px;
     border-bottom: 1px solid var(--hair);
@@ -23880,28 +23745,6 @@ button.ft-row:active {
             left: -10px;
         }
     }
-    :root[data-density="comfortable"]
-        .session-row:not(.with-chips)
-        .session-title:not(.with-hit, .with-crumb) {
-        display: -webkit-box;
-        -webkit-box-orient: vertical;
-        -webkit-line-clamp: 2;
-        white-space: normal;
-        overflow-wrap: anywhere;
-        line-height: 1.3;
-    }
-    @container sessions (min-width: 336px) {
-        .session-side {
-            --session-side-width: 92px;
-        }
-    }
-    :root[data-density="comfortable"]
-        .session-row:not(.with-chips, .with-fold, .needs-you)
-        .session-side:not(:has(.session-limit)) {
-        width: var(--session-side-width, 70px);
-        gap: 2px 4px;
-        flex-wrap: wrap;
-    }
     .session:active,
     .session-tabs button:active,
     .sessions button.group-head:active,
@@ -24067,21 +23910,14 @@ button.ft-row:active {
     .check {
         min-height: 40px;
     }
-    /* Boxed ones (Copy, tabs, Run, the top bar's changes) keep their box; an invisible layer past it
+    /* Boxed ones (Copy, tabs, Run) keep their box; an invisible layer past it
      * takes the tap. */
     .code-head .copy,
     .rich-tabs button,
-    .rich-run,
-    .changes-button {
+    .rich-run {
         position: relative;
         /* Above what follows (a preview's frame), so the layer past the box takes the tap there too. */
         z-index: 1;
-    }
-    /* Taller only: its neighbours touch it, and must keep their own edges. */
-    .changes-button::after {
-        content: "";
-        position: absolute;
-        inset: -8px 0;
     }
     .code-head .copy::after,
     .rich-tabs button::after,
