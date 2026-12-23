@@ -572,13 +572,17 @@ export class FileLists {
         this.#now = now;
     }
 
-    /** Only unrestricted callers share an in-flight or cached list. */
-    get(cwd: string, filter?: FileFilter): Promise<FileListing> {
-        if (filter !== undefined) {
+    /**
+     * Unrestricted callers share an in-flight or cached list. One with a filter is made anew, unless `share` names who
+     * may share it: it then holds the session, the person, and the folder, and the caller checks each name again.
+     */
+    get(cwd: string, filter?: FileFilter, share?: string): Promise<FileListing> {
+        if (filter !== undefined && share === undefined) {
             return this.#make(cwd, filter);
         }
 
-        const kept = this.#lists.get(cwd);
+        const key = filter === undefined ? cwd : `\0${share}`;
+        const kept = this.#lists.get(key);
         const now = this.#now();
 
         if (kept !== undefined && now - kept.at < kept.freshFor) {
@@ -588,18 +592,18 @@ export class FileLists {
         const entry: Entry = {
             at: now,
             freshFor: Number.POSITIVE_INFINITY,
-            listing: this.#make(cwd),
+            listing: this.#make(cwd, filter),
         };
 
-        this.#lists.delete(cwd);
-        this.#lists.set(cwd, entry);
+        this.#lists.delete(key);
+        this.#lists.set(key, entry);
 
-        for (const key of this.#lists.keys()) {
+        for (const oldest of this.#lists.keys()) {
             if (this.#lists.size <= KEEP) {
                 break;
             }
 
-            this.#lists.delete(key);
+            this.#lists.delete(oldest);
         }
 
         // Fresh from when it is done, for ten times what it took; a failure is not kept.
@@ -611,7 +615,7 @@ export class FileLists {
                 );
                 entry.at = this.#now();
             },
-            () => this.#lists.get(cwd) === entry && this.#lists.delete(cwd),
+            () => this.#lists.get(key) === entry && this.#lists.delete(key),
         );
 
         return entry.listing;

@@ -507,7 +507,12 @@ export async function conversationRoutes(
             throw new HttpError(400, "path is required");
         }
 
-        await reveal(app.workspace.conversationPath(id, body.path));
+        // What the viewer opens for the same path; one it does not find is told as written.
+        const found = await app.workspace.locate(id, user, body.path);
+
+        await reveal(
+            typeof found === "string" ? found : app.workspace.conversationPath(id, body.path),
+        );
 
         return json(response, 200, { ok: true });
     }
@@ -740,7 +745,14 @@ export async function conversationRoutes(
             throw new HttpError(400, "path is required");
         }
 
-        return json(response, 200, await app.workspace.viewFile(id, user, requested));
+        // `find`: a path as a message has it, which may mean a file elsewhere (`find-file.ts`).
+        return json(
+            response,
+            200,
+            url.searchParams.get("find") === "1"
+                ? await app.workspace.findFile(id, user, requested)
+                : await app.workspace.viewFile(id, user, requested),
+        );
     }
 
     if (third === "changes" && fourth === "revert" && method === "POST") {
