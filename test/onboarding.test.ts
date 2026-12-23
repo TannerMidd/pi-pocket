@@ -75,7 +75,7 @@ test("a screen for each group that has features, and the device step only where 
         "welcome",
         "provider",
         "features:Communication",
-        "features:Workspace",
+        "features:Work & safety",
         "features:Other features",
         "look",
         "device",

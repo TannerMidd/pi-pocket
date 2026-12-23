@@ -1,4 +1,5 @@
 // Appearance: the theme and the colors, and how the app looks and moves.
+import { WHAT } from "./workspaces.js";
 import { useEffect, useRef, useState } from "preact/hooks";
 import {
     actions,
@@ -703,6 +704,23 @@ function AppearanceSettings({ p, desktop }) {
                     label="Tiled windows"
                     onChange=${() => setPrefs({ tiling: !p.tiling })}
                 />
+            <//>
+            <${SettingRow} title="Group sessions by" detail=${WHAT}>
+                <div class="segmented">
+                    ${[
+                        ["folder", "Folder"],
+                        ["workspace", "Workspace"],
+                    ].map(
+                        ([value, label]) =>
+                            html`<button
+                                class=${p.sessionsBy === value ? "on" : ""}
+                                aria-pressed=${p.sessionsBy === value}
+                                onClick=${() => setPrefs({ sessionsBy: value, group: "folder" })}
+                            >
+                                ${label}
+                            </button>`,
+                    )}
+                </div>
             <//>
             <${SettingRow}
                 title="Peek tiles"

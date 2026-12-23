@@ -211,7 +211,7 @@ test(
     "a switch acts at once, and one that fails says why and shows the real state",
     real,
     async () => {
-        await startAtGroup("Workspace", "plan.ts");
+        await startAtGroup("Work & safety", "plan.ts");
         await click(row("memory.ts", ".switch"));
         await until(() => enabled("memory.ts") === true, "Memory on");
         // The switch says it: no notice does. Other notices stay.
@@ -264,7 +264,7 @@ test(
 );
 
 test("a list asked for before a switch does not undo it", real, async () => {
-    await startAtGroup("Workspace", "session-tags.ts");
+    await startAtGroup("Work & safety", "session-tags.ts");
     // The next list comes late, with what was true before.
     await page.evaluate(`
         window.realFetch = window.fetch;
@@ -300,7 +300,7 @@ test("a list asked for before a switch does not undo it", real, async () => {
 });
 
 test("a late answer to a switch does not undo what another tab did since", real, async () => {
-    await startAtGroup("Workspace", "gondolin.ts");
+    await startAtGroup("Work & safety", "gondolin.ts");
     await page.evaluate(`
         window.realFetch = window.fetch;
         window.fetch = async (url, init) => {
@@ -334,7 +334,7 @@ test(
     "a list that could not be read again says so, and heals when the server is back",
     real,
     async () => {
-        await startAtGroup("Workspace", "session-cleanup.ts");
+        await startAtGroup("Work & safety", "session-cleanup.ts");
         // The change arrives, its answer is lost, and so is the list asked for after it.
         await page.evaluate(`
         window.realFetch = window.fetch;
@@ -451,7 +451,7 @@ test("Claude subscription billing asks before it turns on", real, async () => {
 });
 
 test("Lancet Guard on, but not checking, says so on its row and at the end", real, async (t) => {
-    await startAtGroup("Workspace", "guard.ts");
+    await startAtGroup("Work & safety", "guard.ts");
     await click(row("guard.ts", ".switch"));
     await ready(query(row("guard.ts", ".warn")));
     assert.match(await text(row("guard.ts", ".warn")), /tools run unguarded/);
@@ -466,7 +466,7 @@ test("Lancet Guard on, but not checking, says so on its row and at the end", rea
         detail: "Not set up, so tools run unguarded.",
         model: { state: "downloading", detail: "Installing the guard…" },
     }));
-    await startAtGroup("Workspace", "guard.ts");
+    await startAtGroup("Work & safety", "guard.ts");
     await ready(query(row("guard.ts", ".warn")));
     assert.match(await text(row("guard.ts", ".warn")), /tools run unguarded/);
     assert.match(await text(row("guard.ts")), /Installing the guard…/);
@@ -598,7 +598,7 @@ test(
             `[...document.querySelectorAll(".menu-row")].find((each) => each.textContent.includes("Set up features")).click()`,
         );
         await heading("Set up features");
-        await startAtGroup("Workspace", "memory.ts");
+        await startAtGroup("Work & safety", "memory.ts");
         assert.equal(await isOn("memory.ts"), true);
 
         // Closing does not wait for a switch, and one that fails after it still says so.

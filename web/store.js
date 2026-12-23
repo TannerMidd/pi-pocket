@@ -465,6 +465,7 @@ const handlers = {
             me: kept(state.me, data.user),
             users: keptEach(state.users, data.users),
             folderFavorites: kept(state.folderFavorites, data.folderFavorites ?? []),
+            workspaces: kept(state.workspaces, data.workspaces ?? null),
             models: kept(state.models, data.models),
             guard: kept(state.guard, data.guard),
             server: keptServer(state.server, data.server, asked),
@@ -499,6 +500,8 @@ const handlers = {
     },
     "folder-favorites": (folderFavorites) =>
         setChanged({ folderFavorites: kept(store.state.folderFavorites, folderFavorites) }),
+    workspaces: (workspaces) =>
+        setChanged({ workspaces: kept(store.state.workspaces, workspaces) }),
     // Looks at sessions on this person's devices (`seen.js`). Not a session event: it holds while the tab switches.
     seen: (looks) => store.set({ seenRemote: { ...store.state.seenRemote, ...looks } }),
     models: (models) => setChanged({ models: kept(store.state.models, models) }),

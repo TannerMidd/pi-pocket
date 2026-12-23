@@ -38,6 +38,7 @@ import {
 import { closeExtPanel, ExtensionPage, ExtensionPanel, extPanelShown } from "./extension-ui.js";
 import { startEdgeBack, startSwipes, useDragToClose } from "./gestures.js";
 import { Splash } from "./home.js";
+import { currentWorkspace, startInWorkspace } from "./workspaces.js";
 import { Launcher, launchSession } from "./launcher.js";
 import { walkthroughShown } from "./onboarding.js";
 import { Walkthrough } from "./onboarding-screen.js";
@@ -1282,7 +1283,13 @@ addEventListener("keydown", (event) => {
 
         if (event.code === "KeyN" && canSteer() && !scoped()) {
             event.preventDefault();
-            openSheet({ type: "cwd", mode: "new" });
+            const workspace = currentWorkspace();
+
+            if (workspace) {
+                startInWorkspace(workspace, ".new-button");
+            } else {
+                openSheet({ type: "cwd", mode: "new" });
+            }
 
             return;
         }

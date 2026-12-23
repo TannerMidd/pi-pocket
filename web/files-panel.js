@@ -979,7 +979,7 @@ function FilesPanelContent({ leaving = false }) {
                     <${Icon} name="back" size=${22} />
                 </button>`
             }
-            <div class="files-tabs" role="tablist" aria-label="Workspace" ref=${tabs}>
+            <div class="files-tabs" role="tablist" aria-label="Files and changes" ref=${tabs}>
                 <${Slide} box=${marker} axis="x" />
                 <button
                     type="button"

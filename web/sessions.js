@@ -82,6 +82,18 @@ import {
     useSide,
     useSlide,
 } from "./ui.js";
+import {
+    currentWorkspace,
+    listWorkspaces,
+    NeedsElsewhere,
+    showWorkspace,
+    folderOf as sourceFolder,
+    startInWorkspace,
+    WorkspaceMark,
+    workspaceOf,
+    workspacesOn,
+    WorkspaceTitle,
+} from "./workspaces.js";
 
 /**
  * Back to the session list, where it is not beside the conversation: back past the sessions opened from it, as a
@@ -1848,7 +1860,7 @@ const MemoRow = memo(SessionRow, ["index"]);
  * Sessions in groups: pinned, then by day or by folder. While searching, one flat list of matches. `today` is when
  * today began, and changes the day groups as days pass.
  */
-function groupsOf(shown, { tab, needle, home, pinned, today }) {
+function groupsOf(shown, { tab, needle, home, pinned, today, workspaces = null }) {
     if (needle !== "" || tab === "archived") {
         return [{ key: "flat", label: needle ? "Matches" : "Archived", rows: shown }];
     }
@@ -1863,18 +1875,40 @@ function groupsOf(shown, { tab, needle, home, pinned, today }) {
     }
 
     const rest = shown.filter((session) => !pins.has(session.id));
+
+    if (tab === "folders" && workspaces) {
+        const inside = new Map(workspaces.map((workspace) => [workspace, []]));
+
+        for (const session of rest) {
+            inside.get(workspaceOf(session))?.push(session);
+        }
+
+        return [
+            ...groups,
+            ...workspaces.map((workspace) => ({
+                key: `workspace:${workspace.id}`,
+                label: html`<${WorkspaceMark} item=${workspace} /><b
+                        title=${workspace.folders.map((folder) => shortPath(folder, home)).join("\n")}
+                    >${workspace.name}</b>`,
+                workspace,
+                rows: inside.get(workspace),
+            })),
+        ];
+    }
+
     const byKey = new Map();
 
     for (const session of rest) {
         const day = tab === "folders" ? "" : dayGroup(session.updatedAt, today);
-        const key = tab === "folders" ? `dir:${session.cwd}` : `day:${day}`;
+        const folder = workspacesOn() ? sourceFolder(session) : session.cwd;
+        const key = tab === "folders" ? `dir:${folder}` : `day:${day}`;
 
         if (!byKey.has(key)) {
             byKey.set(key, {
                 key,
                 label:
                     tab === "folders"
-                        ? html`<${FolderName} path=${shortPath(session.cwd, home)} />`
+                        ? html`<${FolderName} path=${shortPath(folder, home)} />`
                         : day,
                 rows: [],
             });
@@ -2027,20 +2061,45 @@ const ROW_KEYS = [
 ];
 
 function AllSessions({ compact = false, explorer = null, canFind = false, inert = false }) {
-    const { sessions, sessionsLoaded, server, pinned } = store.state;
-    const team = teamOf(sessions);
+    const { sessionsLoaded, server, pinned } = store.state;
+    const grouped = !explorer && workspacesOn();
+    const workspace = explorer ? null : currentWorkspace();
     const canStart = canSteer() && !scoped();
     const [query, setQueryState] = useState(
         () =>
             explorer?.query ??
             (compact ? (store.state.drawerReturn?.sideQuery ?? "") : listKept.query),
     );
+    // A search looks everywhere, whichever workspace shows.
+    const only = query.trim() === "" ? workspace : null;
+    const sessions = useMemo(
+        () =>
+            only
+                ? store.state.sessions.filter((each) => workspaceOf(each)?.id === only.id)
+                : store.state.sessions,
+        [store.state.sessions, store.state.workspaces, only?.id],
+    );
+    const team = teamOf(sessions);
     const [page, setPage] = useState(explorer?.page ?? 0);
     const [filter, setFilter] = useState(explorer?.filter ?? "all");
     const [sort, setSort] = useState(explorer?.sort ?? "new");
-    const [tab, setTabState] = useState(
+    const [chosenTab, setTabState] = useState(
         () => (compact && store.state.drawerReturn?.sideTab) || tabOf(prefs().group),
     );
+    // In a workspace the third tab has its folders, when there is more than one.
+    const tabList = TABS.filter(
+        ([key]) => key !== "folders" || !workspace || workspace.folders.length > 1,
+    );
+    const tab = tabList.some(([key]) => key === chosenTab) ? chosenTab : "recent";
+    const groupedBefore = useRef(grouped);
+
+    // Appearance's choice opens the tab that shows it.
+    useLayoutEffect(() => {
+        if (groupedBefore.current !== grouped) {
+            groupedBefore.current = grouped;
+            setTabState(tabOf(prefs().group));
+        }
+    }, [grouped]);
 
     useLayoutEffect(() => {
         if (compact && store.state.drawerReturn) {
@@ -2229,6 +2288,19 @@ function AllSessions({ compact = false, explorer = null, canFind = false, inert 
         }
     };
 
+    const shownWorkspace = useRef(workspace?.id);
+
+    // Another workspace is another list: it starts at its top, with nothing selected.
+    useLayoutEffect(() => {
+        if (shownWorkspace.current !== workspace?.id) {
+            shownWorkspace.current = workspace?.id;
+            Object.assign(scroll, { recent: 0, priority: 0, folders: 0, archived: 0 });
+            list.current.scrollTop = 0;
+            clearSelection();
+            switchList("filter");
+        }
+    }, [workspace?.id]);
+
     // What changes the list's rows: the sessions and pins, the tab and the search, extensions' filters and words
     // (`extensionsRev`), and the day, which moves sessions between the day groups. Worked out again only when one of
     // them changes, not on every draw.
@@ -2265,6 +2337,14 @@ function AllSessions({ compact = false, explorer = null, canFind = false, inert 
         () => familyAttention(tree, needOf),
         [tree, unread, peekSeen, server],
     );
+
+    // The third tab with every workspace: a group each. A worktree's sessions are in its folder's.
+    const byWorkspace = grouped && !workspace;
+    const folderOf = grouped
+        ? byWorkspace
+            ? (session) => workspaceOf(session)?.id
+            : sourceFolder
+        : undefined;
 
     const listFor = (needle) => {
         const kept = sessionFilterTest();
@@ -2379,8 +2459,19 @@ function AllSessions({ compact = false, explorer = null, canFind = false, inert 
         );
         const recent = tab === "recent";
         const folders = tab === "folders";
-        const topRows = recent ? roots : folders ? folderRoots(shown, tree, pinned) : shown;
-        const groups = groupsOf(topRows, { tab, needle, home, pinned, today });
+        const topRows = recent
+            ? roots
+            : folders
+              ? folderRoots(shown, tree, pinned, folderOf)
+              : shown;
+        const groups = groupsOf(topRows, {
+            tab,
+            needle,
+            home,
+            pinned,
+            today,
+            workspaces: byWorkspace ? listWorkspaces() : null,
+        });
 
         if (recent && shortcuts.length) {
             groups.unshift({
@@ -2420,6 +2511,9 @@ function AllSessions({ compact = false, explorer = null, canFind = false, inert 
         store.state.server,
         answered,
         expandedFamilies,
+        store.state.workspaces,
+        byWorkspace,
+        grouped,
     ];
     // The list as it is with no search (`base`), and a search's matches (`found`): a search keeps the list, hidden.
     const base = useMemo(
@@ -2437,11 +2531,12 @@ function AllSessions({ compact = false, explorer = null, canFind = false, inert 
                       expanded: expandedFamilies,
                       shownIds,
                       sameFolder: tab === "folders",
+                      folderOf,
                       exclude: tab === "folders" ? pins : null,
                       canExpand: (group) => group.key !== "linked-shortcuts",
                   }
                 : null,
-        [explorer, searching, tab, tree, expandedFamilies, shownIds, pins],
+        [explorer, searching, tab, tree, expandedFamilies, shownIds, pins, byWorkspace, grouped],
     );
 
     const onlyQuiet =
@@ -3463,7 +3558,13 @@ function AllSessions({ compact = false, explorer = null, canFind = false, inert 
                             label: "Mark all read",
                             run: () => markRead(group.rows.map((row) => row.session)),
                         }
-                      : undefined;
+                      : group.workspace && !needle
+                        ? {
+                              label: html`<${Icon} name="chevron" size=${13} />`,
+                              title: `Show only ${group.workspace.name}`,
+                              run: () => showWorkspace(group.workspace.id),
+                          }
+                        : undefined;
             // A folded group hides its rows' marks: say when one waits for you or its run failed.
             const trouble = folded
                 ? group.hidden
@@ -3497,6 +3598,7 @@ function AllSessions({ compact = false, explorer = null, canFind = false, inert 
                           }
                           ${
                               // The same number as the list's head tells nothing, unless it stands for folded rows.
+                              !group.workspace &&
                               (folded || group.total !== count) &&
                               html`<span class="group-count" data-part="session-group-count">
                                   ${group.total}
@@ -3525,6 +3627,8 @@ function AllSessions({ compact = false, explorer = null, canFind = false, inert 
                             <button
                                 class="group-action"
                                 data-part="session-group-action"
+                                title=${action.title}
+                                aria-label=${action.title}
                                 onClick=${action.run}
                             >
                                 ${action.label}
@@ -3610,12 +3714,16 @@ function AllSessions({ compact = false, explorer = null, canFind = false, inert 
     const firstSession =
         sessionsLoaded &&
         !sessions.length &&
+        !workspace &&
         !explorer &&
         !searching &&
         !archived &&
         kept === null &&
         canStart;
-    const startSession = () => openSheet({ type: "cwd", mode: "new", fromList: true });
+    const startSession = () =>
+        workspace
+            ? startInWorkspace(workspace, ".new-button", true)
+            : openSheet({ type: "cwd", mode: "new", fromList: true });
     // Key the search hint separately. Even a 1ms transition from its wider type can wrap
     // the shortcuts for a frame and move the scroll anchor as the list comes back.
     const indexLabel = searching
@@ -3652,13 +3760,22 @@ function AllSessions({ compact = false, explorer = null, canFind = false, inert 
             <h1 class="family-heading" tabindex="-1">${scopeTitle}</h1>
         </header>`
                 : html`<div class="sessions-head">
-            <span class="sessions-summary">
+            ${
+                grouped
+                    ? html`<${WorkspaceTitle}>
+                          <${SessionCount}
+                              count=${sessionsLoaded ? count : undefined}
+                              firstSession=${true}
+                          />
+                      <//>`
+                    : html`<span class="sessions-summary">
                 <span class="sessions-name" data-part="session-list-title">Sessions</span>
                 <${SessionCount}
                     count=${sessionsLoaded ? count : undefined}
                     firstSession=${firstSession}
                 />
-            </span>
+            </span>`
+            }
             ${
                 canStart &&
                 !firstSession &&
@@ -3678,7 +3795,7 @@ function AllSessions({ compact = false, explorer = null, canFind = false, inert 
             <${Icon} name="search" size=${14} />
             <input
                 data-family-open="search"
-                placeholder=${explorer && Number(explorer.scope) ? "Search this family" : "Search titles or folders"}
+                placeholder=${explorer && Number(explorer.scope) ? "Search this family" : workspace ? "Search all sessions" : "Search titles or folders"}
                 title="Search titles, folders, models and other session details, not messages"
                 aria-label=${explorer && Number(explorer.scope) ? "Search this family" : "Search sessions"}
                 value=${query}
@@ -3825,8 +3942,14 @@ function AllSessions({ compact = false, explorer = null, canFind = false, inert 
             onKeyDown=${moveFocus}
             ref=${tabs}
         >
-            ${TABS.map(
-                ([key, label, icon]) => html`<button
+            ${tabList
+                .map(([key, own, icon]) => [
+                    key,
+                    key === "folders" && byWorkspace ? "Workspaces" : own,
+                    icon,
+                ])
+                .map(
+                    ([key, label, icon]) => html`<button
                     key=${key}
                     role="tab"
                     data-part="session-tab"
@@ -3856,8 +3979,8 @@ function AllSessions({ compact = false, explorer = null, canFind = false, inert 
                         </span>`
                     }
                 </button>`,
-            )}
-            <${TabMarker} tabs=${tabs} at=${`${tab}:${needCount}`} />
+                )}
+            <${TabMarker} tabs=${tabs} at=${`${tab}:${needCount}:${tabList.length}:${byWorkspace}`} />
         </div>`
         }
         ${
@@ -3902,10 +4025,12 @@ function AllSessions({ compact = false, explorer = null, canFind = false, inert 
             }}
         >
             ${!sessionsLoaded && html`<${LoadingSessions} />`}
+            ${sessionsLoaded && only && !archived && html`<${NeedsElsewhere} needs=${needOf} />`}
             ${
                 sessionsLoaded &&
                 !explorer &&
-                (searching || (tab === "recent" && tree.roots.length < sessions.length)) &&
+                (searching ||
+                    (tab === "recent" && !grouped && tree.roots.length < sessions.length)) &&
                 html`<div
                     key=${searching ? "filter" : "shortcuts"}
                     class=${`family-routes ${searching ? "" : "index-shortcuts"}`}
@@ -4078,6 +4203,8 @@ const LIST_KEYS = [
     "appearance",
     "extensionsRev",
     "family",
+    "workspace",
+    "workspaces",
 ];
 
 const DrawnSessionList = drawnFor(LIST_KEYS, AllSessions);

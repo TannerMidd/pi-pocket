@@ -80,6 +80,8 @@ const DEFAULTS = {
     pip: "floating",
     /** How the session list groups: "priority" (by what needs you), "recent" (by day), or "folder". */
     group: "recent",
+    /** What the list's third tab groups by: "folder", or "workspace" (`workspaces.js`), which also adds the switcher. */
+    sessionsBy: "folder",
     /** Other sessions' live work as peek tiles beside the session (a strip on narrow screens). Off until turned on. */
     peeks: false,
     /** How fast the last answer came, in the status line under the message box. Off until turned on. */

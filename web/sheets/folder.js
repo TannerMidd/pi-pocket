@@ -26,7 +26,7 @@ import { piSessionsAvailable } from "./pi-sessions.js";
 
 /** Whether hidden folders show: kept for the next time the picker opens. */
 const HIDDEN_KEY = "pocket.folderHidden";
-/** Whether new sessions always open in the server's default workspace: kept per browser. */
+/** Whether new sessions always open in the server's default folder: kept per browser. */
 const ALWAYS_DEFAULT_KEY = "pocket.folderAlwaysDefault";
 /** Touch screens go into a folder on a tap; a mouse selects on a click and goes in on a double click. */
 const touch = matchMedia("(pointer: coarse)").matches;
@@ -93,20 +93,31 @@ function LineInput({ value, placeholder, label, onSubmit, onCancel, class: class
     </form>`;
 }
 
-export function CwdSheet({ mode, fromList = false }) {
+export function CwdSheet({ mode, fromList = false, workspace, start }) {
     const { view, server, me, folderFavorites: favorites, conversationId } = store.state;
     const changing = mode === "change";
+    // A folder for a workspace: Add gives it back to the sheet it came from.
+    const picking = mode === "pick";
+    /** The workspace again, with what the person did there. */
+    const backToWorkspace = (more = {}) =>
+        openSheet({
+            type: "workspace",
+            id: workspace.id,
+            draft: { ...workspace.draft, ...more },
+        });
+    const close = picking ? () => backToWorkspace() : closeSheet;
     const owner = me?.role === "owner";
     const worktreesEnabled = server?.worktreesEnabled !== false;
     const [alwaysDefault, setAlwaysDefault] = useState(
         () => localStorage.getItem(ALWAYS_DEFAULT_KEY) === "1",
     );
-    // Where it opens: default workspace if pinned (or if the open session's worktree was released), else the folder of
+    // Where it opens: default folder if pinned (or if the open session's worktree was released), else the folder of
     // the session you are in (Issue #96).
     const initial =
-        worktreeReleasedOf(conversationId) || (!changing && alwaysDefault && server?.defaultCwd)
+        start ??
+        (worktreeReleasedOf(conversationId) || (!changing && alwaysDefault && server?.defaultCwd)
             ? (server?.defaultCwd ?? "~")
-            : (view.agent?.cwd ?? server?.defaultCwd ?? "~");
+            : (view.agent?.cwd ?? server?.defaultCwd ?? "~"));
     const [listing, setListing] = useState(null);
     const [failed, setFailed] = useState(null);
     // The folder a click selected (mouse only): Open takes it over the one you are in.
@@ -278,6 +289,17 @@ export function CwdSheet({ mode, fromList = false }) {
             return;
         }
 
+        if (picking) {
+            const { add, remove } = workspace.draft;
+
+            backToWorkspace({
+                add: [...new Set([...add, chosen])],
+                remove: remove.filter((each) => each !== chosen),
+            });
+
+            return;
+        }
+
         starting.current = true;
         setBusy(true);
 
@@ -314,8 +336,7 @@ export function CwdSheet({ mode, fromList = false }) {
     };
 
     /** Cancel closes the picker, or first stops the worktree that is being made. */
-    const cancel = () =>
-        making === null ? closeSheet() : attempt(() => actions.cancelStart(making));
+    const cancel = () => (making === null ? close() : attempt(() => actions.cancelStart(making)));
 
     live.current = {
         favorites,
@@ -500,7 +521,7 @@ export function CwdSheet({ mode, fromList = false }) {
             ? [
                   {
                       path: server.defaultCwd,
-                      name: "Default workspace",
+                      name: "Default folder",
                       icon: "folder",
                       pin: !changing,
                   },
@@ -550,8 +571,14 @@ export function CwdSheet({ mode, fromList = false }) {
     };
 
     return html`<${Sheet}
-        title=${changing ? "Move this session: pick a folder" : "New session: pick a folder"}
-        onClose=${closeSheet}
+        title=${
+            picking
+                ? "Add a folder"
+                : changing
+                  ? "Move this session: pick a folder"
+                  : "New session: pick a folder"
+        }
+        onClose=${close}
         wide=${true}
         size="wide"
         className="folder-sheet"
@@ -684,6 +711,7 @@ export function CwdSheet({ mode, fromList = false }) {
                 ${recent.map((path, index) => place(path, labels[index], "folder"))}
                 ${
                     !changing &&
+                    !picking &&
                     piSessionsAvailable() &&
                     html`<button
                         type="button"
@@ -780,6 +808,7 @@ export function CwdSheet({ mode, fromList = false }) {
             <div class="fp-options">
                 ${
                     !changing &&
+                    !picking &&
                     html`<label
                         class=${`check${!worktreesEnabled && !worktree ? " disabled" : ""}`}
                         title=${
@@ -814,7 +843,17 @@ export function CwdSheet({ mode, fromList = false }) {
                     disabled=${target === null || busy || here || worktreeBlocked}
                     onClick=${() => use()}
                 >
-                    ${here ? "Already here" : changing ? "Move here" : making ? "Starting…" : "Open"}
+                    ${
+                        here
+                            ? "Already here"
+                            : picking
+                              ? "Add"
+                              : changing
+                                ? "Move here"
+                                : making
+                                  ? "Starting…"
+                                  : "Open"
+                    }
                 </button>
             </div>
         </div>

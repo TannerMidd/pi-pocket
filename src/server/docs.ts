@@ -232,6 +232,24 @@ export const FolderFavoritesDoc = defineDoc<{ users: Record<string, string[]> }>
     initial: () => ({ users: {} }),
 });
 
+/** What one person named: each workspace's folders, and the order of the list, with folders that have no name in it too. */
+export type PersonWorkspaces = {
+    items: { id: string; name: string; folders: string[] }[];
+    order: string[];
+};
+
+/**
+ * Workspaces (`workspace-names.ts`), private to each person and shared by their devices. New in 0.37.0; an older Pi
+ * Pocket leaves the document as it is.
+ */
+export const WorkspaceNamesDoc = defineDoc<{ users: Record<string, PersonWorkspaces> }>({
+    kind: "pocket.workspace-names",
+    version: 1,
+    ...rebased,
+    scope: "session",
+    initial: () => ({ users: {} }),
+});
+
 /**
  * The addresses this session knows its linked sessions by, so no session id goes into its transcript. A fork starts with
  * none, so it leaves the team: the addresses in the history it inherited do not resolve there.

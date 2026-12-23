@@ -1,0 +1,611 @@
+/* Workspaces (workspaces.js, sheets/workspaces.js): the mark, the title and its menus, and the sheet that edits one. */
+.workspace-mark {
+    display: inline-grid;
+    flex: none;
+    width: 18px;
+    height: 18px;
+    place-items: center;
+    border-radius: 5px;
+    background: color-mix(in srgb, var(--folder, var(--muted)) 30%, transparent);
+    color: color-mix(in srgb, var(--folder, var(--muted)) 60%, var(--text));
+    font: 650 10.5px/1 var(--sans);
+    letter-spacing: 0;
+    text-transform: none;
+}
+
+/* A theme sizes and turns a heading's own icons. */
+.workspace-mark > .icon {
+    width: 11px !important;
+    height: 11px !important;
+    color: inherit !important;
+    opacity: 1 !important;
+    transform: none !important;
+}
+
+.workspace-title .workspace-mark > .icon,
+.splash-heading .workspace-mark > .icon {
+    width: 13px !important;
+    height: 13px !important;
+}
+
+.workspace-mark.all {
+    background: color-mix(in srgb, var(--muted) 16%, transparent);
+    color: var(--muted);
+}
+
+/* The list's title. */
+.workspace-title {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    height: 32px;
+    margin: 0 auto 0 -2px;
+    padding: 0 6px;
+    border-radius: var(--r-row);
+    color: var(--text);
+}
+
+.workspace-title .workspace-mark {
+    width: 20px;
+    height: 20px;
+    font-size: 11.5px;
+}
+
+.workspace-title-name {
+    min-width: 0;
+    overflow: hidden;
+    font-size: 17px;
+    font-weight: 650;
+    letter-spacing: -0.01em;
+    line-height: 1.4;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.workspace-title > .icon {
+    flex: none;
+    color: var(--muted);
+}
+
+.workspace-title .sessions-count {
+    flex: none;
+    margin: 0;
+}
+
+/* Sessions in other workspaces that need the person. */
+.workspace-elsewhere {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    width: 100%;
+    min-height: 34px;
+    margin-top: 6px;
+    padding: 0 10px;
+    border-radius: var(--r-row);
+    background: color-mix(in srgb, var(--warn) 9%, transparent);
+    color: var(--text);
+    font-size: 13px;
+    text-align: left;
+}
+
+.workspace-elsewhere > span:not(.workspace-elsewhere-dot) {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.workspace-elsewhere-dot {
+    flex: none;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--warn);
+}
+
+.workspace-elsewhere > .icon {
+    flex: none;
+    color: var(--muted);
+}
+
+/* Each workspace's line in the Workspaces tab. A name keeps its capitals, whatever the theme does to a day's. */
+.session-group[data-key^="workspace:"] .group-name {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    color: var(--text) !important;
+    font-size: 13.5px !important;
+    letter-spacing: normal !important;
+    text-transform: none !important;
+}
+
+.session-group[data-key^="workspace:"] .group-name b {
+    min-width: 0;
+    overflow: hidden;
+    font-weight: 650;
+    text-overflow: ellipsis;
+}
+
+.sidebar .session-group[data-key^="workspace:"] .group-bar,
+.session-group[data-key^="workspace:"] .group-bar {
+    display: flex !important;
+}
+
+.session-group[data-key^="workspace:"] .group-head {
+    align-items: center;
+}
+
+.sidebar .session-group[data-key^="workspace:"] .group-action,
+.session-group[data-key^="workspace:"] .group-action {
+    display: grid;
+    flex: none;
+    width: 28px;
+    height: 28px;
+    margin: 4px 0 0 !important;
+    padding: 0;
+    place-items: center;
+    color: var(--muted);
+}
+
+/* The menus. */
+.workspace-menu {
+    padding: 0;
+    border-radius: var(--r-card);
+}
+
+.workspace-search {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 9px;
+    height: 40px;
+    padding: 0 14px;
+    border-bottom: 1px solid var(--hair);
+    color: var(--muted);
+}
+
+.workspace-search:has(input:focus-visible) {
+    border-bottom-color: var(--focus-ring);
+    box-shadow: inset 0 -1px 0 var(--focus-ring);
+}
+
+.workspace-search input {
+    flex: 1;
+    min-width: 0;
+    height: 100%;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--text);
+    font-size: 13.5px;
+    outline: none;
+}
+
+.workspace-menu-list {
+    display: flex;
+    flex: 0 1 auto;
+    flex-direction: column;
+    min-height: 0;
+    padding: 5px;
+    overflow-y: auto;
+    outline: none;
+    overscroll-behavior: contain;
+}
+
+.workspace-menu-foot {
+    display: flex;
+    flex: none;
+    flex-direction: column;
+    padding: 5px;
+    border-top: 1px solid var(--hair);
+}
+
+.workspace-menu hr {
+    flex: none;
+    height: 1px;
+    margin: 5px 9px;
+    border: 0;
+    background: var(--hair);
+}
+
+.workspace-menu-title {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    margin: 0;
+    padding: 6px 9px 7px;
+    color: var(--muted);
+    font-size: 12.5px;
+    white-space: nowrap;
+}
+
+.workspace-menu-title b {
+    min-width: 0;
+    overflow: hidden;
+    color: var(--text);
+    font-weight: 600;
+    text-overflow: ellipsis;
+}
+
+.workspace-item {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 10px;
+    height: 34px;
+    padding: 0 9px;
+    border-radius: var(--r-row);
+    color: var(--text);
+    font-size: 13.5px;
+    text-align: left;
+}
+
+.workspace-row {
+    position: relative;
+    display: flex;
+    flex: none;
+    align-items: center;
+    border-radius: var(--r-row);
+}
+
+.workspace-row > .workspace-item {
+    flex: 1;
+    min-width: 0;
+}
+
+/* Edit, for any workspace: where a pointer can find it. On a touch screen, the menu's foot edits the one that shows. */
+.workspace-edit {
+    position: absolute;
+    right: 4px;
+    opacity: 0;
+}
+
+.workspace-item > .icon:first-child {
+    flex: none;
+    width: 18px;
+    color: var(--muted);
+}
+
+.workspace-item[aria-current] {
+    background: var(--accent-soft);
+    font-weight: 600;
+}
+
+.workspace-item:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: -2px;
+}
+
+.workspace-item-name {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.workspace-needs {
+    flex: none;
+    min-width: 18px;
+    padding: 0 5px;
+    border-radius: 9px;
+    background: var(--warn);
+    color: var(--bg);
+    font: 600 11px/18px var(--sans);
+    font-variant-numeric: tabular-nums;
+    text-align: center;
+}
+
+.workspace-none {
+    margin: 0;
+    padding: 9px;
+    color: var(--muted);
+    font-size: 13px;
+}
+
+/* A path on one line: its start gives way first. */
+.workspace-path {
+    display: flex;
+    flex: 1;
+    min-width: 0;
+    font-size: 13.5px;
+    white-space: nowrap;
+}
+
+.workspace-path > span {
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    color: var(--muted);
+    text-overflow: ellipsis;
+}
+
+.workspace-path > b {
+    flex: 0 0 auto;
+    max-width: 100%;
+    overflow: hidden;
+    color: var(--text);
+    font-weight: 550;
+    text-overflow: ellipsis;
+}
+
+/* New and Edit. */
+.workspace-sheet form {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+}
+
+.workspace-sheet .workspace-what {
+    margin: 0;
+    color: var(--muted);
+    font-size: 13.5px;
+}
+
+.workspace-field {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    color: var(--muted);
+    font-size: 12.5px;
+}
+
+.workspace-field input:not([type="checkbox"]) {
+    height: 40px;
+    padding: 0 12px;
+    border: 1px solid var(--hair);
+    border-radius: var(--r-control);
+    background: var(--card);
+    color: var(--text);
+    font-size: 14.5px;
+}
+
+.workspace-folders {
+    display: flex;
+    flex-direction: column;
+    max-height: min(288px, 38vh);
+    padding: 4px;
+    border: 1px solid var(--hair);
+    border-radius: var(--r-control);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+}
+
+.workspace-folders .workspace-folder {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 10px;
+    min-height: 34px;
+    margin: 0;
+    padding: 0 8px;
+    border-radius: var(--r-row);
+    cursor: pointer;
+}
+
+.workspace-other {
+    flex: 0 1 auto;
+    min-width: 72px;
+    max-width: 45%;
+    overflow: hidden;
+    color: var(--muted);
+    font-size: 12px;
+    text-align: right;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.workspace-other.moves {
+    color: var(--warn);
+}
+
+.workspace-add {
+    display: flex;
+    align-items: center;
+    align-self: flex-start;
+    gap: 8px;
+    height: 32px;
+    margin-left: -8px;
+    padding: 0 8px;
+    border-radius: var(--r-row);
+    color: var(--text);
+    font-size: 13px;
+}
+
+.workspace-place {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    color: var(--muted);
+    font-size: 12.5px;
+}
+
+.workspace-place-at {
+    flex: 1;
+    min-width: 0;
+    margin: 0 6px 0 12px;
+    overflow: hidden;
+    color: var(--text);
+    font-size: 13px;
+    text-align: right;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.workspace-foot,
+.workspace-delete {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+}
+
+.workspace-sheet .workspace-result {
+    flex: 1;
+    min-width: 0;
+    margin: 0;
+    color: var(--text);
+    font-size: 13.5px;
+    overflow-wrap: anywhere;
+}
+
+.workspace-delete {
+    padding-top: 12px;
+    border-top: 1px solid var(--hair);
+    color: var(--muted);
+    font-size: 12.5px;
+}
+
+.workspace-delete > span {
+    flex: 1;
+}
+
+/* Home, and a session with nothing in it yet. */
+.splash-none {
+    margin: 18px 0;
+    color: var(--muted);
+}
+
+.splash-heading h2:has(.workspace-mark) {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+}
+
+.splash-heading h2 .workspace-mark {
+    width: 24px;
+    height: 24px;
+    border-radius: 6px;
+    font-size: 13px;
+}
+
+.splash-heading h2 .workspace-heading-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.splash-start.of-workspace {
+    max-width: 18ch;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.splash-row.no-folder {
+    grid-template-columns: 52px 10px minmax(0, 1fr) 136px;
+}
+
+@container splash (max-width: 639px) {
+    .splash-row.no-folder {
+        grid-template-columns: 52px 10px minmax(0, 1fr) auto;
+    }
+}
+
+.workspace-where {
+    max-width: 100%;
+    overflow: hidden;
+    font: 12.5px var(--mono);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.workspace-edit:focus-visible {
+    opacity: 1;
+}
+
+@media (hover: none) {
+    .workspace-edit {
+        display: none;
+    }
+}
+
+@media (hover: hover) {
+    .workspace-row:hover .workspace-edit {
+        opacity: 1;
+    }
+
+    .workspace-row:not(:first-child):is(:hover, :has(.workspace-edit:focus-visible))
+        .workspace-needs {
+        visibility: hidden;
+    }
+
+    :is(.workspace-title, .workspace-item, .workspace-add, .workspace-folder):hover {
+        background: var(--hover);
+    }
+
+    .workspace-item[aria-current]:hover {
+        background: var(--accent-soft);
+    }
+
+    .workspace-elsewhere:hover {
+        background: color-mix(in srgb, var(--warn) 15%, transparent);
+    }
+}
+
+@media (pointer: coarse) {
+    .workspace-title {
+        height: 44px;
+    }
+
+    .workspace-title-name {
+        font-size: 21px;
+    }
+
+    .workspace-title .workspace-mark {
+        width: 24px;
+        height: 24px;
+        border-radius: 6px;
+        font-size: 13px;
+    }
+
+    .workspace-elsewhere {
+        min-height: 44px;
+        font-size: 14.5px;
+    }
+
+    .workspace-item,
+    .workspace-search {
+        height: 46px;
+        font-size: 15.5px;
+    }
+
+    .workspace-search input,
+    .workspace-field input:not([type="checkbox"]) {
+        height: 44px;
+        font-size: 16px;
+    }
+
+    .workspace-item .workspace-path,
+    .workspace-folders .workspace-path {
+        font-size: 15px;
+    }
+
+    .session-group[data-key^="workspace:"] .group-name {
+        font-size: 15px !important;
+    }
+
+    .sidebar .session-group[data-key^="workspace:"] .group-action,
+    .session-group[data-key^="workspace:"] .group-action {
+        width: 44px;
+        height: 40px;
+    }
+
+    .workspace-folders {
+        max-height: 30vh;
+    }
+
+    .workspace-folders .workspace-folder,
+    .workspace-add {
+        min-height: 44px;
+    }
+
+    .workspace-place .icon-button {
+        width: 44px;
+        height: 44px;
+    }
+}

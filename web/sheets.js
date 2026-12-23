@@ -23,6 +23,7 @@ import {
     GalleryUpdateSheet,
 } from "./sheets/gallery.js";
 import { CwdSheet } from "./sheets/folder.js";
+import { WorkspaceSheet, WorkspaceStart, WorkspaceSwitcher } from "./sheets/workspaces.js";
 import { MemorySheet } from "./sheets/memory.js";
 import { MenuSheet, PlacesSheet } from "./sheets/menu.js";
 import { MessageSheet } from "./sheets/message.js";
@@ -457,7 +458,29 @@ function sheetBody(sheet) {
             body = view.conversation ? html`<${BranchPicker} />` : null;
             break;
         case "cwd":
-            body = html`<${CwdSheet} mode=${sheet.mode} fromList=${sheet.fromList === true} />`;
+            body = html`<${CwdSheet}
+                mode=${sheet.mode}
+                fromList=${sheet.fromList === true}
+                workspace=${sheet.workspace}
+                start=${sheet.start}
+            />`;
+            break;
+        case "workspaces":
+            body = html`<${WorkspaceSwitcher} />`;
+            break;
+        case "workspace-start":
+            body = html`<${WorkspaceStart}
+                id=${sheet.id}
+                from=${sheet.from}
+                fromList=${sheet.fromList === true}
+            />`;
+            break;
+        case "workspace":
+            body = html`<${WorkspaceSheet}
+                key=${JSON.stringify([sheet.id, sheet.draft])}
+                id=${sheet.id}
+                draft=${sheet.draft}
+            />`;
             break;
         case "plan-draft":
             body = html`<${PlanSheet} key=${`${sheet.id}:${sheet.draft.rev}`} sheet=${sheet} />`;
