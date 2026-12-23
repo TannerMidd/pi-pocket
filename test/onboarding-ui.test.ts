@@ -145,7 +145,7 @@ after(async () => {
 
 test("it opens for the owner of a new profile, and never for a guest", real, async () => {
     await heading("Welcome to Pi Pocket");
-    assert.match(await text(".setup-foot .ghost"), /Skip, keep it bare/);
+    assert.match(await text(".setup-foot .ghost"), /Skip, keep stock Pi/);
 
     const guest = await signIn(fresh, fresh.app.config.addUser("Guest", "guest").token);
 
