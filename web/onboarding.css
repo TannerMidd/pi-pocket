@@ -160,6 +160,10 @@
     list-style: none;
 }
 
+.setup-list-error {
+    margin-bottom: 16px;
+}
+
 .setup-list > li {
     border-top: 1px solid var(--hair);
 }

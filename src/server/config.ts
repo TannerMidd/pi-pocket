@@ -832,7 +832,8 @@ export class ConfigStore {
         const temp = `${this.file}.${process.pid}.tmp`;
 
         writeFileSync(temp, `${JSON.stringify(this.#config, null, "\t")}\n`, { mode: 0o600 });
+        // A file left from before keeps its mode. The rename is last: a save that throws has replaced nothing.
+        chmodSync(temp, 0o600);
         renameSync(temp, this.file);
-        chmodSync(this.file, 0o600);
     }
 }

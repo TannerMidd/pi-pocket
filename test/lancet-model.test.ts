@@ -45,8 +45,10 @@ export async function installModel({ onProgress }) {
 
 test("the guard installs specpi-lancet-guard and its model on demand in one click, and respects existing settings", async () => {
     const previous = process.env.PI_POCKET_LANCET_DIR;
+    const previousGuard = process.env.PI_POCKET_GUARD;
 
     delete process.env.PI_POCKET_LANCET_DIR;
+    delete process.env.PI_POCKET_GUARD;
 
     try {
         const dataDir = join(root, "on-demand-data");
@@ -62,6 +64,11 @@ test("the guard installs specpi-lancet-guard and its model on demand in one clic
             arch: "x64",
             installPackage: async (installDir) => {
                 installed += 1;
+                // Nothing checks a call until it is there.
+                const { detail, model } = await guard.status();
+
+                assert.match(detail, /not set up yet, so tools run unguarded/);
+                assert.match(model?.detail ?? "", /^Installing/);
                 const pkg = join(installDir, "node_modules", "specpi-lancet-guard");
 
                 mkdirSync(join(pkg, "src"), { recursive: true });
@@ -114,10 +121,15 @@ export async function installModel({ onProgress }) {
         });
 
         assert.equal((await unsupported.model())?.state, "unavailable");
+        assert.match((await unsupported.status()).detail, /tools run unguarded/);
         await assert.rejects(unsupported.setupModel(), /darwin\/x64/);
     } finally {
         if (previous !== undefined) {
             process.env.PI_POCKET_LANCET_DIR = previous;
+        }
+
+        if (previousGuard !== undefined) {
+            process.env.PI_POCKET_GUARD = previousGuard;
         }
     }
 });

@@ -6,7 +6,7 @@ import { hostCan } from "./host.js";
 import { install, installWay } from "./install.js";
 import { notificationsPossible, NotificationsUnread, useDeviceNotifications } from "./notify.js";
 import { endWalkthrough, keepStep, keptStep, reopened } from "./onboarding.js";
-import { FeatureGroup, FeaturesPending, guardWarning, useFeatures } from "./onboarding-features.js";
+import { FeatureGroup, FeaturesStatus, guardWarning, useFeatures } from "./onboarding-features.js";
 import { featureDetails } from "./feature-details.js";
 import { featureRows, inWords, missingNeeds, placeOf, stepsFor } from "./onboarding-model.js";
 import { ThemeCard } from "./sheets/appearance.js";
@@ -268,7 +268,7 @@ function Finish({ features, connect }) {
                         : `${count} features are on. The rest stay off.`
             }
         <//>
-        ${modules === null && html`<${FeaturesPending} features=${features} />`}
+        <${FeaturesStatus} features=${features} />
         ${
             count > 0 &&
             html`<ul class="setup-summary" aria-label="Features that are on">
