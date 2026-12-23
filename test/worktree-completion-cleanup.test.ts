@@ -15,7 +15,8 @@ import { test, type TestContext } from "node:test";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import type { ConversationId, EntryId } from "@earendil-works/pi-durable";
 import type { PocketApp } from "../src/server/app.ts";
-import { RecallIndexDoc, SessionsDoc } from "../src/server/docs.ts";
+import { RESTORED_LINE } from "../src/server/collab.ts";
+import { ChatDoc, LinkedSessionCallsDoc, RecallIndexDoc, SessionsDoc } from "../src/server/docs.ts";
 import {
     ATTACHMENTS_HEADING,
     CONTEXT_BLOCK,
@@ -900,6 +901,30 @@ test("commits of a detached HEAD, files that change during the save, and folders
     assert.equal((record as { removing?: boolean }).removing, undefined);
     assert.equal(readFileSync(join(backPath, "back.ts"), "utf8"), "back\n");
 
+    // A late edit in a clone inside it, after the save: git lists the clone, and not what is in it.
+    const edited = await startFinishedWorker(app, lead.id, "Edited clone", "clone-1");
+    const editedPath = app.sessionMeta(edited.session)!.worktree!.path;
+    let visits = 0;
+
+    gitIn(editedPath, "clone", "-q", repo, "clone");
+    app.sessionCleanup.autoWorktreeCleanup.setAfterIsolateHookForTest((sessionId, isolated) => {
+        if (sessionId === Number(edited.session) && ++visits === 2) {
+            writeFileSync(join(isolated, "clone", "app.ts"), "late edit\n");
+        }
+    });
+    await archiveWorker(app, lead.id, edited, "arch-clone");
+    await until(
+        () =>
+            app.sessionMeta(edited.session)?.worktreeReleaseHandoff?.kept !== undefined ||
+            app.sessionMeta(edited.session)?.worktreeReleased?.state === "released",
+        "the clone with a late edit is decided",
+    );
+    app.sessionCleanup.autoWorktreeCleanup.setAfterIsolateHookForTest(undefined);
+    assert.equal(visits, 2);
+    assert.equal(readFileSync(join(editedPath, "clone", "app.ts"), "utf8"), "late edit\n");
+    rmSync(join(editedPath, "clone"), { recursive: true });
+    await waitReleased(app, edited.session, "worker without the clone released");
+
     // A repository inside it with work of its own: git would keep only its commit id.
     const nested = await startFinishedWorker(app, lead.id, "Nested", "nest-1");
     const nestedPath = app.sessionMeta(nested.session)!.worktree!.path;
@@ -993,6 +1018,15 @@ test("a removal that a stop cut off goes on, and releases of older versions are 
     await app.linkedSessions.accept(lead.id, { to: cancelled.address }, "old-cancelled");
     await app.harness.commit(async (tx) => {
         const { items } = await tx.doc(SessionsDoc);
+        const calls = Object.values((await tx.doc(LinkedSessionCallsDoc, lead.id)).items);
+        const archive = calls.findLast((each) => each.conversationId === Number(again.session))!;
+
+        // The restore came in the same millisecond as the archive before it.
+        for (const line of (await tx.doc(ChatDoc, again.session)).messages) {
+            if (line.text === RESTORED_LINE) {
+                line.at = archive.at;
+            }
+        }
 
         // As beta 2 left them: its refusals took the release away.
         for (const each of paths.keys()) {

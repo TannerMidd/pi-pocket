@@ -1194,7 +1194,7 @@ export class WorktreeAutoCleanup {
         }
     }
 
-    /** Whether anything may have occurred in the session after `at`. Only what surely came before counts as nothing. */
+    /** Whether anything may have occurred in the session after `at`. Only what surely came before counts as nothing, so not the same time. */
     async #usedAfter(id: ConversationId, at: number): Promise<boolean> {
         const app = this.#app;
         const chat = (await app.harness.snapshot(ChatDoc, id, context))?.messages ?? [];
@@ -1202,9 +1202,9 @@ export class WorktreeAutoCleanup {
         if (
             app.inboxCount(id) > 0 ||
             // A restore, then work in the folder that no transcript has, then an archive again.
-            chat.some((each) => each.at > at && each.text === RESTORED_LINE) ||
+            chat.some((each) => each.at >= at && each.text === RESTORED_LINE) ||
             // The line of a restore may have dropped off.
-            (chat.length >= CHAT_LIMIT && chat[0]!.at > at)
+            (chat.length >= CHAT_LIMIT && chat[0]!.at >= at)
         ) {
             return true;
         }
@@ -1238,7 +1238,7 @@ export class WorktreeAutoCleanup {
                 cursor = page.next;
             } while (latest === undefined && cursor !== undefined);
 
-            if (any && !(latest !== undefined && latest <= at)) {
+            if (any && !(latest !== undefined && latest < at)) {
                 return true;
             }
         }
@@ -3110,7 +3110,11 @@ export class WorktreeAutoCleanup {
                 unchanged: async (isolatedPath) => {
                     await this.#afterIsolateForTest?.(id, isolatedPath);
 
-                    if ((await filesOf(isolatedPath, undefined, signal)) !== savedFiles) {
+                    const files = await filesOf(isolatedPath, undefined, signal).catch(
+                        rethrowUnsaved,
+                    );
+
+                    if (files !== savedFiles) {
                         throw new WorktreeStaysError("Its files still change.", true);
                     }
                 },

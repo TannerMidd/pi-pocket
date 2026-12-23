@@ -20,13 +20,15 @@ import {
     writeFileSync,
 } from "node:fs";
 import { access, open, readdir } from "node:fs/promises";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { git, type GitOptions } from "./git.ts";
 import { isEnvFile } from "./secrets.ts";
 
 /** A large file is saved as any other, so it takes its size again in the repository; a save that takes longer fails. */
 const SAVE_TIMEOUT_MS = 10 * 60 * 1000;
 const MAX_LIST_BYTES = 512 * 1024 * 1024;
+/** The files in the git folder that name the work that a rebase or merge put aside. */
+const AUTOSTASH = ["rebase-merge/autostash", "rebase-apply/autostash", "MERGE_AUTOSTASH"];
 const ENV_FOLDER = "saved-env";
 const KEEP_ENV_MS = 30 * 24 * 60 * 60 * 1000;
 
@@ -82,19 +84,28 @@ type Survey = {
     repositories: string[];
     bare: Set<string>;
     envFiles: string[];
-    /** The `node_modules` folders. What is in them is installed, so nothing looks for repositories there. */
-    packages: string[];
+    /** The `node_modules` folders, and the repositories in each: those count only when git does not ignore the folder. */
+    packages: Map<string, string[]>;
 };
 
 /** Look through the worktree, ignored folders too: git skips those. */
 async function survey(folder: string, signal?: AbortSignal): Promise<Survey> {
-    const found: Survey = { repositories: [], bare: new Set(), envFiles: [], packages: [] };
+    const found: Survey = { repositories: [], bare: new Set(), envFiles: [], packages: new Map() };
 
     await walk(folder, "", signal, (path, entries) => {
         const inner = (name: string) => (path === "" ? name : `${path}/${name}`);
         const has = (name: string) => entries.some((entry) => entry.name === name);
+        const [packages] = /^(?:.*?\/)?node_modules(?=\/|$)/.exec(path) ?? [];
 
-        if (path !== "" && has(".git")) {
+        if (packages !== undefined) {
+            const inside = found.packages.get(packages) ?? [];
+
+            found.packages.set(packages, inside);
+
+            if (has(".git")) {
+                inside.push(path);
+            }
+        } else if (path !== "" && has(".git")) {
             found.repositories.push(path);
         } else if (path !== "" && has("HEAD") && has("objects") && has("refs")) {
             found.repositories.push(path);
@@ -106,12 +117,10 @@ async function survey(folder: string, signal?: AbortSignal): Promise<Survey> {
         for (const entry of entries) {
             if (entry.isFile() && isEnv(entry.name)) {
                 found.envFiles.push(inner(entry.name));
-            } else if (entry.isDirectory() && entry.name === "node_modules") {
-                found.packages.push(inner(entry.name));
             }
         }
 
-        return (name) => name !== ".git" && name !== "node_modules";
+        return (name) => name !== ".git";
     });
     found.repositories.sort();
     found.envFiles.sort();
@@ -145,6 +154,13 @@ async function nestedIsSafe(folder: string, bare: boolean, signal?: AbortSignal)
             return false;
         }
 
+        // A rebase or merge that stopped has the changes from before it here.
+        const aside = await run("rev-parse", ...AUTOSTASH.flatMap((name) => ["--git-path", name]));
+
+        if (aside.split("\n").some((path) => path !== "" && isThere(resolve(folder, path)))) {
+            return false;
+        }
+
         // Only branches and HEAD are work: a tag alone is none. A new repository has no HEAD commit yet.
         const heads = await run("for-each-ref", "--count=1", "--format=%(refname)", "refs/heads");
         const head = await git(folder, [place, "rev-parse", "-q", "--verify", "HEAD"], {
@@ -171,7 +187,11 @@ async function nestedIsSafe(folder: string, bare: boolean, signal?: AbortSignal)
 export async function requireSavable(folder: string, signal?: AbortSignal): Promise<Survey> {
     const found = await survey(folder, signal);
 
-    for (const path of found.packages) {
+    for (const [path, repositories] of found.packages) {
+        if (repositories.length === 0) {
+            continue;
+        }
+
         const ignored = await git(folder, ["check-ignore", `./${path}`], {
             safeReadOnly: true,
             // It refuses the setting that `git` gives.
@@ -180,15 +200,9 @@ export async function requireSavable(folder: string, signal?: AbortSignal): Prom
             signal,
         }).catch(() => "");
 
-        // Git would save it: it warns only of a folder that it cannot read, and takes no work of a repository in it.
+        // Git would take no work of a repository in it.
         if (ignored === "") {
-            await walk(folder, path, signal, (at, entries) => {
-                if (entries.some((entry) => entry.name === ".git")) {
-                    found.repositories.push(at);
-                }
-
-                return (name) => name !== ".git";
-            });
+            found.repositories.push(...repositories);
         }
     }
 
@@ -203,13 +217,16 @@ export async function requireSavable(folder: string, signal?: AbortSignal): Prom
     return found;
 }
 
-/** The files that a save takes, with their size and time: something wrote to them when this changes. */
+/**
+ * The files that a save takes, with their size and times: something wrote to them when this changes. Without `envFiles`
+ * it looks through the worktree again, and throws when a repository inside it has work now (`requireSavable`).
+ */
 export async function filesOf(
     folder: string,
     envFiles: readonly string[] | undefined,
     signal?: AbortSignal,
 ): Promise<string> {
-    const env = envFiles ?? (await survey(folder, signal)).envFiles;
+    const env = envFiles ?? (await requireSavable(folder, signal)).envFiles;
     const listed = await git(
         folder,
         ["ls-files", "-z", "--cached", "--others", "--exclude-standard"],
@@ -225,7 +242,9 @@ export async function filesOf(
             JSON.stringify([
                 path,
                 info?.mode,
-                ...(info?.isDirectory() === true ? [] : [info?.ino, info?.size, info?.mtimeMs]),
+                ...(info?.isDirectory() === true
+                    ? []
+                    : [info?.ino, info?.size, info?.mtimeMs, info?.ctimeMs]),
             ]),
         );
     }
@@ -455,11 +474,7 @@ export async function saveWorktree(
         };
 
         // A rebase or merge that stopped has the changes from before it only here.
-        for (const name of [
-            "rebase-merge/autostash",
-            "rebase-apply/autostash",
-            "MERGE_AUTOSTASH",
-        ]) {
+        for (const name of AUTOSTASH) {
             const file = join(wtAdmin, name);
 
             if (isThere(file)) {

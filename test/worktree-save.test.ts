@@ -203,6 +203,31 @@ test("a repository inside it stays safe: ignored ones are found, and no setting 
     await assert.rejects(save(), /at deep\/clone\.log has work/);
 });
 
+test("work that a paused rebase put aside in a repository inside it keeps the folder", async (t) => {
+    const { base, path, save } = setup(t);
+    const remote = initWorktreeRepo(join(base, "remote"), { "r.ts": "r\n" });
+    const inner = join(path, "clone.log");
+
+    gitIn(base, "clone", "-q", remote, inner);
+    writeFileSync(join(inner, "r.ts"), "put aside\n");
+    gitIn(inner, "-c", "sequence.editor=echo break >", "rebase", "-i", "--autostash", "HEAD");
+    assert.equal(gitIn(inner, "status", "--porcelain"), "");
+    assert.equal(readFileSync(join(inner, "r.ts"), "utf8"), "r\n");
+    await assert.rejects(save(), /at clone\.log has work/);
+});
+
+test("a file written in a clone inside it after the save fails the last look", async (t) => {
+    const { base, path, saveAll } = setup(t);
+    const remote = initWorktreeRepo(join(base, "remote"), { "r.ts": "r\n" });
+
+    gitIn(base, "clone", "-q", remote, join(path, "clone.log"));
+    const { files } = await saveAll();
+
+    assert.equal(await filesOf(path, undefined), files);
+    writeFileSync(join(path, "clone.log", "new.ts"), "late\n");
+    await assert.rejects(filesOf(path, undefined), /at clone\.log has work/);
+});
+
 test("env files go to the data folder for 30 days, never into git", async (t) => {
     const { repo, path, dataDir, saveAll } = setup(t);
 
@@ -257,6 +282,22 @@ test("an env file that git does not ignore stays out of git in each folder", asy
     for (const name of ["node_modules/dev/.env", ".envrc", "sub/.env.sample"]) {
         assert.equal(readFileSync(join(dataDir, env!, name), "utf8"), "KEY=secret\n");
     }
+});
+
+test("an env file in an ignored node_modules is copied; a repository there still holds nothing back", async (t) => {
+    const { repo, path, dataDir, saveAll } = setup(t);
+    const dev = join(path, "node_modules", "dev");
+
+    writeFileSync(join(repo, ".git", "info", "exclude"), "node_modules/\n");
+    initWorktreeRepo(join(dev, "fixture"), { "f.js": "f\n" });
+    writeFileSync(join(dev, ".env.local"), "KEY=secret\n");
+    const { refs, env } = await saveAll();
+
+    assert.deepEqual(refs, []);
+    assert.equal(
+        readFileSync(join(dataDir, env!, "node_modules", "dev", ".env.local"), "utf8"),
+        "KEY=secret\n",
+    );
 });
 
 test("work that a stopped rebase or merge put aside gets a ref of its own", async (t) => {
@@ -362,7 +403,7 @@ test("after a cut-off removal, a detached commit with a known tree is saved", as
 });
 
 test("a write during the save shows in the list of files", async (t) => {
-    const { path, saveAll } = setup(t);
+    const { repo, path, saveAll } = setup(t);
 
     writeFileSync(join(path, ".env"), "A=1\n");
     const { files } = await saveAll();
@@ -375,6 +416,22 @@ test("a write during the save shows in the list of files", async (t) => {
         writeFileSync(join(path, name), "late write\n");
         assert.notEqual(await filesOf(path, undefined), before, name);
     }
+
+    // The same size, and the time of the content put back.
+    const file = join(path, "a.ts");
+
+    utimesSync(file, 1_700_000_000, 1_700_000_000);
+    const before = await filesOf(path, undefined);
+
+    writeFileSync(file, "LATE WRITE\n");
+    utimesSync(file, 1_700_000_000, 1_700_000_000);
+    assert.notEqual(await filesOf(path, undefined), before, "a write that hides its time");
+
+    // A move of the folder is no write.
+    const after = await filesOf(path, undefined);
+
+    gitIn(repo, "worktree", "move", path, `${path}-moved`);
+    assert.equal(await filesOf(`${path}-moved`, undefined), after);
 });
 
 test("a normal push sends no saved work", async (t) => {
