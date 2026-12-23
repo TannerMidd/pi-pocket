@@ -15,7 +15,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { npmCommand } from "../src/server/npm-install.ts";
-import { stageNpmUpdate } from "../src/server/npm-update.ts";
+import { stageArgs, stageNpmUpdate } from "../src/server/npm-update.ts";
 import {
     finishNpmPending,
     readOutcome,
@@ -441,6 +441,13 @@ test("npm state handles interrupted swaps and restores, one-way releases, and ch
         updatePaths(join(dir, "node_modules", "@scope", "pi-pocket")).dir,
         join(dir, "node_modules", "@scope", ".pi-pocket-update"),
     );
+});
+
+test("the install of an update asks the registry, past an old version list in npm's cache", () => {
+    const args = stageArgs("/staging", "pi-pocket@2.0.0");
+
+    assert.ok(args.includes("--prefer-online"));
+    assert.deepEqual(args.slice(-2), ["--", "pi-pocket@2.0.0"]);
 });
 
 test("a manual target install clears staging state without replacing packages", (t) => {

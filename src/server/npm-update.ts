@@ -10,6 +10,22 @@ export type NpmStageOptions = {
     env?: NodeJS.ProcessEnv;
 };
 
+/**
+ * `--prefer-online`: npm uses a list of versions from its cache for 5 minutes without asking, and one read just before a
+ * release does not have the version to install (ETARGET).
+ */
+export const stageArgs = (staging: string, spec: string): string[] => [
+    "install",
+    "--global",
+    "--prefix",
+    staging,
+    "--prefer-online",
+    "--no-audit",
+    "--no-fund",
+    "--",
+    spec,
+];
+
 /** Pending state must be durable before npm can write anything in staging. */
 export async function stageNpmUpdate(
     appRoot: string,
@@ -39,16 +55,7 @@ export async function stageNpmUpdate(
 
     try {
         await new Promise<void>((resolve, reject) => {
-            const args = [
-                "install",
-                "--global",
-                "--prefix",
-                staging,
-                "--no-audit",
-                "--no-fund",
-                "--",
-                options.spec ?? `pi-pocket@${version}`,
-            ];
+            const args = stageArgs(staging, options.spec ?? `pi-pocket@${version}`);
             const child = spawn(
                 command.shell ? `"${command.file}"` : command.file,
                 command.shell ? args.map((arg) => `"${arg}"`) : args,
