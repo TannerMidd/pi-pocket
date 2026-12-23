@@ -58,8 +58,10 @@ import {
     createWorktree,
     discardHalfMade,
     discardWorktree,
+    halfUndone,
     inWorktree,
     isolateAndRemoveWorktree,
+    LeftoverError,
     removeWorktree,
     restoreIsolatedWorktree,
     sourceFolders,
@@ -853,7 +855,7 @@ export class SessionCommands {
                         },
                         created: (worktree) => storage.recordWorktree(worktree.path),
                         check: (worktree) => this.#checkWorktree(worktree),
-                        log: (line) => this.#app.log(line),
+                        unused: (worktree) => this.#checkUnused(worktree),
                     },
                     signal,
                 );
@@ -865,7 +867,7 @@ export class SessionCommands {
                     this.#settled(left.file);
                 }
 
-                throw error;
+                throw this.#leftover(error, isOwner);
             }
         } finally {
             const index = this.#placing.lastIndexOf(cwd);
@@ -880,13 +882,16 @@ export class SessionCommands {
         try {
             result = await create(made);
         } catch (error) {
-            await discardWorktree(made.worktree, () => this.#checkWorktree(made.worktree)).then(
-                () => this.#settled(pending?.file),
-                (cleanup: unknown) =>
-                    this.#app.log(
-                        `worktree ${made.worktree.path} left behind: ${describe(cleanup)}`,
-                    ),
-            );
+            try {
+                await discardWorktree(made.worktree, async () => {
+                    await this.#checkUnused(made.worktree);
+                    this.#checkWorktree(made.worktree);
+                });
+            } catch (cleanup) {
+                throw this.#leftover(halfUndone(made.worktree, error, cleanup), isOwner);
+            }
+
+            this.#settled(pending?.file);
 
             throw error;
         }
@@ -938,6 +943,30 @@ export class SessionCommands {
             rmSync(file, { force: true });
         } catch (error) {
             this.#app.log(`worktree record ${file} stays for the next start: ${describe(error)}`);
+        }
+    }
+
+    /** The error of a failed start, as its person may read it. What it left in place is in the log too. */
+    #leftover(error: unknown, isOwner: boolean): unknown {
+        if (!(error instanceof LeftoverError)) {
+            return error;
+        }
+
+        this.#app.log(`worktree start: ${error.message}`);
+
+        return isOwner ? error : error.forOthers();
+    }
+
+    /** Refuse to clean up a new worktree that a session already has, works in, or goes to. */
+    async #checkUnused(worktree: Worktree): Promise<void> {
+        const owner = await this.#ownerOf(worktree);
+
+        if (owner !== undefined) {
+            throw new HttpError(409, `They stay, as ${owner}.`);
+        }
+
+        if ([...this.#placing, ...this.#moving].some((cwd) => inWorktree(worktree, cwd))) {
+            throw new HttpError(409, "They stay, as a session goes there now.");
         }
     }
 
