@@ -2338,7 +2338,7 @@ function AllSessions({ compact = false, explorer = null, canFind = false, inert 
         [tree, unread, peekSeen, server],
     );
 
-    // The third tab with every workspace: a group each. A worktree's sessions are in its folder's.
+    // The third tab with every workspace: a group each. A linked session is in its lead's, a worktree's in its folder's.
     const byWorkspace = grouped && !workspace;
     const folderOf = grouped
         ? byWorkspace

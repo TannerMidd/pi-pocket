@@ -308,6 +308,8 @@ test("two devices, Undo, the folder picker, Home, and New in a filtered list kee
     const it = await start(t, "workspaces-two", [
         [2001, "Lead", shop],
         [2002, "Worker elsewhere", api, { linkedFrom: { id: 2001 } }],
+        [2006, "Worker there only", at("only"), { linkedFrom: { id: 2002 } }],
+        [2007, "Api", api],
         [2003, "Guide", docs],
         [2004, "In a tree", tree, { worktree: { path: tree, branch: "t", source: shop } }],
         [
@@ -357,13 +359,28 @@ test("two devices, Undo, the folder picker, Home, and New in a filtered list kee
     assert.equal(await read(`document.querySelector(".splash-start.of-workspace") === null`), true);
     await run(`(await import("/theme.js")).setPrefs({ sessionsBy: "workspace" })`);
 
-    // Home lists a worker whose lead is in another workspace, as the sidebar does.
+    // A team is in its lead's workspace, in the sidebar and on Home, and its workers' folders make none of their own.
+    const listed = `(await import("/workspaces.js")).listWorkspaces()`;
+
+    assert.deepEqual(await read(`${listed}.map((each) => each.name).sort()`), [
+        "api",
+        "docs",
+        "shop",
+    ]);
     await show(`dir:${api}`);
     await title("api");
     assert.deepEqual(
         await read(`(await import("/store.js")).workspaceOrder().map((each) => each.id)`),
-        [2002],
+        [2007],
     );
+    // Opening a worker shows the lead's workspace, with the worker under its lead.
+    await run(`(await import("/store.js")).navigate(2006)`);
+    await title("shop");
+    await shows(
+        `[...document.querySelectorAll(".sidebar .session")].some((each) => each.textContent.includes("Lead"))`,
+        "its lead",
+    );
+    await run(`(await import("/store.js")).navigate(null)`);
 
     // Folders: a worktree made from a worktree is in the folder that the first one came from.
     await names.save(me, { create: true, id: "ws:shop-shop", name: "Shop", add: [shop, api] });
@@ -434,6 +451,10 @@ test("two devices, Undo, the folder picker, Home, and New in a filtered list kee
     for (const back of ["Escape", "Cancel", "Close", "Back", "the browser's Back"]) {
         await run(`(await import("/store.js")).openSheet({ type: "workspace" })`);
         await shows(`document.querySelector(".workspace-folder")`, "the folders");
+        assert.ok(
+            (await texts(".workspace-folder")).some((folder: string) => folder.endsWith("/only")),
+            "a folder with workers only can be chosen",
+        );
         await type("Later");
         await click(".workspace-folder input", "");
         await click(".workspace-add");
