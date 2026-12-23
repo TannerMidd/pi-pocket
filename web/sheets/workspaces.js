@@ -14,7 +14,7 @@ import {
     shortPath,
     usePicker,
 } from "../ui.js";
-import { movedTo, rowCount } from "../workspaces-model.js";
+import { movedTo, rowCount, usedFolders } from "../workspaces-model.js";
 import {
     countOf,
     currentWorkspace,
@@ -297,6 +297,7 @@ export function WorkspaceSheet({ id, draft }) {
                 ...(draft?.add ?? []),
                 ...(item?.folders ?? []),
                 ...list.flatMap((each) => each.folders),
+                ...usedFolders(sessions),
             ]),
         ],
         [],

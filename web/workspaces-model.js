@@ -1,6 +1,6 @@
 // What a workspace is, apart from the app: a name for one or more folders. Each folder that has sessions and no name is
 // one by itself, so nobody has to set anything up; `saved` (the server's `workspace-names.ts`) holds only what a person
-// named. A session is always in exactly one: the one with its folder.
+// named. A session is always in exactly one: the one with its folder, or, for a linked session, the one of its lead.
 //
 //   saved = { items: [{ id, name, folders }], order: [id] }
 import { familyIndex, folderRoots } from "./session-tree.js";
@@ -32,6 +32,23 @@ export const worktreeSources = (sessions) =>
             .filter((session) => session.worktree?.path)
             .map((session) => [clean(session.worktree.path), clean(session.worktree.source)]),
     );
+
+/**
+ * The folder that says which workspace each session is in, by its id: the one rule for it. A linked session goes with the
+ * lead at the top of its family, wherever it works itself, so a team stays together. One whose lead is not in the list
+ * (deleted, or not this person's to see) goes by its own folder.
+ */
+export function homeFolders(sessions) {
+    const worktrees = worktreeSources(sessions);
+    const homes = new Map();
+
+    // Leads come before the sessions they started.
+    for (const { session, parent } of familyIndex(sessions).order) {
+        homes.set(session.id, parent ? homes.get(parent.session.id) : sourceOf(session, worktrees));
+    }
+
+    return homes;
+}
 
 /** Folder names, each with its parent's where two are the same. */
 function labels(paths, home) {
@@ -73,11 +90,11 @@ export function colorsFor(list, colors, own) {
 }
 
 /**
- * Every workspace in the person's order, the one of each session, and where each worktree was made from. `sessions` come newest first, and give the order
- * until the person moves one; from then on a workspace not in that order yet comes first.
+ * Every workspace in the person's order, the one of each session (`of`), and its folder there (`homes`). `sessions` come
+ * newest first, and give the order until the person moves one; from then on a workspace not in that order yet comes first.
  */
 export function workspacesOf(sessions, saved, home) {
-    const worktrees = worktreeSources(sessions);
+    const homes = homeFolders(sessions);
     const byId = new Map(
         saved.items.map((item) => [item.id, { ...item, named: true, sessions: [] }]),
     );
@@ -87,7 +104,7 @@ export function workspacesOf(sessions, saved, home) {
     const of = new Map();
 
     for (const session of sessions) {
-        const folder = sourceOf(session, worktrees);
+        const folder = homes.get(session.id);
         let item = owners.get(folder);
 
         if (item === undefined) {
@@ -119,7 +136,20 @@ export function workspacesOf(sessions, saved, home) {
         .filter((item) => item.named || item.sessions.length > 0)
         .sort((a, b) => at(a) - at(b) || newest(b) - newest(a) || 0);
 
-    return { list, of, worktrees };
+    return { list, of, homes };
+}
+
+/** Every folder in use, the newest first: also those where only linked sessions of a lead elsewhere work. */
+export function usedFolders(sessions) {
+    const worktrees = worktreeSources(sessions);
+
+    return [
+        ...new Set(
+            sessions
+                .filter((session) => !session.archived)
+                .map((session) => sourceOf(session, worktrees)),
+        ),
+    ];
 }
 
 /**
@@ -127,9 +157,9 @@ export function workspacesOf(sessions, saved, home) {
  * it, so it does not count.
  */
 export function rowCount(sessions, folders) {
-    const worktrees = worktreeSources(sessions);
+    const homes = homeFolders(sessions);
     const wanted = new Set(folders.map(clean));
-    const within = (session) => wanted.has(sourceOf(session, worktrees));
+    const within = (session) => wanted.has(homes.get(session.id));
     const shown = sessions.filter((session) => !session.archived && within(session));
 
     return folderRoots(shown, familyIndex(sessions), [], within).length;

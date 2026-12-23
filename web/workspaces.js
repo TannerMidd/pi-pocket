@@ -9,7 +9,7 @@ import { inWorkspace, openId, uid, store } from "./store-state.js";
 import { api, navigate, scoped } from "./store.js";
 import { prefs } from "./theme.js";
 import { html, Icon } from "./ui.js";
-import { colorsFor, letterOf, sourceOf, workspacesOf } from "./workspaces-model.js";
+import { colorsFor, letterOf, workspacesOf } from "./workspaces-model.js";
 
 const CURRENT = "workspace";
 const NONE = { items: [], order: [] };
@@ -29,7 +29,7 @@ function all() {
         last.home !== server?.home
     ) {
         // The server lists sessions newest first.
-        const { list, of, worktrees } = workspacesOf(sessions, workspaces, server?.home);
+        const { list, of, homes } = workspacesOf(sessions, workspaces, server?.home);
 
         last = {
             sessions,
@@ -37,7 +37,7 @@ function all() {
             home: server?.home,
             list,
             of,
-            worktrees,
+            homes,
             colors: colorsFor(list, FOLDER_COLORS, folderColor),
         };
     }
@@ -47,8 +47,8 @@ function all() {
 
 export const listWorkspaces = () => all().list;
 export const workspaceOf = (session) => all().of.get(session.id);
-/** The folder a session's work belongs to: a worktree's sessions are in the one it was made from. */
-export const folderOf = (session) => sourceOf(session, all().worktrees);
+/** The folder a session is under in its workspace: its lead's, or the one its worktree was made from. */
+export const folderOf = (session) => all().homes.get(session.id);
 
 export const countOf = (count) =>
     count === 0 ? "No sessions" : count === 1 ? "1 session" : `${count} sessions`;

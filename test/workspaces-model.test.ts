@@ -4,7 +4,7 @@ import { test } from "node:test";
 // @ts-expect-error: browser module without declarations.
 import * as model from "../web/workspaces-model.js";
 
-const { colorsFor, letterOf, movedTo, rowCount, workspacesOf } = model;
+const { colorsFor, letterOf, movedTo, rowCount, usedFolders, workspacesOf } = model;
 
 const none = { items: [], order: [] };
 let clock = 1000;
@@ -59,6 +59,46 @@ test("a name holds its own folders only, and a worktree's sessions are in its so
     // The linked one folds under its lead: three rows.
     assert.equal(rowCount(sessions, saved.items[0]!.folders), 3);
     assert.equal(rowCount(sessions, []), 0);
+});
+
+test("a linked session is in the workspace of its top lead, whatever its own folder", () => {
+    const from = (id: number) => ({ linkedFrom: { id } });
+    const sessions = [
+        session(1, "/dev/app"),
+        session(2, "/code", from(1)),
+        session(3, "/code/beta", from(1)),
+        session(4, "/video", from(1)),
+        // A worker of a worker, in a worktree of one more folder.
+        session(5, "/trees/desktop", {
+            ...from(3),
+            worktree: { path: "/trees/desktop", branch: "d", source: "/code/desktop" },
+        }),
+        session(6, "/video"),
+        // Its lead is deleted; the lead of the last one is not this person's to see, and the server says only that.
+        session(7, "/lost", from(99)),
+        session(8, "/hidden", { linkedOrigin: true }),
+    ];
+    const { list, of, homes } = workspacesOf(sessions, none, "/home/me");
+
+    assert.deepEqual(names(list), ["app", "video", "lost", "hidden"]);
+    assert.deepEqual(
+        sessions.map(({ id }) => of.get(id).name),
+        ["app", "app", "app", "app", "app", "video", "lost", "hidden"],
+    );
+    assert.equal(homes.get(5), "/dev/app", "under its lead's folder too");
+    // The team is one row, and a folder with workers only has none, but can still be chosen.
+    assert.equal(rowCount(sessions, ["/dev/app"]), 1);
+    assert.equal(rowCount(sessions, ["/code"]), 0);
+    assert.ok(
+        ["/code", "/code/beta", "/code/desktop"].every((folder) =>
+            usedFolders(sessions).includes(folder),
+        ),
+    );
+
+    // A name on a worker's folder does not take it from its lead.
+    const saved = { items: [{ id: "ws:code", name: "Code", folders: ["/code"] }], order: [] };
+
+    assert.equal(workspacesOf(sessions, saved, "/home/me").of.get(2).name, "app");
 });
 
 test("a workspace keeps its folder's color, and gives way only next to its like", () => {
