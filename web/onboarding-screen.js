@@ -67,7 +67,7 @@ function Welcome() {
                       See everything Pi Pocket can do, and change what is on.
                   <//>`
                 : html`<${Heading} title="Welcome to Pi Pocket">
-                      Pi Pocket starts bare. You choose what it does, one feature at a time.
+                      Pi Pocket starts as stock Pi. You choose what it does, one feature at a time.
                   <//>`
         }
     </div>`;
@@ -262,7 +262,7 @@ function Finish({ features, connect }) {
                 modules === null
                     ? null
                     : count === 0
-                      ? "Every feature is off. Pi Pocket stays bare until you change that."
+                      ? "Every feature is off. You have stock Pi until you change that."
                       : count === 1
                         ? "1 feature is on. The rest stay off."
                         : `${count} features are on. The rest stay off.`
@@ -471,7 +471,7 @@ export function Walkthrough() {
                         aria-disabled=${ending || undefined}
                         onClick=${end}
                     >
-                        ${bare ? "Skip, keep it bare" : "Skip"}
+                        ${bare ? "Skip, keep stock Pi" : "Skip"}
                     </button>`
                 }
                 <button
