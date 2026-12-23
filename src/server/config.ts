@@ -58,6 +58,11 @@ export interface User {
     budget?: number;
     /** When their profile picture was set (`avatars.ts`); absent means they have none. */
     avatar?: number;
+    /**
+     * Tiled windows start off for them, until they turn them on in a browser (`theme.js`). Set when a person is made;
+     * absent in people made before 0.37.0 had this, so an update moves nothing for them.
+     */
+    tilingOff?: boolean;
 }
 
 /** Who is signed in, as `hello` says it to a tab, and as the app page carries it (`serveApp`). */
@@ -67,6 +72,7 @@ export function helloUser(user: User) {
         name: user.name,
         role: user.role,
         ...(user.sessions === undefined ? {} : { sessions: user.sessions.map(Number) }),
+        ...(user.tilingOff ? { tilingOff: true } : {}),
     };
 }
 
@@ -248,6 +254,7 @@ export class ConfigStore {
                         role: "owner",
                         tokenHash: hashToken(ownerToken),
                         createdAt: Date.now(),
+                        tilingOff: true,
                     },
                 ],
             };
@@ -680,6 +687,7 @@ export class ConfigStore {
             role,
             tokenHash: hashToken(token),
             createdAt: Date.now(),
+            tilingOff: true,
             ...(sessions === undefined ? {} : { sessions: [...sessions] }),
         };
 
