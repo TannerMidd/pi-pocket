@@ -44,7 +44,7 @@ import { memoryAvailable } from "./memory.js";
 const touch = matchMedia("(pointer: coarse)").matches;
 
 /** A theme as a card: a tiny Hyprland desktop drawn in its own colors. */
-function ThemeCard({ id, desktop = false }) {
+export function ThemeCard({ id, desktop = false }) {
     const palette = paletteOf(id);
     const vars = varsStyle(themeVars(palette));
     // "Desktop" on a server without an Omarchy desktop shows Tokyo Night.
