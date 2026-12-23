@@ -6,6 +6,7 @@ import { applyIcons, reportIconsAs } from "./app-icon.js";
 import { THEMES } from "./themes.js";
 import { onSafeModeEnd, safeMode } from "./safe-mode.js";
 import { api, store } from "./store.js";
+import { knownFromPage } from "./view-cache.js";
 
 const KEY = "pocket.appearance";
 const CACHE = "pocket.themeCache";
@@ -240,7 +241,7 @@ const DEFAULT_CACHE = "pocket.themeDefault";
 const ownerDefault = (state = store.state) =>
     state.server ? (state.server.themeDefault ?? null) : readJson(DEFAULT_CACHE, null);
 
-/** A tiling switch tapped before the server said who this is: saved for them once it did (`startTheme`). */
+/** A tiling tap before the server said who this is, `of` the saved view's person: only theirs once it did (`startTheme`). */
 let unnamed;
 
 /**
@@ -254,7 +255,7 @@ function tiled(state = store.state) {
     const { me } = state;
 
     if (!me) {
-        return unnamed ?? readJson(CACHE, null)?.attrs?.tiling !== "off";
+        return unnamed?.tiling ?? readJson(CACHE, null)?.attrs?.tiling !== "off";
     }
 
     return own.tilingBy?.[me.id] ?? (!me.tilingOff && (own.tiling ?? true));
@@ -382,7 +383,7 @@ export function setPrefs(patch) {
         if (me) {
             own.tilingBy = { ...own.tilingBy, [me.id]: tiling };
         } else {
-            unnamed = tiling;
+            unnamed = { tiling, of: knownFromPage()?.user.id };
         }
     }
 
@@ -1156,10 +1157,13 @@ export function startTheme() {
 
     store.subscribe((state) => {
         if (state.me && unnamed !== undefined) {
-            const tiling = unnamed;
+            const { tiling, of } = unnamed;
 
             unnamed = undefined;
-            setPrefs({ tiling });
+
+            if (state.me.id === of) {
+                setPrefs({ tiling });
+            }
         }
 
         const owners = JSON.stringify(ownerDefault(state));

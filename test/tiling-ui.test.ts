@@ -193,6 +193,25 @@ test("tiled windows: off for a new person until they turn them on, as before for
     await reload();
     assert.equal(await shown(), "false off false");
 
+    // A different person answers than the one whose view was tapped: the tap is nobody's.
+    const other = await page.evaluate(`
+        const { store } = await import("/store.js");
+        const { setPrefs } = await import("/theme.js");
+        const { me } = store.state;
+
+        store.set({ me: undefined });
+        setPrefs({ tiling: true });
+        store.set({ me: { ...me, id: "other" } });
+        const saved = JSON.parse(localStorage.getItem("pocket.appearance")).tilingBy;
+        const answer = [saved[me.id], saved.other ?? "unsaved"];
+
+        store.set({ me });
+
+        return answer.join(" ");
+    `);
+
+    assert.equal(other, "false unsaved");
+
     // A save keeps the choice another tab made since this one started.
     const kept = await page.evaluate(`
         const saved = JSON.parse(localStorage.getItem("pocket.appearance"));
