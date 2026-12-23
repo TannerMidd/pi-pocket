@@ -1591,17 +1591,23 @@ async function undoAdd(
         return now === undefined || now === made.folder;
     };
 
-    // Someone can have committed in a folder that git had finished, or nearly. One with no HEAD yet took no commit. The
-    // ceiling keeps git from a repository around the folder.
+    // Someone can have committed in a folder that git had finished, or nearly. The ceiling keeps git from a repository
+    // around the folder.
     const tip = await branchTipIn(root, branch);
     const at = await git(path, ["rev-parse", "--verify", "--quiet", "HEAD"], {
         env: { GIT_CEILING_DIRECTORIES: dirname(path) },
     }).then(
         (out) => out.trim(),
         (error: unknown) => {
-            // No answer (it took too long) is not "no HEAD": the folder stays.
-            if (folderId(path) !== undefined && !(error instanceof GitError && error.exitCode)) {
-                throw error;
+            // Exit 1 is "no such commit": true of a checkout that did not complete, which took no commit. Any other
+            // failure of a folder with a `.git` says nothing of what is in it.
+            const none = error instanceof GitError && error.exitCode === 1 && !hasIndex(path);
+
+            if (!none && folderId(join(path, ".git")) !== undefined) {
+                throw new HttpError(
+                    409,
+                    `They stay, as git cannot tell if there are commits: ${describe(error)}`,
+                );
             }
 
             return "";
@@ -1636,6 +1642,17 @@ async function undoAdd(
     }
 
     return left;
+}
+
+/** Whether git got to a worktree's index, which it writes when all files are there. When unsure, it says yes. */
+function hasIndex(path: string): boolean {
+    try {
+        const admin = readFileSync(join(path, ".git"), "utf8").replace(/^gitdir:\s*/, "");
+
+        return existsSync(join(resolve(path, admin.trim()), "index"));
+    } catch {
+        return true;
+    }
 }
 
 /** Remove a folder only when nothing is in it. True when it is gone. */

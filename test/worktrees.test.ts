@@ -2324,17 +2324,36 @@ test("a stop keeps a new worktree where someone committed, or where a session wo
         assert.ok(used.message.includes(used.path), used.message);
     }
 
-    // Git that gives no answer about a commit: the folder may hold one.
-    const unsure = await stopped("worktree add", () => {
-        setWorktreeGitForTest((cwd, args, options) =>
-            args[0] === "rev-parse" && args.at(-1) === "HEAD"
-                ? Promise.reject(new GitError("Git took longer than 60 seconds.", undefined))
-                : runGit(cwd, args, options),
-        );
+    // Git that cannot say if the folder holds a commit: at its limit, with a fatal error, or as a finished checkout has
+    // no HEAD.
+    for (const exit of [undefined, 128, 1]) {
+        const unsure = await stopped("worktree add", (path) => {
+            gitIn(path, "checkout", "-q", "--detach");
+            commit(path);
+            setWorktreeGitForTest((cwd, args, options) =>
+                args[0] === "rev-parse" && args.at(-1) === "HEAD"
+                    ? Promise.reject(new GitError("fatal: no answer", exit))
+                    : runGit(cwd, args, options),
+            );
+        });
+
+        assert.equal(gitIn(unsure.path, "log", "-1", "--format=%s"), "work", String(exit));
+        assert.notEqual(gitIn(own, "branch", "--list", unsure.branch), "");
+        assert.match(unsure.message, /git cannot tell if there are commits: .*no answer/);
+        assert.ok(unsure.message.includes(unsure.path) && unsure.message.includes(unsure.branch));
+    }
+
+    // One that git did not finish has no HEAD and no index: it goes.
+    const partial = await stopped("worktree add", (path) => {
+        const admin = gitIn(path, "rev-parse", "--absolute-git-dir");
+
+        rmSync(join(admin, "index"));
+        writeFileSync(join(admin, "HEAD"), "ref: refs/heads/none\n");
     });
 
-    assert.equal(existsSync(join(unsure.path, "a.txt")), true);
-    assert.match(unsure.message, /Git took longer/);
+    assert.equal(partial.message, "stopped");
+    assert.equal(existsSync(partial.path), false);
+    assert.equal(gitIn(own, "branch", "--list", partial.branch), "");
 
     // With neither, all of it goes.
     const gone = await stopped("stash apply", () => {});
@@ -2470,6 +2489,8 @@ test("a failed worktree add deletes only what that try made", async () => {
             path: string,
         ) => Promise<string>,
         beforeBranch: (branch: string) => void = () => {},
+        // Right after a try is undone, and before the next.
+        afterUndo: (branch: string, path: string) => void = () => {},
     ) => {
         const records: string[] = [];
         let tries = 0;
@@ -2499,7 +2520,10 @@ test("a failed worktree add deletes only what that try made", async () => {
                 createWorktree(own, outDir, "own", {
                     root: () => mkdirSync(outDir, { recursive: true }),
                     adding: () => records.push("adding"),
-                    undone: () => records.push("undone"),
+                    undone: () => {
+                        records.push("undone");
+                        afterUndo(branch, path);
+                    },
                     created: () => {},
                     check: () => {},
                 }),
@@ -2536,25 +2560,18 @@ test("a failed worktree add deletes only what that try made", async () => {
 
     // The first try hits a lock; before the second, a folder or a branch of that name is there.
     for (const kind of ["folder", "branch"]) {
-        let blocked = false;
-        const retried = await failing(async (_n, _add, name, path) => {
-            // Right after this try is undone, and before the next.
-            const seen = setInterval(() => {
-                if (!existsSync(path) && branches(name) === "" && !blocked) {
-                    blocked = true;
-                    clearInterval(seen);
-
-                    if (kind === "folder") {
-                        mkdirSync(path);
-                        writeFileSync(join(path, "theirs.txt"), "theirs\n");
-                    } else {
-                        gitIn(own, "branch", name);
-                    }
+        const retried = await failing(
+            () => Promise.reject(lock()),
+            () => {},
+            (name, path) => {
+                if (kind === "folder") {
+                    mkdirSync(path);
+                    writeFileSync(join(path, "theirs.txt"), "theirs\n");
+                } else {
+                    gitIn(own, "branch", name);
                 }
-            }, 0);
-
-            throw lock();
-        });
+            },
+        );
 
         assert.equal(retried.tries, 1, "git is not asked again");
         assert.match(retried.message, /is there already/);
