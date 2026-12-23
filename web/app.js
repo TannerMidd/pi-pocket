@@ -39,6 +39,8 @@ import { closeExtPanel, ExtensionPage, ExtensionPanel, extPanelShown } from "./e
 import { startEdgeBack, startSwipes, useDragToClose } from "./gestures.js";
 import { Splash } from "./home.js";
 import { Launcher, launchSession } from "./launcher.js";
+import { walkthroughShown } from "./onboarding.js";
+import { Walkthrough } from "./onboarding-screen.js";
 import "./embedder.js";
 import "./window-controls.js";
 import { registerWorker, syncPushSubscription, updateBadge } from "./notify.js";
@@ -852,6 +854,10 @@ function App() {
         return html`<${SignIn} /><${Notices} />`;
     }
 
+    if (walkthroughShown(state)) {
+        return html`<${Walkthrough} /><${Notices} />`;
+    }
+
     const inConversation = state.conversationId !== null;
     const rail = prefs().sidebar === "rail";
     // The sidebar and the splash show only on wide screens (style.css): narrower, they are not drawn at all. A phone
@@ -1110,7 +1116,7 @@ const recordingKeys = (event) => event.target?.closest?.('[data-recording="true"
 addEventListener(
     "keydown",
     (event) => {
-        if (event.isComposing || recordingKeys(event)) {
+        if (event.isComposing || recordingKeys(event) || walkthroughShown()) {
             return;
         }
 
@@ -1152,7 +1158,8 @@ addEventListener("keydown", (event) => {
     const mod = APPLE ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
     const key = event.key.toLowerCase();
 
-    if (event.defaultPrevented || !store.state.me) {
+    // The walkthrough stands alone: nothing opens unseen behind it.
+    if (event.defaultPrevented || !store.state.me || walkthroughShown()) {
         return;
     }
 

@@ -18,6 +18,7 @@ import { togglePeeks } from "./peeks.js";
 import { modelRefreshAvailable, refreshModels } from "./model-refresh.js";
 import { assistantEnabled, openAssistant } from "./assistant-mode.js";
 import { shortcutKeys } from "./assistant-shortcut.js";
+import { openWalkthrough } from "./onboarding.js";
 import { openPip, pipAvailable } from "./pip.js";
 import { finishedUnseen } from "./seen.js";
 import { DraftLabel } from "./session-draft.js";
@@ -586,6 +587,12 @@ function actionItems() {
             run: refreshModels,
         },
         { label: "Extensions", icon: "shield", run: () => openSheet({ type: "extensions" }) },
+        me?.role === "owner" && {
+            label: "Set up features",
+            keywords: "walkthrough onboarding welcome turn on off extensions",
+            icon: "sparkle",
+            run: openWalkthrough,
+        },
         galleryAvailable() && {
             label: "Find extensions",
             keywords: "gallery browse install drop-ins",

@@ -11,6 +11,7 @@ import { useChanges } from "../diff.js";
 import { filesAvailable, setFilesOpen } from "../files-panel.js";
 import { peeksOn, togglePeeks } from "../peeks.js";
 import { modelRefreshAvailable, refreshModels } from "../model-refresh.js";
+import { openWalkthrough } from "../onboarding.js";
 import { openPip, pipAvailable, pipUnread } from "../pip.js";
 import { setArchived } from "../sessions.js";
 import { openSubagent } from "../subagents.js";
@@ -525,6 +526,11 @@ function overview(places) {
                 next: true,
             }),
             sectionRow("settings", "sliders"),
+            store.state.me?.role === "owner" &&
+                menuRow("Set up features", openWalkthrough, {
+                    icon: "sparkle",
+                    hint: "turn features on or off",
+                }),
             menuRow("Pocket Models", () => openSheet({ type: "models" }), {
                 icon: "download",
                 hint: "local models",
