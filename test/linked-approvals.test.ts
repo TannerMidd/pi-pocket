@@ -2,6 +2,7 @@ import {
     cleanUp,
     context,
     fakeTab,
+    home,
     lastText,
     modelTexts,
     newSession,
@@ -13,17 +14,29 @@ import {
     work,
 } from "./helpers.ts";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import type { ConversationId } from "@earendil-works/pi-durable";
 import { DecisionsDoc } from "../src/server/docs.ts";
+import { requestFor } from "../src/server/requests.ts";
+
+// Guard is on here but not set up, so its cards stay. Its settings file is the test's own.
+delete process.env.PI_POCKET_GUARD;
+delete process.env.PI_POCKET_LANCET_DIR;
+process.env.HOME = home;
+process.env.USERPROFILE = home;
+const guardSettings = join(home, ".pi", "lancet-guard.json");
+
+mkdirSync(join(home, ".pi"), { recursive: true });
 
 let now = Date.now();
 const clock = () => now;
 const verified = new Map<string, boolean>();
 const prepared = new Map<string, string>();
+/** What a worker answers, by the key in its message. */
+const scripted = new Map<string, string>();
 let hold: ReturnType<typeof Promise.withResolvers<void>> | undefined;
 const model = scriptedModel(async (request) => {
     const { text, role } = lastText(request as never);
@@ -39,6 +52,12 @@ const model = scriptedModel(async (request) => {
     const proposal = /Proposed command for team runApproved .*?: (.+)/.exec(text)?.[1];
     const send = prepared.get(text.split(" ").at(-1)!) ?? /SEND (\{.*\})/.exec(text)?.[1];
 
+    const answer = role === "user" ? scripted.get(/KEY (\S+)/.exec(text)?.[1] ?? "") : undefined;
+
+    if (answer !== undefined) {
+        return fauxAssistantMessage([fauxText(answer)]);
+    }
+
     if (role === "user" && send) {
         return fauxAssistantMessage([tool(JSON.parse(send))], {
             stopReason: "toolUse",
@@ -53,7 +72,9 @@ const model = scriptedModel(async (request) => {
                     (item) =>
                         item.name === (only ? "codemode" : "team") &&
                         item.description.includes(
-                            "Core verified owner approval for this delivery",
+                            app.guardOff()
+                                ? "Guard is off, so nobody reviewed the command"
+                                : "Core verified owner approval for this delivery",
                         ) &&
                         (!only || item.description.includes("await tools.team")),
                 ),
@@ -99,6 +120,9 @@ const model = scriptedModel(async (request) => {
     return fauxAssistantMessage([fauxText("done")]);
 });
 let app = await openApp(model, undefined, clock);
+
+// Off unless the owner turns it on, as the module is in this profile.
+await app.setExtensionEnabled(owner(app), "guard.ts", true);
 
 after(async () => {
     await app.close();
@@ -584,4 +608,207 @@ test("a restart while Guard waits cannot revive an approved delivery", async () 
 
     await workerResult(worker);
     assert.ok(!existsSync(join(work, "restart.txt")));
+});
+
+/** Has Pi Pocket itself send `text` for the owner, as at a background task's end. */
+const automatic = async (id: ConversationId, text: string) =>
+    (await app.conversation(id)).submit(
+        { type: "input", content: text, requestId: requestFor(owner(app).id, crypto.randomUUID()) },
+        context,
+    );
+
+/** Delivers a relay's message from a sender. */
+const relay = (id: ConversationId, payload: string, trusted: boolean) =>
+    app.inbox.deliver(id, {
+        by: owner(app).id,
+        via: "relay discord",
+        key: crypto.randomUUID(),
+        payload,
+        sender: { name: "Someone", id: "42", trusted },
+    });
+
+/** Runs `ask`, which has the lead request `command`, and says whether a card came. A card is denied. */
+async function asked(lead: ConversationId, ask: () => Promise<unknown>): Promise<boolean> {
+    const before = (await modelTexts(app, lead)).length;
+
+    // Some of these wait for the lead's answer, which waits for the card.
+    const done = ask();
+
+    await until(
+        async () =>
+            app.approvals.forConversation(lead).length > 0 ||
+            (!app.isBusy(lead) && (await modelTexts(app, lead)).length > before + 2),
+        "a card or the end of the lead's run",
+    );
+    const [card] = app.approvals.forConversation(lead);
+
+    if (card === undefined) {
+        await done;
+        assert.match((await modelTexts(app, lead)).slice(before).join(" "), /Review complete/);
+
+        return false;
+    }
+
+    await app.answerApproval(card.id, false, owner(app));
+    await done;
+    await until(() => !app.isBusy(lead), "the lead after the denial");
+
+    return true;
+}
+
+const guardModule = (on: boolean) => app.setExtensionEnabled(owner(app), "guard.ts", on);
+
+for (const off of ["module", "Pi's setting"]) {
+    test(
+        "Guard off by its " +
+            off +
+            ": no card, one attempt, and the worker hears why the text is gone",
+        async () => {
+            if (off === "module") {
+                await guardModule(false);
+            } else {
+                writeFileSync(guardSettings, '{"enabled": false}');
+            }
+
+            try {
+                const { lead, worker, to } = await team();
+                const file = off === "module" ? "off-module.txt" : "off-setting.txt";
+                const command = commandFor(file);
+
+                assert.equal(
+                    await asked(lead, () => say(app, lead, messageFor(to, command, "double-call"))),
+                    false,
+                );
+                const result = await workerResult(worker);
+
+                assert.equal(verified.get(command), true);
+                assert.equal(readFileSync(join(work, file), "utf8"), "checked\n", result);
+                assert.match(result, /No current owner approval/);
+                assert.match(result, /Core takes its text away after the attempt/);
+                // Never stored: only the run's own requests hold it.
+                assert.doesNotMatch(result, /runApproved \(exact\)/);
+            } finally {
+                await guardModule(true);
+                rmSync(guardSettings, { force: true });
+            }
+        },
+    );
+}
+
+test("Guard on without its package keeps the card", async () => {
+    // Nor is a module that cannot be found off: the owner's choice counts.
+    const { enabled } = app.loader;
+
+    app.loader.enabled = () => false;
+    assert.equal(app.guardOff(), false);
+    app.loader.enabled = enabled;
+    writeFileSync(guardSettings, '{"enabled": true}');
+
+    try {
+        const { lead, to } = await team();
+
+        assert.equal(
+            await asked(lead, () => say(app, lead, messageFor(to, commandFor("not-ready.txt")))),
+            true,
+        );
+    } finally {
+        rmSync(guardSettings, { force: true });
+    }
+});
+
+test("Guard turned on before the attempt withdraws a command sent without a card", async () => {
+    await guardModule(false);
+
+    try {
+        const { lead, worker, to } = await team();
+
+        await assert.rejects(
+            app.linkedSessions.ownerApprovals.request(
+                {
+                    lead,
+                    worker,
+                    address: to,
+                    owner: owner(app).id,
+                    requestId: "guard-on",
+                    command: commandFor("guard-on.txt"),
+                    purpose: "test",
+                },
+                { taskId: 422 as never, callId: "guard-on" },
+                context,
+                async (check) => {
+                    await guardModule(true);
+                    await app.harness.commit(check, context);
+                },
+            ),
+            /No current owner approval/,
+        );
+        assert.equal(app.approvals.all().length, 0);
+    } finally {
+        await guardModule(true);
+    }
+});
+
+test("Guard off: the owner's whole chain of work shows no card", async () => {
+    await guardModule(false);
+
+    try {
+        const lead = await newSession(app);
+
+        await say(app, lead, "do the release");
+        const { session: worker, address: to } = await app.linkedSessions.start(
+            lead,
+            { message: "build it" },
+            "chain",
+        );
+
+        const settled = async (count: number) => {
+            await until(
+                async () =>
+                    !app.isBusy(lead) &&
+                    !app.isBusy(worker) &&
+                    (await modelTexts(app, lead)).filter((line) =>
+                        line.includes("finished its run"),
+                    ).length === count,
+                "report " + String(count),
+            );
+        };
+
+        await settled(1);
+        await automatic(lead, "[background] A task ended.");
+        await until(() => !app.isBusy(lead), "the background turn");
+
+        // The worker's report itself leads to the command, with nothing new from the owner.
+        const first = commandFor("chain.txt");
+
+        scripted.set("report", messageFor(to, first));
+        assert.equal(
+            await asked(lead, () =>
+                app.linkedSessions.send(lead, { to, message: "KEY report" }, "chain-2"),
+            ),
+            false,
+        );
+        await settled(3);
+        assert.equal(await asked(lead, () => relay(lead, messageFor(to, first), true)), false);
+        await settled(4);
+        assert.equal(await asked(lead, () => automatic(lead, messageFor(to, first))), false);
+        await settled(5);
+        assert.equal(readFileSync(join(work, "chain.txt"), "utf8"), "checked\n".repeat(3));
+
+        // Whoever started the work: only a person who is not the owner, asking the lead directly, is refused.
+        assert.equal(await asked(lead, () => relay(lead, messageFor(to, first), false)), false);
+        await settled(6);
+        const guest =
+            app.config.users.find((user) => user.role === "guest") ??
+            app.config.addUser("Chain guest", "guest").user;
+        const { submissionId } = await app.commands.submit(lead, guest, {
+            text: messageFor(to, first),
+            requestId: "chain-guest",
+        });
+
+        await (await app.harness.submission(submissionId, context))!.wait(context);
+        assert.match((await modelTexts(app, lead)).at(-2)!, /Only the owner's lead can request/);
+        assert.equal(readFileSync(join(work, "chain.txt"), "utf8"), "checked\n".repeat(4));
+    } finally {
+        await guardModule(true);
+    }
 });

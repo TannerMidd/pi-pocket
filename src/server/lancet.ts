@@ -438,6 +438,26 @@ export class LancetGuard {
         }
     }
 
+    /**
+     * Whether the guard is turned off here on purpose: by the environment, or a settings file that says so. The guard
+     * also stays out of the way with a missing or damaged file, but that is no choice (a setup may still go on).
+     */
+    get switchedOff(): boolean {
+        if (this.disabled) {
+            return true;
+        }
+
+        try {
+            const parsed = JSON.parse(
+                readFileSync(this.settingsFile, "utf8").replace(/^\uFEFF/, ""),
+            ) as { enabled?: unknown } | null;
+
+            return parsed?.enabled === false && !Array.isArray(parsed);
+        } catch {
+            return false;
+        }
+    }
+
     async status(options: { verifyClassifier?: boolean } = {}): Promise<GuardStatus> {
         if (this.disabled) {
             return {

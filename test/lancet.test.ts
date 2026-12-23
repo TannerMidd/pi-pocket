@@ -29,12 +29,24 @@ test("a guard that cannot load stays out of the way while off, and blocks while 
 
     // No settings file: off, as the guard's own default.
     assert.equal(await lancet.judge("bash", { command: "ls" }, root), undefined);
+    assert.equal(lancet.switchedOff, false, "nobody chose off");
 
     // On, with a byte order mark as some editors write: every guarded call is blocked.
     writeFileSync(settings, '\uFEFF{"enabled": true}');
     const judged = await lancet.judge("bash", { command: "ls" }, root);
 
     assert.equal(judged?.decision.action, "block");
+    // Unable to load is not off, and neither is a damaged file.
+    assert.equal(lancet.switchedOff, false);
+
+    for (const damaged of ["{", "[]", "{}", "null", "0", '{"enabled": "true"}']) {
+        writeFileSync(settings, damaged);
+        assert.equal(lancet.switchedOff, false, damaged);
+    }
+
+    writeFileSync(settings, '{"enabled": false}');
+    assert.equal(lancet.switchedOff, true);
+    writeFileSync(settings, '{"enabled": true}');
 
     // A command started in the background is judged as bash's is; reading or stopping one runs nothing.
     const started = await lancet.judge("background", { action: "start", command: "ls" }, root);

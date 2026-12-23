@@ -5012,6 +5012,11 @@ export class PocketApp {
         return this.loader.enabled(GUARD_FILE);
     }
 
+    /** Whether the owner has Lancet Guard off, here or in Pi's own setting. One that is on but not ready, or missing, is not off. */
+    guardOff(): boolean {
+        return this.config.extensionChoice(GUARD_FILE) !== true || this.guard.switchedOff;
+    }
+
     guardStatus(): Promise<GuardStatus> {
         return guardStatus(this);
     }
