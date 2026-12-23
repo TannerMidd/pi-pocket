@@ -84,6 +84,8 @@ export type WorktreeFolderEntry = {
     gitState: WorktreeGitState;
     eligibleForRemoval: boolean;
     protectedReason?: string;
+    /** For a linked worker: when its worktree goes by itself, why it stays, or who can release it. */
+    release?: string;
     gitRegistered?: boolean;
     gitLocked?: boolean;
 };
@@ -2122,6 +2124,7 @@ async function inspectOwnedSessionFolder(params: {
 
     const gitState: WorktreeGitState = gitLocked ? "locked" : detached ? "detached" : status.state;
 
+    const release = await app.sessionCleanup.autoWorktreeCleanup.releaseStatus(id, meta, signal);
     let protectedReason: string | undefined;
 
     if (deletedByCanonical.has(fullPath)) {
@@ -2184,6 +2187,7 @@ async function inspectOwnedSessionFolder(params: {
         bytes: sized.bytes,
         ...(sized.truncated ? { bytesTruncated: true } : {}),
         gitState,
+        ...(release === undefined ? {} : { release }),
         eligibleForRemoval: protectedReason === undefined,
         ...(protectedReason === undefined ? {} : { protectedReason }),
         gitRegistered: gitReg !== undefined,

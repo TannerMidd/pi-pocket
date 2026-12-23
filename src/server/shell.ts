@@ -312,7 +312,6 @@ export class Shell {
         app.requireSee(user, id);
         await app.requireDriver(id, user);
         app.requireWorktreeNotReleased(id);
-        app.sessionCleanup.autoWorktreeCleanup.cancelCompletionRelease(id);
         await app.conversation(id);
         const command = typeof request.command === "string" ? request.command.trim() : "";
 
@@ -362,7 +361,8 @@ export class Shell {
                     ? `${user.id}:${request.requestId.slice(0, 64)}`
                     : undefined;
             const taskId = await app.harness.commit(async (tx) => {
-                await app.requireWorktreeNotReleasedInTx(tx, id);
+                // A command is no new work for the worker: a release waits for its end (`#inUse`).
+                await app.requireWorktreeNotReleasedInTx(tx, id, { keepRelease: true });
                 const requests = await tx.doc(ShellRequestsDoc, id);
                 const known = key === undefined ? undefined : requests.items[key];
 

@@ -14795,6 +14795,11 @@ textarea.notes {
     flex: 1 1 15rem;
 }
 
+/* In the pane, not above the message box. */
+.old-worktrees-bar {
+    margin: 8px 12px;
+}
+
 /* The plan bar's words keep a readable width too: its buttons go under them when they would squeeze them. */
 .plan-bar > .grow {
     flex: 1 1 18rem;

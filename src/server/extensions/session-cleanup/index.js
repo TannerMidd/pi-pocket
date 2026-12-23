@@ -545,7 +545,8 @@ export default function setup(pocket) {
         return html`<${RemoveConfirm} plans=${state.plans} close=${close} />`;
     }
 
-    function WorktreeInventorySection({ onRemoved, close }) {
+    function WorktreeInventorySection({ onRemoved, close, scanNow }) {
+        const section = useRef(null);
         const [scanning, setScanning] = useState(false);
         const [removingId, setRemovingId] = useState(null);
         const [inventory, setInventory] = useState(null);
@@ -565,6 +566,12 @@ export default function setup(pocket) {
 
             setScanning(false);
         };
+
+        useEffect(() => {
+            if (scanNow) {
+                void scan().then(() => section.current?.scrollIntoView({ block: "start" }));
+            }
+        }, []);
 
         const removeEligible = async (ids, label) => {
             if (ids.length === 0) {
@@ -638,6 +645,7 @@ export default function setup(pocket) {
         const busy = scanning || removingId !== null;
 
         return html`<section
+            ref=${section}
             class="cleanup-part cleanup-inventory"
             data-section="worktree-inventory"
         >
@@ -835,6 +843,12 @@ export default function setup(pocket) {
                                                         "Protected — manual review required.")
                                               }
                                           </div>
+                                          ${
+                                              item.release &&
+                                              html`<div class="cleanup-inv-release muted small">
+                                                  ${item.release}
+                                              </div>`
+                                          }
                                           ${
                                               (item.eligibleForRemoval ||
                                                   (isSession &&
@@ -1210,7 +1224,7 @@ export default function setup(pocket) {
         </section>`;
     }
 
-    function CleanupSheet({ close }) {
+    function CleanupSheet({ close, scanNow }) {
         const [days, setDays] = useState(30);
         const [confirming, setConfirming] = useState(false);
         const [round, setRound] = useState(0);
@@ -1390,7 +1404,11 @@ export default function setup(pocket) {
                         </button>
                     </section>`
             }
-            <${WorktreeInventorySection} onRemoved=${() => setRound(round + 1)} close=${close} />
+            <${WorktreeInventorySection}
+                onRemoved=${() => setRound(round + 1)}
+                close=${close}
+                scanNow=${scanNow}
+            />
             <${AutoWorktreeCleanupSection} initialStatus=${state.autoCleanup} />
             ${
                 storage !== undefined &&

@@ -41,6 +41,7 @@ import { Splash } from "./home.js";
 import { Launcher, launchSession } from "./launcher.js";
 import { walkthroughShown } from "./onboarding.js";
 import { Walkthrough } from "./onboarding-screen.js";
+import { OldWorktreesBar } from "./old-worktrees.js";
 import "./embedder.js";
 import "./window-controls.js";
 import { registerWorker, syncPushSubscription, updateBadge } from "./notify.js";
@@ -929,6 +930,7 @@ function App() {
                             ? html`${prefs().sessionTabs && html`<${SessionTabs} />`}
                     <${Topbar} jumpSlot=${jumpSlot} />
                     <${Notices} />
+                    <${OldWorktreesBar} />
                     <${LinkedSessions} />
                     ${
                         peeking &&
@@ -962,7 +964,7 @@ function App() {
                                     <${SessionList} />
                                 </div>`
             }
-            ${(!inConversation || placed) && html`<${Notices} />`}
+            ${(!inConversation || placed) && html`<${Notices} /><${OldWorktreesBar} />`}
         </div>
         ${
             inConversation &&

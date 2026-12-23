@@ -100,6 +100,7 @@ import {
     ThingsDoc,
     type ThingRecord,
     TurnsDoc,
+    type WorktreeReleaseRecord,
 } from "./docs.ts";
 import { describe, HttpError } from "./errors.ts";
 import { ExtensionCommands } from "./extension-commands.ts";
@@ -488,6 +489,10 @@ export interface OpenOptions {
     /** Where Pi Pocket's own code is, for its updates; tests give a checkout of their own. */
     appRoot?: string;
 }
+
+/** Why a session whose worktree went takes no work, and where its work is. */
+const releasedMessage = ({ branch, saved = [] }: WorktreeReleaseRecord) =>
+    `This session's folder is gone: this worker's worktree was released after completion (branch ${branch} stays in the repository${saved.length === 0 ? "" : `, and uncommitted work is saved as ${saved.join(" and ")}`}). Start a new session or worker to continue.`;
 
 export class PocketApp {
     readonly config: ConfigStore;
@@ -4592,6 +4597,9 @@ export class PocketApp {
                           branch: meta.worktreeReleased.branch,
                           at: meta.worktreeReleased.at,
                           state: meta.worktreeReleased.state,
+                          ...(meta.worktreeReleased.saved === undefined
+                              ? {}
+                              : { saved: [...meta.worktreeReleased.saved] }),
                       },
                   }),
             // Whether a fork could get a worktree of its own.
@@ -5073,7 +5081,7 @@ export class PocketApp {
             return undefined;
         }
 
-        return `This worker's worktree was released after completion (branch ${released.branch} stays in the repository). Start a new session or worker to continue.`;
+        return releasedMessage(released);
     }
 
     requireWorktreeNotReleased(id: ConversationId): void {
@@ -5085,20 +5093,21 @@ export class PocketApp {
     }
 
     /** Transaction-scoped fail-closed guard against races between execution admission and completion release. */
-    async requireWorktreeNotReleasedInTx(tx: Tx, id: ConversationId): Promise<void> {
+    async requireWorktreeNotReleasedInTx(
+        tx: Tx,
+        id: ConversationId,
+        options: { keepRelease?: boolean } = {},
+    ): Promise<void> {
         const root = this.rootOf(id);
         const meta = (await tx.doc(SessionsDoc)).items[String(root)];
         const released = meta?.worktreeReleased;
 
         if (released !== undefined) {
-            throw new HttpError(
-                409,
-                `This worker's worktree was released after completion (branch ${released.branch} stays in the repository). Start a new session or worker to continue.`,
-            );
+            throw new HttpError(409, releasedMessage(released));
         }
 
         // Admitting any new execution durably revokes any pending completion-release handoff.
-        if (meta?.worktreeReleaseHandoff !== undefined) {
+        if (meta?.worktreeReleaseHandoff !== undefined && options.keepRelease !== true) {
             delete meta.worktreeReleaseHandoff;
         }
     }

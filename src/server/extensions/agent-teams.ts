@@ -76,6 +76,10 @@ const STRICT = {
 export type AgentTeams = { strictDelegation(id: number): boolean; leadOnlyCards(): boolean };
 
 /** How a session that can start linked sessions hands work to them. */
+/** What an accept or an archive does with the worker's worktree. */
+const goes = (hours = 0) =>
+    `Its worktree folder goes after ${hours === 1 ? "1 hour" : `${String(hours)} hours`}, or once nothing uses it. The branch and transcript stay, uncommitted work is saved first, and new work for it cancels this.`;
+
 const GUIDE = `When you hand work off, use team start by default. Use a subagent only for a review, a second opinion, or a small single task. If unsure, start a linked session. Parallel same-file edits need worktree: true (merge after) or turns. No shared history: brief it fully (goal, paths, what is known, limits, the checks to run). End your turn. Reports wake you; do not poll. Before treating silence as a stall or duplicating the work, check team list once; "working" proves neither progress nor failure. Ask the worker for the missing fact only if you still need it. After worktree tasks, use team accept (keeps it visible; releases its clean worktree after inactivity); once released, team read history=true pages history for a successor.`;
 
 /** Shown with an answer that ended at the output limit, so it is not read as complete. */
@@ -1085,7 +1089,7 @@ export default function createAgentTeams(host: PocketHost, web?: ExtensionWeb) {
         description:
             "Linked sessions (default for delegated work). start: title+message; list: addresses; " +
             "send: message (answers auto-return); read: answer or released history (history:true); " +
-            "accept: finish worktree worker; stop: end run/jobs; archive: hide/restore; step: status.",
+            "accept: finish worktree worker; stop: end run/jobs; archive: finish+hide/restore; step: status.",
         parameters: obj(
             {
                 action: union([
@@ -1211,12 +1215,15 @@ export default function createAgentTeams(host: PocketHost, web?: ExtensionWeb) {
                                   ? []
                                   : [
                                         each.worktree.state === "released"
-                                            ? `worktree released (${text.quoted(each.worktree.branch)}) · read-only${each.worktree.history === true ? " · history: team read history=true" : ""}`
+                                            ? `worktree released (${text.quoted(each.worktree.branch)}) · read-only${each.worktree.history === true ? " · history: team read history=true" : ""}${each.worktree.saved === undefined ? "" : ` · uncommitted work saved: ${each.worktree.saved.join(", ")}`}`
                                             : each.worktree.state === "releasing"
                                               ? `worktree releasing (${text.quoted(each.worktree.branch)}) · read-only`
-                                              : each.worktree.state === "accepted"
-                                                ? `worktree accepted (${text.quoted(each.worktree.branch)})`
-                                                : `worktree ${text.quoted(each.worktree.branch)}`,
+                                              : `worktree${each.worktree.state === "accepted" ? " accepted" : ""} ${each.worktree.state === "accepted" ? `(${text.quoted(each.worktree.branch)})` : text.quoted(each.worktree.branch)}`,
+                                        ...(each.worktree.stays === undefined
+                                            ? []
+                                            : [
+                                                  `worktree stays for now: ${text.quoted(each.worktree.stays, 300)}`,
+                                              ]),
                                     ]),
                               ...(each.archived ? ["archived"] : []),
                               text.quoted(each.cwd ?? ""),
@@ -1397,16 +1404,10 @@ export default function createAgentTeams(host: PocketHost, web?: ExtensionWeb) {
                 }
 
                 const result = await linked.accept(api.conversationId, { to: args.to }, key);
-                const delayLabel =
-                    result.delayHours === undefined
-                        ? "inactivity"
-                        : result.delayHours === 1
-                          ? "1 hour of inactivity"
-                          : `${String(result.delayHours)} hours of inactivity`;
 
                 return reply(
                     result.scheduled
-                        ? `Accepted ${args.to}. Kept visible (not archived); its clean worktree will be released after ${delayLabel}. Follow-up activity cancels release.`
+                        ? `Accepted ${args.to}; it stays in the list. ${goes(result.delayHours)}`
                         : `Worktree cleanup for finished workers is off in settings; ${args.to} stays visible with its worktree.`,
                     {
                         accepted: result.accepted,
@@ -1463,15 +1464,15 @@ export default function createAgentTeams(host: PocketHost, web?: ExtensionWeb) {
                     throw new Error("archive needs an address, from list or from a message.");
                 }
 
-                const { archived, repeating } = await linked.archive(
+                const { archived, repeating, delayHours } = await linked.archive(
                     api.conversationId,
                     { to: args.to, archived: args.archived },
                     key,
                 );
 
                 return reply(
-                    `${archived ? "Archived" : "Restored"} ${args.to}.${repeating > 0 ? ` ${plural(repeating, "repeating schedule keeps running there", "repeating schedules keep running there")}.` : ""}`,
-                    { archived, repeating },
+                    `${archived ? "Archived" : "Restored"} ${args.to}.${repeating > 0 ? ` ${plural(repeating, "repeating schedule keeps running there", "repeating schedules keep running there")}.` : ""}${delayHours === undefined ? "" : ` ${goes(delayHours)}`}`,
+                    { archived, repeating, ...(delayHours === undefined ? {} : { delayHours }) },
                 );
             }
 

@@ -277,11 +277,10 @@
                         Owners can check disk use and remove eligible worktrees by hand. Automatic
                         cleanup of idle archived sessions is off by default; it removes only clean
                         worktrees from their own archived sessions after a chosen wait, keeping
-                        sessions and branches. Separately, finished-worker cleanup is on by default
-                        for newly created linked workers: after explicit lead acceptance or manual
-                        archive, a clean worktree is released after 2 hours of inactivity unless the
-                        owner changes the delay. Completion, agent archive, or idleness alone do not
-                        start release. The branch and read-only history stay.
+                        sessions and branches. Separately, finished-worker cleanup is on by default:
+                        2 hours after a lead accepts or archives a linked worker, its worktree goes,
+                        or as soon as nothing uses it. Uncommitted work is saved in Git first. The
+                        owner can change the delay. The branch and read-only history stay.
                     </p>
                     <h3 id="antigravity">Follow Antigravity runs</h3>
                     <p>

@@ -178,8 +178,8 @@ interface PocketConfig {
     /** Whether Pocket may create new managed git worktrees. Absent (default): true. */
     worktreesEnabled?: boolean;
     /**
-     * Whether new owner-controlled linked workers' own isolated worktrees are released automatically after explicit
-     * lead acceptance (`team accept`) or manual archive. Separate from `worktreeAutoCleanup`. Absent (default): true.
+     * Whether linked workers' own worktrees go by themselves after their lead accepts or archives them, or the owner
+     * archives them. Separate from `worktreeAutoCleanup`. Absent (default): true.
      */
     worktreeCleanupOnComplete?: boolean;
     /**
