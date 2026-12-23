@@ -466,7 +466,9 @@ test("two devices, Undo, the folder picker, Home, and New in a filtered list kee
     );
     await show(`dir:${docs}`);
     await title("docs");
-    await click(".sidebar button", "work");
+    await click('.sidebar button[aria-label^="Filter by tag"]');
+    await click(".tags-choice input");
+    await click(".tags-sheet .button.primary", "Done");
     const before = app.sessions().map((each) => each.id);
 
     await click(".sidebar .new-button");
