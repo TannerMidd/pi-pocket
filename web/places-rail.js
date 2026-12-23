@@ -3,8 +3,8 @@ import { schedulesAvailable } from "./commands.js";
 import { useChanges } from "./diff.js";
 import { extensionRailItems } from "./extension-ui.js";
 import {
+    allArtifactsAvailable,
     backgroundAvailable,
-    featureOn,
     subagentsAvailable,
     widgetsAvailable,
 } from "./features.js";
@@ -156,7 +156,7 @@ function ToolGroups({ changes = null }) {
         group("Across sessions", [
             widgetsAvailable() &&
                 pinnable("core:widgets", "Widgets", sheetRow("Widgets", "widget", "widgets")),
-            featureOn("artifacts") &&
+            allArtifactsAvailable() &&
                 pinnable(
                     "core:all-artifacts",
                     "All artifacts",

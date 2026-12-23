@@ -71,7 +71,7 @@ import { takeShare } from "./share.js";
 import { QuoteReplyButton } from "./quote-reply.js";
 import { PinnedRailShortcuts } from "./rail-pins.js";
 import { isRailNavigation, sheetScrimState, Sheets, SidebarNavigation } from "./sheets.js";
-import { artifactsAvailable, featureOn, subagentsAvailable } from "./features.js";
+import { artifactsAvailable, subagentsAvailable } from "./features.js";
 import { defineItem, slotItems } from "./slots.js";
 import { branchAvailable, headLabel } from "./sheets/branch.js";
 import { nameOf } from "./sheets/paths.js";
@@ -156,7 +156,8 @@ function ChangesButton() {
 defineItem("topbar", {
     id: "core:subagents",
     label: "Subagents working",
-    available: subagentsAvailable,
+    // The list leaves out PiP and quiet archived sessions, and the open session can be one.
+    available: () => subagentsAvailable() || (store.state.view.subagents?.length ?? 0) > 0,
     order: 100,
     render() {
         const subagents = store.state.view.subagents ?? [];
@@ -203,7 +204,7 @@ defineItem("topbar", {
 defineItem("topbar", {
     id: "core:browser",
     label: "Browser",
-    available: () => featureOn("browser"),
+    available: browserAvailable,
     order: 500,
     render: () => html`<${BrowserButton} />`,
 });
@@ -215,9 +216,7 @@ defineItem("topbar", {
     render() {
         const artifacts = store.state.view.artifacts?.length ?? 0;
 
-        return (
-            artifactsAvailable() &&
-            html`<button
+        return html`<button
             class=${`icon-button badge-host ${artifacts > 0 ? "quiet-phone" : "quiet"}`}
             aria-label="Artifacts"
             title="Artifacts"
@@ -225,8 +224,7 @@ defineItem("topbar", {
         >
             <${Icon} name="artifact" />
             ${artifacts > 0 && html`<span class="badge">${artifacts}</span>`}
-        </button>`
-        );
+        </button>`;
     },
 });
 defineItem("topbar", {

@@ -13,11 +13,12 @@ import {
 } from "./commands.js";
 import { extensionLauncherItems, sessionWords } from "./extension-ui.js";
 import {
+    allArtifactsAvailable,
     artifactsAvailable,
     backgroundAvailable,
-    featureOn,
     subagentsAvailable,
     widgetsAvailable,
+    workersAvailable,
 } from "./features.js";
 import { filesAvailable, toggleFiles } from "./files-panel.js";
 import { useDragToClose } from "./gestures.js";
@@ -281,7 +282,7 @@ function actionItems() {
             icon: "widget",
             run: () => openSheet({ type: "widgets" }),
         },
-        featureOn("artifacts") && {
+        allArtifactsAvailable() && {
             label: "All artifacts",
             detail: "across sessions",
             icon: "artifact",
@@ -579,7 +580,7 @@ function actionItems() {
             detail:
                 server?.worktreesEnabled === false
                     ? "new worktrees off"
-                    : !featureOn("agent-teams")
+                    : !workersAvailable()
                       ? "new worktrees on"
                       : server?.worktreeCleanupOnComplete === false
                         ? "new worktrees on · worker cleanup off"

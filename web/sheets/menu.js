@@ -8,7 +8,7 @@ import { schedulesAvailable, triggersOn, watchAvailable, watchPr } from "../comm
 import { extensionMenuItems, safeMode } from "../extension-ui.js";
 import { hostMenu } from "../embedder.js";
 import { useChanges } from "../diff.js";
-import { artifactsAvailable, featureOn, widgetsAvailable } from "../features.js";
+import { artifactsAvailable, widgetsAvailable, workersAvailable } from "../features.js";
 import { filesAvailable, setFilesOpen } from "../files-panel.js";
 import { peeksOn, togglePeeks } from "../peeks.js";
 import { modelRefreshAvailable, refreshModels } from "../model-refresh.js";
@@ -136,40 +136,36 @@ const PLACES = [
         place() {
             const { browser, browserOpen } = store.state;
 
-            return (
-                browserAvailable() && {
-                    icon: "globe",
-                    on: browserOpen,
-                    dot: browser?.open && browser.url !== "" && browser.url !== "about:blank",
-                    run: () => {
-                        setBrowserOpen(true);
-                        closeSheet();
-                    },
-                }
-            );
+            return {
+                icon: "globe",
+                on: browserOpen,
+                dot: browser?.open && browser.url !== "" && browser.url !== "about:blank",
+                run: () => {
+                    setBrowserOpen(true);
+                    closeSheet();
+                },
+            };
         },
     },
     {
         id: "core:artifacts",
         label: "Artifacts",
         available: artifactsAvailable,
-        place: () =>
-            artifactsAvailable() && {
-                icon: "artifact",
-                count: store.state.view.artifacts.length,
-                run: () => openSheet({ type: "artifacts" }),
-            },
+        place: () => ({
+            icon: "artifact",
+            count: store.state.view.artifacts.length,
+            run: () => openSheet({ type: "artifacts" }),
+        }),
     },
     {
         id: "core:widgets",
         label: "Widgets",
         available: widgetsAvailable,
-        place: () =>
-            widgetsAvailable() && {
-                icon: "widget",
-                on: Boolean(store.state.widgetPanel),
-                run: () => openSheet({ type: "widgets" }),
-            },
+        place: () => ({
+            icon: "widget",
+            on: Boolean(store.state.widgetPanel),
+            run: () => openSheet({ type: "widgets" }),
+        }),
     },
     {
         id: "core:chat",
@@ -210,16 +206,15 @@ const PLACES = [
         id: "core:pip",
         label: "PiP",
         available: pipAvailable,
-        place: () =>
-            pipAvailable() && {
-                icon: "pip",
-                dot: pipUnread(),
-                dotLabel: "something new",
-                run: () => {
-                    openPip();
-                    closeSheet();
-                },
+        place: () => ({
+            icon: "pip",
+            dot: pipUnread(),
+            dotLabel: "something new",
+            run: () => {
+                openPip();
+                closeSheet();
             },
+        }),
     },
     {
         id: "core:peeks",
@@ -561,7 +556,7 @@ function worktreesHint(server) {
         return "off";
     }
 
-    if (!featureOn("agent-teams")) {
+    if (!workersAvailable()) {
         return "on";
     }
 
