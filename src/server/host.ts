@@ -78,6 +78,10 @@ export interface LinkedSession {
     worktree?: {
         branch: string;
         state: "active" | "accepted" | "releasing" | "released";
+        /** Why a released (`accepted`) worktree is still there after its time. */
+        stays?: string;
+        /** Refs of uncommitted work that was saved before the worktree went. */
+        saved?: string[];
         /** Present only for an authorized direct lead when a released lead-accepted worker's history can be paged. */
         history?: true;
     };
@@ -194,16 +198,16 @@ export interface LinkedSessionsApi {
     /**
      * Archive the linked session at address `to`, or bring it back when `archived` is false. Returns whether it is
      * archived now, and how many of its repeating schedules keep running. Since 0.33.0, only the session that started it
-     * may.
+     * may. Since 0.37.0 an archive also releases a worker's worktree, as `accept` does, after `delayHours`.
      */
     archive(
         source: ConversationId,
         request: { to: string; archived?: boolean },
         key: string,
-    ): Promise<{ archived: boolean; repeating: number }>;
+    ): Promise<{ archived: boolean; repeating: number; delayHours?: number }>;
     /**
-     * Explicitly accept an eligible direct worktree worker's result without archiving or hiding it, scheduling
-     * clean worktree release after the owner's configured inactivity delay. Follow-up activity cancels release.
+     * Explicitly accept an eligible direct worktree worker's result without archiving or hiding it, and remove its
+     * worktree after the owner's delay, or once nothing uses it. New work cancels the release.
      * Since 0.36.0.
      */
     accept?(
@@ -939,6 +943,8 @@ export interface PocketHost {
         | "autoWorktreeCleanupStatus"
         | "setAutoWorktreeCleanup"
         | "previewAutoWorktreeCleanup"
+        | "oldReleasesNotice"
+        | "closeOldReleasesNotice"
     >;
     /** A bounded status view for this session and its visible immediate workers. */
     jobSupervision(source: ConversationId, after?: string): Promise<JobSupervision>;

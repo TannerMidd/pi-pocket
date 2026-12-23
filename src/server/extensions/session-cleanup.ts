@@ -84,6 +84,19 @@ export default function createSessionCleanup(host: PocketHost, web?: ExtensionWe
         };
     });
 
+    // The app's bar about the old worktrees that an update released (`web/old-worktrees.js`).
+    web.route("GET", "old-worktrees", async (request) => ({
+        notice:
+            typeof cleanup.oldReleasesNotice === "function"
+                ? await cleanup.oldReleasesNotice(request.user.id)
+                : undefined,
+    }));
+    web.route("POST", "old-worktrees-closed", async (request) => {
+        cleanup.closeOldReleasesNotice?.(request.user.id);
+
+        return {};
+    });
+
     web.route("GET", "auto-cleanup", async (request) => {
         if (typeof cleanup.autoWorktreeCleanupStatus !== "function") {
             throw web.error(501, "Restart the server to configure automatic worktree cleanup.");

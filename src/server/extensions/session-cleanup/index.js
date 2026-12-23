@@ -43,6 +43,26 @@ const stays = (count) =>
         ? "Its files and artifact versions are deleted right away; its durable transcript rows stay in pocket.sqlite until you schedule a purge and restart the server to erase them and reclaim space (rows needed by a live fork stay until that fork is removed too). This cannot be undone."
         : "Their files and artifact versions are deleted right away; their durable transcript rows stay in pocket.sqlite until you schedule a purge and restart the server to erase them and reclaim space (rows needed by live forks stay until those forks are removed too). This cannot be undone.";
 
+/** The one state and sentence of a released worktree; undefined for any other. */
+function releaseOf(release) {
+    if (typeof release?.stays === "string") {
+        return { state: "Stays", text: `Stays: ${release.stays}` };
+    }
+
+    if (typeof release?.goesAt !== "number") {
+        return undefined;
+    }
+
+    const at = new Date(release.goesAt);
+    const time = at.toLocaleString([], {
+        ...(at.toDateString() === new Date().toDateString() ? {} : { weekday: "long" }),
+        hour: "2-digit",
+        minute: "2-digit",
+    });
+
+    return { state: "Goes", text: at.getTime() <= Date.now() ? "Goes now." : `Goes at ${time}.` };
+}
+
 function bytes(count) {
     if (count < 1024) {
         return `${count} B`;
@@ -545,7 +565,8 @@ export default function setup(pocket) {
         return html`<${RemoveConfirm} plans=${state.plans} close=${close} />`;
     }
 
-    function WorktreeInventorySection({ onRemoved, close }) {
+    function WorktreeInventorySection({ onRemoved, close, scanNow }) {
+        const section = useRef(null);
         const [scanning, setScanning] = useState(false);
         const [removingId, setRemovingId] = useState(null);
         const [inventory, setInventory] = useState(null);
@@ -565,6 +586,12 @@ export default function setup(pocket) {
 
             setScanning(false);
         };
+
+        useEffect(() => {
+            if (scanNow) {
+                void scan().then(() => section.current?.scrollIntoView({ block: "start" }));
+            }
+        }, []);
 
         const removeEligible = async (ids, label) => {
             if (ids.length === 0) {
@@ -600,6 +627,10 @@ export default function setup(pocket) {
             inventory?.folders.filter(
                 (item) => item.eligibleForRemoval && item.ownership?.status === "session",
             ) ?? [];
+        // Those that say Goes or Stays, and not Protected.
+        const releasedCount =
+            inventory?.folders.filter((item) => !item.eligibleForRemoval && releaseOf(item.release))
+                .length ?? 0;
         const limitNotes = [];
 
         if (inventory?.limits) {
@@ -638,6 +669,7 @@ export default function setup(pocket) {
         const busy = scanning || removingId !== null;
 
         return html`<section
+            ref=${section}
             class="cleanup-part cleanup-inventory"
             data-section="worktree-inventory"
         >
@@ -664,7 +696,8 @@ export default function setup(pocket) {
                         ${` (${formatSize(inventory.summary.totalDiskBytes, inventory.summary.totalDiskBytesTruncated)} on disk) · `}
                         <strong>${`${inventory.summary.eligibleCount} eligible`}</strong>
                         ${inventory.summary.eligibleCount > 0 ? ` (${formatSize(inventory.summary.eligibleBytes, inventory.summary.eligibleBytesTruncated)})` : ""}
-                        ${` · ${inventory.summary.protectedCount} protected`}
+                        ${` · ${inventory.summary.protectedCount - releasedCount} protected`}
+                        ${releasedCount > 0 ? ` · ${releasedCount} released` : ""}
                         ${
                             inventory.summary.orphanCount + inventory.summary.ambiguousCount > 0
                                 ? ` · ${inventory.summary.orphanCount + inventory.summary.ambiguousCount} unowned/ambiguous`
@@ -787,6 +820,9 @@ export default function setup(pocket) {
                                                 ? "folder"
                                                 : "";
 
+                                      // Of a worktree that goes by itself, or would: one state, and one sentence.
+                                      const release = releaseOf(item.release);
+
                                       return html`<li
                                           key=${`${item.kind}:${item.path}`}
                                           class=${`cleanup-inv-item${item.eligibleForRemoval ? " eligible" : ""}`}
@@ -799,13 +835,15 @@ export default function setup(pocket) {
                                               </span>
                                               <span class="cleanup-pill">
                                                   ${
-                                                      item.eligibleForRemoval
-                                                          ? "Eligible"
-                                                          : item.kind === "orphan"
-                                                            ? "Unowned"
-                                                            : item.kind === "ambiguous"
-                                                              ? "Ambiguous"
-                                                              : "Protected"
+                                                      release
+                                                          ? release.state
+                                                          : item.eligibleForRemoval
+                                                            ? "Eligible"
+                                                            : item.kind === "orphan"
+                                                              ? "Unowned"
+                                                              : item.kind === "ambiguous"
+                                                                ? "Ambiguous"
+                                                                : "Protected"
                                                   }
                                               </span>
                                           </div>
@@ -827,14 +865,30 @@ export default function setup(pocket) {
                                                   ${item.branch}
                                               </div>`
                                           }
-                                          <div class="cleanup-inv-reason muted small">
-                                              ${
-                                                  item.eligibleForRemoval
-                                                      ? "Eligible for safe worktree removal (keeps session, history, and branch)."
-                                                      : (item.protectedReason ??
-                                                        "Protected — manual review required.")
-                                              }
-                                          </div>
+                                          ${
+                                              release
+                                                  ? html`<div
+                                                        class="cleanup-inv-release muted small"
+                                                    >
+                                                        ${release.text}
+                                                    </div>`
+                                                  : html`<div
+                                                        class="cleanup-inv-reason muted small"
+                                                    >
+                                                        ${
+                                                            item.eligibleForRemoval
+                                                                ? "Eligible for safe worktree removal (keeps session, history, and branch)."
+                                                                : (item.protectedReason ??
+                                                                  "Protected — manual review required.")
+                                                        }
+                                                    </div>`
+                                          }
+                                          ${
+                                              item.release?.notReleased &&
+                                              html`<div class="cleanup-inv-release muted small">
+                                                  ${`Not released: ${item.release.notReleased}`}
+                                              </div>`
+                                          }
                                           ${
                                               (item.eligibleForRemoval ||
                                                   (isSession &&
@@ -1210,7 +1264,7 @@ export default function setup(pocket) {
         </section>`;
     }
 
-    function CleanupSheet({ close }) {
+    function CleanupSheet({ close, scanNow }) {
         const [days, setDays] = useState(30);
         const [confirming, setConfirming] = useState(false);
         const [round, setRound] = useState(0);
@@ -1390,7 +1444,11 @@ export default function setup(pocket) {
                         </button>
                     </section>`
             }
-            <${WorktreeInventorySection} onRemoved=${() => setRound(round + 1)} close=${close} />
+            <${WorktreeInventorySection}
+                onRemoved=${() => setRound(round + 1)}
+                close=${close}
+                scanNow=${scanNow}
+            />
             <${AutoWorktreeCleanupSection} initialStatus=${state.autoCleanup} />
             ${
                 storage !== undefined &&

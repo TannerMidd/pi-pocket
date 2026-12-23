@@ -729,12 +729,12 @@ archive(
     source: ConversationId,
     request: { to: string; archived?: boolean },
     key: string,
-): Promise<{ archived: boolean; repeating: number }>;
+): Promise<{ archived: boolean; repeating: number; delayHours?: number }>;
 ```
 
 Since 0.28.0 · Experimental
 
-Archives the linked session at the address `to`. With `archived: false`, it brings the session back. Without `archived`, it archives. `archived` in the result says whether the session is archived now. `repeating` is how many of its repeating schedules keep running: an archive does not stop them. It needs the same access as `send`, and since 0.33.0 only the session that started it may. An older Pi Pocket has no `archive`.
+Archives the linked session at the address `to`. With `archived: false`, it brings the session back. Without `archived`, it archives. `archived` in the result says whether the session is archived now. `repeating` is how many of its repeating schedules keep running: an archive does not stop them. It needs the same access as `send`, and since 0.33.0 only the session that started it may. Since 0.37.0 it also releases the worktree of a worker, as `accept` does; `delayHours` then says after how many hours it goes. An older Pi Pocket has no `archive`.
 
 #### `linkedSessions.accept`
 
@@ -748,7 +748,7 @@ accept?(
 
 Since 0.36.0 · Experimental
 
-Explicitly accepts an eligible direct worktree worker's result without archiving or hiding it, scheduling clean worktree release after the owner's configured inactivity delay (`delayHours`, default 2). Only the session that started it may call it, and it requires the owner's authority plus the same access as `archive`. Returns `{ accepted: false, scheduled: false }` when the owner disabled finished-worker worktree cleanup. Follow-up activity cancels the pending release and requires a new acceptance. An older Pi Pocket has no `accept`: check for it.
+Explicitly accepts an eligible direct worktree worker's result without archiving or hiding it, and removes its worktree after the owner's delay (`delayHours`, default 2), or once nothing uses it. Uncommitted work is saved under `refs/pocket/saved/` first ([Release of a worktree](../linked-sessions.md#release-of-a-worktree)). Only the session that started it may call it, and it requires the owner's authority plus the same access as `archive`. Returns `{ accepted: false, scheduled: false }` when the owner disabled finished-worker worktree cleanup. New work for the worker cancels the release. An older Pi Pocket has no `accept`: check for it.
 
 #### `linkedSessions.reports`
 
@@ -799,7 +799,7 @@ A linked session, as `list` gives it.
 - `address`: the address that the asking session uses for it. It is never the session's id.
 - `title`, `cwd` (its folder), `busy` (Pi works in it now), `archived`, `failed`, and `worktree`: these are there only when all the people who see the asking session see this session too.
 - `failed` (since 0.28.0): why its last run gave up, the same short line the session list shows. It is there only while that failure stands. A later run clears it, and a run that was stopped leaves none.
-- `worktree` (since 0.36.0): the worker's Pocket branch and worktree lifecycle state (`active`, `accepted`, `releasing`, or `released`), when it has or had a Pocket worktree. `history` is `true` only for an authorized direct lead of a genuinely released, previously lead-accepted worker whose bounded history can be paged.
+- `worktree` (since 0.36.0): the worker's Pocket branch and worktree lifecycle state (`active`, `accepted`, `releasing`, or `released`), when it has or had a Pocket worktree. `history` is `true` only for an authorized direct lead of a genuinely released, previously lead-accepted worker whose bounded history can be paged. Since 0.37.0, `accepted` also means archived by the lead, `stays` says why such a worktree is still there after its time, and `saved` names the refs of uncommitted work that was saved before the worktree went.
 
 ## Types for events
 

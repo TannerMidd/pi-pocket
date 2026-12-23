@@ -138,6 +138,46 @@ after(async () => {
     cleanUp();
 });
 
+test("a released worktree shows one state and one sentence", real, async () => {
+    const goes = await createWorktreeSession("UI goes");
+    const kept = await createWorktreeSession("UI stays");
+    const cleanup = app.sessionCleanup.autoWorktreeCleanup;
+    const releaseStatus = cleanup.releaseStatus.bind(cleanup);
+
+    cleanup.releaseStatus = async (id, ...rest) =>
+        id === Number(goes)
+            ? { goesAt: Date.now() + 60_000 }
+            : id === Number(kept)
+              ? { stays: 'The session "Other work" uses it.' }
+              : releaseStatus(id, ...rest);
+
+    try {
+        await openCleanupSheet();
+        await click('[data-action="scan-worktree-inventory"]');
+        await waitForSelector(".cleanup-inv-release", "released worktrees listed");
+        const shown = async (id: ConversationId) =>
+            inPage<string[]>(`
+                const item = [...document.querySelectorAll(".cleanup-inv-item")]
+                    .find((each) => each.textContent.includes(${JSON.stringify(app.sessionMeta(id)!.worktree!.branch)}));
+
+                return JSON.stringify(
+                    [...item.querySelectorAll(".cleanup-pill, .cleanup-inv-reason, .cleanup-inv-release")]
+                        .map((each) => each.textContent.trim()),
+                );
+            `);
+        const [state, sentence, ...more] = await shown(goes);
+
+        assert.equal(state, "Goes");
+        assert.match(sentence!, /^Goes at .*\d+:\d\d.*\.$/);
+        assert.deepEqual(more, []);
+        assert.deepEqual(await shown(kept), ["Stays", 'Stays: The session "Other work" uses it.']);
+    } finally {
+        cleanup.releaseStatus = releaseStatus;
+        await page.navigate(base);
+        await waitForSelector(".layout", "app shell loaded");
+    }
+});
+
 test(
     "worktree inventory and opt-in auto-cleanup UI work cleanly across desktop, phone, and short landscape",
     real,

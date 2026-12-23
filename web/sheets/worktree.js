@@ -118,7 +118,7 @@ function OwnerWorktreeSettings({ grouped }) {
                     <div class="setting-text">
                         <span>Clean up finished workers' worktrees</span>
                         <span>
-                            Only clean worktrees of new workers are released after lead acceptance or manual archive. Branches and chats stay.
+                            A worker's worktree goes after its lead accepts or archives it. Branches and chats stay, and uncommitted work is saved in Git first.
                         </span>
                     </div>
                     <${Switch}
@@ -131,7 +131,7 @@ function OwnerWorktreeSettings({ grouped }) {
                 <div class="setting-row" data-setting="worktree-cleanup-delay">
                     <div class="setting-text">
                         <span>Release after inactivity</span>
-                        <span>New activity cancels the timer.</span>
+                        <span>A worktree in use goes when that ends. New work cancels the timer.</span>
                     </div>
                     <div class="segmented" role="group" aria-label="Release after inactivity">
                         ${CLEANUP_DELAY_CHOICES.map(
@@ -260,6 +260,12 @@ export function WorktreeSheet() {
                 <p>
                     Worktree released. Branch <span class="mono">${released.branch}</span> and this conversation stay in history.
                 </p>
+                ${
+                    released.saved?.length > 0 &&
+                    html`<p class="muted small">
+                        Uncommitted work was saved in Git as <span class="mono">${released.saved.join(", ")}</span>.
+                    </p>`
+                }
                 <p class="muted small">Start a new session or worker to continue.</p>
             </section>`
         }

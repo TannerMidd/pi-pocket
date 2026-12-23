@@ -27,8 +27,9 @@ import {
 } from "@earendil-works/pi-durable";
 import type { PocketApp } from "../app.ts";
 import { liveBackgroundTaskState } from "../background.ts";
+import { ARCHIVED_LINE, RESTORED_LINE } from "../collab.ts";
 import type { User } from "../config.ts";
-import { DeletedDoc, SessionsDoc, type WorktreeReleaseRecord } from "../docs.ts";
+import { DeletedDoc, SessionsDoc, type SessionMeta, type WorktreeReleaseRecord } from "../docs.ts";
 import { describe, HttpError, optionalText } from "../errors.ts";
 import { isPrivateManagedWorktreePath } from "../file-policy.ts";
 import type { ManagedFolderProof } from "../managed-storage.ts";
@@ -54,7 +55,9 @@ import {
     type WorktreePreviewView,
     type WorktreeRootMode,
 } from "../worktree-storage.ts";
+import type { SavedWork } from "../worktree-save.ts";
 import {
+    continueIsolatedRemoval,
     createWorktree,
     discardHalfMade,
     discardWorktree,
@@ -81,6 +84,21 @@ export type Place = { cwd: string; worktree?: Worktree; skipped: string[] };
 
 /** The status of a start that its person cancelled, with nothing left of it: the app shows no error. */
 const START_CANCELLED = 499;
+
+/** The refs of the saved work, and the folder of its env files. */
+export type SavedWorkOf = { refs: string[]; env?: string };
+
+const savedFields = (from: { saved?: string[]; savedEnv?: string } | undefined) => ({
+    ...(from?.saved === undefined ? {} : { saved: [...from.saved] }),
+    ...(from?.savedEnv === undefined ? {} : { savedEnv: from.savedEnv }),
+});
+
+const savedWorkOf = (meta: SessionMeta | undefined): SavedWorkOf => ({
+    refs: meta?.worktreeReleased?.saved ?? [],
+    ...(meta?.worktreeReleased?.savedEnv === undefined
+        ? {}
+        : { env: meta.worktreeReleased.savedEnv }),
+});
 
 export class SessionCommands {
     readonly #app: PocketApp;
@@ -572,8 +590,9 @@ export class SessionCommands {
                         ? meta.worktreeReleased.lastEntryId
                         : undefined;
 
+                const saved = savedFields(meta.worktreeReleased);
+
                 delete meta.worktree;
-                delete meta.worktreeAutoRelease;
                 delete meta.worktreeReleaseHandoff;
                 meta.worktreeReleased = {
                     branch: meta.worktreeReleased?.branch ?? worktree.branch,
@@ -582,6 +601,7 @@ export class SessionCommands {
                     state: "released",
                     ...(trigger === undefined ? {} : { trigger }),
                     ...(lastEntryId === undefined ? {} : { lastEntryId }),
+                    ...saved,
                 };
             }
         }, context);
@@ -1397,7 +1417,6 @@ export class SessionCommands {
 
             if (meta !== undefined) {
                 delete meta.worktree;
-                delete meta.worktreeAutoRelease;
                 delete meta.worktreeReleaseHandoff;
                 meta.cwd = cwd;
             }
@@ -1407,51 +1426,34 @@ export class SessionCommands {
     }
 
     /**
-     * Release a completed linked worker's verified worktree without switching `cwd` back to `worktree.source`.
+     * Remove a released linked worker's verified worktree without switching `cwd` back to `worktree.source`.
      * Records durable two-phase intent + folder identity proof BEFORE moving the worktree to a private unused sibling
-     * on the same verified volume (`git worktree move`), revalidates the isolated checkout, and removes it without
-     * `--force`. On any change, cancellation, or uncertainty, restores the exact directory and Git registration back
-     * to its original path (never overwriting a reoccupied path).
+     * on the same verified volume (`git worktree move`), saves what no branch has, and removes it with all that is left
+     * in it. On any change, cancellation, or uncertainty before the removal, restores the exact directory and Git
+     * registration back to its original path (never overwriting a reoccupied path). Gives what was saved.
      */
     async releaseCompletedWorktree(
         id: ConversationId,
         worktree: Worktree,
         options: {
             handoffToken: string;
-            policyGen: number;
-            beforeRemove: () => Promise<{
-                folder: string;
-                expectedHead: string;
-                wtAdmin: string;
-                commonDir: string;
-            }>;
-            verifyIsolated: (
-                isolatedPath: string,
-                proof: ManagedFolderProof,
-                expectedHead: string,
-            ) => Promise<{ wtAdmin: string; commonDir: string }>;
-            check: (
-                phase: "pre" | "post-mark",
-                state?: {
-                    isolatedPath: string;
-                    proof: ManagedFolderProof;
-                    wtAdmin: string;
-                    commonDir: string;
-                },
-            ) => void;
+            /** The last checks at the original place; gives the folder. */
+            beforeRemove: () => Promise<string>;
+            /** Saves what the isolated folder holds and no branch has. */
+            saveIsolated: (isolatedPath: string, proof: ManagedFolderProof) => Promise<SavedWork>;
+            /** Throws when a file changed since the save read it. */
+            unchanged: (isolatedPath: string) => Promise<void>;
+            check: (isolated?: { path: string; proof: ManagedFolderProof }) => void;
         },
-    ): Promise<void> {
+    ): Promise<SavedWorkOf> {
         const app = this.#app;
 
-        await this.whileRemoving(worktree, async () => {
+        return this.whileRemoving(worktree, async () => {
             let markedReleasing = false;
             let restored = false;
             let recordedOriginal: string | undefined;
             let recordedIsolated: string | undefined;
             let recordedProof: ManagedFolderProof | undefined;
-            let recordedHead: string | undefined;
-            let isolatedWtAdmin: string | undefined;
-            let isolatedCommonDir: string | undefined;
             const releasedAt = app.now();
 
             const finalizeReleased = () => this.#commitWorktreeReleased(id, worktree, releasedAt);
@@ -1464,6 +1466,14 @@ export class SessionCommands {
                         meta?.worktreeReleased?.state === "releasing" &&
                         meta.worktreeReleased.handoffToken === options.handoffToken
                     ) {
+                        // The next try keeps what this one saved.
+                        if (meta.worktreeReleaseHandoff?.token === options.handoffToken) {
+                            Object.assign(
+                                meta.worktreeReleaseHandoff,
+                                savedFields(meta.worktreeReleased),
+                            );
+                        }
+
                         delete meta.worktreeReleased;
                     }
                 }, context);
@@ -1472,9 +1482,9 @@ export class SessionCommands {
             try {
                 await isolateAndRemoveWorktree(worktree, {
                     prepare: async () => {
-                        const prepared = await options.beforeRemove();
+                        const folder = await options.beforeRemove();
 
-                        options.check("pre");
+                        options.check();
                         const proof = app.managedStorage.captureWorktree(worktree.path);
 
                         if (proof.state !== "verified") {
@@ -1484,10 +1494,7 @@ export class SessionCommands {
                             );
                         }
 
-                        if (
-                            app.managedStorage.verifyWorktreeAt(prepared.folder, proof) !==
-                            prepared.folder
-                        ) {
+                        if (app.managedStorage.verifyWorktreeAt(folder, proof) !== folder) {
                             throw new HttpError(
                                 409,
                                 "Worktree folder identity changed before isolation.",
@@ -1534,17 +1541,12 @@ export class SessionCommands {
                                 (meta.worktreeReleaseHandoff?.trigger !== "accept" &&
                                     meta.archived !== true) ||
                                 meta.linkedFrom === undefined ||
-                                meta.worktreeAutoRelease !== true ||
-                                meta.worktreeAutoReleaseDisqualified === true ||
                                 meta.worktreeReleased !== undefined ||
                                 meta.worktree === undefined ||
                                 meta.worktree.path !== worktree.path ||
                                 meta.worktree.branch !== worktree.branch ||
                                 meta.worktree.source !== worktree.source ||
-                                meta.worktreeReleaseHandoff?.token !== options.handoffToken ||
-                                meta.worktreeReleaseHandoff.policyGen !== options.policyGen ||
-                                !app.config.worktreeCleanupOnComplete ||
-                                app.config.worktreeCleanupOnCompleteGeneration !== options.policyGen
+                                meta.worktreeReleaseHandoff?.token !== options.handoffToken
                             ) {
                                 throw new HttpError(409, "Worktree state changed before release.");
                             }
@@ -1556,12 +1558,7 @@ export class SessionCommands {
                                 );
                             }
 
-                            const trigger = meta.worktreeReleaseHandoff.trigger;
-                            const lastEntryId =
-                                Number.isSafeInteger(meta.worktreeReleaseHandoff.lastEntryId) &&
-                                meta.worktreeReleaseHandoff.lastEntryId > 0
-                                    ? meta.worktreeReleaseHandoff.lastEntryId
-                                    : undefined;
+                            const { trigger, lastEntryId } = meta.worktreeReleaseHandoff;
 
                             meta.worktreeReleased = {
                                 branch: worktree.branch,
@@ -1570,20 +1567,19 @@ export class SessionCommands {
                                 state: "releasing",
                                 ...(trigger === undefined ? {} : { trigger }),
                                 ...(lastEntryId === undefined ? {} : { lastEntryId }),
+                                ...savedFields(meta.worktreeReleaseHandoff),
                                 isolatedPath,
                                 proof,
                                 handoffToken: options.handoffToken,
-                                expectedHead: prepared.expectedHead,
                             };
                         }, context);
 
                         markedReleasing = true;
-                        recordedOriginal = prepared.folder;
+                        recordedOriginal = folder;
                         recordedIsolated = isolatedPath;
                         recordedProof = proof;
-                        recordedHead = prepared.expectedHead;
 
-                        return { originalPath: prepared.folder, isolatedPath };
+                        return { originalPath: folder, isolatedPath };
                     },
                     checkBeforeMove: (originalPath, isolatedPath) => {
                         this.#checkWorktree(worktree);
@@ -1602,38 +1598,19 @@ export class SessionCommands {
                             throw new HttpError(409, "Isolation path became occupied before move.");
                         }
 
-                        options.check("post-mark");
+                        options.check();
                     },
                     verifyIsolated: async (isolatedPath) => {
-                        const verified = await options.verifyIsolated(
-                            isolatedPath,
-                            recordedProof!,
-                            recordedHead!,
-                        );
-
-                        isolatedWtAdmin = verified.wtAdmin;
-                        isolatedCommonDir = verified.commonDir;
+                        await this.#saveAndBegin(id, options.handoffToken, true, {
+                            save: () => options.saveIsolated(isolatedPath, recordedProof!),
+                            check: () =>
+                                options.check({ path: isolatedPath, proof: recordedProof! }),
+                            unchanged: () => options.unchanged(isolatedPath),
+                        });
                     },
                     checkBeforeRemove: (isolatedPath) => {
                         this.#checkWorktree(worktree);
-
-                        if (
-                            isolatedWtAdmin === undefined ||
-                            isolatedCommonDir === undefined ||
-                            recordedProof === undefined
-                        ) {
-                            throw new HttpError(
-                                409,
-                                "Isolated worktree verification state is incomplete.",
-                            );
-                        }
-
-                        options.check("post-mark", {
-                            isolatedPath,
-                            proof: recordedProof,
-                            wtAdmin: isolatedWtAdmin,
-                            commonDir: isolatedCommonDir,
-                        });
+                        options.check({ path: isolatedPath, proof: recordedProof! });
                     },
                     canRestore: (originalPath, isolatedPath) => {
                         try {
@@ -1683,7 +1660,9 @@ export class SessionCommands {
                     if ((restored || origState === "present") && isoState === "absent") {
                         await clearReleasing().catch(() => {});
                     } else if (origState === "absent" && isoState === "absent") {
-                        await finalizeReleased().catch(() => {});
+                        await finalizeReleased();
+
+                        return savedWorkOf(app.sessionMeta(id));
                     } else {
                         app.log(
                             `session ${String(id)}: kept completion release in releasing state after rollback (orig=${origState}, iso=${isoState})`,
@@ -1712,6 +1691,103 @@ export class SessionCommands {
 
             // Keep `cwd` off `worktree.source` so resumed execution fails closed.
             await finalizeReleased();
+
+            return savedWorkOf(app.sessionMeta(id));
+        });
+    }
+
+    /**
+     * Save the isolated folder, look once more whether a file changed since, then record that the removal begins.
+     * Each commit is only for a release that still holds (`fresh`): one that was cancelled goes no further.
+     */
+    async #saveAndBegin(
+        id: ConversationId,
+        token: string,
+        fresh: boolean,
+        steps: {
+            save: () => Promise<SavedWork>;
+            check: () => void;
+            unchanged: () => Promise<void>;
+        },
+    ): Promise<void> {
+        const { config, harness } = this.#app;
+        const record = (write: (released: WorktreeReleaseRecord) => void) =>
+            harness.commit(async (tx) => {
+                const meta = (await tx.doc(SessionsDoc)).items[String(id)];
+                const released = meta?.worktreeReleased;
+                const handoff = meta?.worktreeReleaseHandoff;
+
+                if (
+                    released?.state !== "releasing" ||
+                    released.handoffToken !== token ||
+                    (fresh &&
+                        (handoff?.token !== token ||
+                            handoff.policyGen !== config.worktreeCleanupOnCompleteGeneration ||
+                            !config.worktreeCleanupOnComplete ||
+                            (handoff.trigger !== "accept" && meta?.archived !== true)))
+                ) {
+                    throw new HttpError(409, "Worktree state changed before release.");
+                }
+
+                write(released);
+            }, context);
+        const work = await steps.save();
+
+        await record((released) => {
+            if (work.refs.length > 0) {
+                released.saved = [...new Set([...(released.saved ?? []), ...work.refs])];
+            }
+
+            if (work.env !== undefined) {
+                released.savedEnv = work.env;
+            }
+        });
+        await steps.unchanged();
+        steps.check();
+        // Last: from here on a restart goes on with the removal, and does not put the folder back.
+        await record((released) => {
+            released.removing = true;
+        });
+    }
+
+    /** Go on with a removal that began and did not finish. Gives what was saved. */
+    async continueWorktreeRelease(
+        id: ConversationId,
+        worktree: Worktree,
+        record: WorktreeReleaseRecord,
+        options: {
+            saveIsolated: (isolatedPath: string, proof: ManagedFolderProof) => Promise<SavedWork>;
+            unchanged: (isolatedPath: string) => Promise<void>;
+            check: (isolated: { path: string; proof: ManagedFolderProof }) => void;
+        },
+    ): Promise<SavedWorkOf> {
+        const { managedStorage } = this.#app;
+        const { isolatedPath, proof, handoffToken } = record;
+
+        if (isolatedPath === undefined || proof === undefined || handoffToken === undefined) {
+            throw new HttpError(409, "The record of the removal is not complete.");
+        }
+
+        return this.whileRemoving(worktree, async () => {
+            if (managedStorage.verifyWorktreeAt(isolatedPath, proof) !== undefined) {
+                await continueIsolatedRemoval(worktree, isolatedPath, {
+                    verifyIsolated: () =>
+                        this.#saveAndBegin(id, handoffToken, false, {
+                            save: () => options.saveIsolated(isolatedPath, proof),
+                            check: () => options.check({ path: isolatedPath, proof }),
+                            unchanged: () => options.unchanged(isolatedPath),
+                        }),
+                    checkBeforeRemove: () => options.check({ path: isolatedPath, proof }),
+                });
+            }
+
+            if (managedStorage.verifyWorktreeAt(isolatedPath, proof) !== undefined) {
+                throw new HttpError(500, "Its folder could not be deleted.");
+            }
+
+            await this.#commitWorktreeReleased(id, worktree, record.at);
+
+            return savedWorkOf(this.#app.sessionMeta(id));
         });
     }
 
@@ -1742,12 +1818,13 @@ export class SessionCommands {
             await app.harness.commit(async (tx) => {
                 const current = (await tx.doc(SessionsDoc)).items[String(id)];
 
+                // The release itself stays: it is tried again, with each check and a new save.
                 if (current?.worktreeReleased?.state === "releasing") {
-                    if (
-                        record.handoffToken !== undefined &&
-                        current.worktreeReleaseHandoff?.token === record.handoffToken
-                    ) {
-                        delete current.worktreeReleaseHandoff;
+                    if (current.worktreeReleaseHandoff !== undefined) {
+                        Object.assign(
+                            current.worktreeReleaseHandoff,
+                            savedFields(current.worktreeReleased),
+                        );
                     }
 
                     delete current.worktreeReleased;
@@ -1779,6 +1856,11 @@ export class SessionCommands {
                     record.isolatedPath,
                     record.proof,
                 );
+
+                // `WorktreeAutoCleanup` goes on with it, once it can see who uses it.
+                if (isolatedVerified !== undefined && record.removing === true) {
+                    return;
+                }
 
                 if (isolatedVerified !== undefined) {
                     if (
@@ -2035,8 +2117,6 @@ export class SessionCommands {
 
         const before = app.sessionMeta(id);
         const autoCleanup = app.sessionCleanup.autoWorktreeCleanup;
-        const lastEntryId =
-            patch.archived === true ? await autoCleanup.latestEntryIdForHandoff(id) : undefined;
 
         const handoffToken = await app.harness.commit(async (tx) => {
             const sessions = await tx.doc(SessionsDoc);
@@ -2055,12 +2135,7 @@ export class SessionCommands {
             if (patch.archived !== undefined) {
                 meta.archived = patch.archived;
 
-                return autoCleanup.applyArchiveHandoff(
-                    meta,
-                    patch.archived,
-                    lastEntryId,
-                    user.role,
-                );
+                return autoCleanup.applyArchive(meta, patch.archived, user.role);
             }
 
             return undefined;
@@ -2072,29 +2147,13 @@ export class SessionCommands {
         }
 
         if (patch.archived !== undefined && patch.archived !== (before?.archived === true)) {
-            await app.collab.activity(
-                id,
-                user,
-                patch.archived
-                    ? "archived the session"
-                    : "brought the session back from the archive",
-            );
+            await app.collab.activity(id, user, patch.archived ? ARCHIVED_LINE : RESTORED_LINE);
         }
 
-        if (patch.archived === true) {
-            if (handoffToken !== undefined) {
-                autoCleanup.scheduleCompletionRelease(id, handoffToken);
-            } else {
-                autoCleanup.cancelCompletionRelease(id);
-            }
-        } else if (patch.archived === false) {
-            if (handoffToken !== undefined) {
-                autoCleanup.scheduleCompletionRelease(id, handoffToken);
-            } else {
-                autoCleanup.cancelCompletionRelease(id, {
-                    unarchived: true,
-                });
-            }
+        if (handoffToken !== undefined) {
+            autoCleanup.scheduleCompletionRelease(id, handoffToken);
+        } else if (patch.archived !== undefined) {
+            autoCleanup.cancelCompletionRelease(id);
         }
 
         // Archiving leaves its repeating schedules running: the person is told how many.

@@ -221,7 +221,7 @@ export class Commands {
         id: ConversationId,
         worktree: Worktree,
         options: Parameters<SessionCommands["releaseCompletedWorktree"]>[2],
-    ): Promise<void> {
+    ): ReturnType<SessionCommands["releaseCompletedWorktree"]> {
         return this.#sessions.releaseCompletedWorktree(id, worktree, options);
     }
 
@@ -245,6 +245,13 @@ export class Commands {
 
     recoverWorktrees(): Promise<void> {
         return this.#sessions.recoverWorktrees();
+    }
+
+    /** Go on with the removal of a released worktree that began (`SessionCommands.continueWorktreeRelease`). */
+    continueWorktreeRelease(
+        ...args: Parameters<SessionCommands["continueWorktreeRelease"]>
+    ): ReturnType<SessionCommands["continueWorktreeRelease"]> {
+        return this.#sessions.continueWorktreeRelease(...args);
     }
 
     /** At start: finish the worktree removals that a stop cut off (`SessionCommands.finishWorktreeRemovals`). */

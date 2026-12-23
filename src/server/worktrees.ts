@@ -10,13 +10,15 @@ import {
     existsSync,
     lstatSync,
     mkdirSync,
+    readdirSync,
     readFileSync,
     realpathSync,
     renameSync,
     rmdirSync,
     statSync,
+    writeFileSync,
 } from "node:fs";
-import { copyFile, lstat, mkdir, readFile, rm, symlink } from "node:fs/promises";
+import { chmod, copyFile, lstat, mkdir, readdir, readFile, rm, symlink } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { inflateSync } from "node:zlib";
 import { describe, HttpError } from "./errors.ts";
@@ -1338,11 +1340,106 @@ async function withWorktreeLock(
     await withRepoLock(lockKey, () => runLocked(root));
 }
 
+/** Move a worktree's folder. Git moves none that has submodules: that one is renamed, then git learns the new place. */
+async function moveWorktreeLocked(root: string, from: string, to: string): Promise<void> {
+    try {
+        await git(root, ["worktree", "move", from, to]);
+    } catch (error) {
+        if (
+            !(error instanceof GitError && /submodules/.test(error.message)) ||
+            lstatSync(to, { throwIfNoEntry: false }) !== undefined
+        ) {
+            throw error;
+        }
+
+        renameSync(from, to);
+        await git(root, ["worktree", "repair", to]);
+    }
+}
+
+/** Delete `folder`, also where a folder in it allows no writes. A link goes; what it points to stays. */
+async function removeLeftFolder(folder: string): Promise<void> {
+    const open = async (dir: string): Promise<void> => {
+        await chmod(dir, 0o700);
+
+        for (const entry of await readdir(dir, { withFileTypes: true })) {
+            if (entry.isDirectory()) {
+                await open(join(dir, entry.name));
+            }
+        }
+    };
+
+    if (lstatSync(folder, { throwIfNoEntry: false })?.isDirectory() === true) {
+        await open(folder);
+        await rm(folder, { recursive: true, force: true });
+    }
+}
+
 /**
- * Atomically isolate a verified worktree to a private unused sibling inside the same managed root via
- * `git worktree move`, run final verification on the isolated folder, and remove it without `--force`.
- * On any check failure, cancellation, or error before removal, reversibly moves the exact directory and Git
- * registration back to `originalPath` (never overwriting a reoccupied original path).
+ * Remove an isolated worktree with all that is in it: the folder first. Git forgets a worktree even when it could not
+ * delete each file, and then nothing could check what is left.
+ */
+async function removeIsolatedLocked(root: string, isolatedPath: string): Promise<void> {
+    await removeLeftFolder(isolatedPath);
+    await git(root, ["worktree", "remove", "--force", isolatedPath]);
+}
+
+/**
+ * Write the `.git` file of a worktree again that a removal cut off in the middle took first. Without it, git does not
+ * know the folder, and nothing in it can be checked or saved. Only when git still has the worktree at that place.
+ */
+function relinkWorktree(worktree: Worktree, folder: string): void {
+    const pointer = join(folder, ".git");
+    const common = worktree.gitDir ?? findGitCommonDirSync(worktree.source);
+
+    if (common === undefined || lstatSync(pointer, { throwIfNoEntry: false }) !== undefined) {
+        return;
+    }
+
+    const admins = readdirSync(join(common, "worktrees"))
+        .map((name) => join(common, "worktrees", name))
+        .filter((admin) => {
+            try {
+                const gitdir = readFileSync(join(admin, "gitdir"), "utf8").trim();
+
+                return real(dirname(resolve(admin, gitdir))) === real(folder);
+            } catch {
+                return false;
+            }
+        });
+
+    if (admins.length === 1) {
+        writeFileSync(pointer, `gitdir: ${admins[0]!}\n`, { flag: "wx" });
+    }
+}
+
+/** Go on with a removal that failed or was cut off in the middle, after the same checks and a new save. */
+export async function continueIsolatedRemoval(
+    worktree: Worktree,
+    isolatedPath: string,
+    options: { verifyIsolated: () => Promise<void>; checkBeforeRemove: () => void },
+): Promise<void> {
+    await withWorktreeLock(worktree, isolatedPath, async (rootOverride) => {
+        const source = rootOverride ?? (await liveSource(worktree));
+        const root = source === undefined ? undefined : await repositoryOf(source);
+
+        if (root === undefined) {
+            throw new HttpError(409, `${worktree.source} is not in a git repository anymore.`);
+        }
+
+        relinkWorktree(worktree, isolatedPath);
+        await options.verifyIsolated();
+        options.checkBeforeRemove();
+        await removeIsolatedLocked(root, isolatedPath);
+    });
+}
+
+/**
+ * Isolate a verified worktree to a private unused sibling inside the same managed root, run the final checks and the
+ * save on the isolated folder, and remove it with all that is left in it. On any check failure, cancellation, or error
+ * before removal, reversibly moves the exact directory and Git registration back to `originalPath` (never overwriting
+ * a reoccupied original path). Once the removal began, files may be gone: the folder then stays where it is, for
+ * `continueIsolatedRemoval`.
  */
 export async function isolateAndRemoveWorktree(
     worktree: Worktree,
@@ -1372,13 +1469,15 @@ export async function isolateAndRemoveWorktree(
 
         options.checkBeforeMove(originalPath, isolatedPath);
 
+        let began = false;
+
         const restore = async (): Promise<void> => {
-            if (!options.canRestore(originalPath, isolatedPath)) {
+            if (began || !options.canRestore(originalPath, isolatedPath)) {
                 return;
             }
 
             try {
-                await git(root, ["worktree", "move", isolatedPath, originalPath]);
+                await moveWorktreeLocked(root, isolatedPath, originalPath);
                 options.onRestored?.(originalPath);
             } catch {
                 // If `git worktree move` was cut off right after `rename` before updating `gitdir`,
@@ -1394,10 +1493,11 @@ export async function isolateAndRemoveWorktree(
         };
 
         try {
-            await git(root, ["worktree", "move", originalPath, isolatedPath]);
+            await moveWorktreeLocked(root, originalPath, isolatedPath);
             await options.verifyIsolated(isolatedPath);
             options.checkBeforeRemove(isolatedPath);
-            await removeWorktreeLocked(root, { ...worktree, path: isolatedPath }, false);
+            began = true;
+            await removeIsolatedLocked(root, isolatedPath);
         } catch (error) {
             await restore().catch(() => {});
 
@@ -1442,7 +1542,7 @@ export async function restoreIsolatedWorktree(
         }
 
         check();
-        await git(root, ["worktree", "move", isolatedPath, originalPath]);
+        await moveWorktreeLocked(root, isolatedPath, originalPath);
     });
 }
 

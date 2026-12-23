@@ -26,8 +26,8 @@ import {
     type Tx,
 } from "@earendil-works/pi-durable";
 import type { PocketApp } from "./app.ts";
-import { liveBackgroundTaskState } from "./background.ts";
 import { detectClippedSource, isCitableEntry } from "./compaction-evidence.ts";
+import { ARCHIVED_LINE, RESTORED_LINE } from "./collab.ts";
 import type { User } from "./config.ts";
 import type {
     HumanLinkedSessions,
@@ -41,7 +41,6 @@ import type { RequestActor } from "./extension-request.ts";
 import {
     AuthorsDoc,
     type BackgroundTask,
-    HeldDoc,
     LinkedSessionCallsDoc,
     LinkedSessionPeersDoc,
     PlanDoc,
@@ -68,7 +67,7 @@ import { requestFor, requestPerson } from "./requests.ts";
 import { afterStops } from "./resend.ts";
 import { callTimeoutMs, progressOf, recentWork, waitingOn } from "./stall-facts.ts";
 import { rawEntryChars } from "./transcript-recall.ts";
-import { inWorktree, worktreeReportFacts } from "./worktrees.ts";
+import { worktreeReportFacts } from "./worktrees.ts";
 
 const context = BACKGROUND_CONTEXT;
 
@@ -295,10 +294,12 @@ function tooLong(message: string): void {
     }
 }
 
+export const hoursLabel = (hours: number) => (hours === 1 ? "1 hour" : `${String(hours)} hours`);
+
 type StoppedJob = { id: string; command: string };
 type CallOutcome =
     | { busy: boolean; stopping?: boolean; withdrawn?: number; jobs?: StoppedJob[] }
-    | { archived: boolean; repeating: number }
+    | { archived: boolean; repeating: number; delayHours?: number }
     | { accepted: boolean; scheduled: boolean; delayHours?: number }
     | { take: boolean }
     | { approvalRequested: true }
@@ -1299,9 +1300,9 @@ export class LinkedSessions implements LinkedSessionsApi {
 
             if (
                 app.config.worktreeCleanupOnComplete &&
-                app.sessionMeta(id)?.worktreeAutoRelease === true
+                app.config.userById(app.sessionMeta(id)?.createdBy ?? "")?.role === "owner"
             ) {
-                worktreeNote = `${worktreeNote} Once you have reviewed or integrated this work and need no follow-up, call team archive on this worker to release its temporary worktree folder (its branch and transcript stay).`;
+                worktreeNote = `${worktreeNote} Once you have reviewed this work and need no follow-up, call team archive on this worker (or team accept, to keep it in the list). Its worktree folder goes after ${hoursLabel(app.config.worktreeCleanupDelayHours)}; its branch and transcript stay.`;
             }
         }
 
@@ -1950,6 +1951,10 @@ export class LinkedSessions implements LinkedSessionsApi {
         const live = each.busy === true ? await app.harness.snapshot(LiveDoc, id, context) : null;
         const since = each.busy === true ? app.runAt(id) : undefined;
         const meta = app.sessionMeta(id);
+        const stays =
+            meta === undefined
+                ? undefined
+                : app.sessionCleanup.autoWorktreeCleanup.staysBecause(Number(id), meta);
         let worktree: LinkedSession["worktree"];
 
         if (meta?.worktreeReleased !== undefined) {
@@ -1958,18 +1963,19 @@ export class LinkedSessions implements LinkedSessionsApi {
             worktree = {
                 branch: meta.worktreeReleased.branch,
                 state: meta.worktreeReleased.state,
+                ...(stays === undefined ? {} : { stays }),
                 ...(historyReadable ? { history: true as const } : {}),
+                ...(meta.worktreeReleased.saved === undefined
+                    ? {}
+                    : { saved: [...meta.worktreeReleased.saved] }),
             };
         } else if (meta?.worktree !== undefined) {
-            const handoff = meta.worktreeReleaseHandoff;
-            const accepted =
-                handoff?.trigger === "accept" &&
-                app.config.worktreeCleanupOnComplete &&
-                handoff.policyGen === app.config.worktreeCleanupOnCompleteGeneration;
+            const release = app.sessionCleanup.autoWorktreeCleanup.pendingRelease(meta);
 
             worktree = {
                 branch: meta.worktree.branch,
-                state: accepted ? "accepted" : "active",
+                state: release === undefined ? "active" : "accepted",
+                ...(stays === undefined ? {} : { stays }),
             };
         }
 
@@ -2123,7 +2129,6 @@ export class LinkedSessions implements LinkedSessionsApi {
             meta.pip !== undefined ||
             meta.linkedFrom?.id !== Number(source) ||
             meta.worktree !== undefined ||
-            meta.worktreeAutoReleaseDisqualified === true ||
             released?.state !== "released" ||
             released.trigger !== "accept" ||
             released.lastEntryId === undefined ||
@@ -3061,30 +3066,13 @@ export class LinkedSessions implements LinkedSessionsApi {
                         const sessions = await tx.doc(SessionsDoc);
                         const leadMeta = sessions.items[String(source)];
 
-                        // Any session that spawns a linked child is permanently disqualified from
-                        // automatic completion release, even if its children are later archived or deleted.
+                        // A session that starts another works again: a release from before does not count.
                         if (leadMeta !== undefined) {
-                            leadMeta.worktreeAutoReleaseDisqualified = true;
-                            delete leadMeta.worktreeAutoRelease;
                             delete leadMeta.worktreeReleaseHandoff;
                         }
 
                         app.sessionCleanup.autoWorktreeCleanup.cancelCompletionRelease(source);
 
-                        const leadCwd = leadMeta?.cwd ?? inherited.cwd ?? app.cwdOf(source);
-                        const leadWorktree = leadMeta?.worktree;
-                        const stampAutoRelease =
-                            worktree !== undefined &&
-                            user.role === "owner" &&
-                            app.config.worktreeCleanupOnComplete &&
-                            worktree.branch.startsWith("pocket/") &&
-                            app.managedStorage.worktreeRootState(worktree.path)?.state ===
-                                "verified" &&
-                            (app.workspaceScheme(leadCwd) !== undefined ||
-                                !inWorktree(worktree, leadCwd)) &&
-                            (leadWorktree === undefined ||
-                                (!inWorktree(worktree, leadWorktree.path) &&
-                                    !inWorktree(leadWorktree, worktree.path)));
                         const child = await tx.createConversation({
                             ownership: { kind: "ownerless" },
                         });
@@ -3102,7 +3090,6 @@ export class LinkedSessions implements LinkedSessionsApi {
                             createdBy: user.id,
                             linkedFrom: { id: Number(source) },
                             ...(worktree === undefined ? {} : { worktree }),
-                            ...(stampAutoRelease ? { worktreeAutoRelease: true as const } : {}),
                         };
                         receipt.conversationId = Number(child.id);
                         receipt.by = user.id;
@@ -3604,8 +3591,8 @@ export class LinkedSessions implements LinkedSessionsApi {
 
     /**
      * Explicitly accept a direct eligible worktree worker's result without archiving or hiding it.
-     * Records durable acceptance provenance (`trigger: "accept"`) and schedules clean worktree release after the
-     * owner's configured inactivity delay. Follow-up activity cancels the pending release and requires a new acceptance.
+     * Records durable acceptance provenance (`trigger: "accept"`) and removes the worktree after the owner's delay, or
+     * once nothing uses it. Uncommitted work is saved first. New work for the worker cancels the release.
      */
     async accept(
         source: ConversationId,
@@ -3651,56 +3638,11 @@ export class LinkedSessions implements LinkedSessionsApi {
             );
         }
 
-        const tree = app.conversationsOf(id);
-
-        if (tree.some((each) => app.isBusy(each))) {
-            throw new HttpError(409, "That worker is still running.");
-        }
-
-        if (app.waitingForPerson(id)) {
-            throw new HttpError(409, "That worker is waiting for a person's approval or answer.");
-        }
-
-        if (app.runFailure(id) !== undefined || app.runStop(id) !== undefined) {
+        if (app.conversationsOf(id).some((each) => app.isBusy(each))) {
             throw new HttpError(
                 409,
-                "That worker's last run failed or was stopped instead of completing cleanly.",
+                "That worker is still running: accept it after its report, or stop it first.",
             );
-        }
-
-        if (app.inboxCount(id) > 0) {
-            throw new HttpError(409, "That worker has queued follow-up messages.");
-        }
-
-        if (this.hasPendingReport(id)) {
-            throw new HttpError(409, "That worker still has a pending report for its lead.");
-        }
-
-        const bgState = await liveBackgroundTaskState(app, id);
-
-        if (bgState !== "none") {
-            throw new HttpError(409, "That worker has active background tasks.");
-        }
-
-        if (app.shell.hasActive(id) || (await app.shell.liveState(id)) !== "none") {
-            throw new HttpError(409, "That worker has active Pocket shell commands.");
-        }
-
-        const schedules = await app.schedules.list(id);
-
-        if (schedules.some((item) => item.paused === undefined)) {
-            throw new HttpError(409, "That worker has active scheduled messages.");
-        }
-
-        for (const each of tree) {
-            const requesterId = app.attribution.requesterOf(each);
-
-            if (requesterId !== undefined && app.config.userById(requesterId)?.role !== "owner") {
-                throw new HttpError(
-                    409,
-                    "That linked session is not eligible for automatic worktree release.",
-                );
-            }
         }
 
         const autoCleanup = app.sessionCleanup.autoWorktreeCleanup;
@@ -3763,97 +3705,23 @@ export class LinkedSessions implements LinkedSessionsApi {
                 return { result: outcome, changed: false, handoffToken: undefined };
             }
 
-            const creator =
-                meta.createdBy === undefined ? undefined : app.config.userById(meta.createdBy);
-            const leadMeta = sessions.items[String(source)];
-            const hasLinkedChild = Object.values(sessions.items).some(
-                (other) => other.pip === undefined && other.linkedFrom?.id === Number(id),
-            );
-            const leadOverlaps =
-                leadMeta !== undefined &&
-                ((app.workspaceScheme(leadMeta.cwd) === undefined &&
-                    inWorktree(meta.worktree, leadMeta.cwd)) ||
-                    (leadMeta.worktree !== undefined &&
-                        app.workspaceScheme(leadMeta.worktree.path) === undefined &&
-                        (inWorktree(meta.worktree, leadMeta.worktree.path) ||
-                            inWorktree(leadMeta.worktree, meta.worktree.path))));
-
             if (
-                meta.pip !== undefined ||
-                meta.worktreeAutoRelease !== true ||
-                meta.worktreeAutoReleaseDisqualified === true ||
-                creator?.role !== "owner" ||
-                hasLinkedChild ||
-                leadOverlaps ||
                 !meta.worktree.branch.startsWith("pocket/") ||
-                app.managedStorage.worktreeRootState(meta.worktree.path)?.state !== "verified"
+                app.managedStorage.worktreeRootState(meta.worktree.path) === undefined
             ) {
-                throw new HttpError(
-                    409,
-                    "That linked session is not eligible for automatic worktree release.",
-                );
+                throw new HttpError(409, "Pi Pocket did not make that worktree.");
             }
 
-            const [live, inbox, held, hasLiveShell, recent] = await Promise.all([
-                tx.doc(LiveDoc, id),
-                tx.doc(InboxDoc, id),
-                tx.doc(HeldDoc, id),
-                app.shell.hasLiveTaskInTx(tx, id),
-                tx.scanEntries({ conversationId: id, order: "descending" }, 32),
-            ]);
-
-            if (
-                live.run !== undefined ||
-                live.runFailure !== undefined ||
-                (live.compactions?.length ?? 0) > 0
-            ) {
-                throw new HttpError(409, "That worker is active or did not finish cleanly.");
+            if ((await tx.doc(LiveDoc, id)).run !== undefined) {
+                throw new HttpError(409, "That worker is still running.");
             }
 
-            if (inbox.items.some((item) => item.mode !== "write")) {
-                throw new HttpError(409, "That worker has queued follow-up messages.");
-            }
+            const [newest] = (await tx.scanEntries({ conversationId: id, order: "descending" }, 1))
+                .items;
+            const latestEntryId = newest === undefined ? undefined : Number(newest.id);
 
-            if (held.items.length > 0) {
-                throw new HttpError(409, "That worker has held messages waiting to be sent.");
-            }
-
-            if (hasLiveShell) {
-                throw new HttpError(409, "That worker has active Pocket shell commands.");
-            }
-
-            const latestEntryId =
-                recent.items[0] === undefined ? undefined : Number(recent.items[0].id);
-            const hasCompletedReply = recent.items.some((entry) => {
-                const reply = entry.model?.[0];
-
-                return (
-                    entry.kind === "pi.assistant" &&
-                    !(reply?.role === "assistant" && reply.stopReason === "toolUse")
-                );
-            });
-
-            if (
-                latestEntryId === undefined ||
-                !Number.isSafeInteger(latestEntryId) ||
-                latestEntryId <= 0 ||
-                !hasCompletedReply
-            ) {
-                throw new HttpError(409, "That worker has no completed reply yet.");
-            }
-
-            const hadSameAccept =
-                meta.worktreeReleaseHandoff?.trigger === "accept" &&
-                meta.worktreeReleaseHandoff.policyGen === policyGen &&
-                meta.worktreeReleaseHandoff.lastEntryId === latestEntryId;
-            const issued = autoCleanup.applyAcceptHandoff(meta, latestEntryId, user.role);
-
-            if (issued === undefined) {
-                throw new HttpError(
-                    409,
-                    "That linked session is not eligible for automatic worktree release.",
-                );
-            }
+            const before = meta.worktreeReleaseHandoff?.token;
+            const issued = autoCleanup.release(meta, "accept", user.role, latestEntryId);
 
             const delayHours = app.config.worktreeCleanupDelayHours;
             const outcome: { accepted: boolean; scheduled: boolean; delayHours?: number } = {
@@ -3868,7 +3736,7 @@ export class LinkedSessions implements LinkedSessionsApi {
 
             return {
                 result: outcome,
-                changed: !hadSameAccept,
+                changed: issued !== before,
                 handoffToken: issued,
             };
         }, context);
@@ -3878,13 +3746,10 @@ export class LinkedSessions implements LinkedSessionsApi {
         }
 
         if (changed && result.delayHours !== undefined) {
-            const delayLabel =
-                result.delayHours === 1 ? "1 hour" : `${String(result.delayHours)} hours`;
-
             await app.collab.activity(
                 id,
                 user,
-                `accepted the worker's result; clean worktree will release after ${delayLabel} of inactivity`,
+                `accepted the worker's result; its worktree goes after ${hoursLabel(result.delayHours)}, and the branch stays`,
                 false,
             );
         }
@@ -3894,13 +3759,14 @@ export class LinkedSessions implements LinkedSessionsApi {
 
     /**
      * Archive the linked session at address `to`, or bring it back. The same checks as `send`. A repeat with the same
-     * `key` changes nothing again, and returns the state the first call left.
+     * `key` changes nothing again, and returns the state the first call left. An archive releases the worker's worktree
+     * as `accept` does, when Pi works for the owner; `delayHours` then says after how long it goes.
      */
     async archive(
         source: ConversationId,
         request: { to: string; archived?: boolean },
         key: string,
-    ): Promise<{ archived: boolean; repeating: number }> {
+    ): Promise<{ archived: boolean; repeating: number; delayHours?: number }> {
         const app = this.#app;
         const { id, user, token, repeat } = await this.#addressed(source, request.to, key);
         const archived = request.archived !== false;
@@ -3919,7 +3785,6 @@ export class LinkedSessions implements LinkedSessionsApi {
             : 0;
 
         const autoCleanup = app.sessionCleanup.autoWorktreeCleanup;
-        const lastEntryId = archived ? await autoCleanup.latestEntryIdForHandoff(id) : undefined;
 
         // The archive and its receipt are one commit: a crash leaves neither, and a key for another session is refused
         // before this one changes. The activity line follows, as it does for a person's own archive.
@@ -3936,10 +3801,7 @@ export class LinkedSessions implements LinkedSessionsApi {
 
             if (record.result !== undefined && "archived" in record.result) {
                 return {
-                    result: {
-                        archived: record.result.archived,
-                        repeating: record.result.repeating,
-                    },
+                    result: { ...record.result },
                     changed: false,
                     replayed: true,
                     handoffToken: undefined,
@@ -3956,17 +3818,21 @@ export class LinkedSessions implements LinkedSessionsApi {
             const before = meta.archived === true;
 
             meta.archived = archived;
-            const issued = autoCleanup.applyArchiveHandoff(meta, archived, lastEntryId, user.role, {
-                issueNew: false,
-                wasArchived: before,
-            });
+            const issued = autoCleanup.applyArchive(meta, archived, user.role);
+            const outcome = {
+                archived,
+                repeating,
+                ...(archived && issued !== undefined
+                    ? { delayHours: app.config.worktreeCleanupDelayHours }
+                    : {}),
+            };
 
             record.conversationId = Number(id);
             record.by ??= user.id;
-            record.result = { archived, repeating };
+            record.result = outcome;
 
             return {
-                result: { archived, repeating },
+                result: outcome,
                 changed: archived !== before,
                 replayed: false,
                 handoffToken: issued,
@@ -3978,23 +3844,13 @@ export class LinkedSessions implements LinkedSessionsApi {
         }
 
         if (changed) {
-            await app.collab.activity(
-                id,
-                user,
-                archived ? "archived the session" : "brought the session back from the archive",
-            );
+            await app.collab.activity(id, user, archived ? ARCHIVED_LINE : RESTORED_LINE);
         }
 
-        if (archived) {
-            if (handoffToken !== undefined) {
-                autoCleanup.scheduleCompletionRelease(id, handoffToken);
-            }
-        } else if (handoffToken !== undefined) {
+        if (handoffToken !== undefined) {
             autoCleanup.scheduleCompletionRelease(id, handoffToken);
         } else {
-            autoCleanup.cancelCompletionRelease(id, {
-                unarchived: true,
-            });
+            autoCleanup.cancelCompletionRelease(id);
         }
 
         return result;

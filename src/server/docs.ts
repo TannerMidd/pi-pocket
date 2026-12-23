@@ -46,10 +46,15 @@ export type WorktreeReleaseHandoff = {
     token: string;
     policyGen: number;
     at: number;
-    /** Binds release authorization to reviewed work; newer entries invalidate the handoff. */
-    lastEntryId: number;
+    /** The last entry the lead accepted, up to which it can read the released worker's history. */
+    lastEntryId?: number;
     /** Provenance distinguishing explicit lead acceptance from manual/legacy archive. */
     trigger?: WorktreeReleaseTrigger;
+    /** Why the worktree is still there after its time, in words for a person. */
+    kept?: string;
+    /** Refs of uncommitted work that a try saved before it failed, and its folder of env files. */
+    saved?: string[];
+    savedEnv?: string;
 };
 
 export type WorktreeReleaseRecord = {
@@ -65,8 +70,17 @@ export type WorktreeReleaseRecord = {
     /** Persistent folder identity proof captured before isolation (`state === "verified"`), used for safe recovery. */
     proof?: ManagedFolderProof;
     handoffToken?: string;
-    /** Expected HEAD commit OID captured before isolation; any HEAD change aborts and restores. */
-    expectedHead?: string;
+    /**
+     * The removal may have begun, so files may be gone: the folder never goes back to its place. The removal goes on,
+     * with each check and a new save.
+     */
+    removing?: true;
+    /** Why a removal that began is not finished, in words for a person. */
+    kept?: string;
+    /** Refs of the uncommitted work that was saved before the removal. */
+    saved?: string[];
+    /** Where its env files are, from the data folder. */
+    savedEnv?: string;
 };
 
 export type SessionMeta = {
@@ -94,18 +108,12 @@ export type SessionMeta = {
     /** The git worktree the session works in, when it has one of its own. */
     worktree?: Worktree;
     /**
-     * Forward-only stamp set only when a new owner-controlled linked worker gets its own isolated worktree while
-     * `worktreeCleanupOnComplete` is enabled. Never retrofitted and never set on ordinary or parent sessions.
-     */
-    worktreeAutoRelease?: true;
-    /** Persistently disqualifies this session from automatic completion release once it ever acts as a parent/lead. */
-    worktreeAutoReleaseDisqualified?: true;
-    /**
-     * Explicit single-use authorization written only when an eligible linked worker is accepted by its lead or
-     * manually archived while `worktreeCleanupOnComplete` is enabled. Cleared on unarchive (for archive handoffs),
-     * new work, skip, or completion.
+     * The release of a linked worker's worktree, written when its lead accepts or archives it, or the owner archives
+     * it, while `worktreeCleanupOnComplete` is enabled. Cleared on unarchive (for an archive), new work, or removal.
      */
     worktreeReleaseHandoff?: WorktreeReleaseHandoff;
+    /** Why a worktree that a lead accepted or archived before 0.37.0 was not released with the update, for a person. */
+    worktreeKept?: string;
     /**
      * Durable two-phase completion release record written before isolation/removal so crashes cannot silently
      * fall back to `worktree.source` and later execution fails closed until safe explicit continuation.
@@ -308,7 +316,7 @@ export const LinkedSessionCallsDoc = defineDoc<{
                       withdrawn?: number;
                       jobs?: { id: string; command: string }[];
                   }
-                | { archived: boolean; repeating: number }
+                | { archived: boolean; repeating: number; delayHours?: number }
                 | { accepted: boolean; scheduled: boolean; delayHours?: number }
                 | { take: boolean }
                 | { approvalRequested: true }

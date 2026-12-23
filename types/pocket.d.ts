@@ -1259,7 +1259,8 @@ export interface LinkedSessions {
     /**
      * Archives the linked session at the address `to`, or brings it back when `archived` is false. `archived` says
      * whether it is archived now. `repeating` is how many of its repeating schedules keep running. Since 0.33.0 only
-     * the session that started it may.
+     * the session that started it may. Since 0.37.0 an archive also releases the worktree of a worker, as `accept` does;
+     * `delayHours` then says after how many hours it goes.
      * @since 0.28.0
      * @experimental
      */
@@ -1267,11 +1268,11 @@ export interface LinkedSessions {
         source: ConversationId,
         request: { to: string; archived?: boolean },
         key: string,
-    ): Promise<{ archived: boolean; repeating: number }>;
+    ): Promise<{ archived: boolean; repeating: number; delayHours?: number }>;
     /**
-     * Explicitly accepts an eligible direct worktree worker's result without archiving or hiding it, scheduling
-     * clean worktree release after the owner's configured inactivity delay. Only the session that started it may call
-     * it, and follow-up activity cancels the pending release.
+     * Explicitly accepts an eligible direct worktree worker's result without archiving or hiding it, and removes
+     * its worktree after the owner's delay, or once nothing uses it. Uncommitted work is saved under
+     * `refs/pocket/saved/` first. Only the session that started it may call it, and new work cancels the release.
      * @since 0.36.0
      * @experimental
      */
@@ -1436,13 +1437,17 @@ export interface LinkedSession {
     /**
      * Worktree lifecycle state for a worktree worker (`active`, `accepted`, `releasing`, or `released`), with the
      * same audience condition as `title`. `history` is true only for an authorized direct lead of a released
-     * lead-accepted worker whose bounded history can be read.
+     * lead-accepted worker whose bounded history can be read. Since 0.37.0, `accepted` also means archived by the
+     * lead, `stays` says why such a worktree is still there after its time, and `saved` names the refs of
+     * uncommitted work that was saved before the worktree went.
      * @since 0.36.0
      * @experimental
      */
     worktree?: {
         branch: string;
         state: "active" | "accepted" | "releasing" | "released";
+        stays?: string;
+        saved?: string[];
         history?: true;
     };
 }

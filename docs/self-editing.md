@@ -46,7 +46,7 @@ Keep [map.md](map.md), [architecture.md](architecture.md), and [features.md](fea
 Never try a change on the server that people use, and never with their data. There are two ways:
 
 - **A test.** `test/helpers.ts` opens the app on a temporary data folder with a scripted model (`openApp`, `newSession`, `say`, `until`). Most features have a test in `test/` that you can copy. `test/mobile-ui.test.ts` drives the whole web app in Chromium at the size of a phone.
-- **A copy that you can open.** `test/serve.ts` runs the code of this folder on a temporary data folder. Its scripted model answers "echo: …", and costs nothing. It prints sign-in links for an owner and a guest. Web files and extension modules load again in it when you save them. Restart it after any other server change. Most features are on in it; `node test/serve.ts --fresh` opens what a new install gets instead: every feature off, and the first-run walkthrough.
+- **A copy that you can open.** `test/serve.ts` runs the code of this folder on a temporary data folder. Its scripted model answers "echo: …", and costs nothing. It prints sign-in links for an owner and a guest. Web files and extension modules load again in it when you save them. Restart it after any other server change. Most features are on in it; `node test/serve.ts --fresh` opens what a new install gets instead: every feature off, and the first-run walkthrough. `node test/worktree-preview.ts` shows what an update does with 31 made-up old worktrees.
 
 The copy runs until you stop it. So start it in the background from a tool call, or the call waits forever:
 
