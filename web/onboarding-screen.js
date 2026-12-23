@@ -4,9 +4,9 @@ import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { useBack } from "./back.js";
 import { hostCan } from "./host.js";
 import { install, installWay } from "./install.js";
-import { notificationsPossible, useDeviceNotifications } from "./notify.js";
+import { notificationsPossible, NotificationsUnread, useDeviceNotifications } from "./notify.js";
 import { endWalkthrough, keepStep, keptStep, reopened } from "./onboarding.js";
-import { FeatureGroup, useFeatures } from "./onboarding-features.js";
+import { FeatureGroup, FeaturesPending, guardWarning, useFeatures } from "./onboarding-features.js";
 import { featureDetails } from "./feature-details.js";
 import { featureRows, inWords, missingNeeds, placeOf, stepsFor } from "./onboarding-model.js";
 import { ThemeCard } from "./sheets/appearance.js";
@@ -14,7 +14,7 @@ import { iconOf } from "./sheets/extension-library-model.js";
 import { ProviderList, useProviders } from "./sheets/providers.js";
 import { attempt, collab, dismiss, store } from "./store.js";
 import { folderPaletteIds, paletteOf, prefs, preview, setPrefs, themeIds } from "./theme.js";
-import { html, Icon, Loader, Switch, useScrollMore } from "./ui.js";
+import { focusLost, html, Icon, Loader, Switch, useScrollMore } from "./ui.js";
 
 const GROUP_LEADS = {
     "Agents & automation":
@@ -25,6 +25,26 @@ const GROUP_LEADS = {
     "Tools & system": "How Pi uses its tools, and how Pi Pocket looks after itself.",
     "Other features": "The rest of what comes with Pi Pocket.",
 };
+
+/** The server's word on a switch, for people elsewhere: "Owner turned Browser on." */
+const SWITCHED = / turned .+ (on|off)\.$/;
+
+const RECONNECTED = "Connected again. Setup is not saved yet.";
+
+/**
+ * The walkthrough closed: the keys go on in the message box, or on the start screen. On a touch screen they go on at the
+ * top of what shows, so that no keyboard pops up.
+ */
+function focusApp() {
+    const pane = document.querySelector(".pane");
+    const start = matchMedia("(pointer: coarse)").matches
+        ? null
+        : pane?.querySelector(".composer textarea, .splash-launcher");
+
+    if (focusLost()) {
+        (start ?? pane?.querySelector("button"))?.focus({ preventScroll: true });
+    }
+}
 
 /** A step's heading, which takes the focus as the step shows: a screen reader says where the person is. */
 function Heading({ title, children }) {
@@ -59,6 +79,12 @@ function Provider({ listed, signedIn }) {
 
     // One more signed in: the list has done its work.
     useEffect(() => setAdding(false), [signedIn.length]);
+    // The button just used went with the list, or brought it: the keys go on from the top of the screen.
+    useLayoutEffect(() => {
+        if (focusLost()) {
+            document.getElementById("setup-title").focus({ preventScroll: true });
+        }
+    }, [done]);
 
     return html`<${Heading} title="Connect a model provider">
             Pi needs one to answer. Sign in with a subscription, or use an API key.
@@ -93,6 +119,7 @@ const FEW_COLORS = [
 
 function Look() {
     const [all, setAll] = useState(false);
+    const colors = useRef(null);
     const desktop = store.state.desktopTheme !== null;
     // The one in use shows too, whichever it is.
     const current = paletteOf().id;
@@ -100,11 +127,17 @@ function Look() {
     const { text } = prefs();
 
     useEffect(() => () => preview(null), []);
+    // "Show all colors" is gone: the keys go on from the colors in use.
+    useLayoutEffect(() => {
+        if (all && focusLost()) {
+            colors.current.querySelector('[aria-pressed="true"]')?.focus();
+        }
+    }, [all]);
 
     return html`<${Heading} title="Choose a look">
             For this browser only. Appearance has more themes and settings.
         <//>
-        <div class="theme-grid setup-colors" role="group" aria-label="Colors">
+        <div class="theme-grid setup-colors" role="group" aria-label="Colors" ref=${colors}>
             ${desktop && html`<${ThemeCard} id="desktop" desktop=${true} />`}
             ${(all ? [...themeIds(), ...folderPaletteIds()] : few).map(
                 (id) => html`<${ThemeCard} key=${id} id=${id} />`,
@@ -147,7 +180,7 @@ function Install({ way }) {
                     way === "installed"
                         ? "Pi Pocket is installed on this device."
                         : way === "share"
-                          ? `Tap Share in your browser, then Add to Home Screen.${notificationsPossible() ? "" : " Notifications work once you open it from there."}`
+                          ? `Tap Share in your browser, then Add to Home Screen.${isSecureContext && !notificationsPossible() ? " Notifications work once you open it from there." : ""}`
                           : "Its own icon and window, without the browser around it."
                 }
             </span>
@@ -161,7 +194,14 @@ function Install({ way }) {
 }
 
 function Notifications() {
-    const { checking, on, busy, failed, problem, enable, disable } = useDeviceNotifications();
+    const { checking, on, busy, failed, loadError, load, problem, enable, disable } =
+        useDeviceNotifications();
+
+    if (loadError) {
+        return html`<li class="setup-option">
+            <${NotificationsUnread} error=${loadError} onRetry=${load} />
+        </li>`;
+    }
 
     return html`<li class="setup-option">
         <${Icon} name="unread" size=${20} stroke=${1.65} />
@@ -191,48 +231,65 @@ function Device() {
     return html`<${Heading} title="On this device">
             Only for the device you are on now. It can wait.
         <//>
-        <ul class="setup-list">
-            ${way !== null && html`<${Install} way=${way} />`}
-            ${notificationsHere() && html`<${Notifications} />`}
-        </ul>`;
+        ${
+            deviceHelps()
+                ? html`<ul class="setup-list">
+                      ${way !== null && html`<${Install} way=${way} />`}
+                      ${notificationsHere() && html`<${Notifications} />`}
+                  </ul>`
+                : html`<p class="setup-note">There is nothing to set up in this browser.</p>`
+        }`;
 }
 
-function Finish({ modules, connect }) {
+/** What a feature that is on still lacks, in a few words, or nothing. */
+function lacks({ file, module }, { modules, guard }) {
+    const missing = missingNeeds(featureDetails.get(file)?.needs, modules);
+
+    return module.error
+        ? `did not load: ${module.error}`
+        : missing.length > 0
+          ? `needs ${inWords(missing.map((each) => each.title))}`
+          : guardWarning(module, guard);
+}
+
+function Finish({ features, connect }) {
+    const { modules } = features;
     const on = featureRows(modules ?? []).filter((row) => row.enabled);
     const count = on.length;
 
     return html`<${Heading} title="All set">
             ${
-                count === 0
-                    ? "Every feature is off. Pi Pocket stays bare until you change that."
-                    : count === 1
-                      ? "1 feature is on. The rest stay off."
-                      : `${count} features are on. The rest stay off.`
+                modules === null
+                    ? null
+                    : count === 0
+                      ? "Every feature is off. Pi Pocket stays bare until you change that."
+                      : count === 1
+                        ? "1 feature is on. The rest stay off."
+                        : `${count} features are on. The rest stay off.`
             }
         <//>
+        ${modules === null && html`<${FeaturesPending} features=${features} />`}
         ${
             count > 0 &&
             html`<ul class="setup-summary" aria-label="Features that are on">
                 ${on.map((row) => {
-                    const missing = missingNeeds(featureDetails.get(row.file)?.needs, modules);
+                    const lack = lacks(row, features);
 
                     return html`<li key=${row.file}>
                         <${Icon} name=${iconOf(row.module)} size=${17} stroke=${1.65} />
                         <span>
                             ${row.title}
-                            ${
-                                missing.length > 0 &&
-                                html`<small>needs ${inWords(missing.map((each) => each.title))}</small>`
-                            }
+                            ${lack && html`<small>${lack}</small>`}
                         </span>
                     </li>`;
                 })}
             </ul>`
         }
         ${
-            store.state.models.length === 0 &&
+            // Also when every sign-in there is has expired.
+            store.state.models.every((model) => model.signIn) &&
             html`<p class="setup-note">
-                ${"Pi cannot answer yet: no model provider is connected. "}
+                ${"Pi cannot answer yet: no model provider is signed in. "}
                 <button class="link" onClick=${connect}>Connect one</button>
             </p>`
         }
@@ -286,14 +343,21 @@ export function Walkthrough() {
             await endWalkthrough();
         } catch (failure) {
             setEnding(false);
-            setFailed(failure.message);
+            setFailed(`This could not be saved. ${failure.message}`);
         }
     };
 
-    // The server's word on each switch ("Owner turned Browser on.") is for people elsewhere: here the switch says it.
+    useEffect(() => () => requestAnimationFrame(focusApp), []);
+    useEffect(() => {
+        if (store.state.connection === "open") {
+            setFailed((was) => was && RECONNECTED);
+        }
+    }, [store.state.connection]);
+
+    // Here the switch itself says it.
     useLayoutEffect(() => {
         for (const notice of store.state.notices) {
-            if (notice.level !== "error" && !notice.action) {
+            if (SWITCHED.test(notice.message)) {
                 dismiss(notice.id);
             }
         }
@@ -325,7 +389,7 @@ export function Walkthrough() {
         body = html`<${Device} />`;
     } else if (id === "finish") {
         body = html`<${Finish}
-            modules=${features.modules}
+            features=${features}
             connect=${() => go(placeOf(steps, "provider"))}
         />`;
     } else {
@@ -333,6 +397,8 @@ export function Walkthrough() {
     }
 
     const last = at === steps.length - 1;
+    // What a new profile has on by itself is no choice of anyone.
+    const bare = !store.state.server?.choices?.on.some((file) => file !== "updates.ts");
     // Signing in is what that screen is for: going on without it is the quiet way.
     const passing = id === "provider" && signedIn.length === 0;
     const forward = last
@@ -388,9 +454,7 @@ export function Walkthrough() {
             <footer class=${`setup-foot ${at === 0 ? "first" : ""}`}>
                 ${
                     failed &&
-                    html`<p class="err" role="alert">
-                        This could not be saved. ${failed}
-                    </p>`
+                    html`<p class=${failed === RECONNECTED ? "muted" : "err"} role="alert">${failed}</p>`
                 }
                 ${
                     store.state.connection === "closed" &&
@@ -407,7 +471,7 @@ export function Walkthrough() {
                         aria-disabled=${ending || undefined}
                         onClick=${end}
                     >
-                        Skip, keep it bare
+                        ${bare ? "Skip, keep it bare" : "Skip"}
                     </button>`
                 }
                 <button

@@ -271,7 +271,6 @@
     overflow-wrap: anywhere;
 }
 
-.setup-aside.err,
 .setup .err {
     color: var(--err);
 }
