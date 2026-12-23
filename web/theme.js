@@ -333,6 +333,13 @@ function morph(change) {
     return true;
 }
 
+/** The rail pins as another tab can have saved them since this one started. */
+function latestPins() {
+    const { railPins: saved } = readJson(KEY, {});
+
+    return Array.isArray(saved) ? saved : railPins();
+}
+
 export function setPrefs(patch) {
     const moved = Object.keys(patch).some((key) => MORPHS.has(key) && patch[key] !== prefs()[key]);
 
@@ -340,10 +347,8 @@ export function setPrefs(patch) {
         return;
     }
 
-    const { railPins: stored } = readJson(KEY, {});
-
-    // Another tab can have changed the pins since this one started: only a change of the pins writes them.
-    own = { ...own, ...(Array.isArray(stored) ? { railPins: stored } : {}), ...patch };
+    // Only a change of the pins writes them.
+    own = { ...own, railPins: latestPins(), ...patch };
 
     // Choosing the theme or the colors makes them this browser's own: the owner's default no longer moves them.
     for (const key of ["look", "theme"]) {
@@ -413,10 +418,10 @@ export function isRailPinned(id) {
 
 /** Pin or unpin shortcut `id` on the rail. */
 export function toggleRailPin(id) {
-    const current = railPins();
-    const next = current.includes(id) ? current.filter((each) => each !== id) : [...current, id];
+    const others = latestPins().filter((each) => each !== id);
 
-    setPrefs({ railPins: next });
+    // What this tab shows decides which of the two the tap meant.
+    setPrefs({ railPins: isRailPinned(id) ? others : [...others, id] });
 }
 
 // ─── Palettes ───────────────────────────────────────────────────────────────────

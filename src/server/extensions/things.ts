@@ -1,7 +1,8 @@
 /**
  * Widgets: Pi makes small tools, such as a checklist, that people open again from any session and use together. It has
- * the `widget` tool and a `widgets` prompt section for these Saved Widget Things. A widget has a stable global id (`thg_...`), immutable versions, one shared revisioned JSON state,
- * per-person presence, and can send a value into a conversation as that person's attributed transcript entry.
+ * the `widget` tool and a `widgets` prompt section for these Saved Widget Things. A widget has a stable global id
+ * (`thg_...`), immutable versions, one shared revisioned JSON state, per-person presence, and can send a value into a
+ * conversation as that person's attributed transcript entry.
  */
 import { StringEnum } from "@earendil-works/pi-ai";
 import { arr, num, obj, opt, str, unknown } from "@earendil-works/pi-schema";

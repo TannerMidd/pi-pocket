@@ -94,10 +94,13 @@ const text = (selector: string) => evaluate<string>(`${query(selector)}?.textCon
 const turn = (file: string, on: boolean) =>
     fresh.app.setExtensionEnabled(owner(fresh.app), file, on);
 
-/** The page loaded again at one step, which it keeps. */
+/** Loaded afresh, not by a reload: that would race with the history entries of what just closed (`back.js`). */
+const loadAfresh = () => page.navigate(new URL("/", page.url).href);
+
+/** The page loaded afresh at one step, which it keeps. */
 async function startAt(step: string, title: string): Promise<void> {
     await page.evaluate(`(await import("/onboarding.js")).keepStep(${JSON.stringify(step)})`);
-    await page.reload();
+    await loadAfresh();
     await heading(title);
 }
 
@@ -163,6 +166,9 @@ test("it never opens by itself on a profile from before it", real, async () => {
 
 test("everything starts off but the update check, and a reload keeps the place", real, async () => {
     await startAtGroup("Tools & system", "updates.ts");
+    await page.reload();
+    await heading("Tools & system");
+    await ready(query(row("updates.ts", ".switch")));
     assert.equal(await isOn("updates.ts"), true);
     assert.equal(await evaluate(`${query(row("prompt.ts"))} === null`), true);
     assert.equal(
@@ -191,6 +197,9 @@ test(
         await ready(`history.state?.pocket?.layers === ${layers}`);
         await page.go(-1);
         await ready(`!${query('[role="alertdialog"]')}`);
+        await ready(
+            `document.activeElement === ${query(row("anthropic-subscription.ts", ".switch"))}`,
+        );
         await heading("Tools & system");
         await page.go(-1);
         await heading("Creation & display");
@@ -226,6 +235,13 @@ test(
         );
         assert.equal(await isOn("plan.ts"), false);
         assert.equal(enabled("plan.ts"), false);
+
+        // Turned on in another tab, it is where the person wanted it: the old failure goes, for good.
+        await turn("plan.ts", true);
+        await ready(`!${query(row("plan.ts", '[role="alert"]'))}`);
+        await turn("plan.ts", false);
+        await ready(`${query(row("plan.ts", ".switch"))}.ariaChecked === "false"`);
+        assert.equal(await text(row("plan.ts", '[role="alert"]')), "");
 
         // The request arrived and only its answer was lost: the switch shows what the server has.
         await page.evaluate(`
@@ -282,6 +298,72 @@ test("a list asked for before a switch does not undo it", real, async () => {
     assert.equal(await isOn("session-tags.ts"), true);
     assert.equal(enabled("session-tags.ts"), true);
 });
+
+test("a late answer to a switch does not undo what another tab did since", real, async () => {
+    await startAtGroup("Workspace", "gondolin.ts");
+    await page.evaluate(`
+        window.realFetch = window.fetch;
+        window.fetch = async (url, init) => {
+            const answer = await window.realFetch(url, init);
+
+            if (String(url).endsWith("/extensions/gondolin.ts")) {
+                await new Promise((resolve) => (window.release = resolve));
+            } else if (String(url).endsWith("/api/extensions")) {
+                const { modules } = await answer.clone().json();
+
+                window.listed = modules.find((each) => each.file === "gondolin.ts").enabled;
+            }
+
+            return answer;
+        };
+    `);
+    await click(row("gondolin.ts", ".switch"));
+    await until(() => enabled("gondolin.ts") === true, "on, with its answer on the way");
+    await ready("window.release");
+    await ready("window.listed === true");
+    await turn("gondolin.ts", false);
+    // The newer list is here first.
+    await ready("window.listed === false");
+    await page.evaluate("await new Promise((done) => setTimeout(done, 50))");
+    await page.evaluate("window.release()");
+    await ready(`!${query(row("gondolin.ts", '.switch[aria-disabled="true"]'))}`);
+    assert.equal(await isOn("gondolin.ts"), false);
+});
+
+test(
+    "a list that could not be read again says so, and heals when the server is back",
+    real,
+    async () => {
+        await startAtGroup("Workspace", "session-cleanup.ts");
+        // The change arrives, its answer is lost, and so is the list asked for after it.
+        await page.evaluate(`
+        window.realFetch = window.fetch;
+        window.fetch = async (url, init) => {
+            const path = String(url);
+
+            if (path.includes("/api/extensions")) {
+                await (init?.method === "POST" && window.realFetch(url, init));
+
+                throw new TypeError("Failed to fetch");
+            }
+
+            return window.realFetch(url, init);
+        };
+    `);
+        await click(row("session-cleanup.ts", ".switch"));
+        await ready(query(row("session-cleanup.ts", '[role="alert"]')));
+        await ready(query(".setup-list-error"));
+        assert.match(
+            await text(".setup-list-error"),
+            /This list can be out of date\. Cannot reach/,
+        );
+        await answerAgain();
+        fresh.server.closeAllConnections();
+        await ready(`!${query(".setup-list-error")}`);
+        assert.equal(await isOn("session-cleanup.ts"), true);
+        assert.equal(await text(row("session-cleanup.ts", '[role="alert"]')), "");
+    },
+);
 
 test("a change elsewhere shows, also for a module that did not load", real, async (t) => {
     const file = "run-outcomes.ts";
@@ -368,7 +450,7 @@ test("Claude subscription billing asks before it turns on", real, async () => {
     assert.equal(enabled(file), false);
 });
 
-test("Lancet Guard on, but not checking, says so on its row and at the end", real, async () => {
+test("Lancet Guard on, but not checking, says so on its row and at the end", real, async (t) => {
     await startAtGroup("Workspace", "guard.ts");
     await click(row("guard.ts", ".switch"));
     await ready(query(row("guard.ts", ".warn")));
@@ -376,6 +458,21 @@ test("Lancet Guard on, but not checking, says so on its row and at the end", rea
     await startAt("finish", "All set");
     await ready(query(".setup-summary"));
     assert.match(await text(".setup-summary"), /Lancet Guard\s*Lancet Guard is off.*unguarded/);
+
+    // While it is installed too: what the setup does is said besides.
+    t.mock.method(fresh.app.guard, "status", async () => ({
+        available: false,
+        enabled: false,
+        detail: "Not set up, so tools run unguarded.",
+        model: { state: "downloading", detail: "Installing the guard…" },
+    }));
+    await startAtGroup("Workspace", "guard.ts");
+    await ready(query(row("guard.ts", ".warn")));
+    assert.match(await text(row("guard.ts", ".warn")), /tools run unguarded/);
+    assert.match(await text(row("guard.ts")), /Installing the guard…/);
+    await startAt("finish", "All set");
+    await ready(query(".setup-summary"));
+    assert.match(await text(".setup-summary"), /Lancet Guard\s*Not set up, so tools run unguarded/);
     await turn("guard.ts", false);
 });
 
@@ -471,7 +568,7 @@ test(
         // The keys go on in the app: on a phone, at the top of the start screen.
         await ready(`document.activeElement.closest(".pane") !== null`);
 
-        await page.reload();
+        await loadAfresh();
         await ready(query(".home-list"));
         assert.equal(await evaluate(`${query(".setup")} === null`), true);
     },
@@ -523,7 +620,7 @@ test(
             `(await import("/store.js")).store.state.notices.some(({ level, message }) => level === "error" && message.startsWith("Could not turn on Browser."))`,
         );
 
-        await page.reload();
+        await loadAfresh();
         await ready(query(".home-list"));
         assert.equal(await evaluate(`${query(".setup")} === null`), true);
     },

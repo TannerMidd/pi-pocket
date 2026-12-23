@@ -405,6 +405,16 @@ test("saved pins win, and the default pin comes once", real, async () => {
         ),
         [[], 17],
     );
+
+    // And one that pins something itself keeps what the other tab pinned and unpinned.
+    await start(["core:widgets"], "1");
+    await ownerPage.evaluate(`
+        const saved = JSON.parse(localStorage.getItem(${JSON.stringify(KEY)}));
+        localStorage.setItem(${JSON.stringify(KEY)}, JSON.stringify({ ...saved, railPins: ["core:running"] }));
+        (await import("/theme.js")).toggleRailPin("core:extensions");
+    `);
+    await see(ownerPage, 'document.querySelectorAll(".rail-pinned").length === 2');
+    assert.deepEqual(await pins(ownerPage), ["core:running", "core:extensions"]);
 });
 
 test("the app starts with the storage of the browser full", real, async () => {

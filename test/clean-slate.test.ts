@@ -15,8 +15,9 @@ import {
     scriptedModel,
 } from "./helpers.ts";
 import assert from "node:assert/strict";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import fs, { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
+import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import { after, test, type TestContext } from "node:test";
 import { createRegistry } from "@earendil-works/pi-durable";
@@ -245,6 +246,24 @@ test("a choice that cannot be saved is not made, and trying again makes it", asy
     assert.deepEqual(enabled(app), ["prompt.ts", "updates.ts"]);
 
     rmSync(blocked, { recursive: true });
+
+    // Nor is it in the file when a later step of the save fails.
+    const chmod = t.mock.method(fs, "chmodSync", () => {
+        throw new Error("EPERM");
+    });
+
+    syncBuiltinESMExports();
+
+    try {
+        assert.equal((await call("onboarding", { status: "done" })).status, 500);
+        assert.equal(chmod.mock.callCount(), 1);
+        assert.equal(saved(data).onboarding, "pending");
+        assert.equal((await serverState(app)).onboarding, "pending");
+    } finally {
+        chmod.mock.restore();
+        syncBuiltinESMExports();
+    }
+
     assert.equal((await call("onboarding", { status: "done" })).status, 200);
     assert.equal((await call("extensions/memory.ts", { enabled: true })).status, 200);
     assert.equal(saved(data).onboarding, "done");

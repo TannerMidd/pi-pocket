@@ -24,46 +24,66 @@ const without = (map, key) => {
     return rest;
 };
 
+const moduleIn = (list, file) => list?.modules.find((each) => each.file === file);
+
 /**
  * The features and their switches: `modules` as the server lists them (null until it answers), with a switch on its way
- * shown where it goes (`running` says that it is). After one that fails, the list is read again, as the change can have
- * reached the server all the same; `failed` says why, by module file.
+ * shown where it goes (`running` says that it is). After each one the list is read again, as a change that failed can
+ * have reached the server all the same. `failed` has what the person wanted and why it failed, by module file.
  */
 export function useFeatures() {
     const [data, setData] = useState(null);
     const [error, setError] = useState(null);
     const [asked, setAsked] = useState({});
     const [failed, setFailed] = useState({});
-    const latest = useRef(0);
+    const requests = useRef(0);
+    const shown = useRef(0);
     // A switch in another tab, or while this one was away: the next `hello` has it, also when the module did not load.
     const choices = JSON.stringify(store.state.server?.choices);
     const serverExtensions = store.state.server?.extensions?.join("\n");
     const guardModel = store.state.guard?.model?.state;
+    const { connection } = store.state;
 
+    /** Every state shown comes from here: an answer to an older request never takes the place of a newer one's. */
     const load = async () => {
-        const request = ++latest.current;
+        const request = ++requests.current;
+        let answer = null;
+        let problem = null;
 
         try {
-            const answer = await api("extensions");
-
-            if (request === latest.current) {
-                setData(answer);
-                setError(null);
-            }
-
-            return answer;
+            answer = await api("extensions");
         } catch (failure) {
-            if (request === latest.current) {
-                setError(failure.message);
-            }
-
-            return null;
+            problem = failure.message;
         }
+
+        if (request > shown.current) {
+            shown.current = request;
+            setError(problem);
+
+            if (answer) {
+                setData(answer);
+                // A switch that failed, or lost its answer, and is where the person wanted it after all.
+                setFailed((was) =>
+                    Object.fromEntries(
+                        Object.entries(was).filter(
+                            ([file, { enabled }]) => moduleIn(answer, file)?.enabled !== enabled,
+                        ),
+                    ),
+                );
+            }
+        }
+
+        return answer;
     };
 
     useEffect(() => {
         load();
     }, [choices, serverExtensions, guardModel]);
+    useEffect(() => {
+        if (error && connection === "open") {
+            load();
+        }
+    }, [connection]);
 
     const change = async (module, enabled) => {
         const { file, title } = module;
@@ -72,31 +92,24 @@ export function useFeatures() {
             return;
         }
 
-        // A list asked for before now can still have the old state.
-        latest.current++;
         setAsked((was) => ({ ...was, [file]: enabled }));
         setFailed((was) => without(was, file));
+        const problem = await api(`extensions/${encodeURIComponent(file)}`, { enabled }).then(
+            () => null,
+            (failure) => failure.message,
+        );
+        // Not the answer's own list: another tab can have changed it since.
+        const now = moduleIn(await load(), file);
 
-        try {
-            const answer = await api(`extensions/${encodeURIComponent(file)}`, { enabled });
-            const now = answer.modules.find((each) => each.file === file);
-
-            // This switch's own row alone: another one may be on its way still.
-            setData((was) => ({
-                ...answer,
-                modules: (was ?? answer).modules.map((each) => (each.file === file ? now : each)),
-            }));
-        } catch (failure) {
-            const now = (await load())?.modules.find((each) => each.file === file);
-
+        if (problem !== null) {
             const text =
                 now?.enabled !== enabled
-                    ? `Could not turn ${enabled ? "on" : "off"} ${title}. ${failure.message}`
+                    ? `Could not turn ${enabled ? "on" : "off"} ${title}. ${problem}`
                     : now.error && `${title} is on, but it did not load: ${now.error}`;
 
             // One that did not load is on: its row says that by itself (`module.error`).
             if (now?.enabled !== enabled) {
-                setFailed((was) => ({ ...was, [file]: text }));
+                setFailed((was) => ({ ...was, [file]: { enabled, text } }));
             }
 
             // The person went on meanwhile: a switch never holds them back.
@@ -106,9 +119,9 @@ export function useFeatures() {
             ) {
                 notify("error", text);
             }
-        } finally {
-            setAsked((was) => without(was, file));
         }
+
+        setAsked((was) => without(was, file));
     };
 
     const modules =
@@ -171,13 +184,7 @@ function GuardSetup({ module, guard }) {
 
     const warning = guardWarning(module, guard);
 
-    // While it is set up, its model's row says the same.
-    return html`${
-        warning &&
-        model?.state !== "downloading" &&
-        warning !== model?.detail &&
-        html`<p class="setup-aside warn">${warning}</p>`
-    }
+    return html`${warning && html`<p class="setup-aside warn">${warning}</p>`}
     ${
         model &&
         model.state !== "ready" &&
@@ -209,7 +216,10 @@ function Feature({ row, features }) {
     const offered = missing.filter(({ module }) => module && switchQuestion(module) === null);
     const detailId = `setup-${file.replace(/\W/g, "-")}`;
 
-    useBack(question, () => setAsking(false));
+    useBack(question, () => {
+        setAsking(false);
+        keepFocus();
+    });
     useLayoutEffect(() => {
         if (question) {
             cancel.current?.focus();
@@ -279,7 +289,7 @@ function Feature({ row, features }) {
                 onChange=${flip}
             />
         </div>
-        ${failed[file] && html`<p class="setup-aside err" role="alert">${failed[file]}</p>`}
+        ${failed[file] && html`<p class="setup-aside err" role="alert">${failed[file].text}</p>`}
         ${
             module.enabled &&
             module.error &&
@@ -330,26 +340,25 @@ function Feature({ row, features }) {
     </li>`;
 }
 
-/** In place of the features, until the server has listed them. */
-export function FeaturesPending({ features: { error, load } }) {
-    return error
-        ? html`<div class="error-box" role="alert">
-              <p>The features could not be loaded. ${error}</p>
-              <button class="button" onClick=${load}>Try again</button>
-          </div>`
-        : html`<${Loader} label="Loading features" />`;
+/** Over the features: that the list could not be read, or, before there is one, that it loads. */
+export function FeaturesStatus({ features: { modules, error, load } }) {
+    if (error) {
+        return html`<div class="error-box setup-list-error" role="alert">
+            <p>
+                ${modules ? "This list can be out of date." : "The features could not be loaded."} ${error}
+            </p>
+            <button class="button" onClick=${load}>Try again</button>
+        </div>`;
+    }
+
+    return modules === null && html`<${Loader} label="Loading features" />`;
 }
 
 export function FeatureGroup({ group, features }) {
-    const { modules } = features;
-
-    if (modules === null) {
-        return html`<${FeaturesPending} features=${features} />`;
-    }
-
-    return html`<ul class="setup-list">
-        ${featureRows(modules)
-            .filter((row) => row.group === group)
-            .map((row) => html`<${Feature} key=${row.file} row=${row} features=${features} />`)}
-    </ul>`;
+    return html`<${FeaturesStatus} features=${features} />
+        <ul class="setup-list">
+            ${featureRows(features.modules ?? [])
+                .filter((row) => row.group === group)
+                .map((row) => html`<${Feature} key=${row.file} row=${row} features=${features} />`)}
+        </ul>`;
 }
