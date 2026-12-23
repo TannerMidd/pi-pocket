@@ -3140,8 +3140,11 @@ export class LinkedSessions implements LinkedSessionsApi {
                 { isOwner: user.role === "owner", signal },
             );
         } catch (error) {
-            if (error instanceof Made) {
-                return { session: error.session, fresh: false };
+            // Also when the worktree made for the repeat could not go: that is in the log.
+            const made = [error, (error as Error).cause].find((each) => each instanceof Made);
+
+            if (made !== undefined) {
+                return { session: made.session, fresh: false };
             }
 
             throw error;

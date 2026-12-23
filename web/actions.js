@@ -156,9 +156,10 @@ export const actions = {
             allow,
             ...(values ? { values } : {}),
         }),
-    /** `worktree`: the session works in a git worktree of its own, made from the folder. */
-    createSession: (cwd, { worktree = false } = {}) =>
-        api("sessions", { cwd, ...(worktree ? { worktree } : {}) }),
+    /** `worktree`: the session works in a git worktree of its own, made from the folder; `cancelStart(start)` stops it. */
+    createSession: (cwd, { worktree = false, start } = {}) =>
+        api("sessions", { cwd, ...(worktree ? { worktree, start } : {}) }),
+    cancelStart: (start) => api("sessions/cancel", { start }),
     updateSession: (id, patch) => api(`sessions/${id}`, patch),
     upload: (file) => api(`c/${current()}/upload?name=${encodeURIComponent(file.name)}`, file),
     fullEntry: (entryId) => api(`c/${current()}/entry/${entryId}`),

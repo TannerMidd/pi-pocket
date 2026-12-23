@@ -43,7 +43,9 @@ import {
     createWorktree,
     discardWorktree,
     inWorktree,
+    removeWorktree,
     setWorktreeGitForTest,
+    type Worktree,
     type WorktreeDestProbe,
     worktreeReportFacts,
 } from "../src/server/worktrees.ts";
@@ -1034,6 +1036,12 @@ test("a removed worktree reached through a symbolic link still holds the folders
     assert.equal(inWorktree(tree, join(real, "other")), false);
 });
 
+/** Remove a worktree with the commits on its branch, which `discardWorktree` keeps. */
+async function dropWorktree(worktree: Worktree): Promise<void> {
+    await removeWorktree(worktree, true);
+    gitIn(worktree.source, "branch", "-D", worktree.branch);
+}
+
 test("parallel worktree creation serializes per repo without index.lock races, honors .worktreeinclude safely, and reports diff/merge preflight", async () => {
     const parallelRepo = join(root, "parallel-repo");
     const outside = join(root, "outside-secret.txt");
@@ -1099,7 +1107,7 @@ test("parallel worktree creation serializes per repo without index.lock races, h
     assert.deepEqual(conflictFacts?.files, ["shared.txt"]);
     assert.match(conflictFacts?.mergeNote ?? "", /Merge conflict on: shared\.txt/);
 
-    await Promise.all(made.map((entry) => discardWorktree(entry.worktree)));
+    await Promise.all(made.map((entry) => dropWorktree(entry.worktree)));
 });
 
 test("worktree singleflight snapshots stay fresh across waves, interleave safely with discard, and verify multi-commit and subdir merges", async () => {
@@ -1147,7 +1155,7 @@ test("worktree singleflight snapshots stay fresh across waves, interleave safely
         Promise.all(
             Array.from({ length: 4 }, (_, i) => createWorktree(subDir, outDir, `w2-${String(i)}`)),
         ),
-        Promise.all(wave1.slice(2).map((entry) => discardWorktree(entry.worktree))),
+        Promise.all(wave1.slice(2).map((entry) => dropWorktree(entry.worktree))),
     ]);
 
     for (const entry of wave2) {
@@ -1193,9 +1201,9 @@ test("worktree singleflight snapshots stay fresh across waves, interleave safely
     assert.match(conflictFacts?.mergeNote ?? "", /Merge conflict on: tracked\.txt/);
 
     await Promise.all([
-        discardWorktree(multi.worktree),
-        discardWorktree(conflictTree.worktree),
-        ...wave2.map((entry) => discardWorktree(entry.worktree)),
+        dropWorktree(multi.worktree),
+        dropWorktree(conflictTree.worktree),
+        ...wave2.map((entry) => dropWorktree(entry.worktree)),
     ]);
 });
 
@@ -1420,7 +1428,7 @@ test("worktree per-repo gate keeps setup git reads exclusive with discard mutati
             "dirty\n",
         );
 
-        // 2. While `branch -D` holds the exclusive lock, concurrent create (including snapshot) and discard wait.
+        // 2. While the deletion of a branch holds the exclusive lock, concurrent create (including snapshot) and discard wait.
         let releaseBranchDelete!: () => void;
         let branchDeleteStarted!: () => void;
         const branchDeleteStartedPromise = new Promise<void>((resolve) => {
@@ -1433,7 +1441,7 @@ test("worktree per-repo gate keeps setup git reads exclusive with discard mutati
         const overlappedDuringBranchDelete: string[] = [];
 
         setWorktreeGitForTest(async (cwd, args, options) => {
-            if (args[0] === "branch" && args[1] === "-D" && args[2] === seed2.worktree.branch) {
+            if (args[0] === "update-ref" && args[2] === `refs/heads/${seed2.worktree.branch}`) {
                 branchDeleteActive = true;
                 branchDeleteStarted();
                 await branchDeleteGate;
@@ -1462,7 +1470,7 @@ test("worktree per-repo gate keeps setup git reads exclusive with discard mutati
         assert.deepEqual(
             overlappedDuringBranchDelete,
             [],
-            "create snapshot and other discards must not read git config while branch -D holds the exclusive lock",
+            "create snapshot and other discards must not read git config while a branch is deleted under the exclusive lock",
         );
         releaseBranchDelete();
         const [, createdAfter] = await Promise.all([discarding2, creatingAfter, discarding3]);
@@ -2169,7 +2177,7 @@ test("a stop ends a slow add and a wait for the repository, cleans up, and frees
         assert.equal(readdirSync(outDir).length, 1, "the first is still at work");
 
         first.abort();
-        await assert.rejects(adding, /Git was stopped/);
+        await assert.rejects(adding, { name: "AbortError" });
         await new Promise((resolve) => setTimeout(resolve, 500));
         assert.deepEqual(readdirSync(outDir), [], "no folder");
         assert.equal(gitIn(slow, "worktree", "list").split("\n").length, 1, "no entry in git");
@@ -2225,14 +2233,260 @@ test("a stop ends a slow add and a wait for the repository, cleans up, and frees
 
             return runGit(cwd, args, options);
         });
-        await assert.rejects(
-            createWorktree(slow, outDir, "applied", undefined, third.signal),
-            /Git was stopped/,
-        );
+        await assert.rejects(createWorktree(slow, outDir, "applied", undefined, third.signal), {
+            name: "AbortError",
+        });
         assert.deepEqual(readdirSync(outDir), []);
         assert.equal(gitIn(slow, "branch", "--list", "pocket/*"), "");
     } finally {
         setWorktreeGitForTest();
+    }
+});
+
+test("a stop keeps a new worktree where someone committed, or where a session works", async () => {
+    const own = initWorktreeRepo(join(root, "kept-repo"), { "a.txt": "a\n" });
+
+    const commit = (cwd: string): void => {
+        gitIn(cwd, "commit", "-q", "--allow-empty", "-m", "work");
+    };
+
+    writeFileSync(join(own, "a.txt"), "changed\n");
+
+    /** Runs `during` in the new worktree while `step` runs, then stops the start. Returns what the error says. */
+    const stopped = async (
+        step: string,
+        during: (path: string) => Promise<void> | void,
+        role: "owner" | "guest" = "owner",
+    ) => {
+        const stop = new AbortController();
+        let path = "";
+        let message = "";
+
+        setWorktreeGitForTest(async (cwd, args, options) => {
+            const command = args.slice(0, 2).join(" ");
+            const out = await runGit(cwd, args, options);
+
+            path = command === "worktree add" ? args[2]! : path;
+
+            if (command === step) {
+                await during(path);
+                stop.abort(new Error("stopped"));
+
+                throw new GitError("Git was stopped.", undefined);
+            }
+
+            return out;
+        });
+
+        try {
+            await assert.rejects(
+                app.commands.inPlace(own, true, "kept", () => assert.fail("no session"), {
+                    isOwner: role === "owner",
+                    signal: stop.signal,
+                }),
+                (error: Error) => {
+                    message = error.message;
+
+                    return true;
+                },
+            );
+        } finally {
+            setWorktreeGitForTest();
+        }
+
+        return { path, branch: `pocket/${basename(path)}`, message };
+    };
+
+    for (const step of ["worktree add", "stash apply"]) {
+        for (const detached of [false, true]) {
+            const kept = await stopped(step, (path) => {
+                if (detached) {
+                    gitIn(path, "checkout", "-q", "--detach");
+                }
+
+                commit(path);
+            });
+
+            assert.equal(gitIn(kept.path, "log", "-1", "--format=%s"), "work", "the commit stays");
+            assert.notEqual(gitIn(own, "branch", "--list", kept.branch), "");
+            assert.ok(kept.message.includes(kept.path), kept.message);
+            assert.ok(kept.message.includes(kept.branch), kept.message);
+        }
+
+        // A session that moved there.
+        const { id } = await app.commands.createSession(owner(app), { cwd: own });
+        const used = await stopped(step, async (path) => {
+            await app.commands.configure(id, owner(app), { cwd: path });
+        });
+
+        assert.equal(existsSync(join(used.path, "a.txt")), true);
+        assert.match(used.message, /works in it/);
+        assert.ok(used.message.includes(used.path), used.message);
+    }
+
+    // Git that cannot say if the folder holds a commit: at its limit, with a fatal error, or as a finished checkout has
+    // no HEAD.
+    for (const exit of [undefined, 128, 1]) {
+        const unsure = await stopped("worktree add", (path) => {
+            gitIn(path, "checkout", "-q", "--detach");
+            commit(path);
+            setWorktreeGitForTest((cwd, args, options) =>
+                args[0] === "rev-parse" && args.at(-1) === "HEAD"
+                    ? Promise.reject(new GitError("fatal: no answer", exit))
+                    : runGit(cwd, args, options),
+            );
+        });
+
+        assert.equal(gitIn(unsure.path, "log", "-1", "--format=%s"), "work", String(exit));
+        assert.notEqual(gitIn(own, "branch", "--list", unsure.branch), "");
+        assert.match(unsure.message, /git cannot tell if there are commits: .*no answer/);
+        assert.ok(unsure.message.includes(unsure.path) && unsure.message.includes(unsure.branch));
+    }
+
+    // One that git did not finish, or whose records it deleted as it was stopped, goes. With any less than that, both
+    // stay.
+    const head = (admin: string) => join(admin, "HEAD");
+    const none = "ref: refs/heads/none\n";
+    const elsewhere = join(root, "no-such-repo", ".git", "worktrees");
+
+    for (const [what, goes, change] of [
+        ["no records", true, (admin) => rmSync(admin, { recursive: true })],
+        [
+            "neither HEAD nor index",
+            true,
+            (admin) => {
+                rmSync(head(admin));
+                rmSync(join(admin, "index"));
+            },
+        ],
+        ["no HEAD, but an index", false, (admin) => rmSync(head(admin))],
+        [
+            "a HEAD, but no index",
+            false,
+            (admin) => {
+                writeFileSync(head(admin), none);
+                rmSync(join(admin, "index"));
+            },
+        ],
+        ["a broken HEAD", false, (admin) => writeFileSync(head(admin), "broken\n")],
+        ["a malformed .git", false, (_admin, path) => writeFileSync(join(path, ".git"), "gone\n")],
+        [
+            "a .git that names another repository",
+            false,
+            (_admin, path) =>
+                writeFileSync(join(path, ".git"), `gitdir: ${join(elsewhere, basename(path))}\n`),
+        ],
+        [
+            "a .git that names another worktree",
+            false,
+            (admin, path) => writeFileSync(join(path, ".git"), `gitdir: ${admin}-other\n`),
+        ],
+    ] as [string, boolean, (admin: string, path: string) => void][]) {
+        const partial = await stopped("worktree add", (path) =>
+            change(gitIn(path, "rev-parse", "--absolute-git-dir"), path),
+        );
+
+        assert.equal(existsSync(join(partial.path, "a.txt")), !goes, what);
+        assert.equal(gitIn(own, "branch", "--list", partial.branch) === "", goes, what);
+        assert.match(
+            partial.message,
+            goes ? /^stopped$/ : /git cannot tell if there are commits/,
+            what,
+        );
+    }
+
+    // With neither, all of it goes.
+    const gone = await stopped("stash apply", () => {});
+
+    assert.equal(gone.message, "stopped");
+    assert.equal(existsSync(gone.path), false);
+    assert.equal(gitIn(own, "branch", "--list", gone.branch), "");
+
+    // What a guest reads names neither the folder nor what git said.
+    const guest = await stopped("stash apply", commit, "guest");
+
+    assert.equal(existsSync(guest.path), true);
+    assert.equal(
+        guest.message,
+        "The start failed, and its clean-up is not complete. The owner can see the details.",
+    );
+});
+
+test("when the session and the clean-up both fail, the owner reads both, and a guest that it failed", async () => {
+    const own = initWorktreeRepo(join(root, "both-fail-repo"), { "a.txt": "a\n" });
+
+    for (const isOwner of [true, false]) {
+        let made: { path: string; branch: string } | undefined;
+
+        setWorktreeGitForTest((cwd, args, options) =>
+            args[0] === "worktree" && args[1] === "remove"
+                ? Promise.reject(new GitError("fatal: no removal", 128))
+                : runGit(cwd, args, options),
+        );
+
+        try {
+            await assert.rejects(
+                app.commands.inPlace(
+                    own,
+                    true,
+                    "both",
+                    ({ worktree }) => {
+                        made = worktree;
+
+                        return Promise.reject(new Error("no session"));
+                    },
+                    { isOwner },
+                ),
+                (error: Error) => {
+                    for (const part of ["no session", "no removal", made!.path, made!.branch]) {
+                        assert.equal(error.message.includes(part), isOwner, error.message);
+                    }
+
+                    return true;
+                },
+            );
+        } finally {
+            setWorktreeGitForTest();
+        }
+    }
+});
+
+test("when the clean-up after a failed worktree fails too, the error says where what is left is", async () => {
+    const own = initWorktreeRepo(join(root, "half-undone-repo"), { "a.txt": "a\n" });
+    const outDir = join(root, "half-undone");
+
+    // The add fails and its branch cannot go; then, the add is fine, and the changes and the removal fail.
+    for (const failing of [
+        ["worktree add", "update-ref -d"],
+        ["stash apply", "worktree remove"],
+    ]) {
+        let branch = "";
+
+        writeFileSync(join(own, "a.txt"), failing[0]!);
+        setWorktreeGitForTest((cwd, args, options) => {
+            const command = args.slice(0, 2).join(" ");
+
+            if (command === "branch --no-track") {
+                branch = args[2]!;
+            }
+
+            return failing.includes(command)
+                ? Promise.reject(new GitError(`fatal: no ${command}`, 128))
+                : runGit(cwd, args, options);
+        });
+
+        try {
+            await assert.rejects(createWorktree(own, outDir, "half"), (error: Error) => {
+                assert.ok(error.message.includes(`fatal: no ${failing[0]!}`), error.message);
+                assert.ok(error.message.includes(`fatal: no ${failing[1]!}`), error.message);
+                assert.ok(error.message.includes(join(outDir, basename(branch))), error.message);
+                assert.ok(error.message.includes(branch));
+
+                return true;
+            });
+        } finally {
+            setWorktreeGitForTest();
+        }
     }
 });
 
@@ -2275,6 +2529,8 @@ test("a failed worktree add deletes only what that try made", async () => {
             path: string,
         ) => Promise<string>,
         beforeBranch: (branch: string) => void = () => {},
+        // Right after a try is undone, and before the next.
+        afterUndo: (branch: string, path: string) => void = () => {},
     ) => {
         const records: string[] = [];
         let tries = 0;
@@ -2304,7 +2560,10 @@ test("a failed worktree add deletes only what that try made", async () => {
                 createWorktree(own, outDir, "own", {
                     root: () => mkdirSync(outDir, { recursive: true }),
                     adding: () => records.push("adding"),
-                    undone: () => records.push("undone"),
+                    undone: () => {
+                        records.push("undone");
+                        afterUndo(branch, path);
+                    },
                     created: () => {},
                     check: () => {},
                 }),
@@ -2341,25 +2600,18 @@ test("a failed worktree add deletes only what that try made", async () => {
 
     // The first try hits a lock; before the second, a folder or a branch of that name is there.
     for (const kind of ["folder", "branch"]) {
-        let blocked = false;
-        const retried = await failing(async (_n, _add, name, path) => {
-            // Right after this try is undone, and before the next.
-            const seen = setInterval(() => {
-                if (!existsSync(path) && branches(name) === "" && !blocked) {
-                    blocked = true;
-                    clearInterval(seen);
-
-                    if (kind === "folder") {
-                        mkdirSync(path);
-                        writeFileSync(join(path, "theirs.txt"), "theirs\n");
-                    } else {
-                        gitIn(own, "branch", name);
-                    }
+        const retried = await failing(
+            () => Promise.reject(lock()),
+            () => {},
+            (name, path) => {
+                if (kind === "folder") {
+                    mkdirSync(path);
+                    writeFileSync(join(path, "theirs.txt"), "theirs\n");
+                } else {
+                    gitIn(own, "branch", name);
                 }
-            }, 0);
-
-            throw lock();
-        });
+            },
+        );
 
         assert.equal(retried.tries, 1, "git is not asked again");
         assert.match(retried.message, /is there already/);

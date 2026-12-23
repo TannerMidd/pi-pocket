@@ -158,6 +158,17 @@ export class Commands {
         return this.#sessions.createSession(user, request, options);
     }
 
+    /** Start a worktree session that the person can cancel (`SessionCommands.createCancellable`). */
+    createCancellable(
+        ...args: Parameters<SessionCommands["createCancellable"]>
+    ): Promise<{ id: ConversationId }> {
+        return this.#sessions.createCancellable(...args);
+    }
+
+    cancelStart(user: User, key: string): boolean {
+        return this.#sessions.cancelStart(user, key);
+    }
+
     /**
      * Run `create` with the folder a new session works in: `cwd` itself, or, when `isolated`, the matching folder in a
      * new git worktree of its own, discarded when `create` fails (`SessionCommands.inPlace`).

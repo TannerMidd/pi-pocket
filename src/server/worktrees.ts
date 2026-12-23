@@ -884,8 +884,8 @@ export async function createWorktree(
         undone?(tree: Worktree): void;
         created(tree: Worktree): void;
         check(tree: Worktree): void;
-        /** Why a failed setup could not be undone. */
-        log?(line: string): void;
+        /** Before a clean-up: throws when a session has the worktree, or works in it. */
+        unused?(tree: Worktree): Promise<void>;
     },
     signal?: AbortSignal,
 ): Promise<{ worktree: Worktree; cwd: string; skipped: string[] }> {
@@ -994,12 +994,15 @@ export async function createWorktree(
 
     /** Under the lock. Names what stays, as it may not be this call's. */
     const undo = async (): Promise<string[]> => {
-        const left = attempt === undefined ? [] : await undoAdd(root, worktree, head, attempt);
-
-        if (attempt !== undefined) {
-            attempt = undefined;
-            guard?.undone?.(worktree);
+        if (attempt === undefined) {
+            return [];
         }
+
+        await guard?.unused?.(worktree);
+        const left = await undoAdd(root, worktree, head, attempt);
+
+        attempt = undefined;
+        guard?.undone?.(worktree);
 
         return left;
     };
@@ -1021,7 +1024,7 @@ export async function createWorktree(
                     const left = await undo();
 
                     if (left.length > 0) {
-                        throw new HttpError(409, stays(error, left));
+                        throw stays(error, left);
                     }
 
                     await add();
@@ -1056,22 +1059,27 @@ export async function createWorktree(
                 throw error;
             }
 
-            const left = await withRepoLock(gitDir, undo).catch((cleanup: unknown): string[] => {
-                guard?.log?.(`worktree ${worktree.path} left behind: ${describe(cleanup)}`);
-
-                return [];
+            const left = await withRepoLock(gitDir, undo).catch((cleanup: unknown): never => {
+                throw halfUndone(worktree, error, cleanup);
             });
 
             if (left.length > 0) {
-                throw new HttpError(500, stays(error, left));
+                throw stays(error, left);
             }
+
+            // Stopped, and all of it undone: the reason of the stop says more than git's end.
+            signal?.throwIfAborted();
 
             throw error;
         }
 
-        await discardWorktree(worktree, () => guard?.check(worktree)).catch((cleanup: unknown) =>
-            guard?.log?.(`worktree ${worktree.path} left behind: ${describe(cleanup)}`),
-        );
+        await discardWorktree(worktree, async () => {
+            await guard?.unused?.(worktree);
+            guard?.check(worktree);
+        }).catch((cleanup: unknown) => {
+            throw halfUndone(worktree, error, cleanup);
+        });
+        signal?.throwIfAborted();
 
         throw new HttpError(500, `The worktree could not be set up: ${describe(error)}`);
     } finally {
@@ -1438,49 +1446,87 @@ export async function restoreIsolatedWorktree(
     });
 }
 
-/** Undo a worktree that a session never got: its folder and its branch. */
-export async function discardWorktree(worktree: Worktree, check?: () => void): Promise<void> {
-    check?.();
+/**
+ * Undo a worktree that a session never got: its folder and its branch. What it starts with (uncommitted changes, new
+ * files) goes too, but no commit made there since: both stay when there is one, or when git cannot tell, and it throws
+ * why. `check` throws when they must stay for another reason, such as a session that works there.
+ */
+export async function discardWorktree(
+    worktree: Worktree,
+    check?: () => void | Promise<void>,
+): Promise<void> {
+    await check?.();
 
-    const knownKey =
+    const key =
         worktree.gitDir !== undefined
             ? real(worktree.gitDir)
-            : findGitCommonDirSync(worktree.source);
+            : (findGitCommonDirSync(worktree.source) ??
+              (await gitCommonDirOf(worktree.source)) ??
+              real(worktree.source));
 
-    if (knownKey !== undefined) {
-        await withRepoLock(knownKey, async () => {
-            check?.();
+    await withRepoLock(key, async () => {
+        const root = await repositoryOf(worktree.source);
 
-            const root = await repositoryOf(worktree.source);
+        if (root === undefined) {
+            throw new HttpError(409, `${worktree.source} is not in a git repository anymore.`);
+        }
 
-            if (existsSync(worktree.path)) {
-                if (root === undefined) {
-                    throw new HttpError(
-                        409,
-                        `${worktree.source} is not in a git repository anymore.`,
-                    );
-                }
+        const { tip, work } = await newWork(root, worktree);
 
-                check?.();
-                await removeWorktreeLocked(root, worktree, true);
-            }
+        if (work !== undefined) {
+            throw new HttpError(409, `They stay, as ${work}.`);
+        }
 
-            if (root !== undefined) {
-                await git(root, ["branch", "-D", worktree.branch]);
-            }
-        });
+        await check?.();
 
-        return;
+        if (existsSync(worktree.path)) {
+            await removeWorktreeLocked(root, worktree, true);
+        }
+
+        if (tip !== undefined) {
+            await deleteBranchAt(root, worktree.branch, tip);
+        }
+    });
+}
+
+/**
+ * The tip of a worktree's branch, and what shows that someone committed there since it was made, if anything does. Its
+ * own HEAD counts too: a commit made on a detached HEAD is on no branch, and would be lost with the folder.
+ */
+async function newWork(
+    root: string,
+    { path, branch, base }: Worktree,
+): Promise<{ tip?: string; work?: string }> {
+    const tip = await branchTipIn(root, branch);
+
+    if (tip !== undefined && tip !== base) {
+        return { tip, work: `the branch ${branch} has commits` };
     }
 
-    await removeWorktree(worktree, true, check);
-    const root = await repositoryOf(worktree.source);
+    if (existsSync(path)) {
+        const [ref, head] = await Promise.all([
+            git(path, ["symbolic-ref", "-q", "HEAD"], { allowExit: [1] }).catch(() => undefined),
+            git(path, ["rev-parse", "--verify", "HEAD"]).catch(() => undefined),
+        ]);
 
-    if (root !== undefined) {
-        const lockKey = (await gitCommonDirOf(root)) ?? real(root);
-
-        await withRepoLock(lockKey, () => git(root, ["branch", "-D", worktree.branch]));
+        if (ref?.trim() !== `refs/heads/${branch}` || head?.trim() !== base) {
+            return { tip, work: "the folder is not on its branch at the commit it was made from" };
+        }
     }
+
+    return { tip };
+}
+
+/** Delete a branch only while it is at `tip`, which git checks as it deletes it, and in no worktree. */
+async function deleteBranchAt(root: string, branch: string, tip: string): Promise<void> {
+    const ref = `refs/heads/${branch}`;
+    const used = (await git(root, ["for-each-ref", "--format=%(worktreepath)", ref])).trim();
+
+    if (used !== "") {
+        throw new HttpError(409, `The branch ${branch} is checked out in ${used}.`);
+    }
+
+    await git(root, ["update-ref", "-d", ref, tip]);
 }
 
 /** What one try of `worktree add` made: the folder, by its identity on disk, and whether git made the branch. */
@@ -1493,8 +1539,37 @@ function folderId(path: string): string | undefined {
     return stats === undefined ? undefined : `${String(stats.dev)}:${String(stats.ino)}`;
 }
 
+/**
+ * A worktree start that failed for `cause` and left something in place: `left` says what, where, and why. That names
+ * the owner's folders, so only the owner reads it (`forOthers`).
+ */
+export class LeftoverError extends HttpError {
+    constructor(cause: unknown, left: string) {
+        super(500, `${describe(cause)} ${left}`);
+        this.cause = cause;
+    }
+
+    forOthers(): HttpError {
+        const error = new HttpError(
+            500,
+            "The start failed, and its clean-up is not complete. The owner can see the details.",
+        );
+
+        error.cause = this.cause;
+
+        return error;
+    }
+}
+
+/** The clean-up after `error` did not remove the worktree, or not all of it. */
+export const halfUndone = (worktree: Worktree, error: unknown, cleanup: unknown) =>
+    new LeftoverError(
+        error,
+        `The worktree ${worktree.path} and its branch ${worktree.branch} were not cleaned up: ${describe(cleanup)}`,
+    );
+
 const stays = (error: unknown, left: string[]) =>
-    `${describe(error)} Left in place, as it may be someone else's: ${left.join(", ")}.`;
+    new LeftoverError(error, `Left in place, as it may be someone else's: ${left.join(", ")}.`);
 
 /**
  * Undo a `worktree add` that failed, under the repository's lock: git cleans up after itself, but not always. Stopped
@@ -1516,6 +1591,34 @@ async function undoAdd(
         return now === undefined || now === made.folder;
     };
 
+    // Someone can have committed in a folder that git had finished, or nearly. The ceiling keeps git from a repository
+    // around the folder.
+    const tip = await branchTipIn(root, branch);
+    const at = await git(path, ["rev-parse", "--verify", "--quiet", "HEAD"], {
+        env: { GIT_CEILING_DIRECTORIES: dirname(path) },
+    }).then(
+        (out) => out.trim(),
+        (error: unknown) => {
+            // A checkout that did not complete took no commit. Any other failure of a folder with a `.git` says nothing
+            // of what is in it.
+            if (folderId(join(path, ".git")) !== undefined && !unfinished(worktree)) {
+                throw new HttpError(
+                    409,
+                    `They stay, as git cannot tell if there are commits: ${describe(error)}`,
+                );
+            }
+
+            return "";
+        },
+    );
+
+    if (
+        made.branch &&
+        ((tip !== undefined && tip !== head) || !/^0*$|^$/.test(at.replace(head, "")))
+    ) {
+        return [...(folderId(path) === undefined ? [] : [path]), `branch ${branch}`];
+    }
+
     if (made.branch && ours()) {
         // Also without the folder: its entry in `.git/worktrees` alone would hold the branch.
         await git(root, ["worktree", "remove", "--force", "--force", path]).catch(() => {});
@@ -1530,15 +1633,50 @@ async function undoAdd(
         left.push(path);
     }
 
-    const tip = await branchTipIn(root, branch);
-
-    if (made.branch && tip === head) {
-        await git(root, ["branch", "-D", branch]);
+    if (made.branch && tip !== undefined) {
+        await deleteBranchAt(root, branch, tip);
     } else if (tip !== undefined) {
         left.push(`branch ${branch}`);
     }
 
     return left;
+}
+
+/**
+ * Whether git did not finish the checkout of a worktree, or deleted its own records of it as it was stopped, which it
+ * does before it deletes the folder: the `.git` there names this worktree's place in the repository, which has neither a
+ * HEAD nor an index. Anything else, or anything that cannot be read, says nothing.
+ */
+function unfinished({ path, gitDir }: Worktree): boolean {
+    const missing = (file: string): boolean => {
+        try {
+            lstatSync(file);
+
+            return false;
+        } catch (error) {
+            return (error as NodeJS.ErrnoException).code === "ENOENT";
+        }
+    };
+
+    try {
+        const named = /^gitdir: ([^\r\n]+)\r?\n?$/.exec(
+            readFileSync(join(path, ".git"), "utf8"),
+        )?.[1];
+
+        if (named === undefined || gitDir === undefined) {
+            return false;
+        }
+
+        const admin = resolve(path, named);
+
+        return (
+            real(admin) === join(real(gitDir), "worktrees", basename(path)) &&
+            missing(join(admin, "HEAD")) &&
+            missing(join(admin, "index"))
+        );
+    } catch {
+        return false;
+    }
 }
 
 /** Remove a folder only when nothing is in it. True when it is gone. */
@@ -1594,28 +1732,15 @@ export async function discardHalfMade(
 
     return withRepoLock(key, async () => {
         check();
-        const tip = await branchTipIn(root, worktree.branch);
+        // A stop between the folder and git leaves it empty.
+        const onBranch = existsSync(worktree.path) && !removeEmpty(worktree.path);
+        const { tip, work } = await newWork(root, worktree);
 
-        if (tip !== undefined && tip !== worktree.base) {
-            return `its branch ${worktree.branch} has commits`;
+        if (work !== undefined) {
+            return work;
         }
 
-        let onBranch = false;
-
-        // A stop between the folder and git leaves it empty.
-        if (existsSync(worktree.path) && !removeEmpty(worktree.path)) {
-            // Its own HEAD too: a commit made there on a detached HEAD is on no branch, and would be lost with it.
-            const [ref, head] = await Promise.all([
-                git(worktree.path, ["symbolic-ref", "-q", "HEAD"], { allowExit: [1] }).catch(
-                    () => undefined,
-                ),
-                git(worktree.path, ["rev-parse", "--verify", "HEAD"]).catch(() => undefined),
-            ]);
-
-            if (ref?.trim() !== `refs/heads/${worktree.branch}` || head?.trim() !== worktree.base) {
-                return "its folder is not on its branch at the commit it was made from";
-            }
-
+        if (onBranch) {
             const status = await git(worktree.path, ["status", "--porcelain"]).catch(
                 () => undefined,
             );
@@ -1626,7 +1751,6 @@ export async function discardHalfMade(
 
             check();
             await removeWorktreeLocked(root, worktree, false);
-            onBranch = true;
         }
 
         if (tip !== undefined && !onBranch) {
@@ -1635,7 +1759,7 @@ export async function discardHalfMade(
         }
 
         if (tip !== undefined) {
-            await git(root, ["branch", "-D", worktree.branch]);
+            await deleteBranchAt(root, worktree.branch, tip);
         }
 
         return undefined;
