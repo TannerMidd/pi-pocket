@@ -105,6 +105,11 @@ export async function oldProfile(dataDir: string): Promise<void> {
 
     delete config.cleanSlate;
     delete config.onboarding;
+
+    for (const user of config.users as { tilingOff?: boolean }[]) {
+        delete user.tilingOff;
+    }
+
     // What 0.31.0 to 0.36 gave a new profile.
     config.enabledExtensions = [
         "agent-teams.ts",
