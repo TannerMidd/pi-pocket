@@ -13,6 +13,7 @@ import { join } from "node:path";
 import type { PocketApp } from "../src/server/app.ts";
 import { Browsers } from "../src/server/browser.ts";
 import { SessionsDoc } from "../src/server/docs.ts";
+import type { WorktreeReleaseStatus } from "../src/server/worktree-auto-cleanup.ts";
 import { scanWorktreeInventory } from "../src/server/worktree-inventory.ts";
 import { initWorktreeRepo, openWorktreeApp, startPrivateHttp } from "./worktree-helpers.ts";
 
@@ -142,11 +143,11 @@ await app.close();
 rmSync(join(dataDir, "worktree-releases-adopted"), { force: true });
 
 /** What the Worktrees screen says, as soon as the start took over the old ones. */
-async function listed(): Promise<Map<string, string>> {
+async function listed(): Promise<Map<string, WorktreeReleaseStatus | undefined>> {
     await until(() => existsSync(join(dataDir, "worktree-releases-adopted")), "take-over", 60_000);
     const { folders } = await scanWorktreeInventory(app);
 
-    return new Map(folders.map((folder) => [folder.path, folder.release ?? ""]));
+    return new Map(folders.map((folder) => [folder.path, folder.release]));
 }
 
 const times = () =>
@@ -159,20 +160,19 @@ const first = await listed();
 const counts = new Map<string, number>();
 
 for (const { worker, kind, goes } of workers) {
-    const says = first.get(worker.path)!;
-    const line = `${goes ? "goes " : "stays"} | ${kind} | ${says}`;
+    const says = first.get(worker.path);
+    const line = `${goes ? "goes " : "stays"} | ${kind} | ${says === undefined ? "" : "goesAt" in says ? `goes in ${String(Math.round((says.goesAt - Date.now()) / 60_000))} min` : "stays" in says ? `stays: ${says.stays}` : `not released: ${says.notReleased}`}`;
 
     counts.set(line, (counts.get(line) ?? 0) + 1);
     assert.equal(existsSync(worker.path), true, "nothing goes at the start");
-    assert.equal(/^Released: it goes in about 2 hours\.$/.test(says), goes, line);
+    assert.equal(says !== undefined && "goesAt" in says, goes, line);
 }
 
 for (const [line, count] of counts) {
     console.log(`${String(count).padStart(2)} | ${line}`);
 }
 
-const lookAtNotice = () =>
-    app.sessionCleanup.oldReleasesNotice(owner(app).id, new AbortController().signal);
+const lookAtNotice = () => app.sessionCleanup.oldReleasesNotice(owner(app).id);
 const notice = await lookAtNotice();
 
 assert.deepEqual([notice?.goes, notice?.stays], [25, 6]);
@@ -245,7 +245,7 @@ async function picture(file: string): Promise<void> {
         "list of worktrees",
     );
     await page.evaluate(
-        `[...document.querySelectorAll(".cleanup-inv-release")].find((each) => /it stays/.test(each.textContent))?.scrollIntoView({ block: "center" });`,
+        `[...document.querySelectorAll(".cleanup-inv-release")].find((each) => /^\\s*Stays: /.test(each.textContent))?.scrollIntoView({ block: "center" });`,
     );
     await new Promise((resolve) => setTimeout(resolve, 1000));
     await save(file);

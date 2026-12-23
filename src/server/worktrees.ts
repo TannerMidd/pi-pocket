@@ -1258,7 +1258,7 @@ function relinkWorktree(worktree: Worktree, folder: string): void {
             try {
                 const gitdir = readFileSync(join(admin, "gitdir"), "utf8").trim();
 
-                return dirname(resolve(admin, gitdir)) === folder;
+                return real(dirname(resolve(admin, gitdir))) === real(folder);
             } catch {
                 return false;
             }

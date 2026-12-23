@@ -13,6 +13,7 @@ import { openNoFollow } from "./no-follow.ts";
 import { workspaceScheme } from "./paths.ts";
 import { isEnvFile } from "./secrets.ts";
 import { pendingWorktreeStem, WORKTREE_ROOT_MARKER } from "./worktree-storage.ts";
+import type { WorktreeReleaseStatus } from "./worktree-auto-cleanup.ts";
 import { inWorktree, type Worktree } from "./worktrees.ts";
 
 const context = BACKGROUND_CONTEXT;
@@ -85,7 +86,7 @@ export type WorktreeFolderEntry = {
     eligibleForRemoval: boolean;
     protectedReason?: string;
     /** For a linked worker: when its worktree goes by itself, why it stays, or who can release it. */
-    release?: string;
+    release?: WorktreeReleaseStatus;
     gitRegistered?: boolean;
     gitLocked?: boolean;
 };

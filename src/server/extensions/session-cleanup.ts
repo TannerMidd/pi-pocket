@@ -88,7 +88,7 @@ export default function createSessionCleanup(host: PocketHost, web?: ExtensionWe
     web.route("GET", "old-worktrees", async (request) => ({
         notice:
             typeof cleanup.oldReleasesNotice === "function"
-                ? await cleanup.oldReleasesNotice(request.user.id, request.signal)
+                ? await cleanup.oldReleasesNotice(request.user.id)
                 : undefined,
     }));
     web.route("POST", "old-worktrees-closed", async (request) => {

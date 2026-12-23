@@ -12,10 +12,10 @@ import {
     utimesSync,
     writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { inspectGitLocks } from "../src/server/worktree-inventory.ts";
-import { pruneSavedEnv, saveWorktree } from "../src/server/worktree-save.ts";
+import { filesOf, pruneSavedEnv, saveWorktree } from "../src/server/worktree-save.ts";
 import {
     continueIsolatedRemoval,
     isolateAndRemoveWorktree,
@@ -39,15 +39,16 @@ function setup(t: TestContext) {
         gitDir: join(repo, ".git"),
     };
     const dataDir = join(base, "data");
-    const saveAll = async (folder = path) =>
+    const saveAll = async (folder = path, earlier: string[] = []) =>
         saveWorktree(folder, {
+            earlier,
             branch: worktree.branch,
             wtAdmin: (await inspectGitLocks(folder)).wtAdmin!,
             source: repo,
             at: 1_700_000_000_000,
             env: { dataDir, name: "one" },
         });
-    const save = async (folder = path) => (await saveAll(folder)).ref;
+    const save = async (folder = path) => (await saveAll(folder)).refs[0];
 
     return { base, repo, path, worktree, dataDir, save, saveAll };
 }
@@ -214,24 +215,166 @@ test("env files go to the data folder for 30 days, never into git", async (t) =>
     const work = await saveAll();
     const copy = join(dataDir, work.env!);
 
-    assert.deepEqual(readdirSync(copy, { recursive: true }).sort(), ["sub", "sub/.env.new"]);
+    assert.deepEqual(readdirSync(copy, { recursive: true }).sort(), [
+        ".env.example",
+        "sub",
+        "sub/.env.new",
+    ]);
     assert.equal(readFileSync(join(copy, "sub", ".env.new"), "utf8"), "KEY=secret\n");
     assert.equal(statSync(join(copy, "sub", ".env.new")).mode & 0o777, 0o600);
     assert.equal(statSync(copy).mode & 0o777, 0o700);
     assert.equal(
-        gitIn(repo, "ls-tree", "-r", "--name-only", work.ref!).includes(".env.new"),
+        gitIn(repo, "ls-tree", "-r", "--name-only", work.refs[0]!).includes(".env.new"),
         false,
     );
-    writeFileSync(join(path, "sub", ".env.new"), "KEY=other\n");
-    assert.notEqual((await saveAll()).envHash, work.envHash);
-
-    pruneSavedEnv(dataDir);
-    assert.equal(existsSync(copy), true);
     const old = Date.now() / 1000 - 31 * 24 * 60 * 60;
 
+    // A second save starts the 30 days again.
+    utimesSync(copy, old, old);
+    await saveAll();
+    pruneSavedEnv(dataDir);
+    assert.equal(existsSync(copy), true);
     utimesSync(copy, old, old);
     pruneSavedEnv(dataDir);
     assert.equal(existsSync(copy), false);
+});
+
+test("an env file that git does not ignore stays out of git in each folder", async (t) => {
+    const { repo, path, dataDir, saveAll } = setup(t);
+
+    for (const name of ["node_modules/dev/.env", ".envrc", "sub/.env.sample"]) {
+        mkdirSync(dirname(join(path, name)), { recursive: true });
+        writeFileSync(join(path, name), "KEY=secret\n");
+    }
+
+    writeFileSync(join(path, "node_modules", "dev", "index.js"), "x\n");
+    const { refs, env } = await saveAll();
+    const files = gitIn(repo, "ls-tree", "-r", "--name-only", refs[0]!);
+
+    assert.match(files, /node_modules\/dev\/index\.js/);
+    assert.doesNotMatch(files, /\.env/);
+
+    for (const name of ["node_modules/dev/.env", ".envrc", "sub/.env.sample"]) {
+        assert.equal(readFileSync(join(dataDir, env!, name), "utf8"), "KEY=secret\n");
+    }
+});
+
+test("work that a stopped rebase or merge put aside gets a ref of its own", async (t) => {
+    const { repo, path, saveAll } = setup(t);
+
+    writeFileSync(join(path, "a.ts"), "branch\n");
+    gitIn(path, "commit", "-qam", "branch");
+    writeFileSync(join(repo, "a.ts"), "main\n");
+    gitIn(repo, "commit", "-qam", "main");
+    const main = gitIn(repo, "rev-parse", "HEAD");
+
+    writeFileSync(join(path, "sub", "b.ts"), "put aside\n");
+
+    for (const command of [
+        ["rebase", "--autostash", main],
+        ["rebase", "--apply", "--autostash", main],
+        ["merge", "--autostash", main],
+    ]) {
+        assert.throws(() => gitIn(path, ...command), "it stops on the conflict");
+        assert.equal(readFileSync(join(path, "sub", "b.ts"), "utf8"), "b\n");
+        const { refs } = await saveAll();
+
+        assert.ok(
+            refs.some((ref) => gitIn(repo, "show", `${ref}:sub/b.ts`) === "put aside"),
+            command.join(" "),
+        );
+        gitIn(path, command[0]!, "--abort");
+        assert.equal(readFileSync(join(path, "sub", "b.ts"), "utf8"), "put aside\n");
+
+        for (const ref of refs) {
+            gitIn(repo, "update-ref", "-d", ref);
+        }
+    }
+});
+
+test("what a git filter takes out of a file is saved; a filter that gives all back changes nothing", async (t) => {
+    const { repo, path, save } = setup(t);
+
+    gitIn(repo, "config", "filter.strip.clean", "sed /output/d");
+    gitIn(repo, "config", "filter.strip.smudge", "cat");
+    gitIn(repo, "config", "filter.turn.clean", "tr a-z A-Z");
+    gitIn(repo, "config", "filter.turn.smudge", "tr A-Z a-z");
+    writeFileSync(join(path, ".gitattributes"), "*.ipynb filter=strip\n*.up filter=turn\n");
+    writeFileSync(join(path, "n b.ipynb"), "code\n");
+    writeFileSync(join(path, "x.up"), "text\n");
+    gitIn(path, "add", ".");
+    gitIn(path, "commit", "-qm", "filters");
+    assert.equal(await save(), undefined);
+
+    writeFileSync(join(path, "n b.ipynb"), "code\noutput 42\n");
+    assert.equal(gitIn(path, "diff"), "", "git itself sees no change");
+    const ref = await save();
+
+    assert.equal(gitIn(repo, "cat-file", "blob", `${ref!}:n b.ipynb`), "code\noutput 42");
+    assert.equal(gitIn(repo, "cat-file", "blob", `${ref!}:x.up`), "TEXT");
+});
+
+test("a bare repository with a commit of its own keeps the folder, ignored or not", async (t) => {
+    const { base, path, save } = setup(t);
+    const other = initWorktreeRepo(join(base, "other"), { "o.ts": "o\n" });
+
+    for (const name of ["bare", "bare.log"]) {
+        gitIn(path, "init", "-q", "--bare", name);
+        await assert.doesNotReject(save(), "an empty one holds no work");
+        gitIn(other, "push", "-q", join(path, name), "HEAD:refs/heads/only-here");
+        await assert.rejects(
+            save(),
+            new RegExp(`inside it at ${name.replace(".", "\\.")} has work`),
+        );
+        rmSync(join(path, name), { recursive: true });
+    }
+});
+
+test("a new repository with no files, and one in an ignored node_modules, hold nothing back", async (t) => {
+    const { repo, path, save } = setup(t);
+
+    mkdirSync(join(path, "empty"));
+    gitIn(join(path, "empty"), "init", "-q");
+    assert.equal(await save(), undefined);
+
+    initWorktreeRepo(join(path, "node_modules", "pkg", "fixture"), { "f.js": "f\n" });
+    await assert.rejects(save(), /inside it at node_modules\/pkg\/fixture/, "git would save it");
+    writeFileSync(join(repo, ".git", "info", "exclude"), "node_modules/\n");
+    assert.equal(await save(), undefined);
+});
+
+test("after a cut-off removal, a detached commit with a known tree is saved", async (t) => {
+    const { repo, path, saveAll } = setup(t);
+
+    writeFileSync(join(path, "a.ts"), "work\n");
+    const [first] = (await saveAll()).refs;
+
+    gitIn(path, "checkout", "-q", "--detach");
+    gitIn(path, "commit", "-qam", "same tree, on no branch");
+    const head = gitIn(path, "rev-parse", "HEAD");
+    const { refs } = await saveAll(path, [first!]);
+
+    assert.deepEqual(
+        refs.map((ref) => gitIn(repo, "rev-parse", ref)),
+        [head],
+    );
+    assert.deepEqual((await saveAll(path, [first!, ...refs])).refs, []);
+});
+
+test("a write during the save shows in the list of files", async (t) => {
+    const { path, saveAll } = setup(t);
+
+    writeFileSync(join(path, ".env"), "A=1\n");
+    const { files } = await saveAll();
+
+    assert.equal(await filesOf(path, undefined), files);
+
+    for (const name of ["a.ts", ".env", "new.ts"]) {
+        const before = await filesOf(path, undefined);
+
+        writeFileSync(join(path, name), "late write\n");
+        assert.notEqual(await filesOf(path, undefined), before, name);
+    }
 });
 
 test("a normal push sends no saved work", async (t) => {
@@ -276,7 +419,11 @@ test(
         execFileSync("chflags", ["nouchg", locked]);
         let checked = false;
 
-        await continueIsolatedRemoval(worktree, isolated, {
+        // Through a link, as /var is on a Mac, and with the `.git` file gone.
+        symlinkSync(base, `${base}-link`);
+        t.after(() => rmSync(`${base}-link`, { force: true }));
+        rmSync(join(isolated, ".git"), { force: true });
+        await continueIsolatedRemoval(worktree, join(`${base}-link`, ".releasing-tree"), {
             verifyIsolated: async () => {
                 assert.equal(gitIn(isolated, "rev-parse", "--abbrev-ref", "HEAD"), "pocket/one");
                 checked = true;

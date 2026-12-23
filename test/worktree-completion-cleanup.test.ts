@@ -477,7 +477,7 @@ test("ignored files go, uncommitted work is saved in git first, and a worktree i
     );
     assert.match(
         app.sessionMeta(shared.session)!.worktreeReleaseHandoff!.kept!,
-        /^The session "Occupant", of other work, is in it\.$/,
+        /^The session "Occupant" uses it\.$/,
     );
     assert.equal(existsSync(sharedPath), true);
     await until(
@@ -836,7 +836,7 @@ test("commits of a detached HEAD, files that change during the save, and folders
     const late = await startFinishedWorker(app, lead.id, "Late", "ri-1");
 
     app.sessionCleanup.autoWorktreeCleanup.setAfterIsolateHookForTest((sessionId, isolated) => {
-        if (sessionId === Number(late.session)) {
+        if (sessionId === Number(late.session) && !existsSync(join(isolated, "late.ts"))) {
             writeFileSync(join(isolated, "late.ts"), "late\n");
             mkdirSync(join(isolated, "dist", "closed"), { recursive: true });
             writeFileSync(join(isolated, "dist", "closed", "file"), "x");
@@ -877,11 +877,39 @@ test("commits of a detached HEAD, files that change during the save, and folders
         "after",
     );
 
+    // Taken back after the save: the record does not say yet that the removal began, so a restart puts it back.
+    const back = await startFinishedWorker(app, lead.id, "Back", "back-1");
+    const backPath = app.sessionMeta(back.session)!.worktree!.path;
+    let looks = 0;
+    let record: unknown;
+
+    writeFileSync(join(backPath, "back.ts"), "back\n");
+    app.sessionCleanup.autoWorktreeCleanup.setAfterIsolateHookForTest(async (sessionId) => {
+        if (sessionId === Number(back.session) && ++looks === 2) {
+            record = structuredClone(app.sessionMeta(back.session)!.worktreeReleased);
+            await setArchived(app, back.session, false);
+        }
+    });
+    await archiveWorker(app, lead.id, back, "arch-back");
+    await until(
+        () => looks === 2 && app.sessionMeta(back.session)?.worktreeReleased === undefined,
+        "taken back after the save",
+    );
+    app.sessionCleanup.autoWorktreeCleanup.setAfterIsolateHookForTest(undefined);
+    assert.equal((record as { saved?: string[] }).saved?.length, 1);
+    assert.equal((record as { removing?: boolean }).removing, undefined);
+    assert.equal(readFileSync(join(backPath, "back.ts"), "utf8"), "back\n");
+
     // A repository inside it with work of its own: git would keep only its commit id.
     const nested = await startFinishedWorker(app, lead.id, "Nested", "nest-1");
     const nestedPath = app.sessionMeta(nested.session)!.worktree!.path;
 
+    let moves = 0;
+
     initWorktreeRepo(join(nestedPath, "inner"), { "own.txt": "own\n" });
+    app.sessionCleanup.autoWorktreeCleanup.setAfterIsolateHookForTest(() => {
+        moves++;
+    });
     await archiveWorker(app, lead.id, nested, "arch-nest");
     await until(
         () => app.sessionMeta(nested.session)?.worktreeReleaseHandoff?.kept !== undefined,
@@ -901,9 +929,11 @@ test("commits of a detached HEAD, files that change during the save, and folders
     const inventory = await scanWorktreeInventory(app);
 
     assert.match(
-        inventory.folders.find((folder) => folder.path === nestedPath)?.release ?? "",
-        /^Released, but it stays for now: .*inside it at inner/,
+        JSON.stringify(inventory.folders.find((folder) => folder.path === nestedPath)?.release),
+        /^\{"stays":".*inside it at inner/,
     );
+    assert.equal(moves, 0, "a folder that stays is not moved at each try");
+    app.sessionCleanup.autoWorktreeCleanup.setAfterIsolateHookForTest(undefined);
     rmSync(join(nestedPath, "inner"), { recursive: true });
     await waitReleased(app, nested.session, "nested worker released with no new order");
 });
@@ -947,6 +977,12 @@ test("a removal that a stop cut off goes on, and releases of older versions are 
     await app.linkedSessions.accept(lead.id, { to: moreWork.address }, "old-more-1");
     await app.linkedSessions.send(lead.id, { to: moreWork.address, message: "more" }, "old-more-2");
     await waitWorkerIdle(app, moreWork.session, "more work done");
+    // More entries that say no time than one look reads: the work before them still counts.
+    await app.harness.commit(async (tx) => {
+        for (let n = 0; n < 70; n++) {
+            await tx.appendEntry(moreWork.session, { kind: "test.undated", data: { n } });
+        }
+    }, context);
     await setArchived(app, byHand.session, true);
     // Restored by hand, work with no trace, and archived again.
     await app.linkedSessions.archive(lead.id, { to: again.address }, "old-again");
@@ -999,29 +1035,28 @@ test("a removal that a stop cut off goes on, and releases of older versions are 
             ?.release;
 
     assert.ok(at >= began);
-    assert.equal(await says(accepted), "Released: it goes in 1 hour or less.");
+    assert.deepEqual(await says(accepted), { goesAt: at + 100_000 });
     // The owner hears of them until the notice is closed.
     const { autoWorktreeCleanup } = seen.sessionCleanup;
-    const { signal } = new AbortController();
     const guest = seen.config.addUser("Guest", "guest").user;
 
-    await assert.rejects(autoWorktreeCleanup.oldReleasesNotice(guest.id, signal), /owner/);
+    await assert.rejects(autoWorktreeCleanup.oldReleasesNotice(guest.id), /owner/);
     assert.throws(() => autoWorktreeCleanup.closeOldReleasesNotice(guest.id), /owner/);
 
     for (let look = 0; look < 2; look++) {
-        const notice = await autoWorktreeCleanup.oldReleasesNotice(owner(seen).id, signal);
+        const notice = await autoWorktreeCleanup.oldReleasesNotice(owner(seen).id);
 
         assert.deepEqual([notice?.goes, notice?.stays], [2, 3]);
         assert.ok(notice!.at >= at + 100_000);
     }
 
-    assert.match((await says(again))!, /^Not released: The worker was used/);
+    assert.match(JSON.stringify(await says(again)), /^\{"notReleased":"The worker was used/);
     const visitor = await seen.commands.createSession(owner(seen), {
         cwd: paths.get(archived)!,
         title: "Visitor",
     });
 
-    assert.match((await says(archived))!, /it stays for now: The session "Visitor", of other work/);
+    assert.deepEqual(await says(archived), { stays: 'The session "Visitor" uses it.' });
     await seen.commands.configure(visitor.id, owner(seen), { cwd: repo });
     await seen.close();
 
@@ -1030,10 +1065,46 @@ test("a removal that a stop cut off goes on, and releases of older versions are 
     assert.equal(restarted.sessionMeta(accepted.session)!.worktreeReleaseHandoff!.at, at);
     const after = restarted.sessionCleanup;
 
-    assert.equal((await after.oldReleasesNotice(owner(restarted).id, signal))?.goes, 2);
-    after.closeOldReleasesNotice(owner(restarted).id);
-    assert.equal(await after.oldReleasesNotice(owner(restarted).id, signal), undefined);
+    assert.equal((await after.oldReleasesNotice(owner(restarted).id))?.goes, 2);
+    // A release of today is not of the old ones, also when it is the only one.
+    const noticeFile = join(dataDir, "worktree-releases-notice");
+    const stored = readFileSync(noticeFile, "utf8");
+    const old = JSON.parse(stored) as { released: Record<string, string>; kept: string[] };
+
+    assert.equal(Object.keys(old.released).length, 2);
+    writeFileSync(
+        noticeFile,
+        JSON.stringify({ ...old, released: { [String(accepted.session)]: "an-older-token" } }),
+    );
     await restarted.close();
+    const later = await openTestApp(t, dataDir, repo, 100_000);
+    const laterNotice = later.sessionCleanup.autoWorktreeCleanup;
+
+    assert.equal(await laterNotice.oldReleasesNotice(owner(later).id), undefined);
+    assert.equal(existsSync(noticeFile), false, "a notice that is over never comes again");
+    writeFileSync(noticeFile, stored);
+    await later.close();
+    const last = await openTestApp(t, dataDir, repo, 100_000);
+    const lastNotice = last.sessionCleanup.autoWorktreeCleanup;
+
+    // What cannot be checked counts as staying.
+    const conversationsOf = last.conversationsOf.bind(last);
+
+    last.conversationsOf = (id) => {
+        if (id === archived.session) {
+            throw new Error("an error of another kind");
+        }
+
+        return conversationsOf(id);
+    };
+
+    const { goes, stays } = (await lastNotice.oldReleasesNotice(owner(last).id))!;
+
+    assert.deepEqual([goes, stays], [1, 4]);
+    last.conversationsOf = conversationsOf;
+    lastNotice.closeOldReleasesNotice(owner(last).id);
+    assert.equal(await lastNotice.oldReleasesNotice(owner(last).id), undefined);
+    await last.close();
     const updated = await openTestApp(t, dataDir, repo, 25);
 
     await waitReleased(updated, cut.session, "removal that was cut off ends");

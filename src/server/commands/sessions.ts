@@ -1339,6 +1339,8 @@ export class SessionCommands {
             beforeRemove: () => Promise<string>;
             /** Saves what the isolated folder holds and no branch has. */
             saveIsolated: (isolatedPath: string, proof: ManagedFolderProof) => Promise<SavedWork>;
+            /** Throws when a file changed since the save read it. */
+            unchanged: (isolatedPath: string) => Promise<void>;
             check: (isolated?: { path: string; proof: ManagedFolderProof }) => void;
         },
     ): Promise<SavedWorkOf> {
@@ -1497,9 +1499,12 @@ export class SessionCommands {
                         options.check();
                     },
                     verifyIsolated: async (isolatedPath) => {
-                        await this.#saveUntilStable(id, options.handoffToken, true, () =>
-                            options.saveIsolated(isolatedPath, recordedProof!),
-                        );
+                        await this.#saveAndBegin(id, options.handoffToken, true, {
+                            save: () => options.saveIsolated(isolatedPath, recordedProof!),
+                            check: () =>
+                                options.check({ path: isolatedPath, proof: recordedProof! }),
+                            unchanged: () => options.unchanged(isolatedPath),
+                        });
                     },
                     checkBeforeRemove: (isolatedPath) => {
                         this.#checkWorktree(worktree);
@@ -1590,28 +1595,22 @@ export class SessionCommands {
     }
 
     /**
-     * Save until a save finds what the one before found, so nothing changed since. The first one's commit says that the
-     * removal may begin, and only while the release holds (`fresh`): a cancel after it finds the checks that follow.
+     * Save the isolated folder, look once more whether a file changed since, then record that the removal begins.
+     * Each commit is only for a release that still holds (`fresh`): one that was cancelled goes no further.
      */
-    async #saveUntilStable(
+    async #saveAndBegin(
         id: ConversationId,
         token: string,
         fresh: boolean,
-        save: () => Promise<SavedWork>,
+        steps: {
+            save: () => Promise<SavedWork>;
+            check: () => void;
+            unchanged: () => Promise<void>;
+        },
     ): Promise<void> {
         const { config, harness } = this.#app;
-        let before: string | undefined;
-
-        for (let pass = 0; pass < 5; pass++) {
-            const work = await save();
-            const found = JSON.stringify([work.ref, work.envHash]);
-
-            if (found === before) {
-                return;
-            }
-
-            before = found;
-            await harness.commit(async (tx) => {
+        const record = (write: (released: WorktreeReleaseRecord) => void) =>
+            harness.commit(async (tx) => {
                 const meta = (await tx.doc(SessionsDoc)).items[String(id)];
                 const released = meta?.worktreeReleased;
                 const handoff = meta?.worktreeReleaseHandoff;
@@ -1628,19 +1627,25 @@ export class SessionCommands {
                     throw new HttpError(409, "Worktree state changed before release.");
                 }
 
-                released.removing = true;
-
-                if (work.ref !== undefined) {
-                    released.saved = [...new Set([...(released.saved ?? []), work.ref])];
-                }
-
-                if (work.env !== undefined) {
-                    released.savedEnv = work.env;
-                }
+                write(released);
             }, context);
-        }
+        const work = await steps.save();
 
-        throw new HttpError(409, "Its files change all the time.");
+        await record((released) => {
+            if (work.refs.length > 0) {
+                released.saved = [...new Set([...(released.saved ?? []), ...work.refs])];
+            }
+
+            if (work.env !== undefined) {
+                released.savedEnv = work.env;
+            }
+        });
+        await steps.unchanged();
+        steps.check();
+        // Last: from here on a restart goes on with the removal, and does not put the folder back.
+        await record((released) => {
+            released.removing = true;
+        });
     }
 
     /** Go on with a removal that began and did not finish. Gives what was saved. */
@@ -1650,6 +1655,7 @@ export class SessionCommands {
         record: WorktreeReleaseRecord,
         options: {
             saveIsolated: (isolatedPath: string, proof: ManagedFolderProof) => Promise<SavedWork>;
+            unchanged: (isolatedPath: string) => Promise<void>;
             check: (isolated: { path: string; proof: ManagedFolderProof }) => void;
         },
     ): Promise<SavedWorkOf> {
@@ -1664,9 +1670,11 @@ export class SessionCommands {
             if (managedStorage.verifyWorktreeAt(isolatedPath, proof) !== undefined) {
                 await continueIsolatedRemoval(worktree, isolatedPath, {
                     verifyIsolated: () =>
-                        this.#saveUntilStable(id, handoffToken, false, () =>
-                            options.saveIsolated(isolatedPath, proof),
-                        ),
+                        this.#saveAndBegin(id, handoffToken, false, {
+                            save: () => options.saveIsolated(isolatedPath, proof),
+                            check: () => options.check({ path: isolatedPath, proof }),
+                            unchanged: () => options.unchanged(isolatedPath),
+                        }),
                     checkBeforeRemove: () => options.check({ path: isolatedPath, proof }),
                 });
             }
