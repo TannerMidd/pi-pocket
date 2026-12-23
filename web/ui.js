@@ -389,8 +389,10 @@ function sanitize(html, fold) {
             code.dataset.part = "inline-code";
         }
 
-        if (!code.closest("pre, a") && looksLikePath(code.textContent ?? "")) {
-            code.dataset.path = code.textContent;
+        const path = code.closest("pre, a") ? null : barePath(code.textContent ?? "");
+
+        if (path !== null) {
+            code.dataset.path = path;
             // Keys open it too (`openFile` below).
             code.tabIndex = 0;
             code.setAttribute("role", "button");
@@ -776,6 +778,8 @@ function looksLikePath(text, linked = false) {
         return false;
     }
 
+    text = splitLine(text).path;
+
     const spaced = text.includes(" ");
 
     if (spaced && !linked) {
@@ -787,7 +791,7 @@ function looksLikePath(text, linked = false) {
             first.includes(" ") ||
             /(?:^| )--?\w/.test(text) ||
             /\.[A-Za-z][A-Za-z0-9]*[,;]? /.test(text) ||
-            !/(?:\/|\.[A-Za-z0-9]{1,10}(?::\d+(?:-\d+)?)?)$/.test(text)
+            !/(?:\/|\.[A-Za-z0-9]{1,10})$/.test(text)
         ) {
             return false;
         }
@@ -795,11 +799,15 @@ function looksLikePath(text, linked = false) {
 
     // A name: no space at its start or end, and never two in a row.
     const name = spaced ? "[\\w@.+&(),-]+(?: [\\w@.+&(),-]+)*" : "[\\w@.+-]+";
-    const line = "(?::\\d+(?:-\\d+)?)?";
+
+    // Windows, from the drive: `C:\work\app.ts`, `C:/work/Q2 review/`.
+    if (new RegExp(`^[A-Za-z]:[\\\\/]${name}(?:[\\\\/]${name})*[\\\\/]?$`).test(text)) {
+        return true;
+    }
 
     // Anchored at home, the top, or here: `~/.bashrc`, `/etc/hosts`, `./run`, `~/Documents/Q2 review/`.
     if (
-        new RegExp(`^(?:~|\\.{1,2}|)\\/${name}(?:\\/${name})*(?:\\/|${line})$`).test(text) &&
+        new RegExp(`^(?:~|\\.{1,2}|)\\/${name}(?:\\/${name})*\\/?$`).test(text) &&
         text !== "/" &&
         (!spaced || !text.startsWith("/") || text.replace(/\/$/, "").split("/").length > 2)
     ) {
@@ -816,7 +824,7 @@ function looksLikePath(text, linked = false) {
     }
 
     const match = new RegExp(
-        `^((?:${name}\\/)*)(${spaced ? "[\\w@+&(),-]" : "[\\w@+-]"}${spaced ? "(?:[\\w@.+&(),-]| (?! ))*" : "[\\w@.+-]*"}\\.([A-Za-z0-9]{1,10}))${line}$`,
+        `^((?:${name}\\/)*)(${spaced ? "[\\w@+&(),-]" : "[\\w@+-]"}${spaced ? "(?:[\\w@.+&(),-]| (?! ))*" : "[\\w@.+-]*"}\\.([A-Za-z0-9]{1,10}))$`,
     ).exec(text);
 
     return (
@@ -824,21 +832,67 @@ function looksLikePath(text, linked = false) {
     );
 }
 
+/**
+ * The path that inline code names, or null: the code without quotes around it, punctuation at its end, or a fragment
+ * (`"src/app.ts"`, `src/app.ts.`, `docs/api.md#errors`), when that is a path, else the code itself.
+ */
+function barePath(text) {
+    if (text.length > 300) {
+        return null;
+    }
+
+    const quoted = /^(["'])(.+)\1[.,;:!?]*$/.exec(text)?.[2];
+    const bare = (quoted ?? text.replace(/([^./])[.,;:!?]+$/, "$1")).replace(
+        /#(?![Ll]\d)[A-Za-z][\w-]*$/,
+        "",
+    );
+
+    if (looksLikePath(bare)) {
+        return bare;
+    }
+
+    return looksLikePath(text) ? text : null;
+}
+
+/** The line a link's fragment names (`#L12`, `#L12-L20`): any other fragment names a part of the page. */
+const FRAGMENT_LINE = /^L(\d+)(?:C\d+)?(?:-L?\d+(?:C\d+)?)?$/i;
+
+/** A path as written, apart from the line it names: `app.ts:42`, `app.ts:42-50`, `app.ts:42:7`, or `app.ts#L42`. */
+export function splitLine(text) {
+    const hash = text.indexOf("#");
+    const fragment = hash > 0 ? FRAGMENT_LINE.exec(text.slice(hash + 1)) : null;
+
+    if (fragment) {
+        return { path: text.slice(0, hash), line: Number(fragment[1]) };
+    }
+
+    const match = /^(.+?):(\d+)(?:[-:]\d+)?$/.exec(text);
+
+    return match ? { path: match[1], line: Number(match[2]) } : { path: text, line: undefined };
+}
+
 /** A local file link, using the same path recognition as inline code. App routes and URL schemes stay links. */
 function linkedPath(href) {
     let path;
 
     try {
-        path = decodeURIComponent(href);
+        // The first `#` as written starts the fragment; one in a file's name is written `%23`.
+        const [file, fragment = ""] = href.split(/#(.*)/s);
+        const line = FRAGMENT_LINE.exec(fragment)?.[1];
+
+        // `./C:\a.ts` is what the sanitizer got for `C:\a.ts`.
+        path =
+            decodeURIComponent(file).replace(/^\.\/(?=[A-Za-z]:[\\/])/, "") +
+            (line === undefined ? "" : `:${line}`);
     } catch {
         return null;
     }
 
-    const withoutLine = path.replace(/:\d+(?:-\d+)?$/, "");
+    const withoutLine = splitLine(path).path;
 
     if (
-        /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(withoutLine) ||
-        /^\/(?:api|a|s|login|join|share)(?:\/|[?#]|$)/.test(path)
+        /^(?:[a-z][a-z0-9+.-]+:|[a-z]:(?![\\/])|\/\/)/i.test(withoutLine) ||
+        /^\/(?:api|a|s|login|join|share)(?:\/|[?#]|$)/.test(withoutLine)
     ) {
         return null;
     }
@@ -851,7 +905,7 @@ let linkBase = null;
 
 /** A linked path as the viewer opens it: relative to the Markdown file it is in, if any, else as written. */
 function fromBase(path) {
-    if (linkBase === null || /^[~/]/.test(path)) {
+    if (linkBase === null || /^(?:[~/]|[A-Za-z]:[\\/])/.test(path)) {
         return path;
     }
 
@@ -874,11 +928,10 @@ let fileRequests = 0;
 
 /**
  * Open a file (or folder) of the session in the viewer: in the Files tile while it is open, otherwise in a sheet.
- * `path:42` opens it at line 42.
+ * `path:42`, or `line`, opens it at that line. The path can be as Pi wrote it: the server finds the file it means.
  */
-export function openFile(path) {
-    const match = /^(.*?):(\d+)(?:-\d+)?$/.exec(path);
-    const target = { path: match ? match[1] : path, line: match ? Number(match[2]) : undefined };
+export function openFile(path, line) {
+    const target = line === undefined ? splitLine(path) : { path, line };
 
     if (filesShown()) {
         // From the tile's Changes tab, back from the file goes back there (files-panel.js).
@@ -904,9 +957,7 @@ export const revealAsked = (event) =>
 
 /** Show a file (or folder) of the session in the file manager of the machine the server runs on, selected. */
 export function revealFile(path) {
-    const match = /^(.*?):(\d+)(?:-\d+)?$/.exec(path);
-
-    actions.reveal(match ? match[1] : path).then(
+    actions.reveal(splitLine(path).path).then(
         () => notify("info", "Shown in the file manager on the server's machine."),
         (error) => notify("error", error.message ?? String(error)),
     );

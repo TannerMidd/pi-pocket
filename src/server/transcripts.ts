@@ -252,11 +252,13 @@ export class Transcripts {
     /**
      * The entries of a conversation's history newer than `after`, oldest first, as browsers get them, and the newest id
      * read (`after` when there is none). Entries never change, and a later one has a larger id, inherited ones too.
+     * `newest`: read about that many of the newest at most.
      */
     async entriesAfter(
         id: ConversationId,
         after: number,
         full: boolean,
+        newest = Number.POSITIVE_INFINITY,
     ): Promise<{ entries: ClientEntry[]; last: number }> {
         const conversation = await this.#app.conversation(id);
         const authors = await this.#authors(id);
@@ -264,6 +266,7 @@ export class Transcripts {
         const entries: ClientEntry[] = [];
         let last = after;
         let cursor: Cursor | undefined;
+        let read = 0;
 
         do {
             const page = await conversation.entries(query, 256, cursor, context);
@@ -277,8 +280,9 @@ export class Transcripts {
                 }
             }
 
+            read += page.items.length;
             cursor = page.next;
-        } while (cursor !== undefined);
+        } while (cursor !== undefined && read < newest);
 
         return { entries: entries.reverse(), last };
     }

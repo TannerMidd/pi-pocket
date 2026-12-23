@@ -144,6 +144,14 @@ export function setFilesOpen(open, tab) {
     });
 }
 
+/** Show the tile's tree with a folder of the session open in it: where the viewer sends a path that is not there. */
+export function browseFolder(path) {
+    setFilesOpen(true, "files");
+    store.set((state) => ({
+        filesTarget: { path, browse: true, n: (state.filesTarget?.n ?? 0) + 1 },
+    }));
+}
+
 /** Show or hide the tile; with `tab`, show that tab, or hide the tile if it already shows it. */
 export function toggleFiles(tab) {
     const { filesOpen, filesTab } = store.state;
@@ -411,8 +419,12 @@ function FilesTab({ changes, covering }) {
     const ref = useRef(null);
     const width = useWidth(ref);
     const side = width >= SIDE_BY_SIDE;
-    const handled = useRef(filesTarget?.n ?? 0);
+    // A folder to browse may have opened the tile: it is still to show. A file asked for before is not.
+    const handled = useRef(filesTarget?.browse ? 0 : (filesTarget?.n ?? 0));
     const picks = useRef(0);
+    const selectedNow = useRef(selected);
+
+    selectedNow.current = selected;
 
     const setSelected = (next) => {
         if (next) {
@@ -484,11 +496,35 @@ function FilesTab({ changes, covering }) {
         scrollToRow(path);
     };
 
-    /** Open a file; `from`, the tab it was asked for from, for back to go back to. */
-    const pick = (path, line, from) => {
+    /**
+     * Open a file; `from`, the tab it was asked for from, for back to go back to. `asked`: the path as a message has
+     * it, which the server may find elsewhere (`landed`).
+     */
+    const pick = (path, line, from, asked = path) => {
         // `n` differs for each pick, so picking the open file again reads it again.
-        setSelected({ path, line, from, n: ++picks.current });
+        setSelected({ path, asked, line, from, n: ++picks.current });
         reveal(path);
+    };
+
+    /** The file that opened: the bar and the tree show its own path, not the one it was asked for by. */
+    const landed = (file) => {
+        const now = selectedNow.current;
+
+        if (now && file.path && file.path !== now.path) {
+            setSelected({ ...now, path: file.path });
+            reveal(file.path);
+        }
+    };
+
+    /** Show a folder in the tree, or in the viewer when it is outside the session's folder. */
+    const browse = (path) => {
+        if (path === root || path.startsWith(`${root}/`)) {
+            setQuery("");
+            setSelected(null);
+            reveal(path, true);
+        } else {
+            pick(path);
+        }
     };
 
     /** Close the file, as back does: where it covers the tree, back to the tab it came from. */
@@ -507,13 +543,22 @@ function FilesTab({ changes, covering }) {
     useEffect(() => {
         if (filesTarget && filesTarget.n !== handled.current && root !== "") {
             handled.current = filesTarget.n;
+
+            if (filesTarget.browse) {
+                // Once: the tile opened again later shows what it showed.
+                store.set({ filesTarget: { ...filesTarget, browse: false } });
+                browse(filesTarget.path);
+
+                return;
+            }
+
             const absolute = filesTarget.path.startsWith("/")
                 ? filesTarget.path
                 : filesTarget.path.startsWith("~/") && server?.home
                   ? `${server.home}${filesTarget.path.slice(1)}`
                   : `${root}/${filesTarget.path.replace(/^\.\//, "")}`;
 
-            pick(absolute, filesTarget.line, filesTarget.from);
+            pick(absolute, filesTarget.line, filesTarget.from, filesTarget.path);
         }
     }, [filesTarget?.n, root]);
 
@@ -864,12 +909,14 @@ function FilesTab({ changes, covering }) {
                       }}
                   >
                       <${FileView}
-                          key=${`${shown.path}:${shown.line ?? ""}:${head}`}
+                          key=${`${shown.asked ?? shown.path}:${shown.line ?? ""}:${head}`}
                           header=${bar}
-                          path=${shown.path}
+                          path=${shown.asked ?? shown.path}
                           line=${shown.line}
                           refresh=${shown.n}
-                          onOpen=${(path) => pick(path)}
+                          onOpen=${(path, line) => pick(path, line)}
+                          onBrowse=${browse}
+                          onLoad=${landed}
                           afterMention=${covering ? () => setFilesOpen(false) : undefined}
                       />
                   </div>`

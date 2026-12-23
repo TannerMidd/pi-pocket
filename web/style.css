@@ -21889,6 +21889,44 @@ button.ft-row:active {
     white-space: nowrap;
 }
 
+/* The files a path may mean: a line each, its folder cut from the left so that what tells them apart stays. */
+.file-absent {
+    margin: 0;
+    overflow-wrap: anywhere;
+}
+
+.file-match {
+    display: flex;
+    align-items: center;
+    width: 100%;
+    min-height: 40px;
+    text-align: left;
+    color: var(--text);
+    font: 13px var(--mono);
+    white-space: nowrap;
+}
+
+@media (hover: hover) {
+    .file-match:hover .file-match-name {
+        color: var(--accent);
+    }
+}
+
+.file-match-folder {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    direction: rtl;
+    color: var(--muted);
+}
+
+.file-match-name {
+    flex: none;
+    max-width: 75%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
 .file-tools .icon-button {
     width: 32px;
     height: 32px;

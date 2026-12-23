@@ -38,6 +38,8 @@ export const actions = {
         ),
     /** A file or folder for the viewer. */
     view: (path) => api(`c/${current()}/view?path=${encodeURIComponent(path)}`),
+    /** The file a path in a message means: as `view`, or the files that may be it, or the nearest folder. */
+    findFile: (path) => api(`c/${current()}/view?find=1&path=${encodeURIComponent(path)}`),
     /** What changed in the session's folder: git's uncommitted changes, and Pi's edits. */
     changes: (id = current()) => api(`c/${id}/changes`),
     branches: () => api(`c/${current()}/branches`),
