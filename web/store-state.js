@@ -112,6 +112,9 @@ export const store = {
         sessions: [],
         /** This person's favorite folders, in shortcut order, sent by the server to every signed-in device. */
         folderFavorites: [],
+        /** What this person named (`workspaces.js`), and the one this browser shows: null, all; undefined, not read yet. */
+        workspaces: null,
+        workspace: undefined,
         /**
          * When this person looked at sessions on any of their devices, by id, on the server's clock: what the server
          * sends (`seen`), which `seen.js` takes into `peekSeen` when it is later.
@@ -327,12 +330,19 @@ export function peopleFor(id, reads = store.state.chatReads) {
 
 /** Number the recent sidebar's shortcuts, pins and ordinary roots. The launcher also searches quiet children. */
 export function workspaceOrder(state = store.state) {
-    const { sessions, pinned } = state;
+    const { sessions, pinned, workspace, workspaces, appearance } = state;
     const open = openId(state);
 
-    if (ordered.sessions !== sessions || ordered.pinned !== pinned || ordered.open !== open) {
+    if (
+        ordered.sessions !== sessions ||
+        ordered.pinned !== pinned ||
+        ordered.open !== open ||
+        ordered.workspace !== workspace ||
+        ordered.workspaces !== workspaces ||
+        ordered.appearance !== appearance
+    ) {
         const { shortcuts, roots } = recentRows(
-            sessions.filter((s) => !s.archived),
+            sessions.filter((s) => !s.archived && inWorkspace.test(s)),
             familyIndex(sessions),
             pinned,
             open,
@@ -344,6 +354,9 @@ export function workspaceOrder(state = store.state) {
             sessions,
             pinned,
             open,
+            workspace,
+            workspaces,
+            appearance,
             order: Object.freeze([
                 ...shortcuts,
                 ...pinned.map((id) => byId.get(id)).filter(Boolean),
@@ -356,6 +369,9 @@ export function workspaceOrder(state = store.state) {
 }
 
 let ordered = {};
+
+/** Whether the workspace the sidebar shows has a session: all have, until `workspaces.js` says otherwise. */
+export const inWorkspace = { test: (_session) => true };
 
 /**
  * Authoritative released-worktree state for session `id` (or a session list entry), combining the

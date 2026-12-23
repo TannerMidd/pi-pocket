@@ -143,12 +143,14 @@ export function atWork(session) {
 /** Empty branches array shared by top-level rows so memoized rows keep reference equality. */
 export const NO_BRANCHES = Object.freeze([]);
 
-function inlineChild({ session, parent }, { shownIds, sameFolder, exclude }) {
+const cwdOf = (session) => session.cwd;
+
+function inlineChild({ session, parent }, { shownIds, sameFolder, exclude, folderOf = cwdOf }) {
     return (
         !session.archived &&
         !exclude?.has(session.id) &&
         (!shownIds || shownIds.has(session.id)) &&
-        (!sameFolder || session.cwd === parent.session.cwd)
+        (!sameFolder || folderOf(session) === folderOf(parent.session))
     );
 }
 
@@ -221,7 +223,7 @@ export function isExpandedInTree(node, expanded, options = {}) {
 }
 
 /** Top-level rows for the Folders tab: roots, pinned sessions, and linked sessions in a different folder from their parent. */
-export function folderRoots(shown, index, pins) {
+export function folderRoots(shown, index, pins, folderOf = cwdOf) {
     const pinned = new Set(pins);
     const shownIds = new Set(shown.map((s) => s.id));
 
@@ -232,7 +234,9 @@ export function folderRoots(shown, index, pins) {
 
         const parent = index.nodes.get(s.id)?.parent;
 
-        return !parent || !shownIds.has(parent.session.id) || parent.session.cwd !== s.cwd;
+        return (
+            !parent || !shownIds.has(parent.session.id) || folderOf(parent.session) !== folderOf(s)
+        );
     });
 }
 

@@ -476,6 +476,27 @@ export function createApi(options: HttpOptions, auth: Auth) {
             return json(response, 200, { ok: true });
         }
 
+        // The person's own workspaces (`workspace-names.ts`): one saved, one deleted, or the order of all.
+        if (first === "workspaces" && second === undefined && method === "GET") {
+            return json(response, 200, await app.workspaceNames.list(user));
+        }
+
+        if (first === "workspaces" && method === "POST") {
+            const body = (await readJson(request)) as Record<string, unknown>;
+
+            if (second === undefined) {
+                await app.workspaceNames.save(user, body);
+            } else if (second === "delete") {
+                await app.workspaceNames.remove(user, body.id);
+            } else if (second === "order") {
+                await app.workspaceNames.reorder(user, body.order);
+            } else {
+                throw new HttpError(404, "Not found");
+            }
+
+            return json(response, 200, { ok: true });
+        }
+
         if (first === "logout" && method === "POST") {
             auth.endBrowserPush(user, request);
             clearAuthCookie(response);

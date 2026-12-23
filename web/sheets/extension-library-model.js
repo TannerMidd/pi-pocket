@@ -19,7 +19,7 @@ const GROUPS = {
         surfaces: ["tiles", "Show interactive cards in a conversation."],
         pip: ["pip", "Follow work with your personal assistant."],
     },
-    Workspace: {
+    "Work & safety": {
         guard: ["shield", "Check risky tool calls before they run."],
         gondolin: ["shield", "Run sessions in isolated virtual machines."],
         plan: ["eye", "Explore a plan without changing files."],

@@ -576,7 +576,7 @@ function workspaceGroups() {
     const releasedWorktree = worktreeReleasedOf(conversationId);
 
     return [
-        menuGroup("Workspace", [
+        menuGroup("Folder", [
             !releasedWorktree && conversation?.worktree && steer
                 ? item(
                       "Worktree",
