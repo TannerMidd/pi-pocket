@@ -200,6 +200,10 @@ test("only the owner sees and finishes the walkthrough, and it closes in all of 
                 .filter((each) => each.event === "hello")
                 .map((each) => (each.data.server as { onboarding?: string }).onboarding),
         );
+
+    // A module with a browser part (updates) makes the app send its owners one more `hello` 50 ms after it opens: wait
+    // until it is past, so that it is not counted below.
+    await new Promise((resolve) => setTimeout(resolve, 300));
     const before = states();
 
     // Twice: the second changes nothing, and tells nobody.
