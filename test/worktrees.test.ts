@@ -2343,17 +2343,31 @@ test("a stop keeps a new worktree where someone committed, or where a session wo
         assert.ok(unsure.message.includes(unsure.path) && unsure.message.includes(unsure.branch));
     }
 
-    // One that git did not finish has no HEAD and no index: it goes.
-    const partial = await stopped("worktree add", (path) => {
-        const admin = gitIn(path, "rev-parse", "--absolute-git-dir");
+    // One that git did not finish goes: with no HEAD and no index yet, or with a `.git` that points to nothing, as a
+    // stopped git can leave it.
+    for (const leave of [
+        (admin: string) => {
+            rmSync(join(admin, "index"));
+            writeFileSync(join(admin, "HEAD"), "ref: refs/heads/none\n");
+        },
+        (admin: string) => rmSync(admin, { recursive: true }),
+    ]) {
+        const partial = await stopped("worktree add", (path) =>
+            leave(gitIn(path, "rev-parse", "--absolute-git-dir")),
+        );
 
-        rmSync(join(admin, "index"));
-        writeFileSync(join(admin, "HEAD"), "ref: refs/heads/none\n");
+        assert.equal(partial.message, "stopped");
+        assert.equal(existsSync(partial.path), false);
+        assert.equal(gitIn(own, "branch", "--list", partial.branch), "");
+    }
+
+    // A HEAD that is there but cannot be read says nothing: both stay.
+    const broken = await stopped("worktree add", (path) => {
+        writeFileSync(join(gitIn(path, "rev-parse", "--absolute-git-dir"), "HEAD"), "broken\n");
     });
 
-    assert.equal(partial.message, "stopped");
-    assert.equal(existsSync(partial.path), false);
-    assert.equal(gitIn(own, "branch", "--list", partial.branch), "");
+    assert.equal(existsSync(join(broken.path, "a.txt")), true);
+    assert.match(broken.message, /git cannot tell if there are commits/);
 
     // With neither, all of it goes.
     const gone = await stopped("stash apply", () => {});

@@ -1599,11 +1599,11 @@ async function undoAdd(
     }).then(
         (out) => out.trim(),
         (error: unknown) => {
-            // Exit 1 is "no such commit": true of a checkout that did not complete, which took no commit. Any other
-            // failure of a folder with a `.git` says nothing of what is in it.
-            const none = error instanceof GitError && error.exitCode === 1 && !hasIndex(path);
+            // A checkout that did not complete took no commit. Any other failure of a folder with a `.git` says nothing
+            // of what is in it.
+            const exit = error instanceof GitError ? error.exitCode : undefined;
 
-            if (!none && folderId(join(path, ".git")) !== undefined) {
+            if (folderId(join(path, ".git")) !== undefined && !unfinished(path, exit)) {
                 throw new HttpError(
                     409,
                     `They stay, as git cannot tell if there are commits: ${describe(error)}`,
@@ -1644,14 +1644,29 @@ async function undoAdd(
     return left;
 }
 
-/** Whether git got to a worktree's index, which it writes when all files are there. When unsure, it says yes. */
-function hasIndex(path: string): boolean {
-    try {
-        const admin = readFileSync(join(path, ".git"), "utf8").replace(/^gitdir:\s*/, "");
+/**
+ * Whether git did not finish the checkout in `path`, after it exited with `exit` for its HEAD. A stopped git deletes the
+ * folder that `.git` names first, and can leave a `.git` that points to nothing. Exit 1 is "no such commit": git writes
+ * the index when all files are there. Anything that cannot be read says nothing.
+ */
+function unfinished(path: string, exit: number | undefined): boolean {
+    const missing = (file: string): boolean => {
+        try {
+            lstatSync(file);
 
-        return existsSync(join(resolve(path, admin.trim()), "index"));
+            return false;
+        } catch (error) {
+            return (error as NodeJS.ErrnoException).code === "ENOENT";
+        }
+    };
+
+    try {
+        const named = readFileSync(join(path, ".git"), "utf8").replace(/^gitdir:\s*/, "");
+        const admin = resolve(path, named.trim());
+
+        return missing(join(admin, "HEAD")) || (exit === 1 && missing(join(admin, "index")));
     } catch {
-        return true;
+        return false;
     }
 }
 
