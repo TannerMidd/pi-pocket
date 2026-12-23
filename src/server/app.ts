@@ -3870,6 +3870,7 @@ export class PocketApp {
                 home: homedir(),
                 defaultCwd: this.defaultCwd,
                 extensions: this.loader.extensionNames(),
+                choices: this.#extensionChoices(user),
                 // The shortest repeat, so the Schedules sheet's editor keeps Save off for one the server refuses.
                 scheduleRepeatMinutes: this.schedules.limits.repeatMinutes,
                 // The browser modules this person's tabs load (`extension-ui.js`), each with the tools its module
@@ -3936,6 +3937,18 @@ export class PocketApp {
             // Every theme folder, for Appearance and for the look this tab uses (`theme.js`).
             themes: this.themes.list(user.role === "owner"),
         };
+    }
+
+    /**
+     * The modules the owner turned on or off: an open list of switches reads itself again when they change, also for a
+     * module that has no extension name or did not load. Others learn only of the two whose saved work stays in reach.
+     */
+    #extensionChoices(user: User) {
+        const off = this.config.disabledExtensions;
+
+        return user.role === "owner"
+            ? { on: [...this.config.enabledExtensions], off: [...off] }
+            : { off: off.filter((file) => file === "artifacts.ts" || file === "things.ts") };
     }
 
     #browserModules(user: User) {

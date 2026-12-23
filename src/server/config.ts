@@ -586,8 +586,10 @@ export class ConfigStore {
     }
 
     set onboarding(state: Onboarding) {
+        const before = { ...this.#config };
+
         this.#config.onboarding = state;
-        this.save();
+        this.#saveOrRestore(before);
     }
 
     /**
@@ -607,6 +609,7 @@ export class ConfigStore {
     }
 
     setExtensionEnabled(file: string, enabled: boolean): void {
+        const before = { ...this.#config };
         const disabled = new Set(this.#config.disabledExtensions ?? []);
         const turnedOn = new Set(this.#config.enabledExtensions ?? []);
 
@@ -630,7 +633,7 @@ export class ConfigStore {
             this.#config.enabledExtensions = [...turnedOn].sort();
         }
 
-        this.save();
+        this.#saveOrRestore(before);
     }
 
     userByToken(token: string): User | undefined {
@@ -811,6 +814,17 @@ export class ConfigStore {
         this.save();
 
         return token;
+    }
+
+    /** Save, or go back to `before` when the file cannot be written: a retry then tries again. */
+    #saveOrRestore(before: PocketConfig): void {
+        try {
+            this.save();
+        } catch (error) {
+            this.#config = before;
+
+            throw error;
+        }
     }
 
     save(): void {
