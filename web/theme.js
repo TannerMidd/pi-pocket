@@ -116,7 +116,7 @@ const DEFAULTS = {
     /** This browser's own layout of each slot (`slots.js`): `{ [slot]: { order: [ids], hidden: { [id]: boolean } } }`. */
     layout: {},
     /** Shortcut ids pinned directly to the rail (`ext:<module>:<id>` or `core:<id>`), in pin order. */
-    railPins: [],
+    railPins: ["core:widgets"],
     /** Assistant mode: hold its shortcut to talk to PiP in a dimmed voice overlay. On by default. */
     assistantMode: true,
     /**
@@ -146,6 +146,8 @@ const lightQuery = matchMedia("(prefers-color-scheme: light)");
 const RAIL_KEY = "pocket.railBeside";
 /** Version 1 moved to soft tiles, 2 retired the Places width, 3 saves only explicit resizes. */
 const SOFT_KEY = "pocket.softTiles";
+/** Set once this browser has the default rail pins: an empty list saved after it is the person's own choice. */
+const PINS_KEY = "pocket.railPinsVersion";
 
 /** What this browser saved. Earlier versions stored the default width even without a resize. */
 function savedPrefs() {
@@ -155,6 +157,16 @@ function savedPrefs() {
     if (typeof saved.showThinking === "boolean") {
         saved.showThinking = saved.showThinking ? "open" : "off";
         localStorage.setItem(KEY, JSON.stringify(saved));
+    }
+
+    // Until there were default pins, every browser saved an empty list with its first choice of anything.
+    if (localStorage.getItem(PINS_KEY) === null) {
+        if (!Array.isArray(saved.railPins) || saved.railPins.length === 0) {
+            delete saved.railPins;
+            localStorage.setItem(KEY, JSON.stringify(saved));
+        }
+
+        localStorage.setItem(PINS_KEY, "1");
     }
 
     const version = localStorage.getItem(SOFT_KEY);

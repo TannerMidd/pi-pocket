@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { api, canSteer, closeSheet, openSheet, store } from "../store.js";
+import { featureOn } from "../features.js";
 import { formatBytes, html, Icon, Loader, Sheet, timeAgo } from "../ui.js";
 import { closeWidget, openWidget } from "../widget-target.js";
 import { WidgetShare } from "./widget-share.js";
@@ -33,6 +34,52 @@ const example = `<!doctype html>
   };
 </script>`;
 
+/** Widgets are off: what they are, what the saved ones still do, and the owner's button to turn them on. */
+function WidgetsOff({ saved }) {
+    const [busy, setBusy] = useState(false);
+    const [error, setError] = useState("");
+    const owner = store.state.me?.role === "owner";
+
+    // The server's next `hello` says that they are on, and the library takes this one's place.
+    const turnOn = async () => {
+        setBusy(true);
+        setError("");
+
+        try {
+            const { modules } = await api("extensions/things.ts", { enabled: true });
+            const failed = modules.find((module) => module.file === "things.ts")?.error;
+
+            if (failed) {
+                setError(failed);
+            }
+        } catch (reason) {
+            setError(reason.message);
+        } finally {
+            setBusy(false);
+        }
+    };
+
+    return html`<div class="widgets-off">
+        <${Icon} name="widget" size=${22} />
+        <p>
+            Widgets are small tools, such as a checklist or a counter, that Pi makes and you open again from any session.
+            ${
+                saved
+                    ? " They are off: saved widgets still open and work, but Pi cannot make or change widgets."
+                    : " They are off."
+            }
+            ${!owner && " The owner can turn them on."}
+        </p>
+        ${error && html`<p class="warn" role="alert">Could not turn on widgets: ${error}</p>`}
+        ${
+            owner &&
+            html`<button class="button primary" disabled=${busy} onClick=${turnOn}>
+                ${busy ? "Turning on…" : "Turn on widgets"}
+            </button>`
+        }
+    </div>`;
+}
+
 function Library() {
     const [query, setQuery] = useState("");
     const [mine, setMine] = useState(false);
@@ -41,6 +88,10 @@ function Library() {
     const [refresh, setRefresh] = useState(0);
     const owner = mine ? store.state.me.id : "";
     const online = store.state.connection === "open";
+    const on = featureOn("things");
+    const saved = result?.length > 0;
+    // Off, with nothing saved, there is nothing to search.
+    const search = on || saved || query !== "" || mine;
 
     useEffect(() => {
         setResult(null);
@@ -97,6 +148,7 @@ function Library() {
     }, [online, owner, query, refresh]);
 
     const create =
+        on &&
         canSteer() &&
         html`<button
         class="button primary"
@@ -104,7 +156,10 @@ function Library() {
     >New widget</button>`;
 
     return html`<${Sheet} title="Widgets" onClose=${closeSheet} size="list" actions=${create}>
-        <div class="widget-row">
+        ${!on && html`<${WidgetsOff} saved=${saved} />`}
+        ${
+            search &&
+            html`<div class="widget-row">
             <input
                 class="grow"
                 type="search"
@@ -125,7 +180,8 @@ function Library() {
                 aria-label="Refresh widgets"
                 onClick=${() => setRefresh(refresh + 1)}
             ><${Icon} name="reload" /></button>
-        </div>
+        </div>`
+        }
         <div role="status">
             ${
                 !online
@@ -135,6 +191,7 @@ function Library() {
                       : !result
                         ? html`<${Loader} label="Loading widgets" />`
                         : result.length === 0 &&
+                          search &&
                           html`<p class="muted">${
                               query || mine
                                   ? "No matching widgets. Try another search or turn off Mine."
@@ -153,7 +210,7 @@ function Library() {
                 class="overview-row dialog-row"
                 onClick=${() => openWidget(item.id)}
             >
-                <${Icon} name="grid" size=${16} />
+                <${Icon} name="widget" size=${16} />
                 <span class="overview-main">
                     <span class="overview-title">${item.name}</span>
                     ${item.description && html`<span class="widget-description">${item.description}</span>`}

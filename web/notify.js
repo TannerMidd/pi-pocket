@@ -1,6 +1,7 @@
 // Phone notifications: this device subscribes to the server's pushes, and each person picks what they hear about.
 import { useEffect, useState } from "preact/hooks";
 import { isNetworkError, NETWORK_ERROR_MESSAGE } from "./api-client.js";
+import { delegationOn } from "./features.js";
 import { callHost, hostCan } from "./host.js";
 import { api, attempt, closeSheet, notify, sessionUnread } from "./store.js";
 import { html, Loader, Sheet, Switch } from "./ui.js";
@@ -182,11 +183,12 @@ function blocker() {
     return null;
 }
 
+/** Each kind: its key, title, hint, and when it can come, where that depends on a feature that can be off. */
 const KINDS = [
     ["done", "Pi finished", "Runs you took part in"],
-    ["approval", "Approvals", "Lancet Guard prompts (allow or deny from the notification)"],
+    ["approval", "Approvals", "Calls and questions that wait for you"],
     ["limit", "Waiting to retry", "Waits 10+ minutes to retry"],
-    ["stalled", "Stalled work", "Subagent or linked session hits its stall limit"],
+    ["stalled", "Stalled work", "Subagent or linked session hits its stall limit", delegationOn],
     ["mention", "Mentions", "When someone @mentions you in a chat"],
     ["chat", "Chat messages", "In sessions you take part in"],
 ];
@@ -332,7 +334,7 @@ export function NotificationsSheet() {
                     </p>`
                 }
                 <div class=${`sheet-list ${!on && !(info.devices > 0) ? "notify-kinds-off" : ""}`}>
-                    ${KINDS.map(
+                    ${KINDS.filter(([, , , comes]) => comes?.() ?? true).map(
                         ([key, title, hint]) => html`<div class="extension dialog-setting">
                             <div class="extension-main">
                                 <div>${title}</div>

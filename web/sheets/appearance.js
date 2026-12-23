@@ -33,7 +33,7 @@ import {
     MIN_TEXT,
     STEP_TEXT,
 } from "../theme.js";
-import { arranged, move, resetSlot, setShown, SLOTS } from "../slots.js";
+import { layoutItems, move, resetSlot, setShown, SLOTS } from "../slots.js";
 import { html, Icon, Sheet, Switch } from "../ui.js";
 import { pipAvailable } from "../pip.js";
 import { QUOTE_STYLES, quoteStyleOf } from "../quote-box.js";
@@ -564,7 +564,7 @@ function SettingRow({ title, detail, children }) {
  * extensions' alike. Fixed ones (the menu, Lancet Guard) always show, in their place. Saved in this browser.
  */
 function SlotLayout({ slot }) {
-    const list = arranged(slot);
+    const list = layoutItems(slot);
     const movable = list.filter(({ item }) => !item.fixed).map(({ item }) => item.id);
     const changed = Object.keys(prefs().layout?.[slot] ?? {}).length > 0;
 

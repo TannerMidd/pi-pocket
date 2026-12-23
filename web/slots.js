@@ -16,7 +16,7 @@ export const SLOTS = {
 };
 
 /**
- * The app's own items, by slot: `{ id, label, order, fixed, render(context), detail(context) }`. `render` gives what
+ * The app's own items, by slot: `{ id, label, order, fixed, available(), render(context), detail(context) }`. `render` gives what
  * shows, or null when it has nothing to show now; `detail`, what a tap on the status line says of it. `context` is what
  * the place that draws the slot gives: the answer, for the actions under one.
  */
@@ -198,17 +198,24 @@ export function setShown(slot, id, shown) {
     saveMine(slot, (mine) => ({ ...mine, hidden: { ...mine.hidden, [id]: !shown } }));
 }
 
-/** Move an item one place up (`-1`) or down (`1`) among the items that can move. */
-export function move(slot, id, by) {
-    const ids = arranged(slot)
-        .filter(({ item }) => !item.fixed)
-        .map(({ item }) => item.id);
-    const at = ids.indexOf(id);
-    const to = at + by;
+/** The items of a slot that Layout lists: `arranged`, less those of a feature that is off (`available`). */
+export const layoutItems = (slot) =>
+    arranged(slot).filter(({ item }) => item.available?.() ?? true);
 
-    if (at === -1 || to < 0 || to >= ids.length) {
+/** Move an item one place up (`-1`) or down (`1`) among the items that can move and that Layout lists. */
+export function move(slot, id, by) {
+    const movable = (list) => list.filter(({ item }) => !item.fixed).map(({ item }) => item.id);
+    const ids = movable(arranged(slot));
+    const seen = movable(layoutItems(slot));
+    const from = seen.indexOf(id);
+    const other = from === -1 ? undefined : seen[from + by];
+
+    if (other === undefined) {
         return;
     }
+
+    const at = ids.indexOf(id);
+    const to = ids.indexOf(other);
 
     [ids[at], ids[to]] = [ids[to], ids[at]];
     saveMine(slot, (mine) => ({ ...mine, order: ids }));
