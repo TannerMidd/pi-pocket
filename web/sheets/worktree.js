@@ -8,7 +8,7 @@ import {
     store,
     worktreeReleasedOf,
 } from "../store.js";
-import { featureOn } from "../features.js";
+import { workersAvailable } from "../features.js";
 import { html, Sheet, shortPath, Spinner, Switch } from "../ui.js";
 
 const readWorktreeSetting = (server, key) => server?.[key] !== false;
@@ -113,8 +113,7 @@ function OwnerWorktreeSettings({ grouped }) {
                 />
             </div>
             ${
-                // Only Agent Teams has workers.
-                featureOn("agent-teams") &&
+                workersAvailable() &&
                 html`<div class="setting-row">
                     <div class="setting-text">
                         <span>Clean up finished workers' worktrees</span>

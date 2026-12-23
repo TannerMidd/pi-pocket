@@ -125,7 +125,7 @@ export const featureDetails = new Map([
         {
             does: "Checks Pi's commands and file changes before they run. Risky ones wait until someone allows or denies them.",
             helps: "Useful if you want a chance to stop a command such as one that deletes a folder.",
-            note: "Needs a one-time setup with a download of about 113 MB, and blocks many commands until that is done. Guests who can write to Pi can also allow risky actions.",
+            note: "Needs a one-time setup with a download of about 113 MB, and does not protect you until that is done. Guests who can write to Pi can also allow risky actions.",
         },
     ],
     [

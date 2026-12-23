@@ -39,9 +39,14 @@ export function installWay() {
     return offer !== null ? "offer" : appleTouch ? "share" : null;
 }
 
-/** Ask the browser to install the app: true when the person said yes. */
+/** Ask the browser to install the app. */
 export async function install() {
     const asked = offer;
+
+    // Asked already, by a tap just before.
+    if (asked === null) {
+        return;
+    }
 
     offer = null;
 
@@ -51,8 +56,6 @@ export async function install() {
         const { outcome } = await asked.userChoice;
 
         installed ||= outcome === "accepted";
-
-        return outcome === "accepted";
     } finally {
         // Chromium offers again after a no, with a new event.
         store.set({});

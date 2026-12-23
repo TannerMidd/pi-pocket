@@ -163,10 +163,14 @@ function savedPrefs() {
     if (localStorage.getItem(PINS_KEY) === null) {
         if (!Array.isArray(saved.railPins) || saved.railPins.length === 0) {
             delete saved.railPins;
-            localStorage.setItem(KEY, JSON.stringify(saved));
         }
 
-        localStorage.setItem(PINS_KEY, "1");
+        try {
+            localStorage.setItem(KEY, JSON.stringify(saved));
+            localStorage.setItem(PINS_KEY, "1");
+        } catch {
+            // Storage is full: this page has the choices, and the next start tries again.
+        }
     }
 
     const version = localStorage.getItem(SOFT_KEY);
@@ -336,7 +340,10 @@ export function setPrefs(patch) {
         return;
     }
 
-    own = { ...own, ...patch };
+    const { railPins: stored } = readJson(KEY, {});
+
+    // Another tab can have changed the pins since this one started: only a change of the pins writes them.
+    own = { ...own, ...(Array.isArray(stored) ? { railPins: stored } : {}), ...patch };
 
     // Choosing the theme or the colors makes them this browser's own: the owner's default no longer moves them.
     for (const key of ["look", "theme"]) {

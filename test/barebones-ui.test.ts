@@ -1,10 +1,20 @@
 /** The web app with every optional feature off: no dead controls, and each comes and goes live with its module. */
-import { cleanUp, newSession, openApp, owner, root, say, scriptedModel, until } from "./helpers.ts";
+import {
+    cleanUp,
+    lastText,
+    newSession,
+    openApp,
+    owner,
+    root,
+    say,
+    scriptedModel,
+    until,
+} from "./helpers.ts";
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
+import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import type { BrowserPage } from "../src/server/browser/page.ts";
 import { Browsers } from "../src/server/browser.ts";
 import { findBrowser } from "../src/server/browser/discovery.ts";
@@ -14,12 +24,10 @@ import { createHandler } from "../src/server/http.ts";
 const real = {
     skip: findBrowser() === undefined ? "no Chromium-based browser on this machine" : false,
 };
-const KEEP = new Set(["prompt.ts", "updates.ts"]);
 
 let app: Awaited<ReturnType<typeof openApp>>;
 let server: Server;
 let browsers: Browsers;
-let guestBrowsers: Browsers;
 let ownerPage: BrowserPage;
 let guestPage: BrowserPage;
 let id: Awaited<ReturnType<typeof newSession>>;
@@ -47,7 +55,12 @@ const open = async (page: BrowserPage, sheet: string) => {
     await page.evaluate(`
         const { closeSheet, openSheet } = await import("/store.js");
         closeSheet();
-        await new Promise((done) => setTimeout(done, 400));
+
+        // The last one is still on its way out: this one must not be taken for it.
+        while (document.querySelector(".sheet-host")) {
+            await new Promise((done) => requestAnimationFrame(done));
+        }
+
         openSheet(${sheet});
     `);
     await see(page, 'document.querySelector(".sheet-host:not(.leaving) .sheet-body")');
@@ -71,14 +84,30 @@ before(async () => {
         return;
     }
 
-    app = await openApp(scriptedModel());
+    // What a new install has once its owner skipped the walkthrough.
+    app = await openApp(
+        scriptedModel((context) => {
+            const { role, text } = lastText(context as never);
 
-    for (const { file, enabled, required } of app.loader.list()) {
-        if (enabled && !required && !KEEP.has(file)) {
-            await turn(file, false);
-        }
-    }
-
+            return role === "user" && text.includes("Publish a page")
+                ? fauxAssistantMessage(
+                      [
+                          fauxToolCall("artifact", {
+                              id: "report",
+                              title: "Yearly report",
+                              content: "<h1>Report</h1>",
+                          }),
+                      ],
+                      { stopReason: "toolUse" },
+                  )
+                : fauxAssistantMessage([fauxText("Done.")]);
+        }),
+        undefined,
+        undefined,
+        undefined,
+        { newProfile: true },
+    );
+    await app.setOnboarding(owner(app), "done");
     id = await newSession(app);
     await say(app, id, "Hello");
     server = createServer(
@@ -88,18 +117,15 @@ before(async () => {
     base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
 
     const guest = app.config.addUser("Guest", "guest");
-    const browser = () =>
-        new Browsers({
-            dataDir: mkdtempSync(join(root, "barebones-ui-")),
-            load: async () => undefined,
-            save: () => {},
-        });
 
-    // A cookie jar for each person.
-    browsers = browser();
-    guestBrowsers = browser();
+    // Each id has cookies of its own.
+    browsers = new Browsers({
+        dataDir: join(root, "barebones-ui"),
+        load: async () => undefined,
+        save: () => {},
+    });
     ownerPage = await browsers.open(1);
-    guestPage = await guestBrowsers.open(1);
+    guestPage = await browsers.open(2);
 
     for (const [page, token] of [
         [ownerPage, app.config.ownerToken],
@@ -112,12 +138,14 @@ before(async () => {
 });
 
 after(async () => {
-    await browsers?.closeAll({ final: true });
-    await guestBrowsers?.closeAll({ final: true });
-    server?.closeAllConnections();
-    server?.close();
-    await app?.close();
-    cleanUp();
+    try {
+        await browsers?.closeAll({ final: true });
+    } finally {
+        server?.closeAllConnections();
+        server?.close();
+        await app?.close();
+        cleanUp();
+    }
 });
 
 test("with every feature off, no list names a control of one", real, async () => {
@@ -179,6 +207,18 @@ test("with every feature off, no list names a control of one", real, async () =>
 
     await open(ownerPage, '{ type: "worktree" }');
     assert.doesNotMatch(await words(ownerPage), /workers|inactivity/);
+    // A worker from before Agent Teams was turned off, archived, still has a worktree to release.
+    await ownerPage.evaluate(`
+        const { store } = await import("/store.js");
+        store.set(({ sessions }) => ({
+            sessions: sessions.map((each) => ({ ...each, archived: true, linkedOrigin: true })),
+        }));
+    `);
+    await see(
+        ownerPage,
+        'document.querySelector(".sheet-host").innerText.includes("Release after inactivity")',
+    );
+    await reload(ownerPage);
     await open(ownerPage, '{ type: "providers" }');
     assert.doesNotMatch(await words(ownerPage), /Subagent/);
     await see(ownerPage, '!document.querySelector(".providers-side")');
@@ -186,7 +226,7 @@ test("with every feature off, no list names a control of one", real, async () =>
 
 test("a command whose feature is off says so, and where to turn it on", real, async () => {
     for (const [page, says] of [
-        [ownerPage, "Turn it on in Menu → Extensions."],
+        [ownerPage, "Turn it on in Tools → Extensions."],
         [guestPage, "The owner can turn it on."],
     ] as const) {
         await open(page, '{ type: "shortcuts" }');
@@ -223,7 +263,6 @@ test("controls come and go with their modules, with no reload", real, async () =
         await turn(file, false);
     }
 
-    await see(ownerPage, '!document.querySelector(".nav-menu").innerText.includes("rtifacts")');
     await see(ownerPage, '!document.querySelector(".plan-chip")');
     await open(ownerPage, '{ type: "activity" }');
     await turn("subagents.ts", true);
@@ -231,6 +270,30 @@ test("controls come and go with their modules, with no reload", real, async () =
     await turn("subagents.ts", false);
     await see(ownerPage, '!document.querySelector(".nav-menu").innerText.includes("Subagents")');
     assert.equal(await read(ownerPage, "return window.sameDocument"), true);
+});
+
+test("artifacts made before the feature was turned off stay in reach", real, async () => {
+    await turn("artifacts.ts", true);
+    await say(app, id, "Publish a page");
+    await turn("artifacts.ts", false);
+
+    for (const page of [ownerPage, guestPage]) {
+        await open(page, '{ type: "tools" }');
+        await see(page, 'document.querySelector(".nav-menu").innerText.includes("All artifacts")');
+        await page.evaluate(`
+            [...document.querySelectorAll(".nav-menu button")]
+                .find((each) => each.innerText.includes("All artifacts"))
+                .click();
+        `);
+        await see(
+            page,
+            '[...document.querySelectorAll(".sheet-host .overview-row")].some((each) => each.innerText.includes("Yearly report"))',
+        );
+    }
+
+    await ownerPage.evaluate('document.querySelector(".sheet-host .overview-row").click()');
+    await see(ownerPage, 'document.querySelector("iframe")');
+    await reload(ownerPage);
 });
 
 test("Layout moves an item past the ones that are off", real, async () => {
@@ -292,7 +355,10 @@ test("Widgets is the default pin, and its sheet turns widgets on", real, async (
     await open(ownerPage, '{ type: "widgets" }');
     await see(ownerPage, 'document.querySelector(".sheet-host").innerText.includes("Shopping")');
     assert.match(await words(ownerPage), /saved widgets still open and work/);
-    await see(guestPage, '!document.querySelector(".rail-pinned")');
+    // A guest reaches the saved ones too.
+    await open(guestPage, '{ type: "widgets" }');
+    assert.match(await words(guestPage), /They are off.*The owner can turn them on/);
+    assert.deepEqual(await pins(guestPage), ["core:widgets"]);
     await ownerPage.evaluate(
         `[...document.querySelectorAll(".sheet-host .overview-row")].at(-1).click()`,
     );
@@ -324,4 +390,42 @@ test("saved pins win, and the default pin comes once", real, async () => {
     await see(ownerPage, '!document.querySelector(".rail-pinned")');
     await reload(ownerPage);
     assert.deepEqual(await pins(ownerPage), [], "unpinned stays unpinned");
+
+    // A tab that started before another one unpinned Widgets, and now changes something else.
+    await start(["core:widgets"], "1");
+    await ownerPage.evaluate(`
+        const saved = JSON.parse(localStorage.getItem(${JSON.stringify(KEY)}));
+        localStorage.setItem(${JSON.stringify(KEY)}, JSON.stringify({ ...saved, railPins: [] }));
+        (await import("/theme.js")).setPrefs({ text: 17 });
+    `);
+    assert.deepEqual(
+        await read(
+            ownerPage,
+            `const { railPins, text } = JSON.parse(localStorage.getItem(${JSON.stringify(KEY)})); return [railPins, text]`,
+        ),
+        [[], 17],
+    );
+});
+
+test("the app starts with the storage of the browser full", real, async () => {
+    await ownerPage.evaluate(`
+        localStorage.setItem("pocket.appearance", JSON.stringify({ text: 17, railPins: [] }));
+        localStorage.removeItem("pocket.railPinsVersion");
+
+        for (let size = 2 ** 22; size >= 1; ) {
+            try {
+                localStorage.setItem("full" + size, (localStorage.getItem("full" + size) ?? "") + "x".repeat(size));
+            } catch {
+                size = Math.floor(size / 2);
+            }
+        }
+    `);
+    await reload(ownerPage);
+    assert.equal(
+        await read(ownerPage, 'return localStorage.getItem("pocket.railPinsVersion")'),
+        null,
+    );
+    assert.equal(await read(ownerPage, 'return (await import("/theme.js")).prefs().text'), 17);
+    assert.deepEqual(await pins(ownerPage), ["core:widgets"]);
+    await ownerPage.evaluate("localStorage.clear()");
 });

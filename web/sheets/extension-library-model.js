@@ -33,7 +33,7 @@ const GROUPS = {
     },
     "Creation & display": {
         artifacts: ["artifact", "Publish pages, slides and other artifacts."],
-        things: ["tiles", "Make small tools you can reopen anywhere."],
+        things: ["widget", "Make small tools you can reopen anywhere."],
         design: ["palette", "Design and check screens in the canvas."],
         diagrams: ["grid", "Render diagrams and math in the conversation."],
     },

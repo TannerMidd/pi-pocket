@@ -2483,7 +2483,7 @@ export function Composer({ focusOnOpen = true }) {
                             offTitle
                                 ? `${offTitle} is off, so /${unknownCommand} goes to Pi as words. ${
                                       store.state.me?.role === "owner"
-                                          ? "Turn it on in Menu → Extensions."
+                                          ? "Turn it on in Tools → Extensions."
                                           : "The owner can turn it on."
                                   }`
                                 : `No command /${unknownCommand}: it goes to Pi as words.`
@@ -2842,7 +2842,7 @@ defineItem("composer", {
 });
 
 /** Whether Plan shows in a session's message box: not in a subagent's. */
-const planShown = (view) => planAvailable() && view.conversation?.kind !== "subagent";
+const planShown = (view) => view.conversation?.kind !== "subagent";
 
 /** The browser sizes the message box to its text itself (`field-sizing` in style.css): nothing to measure. */
 const SIZES_ITSELF = globalThis.CSS?.supports?.("field-sizing", "content") ?? false;

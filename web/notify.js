@@ -198,17 +198,29 @@ const KINDS = [
 
 /**
  * This device's notifications: `info` from the server (null until it answers), whether they are `on`, why they cannot be
- * (`problem`), what went wrong as they were turned on (`failed`), and `enable` and `disable`.
+ * (`problem`), what went wrong as they were turned on (`failed`) or as `load` asked the server (`loadError`), and
+ * `enable` and `disable`.
  */
 export function useDeviceNotifications() {
     const [info, setInfo] = useState(null);
     const [subscription, setSubscription] = useState(undefined);
     const [busy, setBusy] = useState(false);
     const [failed, setFailed] = useState(null);
+    const [loadError, setLoadError] = useState(null);
     const problem = blocker();
 
+    const load = async () => {
+        setLoadError(null);
+
+        try {
+            setInfo(await api("push"));
+        } catch (error) {
+            setLoadError(error.message);
+        }
+    };
+
     useEffect(() => {
-        attempt(async () => setInfo(await api("push")));
+        load();
         registerWorker()
             .then((registration) => registration?.pushManager.getSubscription() ?? null)
             .then(setSubscription, () => setSubscription(null));
@@ -283,11 +295,31 @@ export function useDeviceNotifications() {
     const on = Boolean(subscription && subscription.endpoint === info?.endpoint);
     const checking = !info || subscription === undefined;
 
-    return { info, setInfo, checking, on, busy, failed, problem, enable, disable };
+    return {
+        info,
+        setInfo,
+        checking,
+        on,
+        busy,
+        failed,
+        loadError,
+        load,
+        problem,
+        enable,
+        disable,
+    };
+}
+
+/** In place of this device's switch, when the server did not say how it stands. */
+export function NotificationsUnread({ error, onRetry }) {
+    return html`<div class="error-box small" role="alert">
+        Could not check notifications. ${error}${" "}
+        <button type="button" class="link" onClick=${onRetry}>Retry</button>
+    </div>`;
 }
 
 export function NotificationsSheet() {
-    const { info, setInfo, checking, on, busy, failed, problem, enable, disable } =
+    const { info, setInfo, checking, on, busy, failed, loadError, load, problem, enable, disable } =
         useDeviceNotifications();
     const setPref = (key, value) =>
         attempt(async () => setInfo({ ...info, ...(await api("push/prefs", { [key]: value })) }));
@@ -305,9 +337,11 @@ export function NotificationsSheet() {
     >
         ${problem && html`<div class="error-box small">${problem}</div>`}
         ${
-            checking
-                ? html`<${Loader} label="Checking this device" />`
-                : html`<div class="sheet-list">
+            loadError
+                ? html`<${NotificationsUnread} error=${loadError} onRetry=${load} />`
+                : checking
+                  ? html`<${Loader} label="Checking this device" />`
+                  : html`<div class="sheet-list">
                     <div class="extension dialog-setting">
                         <div class="extension-main">
                             <div class="extension-title">This device</div>

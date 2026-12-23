@@ -15,7 +15,7 @@ import {
     scriptedModel,
 } from "./helpers.ts";
 import assert from "node:assert/strict";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { after, test, type TestContext } from "node:test";
@@ -40,7 +40,10 @@ const saved = (dataDir: string) =>
     JSON.parse(readFileSync(join(dataDir, "config.json"), "utf8")) as Record<string, unknown>;
 
 async function serverState(app: App, user = owner(app)) {
-    return (await app.hello(user)).server as { onboarding?: string };
+    return (await app.hello(user)).server as {
+        onboarding?: string;
+        choices: { on?: string[]; off: string[] };
+    };
 }
 
 /** The app over HTTP: each call answers the status and the body. */
@@ -194,19 +197,7 @@ test("only the owner sees and finishes the walkthrough, and it closes in all of 
         await app.attach(tab.client);
     }
 
-    const states = () =>
-        tabs.map(({ events }) =>
-            events
-                .filter((each) => each.event === "hello")
-                .map((each) => (each.data.server as { onboarding?: string }).onboarding),
-        );
-
-    // A module with a browser part (updates) makes the app send its owners one more `hello` 50 ms after it opens: wait
-    // until it is past, so that it is not counted below.
-    await new Promise((resolve) => setTimeout(resolve, 300));
-    const before = states();
-
-    // Twice: the second changes nothing, and tells nobody.
+    // Twice: the second changes nothing.
     for (let times = 0; times < 2; times++) {
         const answer = await call("onboarding", { status: "done" });
 
@@ -214,10 +205,16 @@ test("only the owner sees and finishes the walkthrough, and it closes in all of 
         assert.deepEqual(JSON.parse(answer.text), { onboarding: "done" });
     }
 
-    assert.deepEqual(
-        states(),
-        before.map((each, index) => (index < 2 ? [...each, "done"] : each)),
-    );
+    for (const { last } of tabs.slice(0, 2)) {
+        assert.equal((last("hello")?.server as { onboarding?: string }).onboarding, "done");
+    }
+
+    for (const { events } of tabs.slice(2)) {
+        for (const { event, data } of events) {
+            assert.ok(event !== "hello" || !("onboarding" in (data.server as object)));
+        }
+    }
+
     assert.equal(saved(data).onboarding, "done");
 
     for (const tab of tabs) {
@@ -228,6 +225,51 @@ test("only the owner sees and finishes the walkthrough, and it closes in all of 
     app = await openNew(data);
     assert.equal((await serverState(app)).onboarding, "done");
     assert.deepEqual(enabled(app), ["prompt.ts", "updates.ts"], "finishing turns nothing on");
+});
+
+test("a choice that cannot be saved is not made, and trying again makes it", async (t) => {
+    const data = join(root, "full");
+    const app = await openNew(data);
+
+    t.after(() => app.close());
+    const errors = t.mock.method(console, "error", () => {});
+    const call = await serve(t, app);
+    // What a full disk does: the new file cannot be written.
+    const blocked = join(data, `config.json.${process.pid}.tmp`);
+
+    mkdirSync(blocked);
+    assert.equal((await call("onboarding", { status: "done" })).status, 500);
+    assert.equal((await call("extensions/memory.ts", { enabled: true })).status, 500);
+    assert.ok(errors.mock.callCount() > 0);
+    assert.equal((await serverState(app)).onboarding, "pending");
+    assert.deepEqual(enabled(app), ["prompt.ts", "updates.ts"]);
+
+    rmSync(blocked, { recursive: true });
+    assert.equal((await call("onboarding", { status: "done" })).status, 200);
+    assert.equal((await call("extensions/memory.ts", { enabled: true })).status, 200);
+    assert.equal(saved(data).onboarding, "done");
+    assert.deepEqual(saved(data).enabledExtensions, ["memory.ts", "updates.ts"]);
+});
+
+test("the owner's tabs have every choice, and others only those with saved work", async () => {
+    const app = await openNew(join(root, "choices"));
+
+    try {
+        const { id } = app.config.addUser("Guest", "guest").user;
+
+        app.config.setExtensionEnabled("things.ts", false);
+        app.config.setExtensionEnabled("a-private-drop-in.ts", false);
+        app.config.setExtensionEnabled("another.ts", true);
+        assert.deepEqual((await serverState(app)).choices, {
+            on: ["another.ts", "updates.ts"],
+            off: ["a-private-drop-in.ts", "things.ts"],
+        });
+        assert.deepEqual((await serverState(app, app.config.userById(id)!)).choices, {
+            off: ["things.ts"],
+        });
+    } finally {
+        await app.close();
+    }
 });
 
 test("with every feature off, a message gets its answer and no request fails in the server", async (t) => {

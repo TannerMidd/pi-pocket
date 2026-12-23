@@ -1,6 +1,7 @@
 // The walkthrough's feature screens: a row for each feature with its switch, and what it is under a tap. A switch acts at
 // once, through the route and the questions the Extensions library uses.
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { useBack } from "./back.js";
 import { featureDetails } from "./feature-details.js";
 import { featureRows, inWords, missingNeeds } from "./onboarding-model.js";
 import {
@@ -10,7 +11,7 @@ import {
     SwitchQuestion,
 } from "./sheets/extension-inspector.js";
 import { iconOf, summaryOf } from "./sheets/extension-library-model.js";
-import { api, attempt, store } from "./store.js";
+import { api, attempt, notify, store } from "./store.js";
 import { motionLevel } from "./theme.js";
 import { Collapse, focusLost, html, Icon, Loader, Switch } from "./ui.js";
 
@@ -25,7 +26,8 @@ const without = (map, key) => {
 
 /**
  * The features and their switches: `modules` as the server lists them (null until it answers), with a switch on its way
- * shown where it goes. One that fails goes back, and `failed` says why, by module file.
+ * shown where it goes (`running` says that it is). After one that fails, the list is read again, as the change can have
+ * reached the server all the same; `failed` says why, by module file.
  */
 export function useFeatures() {
     const [data, setData] = useState(null);
@@ -33,6 +35,8 @@ export function useFeatures() {
     const [asked, setAsked] = useState({});
     const [failed, setFailed] = useState({});
     const latest = useRef(0);
+    // A switch in another tab, or while this one was away: the next `hello` has it, also when the module did not load.
+    const choices = JSON.stringify(store.state.server?.choices);
     const serverExtensions = store.state.server?.extensions?.join("\n");
     const guardModel = store.state.guard?.model?.state;
 
@@ -46,16 +50,20 @@ export function useFeatures() {
                 setData(answer);
                 setError(null);
             }
+
+            return answer;
         } catch (failure) {
             if (request === latest.current) {
                 setError(failure.message);
             }
+
+            return null;
         }
     };
 
     useEffect(() => {
         load();
-    }, [serverExtensions, guardModel]);
+    }, [choices, serverExtensions, guardModel]);
 
     const change = async (module, enabled) => {
         const { file, title } = module;
@@ -64,6 +72,8 @@ export function useFeatures() {
             return;
         }
 
+        // A list asked for before now can still have the old state.
+        latest.current++;
         setAsked((was) => ({ ...was, [file]: enabled }));
         setFailed((was) => without(was, file));
 
@@ -77,10 +87,25 @@ export function useFeatures() {
                 modules: (was ?? answer).modules.map((each) => (each.file === file ? now : each)),
             }));
         } catch (failure) {
-            setFailed((was) => ({
-                ...was,
-                [file]: `${title} is still ${enabled ? "off" : "on"}. ${failure.message}`,
-            }));
+            const now = (await load())?.modules.find((each) => each.file === file);
+
+            const text =
+                now?.enabled !== enabled
+                    ? `Could not turn ${enabled ? "on" : "off"} ${title}. ${failure.message}`
+                    : now.error && `${title} is on, but it did not load: ${now.error}`;
+
+            // One that did not load is on: its row says that by itself (`module.error`).
+            if (now?.enabled !== enabled) {
+                setFailed((was) => ({ ...was, [file]: text }));
+            }
+
+            // The person went on meanwhile: a switch never holds them back.
+            if (
+                text &&
+                !document.querySelector(`.setup-feature[data-file="${CSS.escape(file)}"]`)
+            ) {
+                notify("error", text);
+            }
         } finally {
             setAsked((was) => without(was, file));
         }
@@ -92,7 +117,16 @@ export function useFeatures() {
             enabled: asked[module.file] ?? module.enabled,
         })) ?? null;
 
-    return { modules, guard: data?.guard, error, failed, load, change };
+    const running = (file) => asked[file] !== undefined;
+
+    return { modules, guard: data?.guard, error, failed, running, load, change };
+}
+
+/** What Lancet Guard does not do here while it is on, in words, or null when it checks. */
+export function guardWarning(module, guard) {
+    const note = module.file === "guard.ts" && module.enabled && guard && guardNote(module, guard);
+
+    return note && note.warn ? note.text : null;
 }
 
 /** What a feature is, once its row is open: from feature-details.js, or its own summary. */
@@ -126,7 +160,7 @@ function Details({ module, modules }) {
     </div>`;
 }
 
-/** Lancet Guard once it is on: its model to set up, or why it does not run here. */
+/** Lancet Guard once it is on: why it does not run here, and its model to set up. */
 function GuardSetup({ module, guard }) {
     const model = store.state.guard?.model ?? guard?.model;
     const [busy, setBusy] = useState(false);
@@ -135,8 +169,19 @@ function GuardSetup({ module, guard }) {
         return null;
     }
 
-    if (model && model.state !== "ready") {
-        return html`<div class="setup-aside">
+    const warning = guardWarning(module, guard);
+
+    // While it is set up, its model's row says the same.
+    return html`${
+        warning &&
+        model?.state !== "downloading" &&
+        warning !== model?.detail &&
+        html`<p class="setup-aside warn">${warning}</p>`
+    }
+    ${
+        model &&
+        model.state !== "ready" &&
+        html`<div class="setup-aside">
             <${GuardModel}
                 owner=${true}
                 busy=${busy}
@@ -146,17 +191,13 @@ function GuardSetup({ module, guard }) {
                     attempt(() => api("guard/model", {})).finally(() => setBusy(false));
                 }}
             />
-        </div>`;
-    }
-
-    const note = guardNote(module, guard);
-
-    return note.warn && html`<p class="setup-aside warn">${note.text}</p>`;
+        </div>`
+    }`;
 }
 
 function Feature({ row, features }) {
     const { module, title, line, file } = row;
-    const { modules, guard, failed, change } = features;
+    const { modules, guard, failed, running, change } = features;
     const [open, setOpen] = useState(false);
     const [asking, setAsking] = useState(false);
     const cancel = useRef(null);
@@ -168,6 +209,7 @@ function Feature({ row, features }) {
     const offered = missing.filter(({ module }) => module && switchQuestion(module) === null);
     const detailId = `setup-${file.replace(/\W/g, "-")}`;
 
+    useBack(question, () => setAsking(false));
     useLayoutEffect(() => {
         if (question) {
             cancel.current?.focus();
@@ -230,7 +272,12 @@ function Feature({ row, features }) {
                     }
                 </span>
             </button>
-            <${Switch} on=${module.enabled} label=${title} onChange=${flip} />
+            <${Switch}
+                on=${module.enabled}
+                disabled=${running(file)}
+                label=${title}
+                onChange=${flip}
+            />
         </div>
         ${failed[file] && html`<p class="setup-aside err" role="alert">${failed[file]}</p>`}
         ${
@@ -249,6 +296,7 @@ function Feature({ row, features }) {
                             type="button"
                             class="button small"
                             key=${need.file}
+                            disabled=${running(need.file)}
                             onClick=${() => {
                                 change(need.module, true);
                                 keepFocus();
@@ -282,16 +330,21 @@ function Feature({ row, features }) {
     </li>`;
 }
 
+/** In place of the features, until the server has listed them. */
+export function FeaturesPending({ features: { error, load } }) {
+    return error
+        ? html`<div class="error-box" role="alert">
+              <p>The features could not be loaded. ${error}</p>
+              <button class="button" onClick=${load}>Try again</button>
+          </div>`
+        : html`<${Loader} label="Loading features" />`;
+}
+
 export function FeatureGroup({ group, features }) {
-    const { modules, error, load } = features;
+    const { modules } = features;
 
     if (modules === null) {
-        return error
-            ? html`<div class="error-box" role="alert">
-                  <p>The features could not be loaded. ${error}</p>
-                  <button class="button" onClick=${load}>Try again</button>
-              </div>`
-            : html`<${Loader} label="Loading features" />`;
+        return html`<${FeaturesPending} features=${features} />`;
     }
 
     return html`<ul class="setup-list">

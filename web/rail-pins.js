@@ -1,7 +1,7 @@
 // User-pinned shortcuts in the navigation rail (and the mobile session drawer).
 import { startTouchHold } from "./assistant-hold.js";
 import { extensionRailItems } from "./extension-ui.js";
-import { featureOn, subagentsAvailable, widgetsAvailable } from "./features.js";
+import { allArtifactsAvailable, subagentsAvailable, widgetsAvailable } from "./features.js";
 import { peeksOn, togglePeeks } from "./peeks.js";
 import { pipAvailable, pipShown, pipUnread, togglePip } from "./pip.js";
 import { prefetchRunning } from "./running-fetch.js";
@@ -189,7 +189,7 @@ export function resolvedRailPins() {
                 break;
 
             case "core:all-artifacts":
-                if (!featureOn("artifacts")) {
+                if (!allArtifactsAvailable()) {
                     break;
                 }
 

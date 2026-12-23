@@ -459,7 +459,7 @@ export class LancetGuard {
                         : model?.state === "unavailable"
                           ? model.detail
                           : model !== undefined
-                            ? "Lancet Guard is not set up yet. Click Set up below to install it and download the LANCET Nano model."
+                            ? "Lancet Guard is not set up yet, so tools run unguarded. Setup installs it and downloads the LANCET Nano model."
                             : "Lancet Guard is not installed in Pi; tools run unguarded.",
                 ...(model === undefined ? {} : { model }),
             };

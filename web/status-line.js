@@ -805,7 +805,7 @@ function SchedulesPill({ schedules }) {
 defineItem("status", {
     id: "core:schedules",
     label: "Scheduled messages",
-    available: () => featureOn("schedules") || schedulesNow().length > 0,
+    available: () => featureOn("schedules"),
     order: 50,
     render() {
         const schedules = schedulesNow();
@@ -828,10 +828,6 @@ defineItem("status", {
         const { guard } = store.state;
         // On but not loaded: the guard blocks bash, background, write, and edit until it loads or is turned off.
         const failed = guard?.enabled && guard.available === false;
-
-        if (!guardShown()) {
-            return null;
-        }
 
         const state = failed ? "failed" : guard.enabled ? "on" : "off";
 
