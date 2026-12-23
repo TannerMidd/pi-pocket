@@ -12,6 +12,13 @@ import {
     watchPr,
 } from "./commands.js";
 import { extensionLauncherItems, sessionWords } from "./extension-ui.js";
+import {
+    artifactsAvailable,
+    backgroundAvailable,
+    featureOn,
+    subagentsAvailable,
+    widgetsAvailable,
+} from "./features.js";
 import { filesAvailable, toggleFiles } from "./files-panel.js";
 import { useDragToClose } from "./gestures.js";
 import { togglePeeks } from "./peeks.js";
@@ -260,19 +267,20 @@ function actionItems() {
                 keys: "Alt B",
                 run: toggleBrowser,
             },
-        conversation && {
-            label: "Artifacts",
-            icon: "artifact",
-            run: () => openSheet({ type: "artifacts" }),
-        },
-        {
+        conversation &&
+            artifactsAvailable() && {
+                label: "Artifacts",
+                icon: "artifact",
+                run: () => openSheet({ type: "artifacts" }),
+            },
+        widgetsAvailable() && {
             label: "Widgets",
             detail: "all saved widgets across sessions",
             keywords: "library html shared things",
-            icon: "grid",
+            icon: "widget",
             run: () => openSheet({ type: "widgets" }),
         },
-        {
+        featureOn("artifacts") && {
             label: "All artifacts",
             detail: "across sessions",
             icon: "artifact",
@@ -533,13 +541,14 @@ function actionItems() {
             icon: "pulse",
             run: () => toggleBoard("running"),
         },
-        session && {
-            label: "Background",
-            detail: "running commands",
-            icon: "terminal",
-            run: () => openSheet({ type: "background" }),
-        },
-        {
+        session &&
+            backgroundAvailable() && {
+                label: "Background",
+                detail: "running commands",
+                icon: "terminal",
+                run: () => openSheet({ type: "background" }),
+            },
+        (store.state.board === "subagents" || subagentsAvailable()) && {
             label: store.state.board === "subagents" ? "Close the subagents board" : "Subagents",
             detail: "across sessions",
             icon: "fork",
@@ -569,11 +578,13 @@ function actionItems() {
             detail:
                 server?.worktreesEnabled === false
                     ? "new worktrees off"
-                    : server?.worktreeCleanupOnComplete === false
-                      ? "new worktrees on · worker cleanup off"
-                      : typeof server?.worktreeCleanupDelayHours === "number"
-                        ? `new worktrees on · release after ${server.worktreeCleanupDelayHours}h`
-                        : "allow new worktrees and worker cleanup",
+                    : !featureOn("agent-teams")
+                      ? "new worktrees on"
+                      : server?.worktreeCleanupOnComplete === false
+                        ? "new worktrees on · worker cleanup off"
+                        : typeof server?.worktreeCleanupDelayHours === "number"
+                          ? `new worktrees on · release after ${server.worktreeCleanupDelayHours}h`
+                          : "allow new worktrees and worker cleanup",
             keywords: "git worktree settings allow cleanup release",
             icon: "fork",
             run: () => openSheet({ type: "worktree" }),

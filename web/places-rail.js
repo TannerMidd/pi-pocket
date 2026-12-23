@@ -2,6 +2,12 @@
 import { schedulesAvailable } from "./commands.js";
 import { useChanges } from "./diff.js";
 import { extensionRailItems } from "./extension-ui.js";
+import {
+    backgroundAvailable,
+    featureOn,
+    subagentsAvailable,
+    widgetsAvailable,
+} from "./features.js";
 import { filesAvailable } from "./files-panel.js";
 import { PeeksRailButton } from "./peeks.js";
 import { pipAvailable, PipRailButton } from "./pip.js";
@@ -84,19 +90,20 @@ function Activity() {
                 }),
                 () => board !== "running" && prefetchRunning().catch(() => undefined),
             ),
-            pinnable(
-                "core:subagents",
-                "Subagents",
-                menuRow("Subagents", () => select("subagents"), {
-                    icon: "fork",
-                    hint: summary,
-                    next: true,
-                }),
-            ),
+            subagentsAvailable() &&
+                pinnable(
+                    "core:subagents",
+                    "Subagents",
+                    menuRow("Subagents", () => select("subagents"), {
+                        icon: "fork",
+                        hint: summary,
+                        next: true,
+                    }),
+                ),
         ]),
         sessionShown() &&
             group("This session", [
-                sheetRow("Background", "terminal", "background"),
+                backgroundAvailable() && sheetRow("Background", "terminal", "background"),
                 schedulesAvailable() && sheetRow("Scheduled messages", "clock", "schedules"),
             ]),
     ];
@@ -144,12 +151,14 @@ function ToolGroups({ changes = null }) {
             pinnable("core:extensions", "Extensions", sheetRow("Extensions", "grid", "extensions")),
         ]),
         group("Across sessions", [
-            pinnable("core:widgets", "Widgets", sheetRow("Widgets", "grid", "widgets")),
-            pinnable(
-                "core:all-artifacts",
-                "All artifacts",
-                sheetRow("All artifacts", "artifact", "all-artifacts"),
-            ),
+            widgetsAvailable() &&
+                pinnable("core:widgets", "Widgets", sheetRow("Widgets", "widget", "widgets")),
+            featureOn("artifacts") &&
+                pinnable(
+                    "core:all-artifacts",
+                    "All artifacts",
+                    sheetRow("All artifacts", "artifact", "all-artifacts"),
+                ),
             showPip && pinnable("core:pip", "PiP", html`<${PipRailButton} />`),
             showPeeks && pinnable("core:peeks", "Peek tiles", html`<${PeeksRailButton} />`),
             rail

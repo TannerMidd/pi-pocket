@@ -8,6 +8,7 @@ import {
     store,
     worktreeReleasedOf,
 } from "../store.js";
+import { featureOn } from "../features.js";
 import { html, Sheet, shortPath, Spinner, Switch } from "../ui.js";
 
 const readWorktreeSetting = (server, key) => server?.[key] !== false;
@@ -111,43 +112,47 @@ function OwnerWorktreeSettings({ grouped }) {
                     onChange=${() => save("worktreesEnabled", !worktreesEnabled)}
                 />
             </div>
-            <div class="setting-row">
-                <div class="setting-text">
-                    <span>Clean up finished workers' worktrees</span>
-                    <span>
-                        Only clean worktrees of new workers are released after lead acceptance or manual archive. Branches and chats stay.
-                    </span>
+            ${
+                // Only Agent Teams has workers.
+                featureOn("agent-teams") &&
+                html`<div class="setting-row">
+                    <div class="setting-text">
+                        <span>Clean up finished workers' worktrees</span>
+                        <span>
+                            Only clean worktrees of new workers are released after lead acceptance or manual archive. Branches and chats stay.
+                        </span>
+                    </div>
+                    <${Switch}
+                        on=${cleanupOnComplete}
+                        disabled=${saving.worktreeCleanupOnComplete}
+                        label="Clean up finished workers' worktrees"
+                        onChange=${() => save("worktreeCleanupOnComplete", !cleanupOnComplete)}
+                    />
                 </div>
-                <${Switch}
-                    on=${cleanupOnComplete}
-                    disabled=${saving.worktreeCleanupOnComplete}
-                    label="Clean up finished workers' worktrees"
-                    onChange=${() => save("worktreeCleanupOnComplete", !cleanupOnComplete)}
-                />
-            </div>
-            <div class="setting-row" data-setting="worktree-cleanup-delay">
-                <div class="setting-text">
-                    <span>Release after inactivity</span>
-                    <span>New activity cancels the timer.</span>
-                </div>
-                <div class="segmented" role="group" aria-label="Release after inactivity">
-                    ${CLEANUP_DELAY_CHOICES.map(
-                        ([value, label]) => html`<button
-                            type="button"
-                            class=${cleanupDelayHours === value ? "on" : ""}
-                            aria-pressed=${cleanupDelayHours === value}
-                            disabled=${saving.worktreeCleanupDelayHours}
-                            onClick=${() => {
-                                if (cleanupDelayHours !== value) {
-                                    void save("worktreeCleanupDelayHours", value);
-                                }
-                            }}
-                        >
-                            ${label}
-                        </button>`,
-                    )}
-                </div>
-            </div>
+                <div class="setting-row" data-setting="worktree-cleanup-delay">
+                    <div class="setting-text">
+                        <span>Release after inactivity</span>
+                        <span>New activity cancels the timer.</span>
+                    </div>
+                    <div class="segmented" role="group" aria-label="Release after inactivity">
+                        ${CLEANUP_DELAY_CHOICES.map(
+                            ([value, label]) => html`<button
+                                type="button"
+                                class=${cleanupDelayHours === value ? "on" : ""}
+                                aria-pressed=${cleanupDelayHours === value}
+                                disabled=${saving.worktreeCleanupDelayHours}
+                                onClick=${() => {
+                                    if (cleanupDelayHours !== value) {
+                                        void save("worktreeCleanupDelayHours", value);
+                                    }
+                                }}
+                            >
+                                ${label}
+                            </button>`,
+                        )}
+                    </div>
+                </div>`
+            }
         </div>
         ${
             busy &&

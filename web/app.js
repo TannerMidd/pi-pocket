@@ -69,6 +69,7 @@ import { takeShare } from "./share.js";
 import { QuoteReplyButton } from "./quote-reply.js";
 import { PinnedRailShortcuts } from "./rail-pins.js";
 import { isRailNavigation, sheetScrimState, Sheets, SidebarNavigation } from "./sheets.js";
+import { artifactsAvailable, featureOn, subagentsAvailable } from "./features.js";
 import { defineItem, slotItems } from "./slots.js";
 import { branchAvailable, headLabel } from "./sheets/branch.js";
 import { nameOf } from "./sheets/paths.js";
@@ -153,6 +154,7 @@ function ChangesButton() {
 defineItem("topbar", {
     id: "core:subagents",
     label: "Subagents working",
+    available: subagentsAvailable,
     order: 100,
     render() {
         const subagents = store.state.view.subagents ?? [];
@@ -199,17 +201,21 @@ defineItem("topbar", {
 defineItem("topbar", {
     id: "core:browser",
     label: "Browser",
+    available: () => featureOn("browser"),
     order: 500,
     render: () => html`<${BrowserButton} />`,
 });
 defineItem("topbar", {
     id: "core:artifacts",
     label: "Artifacts",
+    available: artifactsAvailable,
     order: 600,
     render() {
         const artifacts = store.state.view.artifacts?.length ?? 0;
 
-        return html`<button
+        return (
+            artifactsAvailable() &&
+            html`<button
             class=${`icon-button badge-host ${artifacts > 0 ? "quiet-phone" : "quiet"}`}
             aria-label="Artifacts"
             title="Artifacts"
@@ -217,7 +223,8 @@ defineItem("topbar", {
         >
             <${Icon} name="artifact" />
             ${artifacts > 0 && html`<span class="badge">${artifacts}</span>`}
-        </button>`;
+        </button>`
+        );
     },
 });
 defineItem("topbar", {
@@ -247,6 +254,7 @@ defineItem("topbar", {
 defineItem("topbar", {
     id: "core:pip-close",
     label: "Close PiP",
+    available: pipAvailable,
     order: 1100,
     fixed: true,
     render: () =>

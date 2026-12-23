@@ -10,6 +10,7 @@ import {
     signInAnswered,
     store,
 } from "../store.js";
+import { delegationOn } from "../features.js";
 import { motionLevel } from "../theme.js";
 import { DESKTOP, html, Icon, Loader, MODEL_SEARCH_AT, Sheet } from "../ui.js";
 import { RefreshModelsButton, RefreshModelsStatus } from "../model-refresh.js";
@@ -684,9 +685,12 @@ export function ProvidersSheet() {
     </div>`;
 
     const names = Object.fromEntries((providers ?? []).map((each) => [each.id, each.name]));
+    // Subagents and linked sessions use the list: with neither on, it does nothing.
+    const delegates = delegationOn() && Array.isArray(store.state.server?.subagentModels);
+    const side = owner && delegates;
     const settings = owner
         ? [
-              Array.isArray(store.state.server?.subagentModels) && [
+              delegates && [
                   "providers-subagents",
                   "Subagent models",
                   html`<${SubagentModels} names=${names} />`,
@@ -708,13 +712,13 @@ export function ProvidersSheet() {
 
     return html`<${Sheet}
         title="Providers"
-        size=${owner ? "wide" : "list"}
+        size=${side ? "wide" : "list"}
         onClose=${closeSheet}
-        className=${`providers-sheet ${owner ? "with-side" : ""}`}
+        className=${`providers-sheet ${side ? "with-side" : ""}`}
     >
         <div class="providers-layout">
             ${
-                owner &&
+                side &&
                 split &&
                 html`<aside class="providers-side" aria-label="Subagent models">
                     <${SubagentModels} names=${names} />

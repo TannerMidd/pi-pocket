@@ -8,6 +8,7 @@ import { schedulesAvailable, triggersOn, watchAvailable, watchPr } from "../comm
 import { extensionMenuItems, safeMode } from "../extension-ui.js";
 import { hostMenu } from "../embedder.js";
 import { useChanges } from "../diff.js";
+import { artifactsAvailable, featureOn, widgetsAvailable } from "../features.js";
 import { filesAvailable, setFilesOpen } from "../files-panel.js";
 import { peeksOn, togglePeeks } from "../peeks.js";
 import { modelRefreshAvailable, refreshModels } from "../model-refresh.js";
@@ -130,6 +131,7 @@ const PLACES = [
     {
         id: "core:browser",
         label: "Browser",
+        available: browserAvailable,
         place() {
             const { browser, browserOpen } = store.state;
 
@@ -149,20 +151,24 @@ const PLACES = [
     {
         id: "core:artifacts",
         label: "Artifacts",
-        place: () => ({
-            icon: "artifact",
-            count: store.state.view.artifacts.length,
-            run: () => openSheet({ type: "artifacts" }),
-        }),
+        available: artifactsAvailable,
+        place: () =>
+            artifactsAvailable() && {
+                icon: "artifact",
+                count: store.state.view.artifacts.length,
+                run: () => openSheet({ type: "artifacts" }),
+            },
     },
     {
         id: "core:widgets",
         label: "Widgets",
-        place: () => ({
-            icon: "grid",
-            on: Boolean(store.state.widgetPanel),
-            run: () => openSheet({ type: "widgets" }),
-        }),
+        available: widgetsAvailable,
+        place: () =>
+            widgetsAvailable() && {
+                icon: "widget",
+                on: Boolean(store.state.widgetPanel),
+                run: () => openSheet({ type: "widgets" }),
+            },
     },
     {
         id: "core:chat",
@@ -202,6 +208,7 @@ const PLACES = [
     {
         id: "core:pip",
         label: "PiP",
+        available: pipAvailable,
         place: () =>
             pipAvailable() && {
                 icon: "pip",
@@ -228,10 +235,11 @@ const PLACES = [
     },
 ];
 
-PLACES.forEach(({ id, label, place }, index) =>
+PLACES.forEach(({ id, label, available, place }, index) =>
     defineItem("places", {
         id,
         label,
+        available,
         order: (index + 1) * 100,
         render(context) {
             const shown = place(context);
@@ -545,6 +553,10 @@ function overview(places) {
 function worktreesHint(server) {
     if (server?.worktreesEnabled === false) {
         return "off";
+    }
+
+    if (!featureOn("agent-teams")) {
+        return "on";
     }
 
     if (server?.worktreeCleanupOnComplete === false) {
