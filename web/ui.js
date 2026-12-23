@@ -1441,6 +1441,8 @@ const ICONS = {
     sidebar: "M4 4h16v16H4zM9 4v16",
     tiles: "M3 5h12v14H3zM17 5h4v6h-4zM17 13h4v6h-4z",
     grid: "M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z",
+    // Widgets: a puzzle piece.
+    widget: "M4 7h4.6a2.4 2.4 0 114.8 0H18v4.6a2.4 2.4 0 110 4.8V21H4z",
     pin: "M9 4h6M10 4v6l-3 4h10l-3-4V4M12 14v6",
     star: "M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8-4.3-4.1 5.9-.9z",
     palette:

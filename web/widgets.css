@@ -11,6 +11,25 @@
     min-width: 0;
 }
 
+.widgets-off {
+    display: grid;
+    justify-items: center;
+    gap: 12px;
+    padding: 24px 12px;
+    text-align: center;
+    overflow-wrap: anywhere;
+}
+
+.widgets-off p {
+    margin: 0;
+    max-width: 46ch;
+    text-wrap: balance;
+}
+
+.widgets-off > .icon {
+    color: var(--accent);
+}
+
 .widget-form,
 .widget-form label {
     display: grid;
