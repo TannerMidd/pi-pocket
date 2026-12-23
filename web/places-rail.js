@@ -9,6 +9,7 @@ import {
     widgetsAvailable,
 } from "./features.js";
 import { filesAvailable } from "./files-panel.js";
+import { openWalkthrough } from "./onboarding.js";
 import { PeeksRailButton } from "./peeks.js";
 import { pipAvailable, PipRailButton } from "./pip.js";
 import { PinButton } from "./rail-pins.js";
@@ -149,6 +150,8 @@ function ToolGroups({ changes = null }) {
                     { icon: "command" },
                 ),
             pinnable("core:extensions", "Extensions", sheetRow("Extensions", "grid", "extensions")),
+            store.state.me?.role === "owner" &&
+                menuRow("Set up features", openWalkthrough, { icon: "sparkle" }),
         ]),
         group("Across sessions", [
             widgetsAvailable() &&

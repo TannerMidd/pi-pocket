@@ -166,6 +166,9 @@ function sameKey(subscription, publicKey) {
     return a.length === b.length && a.every((byte, index) => byte === b[index]);
 }
 
+/** This browser can show notifications at this address: people can still have blocked them. */
+export const notificationsPossible = () => supported && isSecureContext;
+
 /** Why this device cannot get notifications, or null when it can. */
 function blocker() {
     if (!isSecureContext) {
@@ -193,7 +196,11 @@ const KINDS = [
     ["chat", "Chat messages", "In sessions you take part in"],
 ];
 
-export function NotificationsSheet() {
+/**
+ * This device's notifications: `info` from the server (null until it answers), whether they are `on`, why they cannot be
+ * (`problem`), what went wrong as they were turned on (`failed`), and `enable` and `disable`.
+ */
+export function useDeviceNotifications() {
     const [info, setInfo] = useState(null);
     const [subscription, setSubscription] = useState(undefined);
     const [busy, setBusy] = useState(false);
@@ -273,7 +280,15 @@ export function NotificationsSheet() {
                 setBusy(false);
             }
         });
+    const on = Boolean(subscription && subscription.endpoint === info?.endpoint);
+    const checking = !info || subscription === undefined;
 
+    return { info, setInfo, checking, on, busy, failed, problem, enable, disable };
+}
+
+export function NotificationsSheet() {
+    const { info, setInfo, checking, on, busy, failed, problem, enable, disable } =
+        useDeviceNotifications();
     const setPref = (key, value) =>
         attempt(async () => setInfo({ ...info, ...(await api("push/prefs", { [key]: value })) }));
     const test = () =>
@@ -281,8 +296,6 @@ export function NotificationsSheet() {
             await api("push/test", {});
             notify("info", "Test notification sent.");
         });
-
-    const on = Boolean(subscription && subscription.endpoint === info?.endpoint);
 
     return html`<${Sheet}
         title="Notifications"
@@ -292,7 +305,7 @@ export function NotificationsSheet() {
     >
         ${problem && html`<div class="error-box small">${problem}</div>`}
         ${
-            !info || subscription === undefined
+            checking
                 ? html`<${Loader} label="Checking this device" />`
                 : html`<div class="sheet-list">
                     <div class="extension dialog-setting">
