@@ -167,7 +167,7 @@ export class Commands {
         isolated: boolean,
         label: string,
         create: (place: Place) => Promise<T>,
-        options?: { isOwner?: boolean },
+        options?: { isOwner?: boolean; signal?: AbortSignal },
     ): Promise<T> {
         return this.#sessions.inPlace(cwd, isolated, label, create, options);
     }

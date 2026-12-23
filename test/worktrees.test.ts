@@ -22,6 +22,7 @@ import {
     lstatSync,
     mkdirSync,
     readdirSync,
+    renameSync,
     readFileSync,
     realpathSync,
     rmSync,
@@ -1521,7 +1522,7 @@ test("worktree per-repo gate keeps setup git reads exclusive with discard mutati
             if (args[0] === "worktree" && args[1] === "add") {
                 worktreeAddCalls++;
                 createdBranch = args[3]!;
-                createdPath = args[4]!;
+                createdPath = args[2]!;
             }
 
             if (args[0] === "stash" && args[1] === "apply") {
@@ -1563,7 +1564,7 @@ test("worktree per-repo gate keeps setup git reads exclusive with discard mutati
                 }
 
                 retryBranch = args[3]!;
-                retryPath = args[4]!;
+                retryPath = args[2]!;
             }
 
             if (args[0] === "stash" && args[1] === "apply") {
@@ -2004,7 +2005,6 @@ test("worktree add runs one at a time per repository, and a branch git made befo
         setWorktreeGitForTest(async (cwd, args, options) => {
             if (args[0] === "worktree" && args[1] === "add") {
                 branch = args[3]!;
-                await runGit(cwd, ["branch", branch, args[5]!], options);
 
                 throw new GitError(
                     "Preparing worktree (new branch)\nfatal: failed to read .git/worktrees/x/commondir: No error",
@@ -2020,6 +2020,372 @@ test("worktree add runs one at a time per repository, and a branch git made befo
     } finally {
         setWorktreeGitForTest();
     }
+});
+
+test("git has half an hour to write a checkout, however busy the disk is", async () => {
+    const limits: Record<string, number | undefined> = {};
+
+    setWorktreeGitForTest(async (cwd, args, options) => {
+        limits[args.slice(0, 2).join(" ")] = options?.timeoutMs;
+
+        return runGit(cwd, args, options);
+    });
+
+    try {
+        const { worktree } = await createWorktree(repo, join(root, "slow-worktrees"), "limits");
+
+        await discardWorktree(worktree);
+
+        for (const command of [
+            "worktree add",
+            "stash apply",
+            "status --porcelain=v1",
+            "stash create",
+            "ls-files --others",
+            "worktree remove",
+        ]) {
+            assert.equal(limits[command], 30 * 60_000, command);
+        }
+    } finally {
+        setWorktreeGitForTest();
+    }
+});
+
+/** A repository whose files each take a while to write, as on a busy disk. */
+function slowRepo(name: string): string {
+    const slow = join(root, name);
+
+    mkdirSync(slow);
+    gitIn(slow, "init", "-q");
+    gitIn(slow, "config", "user.email", "t@example.com");
+    gitIn(slow, "config", "user.name", "T");
+    writeFileSync(join(slow, ".gitattributes"), "*.txt filter=slow\n");
+
+    for (let i = 0; i < 60; i++) {
+        writeFileSync(join(slow, `f${String(i)}.txt`), `${String(i)}\n`);
+    }
+
+    gitIn(slow, "add", "-A");
+    gitIn(slow, "commit", "-qm", "init");
+    gitIn(slow, "config", "filter.slow.clean", "cat");
+    gitIn(slow, "config", "filter.slow.smudge", "sleep 0.1; cat");
+
+    return slow;
+}
+
+test("a worktree add stopped at its limit says so with none of git's progress, and leaves nothing", async () => {
+    const slow = slowRepo("late-repo");
+    let printed = "";
+    let made: string[] = [];
+
+    /** Nothing of the worktree is left: no folder, no entry in git, no branch. */
+    const nothingLeft = () => {
+        assert.equal(made.length, 2);
+        assert.equal(existsSync(made[1]!), false, "no folder");
+        assert.equal(gitIn(slow, "worktree", "list").split("\n").length, 1, "no entry in git");
+        assert.equal(gitIn(slow, "branch", "--list", made[0]!), "", "no branch");
+    };
+
+    setWorktreeGitForTest((cwd, args, options) => {
+        const add = args[0] === "worktree" && args[1] === "add";
+
+        if (add) {
+            made = [args[3]!, args[2]!];
+        }
+
+        // Past two seconds git reports its progress.
+        return runGit(cwd, args, { ...options, ...(add ? { timeoutMs: 2500 } : {}) });
+    });
+
+    try {
+        await assert.rejects(createWorktree(slow, join(root, "late"), "late"), (error: Error) => {
+            printed = error.message;
+
+            return error instanceof GitError;
+        });
+        assert.equal(printed, "Git took longer than 2.5 seconds to make the worktree.");
+        // Also once git's own child, which outlives it, has had time to write.
+        await new Promise((resolve) => setTimeout(resolve, 500));
+        nothingLeft();
+
+        // Git that dies with no chance to clean up leaves all three.
+        setWorktreeGitForTest(async (cwd, args, options) => {
+            const out = await runGit(cwd, args, options);
+
+            if (args[0] === "worktree" && args[1] === "add") {
+                made = [args[3]!, args[2]!];
+                writeFileSync(join(made[1]!, "half.txt"), "half\n");
+
+                throw new GitError("fatal: killed", undefined);
+            }
+
+            return out;
+        });
+        await assert.rejects(createWorktree(slow, join(root, "late"), "killed"), /killed/);
+        nothingLeft();
+    } finally {
+        setWorktreeGitForTest();
+    }
+
+    // Another failure keeps git's reason, and only that.
+    gitIn(slow, "config", "filter.slow.smudge", "exit 3");
+    gitIn(slow, "config", "filter.slow.required", "true");
+    await assert.rejects(createWorktree(slow, join(root, "late"), "fails"), (error: Error) => {
+        assert.match(error.message, /smudge filter slow failed/);
+        assert.doesNotMatch(error.message, /Preparing worktree|Updating files/);
+
+        return true;
+    });
+});
+
+test("a stop ends a slow add and a wait for the repository, cleans up, and frees it for the next", async () => {
+    const slow = slowRepo("stopped-repo");
+    const outDir = join(root, "stopped");
+    const [first, second] = [new AbortController(), new AbortController()];
+    let begun = false;
+
+    setWorktreeGitForTest((cwd, args, options) => {
+        begun ||= args[0] === "worktree" && args[1] === "add";
+
+        return runGit(cwd, args, options);
+    });
+
+    try {
+        const adding = createWorktree(slow, outDir, "stopped", undefined, first.signal);
+
+        void adding.catch(() => {});
+
+        while (!begun) {
+            await new Promise((resolve) => setTimeout(resolve, 5));
+        }
+
+        // One that only waits for its turn leaves at once; the add goes on.
+        const waiting = createWorktree(slow, outDir, "waiting", undefined, second.signal);
+
+        void waiting.catch(() => {});
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        second.abort();
+        await assert.rejects(waiting, { name: "AbortError" });
+        assert.equal(readdirSync(outDir).length, 1, "the first is still at work");
+
+        first.abort();
+        await assert.rejects(adding, /Git was stopped/);
+        await new Promise((resolve) => setTimeout(resolve, 500));
+        assert.deepEqual(readdirSync(outDir), [], "no folder");
+        assert.equal(gitIn(slow, "worktree", "list").split("\n").length, 1, "no entry in git");
+        assert.equal(gitIn(slow, "branch", "--list", "pocket/*"), "", "no branch");
+
+        gitIn(slow, "config", "filter.slow.smudge", "cat");
+        const { worktree } = await createWorktree(slow, outDir, "next");
+
+        assert.equal(existsSync(join(worktree.path, "f59.txt")), true);
+        await discardWorktree(worktree);
+
+        // The changes are read once for all who wait for them: that git ends with the last of them.
+        writeFileSync(join(slow, "f1.txt"), "changed\n");
+        const reading = Promise.withResolvers<AbortSignal>();
+        const stops = [new AbortController(), new AbortController()];
+
+        setWorktreeGitForTest((cwd, args, options) => {
+            if (args[0] === "stash" && args[1] === "create") {
+                reading.resolve(options!.signal!);
+
+                return new Promise((_resolve, reject) => {
+                    options!.signal!.addEventListener("abort", () => {
+                        reject(new GitError("Git was stopped.", undefined));
+                    });
+                });
+            }
+
+            return runGit(cwd, args, options);
+        });
+        const both = stops.map((stop) =>
+            assert.rejects(createWorktree(slow, outDir, "read", undefined, stop.signal), {
+                name: "AbortError",
+            }),
+        );
+        const read = await reading.promise;
+
+        stops[0]!.abort();
+        await both[0];
+        assert.equal(read.aborted, false, "another still waits for it");
+        stops[1]!.abort();
+        await both[1];
+        assert.equal(read.aborted, true);
+        setWorktreeGitForTest();
+        await discardWorktree((await createWorktree(slow, outDir, "after")).worktree);
+
+        // A stop while the changes are applied undoes the whole worktree.
+        const third = new AbortController();
+
+        setWorktreeGitForTest((cwd, args, options) => {
+            if (args[0] === "stash" && args[1] === "apply") {
+                third.abort();
+            }
+
+            return runGit(cwd, args, options);
+        });
+        await assert.rejects(
+            createWorktree(slow, outDir, "applied", undefined, third.signal),
+            /Git was stopped/,
+        );
+        assert.deepEqual(readdirSync(outDir), []);
+        assert.equal(gitIn(slow, "branch", "--list", "pocket/*"), "");
+    } finally {
+        setWorktreeGitForTest();
+    }
+});
+
+test("start-up recovery leaves a branch that no worktree shows to be Pocket's", async () => {
+    const { worktree, dataDir } = await halfMade("no-folder", (tree) => {
+        // Stopped after the record and the folder, before git: the branch at the same commit came from elsewhere.
+        gitIn(cleanRepo(), "worktree", "remove", "--force", tree.path);
+        mkdirSync(tree.path);
+    });
+    const next = await openApp(scriptedModel(route), dataDir);
+
+    try {
+        assert.equal(existsSync(worktree.path), false, "the empty folder goes");
+        assert.match(gitIn(cleanRepo(), "branch", "--list", worktree.branch), /pocket\//);
+        assert.deepEqual(readdirSync(join(dataDir, "worktree-pending")), []);
+    } finally {
+        await next.close();
+    }
+});
+
+test("a failed worktree add deletes only what that try made", async () => {
+    const own = join(root, "own-repo");
+    const outDir = join(root, "own-worktrees");
+    const lock = () => new GitError("Unable to create '.git/index.lock': File exists.", 128);
+
+    mkdirSync(own);
+    gitIn(own, "init", "-q");
+    gitIn(own, "config", "user.email", "t@example.com");
+    gitIn(own, "config", "user.name", "T");
+    writeFileSync(join(own, "a.txt"), "a\n");
+    gitIn(own, "add", "-A");
+    gitIn(own, "commit", "-qm", "init");
+
+    /** Runs a creation where `onAdd` stands in for git's try number `n`; returns the error and the names used. */
+    const failing = async (
+        onAdd: (
+            n: number,
+            add: () => Promise<string>,
+            branch: string,
+            path: string,
+        ) => Promise<string>,
+        beforeBranch: (branch: string) => void = () => {},
+    ) => {
+        const records: string[] = [];
+        let tries = 0;
+        let branch = "";
+        let path = "";
+        let message = "";
+
+        setWorktreeGitForTest(async (cwd, args, options) => {
+            const run = () => runGit(cwd, args, options);
+
+            if (args[0] === "branch" && args[1] === "--no-track") {
+                branch = args[2]!;
+                beforeBranch(branch);
+            }
+
+            if (args[0] !== "worktree" || args[1] !== "add") {
+                return run();
+            }
+
+            path = args[2]!;
+
+            return onAdd((tries += 1), run, branch, path);
+        });
+
+        try {
+            await assert.rejects(
+                createWorktree(own, outDir, "own", {
+                    root: () => mkdirSync(outDir, { recursive: true }),
+                    adding: () => records.push("adding"),
+                    undone: () => records.push("undone"),
+                    created: () => {},
+                    check: () => {},
+                }),
+                (error: Error) => {
+                    message = error.message;
+
+                    return true;
+                },
+            );
+        } finally {
+            setWorktreeGitForTest();
+        }
+
+        return { branch, path, message, records, tries };
+    };
+
+    const branches = (name: string) => gitIn(own, "branch", "--list", name);
+
+    // Someone makes the branch, at the same commit, just before git does: git refuses it.
+    const branch = await failing(
+        (_n, add) => add(),
+        (name) => gitIn(own, "branch", name),
+    );
+
+    assert.match(branch.message, /already exists/);
+    assert.notEqual(branches(branch.branch), "", "someone else's branch stays");
+    assert.ok(
+        branch.message.includes(
+            `Left in place, as it may be someone else's: branch ${branch.branch}`,
+        ),
+    );
+    assert.deepEqual(readdirSync(outDir), [], "this call's folder went");
+    assert.deepEqual(branch.records, ["adding", "undone"], "and no record names the branch");
+
+    // The first try hits a lock; before the second, a folder or a branch of that name is there.
+    for (const kind of ["folder", "branch"]) {
+        let blocked = false;
+        const retried = await failing(async (_n, _add, name, path) => {
+            // Right after this try is undone, and before the next.
+            const seen = setInterval(() => {
+                if (!existsSync(path) && branches(name) === "" && !blocked) {
+                    blocked = true;
+                    clearInterval(seen);
+
+                    if (kind === "folder") {
+                        mkdirSync(path);
+                        writeFileSync(join(path, "theirs.txt"), "theirs\n");
+                    } else {
+                        gitIn(own, "branch", name);
+                    }
+                }
+            }, 0);
+
+            throw lock();
+        });
+
+        assert.equal(retried.tries, 1, "git is not asked again");
+        assert.match(retried.message, /is there already/);
+        assert.deepEqual(retried.records, ["adding", "undone"]);
+
+        if (kind === "folder") {
+            assert.equal(existsSync(join(retried.path, "theirs.txt")), true);
+        } else {
+            assert.notEqual(branches(retried.branch), "");
+        }
+    }
+
+    // Another folder took the place of this call's, and the branch moved on: both stay, and the error names them.
+    const swapped = await failing(async (_n, add, name, path) => {
+        await add();
+        renameSync(path, `${path}-moved`);
+        mkdirSync(path);
+        gitIn(own, "commit", "-q", "--allow-empty", "-m", "next");
+        gitIn(own, "update-ref", `refs/heads/${name}`, "HEAD");
+
+        throw new GitError("fatal: broken", 128);
+    });
+
+    assert.equal(existsSync(swapped.path), true);
+    assert.notEqual(branches(swapped.branch), "");
+    assert.ok(swapped.message.includes(swapped.path) && swapped.message.includes(swapped.branch));
 });
 
 test("clean snapshot skips stash create without writing index (shifted mtime), while dirty, MM, and failed status still run or fail closed", async () => {

@@ -136,7 +136,9 @@ export default function createBackground(host: PocketHost, web: ExtensionWeb) {
                     literal("stop"),
                 ]),
                 command: opt(
-                    str({ description: "start: the bash command to run (up to 4,000 characters)" }),
+                    str({
+                        description: "start: the bash command to run (up to 16,000 characters)",
+                    }),
                 ),
                 notify: opt(
                     bool({

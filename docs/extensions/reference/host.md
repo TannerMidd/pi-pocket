@@ -671,6 +671,7 @@ start(
         worktree?: boolean;
     },
     key: string,
+    signal?: AbortSignal,
 ): Promise<{
     session: ConversationId;
     address: string;
@@ -689,6 +690,7 @@ Makes a session linked to `source` and sends it `message` as its first message. 
 - `thinking` can be any level, also one above the level of `source`. Without it, the session uses the level of `source`. Pi Pocket lowers it to the highest level that the model has, or uses the lowest level of the model when it has none that low.
 - When Pi cannot use the model now, `start` makes nothing and throws an error.
 - `worktree` (since 0.33.0): the session works in a git worktree of its own, made from its folder, and the result names its `path` and `branch`. A folder outside a git repository, a remote workspace, or a sandbox is refused.
+- `signal` (since 0.37.0): stops the making of that worktree, and what was made of it goes. Pass `context.abortSignal` of a tool. An older Pi Pocket ignores it.
 
 #### `linkedSessions.send`
 

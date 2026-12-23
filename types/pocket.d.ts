@@ -1205,7 +1205,8 @@ export interface LinkedSessions {
      * whether its final answer comes back to the source by itself: false when the source turned its answers off with
      * `reports`. An older Pi Pocket does not return it. With `worktree` (since 0.33.0), it works in a git worktree of
      * its own made from that folder, and `worktree` in the result names it; a folder outside a git repository, a
-     * remote workspace, or a sandbox is refused.
+     * remote workspace, or a sandbox is refused. `signal` (since 0.37.0) stops the making of that worktree, and what was
+     * made of it goes; an older Pi Pocket ignores it.
      * @since 0.14.0
      * @experimental
      */
@@ -1220,6 +1221,7 @@ export interface LinkedSessions {
             worktree?: boolean;
         },
         key: string,
+        signal?: AbortSignal,
     ): Promise<{
         session: ConversationId;
         address: string;

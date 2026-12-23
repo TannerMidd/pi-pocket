@@ -93,7 +93,8 @@ export type BackgroundJobView = BackgroundJobSummary & { queued?: true };
 /** A part of a task's output, in bytes from its very start. */
 export type ByteRange = { from: number; to: number };
 
-const MAX_COMMAND = 4000;
+/** Kept with each task, and given to its shell in one environment variable, which Windows cuts at 32,767. */
+const MAX_COMMAND = 16_000;
 /** How much a read gives Pi, and how much of the end of the output Pi's message holds. */
 const READ_CHARS = 20_000;
 const JOB_LIMIT = 20;

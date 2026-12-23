@@ -663,6 +663,13 @@ test("remote workspaces, non-git folders, and repos without commits return expli
         assertRejected(await previewWorktreePlacement({ cwd, dataDir }), code, status);
     }
 
+    // Git that has no time to answer does not make a repository a plain folder.
+    assertRejected(
+        await resolveWorktreeProject(emptyRepo, { timeoutMs: 1 }),
+        "git-error",
+        "blocked",
+    );
+
     // Real read-only parent check on Unix (skip if running as root where chmod 0555 stays writable)
     if (canEnforcePosixPermissions()) {
         const lockedParent = join(sandbox, "locked");
