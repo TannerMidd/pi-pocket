@@ -14800,6 +14800,11 @@ textarea.notes {
     margin: 8px 12px;
 }
 
+/* On the start screen nothing above it clears a phone's status bar. */
+.old-worktrees-bar:first-child {
+    margin-top: max(8px, env(safe-area-inset-top));
+}
+
 /* The plan bar's words keep a readable width too: its buttons go under them when they would squeeze them. */
 .plan-bar > .grow {
     flex: 1 1 18rem;

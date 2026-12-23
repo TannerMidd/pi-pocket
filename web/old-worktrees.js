@@ -9,7 +9,7 @@ import { html, Icon } from "./ui.js";
 
 const MODULE = "session-cleanup";
 const SHEET = "cleanup";
-const ROUTE = `/api/x/${MODULE}/old-worktrees`;
+const ROUTE = `x/${MODULE}/old-worktrees`;
 
 /** When it is, in the time of this device: with the day, when that is not today. */
 function clock(at) {

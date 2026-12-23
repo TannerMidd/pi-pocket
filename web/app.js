@@ -914,6 +914,7 @@ function App() {
             }
         </aside>
         <div class=${`pane window ${placed ? "boarded" : ""}`} data-part="pane">
+            ${(!inConversation || placed) && html`<${OldWorktreesBar} />`}
             ${
                 board === "running"
                     ? html`<${RunningBoard} />`
@@ -964,7 +965,7 @@ function App() {
                                     <${SessionList} />
                                 </div>`
             }
-            ${(!inConversation || placed) && html`<${Notices} /><${OldWorktreesBar} />`}
+            ${(!inConversation || placed) && html`<${Notices} />`}
         </div>
         ${
             inConversation &&
