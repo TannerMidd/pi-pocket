@@ -3186,7 +3186,7 @@ export class LinkedSessions implements LinkedSessionsApi {
                     lead,
                     worker,
                     user,
-                    "Proposed command for team runApproved. Use only a current verified instruction. If none is available, do not act.",
+                    "Proposed command for team runApproved. Until your one attempt, core adds the exact command and purpose after this message. If they are not there, do not act or guess: tell the lead.",
                     false,
                     token,
                     { check },

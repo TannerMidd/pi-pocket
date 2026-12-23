@@ -33,6 +33,8 @@ type Review = {
     command: string;
     purpose: string;
     cwd: string;
+    /** Sent with no card, as Lancet Guard is off: nobody reviewed it. */
+    unasked?: true;
     approvedAt?: number;
     running?: TaskId;
 };
@@ -138,6 +140,7 @@ export class LinkedApprovals {
             app.hidden.replace(scope, lead) !== scope ||
             app.hidden.replace(scope, worker) !== scope ||
             this.#reviews.get(worker) !== review ||
+            (review.unasked && !app.guardOff()) ||
             (phase !== "ask" &&
                 (approvedAt === undefined ||
                     app.now() < approvedAt ||
@@ -147,14 +150,43 @@ export class LinkedApprovals {
         }
     }
 
+    /** Shows the owner the card in the lead, and says whether the owner allowed it. */
+    async #allowed(
+        { lead, address, cwd, purpose, command, owner }: Review,
+        api: Pick<ToolExecutionApi, "taskId" | "callId">,
+        context: Context,
+    ): Promise<boolean> {
+        const answer = await this.#app.approvals.request(
+            {
+                id: randomUUID(),
+                conversationId: lead,
+                taskId: api.taskId,
+                callId: api.callId,
+                tool: "team",
+                ownerOnly: true,
+                createdAt: this.#app.now(),
+                subject: [
+                    `Allow one bash call in worker ${address}`,
+                    `Folder: ${cwd}`,
+                    `Purpose: ${purpose}`,
+                    `Command: ${command}`,
+                ].join("\n"),
+                reason: "Allow sends this request to the worker. It can run this exact command once within 5 minutes. Tool checks still apply.",
+            },
+            context,
+        );
+
+        return answer.allow && answer.userId === owner;
+    }
+
     async request(
-        input: Omit<Review, "cwd" | "approvedAt" | "running">,
+        input: Omit<Review, "cwd" | "unasked" | "approvedAt" | "running">,
         api: Pick<ToolExecutionApi, "taskId" | "callId">,
         context: Context,
         deliver: (check: (tx: Tx) => Promise<void>) => Promise<void>,
     ): Promise<boolean> {
         const app = this.#app;
-        const { lead, worker, address, command, purpose, owner } = input;
+        const { worker, command, purpose } = input;
         const cwd = app.cwdOf(worker);
 
         if (
@@ -183,27 +215,11 @@ export class LinkedApprovals {
 
         try {
             await app.harness.commit((tx) => this.#check(tx, review, "ask"), context);
-            const answer = await app.approvals.request(
-                {
-                    id: randomUUID(),
-                    conversationId: lead,
-                    taskId: api.taskId,
-                    callId: api.callId,
-                    tool: "team",
-                    ownerOnly: true,
-                    createdAt: app.now(),
-                    subject: [
-                        `Allow one bash call in worker ${address}`,
-                        `Folder: ${cwd}`,
-                        `Purpose: ${purpose}`,
-                        `Command: ${command}`,
-                    ].join("\n"),
-                    reason: "Allow sends this request to the worker. It can run this exact command once within 5 minutes. Tool checks still apply.",
-                },
-                context,
-            );
 
-            if (!answer.allow || answer.userId !== owner) {
+            // With Guard off, the same sessions run any bash call unasked: a card here would guard nothing.
+            if (app.guardOff()) {
+                review.unasked = true;
+            } else if (!(await this.#allowed(review, api, context))) {
                 return false;
             }
 
@@ -234,7 +250,7 @@ export class LinkedApprovals {
     async available(
         worker: ConversationId,
         context: Context,
-    ): Promise<Pick<Review, "command" | "purpose"> | undefined> {
+    ): Promise<Pick<Review, "command" | "purpose" | "unasked"> | undefined> {
         const review = this.#reviews.get(worker);
 
         if (!review || review.approvedAt === undefined || review.running !== undefined) {
@@ -245,7 +261,11 @@ export class LinkedApprovals {
             await this.#app.harness.commit((tx) => this.#check(tx, review, "run"), context);
 
             return this.#reviews.get(worker) === review && review.running === undefined
-                ? { command: review.command, purpose: review.purpose }
+                ? {
+                      command: review.command,
+                      purpose: review.purpose,
+                      ...(review.unasked ? { unasked: true as const } : {}),
+                  }
                 : undefined;
         } catch {
             return undefined;
