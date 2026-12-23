@@ -341,9 +341,13 @@ export function workspaceOrder(state = store.state) {
         ordered.workspaces !== workspaces ||
         ordered.appearance !== appearance
     ) {
+        // Families of these only, as in the sidebar: a worker whose lead is in another workspace has a row of its own.
+        const here = sessions.every(inWorkspace.test)
+            ? sessions
+            : sessions.filter(inWorkspace.test);
         const { shortcuts, roots } = recentRows(
-            sessions.filter((s) => !s.archived && inWorkspace.test(s)),
-            familyIndex(sessions),
+            here.filter((s) => !s.archived),
+            familyIndex(here),
             pinned,
             open,
         );

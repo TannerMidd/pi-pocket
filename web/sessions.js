@@ -87,13 +87,13 @@ import {
     listWorkspaces,
     NeedsElsewhere,
     showWorkspace,
+    folderOf as sourceFolder,
     startInWorkspace,
     WorkspaceMark,
     workspaceOf,
     workspacesOn,
     WorkspaceTitle,
 } from "./workspaces.js";
-import { sourceOf } from "./workspaces-model.js";
 
 /**
  * Back to the session list, where it is not beside the conversation: back past the sessions opened from it, as a
@@ -1882,6 +1882,12 @@ function groupsOf(shown, { tab, needle, home, pinned, today, workspaces = null }
     const rest = shown.filter((session) => !pins.has(session.id));
 
     if (tab === "folders" && workspaces) {
+        const inside = new Map(workspaces.map((workspace) => [workspace, []]));
+
+        for (const session of rest) {
+            inside.get(workspaceOf(session))?.push(session);
+        }
+
         return [
             ...groups,
             ...workspaces.map((workspace) => ({
@@ -1890,7 +1896,7 @@ function groupsOf(shown, { tab, needle, home, pinned, today, workspaces = null }
                         title=${workspace.folders.map((folder) => shortPath(folder, home)).join("\n")}
                     >${workspace.name}</b>`,
                 workspace,
-                rows: rest.filter((session) => workspaceOf(session) === workspace),
+                rows: inside.get(workspace),
             })),
         ];
     }
@@ -1899,7 +1905,7 @@ function groupsOf(shown, { tab, needle, home, pinned, today, workspaces = null }
 
     for (const session of rest) {
         const day = tab === "folders" ? "" : dayGroup(session.updatedAt, today);
-        const folder = workspacesOn() ? sourceOf(session) : session.cwd;
+        const folder = workspacesOn() ? sourceFolder(session) : session.cwd;
         const key = tab === "folders" ? `dir:${folder}` : `day:${day}`;
 
         if (!byKey.has(key)) {
@@ -2342,7 +2348,7 @@ function AllSessions({ compact = false, explorer = null, canFind = false, inert 
     const folderOf = grouped
         ? byWorkspace
             ? (session) => workspaceOf(session)?.id
-            : (session) => sourceOf(session)
+            : sourceFolder
         : undefined;
 
     const listFor = (needle) => {
@@ -3714,7 +3720,7 @@ function AllSessions({ compact = false, explorer = null, canFind = false, inert 
         canStart;
     const startSession = () =>
         workspace
-            ? startInWorkspace(workspace, ".new-button")
+            ? startInWorkspace(workspace, ".new-button", true)
             : openSheet({ type: "cwd", mode: "new", fromList: true });
     // Key the search hint separately. Even a 1ms transition from its wider type can wrap
     // the shortcuts for a frame and move the scroll anchor as the list comes back.
@@ -3734,7 +3740,7 @@ function AllSessions({ compact = false, explorer = null, canFind = false, inert 
     </button>`;
 
     return html`<div
-        class=${`sessions ${explorer ? "family-explorer" : ""} ${compact ? "compact" : ""} ${grouped ? "by-workspace" : ""} ${tapping ? "tap-selecting" : ""}`}
+        class=${`sessions ${explorer ? "family-explorer" : ""} ${compact ? "compact" : ""} ${tapping ? "tap-selecting" : ""}`}
         data-part="session-list"
         inert=${inert}
     >

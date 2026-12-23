@@ -85,6 +85,14 @@ test("a workspace keeps its folder's color, and gives way only next to its like"
     assert.ok([...same.values()].every((color, at, all) => at === 0 || color !== all[at - 1]));
 });
 
+test("a session at a Windows drive's root is in the workspace that has it", () => {
+    const saved = { items: [{ id: "ws:disk", name: "Disk", folders: ["C:\\"] }], order: [] };
+    const { of } = workspacesOf([session(1, "C:\\"), session(2, "D:\\")], saved, "C:\\Users\\me");
+
+    assert.equal(of.get(1).name, "Disk");
+    assert.deepEqual(of.get(2).folders, ["D:\\"]);
+});
+
 test("a workspace moves one place in the order", () => {
     assert.deepEqual(movedTo(["a", "b", "c"], 0, 1), ["b", "a", "c"]);
     assert.deepEqual(movedTo(["a", "b", "c"], 2, 1), ["a", "c", "b"]);

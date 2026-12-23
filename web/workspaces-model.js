@@ -6,7 +6,12 @@
 import { familyIndex, folderRoots } from "./session-tree.js";
 import { nameOf } from "./sheets/paths.js";
 
-const clean = (path) => String(path ?? "").replace(/(.)[\\/]+$/, "$1");
+/** A folder's path with no separator at its end, but for a root's own (`/`, `C:\`): as the server stores it. */
+const clean = (path) =>
+    String(path ?? "").replace(
+        /^([a-z]:[\\/])[\\/]*$|([^\\/])[\\/]+$/i,
+        (_, root, last) => root ?? last,
+    );
 
 /** The folder a session's work belongs to: its own, or, in a worktree, the one the worktree was made from. */
 export function sourceOf(session, worktrees = new Map()) {
@@ -68,7 +73,7 @@ export function colorsFor(list, colors, own) {
 }
 
 /**
- * Every workspace in the person's order, and the one of each session. `sessions` come newest first, and give the order
+ * Every workspace in the person's order, the one of each session, and where each worktree was made from. `sessions` come newest first, and give the order
  * until the person moves one; from then on a workspace not in that order yet comes first.
  */
 export function workspacesOf(sessions, saved, home) {
@@ -114,7 +119,7 @@ export function workspacesOf(sessions, saved, home) {
         .filter((item) => item.named || item.sessions.length > 0)
         .sort((a, b) => at(a) - at(b) || newest(b) - newest(a) || 0);
 
-    return { list, of };
+    return { list, of, worktrees };
 }
 
 /**

@@ -6,10 +6,10 @@ import { openSheet } from "./panel-state.js";
 import { personStorage } from "./person-storage.js";
 import { nameOf } from "./sheets/paths.js";
 import { inWorkspace, openId, uid, store } from "./store-state.js";
-import { actions, api, navigate, scoped } from "./store.js";
+import { api, scoped } from "./store.js";
 import { prefs } from "./theme.js";
 import { html, Icon } from "./ui.js";
-import { colorsFor, letterOf, workspacesOf } from "./workspaces-model.js";
+import { colorsFor, letterOf, sourceOf, workspacesOf } from "./workspaces-model.js";
 
 const CURRENT = "workspace";
 const NONE = { items: [], order: [] };
@@ -28,8 +28,8 @@ function all() {
         last.workspaces !== workspaces ||
         last.home !== server?.home
     ) {
-        const newest = [...sessions].sort((a, b) => b.updatedAt - a.updatedAt);
-        const { list, of } = workspacesOf(newest, workspaces, server?.home);
+        // The server lists sessions newest first.
+        const { list, of, worktrees } = workspacesOf(sessions, workspaces, server?.home);
 
         last = {
             sessions,
@@ -37,6 +37,7 @@ function all() {
             home: server?.home,
             list,
             of,
+            worktrees,
             colors: colorsFor(list, FOLDER_COLORS, folderColor),
         };
     }
@@ -46,15 +47,28 @@ function all() {
 
 export const listWorkspaces = () => all().list;
 export const workspaceOf = (session) => all().of.get(session.id);
+/** The folder a session's work belongs to: a worktree's sessions are in the one it was made from. */
+export const folderOf = (session) => sourceOf(session, all().worktrees);
 
 export const countOf = (count) =>
     count === 0 ? "No sessions" : count === 1 ? "1 session" : `${count} sessions`;
 
-/** The workspace this browser shows: `undefined` until read for this person, null for all sessions. */
-function chosen() {
-    const { workspace } = store.state;
+/** What the browser had saved when this tab first read it, and for whom: another tab's later choice is its own. */
+let first = {};
 
-    return workspace === undefined ? (personStorage.get(CURRENT) ?? null) : workspace;
+/** The workspace this tab shows, null for all sessions. */
+function chosen() {
+    const { workspace, me } = store.state;
+
+    if (workspace !== undefined || !me) {
+        return workspace ?? null;
+    }
+
+    if (first.person !== me.id) {
+        first = { person: me.id, id: personStorage.get(CURRENT) ?? null };
+    }
+
+    return first.id;
 }
 
 /** The workspace the sidebar shows, or null for all of them. */
@@ -113,95 +127,107 @@ const list = (names) =>
           ? `${names[0]}, ${names[1]} and ${names[2]}`
           : `${names[0]}, ${names[1]} and ${names.length - 2} more`;
 
-/** The names of the workspaces that have these folders now. */
-const namesFor = (folders) => {
-    const found = all().list.filter((item) => item.folders.some((each) => folders.includes(each)));
+/** The names of the workspaces that have these folders, by the server's answer: its event can come later. */
+const namesFor = (folders, saved) => {
+    const { sessions, server } = store.state;
+    const found = workspacesOf(sessions, saved, server?.home).list.filter((item) =>
+        item.folders.some((each) => folders.includes(each)),
+    );
 
     return [...new Set(found.map((item) => item.name))];
 };
 
-/**
- * Save a workspace: a new one, a folder's own that gets a name, or a change to one. Only what changed goes to the server,
- * so another device's change at the same time stays. `order`: every id, when its place changed (`""` is this one).
- */
-export async function saveWorkspace(item, { name, folders }, order) {
-    const named = item?.named === true;
-    const id = named ? item.id : `ws:${uid()}`;
-    const was = item?.folders ?? [];
-    const gone = was.filter((each) => !folders.includes(each));
-    const renamed = !named || name !== item.name;
-    const add = folders.filter((each) => !named || !was.includes(each));
+/** An id for a workspace that is not made yet. */
+export const newId = () => `ws:${uid()}`;
 
-    if (renamed || add.length > 0 || gone.length > 0) {
-        await api("workspaces", {
-            id,
-            ...(renamed ? { name } : {}),
-            add,
-            remove: named ? gone : [],
-            ...(item && !named ? { replaces: item.id } : {}),
-        });
-        await heard(has(id));
+/**
+ * Save a workspace: `item`, as it was when the person began; a folder's own gets a name, and none makes a new one, `id`.
+ * Only what the person changed goes to the server (a new `name`, folders to `add` and to `remove`), so another device's
+ * change stays. `order`: every id, when its place changed (`""` is this one).
+ */
+export async function saveWorkspace(item, { id: made, name, add, remove, order }) {
+    const named = item?.named === true;
+    const id = named ? item.id : made;
+    const saved = store.state.workspaces ?? NONE;
+
+    if (named && !has(id)(saved)) {
+        throw new Error("This workspace was deleted on another device.");
     }
 
-    if (order) {
-        await api("workspaces/order", { order: order.map((each) => each || id) });
+    let now = saved;
+
+    if (name !== undefined || add.length > 0 || remove.length > 0 || order) {
+        ({ workspaces: now } = await api("workspaces", {
+            id,
+            create: !named,
+            name,
+            add,
+            remove,
+            ...(item && !named ? { replaces: item.id } : {}),
+            ...(order ? { order: order.map((each) => each || id), orderWas: saved.order } : {}),
+        }));
+        await heard(({ items, order: places }) => {
+            const at = items.find((each) => each.id === id);
+
+            return (
+                at !== undefined &&
+                (name === undefined || at.name === name) &&
+                add.every((each) => at.folders.includes(each)) &&
+                !remove.some((each) => at.folders.includes(each)) &&
+                (!order || String(places) === String(now.order))
+            );
+        });
     }
 
     showWorkspace(id);
 
-    const now = namesFor(gone);
+    const at = now.items.find((each) => each.id === id);
+    const places = namesFor(remove, now);
 
-    if (now.length > 0) {
-        notify("info", `Moved out of ${name}. Now in ${list(now)}.`);
-    } else if (add.length > 0 && folders.length > 1) {
+    if (places.length > 0) {
+        notify("info", `Moved out of ${at.name}. Now in ${list(places)}.`);
+    } else if (add.length > 0 && at.folders.length > 1) {
         // The folders were workspaces of their own, and are gone from the list.
         const home = store.state.server?.home;
 
         notify(
             "info",
-            `${list(add.map((folder) => nameOf(folder, home)))} ${add.length === 1 ? "is" : "are"} now in ${name}.`,
+            `${list(add.map((folder) => nameOf(folder, home)))} ${add.length === 1 ? "is" : "are"} now in ${at.name}.`,
         );
     }
 }
 
 /** Delete a name. The notice says where its sessions are now, and can put it back. */
 export async function deleteWorkspace(item) {
-    const { order } = store.state.workspaces ?? NONE;
+    const { deleted, workspaces } = await api("workspaces/delete", { id: item.id });
 
-    await api("workspaces/delete", { id: item.id });
     await heard((saved) => !has(item.id)(saved));
     showWorkspace(null);
 
-    const now = namesFor(item.folders);
+    const now = namesFor((deleted ?? item).folders, workspaces);
 
     notify(
         "info",
         `Deleted ${item.name}.${now.length > 0 ? ` Its sessions are now in ${list(now)}.` : ""}`,
-        () =>
-            attempt(async () => {
-                await api("workspaces", { id: item.id, name: item.name, add: item.folders });
-
-                if (order.includes(item.id)) {
-                    await api("workspaces/order", { order });
-                }
-
-                await heard(has(item.id));
-                showWorkspace(item.id);
-            }),
-        "Undo",
+        // One that another device deleted first is that device's to put back.
+        deleted
+            ? () =>
+                  attempt(async () => {
+                      await api("workspaces/restore", deleted);
+                      await heard(has(item.id));
+                      showWorkspace(item.id);
+                  })
+            : undefined,
+        deleted ? "Undo" : undefined,
     );
 }
 
-export const startIn = (cwd) =>
-    attempt(async () => {
-        const { id } = await actions.createSession(cwd);
-
-        navigate(id);
-    });
-
-/** New, in a workspace: a menu that says which one, and its folders. `from`: the button it opens at. */
-export const startInWorkspace = (item, from) =>
-    openSheet({ type: "workspace-start", id: item.id, from });
+/**
+ * New, in a workspace: a menu that says which one, and its folders. `from`: the button it opens at. `fromList`: that is
+ * the session list's own New, which its filters hear of.
+ */
+export const startInWorkspace = (item, from, fromList = false) =>
+    openSheet({ type: "workspace-start", id: item.id, from, fromList });
 
 /** A workspace's mark, in its color: the letter of a name the person gave, or a folder for one that is only a folder. */
 export const WorkspaceMark = ({ item }) =>
@@ -267,12 +293,13 @@ export function NeedsElsewhere({ needs }) {
 }
 
 // The list follows the open session: one from a notification or the launcher shows in its own workspace.
-let followed = openId();
+// `undefined`: none yet, so that a page that a notification opened does it too.
+let followed;
 
 store.subscribe((state) => {
     const id = openId(state);
 
-    if (id === followed) {
+    if (id === followed || !state.workspaces) {
         return;
     }
 

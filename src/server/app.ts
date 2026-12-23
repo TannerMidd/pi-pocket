@@ -4906,6 +4906,11 @@ export class PocketApp {
         removeAvatar(this.dataDir, userId);
         this.pushStore?.removeUser(userId);
         this.seen.forget(userId);
+        const forgotten = this.workspaceNames
+            .forget(userId)
+            .catch((error: unknown) =>
+                this.log(`Cannot delete a removed person's workspaces: ${describe(error)}`),
+            );
 
         // Their open tabs end now; reconnecting fails, so they land on the sign-in screen.
         for (const client of [...this.#clients]) {
@@ -4920,7 +4925,7 @@ export class PocketApp {
 
         this.#peopleChanged();
 
-        return cleanup;
+        return Promise.all([cleanup, forgotten]).then(() => {});
     }
 
     /** Take a tab out of a conversation it may no longer see; it keeps app-wide events. */

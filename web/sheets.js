@@ -469,7 +469,11 @@ function sheetBody(sheet) {
             body = html`<${WorkspaceSwitcher} />`;
             break;
         case "workspace-start":
-            body = html`<${WorkspaceStart} id=${sheet.id} from=${sheet.from} />`;
+            body = html`<${WorkspaceStart}
+                id=${sheet.id}
+                from=${sheet.from}
+                fromList=${sheet.fromList === true}
+            />`;
             break;
         case "workspace":
             body = html`<${WorkspaceSheet}

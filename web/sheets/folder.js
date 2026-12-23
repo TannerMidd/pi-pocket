@@ -97,6 +97,14 @@ export function CwdSheet({ mode, fromList = false, workspace, start }) {
     const changing = mode === "change";
     // A folder for a workspace: Add gives it back to the sheet it came from.
     const picking = mode === "pick";
+    /** The workspace again, with what the person did there. */
+    const backToWorkspace = (more = {}) =>
+        openSheet({
+            type: "workspace",
+            id: workspace.id,
+            draft: { ...workspace.draft, ...more },
+        });
+    const close = picking ? () => backToWorkspace() : closeSheet;
     const owner = me?.role === "owner";
     const worktreesEnabled = server?.worktreesEnabled !== false;
     const [alwaysDefault, setAlwaysDefault] = useState(
@@ -279,12 +287,11 @@ export function CwdSheet({ mode, fromList = false, workspace, start }) {
         }
 
         if (picking) {
-            const { id, name, folders, place } = workspace;
+            const { add, remove } = workspace.draft;
 
-            openSheet({
-                type: "workspace",
-                id,
-                draft: { name, place, folders: [...new Set([...folders, chosen])] },
+            backToWorkspace({
+                add: [...new Set([...add, chosen])],
+                remove: remove.filter((each) => each !== chosen),
             });
 
             return;
@@ -557,7 +564,7 @@ export function CwdSheet({ mode, fromList = false, workspace, start }) {
                   ? "Move this session: pick a folder"
                   : "New session: pick a folder"
         }
-        onClose=${closeSheet}
+        onClose=${close}
         wide=${true}
         size="wide"
         className="folder-sheet"
@@ -814,7 +821,7 @@ export function CwdSheet({ mode, fromList = false, workspace, start }) {
                 </label>
             </div>
             <div class="fp-buttons">
-                <button type="button" class="button" onClick=${closeSheet}>Cancel</button>
+                <button type="button" class="button" onClick=${close}>Cancel</button>
                 <button
                     type="button"
                     class="button primary"

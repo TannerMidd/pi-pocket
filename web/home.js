@@ -253,7 +253,7 @@ export function Splash() {
                             : openSheet({ type: "cwd", mode: "new" })}
                 >
                     <${Icon} name="plus" size=${16} /> New session
-                    ${(workspace || !workspacesOn()) && html`<span class="splash-start">${project}</span>`}
+                    ${(workspace || !workspacesOn()) && html`<span class=${`splash-start ${workspace ? "of-workspace" : ""}`}>${project}</span>`}
                     <${Keys} keys="Alt N" />
                 </button>`
             }

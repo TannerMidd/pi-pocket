@@ -1,8 +1,9 @@
 // The workspace menus: the switcher, and where a new session starts; and the sheet that makes or edits a workspace.
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
+import { sessionStarted } from "../extension-ui.js";
 import { attempt } from "../notices.js";
 import { needOf } from "../sessions.js";
-import { canSteer, closeSheet, navigate, openSheet, store } from "../store.js";
+import { actions, canSteer, closeSheet, navigate, openSheet, store } from "../store.js";
 import {
     anchorStyle,
     html,
@@ -11,7 +12,6 @@ import {
     scrimPress,
     Sheet,
     shortPath,
-    useMinute,
     usePicker,
 } from "../ui.js";
 import { movedTo, rowCount } from "../workspaces-model.js";
@@ -20,9 +20,9 @@ import {
     currentWorkspace,
     deleteWorkspace,
     listWorkspaces,
+    newId,
     saveWorkspace,
     showWorkspace,
-    startIn,
     WorkspaceMark,
 } from "../workspaces.js";
 import { nameOf } from "./paths.js";
@@ -70,9 +70,12 @@ function Menu({ label, from, search, children, foot }) {
             event.preventDefault();
             items[to]?.focus();
         } else if (event.key === "Enter" && typing) {
-            // The first match.
             event.preventDefault();
-            list.current.querySelector("[data-match]")?.click();
+
+            // The first match, once there is something to match.
+            if (search.value.trim() !== "") {
+                list.current.querySelector("[data-match]")?.click();
+            }
         }
     };
 
@@ -120,7 +123,6 @@ export function WorkspaceSwitcher() {
     const current = currentWorkspace();
     const workspaces = listWorkspaces();
     const [query, setQuery] = useState("");
-    const steers = canSteer();
     const found = workspaces.filter((item) => matches(item.name, query));
 
     const pick = (id) => {
@@ -207,7 +209,19 @@ export function WorkspaceSwitcher() {
     <//>`;
 }
 
-export function WorkspaceStart({ id, from }) {
+const startIn = (cwd, fromList) =>
+    attempt(async () => {
+        const { id } = await actions.createSession(cwd);
+
+        navigate(id);
+
+        // New in the session list: extensions' filters that are on can make it meet them.
+        if (fromList) {
+            sessionStarted(id);
+        }
+    });
+
+export function WorkspaceStart({ id, from, fromList }) {
     const item = listWorkspaces().find((each) => each.id === id);
 
     if (!item) {
@@ -219,7 +233,8 @@ export function WorkspaceStart({ id, from }) {
         from=${() => popAnchor(from, 300)}
         foot=${html`<button
             class="workspace-item"
-            onClick=${() => openSheet({ type: "cwd", mode: "new", start: item.folders[0] })}
+            onClick=${() =>
+                openSheet({ type: "cwd", mode: "new", start: item.folders[0], fromList })}
         >
             <${Icon} name="more" size=${15} />
             <span class="workspace-item-name">Another folder or a worktree…</span>
@@ -234,7 +249,7 @@ export function WorkspaceStart({ id, from }) {
                 class="workspace-item"
                 onClick=${() => {
                     closeSheet();
-                    startIn(folder);
+                    startIn(folder, fromList);
                 }}
             >
                 <${Icon} name="folder" size=${15} />
@@ -245,25 +260,41 @@ export function WorkspaceStart({ id, from }) {
     <//>`;
 }
 
-/** New and Edit: a name, its folders with check marks, and what comes of it before it is saved. */
+/**
+ * New and Edit: a name, its folders with check marks, and what comes of it before it is saved. The sheet keeps only what
+ * the person changed (`draft`, which another sheet for a folder gives back), over the workspace as it is now: a change on
+ * another device shows here, and stays.
+ */
 export function WorkspaceSheet({ id, draft }) {
-    useMinute();
     const { sessions, server } = store.state;
     const list = listWorkspaces();
-    const item = list.find((each) => each.id === id);
+    const live = list.find((each) => each.id === id);
+    // As it was at first: one that is gone meanwhile stays what the person edits, and the server refuses it.
+    const [opened] = useState(
+        draft?.opened ??
+            (live && { id, name: live.name, folders: live.folders, named: live.named }),
+    );
+    const item = live ?? opened;
+    const [made] = useState(draft?.made ?? newId);
     const home = server?.home;
-    const [name, setName] = useState(draft?.name ?? item?.name ?? "");
-    const [folders, setFolders] = useState(draft?.folders ?? item?.folders ?? []);
+    // `typed`: the name in the field, and the one it had when the person began to type.
+    const [typed, setTyped] = useState(draft?.typed ?? null);
+    const [add, setAdd] = useState(draft?.add ?? []);
+    const [remove, setRemove] = useState(draft?.remove ?? []);
+    const name = typed?.now ?? item?.name ?? "";
+    const own = item?.folders ?? [];
+    const folders = [...new Set([...own.filter((each) => !remove.includes(each)), ...add])];
     const [query, setQuery] = useState("");
-    const [place, setPlace] = useState(draft?.place ?? null);
+    // How many places the person moved it.
+    const [moved, setMoved] = useState(draft?.moved ?? 0);
     const [busy, setBusy] = useState(false);
     const field = useRef(null);
 
     // Its own first, then every folder in use, the newest first, in an order that stays while the person picks.
-    const rows = useMemo(
+    const first = useMemo(
         () => [
             ...new Set([
-                ...(draft?.folders ?? []),
+                ...(draft?.add ?? []),
                 ...(item?.folders ?? []),
                 ...list.flatMap((each) => each.folders),
             ]),
@@ -280,7 +311,7 @@ export function WorkspaceSheet({ id, draft }) {
         [list],
     );
     const usual = folders.length > 0 ? nameOf(folders[0], home) : "";
-    const count = rowCount(sessions, folders);
+    const count = useMemo(() => rowCount(sessions, folders), [sessions, folders.join("\n")]);
     const called = name.trim() || usual;
     const taken = list.some(
         (each) => each.named && each !== item && each.name.toLowerCase() === called.toLowerCase(),
@@ -290,9 +321,11 @@ export function WorkspaceSheet({ id, draft }) {
         (each) => each.folders.every((folder) => folders.includes(folder)),
     );
     const at = list.indexOf(item);
-    const spot = place ?? at;
+    const spot = Math.max(0, Math.min(list.length - 1, at + moved));
     // The list without this one: who is above it at `spot`.
     const above = list.filter((each) => each !== item)[spot - 1];
+    // One that another device added meanwhile comes last.
+    const rows = [...new Set([...first, ...folders])];
     const shown = rows.filter((folder) => matches(shortPath(folder, home), query));
 
     useEffect(() => {
@@ -302,15 +335,20 @@ export function WorkspaceSheet({ id, draft }) {
         }
     }, []);
 
-    const toggle = (folder) =>
-        setFolders(
-            folders.includes(folder)
-                ? folders.filter((each) => each !== folder)
-                : [...folders, folder],
-        );
+    const toggle = (folder) => {
+        const on = folders.includes(folder);
+        const rest = (paths) => paths.filter((each) => each !== folder);
+
+        setAdd(on || own.includes(folder) ? rest(add) : [...add, folder]);
+        setRemove(on && own.includes(folder) ? [...remove, folder] : rest(remove));
+    };
 
     const addFolder = () =>
-        openSheet({ type: "cwd", mode: "pick", workspace: { id, name, folders, place } });
+        openSheet({
+            type: "cwd",
+            mode: "pick",
+            workspace: { id, draft: { opened, made, typed, add, remove, moved } },
+        });
 
     const save = async (event) => {
         event.preventDefault();
@@ -322,11 +360,15 @@ export function WorkspaceSheet({ id, draft }) {
         setBusy(true);
         const ids = list.map((each) => (each === item ? "" : each.id));
         const done = await attempt(async () => {
-            await saveWorkspace(
-                item,
-                { name: called, folders },
-                item && spot !== at ? movedTo(ids, at, spot) : undefined,
-            );
+            const named = item?.named === true;
+
+            await saveWorkspace(item, {
+                id: made,
+                name: named && (!typed || called === typed.was) ? undefined : called,
+                add: named ? add.filter((each) => !own.includes(each)) : folders,
+                remove: remove.filter((each) => own.includes(each)),
+                order: at !== -1 && spot !== at ? movedTo(ids, at, spot) : undefined,
+            });
 
             return true;
         });
@@ -344,7 +386,7 @@ export function WorkspaceSheet({ id, draft }) {
         closeSheet();
     };
 
-    const remove = () => {
+    const discard = () => {
         setBusy(true);
         closeSheet();
         void attempt(() => deleteWorkspace(item));
@@ -371,7 +413,8 @@ export function WorkspaceSheet({ id, draft }) {
                     placeholder=${usual || "Webshop"}
                     maxlength="60"
                     autocomplete="off"
-                    onInput=${(event) => setName(event.currentTarget.value)}
+                    onInput=${(event) =>
+                        setTyped({ now: event.currentTarget.value, was: typed?.was ?? name })}
                 />
             </label>
             <div class="workspace-field" role="group" aria-label="Folders">
@@ -431,7 +474,7 @@ export function WorkspaceSheet({ id, draft }) {
                             aria-label=${label}
                             title=${label}
                             disabled=${spot + step < 0 || spot + step >= list.length}
-                            onClick=${() => setPlace(spot + step)}
+                            onClick=${() => setMoved(spot + step - at)}
                         >
                             <${Icon} path=${path} size=${15} />
                         </button>`,
@@ -458,7 +501,7 @@ export function WorkspaceSheet({ id, draft }) {
                     <span>
                         Your sessions and folders stay. ${item.folders.length > 1 ? "Each folder is its own workspace again." : ""}
                     </span>
-                    <button type="button" class="button ghost" disabled=${busy} onClick=${remove}>
+                    <button type="button" class="button ghost" disabled=${busy} onClick=${discard}>
                         Delete workspace
                     </button>
                 </div>`

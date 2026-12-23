@@ -166,6 +166,11 @@
     color: var(--muted);
 }
 
+.workspace-search:has(input:focus-visible) {
+    border-bottom-color: var(--focus-ring);
+    box-shadow: inset 0 -1px 0 var(--focus-ring);
+}
+
 .workspace-search input {
     flex: 1;
     min-width: 0;
@@ -484,7 +489,7 @@
     white-space: nowrap;
 }
 
-.splash-start {
+.splash-start.of-workspace {
     max-width: 18ch;
     overflow: hidden;
     text-overflow: ellipsis;

@@ -13,7 +13,12 @@ const MAX_WORKSPACES = 200;
 const MAX_FOLDERS = 200;
 const MAX_ORDER = 1000;
 const MAX_NAME = 60;
+/** All of one person's names, folders, and order together, as saved: thousands of folders with paths of usual length. */
+const MAX_BYTES = 256 * 1024;
 const CONTROL = /[\u0000-\u001f\u007f]/;
+
+/** A workspace that was deleted, with the order it was in. */
+type Deleted = PersonWorkspaces["items"][number] & { order: string[] };
 
 const none = (): PersonWorkspaces => ({ items: [], order: [] });
 
@@ -41,7 +46,8 @@ function folderOf(value: unknown): string {
         throw new HttpError(400, "A workspace needs whole folder paths.");
     }
 
-    return value.replace(/(.)[\\/]+$/, "$1");
+    // A drive's root keeps its separator: `C:` alone is no whole path.
+    return value.replace(/^([a-z]:[\\/])[\\/]*$|([^\\/])[\\/]+$/i, "$1$2");
 }
 
 function foldersOf(value: unknown): string[] {
@@ -65,6 +71,35 @@ function idOf(value: unknown): string {
     return value;
 }
 
+/** Ids of workspaces, and of folders without a name (`dir:<path>`), which only the browser knows. */
+function orderOf(value: unknown): string[] {
+    if (!Array.isArray(value) || value.length > MAX_ORDER) {
+        throw new HttpError(400, `An order is a list of up to ${MAX_ORDER} workspace ids.`);
+    }
+
+    return [
+        ...new Set(
+            value.map((each) =>
+                typeof each === "string" && each.startsWith("dir:")
+                    ? `dir:${folderOf(each.slice(4))}`
+                    : idOf(each),
+            ),
+        ),
+    ];
+}
+
+function nameOf(value: unknown): string {
+    const name = typeof value === "string" ? value.trim() : "";
+
+    if (name === "" || name.length > MAX_NAME || CONTROL.test(name)) {
+        throw new HttpError(400, `A workspace needs a name of up to ${MAX_NAME} characters.`);
+    }
+
+    return name;
+}
+
+const sizeOf = (value: PersonWorkspaces) => Buffer.byteLength(JSON.stringify(value));
+
 export class WorkspaceNames {
     readonly #app: PocketApp;
 
@@ -84,59 +119,68 @@ export class WorkspaceNames {
     }
 
     /**
-     * Make a workspace, or change what the person changed in one: its name, folders to add, folders to take out. Never the
-     * whole of it, so that two devices at once keep each other's changes. One deleted on another device meanwhile comes
-     * back. `replaces` is the entry in the order that this one takes the place of: its folder's own, before it had a name.
+     * Make a workspace (`create`), or change what the person changed in one: its name, folders to add, folders to take
+     * out. Never the whole of it, so that two devices at once keep each other's changes. One deleted on another device
+     * meanwhile stays deleted. `replaces` is the folder's own workspace (`dir:<path>`) that this one takes the place of.
+     * `order` is the whole new order, made from `orderWas`: it is refused when another device changed the order since.
+     * Answers all of the person's workspaces as they are now.
      */
     async save(
         user: User,
         request: {
             id?: unknown;
+            create?: unknown;
             name?: unknown;
             add?: unknown;
             remove?: unknown;
             replaces?: unknown;
+            order?: unknown;
+            orderWas?: unknown;
         },
-    ): Promise<void> {
+    ): Promise<PersonWorkspaces> {
         const id = idOf(request.id);
         const add = foldersOf(request.add);
         const remove = foldersOf(request.remove);
-        const { name, replaces } = request;
+        const name = request.name === undefined ? undefined : nameOf(request.name);
+        const order = request.order === undefined ? undefined : orderOf(request.order);
+        const { replaces } = request;
 
-        if (
-            name !== undefined &&
-            (typeof name !== "string" ||
-                name.trim() === "" ||
-                name.trim().length > MAX_NAME ||
-                CONTROL.test(name))
-        ) {
-            throw new HttpError(400, `A workspace needs a name of up to ${MAX_NAME} characters.`);
-        }
+        return await this.#change(user, (mine) => {
+            if (order && JSON.stringify(mine.order) !== JSON.stringify(request.orderWas)) {
+                throw new HttpError(409, "The order changed on another device. Try again.");
+            }
 
-        await this.#change(user, (mine) => {
             let item = mine.items.find((each) => each.id === id);
 
             if (item === undefined) {
-                if (name === undefined || add.length === 0) {
+                if (request.create !== true) {
                     throw new HttpError(409, "This workspace was deleted on another device.");
                 }
 
-                if (mine.items.length >= MAX_WORKSPACES) {
-                    throw new HttpError(409, `You can have up to ${MAX_WORKSPACES} workspaces.`);
+                if (name === undefined || add.length === 0) {
+                    throw new HttpError(400, "A new workspace needs a name and a folder.");
                 }
 
-                item = { id, name, folders: [] };
-                mine.items.push(item);
+                const named = mine.items.find((each) =>
+                    each.folders.some((folder) => `dir:${folder}` === replaces),
+                );
+
+                if (named) {
+                    throw new HttpError(
+                        409,
+                        `This folder was put in ${named.name} on another device.`,
+                    );
+                }
+
+                item = this.#add(mine, id, name);
             }
 
             if (name !== undefined) {
-                item.name = name.trim();
+                item.name = name;
             }
 
-            const folders = [
-                ...item.folders.filter((each) => !remove.includes(each) && !add.includes(each)),
-                ...add,
-            ];
+            const kept = item.folders.filter((each) => !remove.includes(each));
+            const folders = [...new Set([...kept, ...add])];
 
             if (folders.length > MAX_FOLDERS) {
                 throw new HttpError(400, `A workspace can have up to ${MAX_FOLDERS} folders.`);
@@ -153,48 +197,117 @@ export class WorkspaceNames {
 
             const at = typeof replaces === "string" ? mine.order.indexOf(replaces) : -1;
 
-            if (at !== -1 && !mine.order.includes(id)) {
+            if (order) {
+                const ids = new Set(mine.items.map((each) => each.id));
+
+                mine.order = order.filter((each) => each.startsWith("dir:") || ids.has(each));
+            } else if (at !== -1 && !mine.order.includes(id)) {
                 mine.order[at] = id;
+            }
+
+            return copyOf(mine);
+        });
+    }
+
+    /**
+     * Take a name away. Its folders and sessions stay as they are. Answers what `restore` needs to put it back, null when
+     * another device deleted it first; and all of the person's workspaces as they are now.
+     */
+    async remove(
+        user: User,
+        value: unknown,
+    ): Promise<{ deleted: Deleted | null; workspaces: PersonWorkspaces }> {
+        const id = idOf(value);
+
+        return await this.#change(user, (mine) => {
+            const item = mine.items.find((each) => each.id === id);
+            const { order } = mine;
+
+            mine.items = mine.items.filter((each) => each.id !== id);
+            mine.order = order.filter((each) => each !== id);
+
+            return { deleted: item ? { ...item, order } : null, workspaces: copyOf(mine) };
+        });
+    }
+
+    /**
+     * Undo of a delete. What changed since stays: a folder that is in another workspace now is not taken from it, and in
+     * the order only this one gets its place back, after the one it came after.
+     */
+    async restore(
+        user: User,
+        request: { id?: unknown; name?: unknown; folders?: unknown; order?: unknown },
+    ): Promise<void> {
+        const id = idOf(request.id);
+        const name = nameOf(request.name);
+        const folders = foldersOf(request.folders);
+        const order = orderOf(request.order);
+
+        await this.#change(user, (mine) => {
+            if (mine.items.some((each) => each.id === id)) {
+                return;
+            }
+
+            const taken = new Set(mine.items.flatMap((each) => each.folders));
+
+            this.#add(mine, id, name).folders = folders.filter((each) => !taken.has(each));
+
+            const at = order.indexOf(id);
+
+            if (at !== -1) {
+                const before = order.slice(0, at).findLast((each) => mine.order.includes(each));
+
+                mine.order.splice(before === undefined ? 0 : mine.order.indexOf(before) + 1, 0, id);
             }
         });
     }
 
-    /** Take a name away. Its folders and sessions stay as they are. */
-    async remove(user: User, value: unknown): Promise<void> {
-        const id = idOf(value);
+    /** Someone was removed: nothing of theirs stays. */
+    async forget(userId: string): Promise<void> {
+        await this.#app.harness.commit(async (tx) => {
+            const doc = await tx.doc(WorkspaceNamesDoc);
 
-        await this.#change(user, (mine) => {
-            mine.items = mine.items.filter((each) => each.id !== id);
-            mine.order = mine.order.filter((each) => each !== id);
-        });
+            if (doc.users[userId] !== undefined) {
+                delete doc.users[userId];
+            }
+        }, BACKGROUND_CONTEXT);
     }
 
-    /** The person's own order. It holds ids of folders without a name too (`dir:<path>`), which only the browser knows. */
-    async reorder(user: User, value: unknown): Promise<void> {
-        if (
-            !Array.isArray(value) ||
-            value.length > MAX_ORDER ||
-            value.some((each) => typeof each !== "string" || each.length > 4200)
-        ) {
-            throw new HttpError(400, "An order is a list of workspace ids.");
+    #add(mine: PersonWorkspaces, id: string, name: string): PersonWorkspaces["items"][number] {
+        if (mine.items.length >= MAX_WORKSPACES) {
+            throw new HttpError(409, `You can have up to ${MAX_WORKSPACES} workspaces.`);
         }
 
-        await this.#change(user, (mine) => {
-            mine.order = [...new Set(value as string[])];
-        });
+        const item = { id, name, folders: [] };
+
+        mine.items.push(item);
+
+        return item;
     }
 
-    async #change(user: User, change: (mine: PersonWorkspaces) => void): Promise<void> {
+    async #change<T>(user: User, change: (mine: PersonWorkspaces) => T): Promise<T> {
         if (user.sessions !== undefined) {
             throw new HttpError(403, "You were invited to one session and have no workspaces.");
         }
 
-        await this.#app.harness.commit(async (tx) => {
+        return await this.#app.harness.commit(async (tx) => {
             const doc = await tx.doc(WorkspaceNamesDoc);
             const mine = copyOf(doc.users[user.id]);
+            const before = sizeOf(mine);
+            const result = change(mine);
+            const after = sizeOf(mine);
 
-            change(mine);
+            // Taking something out always works.
+            if (after > MAX_BYTES && after > before) {
+                throw new HttpError(
+                    409,
+                    "Your workspaces have too many long folder paths. Take some folders out first.",
+                );
+            }
+
             doc.users[user.id] = mine;
+
+            return result;
         }, BACKGROUND_CONTEXT);
     }
 
