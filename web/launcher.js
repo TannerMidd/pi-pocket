@@ -12,12 +12,21 @@ import {
     watchPr,
 } from "./commands.js";
 import { extensionLauncherItems, sessionWords } from "./extension-ui.js";
+import {
+    allArtifactsAvailable,
+    artifactsAvailable,
+    backgroundAvailable,
+    subagentsAvailable,
+    widgetsAvailable,
+    workersAvailable,
+} from "./features.js";
 import { filesAvailable, toggleFiles } from "./files-panel.js";
 import { useDragToClose } from "./gestures.js";
 import { togglePeeks } from "./peeks.js";
 import { modelRefreshAvailable, refreshModels } from "./model-refresh.js";
 import { assistantEnabled, openAssistant } from "./assistant-mode.js";
 import { shortcutKeys } from "./assistant-shortcut.js";
+import { openWalkthrough } from "./onboarding.js";
 import { openPip, pipAvailable } from "./pip.js";
 import { finishedUnseen } from "./seen.js";
 import { DraftLabel } from "./session-draft.js";
@@ -260,19 +269,20 @@ function actionItems() {
                 keys: "Alt B",
                 run: toggleBrowser,
             },
-        conversation && {
-            label: "Artifacts",
-            icon: "artifact",
-            run: () => openSheet({ type: "artifacts" }),
-        },
-        {
+        conversation &&
+            artifactsAvailable() && {
+                label: "Artifacts",
+                icon: "artifact",
+                run: () => openSheet({ type: "artifacts" }),
+            },
+        widgetsAvailable() && {
             label: "Widgets",
             detail: "all saved widgets across sessions",
             keywords: "library html shared things",
-            icon: "grid",
+            icon: "widget",
             run: () => openSheet({ type: "widgets" }),
         },
-        {
+        allArtifactsAvailable() && {
             label: "All artifacts",
             detail: "across sessions",
             icon: "artifact",
@@ -533,13 +543,14 @@ function actionItems() {
             icon: "pulse",
             run: () => toggleBoard("running"),
         },
-        session && {
-            label: "Background",
-            detail: "running commands",
-            icon: "terminal",
-            run: () => openSheet({ type: "background" }),
-        },
-        {
+        session &&
+            backgroundAvailable() && {
+                label: "Background",
+                detail: "running commands",
+                icon: "terminal",
+                run: () => openSheet({ type: "background" }),
+            },
+        (store.state.board === "subagents" || subagentsAvailable()) && {
             label: store.state.board === "subagents" ? "Close the subagents board" : "Subagents",
             detail: "across sessions",
             icon: "fork",
@@ -569,11 +580,13 @@ function actionItems() {
             detail:
                 server?.worktreesEnabled === false
                     ? "new worktrees off"
-                    : server?.worktreeCleanupOnComplete === false
-                      ? "new worktrees on · worker cleanup off"
-                      : typeof server?.worktreeCleanupDelayHours === "number"
-                        ? `new worktrees on · release after ${server.worktreeCleanupDelayHours}h`
-                        : "allow new worktrees and worker cleanup",
+                    : !workersAvailable()
+                      ? "new worktrees on"
+                      : server?.worktreeCleanupOnComplete === false
+                        ? "new worktrees on · worker cleanup off"
+                        : typeof server?.worktreeCleanupDelayHours === "number"
+                          ? `new worktrees on · release after ${server.worktreeCleanupDelayHours}h`
+                          : "allow new worktrees and worker cleanup",
             keywords: "git worktree settings allow cleanup release",
             icon: "fork",
             run: () => openSheet({ type: "worktree" }),
@@ -586,6 +599,12 @@ function actionItems() {
             run: refreshModels,
         },
         { label: "Extensions", icon: "shield", run: () => openSheet({ type: "extensions" }) },
+        me?.role === "owner" && {
+            label: "Set up features",
+            keywords: "walkthrough onboarding welcome turn on off extensions",
+            icon: "sparkle",
+            run: openWalkthrough,
+        },
         galleryAvailable() && {
             label: "Find extensions",
             keywords: "gallery browse install drop-ins",

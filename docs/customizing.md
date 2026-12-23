@@ -1,5 +1,7 @@
 # Changing how Pi works, without code
 
+A new Pi Pocket starts with its features off, except the look for updates. The walkthrough of the first start turns on those you want, and Menu → **Set up features** opens it again; Tools → **Extensions** has each one ([features](features.md)). So tools and commands on this page that belong to a feature, such as PiP, work once it is on.
+
 Most changes that people ask for need no code: "always use pnpm", "review the way we do it here", "never touch the migrations". Pi Pocket reads the same files as Pi, except Pi's extensions ([below](#pis-extensions-and-packages)). So what you write for Pi works here too, and the other way round. Pi's own documentation tells all about each file; the system prompt gives its path.
 
 ## Instructions for one session

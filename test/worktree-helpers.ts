@@ -171,7 +171,10 @@ export async function openWorktreeApp(
         clockCheckMs?: number;
     },
 ): Promise<PocketApp> {
+    const { oldProfile } = await import("./helpers.ts");
     const { PocketApp } = await import("../src/server/app.ts");
+
+    await oldProfile(options.dataDir);
     const app = await PocketApp.open({
         dataDir: options.dataDir,
         defaultCwd: options.defaultCwd,

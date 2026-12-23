@@ -2,9 +2,11 @@
 // what was sent before (↑, Ctrl+R), fold long pastes, pick the model, stop.
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { boxKey, keyBox } from "./box-keys.js";
+import { browserAvailable } from "./browser.js";
 import { chatUnread, TypingLine } from "./chat.js";
 import {
     loadTemplates,
+    offFeature,
     parseCommand,
     parseTemplate,
     planAvailable,
@@ -26,6 +28,7 @@ import {
     withQuotes,
 } from "./quote-text.js";
 import { loadFiles, mentionAt, mentionText, suggestFiles } from "./files.js";
+import { filesAvailable } from "./files-panel.js";
 import { remember, searchHistory, sentHistory } from "./history.js";
 import { personStorage } from "./person-storage.js";
 import {
@@ -968,6 +971,7 @@ export function Composer({ focusOnOpen = true }) {
         !parsed && !template && !searching && !hideCommands && templatesKnown()
             ? /^\/([\w:-]+)(?:\s|$)/.exec(text)?.[1]
             : undefined;
+    const offTitle = unknownCommand && offFeature(unknownCommand);
     // `!command` runs in the session's folder and Pi sees it; `!!command`, only the people here.
     const shell =
         !searching && text.startsWith("!")
@@ -2475,7 +2479,15 @@ export function Composer({ focusOnOpen = true }) {
                     suggestions.length === 0 &&
                     unknownCommand &&
                     html`<div class="command-hint wraps muted" role="status">
-                        No command /${unknownCommand}: it goes to Pi as words.
+                        ${
+                            offTitle
+                                ? `${offTitle} is off, so /${unknownCommand} goes to Pi as words. ${
+                                      store.state.me?.role === "owner"
+                                          ? "Turn it on in Tools → Extensions."
+                                          : "The owner can turn it on."
+                                  }`
+                                : `No command /${unknownCommand}: it goes to Pi as words.`
+                        }
                     </div>`
                 }
                 ${
@@ -2803,6 +2815,7 @@ defineItem("composer", {
 defineItem("composer", {
     id: "core:plan",
     label: "Plan",
+    available: planAvailable,
     order: 400,
     // In a box up to 480px wide, in the row's ⋯ menu (`composer-more.js`).
     fold: 1,
@@ -2829,7 +2842,7 @@ defineItem("composer", {
 });
 
 /** Whether Plan shows in a session's message box: not in a subagent's. */
-const planShown = (view) => planAvailable() && view.conversation?.kind !== "subagent";
+const planShown = (view) => view.conversation?.kind !== "subagent";
 
 /** The browser sizes the message box to its text itself (`field-sizing` in style.css): nothing to measure. */
 const SIZES_ITSELF = globalThis.CSS?.supports?.("field-sizing", "content") ?? false;
@@ -2911,14 +2924,21 @@ function StopButton() {
  */
 function PlacesButton() {
     const { browser } = store.state;
+    const names = [
+        ...(filesAvailable() ? ["Files", "Changes"] : []),
+        ...(browserAvailable() ? ["Browser"] : []),
+    ];
     const news =
         (collab() && chatUnread() > 0) ||
-        (browser?.open && browser.url !== "" && browser.url !== "about:blank");
+        (browserAvailable() &&
+            browser?.open &&
+            browser.url !== "" &&
+            browser.url !== "about:blank");
 
     return html`<button
         class="icon-button places-button badge-host"
         data-part="composer-button"
-        aria-label="Places: Files, Changes, Browser, and more"
+        aria-label=${names.length > 0 ? `Places: ${names.join(", ")}, and more` : "Places"}
         title="Places (or swipe up here)"
         onClick=${() => openSheet({ type: "places" })}
     >

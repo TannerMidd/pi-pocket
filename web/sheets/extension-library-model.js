@@ -1,11 +1,12 @@
-// Only group modules the server actually lists. New built-ins and drop-ins need no catalog entry.
+// Only group modules the server actually lists. Drop-ins need no entry; each built-in has one, and its longer texts in
+// `../feature-details.js` (`test/feature-details.test.ts`).
 const GROUPS = {
     "Agents & automation": {
         "agent-teams": ["fork", "Delegate to linked sessions."],
         subagents: ["users", "Hand off a focused piece of work."],
         antigravity: ["pulse", "Delegate whole tasks to Google's Antigravity CLI."],
         schedules: ["clock", "Send a message later or on repeat."],
-        "run-outcomes": ["check", "Label a finished run’s report."],
+        "run-outcomes": ["check", "Label how a finished run ended."],
         background: ["terminal", "Run and monitor background commands."],
         triggers: ["pulse", "Watch for changes and notify Pi."],
         goals: ["check", "Set a condition for finishing work."],
@@ -20,9 +21,10 @@ const GROUPS = {
     },
     Workspace: {
         guard: ["shield", "Check risky tool calls before they run."],
-        gondolin: ["shield", "Run isolated sessions in local micro-VMs."],
+        gondolin: ["shield", "Run sessions in isolated virtual machines."],
         plan: ["eye", "Explore a plan without changing files."],
         memory: ["pin", "Keep lessons across sessions."],
+        "transcript-recall": ["search", "Look up earlier messages in a long session."],
         browser: ["globe", "Open and inspect pages with Pi."],
         "session-tags": ["star", "Organize sessions with shared labels."],
         "session-cleanup": ["archive", "Clean up archived sessions and their worktrees."],
@@ -31,14 +33,16 @@ const GROUPS = {
     },
     "Creation & display": {
         artifacts: ["artifact", "Publish pages, slides and other artifacts."],
+        things: ["widget", "Make small tools you can reopen anywhere."],
         design: ["palette", "Design and check screens in the canvas."],
         diagrams: ["grid", "Render diagrams and math in the conversation."],
     },
     "Tools & system": {
         codemode: ["terminal", "Combine tool calls in JavaScript."],
         "tool-search": ["search", "Find tools when a task needs them."],
+        freehand: ["command", "Give Pi a short prompt and only the command line."],
         prompt: ["chat", "Provide Pi’s system instructions."],
-        "classifier-hub": ["pulse", "Inspect recent classifier activity."],
+        "classifier-hub": ["pulse", "See recent answers from the classifier model."],
         gallery: ["grid", "Find extensions and themes."],
         updates: ["download", "Check for new versions of Pi Pocket."],
         "anthropic-subscription": ["key", "Use Claude subscription billing."],

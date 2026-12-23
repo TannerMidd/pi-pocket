@@ -138,8 +138,15 @@ interface PocketConfig {
     themeDefault?: ThemeDefault;
     /** Extension modules (file names in `src/server/extensions/`) the owner turned off. */
     disabledExtensions?: string[];
-    /** Extension modules enabled at profile creation or by the owner; overrides the loader's legacy defaults. */
+    /** Extension modules enabled at profile creation or by the owner; overrides the loader's defaults. */
     enabledExtensions?: string[];
+    /**
+     * True in profiles made since 0.37.0: a module with no saved choice is off, also a built-in one that a later version
+     * adds. Absent in older profiles, where the loader's defaults apply.
+     */
+    cleanSlate?: boolean;
+    /** The first-run walkthrough: waiting for the owner, or finished. Absent in older profiles: it never opens by itself. */
+    onboarding?: Onboarding;
     /** "others": a guest cannot allow a risky call that their own message led to. Absent: anyone who can steer may. */
     approvals?: ApprovalRule;
     /** The tokens of context above which PiP compacts itself once idle; 0: only as sessions do. Absent: the default. */
@@ -187,6 +194,8 @@ interface PocketConfig {
     worktreeCleanupOnCompleteGen?: number;
 }
 
+export type Onboarding = "pending" | "done";
+
 /** The hours a run waits for a model's limit to clear, until the owner says otherwise. */
 export const DEFAULT_LIMIT_WAIT_HOURS = 6;
 
@@ -228,13 +237,10 @@ export class ConfigStore {
             this.#config = {
                 version: 1,
                 ownerToken,
-                // Seed new profiles only. Missing flags in an existing profile must keep their old meaning.
-                enabledExtensions: [
-                    "agent-teams.ts",
-                    "pocket-relay.ts",
-                    "relay-triage.ts",
-                    "run-outcomes.ts",
-                ],
+                // New profiles only: without these fields, an existing profile keeps its old meaning.
+                cleanSlate: true,
+                onboarding: "pending",
+                enabledExtensions: ["updates.ts"],
                 users: [
                     {
                         id: randomUUID(),
@@ -571,7 +577,25 @@ export class ConfigStore {
         return this.#config.enabledExtensions ?? [];
     }
 
-    /** Whether the owner turned a module on or off; undefined when they never chose, so its default applies. */
+    /** Where the first-run walkthrough stands; undefined in a profile older than it. */
+    get onboarding(): Onboarding | undefined {
+        const state = this.#config.onboarding;
+
+        // Read from a file people may have edited.
+        return state === "pending" || state === "done" ? state : undefined;
+    }
+
+    set onboarding(state: Onboarding) {
+        const before = { ...this.#config };
+
+        this.#config.onboarding = state;
+        this.#saveOrRestore(before);
+    }
+
+    /**
+     * Whether a module is on or off by the owner's choice. Without a choice: off in a clean-slate profile, and undefined
+     * in an older one, so the module's default applies.
+     */
     extensionChoice(file: string): boolean | undefined {
         if (this.#config.disabledExtensions?.includes(file)) {
             return false;
@@ -581,10 +605,11 @@ export class ConfigStore {
             return true;
         }
 
-        return undefined;
+        return this.#config.cleanSlate === true ? false : undefined;
     }
 
     setExtensionEnabled(file: string, enabled: boolean): void {
+        const before = { ...this.#config };
         const disabled = new Set(this.#config.disabledExtensions ?? []);
         const turnedOn = new Set(this.#config.enabledExtensions ?? []);
 
@@ -608,7 +633,7 @@ export class ConfigStore {
             this.#config.enabledExtensions = [...turnedOn].sort();
         }
 
-        this.save();
+        this.#saveOrRestore(before);
     }
 
     userByToken(token: string): User | undefined {
@@ -791,12 +816,24 @@ export class ConfigStore {
         return token;
     }
 
+    /** Save, or go back to `before` when the file cannot be written: a retry then tries again. */
+    #saveOrRestore(before: PocketConfig): void {
+        try {
+            this.save();
+        } catch (error) {
+            this.#config = before;
+
+            throw error;
+        }
+    }
+
     save(): void {
         mkdirSync(dirname(this.file), { recursive: true, mode: 0o700 });
         const temp = `${this.file}.${process.pid}.tmp`;
 
         writeFileSync(temp, `${JSON.stringify(this.#config, null, "\t")}\n`, { mode: 0o600 });
+        // A file left from before keeps its mode. The rename is last: a save that throws has replaced nothing.
+        chmodSync(temp, 0o600);
         renameSync(temp, this.file);
-        chmodSync(this.file, 0o600);
     }
 }

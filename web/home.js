@@ -2,6 +2,7 @@
 
 import { folderColor } from "./avatar.js";
 import { useEffect, useRef } from "preact/hooks";
+import { guardShown } from "./features.js";
 import { finishedUnseen } from "./seen.js";
 import { DraftLabel } from "./session-draft.js";
 import { atWork } from "./session-tree.js";
@@ -178,7 +179,7 @@ export function Splash() {
     }, []);
     const rows = [
         ["you", `${me?.name ?? "?"} (${me?.role ?? "?"})`],
-        [
+        guardShown() && [
             "guard",
             guard?.enabled
                 ? guard.available === false
@@ -193,7 +194,7 @@ export function Splash() {
             "layout",
             `${p.tiling ? "tiled windows" : "flat"}, sidebar ${p.sidebar === "rail" ? "folded" : "open"}`,
         ],
-    ];
+    ].filter(Boolean);
     const colors = [
         "--o-red",
         "--o-yellow",

@@ -224,7 +224,7 @@ function Viewer({ target, leaving, beside }) {
                 aria-label="All widgets"
                 title="All widgets"
                 onClick=${() => openSheet({ type: "widgets" })}
-            ><${Icon} name="grid" /></button>
+            ><${Icon} name="widget" /></button>
             <div class="ext-panel-title"><h2 title=${thing?.name}>${thing?.name ?? "Widget"}</h2></div>
             <button class="icon-button" title="Reload widget" aria-label="Reload widget" onClick=${reload}>
                 <${Icon} name="reload" />

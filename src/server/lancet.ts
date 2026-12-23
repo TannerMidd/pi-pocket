@@ -454,13 +454,11 @@ export class LancetGuard {
                 available: false,
                 enabled: false,
                 detail:
-                    model?.state === "downloading"
-                        ? model.detail
-                        : model?.state === "unavailable"
-                          ? model.detail
-                          : model !== undefined
-                            ? "Lancet Guard is not set up yet. Click Set up below to install it and download the LANCET Nano model."
-                            : "Lancet Guard is not installed in Pi; tools run unguarded.",
+                    model === undefined
+                        ? "Lancet Guard is not installed in Pi; tools run unguarded."
+                        : model.state === "unavailable"
+                          ? "Lancet Guard does not work on this machine, so tools run unguarded."
+                          : "Lancet Guard is not set up yet, so tools run unguarded.",
                 ...(model === undefined ? {} : { model }),
             };
         }

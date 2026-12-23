@@ -8,9 +8,11 @@ import { schedulesAvailable, triggersOn, watchAvailable, watchPr } from "../comm
 import { extensionMenuItems, safeMode } from "../extension-ui.js";
 import { hostMenu } from "../embedder.js";
 import { useChanges } from "../diff.js";
+import { artifactsAvailable, widgetsAvailable, workersAvailable } from "../features.js";
 import { filesAvailable, setFilesOpen } from "../files-panel.js";
 import { peeksOn, togglePeeks } from "../peeks.js";
 import { modelRefreshAvailable, refreshModels } from "../model-refresh.js";
+import { openWalkthrough } from "../onboarding.js";
 import { openPip, pipAvailable, pipUnread } from "../pip.js";
 import { setArchived } from "../sessions.js";
 import { openSubagent } from "../subagents.js";
@@ -130,25 +132,25 @@ const PLACES = [
     {
         id: "core:browser",
         label: "Browser",
+        available: browserAvailable,
         place() {
             const { browser, browserOpen } = store.state;
 
-            return (
-                browserAvailable() && {
-                    icon: "globe",
-                    on: browserOpen,
-                    dot: browser?.open && browser.url !== "" && browser.url !== "about:blank",
-                    run: () => {
-                        setBrowserOpen(true);
-                        closeSheet();
-                    },
-                }
-            );
+            return {
+                icon: "globe",
+                on: browserOpen,
+                dot: browser?.open && browser.url !== "" && browser.url !== "about:blank",
+                run: () => {
+                    setBrowserOpen(true);
+                    closeSheet();
+                },
+            };
         },
     },
     {
         id: "core:artifacts",
         label: "Artifacts",
+        available: artifactsAvailable,
         place: () => ({
             icon: "artifact",
             count: store.state.view.artifacts.length,
@@ -158,8 +160,9 @@ const PLACES = [
     {
         id: "core:widgets",
         label: "Widgets",
+        available: widgetsAvailable,
         place: () => ({
-            icon: "grid",
+            icon: "widget",
             on: Boolean(store.state.widgetPanel),
             run: () => openSheet({ type: "widgets" }),
         }),
@@ -202,16 +205,16 @@ const PLACES = [
     {
         id: "core:pip",
         label: "PiP",
-        place: () =>
-            pipAvailable() && {
-                icon: "pip",
-                dot: pipUnread(),
-                dotLabel: "something new",
-                run: () => {
-                    openPip();
-                    closeSheet();
-                },
+        available: pipAvailable,
+        place: () => ({
+            icon: "pip",
+            dot: pipUnread(),
+            dotLabel: "something new",
+            run: () => {
+                openPip();
+                closeSheet();
             },
+        }),
     },
     {
         id: "core:peeks",
@@ -228,10 +231,11 @@ const PLACES = [
     },
 ];
 
-PLACES.forEach(({ id, label, place }, index) =>
+PLACES.forEach(({ id, label, available, place }, index) =>
     defineItem("places", {
         id,
         label,
+        available,
         order: (index + 1) * 100,
         render(context) {
             const shown = place(context);
@@ -525,6 +529,11 @@ function overview(places) {
                 next: true,
             }),
             sectionRow("settings", "sliders"),
+            store.state.me?.role === "owner" &&
+                menuRow("Set up features", openWalkthrough, {
+                    icon: "sparkle",
+                    hint: "turn features on or off",
+                }),
             menuRow("Pocket Models", () => openSheet({ type: "models" }), {
                 icon: "download",
                 hint: "local models",
@@ -545,6 +554,10 @@ function overview(places) {
 function worktreesHint(server) {
     if (server?.worktreesEnabled === false) {
         return "off";
+    }
+
+    if (!workersAvailable()) {
+        return "on";
     }
 
     if (server?.worktreeCleanupOnComplete === false) {

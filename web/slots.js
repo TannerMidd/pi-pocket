@@ -16,9 +16,10 @@ export const SLOTS = {
 };
 
 /**
- * The app's own items, by slot: `{ id, label, order, fixed, render(context), detail(context) }`. `render` gives what
- * shows, or null when it has nothing to show now; `detail`, what a tap on the status line says of it. `context` is what
- * the place that draws the slot gives: the answer, for the actions under one.
+ * The app's own items, by slot: `{ id, label, order, fixed, available(), render(context), detail(context) }`. `available`
+ * says whether its feature is there at all: without it the item is not drawn, and Layout does not list it. `render` gives
+ * what shows, or null when it has nothing to show now; `detail`, what a tap on the status line says of it. `context` is
+ * what the place that draws the slot gives: the answer, for the actions under one.
  */
 const core = new Map(Object.keys(SLOTS).map((slot) => [slot, []]));
 /** Where extensions' items come from (`extension-ui.js`): `(slot) => items`, with `before` and `after` too. */
@@ -150,12 +151,16 @@ function arrange(slot) {
     });
 }
 
+/** The items of a slot that Layout lists: `arranged`, less those of a feature that is off (`available`). */
+export const layoutItems = (slot) =>
+    arranged(slot).filter(({ item }) => item.available?.() ?? true);
+
 /**
  * What a slot shows now: `{ id, node, detail }` for each item that shows and has something to show, in its order. Each
  * node keeps its item's key, so a reorder moves it rather than drawing it again.
  */
 export function slotItems(slot, context = {}) {
-    return arranged(slot)
+    return layoutItems(slot)
         .filter(({ hidden }) => !hidden)
         .map(({ item }) => ({
             id: item.id,
@@ -172,7 +177,7 @@ export function slotItems(slot, context = {}) {
  * to give now are not here. The message box folds its buttons into its ⋯ button this way (`composer-more.js`).
  */
 export function slotMore(slot, context = {}) {
-    return arranged(slot)
+    return layoutItems(slot)
         .filter(({ hidden, item }) => !hidden && item.fold !== undefined)
         .map(({ item }) => ({ id: item.id, fold: item.fold, ...item.more?.(context) }))
         .filter((entry) => entry.name !== undefined);
@@ -198,17 +203,20 @@ export function setShown(slot, id, shown) {
     saveMine(slot, (mine) => ({ ...mine, hidden: { ...mine.hidden, [id]: !shown } }));
 }
 
-/** Move an item one place up (`-1`) or down (`1`) among the items that can move. */
+/** Move an item one place up (`-1`) or down (`1`) among the items that can move and that Layout lists. */
 export function move(slot, id, by) {
-    const ids = arranged(slot)
-        .filter(({ item }) => !item.fixed)
-        .map(({ item }) => item.id);
-    const at = ids.indexOf(id);
-    const to = at + by;
+    const movable = (list) => list.filter(({ item }) => !item.fixed).map(({ item }) => item.id);
+    const ids = movable(arranged(slot));
+    const seen = movable(layoutItems(slot));
+    const from = seen.indexOf(id);
+    const other = from === -1 ? undefined : seen[from + by];
 
-    if (at === -1 || to < 0 || to >= ids.length) {
+    if (other === undefined) {
         return;
     }
+
+    const at = ids.indexOf(id);
+    const to = ids.indexOf(other);
 
     [ids[at], ids[to]] = [ids[to], ids[at]];
     saveMine(slot, (mine) => ({ ...mine, order: ids }));

@@ -116,7 +116,7 @@ const DEFAULTS = {
     /** This browser's own layout of each slot (`slots.js`): `{ [slot]: { order: [ids], hidden: { [id]: boolean } } }`. */
     layout: {},
     /** Shortcut ids pinned directly to the rail (`ext:<module>:<id>` or `core:<id>`), in pin order. */
-    railPins: [],
+    railPins: ["core:widgets"],
     /** Assistant mode: hold its shortcut to talk to PiP in a dimmed voice overlay. On by default. */
     assistantMode: true,
     /**
@@ -146,6 +146,8 @@ const lightQuery = matchMedia("(prefers-color-scheme: light)");
 const RAIL_KEY = "pocket.railBeside";
 /** Version 1 moved to soft tiles, 2 retired the Places width, 3 saves only explicit resizes. */
 const SOFT_KEY = "pocket.softTiles";
+/** Set once this browser has the default rail pins: an empty list saved after it is the person's own choice. */
+const PINS_KEY = "pocket.railPinsVersion";
 
 /** What this browser saved. Earlier versions stored the default width even without a resize. */
 function savedPrefs() {
@@ -155,6 +157,20 @@ function savedPrefs() {
     if (typeof saved.showThinking === "boolean") {
         saved.showThinking = saved.showThinking ? "open" : "off";
         localStorage.setItem(KEY, JSON.stringify(saved));
+    }
+
+    // Until there were default pins, every browser saved an empty list with its first choice of anything.
+    if (localStorage.getItem(PINS_KEY) === null) {
+        if (!Array.isArray(saved.railPins) || saved.railPins.length === 0) {
+            delete saved.railPins;
+        }
+
+        try {
+            localStorage.setItem(KEY, JSON.stringify(saved));
+            localStorage.setItem(PINS_KEY, "1");
+        } catch {
+            // Storage is full: this page has the choices, and the next start tries again.
+        }
     }
 
     const version = localStorage.getItem(SOFT_KEY);
@@ -317,6 +333,13 @@ function morph(change) {
     return true;
 }
 
+/** The rail pins as another tab can have saved them since this one started. */
+function latestPins() {
+    const { railPins: saved } = readJson(KEY, {});
+
+    return Array.isArray(saved) ? saved : railPins();
+}
+
 export function setPrefs(patch) {
     const moved = Object.keys(patch).some((key) => MORPHS.has(key) && patch[key] !== prefs()[key]);
 
@@ -324,7 +347,8 @@ export function setPrefs(patch) {
         return;
     }
 
-    own = { ...own, ...patch };
+    // Only a change of the pins writes them.
+    own = { ...own, railPins: latestPins(), ...patch };
 
     // Choosing the theme or the colors makes them this browser's own: the owner's default no longer moves them.
     for (const key of ["look", "theme"]) {
@@ -394,10 +418,10 @@ export function isRailPinned(id) {
 
 /** Pin or unpin shortcut `id` on the rail. */
 export function toggleRailPin(id) {
-    const current = railPins();
-    const next = current.includes(id) ? current.filter((each) => each !== id) : [...current, id];
+    const others = latestPins().filter((each) => each !== id);
 
-    setPrefs({ railPins: next });
+    // What this tab shows decides which of the two the tap meant.
+    setPrefs({ railPins: isRailPinned(id) ? others : [...others, id] });
 }
 
 // ─── Palettes ───────────────────────────────────────────────────────────────────

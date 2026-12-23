@@ -151,6 +151,8 @@ export const store = {
         connection: "connecting",
         notices: [],
         sheet: null,
+        /** The owner opened the walkthrough from the menu (`onboarding.js`). A new profile's shows without it. */
+        setup: false,
         drawer: false,
         auth: null,
         /** A transcript message the next chat message discusses: `{ entryId, text }`. */

@@ -6,6 +6,7 @@ import { useBack } from "./back.js";
 import { schedulesAvailable } from "./commands.js";
 import { fromServer } from "./seen.js";
 import { openUsage, serverNow, sessionUsage, UsageMeter } from "./sheets/usage.js";
+import { backgroundAvailable, featureOn, guardShown } from "./features.js";
 import { defineItem, slotItems } from "./slots.js";
 import {
     actions,
@@ -710,6 +711,7 @@ const backgroundTitle = (count) =>
 
 defineItem("status", {
     id: "core:background",
+    available: backgroundAvailable,
     label: "Background tasks",
     order: 650,
     render() {
@@ -803,6 +805,7 @@ function SchedulesPill({ schedules }) {
 defineItem("status", {
     id: "core:schedules",
     label: "Scheduled messages",
+    available: () => featureOn("schedules"),
     order: 50,
     render() {
         const schedules = schedulesNow();
@@ -818,16 +821,13 @@ defineItem("status", {
 defineItem("status", {
     id: "core:guard",
     label: "Lancet Guard",
+    available: guardShown,
     order: 700,
     fixed: true,
     render() {
         const { guard } = store.state;
         // On but not loaded: the guard blocks bash, background, write, and edit until it loads or is turned off.
         const failed = guard?.enabled && guard.available === false;
-
-        if (!guard?.enabled && !guard?.available) {
-            return null;
-        }
 
         const state = failed ? "failed" : guard.enabled ? "on" : "off";
 

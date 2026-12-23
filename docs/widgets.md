@@ -4,7 +4,7 @@ Use a widget for a tool you want to reopen, such as a shared checklist. Its HTML
 
 ## Create and reopen one
 
-1. Open **Tools → Widgets**, or use the launcher and search for **Widgets**. You can also pin Widgets to the rail.
+1. Open **Tools → Widgets**, or use the launcher and search for **Widgets**. Widgets is pinned to the rail until you unpin it, but a browser with saved pins keeps those. When widgets are off, the owner can choose **Turn on widgets** there.
 2. Choose **New widget**. Enter a name and paste a complete HTML document, or choose **Try a counter**. Choose **Create widget**. Only you and the server owner have access at first.
 3. In another session, open **Widgets** again. Search by name, or use **Mine** to filter the list. Opening the widget here uses the same data. The list does not run the HTML.
 

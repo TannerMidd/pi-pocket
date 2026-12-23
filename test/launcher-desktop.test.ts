@@ -276,21 +276,15 @@ test("the desktop app's launcher: a ready file, a window that signs in once, no 
             modules: { file: string; enabled: boolean; error?: string }[];
         };
 
-        for (const file of [
-            "agent-teams.ts",
-            "pocket-relay.ts",
-            "relay-triage.ts",
-            "run-outcomes.ts",
-        ]) {
-            const module = modules.find((each) => each.file === file);
-
-            assert.equal(
-                module?.enabled,
-                true,
-                `${file} on through the desktop installer's launcher`,
-            );
-            assert.equal(module?.error, undefined);
-        }
+        assert.deepEqual(
+            modules.filter((each) => each.enabled).map((each) => each.file),
+            ["prompt.ts", "updates.ts"],
+            "a new profile through the desktop installer's launcher has its features off",
+        );
+        assert.deepEqual(
+            modules.flatMap((each) => each.error ?? []),
+            [],
+        );
 
         const ask = (headers: Record<string, string>) =>
             fetch(`${running.url}/api/sign-in-link`, { method: "POST", headers });
