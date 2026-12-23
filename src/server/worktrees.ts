@@ -1056,22 +1056,28 @@ export async function createWorktree(
                 throw error;
             }
 
-            const left = await withRepoLock(gitDir, undo).catch((cleanup: unknown): string[] => {
+            const left = await withRepoLock(gitDir, undo).catch((cleanup: unknown): never => {
                 guard?.log?.(`worktree ${worktree.path} left behind: ${describe(cleanup)}`);
 
-                return [];
+                throw halfUndone(worktree, error, cleanup);
             });
 
             if (left.length > 0) {
                 throw new HttpError(500, stays(error, left));
             }
 
+            // Stopped, and all of it undone: the reason of the stop says more than git's end.
+            signal?.throwIfAborted();
+
             throw error;
         }
 
-        await discardWorktree(worktree, () => guard?.check(worktree)).catch((cleanup: unknown) =>
-            guard?.log?.(`worktree ${worktree.path} left behind: ${describe(cleanup)}`),
-        );
+        await discardWorktree(worktree, () => guard?.check(worktree)).catch((cleanup: unknown) => {
+            guard?.log?.(`worktree ${worktree.path} left behind: ${describe(cleanup)}`);
+
+            throw halfUndone(worktree, error, cleanup);
+        });
+        signal?.throwIfAborted();
 
         throw new HttpError(500, `The worktree could not be set up: ${describe(error)}`);
     } finally {
@@ -1492,6 +1498,13 @@ function folderId(path: string): string | undefined {
 
     return stats === undefined ? undefined : `${String(stats.dev)}:${String(stats.ino)}`;
 }
+
+/** The clean-up after `error` failed too: says where what is left is. */
+const halfUndone = (worktree: Worktree, error: unknown, cleanup: unknown) =>
+    new HttpError(
+        500,
+        `${describe(error)} The clean-up failed too (${describe(cleanup)}), so ${worktree.path} and the branch ${worktree.branch} may be left.`,
+    );
 
 const stays = (error: unknown, left: string[]) =>
     `${describe(error)} Left in place, as it may be someone else's: ${left.join(", ")}.`;

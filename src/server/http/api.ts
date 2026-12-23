@@ -951,11 +951,28 @@ export function createApi(options: HttpOptions, auth: Auth) {
         }
 
         if (first === "sessions" && second === undefined && method === "POST") {
-            const body = await readJson<{ cwd?: string; title?: string; worktree?: unknown }>(
-                request,
-            );
+            const body = await readJson<{
+                cwd?: string;
+                title?: string;
+                worktree?: unknown;
+                start?: unknown;
+            }>(request);
 
-            return json(response, 200, await app.commands.createSession(user, body));
+            return json(
+                response,
+                200,
+                typeof body.start === "string" && body.worktree === true
+                    ? await app.commands.createCancellable(user, body, body.start)
+                    : await app.commands.createSession(user, body),
+            );
+        }
+
+        if (first === "sessions" && second === "cancel" && method === "POST") {
+            const body = await readJson<{ start?: unknown }>(request);
+
+            return json(response, 200, {
+                cancelled: app.commands.cancelStart(user, String(body.start)),
+            });
         }
 
         if (first === "sessions" && second !== undefined && method === "POST") {

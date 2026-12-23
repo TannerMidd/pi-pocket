@@ -2169,7 +2169,7 @@ test("a stop ends a slow add and a wait for the repository, cleans up, and frees
         assert.equal(readdirSync(outDir).length, 1, "the first is still at work");
 
         first.abort();
-        await assert.rejects(adding, /Git was stopped/);
+        await assert.rejects(adding, { name: "AbortError" });
         await new Promise((resolve) => setTimeout(resolve, 500));
         assert.deepEqual(readdirSync(outDir), [], "no folder");
         assert.equal(gitIn(slow, "worktree", "list").split("\n").length, 1, "no entry in git");
@@ -2225,14 +2225,52 @@ test("a stop ends a slow add and a wait for the repository, cleans up, and frees
 
             return runGit(cwd, args, options);
         });
-        await assert.rejects(
-            createWorktree(slow, outDir, "applied", undefined, third.signal),
-            /Git was stopped/,
-        );
+        await assert.rejects(createWorktree(slow, outDir, "applied", undefined, third.signal), {
+            name: "AbortError",
+        });
         assert.deepEqual(readdirSync(outDir), []);
         assert.equal(gitIn(slow, "branch", "--list", "pocket/*"), "");
     } finally {
         setWorktreeGitForTest();
+    }
+});
+
+test("when the clean-up after a failed worktree fails too, the error says where what is left is", async () => {
+    const own = initWorktreeRepo(join(root, "half-undone-repo"), { "a.txt": "a\n" });
+    const outDir = join(root, "half-undone");
+
+    // The add fails and its branch cannot go; then, the add is fine, and the changes and the removal fail.
+    for (const failing of [
+        ["worktree add", "branch -D"],
+        ["stash apply", "worktree remove"],
+    ]) {
+        let branch = "";
+
+        writeFileSync(join(own, "a.txt"), failing[0]!);
+        setWorktreeGitForTest((cwd, args, options) => {
+            const command = args.slice(0, 2).join(" ");
+
+            if (command === "branch --no-track") {
+                branch = args[2]!;
+            }
+
+            return failing.includes(command)
+                ? Promise.reject(new GitError(`fatal: no ${command}`, 128))
+                : runGit(cwd, args, options);
+        });
+
+        try {
+            await assert.rejects(createWorktree(own, outDir, "half"), (error: Error) => {
+                assert.ok(error.message.includes(`fatal: no ${failing[0]!}`), error.message);
+                assert.ok(error.message.includes(`fatal: no ${failing[1]!}`), error.message);
+                assert.ok(error.message.includes(join(outDir, basename(branch))), error.message);
+                assert.ok(error.message.includes(branch));
+
+                return true;
+            });
+        } finally {
+            setWorktreeGitForTest();
+        }
     }
 });
 

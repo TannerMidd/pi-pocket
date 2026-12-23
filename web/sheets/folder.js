@@ -15,6 +15,7 @@ import {
     openSheet,
     scoped,
     store,
+    uid,
     worktreeReleasedOf,
 } from "../store.js";
 import { sessionStarted } from "../extension-ui.js";
@@ -121,6 +122,8 @@ export function CwdSheet({ mode, fromList = false }) {
     const [busy, setBusy] = useState(false);
     // Set at once, unlike busy: a second shortcut in the same moment does not start a second session.
     const starting = useRef(false);
+    // The key of a worktree start while it can be cancelled: a slow disk can take minutes. Closing the picker does not.
+    const [making, setMaking] = useState(null);
     const [saving, setSaving] = useState(false);
     const list = useRef(null);
     const crumbsBox = useRef(null);
@@ -283,8 +286,12 @@ export function CwdSheet({ mode, fromList = false }) {
                 await actions.configure({ cwd: chosen });
                 closeSheet();
             } else {
+                const start = current.worktree ? uid() : undefined;
+
+                setMaking(start ?? null);
                 const created = await actions.createSession(chosen, {
                     worktree: current.worktree,
+                    start,
                 });
 
                 navigate(created.id);
@@ -295,12 +302,20 @@ export function CwdSheet({ mode, fromList = false }) {
                 }
             }
         } catch (error) {
-            notify("error", error.message);
+            // 499: cancelled, with nothing left of it.
+            if (error.status !== 499) {
+                notify("error", error.message);
+            }
         } finally {
             starting.current = false;
             setBusy(false);
+            setMaking(null);
         }
     };
+
+    /** Cancel closes the picker, or first stops the worktree that is being made. */
+    const cancel = () =>
+        making === null ? closeSheet() : attempt(() => actions.cancelStart(making));
 
     live.current = {
         favorites,
@@ -791,7 +806,7 @@ export function CwdSheet({ mode, fromList = false }) {
                 </label>
             </div>
             <div class="fp-buttons">
-                <button type="button" class="button" onClick=${closeSheet}>Cancel</button>
+                <button type="button" class="button" onClick=${cancel}>Cancel</button>
                 <button
                     type="button"
                     class="button primary"
@@ -799,7 +814,7 @@ export function CwdSheet({ mode, fromList = false }) {
                     disabled=${target === null || busy || here || worktreeBlocked}
                     onClick=${() => use()}
                 >
-                    ${here ? "Already here" : changing ? "Move here" : "Open"}
+                    ${here ? "Already here" : changing ? "Move here" : making ? "Starting…" : "Open"}
                 </button>
             </div>
         </div>

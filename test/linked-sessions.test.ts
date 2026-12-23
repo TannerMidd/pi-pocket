@@ -2386,7 +2386,7 @@ test("a stop of the call that starts a linked session ends its worktree's git, a
                 "stopped",
                 stop.signal,
             ),
-            /Git was stopped/,
+            { name: "AbortError" },
         );
     } finally {
         setWorktreeGitForTest();

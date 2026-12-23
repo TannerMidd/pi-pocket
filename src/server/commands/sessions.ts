@@ -77,6 +77,9 @@ export const oneLine = (title: string): string =>
 /** Where a new session works: a folder, and the worktree it is in when the session has one of its own. */
 export type Place = { cwd: string; worktree?: Worktree; skipped: string[] };
 
+/** The status of a start that its person cancelled, with nothing left of it: the app shows no error. */
+const START_CANCELLED = 499;
+
 export class SessionCommands {
     readonly #app: PocketApp;
     /** Worktrees that Remove worktree takes away now. */
@@ -97,6 +100,44 @@ export class SessionCommands {
         this.#app = app;
     }
 
+    /** Worktree starts that their person can cancel, by the person and the key the app gave the start. */
+    readonly #starts = new Map<string, AbortController>();
+
+    /**
+     * Start a worktree session that `cancelStart` with the same `key` stops. A lost connection does not: the start
+     * goes on, as the person may only have closed the page.
+     */
+    async createCancellable(
+        user: User,
+        request: Parameters<SessionCommands["createSession"]>[1],
+        key: string,
+    ): Promise<{ id: ConversationId }> {
+        const start = `${user.id}:${key}`;
+
+        if (this.#starts.has(start)) {
+            throw new HttpError(409, "This session is being started already.");
+        }
+
+        const stop = new AbortController();
+
+        this.#starts.set(start, stop);
+
+        try {
+            return await this.createSession(user, request, { signal: stop.signal });
+        } finally {
+            this.#starts.delete(start);
+        }
+    }
+
+    /** Stop one's own start. False when there is none: it ended, or its request did not get here yet. */
+    cancelStart(user: User, key: string): boolean {
+        const stop = this.#starts.get(`${user.id}:${key}`);
+
+        stop?.abort(new HttpError(START_CANCELLED, "The start was cancelled."));
+
+        return stop !== undefined;
+    }
+
     /** Start a session in a folder; with `worktree`, in a git worktree of its own made from that folder. */
     async createSession(
         user: User,
@@ -106,8 +147,11 @@ export class SessionCommands {
             model,
             thinkingLevel,
             init,
+            signal,
         }: {
             projectDefaults?: boolean;
+            /** Stops the making of the worktree. */
+            signal?: AbortSignal;
             /** A model the caller already checked: it replaces the default, in the commit that makes the session. */
             model?: ModelRef;
             thinkingLevel?: ModelThinkingLevel;
@@ -199,7 +243,7 @@ export class SessionCommands {
 
                 return { id: conversation.id };
             },
-            { isOwner: user.role === "owner" },
+            { isOwner: user.role === "owner", signal },
         );
     }
 
