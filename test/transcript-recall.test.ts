@@ -8,6 +8,7 @@ import {
     offerSubagents,
     openApp,
     owner,
+    oldProfile,
     root,
     say,
     until,
@@ -748,8 +749,11 @@ test("with crossProviderRecall turned off, a provider switch withholds earlier-p
     fauxB.setResponses(Array.from({ length: 40 }, () => respond));
 
     const { PocketApp } = await import("../src/server/app.ts");
+    const dataDir = join(root, "recall-provider-switch");
+
+    await oldProfile(dataDir);
     const app = await PocketApp.open({
-        dataDir: join(root, "recall-provider-switch"),
+        dataDir,
         defaultCwd: work,
         supervised: false,
         log: () => {},

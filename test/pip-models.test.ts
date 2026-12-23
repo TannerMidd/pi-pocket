@@ -5,6 +5,7 @@ import {
     lastText,
     newSession,
     owner,
+    oldProfile,
     root,
     say,
     until,
@@ -81,8 +82,11 @@ const { PocketApp } = await import("../src/server/app.ts");
 let app: App;
 
 before(async () => {
+    const dataDir = join(root, "pip-models-data");
+
+    await oldProfile(dataDir);
     app = await PocketApp.open({
-        dataDir: join(root, "pip-models-data"),
+        dataDir,
         defaultCwd: work,
         supervised: false,
         log: () => {},

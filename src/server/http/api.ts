@@ -1242,6 +1242,16 @@ export function createApi(options: HttpOptions, auth: Auth) {
             }
         }
 
+        // The first-run walkthrough is finished: it closes in every tab of the owner's.
+        if (first === "onboarding" && second === undefined && method === "POST") {
+            requireOwner(user);
+            const body = await readJson<{ status?: unknown } | null>(request);
+
+            await app.setOnboarding(user, body?.status);
+
+            return json(response, 200, { onboarding: app.config.onboarding });
+        }
+
         if (first === "extensions" && second === undefined && method === "GET") {
             return json(response, 200, await app.extensions(user));
         }

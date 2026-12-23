@@ -54,7 +54,7 @@ function checkModules(app: App, files: string[], enabled: boolean): void {
     }
 }
 
-test("fresh profiles enable only the four workflows, and disabling them survives a restart", async () => {
+test("profiles made by 0.31 to 0.36 keep the four workflows on, and disabling them survives a restart", async () => {
     let requests = 0;
     const model = scriptedModel(() => {
         requests += 1;

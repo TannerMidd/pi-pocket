@@ -228,6 +228,7 @@ import {
     setExtensionSettings,
     setLimitWaitHours,
     setModelAutoCompactAt,
+    setOnboarding,
     setPipCompactAt,
     setSubagentModels,
     setThemeDefault,
@@ -3915,6 +3916,10 @@ export class PocketApp {
                           subagentModels: [...this.config.subagentModels],
                           classifierModel: this.config.classifierModel ?? null,
                           localClassifier: this.localClassifier.status(),
+                          // The first-run walkthrough: "pending" opens it; absent in a profile older than it.
+                          ...(this.config.onboarding === undefined
+                              ? {}
+                              : { onboarding: this.config.onboarding }),
                       }
                     : {}),
                 // This person may have a PiP, the assistant over every screen (`pip.ts`).
@@ -5018,6 +5023,10 @@ export class PocketApp {
 
     setApprovalRule(user: User, rule: unknown): Promise<void> {
         return setApprovalRule(this, this.#owner, user, rule);
+    }
+
+    setOnboarding(user: User, status: unknown): Promise<void> {
+        return setOnboarding(this, this.#owner, user, status);
     }
 
     setWorktreesEnabled(user: User, enabled: unknown): Promise<void> {
