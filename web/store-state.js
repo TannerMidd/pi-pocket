@@ -190,6 +190,8 @@ export const store = {
          */
         extPanel: null,
         widgetPanel: null,
+        /** Extensions' top bar buttons that have no room there now, by item id: the menu lists them. */
+        barLeft: [],
         /** Counts changes to what extensions' browser modules add (`extension-ui.js`), so what shows them draws again. */
         extensionsRev: 0,
         /** Counts the lists of files for @ mentions that arrived; the lists themselves are kept in `files.js`. */

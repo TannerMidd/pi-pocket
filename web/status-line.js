@@ -43,7 +43,7 @@ const coarse = matchMedia("(pointer: coarse)").matches;
  * gaps first, then the others in order.
  */
 const SHORTER = [
-    ...["words", "here", "cache", "wait", "ext", "window", "context"],
+    ...["words", "cache", "wait", "ext", "window", "context"],
     ...["used", "guard", "bare"],
 ];
 /** A line that fits on no row even so keeps the nouns: a bare "2" or "failed" says too little. */
@@ -222,8 +222,13 @@ defineItem("status", {
         // People, not tabs: one person with a phone and a laptop open is one here (presence has a row per person).
         const here = presence.length || view.viewers?.length || 1;
 
+        // Alone here says nothing.
+        if (here === 1) {
+            return null;
+        }
+
         return html`<span
-            class=${`here ${here === 1 ? "alone" : ""}`}
+            class="here"
             title=${`${(view.viewers ?? []).join(", ")}${view.clients > here ? ` · ${view.clients} tabs` : ""}`}
         >
             <span class="num">${here}</span> here

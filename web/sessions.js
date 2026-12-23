@@ -1262,7 +1262,8 @@ export function sessionStatus(
 
 /**
  * One session: its folder's color in the shape of its state, its title, then work counts, who else is there,
- * and a state and time where they fit. Its folder and model are in its tooltip.
+ * and a state and time where they fit. Its folder, model, and tags are in its tooltip and its description; Appearance's
+ * Session details (`rowDetails`) also shows the folder and the tags under the title.
  * Memoized (`memo`): it reads nothing of the store as it draws, only its props, which `AllSessions` works
  * out for it. `ago` draws it again as its time ago changes, `minute` as the minute turns (only for a row that shows a
  * call's age or a limit's time), and `extensionsRev` as extensions' chips and words change.
@@ -1309,6 +1310,8 @@ function SessionRow({
     onAnswer,
     onDismiss,
     released = false,
+    rowDetails = false,
+    showTags = rowDetails,
     rowActions = NO_ACTIONS,
 }) {
     // Where it rises in, in turn, when it is new to this page; null when it shows as it was.
@@ -1323,9 +1326,10 @@ function SessionRow({
     const [pressing, setPressing] = useState(false);
     const title = session.title ?? "New session";
     const draftId = useId();
+    const aboutId = useId();
     const path = shortPath(session.cwd, home);
     const project =
-        !folders && !details && !hit && !crumb && path && slot !== "needs"
+        rowDetails && !folders && !details && !hit && !crumb && path && slot !== "needs"
             ? nameOf(path)
             : undefined;
     const markedTitle = withMark(title, needle);
@@ -1339,8 +1343,13 @@ function SessionRow({
         !released && session.worktree ? `${path} ⎇ ${session.worktree.branch}` : path,
         session.model,
     ].filter(Boolean);
-    // What extensions show on the row, under its title.
-    const chips = sessionChips(session);
+    // What extensions show on the row, under its title: tags only with Session details, other chips always.
+    const allChips = sessionChips(session);
+    const chips = showTags ? allChips : allChips.filter((chip) => chip.tag === undefined);
+    const tags = allChips.flatMap((chip) => chip.tag ?? []).join(", ");
+    const about = [...(folders ? where.reverse() : where), tags && `Tags: ${tags}`]
+        .filter(Boolean)
+        .join(" · ");
 
     const counts = session.subagents ?? {};
     const live = (counts.working ?? 0) + (counts.waiting ?? 0);
@@ -1386,12 +1395,9 @@ function SessionRow({
         : sessionStatus(session, { failed, marked, unseen, unread, mark, slot, released });
     const label = status?.label ?? status?.text ?? mark.label;
     const timestamp = new Date(sessionTime(session, unseen)).toLocaleString();
-    const showAge =
-        !limit &&
-        (!status || (kids === null && !fork && !person && !session.background && ago.length <= 3));
-    const tip = [title, why || status?.text, ...(folders ? where.reverse() : where)]
-        .filter(Boolean)
-        .join(" · ");
+    // One of them: the state's tooltip has the time.
+    const showAge = !limit && !status;
+    const tip = [title, why || status?.text, about].filter(Boolean).join(" · ");
 
     const inlineFold = Boolean(onToggleFamily && kids > 0);
     // Extensions' buttons on the row (`pocket.sessionAction` with `row`), not where Review or Dismiss is.
@@ -1399,7 +1405,7 @@ function SessionRow({
     const style = rowStyle(arrival, depth, kids, trouble, inlineFold);
 
     return html`<div
-        class=${`session-row ${acts.length > 0 ? "with-acts" : ""} ${kids !== null ? "with-fold" : ""} ${arrival === null ? "" : "arriving"} ${slot === "needs" ? "needs-you" : ""} ${expanded ? "asking" : ""} ${glow ? "glow" : ""} ${open ? "active" : ""} ${selected ? "selected" : ""} ${pressing ? "pressing" : ""} ${moving ? "moving" : ""} ${marked ? "marked-unread" : ""} ${unseen ? "unseen" : ""} ${chips.length > 0 ? "with-chips" : ""}`}
+        class=${`session-row ${acts.length > 0 ? "with-acts" : ""} ${kids !== null ? "with-fold" : ""} ${arrival === null ? "" : "arriving"} ${slot === "needs" ? "needs-you" : ""} ${expanded ? "asking" : ""} ${glow ? "glow" : ""} ${open ? "active" : ""} ${selected ? "selected" : ""} ${pressing ? "pressing" : ""} ${moving ? "moving" : ""} ${marked ? "marked-unread" : ""} ${unseen ? "unseen" : ""} ${chips.length > 0 ? "with-chips" : ""} ${project ? "with-details" : ""}`}
         data-part="session-row"
         data-state=${ROW_STATES[mark.shape.split(" ")[0]]}
         data-id=${session.id}
@@ -1412,7 +1418,7 @@ function SessionRow({
             class=${`session ${unread ? "unread" : ""}`}
             data-part="session-button"
             aria-current=${open ? "page" : undefined}
-            aria-describedby=${draftId}
+            aria-describedby=${`${draftId} ${aboutId}`}
             onPointerDown=${(event) => onSelect(event, session.id, setPressing)}
             onClick=${(event) => onPick(event, session.id)}
             onContextMenu=${(event) => onMenu(event, session.id)}
@@ -1522,6 +1528,7 @@ function SessionRow({
                 }
             </span>
         </button>
+        <span id=${aboutId} hidden>${about}</span>
         ${
             kids !== null &&
             familyButton(session.id, kids, trouble, {
@@ -1644,7 +1651,6 @@ function SessionRow({
                 session=${session}
                 ask=${ask}
                 folder=${previewFolder}
-                showAge=${showAge}
                 meId=${meId}
                 steers=${canReview}
                 ownCall=${ownCall}
@@ -1681,18 +1687,7 @@ function previewFolder(asking, sessions, home) {
 }
 
 /** A command that does not show whole is not allowed from here. Forms open where they wait. */
-function NeedAsk({
-    session,
-    ask,
-    folder,
-    showAge,
-    meId,
-    steers,
-    ownCall,
-    answering,
-    onReview,
-    onAnswer,
-}) {
+function NeedAsk({ session, ask, folder, meId, steers, ownCall, answering, onReview, onAnswer }) {
     const panel = useRef(null);
     const inTranscript = () =>
         !store.state.board &&
@@ -1776,7 +1771,7 @@ function NeedAsk({
                         <${Icon} name="folder" size=${12} />${folder}
                     </span>`
                 }
-                <span class=${showAge ? "need-age in-row" : "need-age"}>
+                <span class="need-age">
                     ${ago === "now" ? "just now" : `${ago} ago`}
                 </span>
                 ${ask.count > 1 && html`<span>+${ask.count - 1} more</span>`}
@@ -3295,7 +3290,9 @@ function AllSessions({ compact = false, explorer = null, canFind = false, inert 
         const trouble = (counts?.waiting ?? 0) + (counts?.failed ?? 0);
         const trail = (explorer || needle || group.key === "linked-shortcuts") && breadcrumb(node);
         const hit = hitOf(session, needle, home);
+        // Two matches of one title in two folders: which is which.
         const project =
+            needle &&
             !hit &&
             !crumb &&
             !group.key.startsWith("dir:") &&
@@ -3332,6 +3329,7 @@ function AllSessions({ compact = false, explorer = null, canFind = false, inert 
             hit,
             needle: searchMarks ? undefined : needle,
             folders: tab === "folders" && needle === "",
+            rowDetails: prefs().sessionDetails === true,
         };
         const kept = drawnRows.current.last[view].get(session.id);
 
@@ -3395,6 +3393,8 @@ function AllSessions({ compact = false, explorer = null, canFind = false, inert 
             onAnswer=${onAnswer}
             onDismiss=${onDismiss}
             released=${released}
+            rowDetails=${place.rowDetails}
+            showTags=${place.rowDetails || Boolean(explorer)}
             rowActions=${rowActions}
         />`;
 
@@ -3495,9 +3495,13 @@ function AllSessions({ compact = false, explorer = null, canFind = false, inert 
                                   title=${trouble === "waiting" ? "A session here is waiting" : "A session here failed"}
                               ></span>`
                           }
-                          <span class="group-count" data-part="session-group-count">
-                              ${group.total}
-                          </span>
+                          ${
+                              // The same number as the list's head tells nothing, unless it stands for folded rows.
+                              (folded || group.total !== count) &&
+                              html`<span class="group-count" data-part="session-group-count">
+                                  ${group.total}
+                              </span>`
+                          }
                           ${
                               group.detail &&
                               !action &&

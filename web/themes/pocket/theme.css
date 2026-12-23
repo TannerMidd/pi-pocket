@@ -38,6 +38,7 @@
     /* Planes: the rail and the list sit under the conversation, the well is sunk into it, cards and sheets rise over it. */
     --desk: color-mix(in oklab, var(--bg), black var(--step-rail));
     --panel: color-mix(in oklab, var(--bg), black var(--step-list));
+    --rail: color-mix(in oklab, var(--panel) 36%, var(--desk));
     --code-bg: color-mix(in oklab, var(--bg), black var(--step-well));
     --field: color-mix(in oklab, var(--bg), black var(--step-field));
     --card: color-mix(in oklab, var(--body) var(--lift-card), var(--bg));
@@ -125,7 +126,9 @@
 
 :root[data-colors="pocket-neutral"] {
     --step-rail: 48%;
-    --step-list: 24%;
+    /* The list is level with the conversation (#14161b), and the rail is a small step under it (#111318). */
+    --step-list: 0%;
+    --rail: color-mix(in oklab, var(--bg), black 6%);
     --step-well: 26%;
     --step-field: 36%;
     --lift-card: 5.5%;
@@ -256,7 +259,7 @@
 /* The rail is the darkest plane: its quiet text is measured against it. */
 .places-rail {
     --muted: color-mix(in oklab, var(--body) min(100%, var(--mute) + 8%), var(--desk));
-    background: color-mix(in oklab, var(--panel) 36%, var(--desk));
+    background: var(--rail);
     border-right: 0;
 }
 
@@ -752,26 +755,28 @@
 }
 
 .session-row {
+    --title-x: 27px;
     padding-block: 0;
 }
 
 @media (pointer: fine) {
-    .session-row {
+    .session-row:not(.with-details) {
         --row-line: calc(22px + 14px * var(--space-y));
     }
 }
 
 .session {
-    grid-template-columns: 14px minmax(0, 1fr) auto;
-    gap: 0 7px;
-    padding-left: 7px;
+    /* The mark is centered under a heading's arrow, and the title starts where the heading's words do. */
+    grid-template-columns: 10px minmax(0, 1fr) auto;
+    gap: 0 8px;
+    padding-left: 8px;
     border-radius: var(--r-row);
     transition-property: background-color, border-color;
 }
 
 .session-mark {
-    width: 14px;
-    height: 14px;
+    width: 10px;
+    height: 10px;
 }
 
 .session-title {
@@ -780,80 +785,8 @@
     color: var(--body);
 }
 
-@media (pointer: fine) {
-    :root[data-density="comfortable"] .sidebar .session-row:not(.with-chips, .needs-you) {
-        --row-line: calc(22px + 14px * var(--space-y));
-        contain-intrinsic-size: auto calc(22px + 14px * var(--space-y));
-    }
-
-    :root[data-density="comfortable"]
-        .sidebar
-        .session-row:not(.with-chips, .needs-you)
-        > .session {
-        height: calc(22px + 14px * var(--space-y));
-    }
-
-    :root[data-density="comfortable"]
-        .sidebar
-        .session-row:not(.with-chips, .needs-you)
-        .session-title:not(.with-hit, .with-crumb) {
-        display: block;
-        -webkit-line-clamp: unset;
-        white-space: nowrap;
-        overflow-wrap: normal;
-        line-height: normal;
-    }
-}
-
-/* Show the working folder without pushing the title behind a path. Keep the height
-   stable when a status or a hover action replaces the time. */
-@media (min-height: 501px) {
-    @container sessions (min-width: 240px) {
-        :root[data-density="comfortable"]
-            .sessions:not(.family-explorer)
-            .session-row:not(.with-chips, .needs-you, .lead-row) {
-            --row-line: 48px;
-            contain-intrinsic-size: auto var(--row-line);
-
-            & > .session {
-                height: var(--row-line);
-            }
-
-            & .session-title[data-project] {
-                display: grid;
-                grid-template-columns: auto minmax(0, 1fr);
-                row-gap: 3px;
-                letter-spacing: -0.01em;
-                white-space: nowrap;
-                line-height: 1.25;
-            }
-
-            & .session-title[data-project] .session-name {
-                grid-area: 1 / 1 / 2 / -1;
-            }
-
-            & .session-title[data-project] .session-draft {
-                grid-area: 2 / 1;
-                font-weight: 600;
-            }
-
-            & .session-title[data-project] .session-draft:not(:empty)::after {
-                content: "·" / "";
-                color: var(--muted);
-                margin-left: 7px;
-            }
-
-            & .session-title[data-project]::after {
-                content: attr(data-project) / "";
-                grid-area: 2 / 2;
-                color: var(--muted);
-                font: 450 12px/1.3 var(--sans);
-                letter-spacing: normal;
-                overflow: hidden;
-                text-overflow: ellipsis;
-            }
-        }
-    }
+.session-row.with-details .session-title {
+    letter-spacing: -0.01em;
 }
 
 .session-row.active .session {
@@ -901,19 +834,6 @@
     opacity: 1;
 }
 
-.session-mark .state-mark.seen:not(.failed) {
-    width: 15px;
-    height: 15px;
-    border-radius: 0;
-    box-shadow: none;
-    background: currentColor;
-    mask: url("conversation.svg") center / contain no-repeat;
-}
-
-.session-row.active .session-mark .state-mark.seen:not(.failed) {
-    color: var(--accent);
-}
-
 .state-mark.working {
     color: var(--accent);
 }
@@ -957,12 +877,6 @@
     display: none;
 }
 
-/* Reserve the same title space at rest and at work. */
-.session-row:not(.selected)
-    .session-side:not(:has(.session-status:not(.indicated), .session-limit)) {
-    width: auto;
-}
-
 /* What is on a row's right: one quiet item. */
 .session-side {
     gap: 6px;
@@ -982,13 +896,19 @@
     font: 500 12px var(--sans);
 }
 
-.session-chips {
-    margin-inline-start: 33px;
-}
-
 @media (pointer: coarse) {
-    .sessions:not(.family-explorer) .session-row {
+    .sessions:not(.family-explorer) .session-row:not(.with-details) {
         --row-line: 44px;
+    }
+
+    @media (min-height: 501px) {
+        @container sessions (min-width: 240px) {
+            :root[data-density="comfortable"]
+                .sessions:not(.family-explorer)
+                .session-row:not(.with-chips, .needs-you, .lead-row) {
+                --row-line: 48px;
+            }
+        }
     }
 
     .sessions .search {
@@ -1002,12 +922,14 @@
 }
 
 @container sessions (max-width: 224px) {
+    .sidebar .session-row {
+        --title-x: 23px;
+    }
     .sidebar .session {
         padding-inline-start: 6px;
         column-gap: 6px;
     }
     .sidebar .session-chips {
-        margin-inline-start: 20px;
         margin-top: 1px;
     }
     .sidebar .group-head {
@@ -1207,324 +1129,6 @@
     }
 }
 
-/* ───────────────────────────── Chat top bar and file controls ───────────────────────────── */
-
-.topbar {
-    background: color-mix(in oklab, var(--card) 64%, var(--bg));
-    border-bottom-color: transparent;
-    box-shadow: inset 0 -1px 0 var(--hair);
-    gap: 6px;
-}
-
-:root[data-mode="light"] .topbar {
-    background: color-mix(in oklab, var(--o-bg-light, var(--raised)) 84%, var(--bg));
-}
-
-.topbar > :last-child {
-    margin-right: 12px;
-}
-
-.topbar .title {
-    border-radius: var(--r-card);
-    padding: calc(5px * var(--space-y)) 10px;
-}
-
-.topbar .title-main {
-    font-weight: 650;
-    letter-spacing: -0.025em;
-    color: var(--text);
-}
-
-.topbar .title-sub {
-    color: var(--muted);
-}
-
-.topbar .title-folder {
-    font-weight: 500;
-    color: var(--body);
-}
-
-.topbar .changes-button {
-    gap: 7px;
-    height: 32px;
-    padding: 0 12px;
-    border-color: transparent;
-    border-radius: var(--r-control);
-    background: color-mix(in oklab, var(--accent) 11%, var(--card-2));
-    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 22%, transparent);
-    color: var(--text);
-    font-weight: 550;
-    letter-spacing: -0.005em;
-    transition:
-        background-color var(--t-hover) var(--ease-out),
-        box-shadow var(--t-hover) var(--ease-out),
-        transform 140ms var(--ease-out);
-}
-
-.topbar .changes-button .changes-dot {
-    display: block;
-    order: -2;
-    flex: none;
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
-    background: var(--accent);
-}
-
-@media (hover: hover) {
-    .topbar .changes-button:hover:where(:not([data-touch-hover])) {
-        border-color: transparent;
-        background: color-mix(in oklab, var(--accent) 18%, var(--card-2));
-        box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 34%, transparent);
-    }
-}
-
-:root:not([data-motion="reduced"]) .topbar .changes-button:active {
-    transform: scale(0.96);
-}
-
-@media (max-width: 959px) {
-    .topbar {
-        min-height: calc(52px + 8px * var(--space-y) + env(safe-area-inset-top));
-        gap: 4px;
-    }
-
-    .topbar > :first-child {
-        margin-left: 6px;
-    }
-
-    .topbar > :last-child {
-        margin-right: 8px;
-    }
-
-    .topbar > .topbar-back {
-        border-radius: var(--r-control);
-        background: color-mix(in oklab, var(--card-2) 66%, transparent);
-        transition:
-            background-color var(--t-hover) var(--ease-out),
-            transform 140ms var(--ease-out);
-    }
-
-    :root:not([data-motion="reduced"]) .topbar > .topbar-back:active {
-        transform: scale(0.93);
-    }
-
-    .topbar > .title {
-        margin-left: 0;
-        padding-inline: 6px;
-    }
-
-    .topbar .changes-button {
-        flex-wrap: nowrap;
-        white-space: nowrap;
-        gap: 6px;
-        height: 32px;
-        min-height: 32px;
-        padding: 0 11px;
-        margin-right: 2px;
-        font-size: 12px;
-    }
-
-    /* Move the 2px gap from the padded title to the count. Keep both hit areas. */
-    .topbar .jump:has(+ .changes-button) {
-        margin-inline: -2px 2px;
-        background-clip: padding-box;
-    }
-}
-
-.topbar .navigation-trigger {
-    border: 0;
-    border-radius: var(--r-control);
-    background: color-mix(in oklab, var(--card-2) 86%, transparent);
-    color: var(--text);
-    font-weight: 550;
-    padding: 0 14px 0 11px;
-    transition:
-        background-color var(--t-hover) var(--ease-out),
-        color var(--t-hover) var(--ease-out),
-        box-shadow var(--t-hover) var(--ease-out),
-        transform 140ms var(--ease-out);
-}
-
-.topbar .navigation-trigger[aria-expanded="false"] {
-    color: var(--text);
-}
-
-.topbar .navigation-trigger[aria-expanded="true"] {
-    border-color: transparent;
-    background: var(--accent-soft);
-    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 36%, transparent);
-    color: var(--accent);
-}
-
-.topbar .navigation-trigger > .icon {
-    width: 18px;
-    height: 18px;
-    stroke-width: 2.6;
-}
-
-@media (hover: hover) {
-    .topbar .navigation-trigger:hover:where(:not([aria-expanded="true"], [data-touch-hover])) {
-        background: var(--raised);
-    }
-}
-
-:root:not([data-motion="reduced"]) .topbar .navigation-trigger:active {
-    transform: scale(0.95);
-}
-
-@container topbar (max-width: 477px) {
-    .topbar .navigation-trigger {
-        width: 44px;
-        min-height: 44px;
-        padding: 0;
-        border-radius: var(--r-control);
-        background: color-mix(in oklab, var(--card-2) 66%, transparent);
-    }
-}
-
-@media (min-width: 960px) and (not (pointer: coarse)) {
-    .topbar {
-        min-height: calc(54px + 8px * var(--space-y) + env(safe-area-inset-top));
-    }
-
-    .topbar .navigation-trigger {
-        min-height: 34px;
-        height: 34px;
-        margin-inline-start: 8px;
-    }
-}
-
-@container topbar (min-width: 700px) {
-    .topbar .top-toggle {
-        width: 34px;
-        height: 34px;
-        border-radius: var(--r-control);
-        background: color-mix(in oklab, var(--card-2) 78%, transparent);
-        transition:
-            background-color var(--t-hover) var(--ease-out),
-            color var(--t-hover) var(--ease-out),
-            box-shadow var(--t-hover) var(--ease-out),
-            transform 140ms var(--ease-out);
-    }
-
-    .topbar .top-toggle:not(.on) {
-        color: var(--body);
-    }
-
-    .topbar .top-toggle.on {
-        background: var(--accent-soft);
-        color: var(--accent);
-        box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 34%, transparent);
-    }
-
-    @media (hover: hover) {
-        .topbar .top-toggle:not(.on):hover:where(:not([data-touch-hover])) {
-            background: var(--raised);
-            color: var(--text);
-        }
-    }
-
-    :root:not([data-motion="reduced"]) .topbar .top-toggle:active {
-        transform: scale(0.94);
-    }
-
-    .topbar .top-toggle .icon {
-        width: 18px;
-        height: 18px;
-    }
-
-    .topbar .changes-button {
-        height: 34px;
-        margin-inline-end: 8px;
-        font-size: 13px;
-    }
-
-    .topbar .title {
-        flex-flow: row wrap;
-        align-content: center;
-        align-items: center;
-        gap: 2px 12px;
-        min-height: calc(42px + 6px * var(--space-y));
-        margin-left: 14px;
-        column-rule: none;
-    }
-
-    .title-main,
-    .title-sub {
-        flex: 0 0 100%;
-        max-width: 100%;
-    }
-}
-
-@container session-title (min-width: 165px) {
-    .topbar .title-main {
-        font-size: 16px;
-        line-height: 20px;
-    }
-
-    .title-sub > .folder-mark {
-        width: 12px;
-        height: 10px;
-        border-radius: var(--r-tag);
-        clip-path: polygon(0 0, 36% 0, 53% 18%, 100% 18%, 100% 100%, 0 100%);
-    }
-}
-
-@container session-title (min-width: 500px) {
-    .topbar .title-main,
-    .topbar .title-sub {
-        flex-basis: auto;
-    }
-
-    .topbar .title-main {
-        font-size: 18px;
-        line-height: 22px;
-    }
-
-    .topbar .title-sub {
-        padding: 4px 11px 4px 9px;
-        border-radius: var(--r-control);
-        background: color-mix(in oklab, var(--card-2) 82%, transparent);
-        font-size: 12.5px;
-        line-height: 18px;
-        color: var(--body);
-    }
-
-    .title-sub > .folder-mark {
-        width: 13px;
-        height: 11px;
-    }
-}
-
-@media (forced-colors: active) {
-    .topbar {
-        border-bottom-color: CanvasText;
-        box-shadow: none;
-    }
-
-    .topbar .changes-button,
-    .topbar .top-toggle,
-    .topbar .navigation-trigger,
-    .topbar > .topbar-back {
-        border: 1px solid ButtonText;
-        box-shadow: none;
-    }
-
-    .topbar .changes-button .changes-dot {
-        forced-color-adjust: none;
-        background: Highlight;
-    }
-
-    .topbar .top-toggle.on,
-    .topbar .navigation-trigger[aria-expanded="true"] {
-        border-color: Highlight;
-        background: Highlight;
-        color: HighlightText;
-        forced-color-adjust: none;
-    }
-}
-
 @media (forced-colors: active) {
     .sessions .search:has(input:focus) {
         outline: 2px solid Highlight;
@@ -1542,7 +1146,6 @@
     }
 
     .session-row .session-mark .state-mark,
-    .session-row.active .session-mark .state-mark.seen:not(.failed),
     .places-rail .rail-place.on > .icon {
         forced-color-adjust: none;
         color: ButtonText;

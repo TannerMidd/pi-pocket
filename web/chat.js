@@ -99,7 +99,7 @@ export function PeopleButton() {
             others.length === 0
                 ? html`<${Icon} name="chat" />`
                 : html`<span class="people-here">
-                      <${Avatar} person=${shown} size=${28} />
+                      <${Avatar} person=${shown} size=${22} />
                       <span
                           class=${`online-mark ${shown.away ? "away" : ""}`}
                           aria-hidden="true"

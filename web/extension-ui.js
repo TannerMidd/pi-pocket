@@ -38,7 +38,7 @@ import {
 import { askPipFrom } from "./pip.js";
 import { setSpeeches } from "./speech.js";
 import { dictateInSession, setDictations } from "./voice.js";
-import { fromExtensions, SLOTS, slotsChanged } from "./slots.js";
+import { arranged, fromExtensions, SLOTS, slotsChanged } from "./slots.js";
 import { setCallSummary } from "./turns.js";
 import {
     formatAgo,
@@ -2455,13 +2455,16 @@ function cutText(text, max) {
         : characters.join("");
 }
 
+/** The module whose chips are a session's tags, which Appearance's Session details hides; other chips always show. */
+const TAGS_MODULE = "session-tags";
+
 /** Chips stay valid until the server replaces the session or a module changes its `sessionChips`. */
 const cachedChips = new WeakMap();
 let chipsRev = 0;
 
 /**
  * The chips that extensions put on a session's row: `{ key, label, title, run, more }`, `run` only for one that does
- * something, `more` only for the "+N" that counts the chips past the limit.
+ * something, `more` only for the "+N" that counts the chips past the limit, `tag` the whole words of a tag (or tags).
  */
 export function sessionChips(session) {
     const revision = chipsRev;
@@ -2484,6 +2487,7 @@ export function sessionChips(session) {
         const shown = valid.slice(0, CHIPS_MAX).map((chip, index) => ({
             key: `${record.module}:${spec.id}:${index}`,
             label: cutText(chip.label, CHIP_TEXT),
+            tag: record.module === TAGS_MODULE ? chip.label.trim() : undefined,
             title: typeof chip.title === "string" ? chip.title : chip.label,
             run:
                 typeof chip.run === "function"
@@ -2494,11 +2498,13 @@ export function sessionChips(session) {
         // Chips past the limit are counted, so the row never looks complete when it is not.
         if (valid.length > CHIPS_MAX) {
             const hidden = valid.slice(CHIPS_MAX);
+            const names = hidden.map((chip) => chip.label.trim()).join(", ");
 
             shown.push({
                 key: `${record.module}:${spec.id}:more`,
                 label: `+${hidden.length}`,
-                title: hidden.map((chip) => chip.label.trim()).join(", "),
+                title: names,
+                tag: record.module === TAGS_MODULE ? names : undefined,
                 run: undefined,
                 more: true,
             });
@@ -2684,7 +2690,7 @@ function revisionOf(spec) {
 
 /**
  * The status line's items that extensions added. One that opens or runs something is a button. A narrow line shows
- * each one's `short` form, after it gives up "1 here" and before the guard's word (`SHORTER`, status-line.js).
+ * each one's `short` form, after the cache goes and before the guard's word (`SHORTER`, status-line.js).
  */
 function statusItems() {
     return added("status").map(({ record, spec }) => ({
@@ -2723,15 +2729,65 @@ function statusNode(record, spec) {
     <//>`;
 }
 
+/** Buttons of the app's own modules that are in the menu until a person puts them in the top bar. */
+const IN_MENU = new Set(["ext:design:design", "ext:session-tags:edit"]);
+const inMenu = (id) => (IN_MENU.has(id) ? { optional: true, note: "In the menu" } : {});
+
+/**
+ * The menu's rows for extensions' top bar buttons that are not in the bar: those that wait there for a person
+ * (`IN_MENU`), and those without room (`barLeft`, from `top-bar-fit.js`), but not one whose module has a row that does the same.
+ */
+export function topbarMenuItems() {
+    const left = new Set(store.state.barLeft);
+    const rows = added("menu").filter(({ spec }) => spec.group === "session");
+    // What it does, as `activate` reads it: a page, a sheet, a panel, or a function.
+    const does = (spec) => spec.page ?? spec.sheet ?? spec.panel ?? spec.run;
+    const kind = (spec) => ["page", "sheet", "panel", "run"].find((each) => spec[each]);
+    const same = (a, b) => kind(a) === kind(b) && does(a) === does(b);
+
+    for (const { item, hidden } of arranged("topbar")) {
+        if (item.optional && hidden) {
+            left.add(item.id);
+        }
+    }
+
+    return [...added("panel"), ...added("topbar")]
+        .map(({ record, spec }) => ({
+            record,
+            spec,
+            id: itemId(record, spec),
+            action: spec.component === undefined ? spec : { panel: spec.id },
+        }))
+        .filter(
+            ({ record, id, action }) =>
+                left.has(id) &&
+                !rows.some((row) => row.record === record && same(row.spec, action)),
+        )
+        .map(({ record, spec, id, action }) => ({
+            key: `topbar:${id}`,
+            label: spec.title,
+            hint: String(badgeFor(spec)),
+            iconPath: pathOf(spec),
+            run: () => {
+                if (action.sheet === undefined) {
+                    closeSheet();
+                }
+
+                activate(record, action);
+            },
+        }));
+}
+
 /**
  * The top bar's items that extensions added: a button for each panel, which toggles it, and each `pocket.topbar`
- * action. On a phone, and in a narrow pane, they go, as the Files button does: the places open the panels there.
+ * action. On a phone, and without room in the pane, they go: the menu has them.
  */
 function topbarItems() {
     const panels = added("panel").map(({ record, spec }) => ({
         id: itemId(record, spec),
         label: spec.title,
         module: record.title,
+        ...inMenu(itemId(record, spec)),
         render: () => topbarButton(record, spec, { panel: spec.id }),
     }));
     const actions = added("topbar").map(({ record, spec }) => ({
@@ -2740,6 +2796,7 @@ function topbarItems() {
         module: record.title,
         before: spec.before,
         after: spec.after,
+        ...inMenu(itemId(record, spec)),
         render: () => topbarButton(record, spec, spec),
     }));
 
@@ -2752,8 +2809,9 @@ function topbarButton(record, spec, action) {
     const badge = badgeFor(spec);
 
     return html`<button
-        class=${`icon-button badge-host top-toggle quiet-phone ext-top-button ${on ? "on" : ""}`}
+        class=${`icon-button badge-host top-toggle ext-top-button ${on ? "on" : ""}`}
         data-module=${record.module}
+        data-item=${itemId(record, spec)}
         aria-label=${badge === "" ? spec.title : `${spec.title}, ${badge}`}
         aria-pressed=${toggles ? on : undefined}
         title=${spec.title}
