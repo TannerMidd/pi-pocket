@@ -6,7 +6,7 @@ import { openSheet } from "./panel-state.js";
 import { personStorage } from "./person-storage.js";
 import { nameOf } from "./sheets/paths.js";
 import { inWorkspace, openId, uid, store } from "./store-state.js";
-import { api, scoped } from "./store.js";
+import { api, navigate, scoped } from "./store.js";
 import { prefs } from "./theme.js";
 import { html, Icon } from "./ui.js";
 import { colorsFor, letterOf, sourceOf, workspacesOf } from "./workspaces-model.js";

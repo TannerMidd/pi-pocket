@@ -343,12 +343,13 @@ export function WorkspaceSheet({ id, draft }) {
         setRemove(on && own.includes(folder) ? [...remove, folder] : rest(remove));
     };
 
-    const addFolder = () =>
-        openSheet({
-            type: "cwd",
-            mode: "pick",
-            workspace: { id, draft: { opened, made, typed, add, remove, moved } },
-        });
+    const addFolder = () => {
+        const workspace = { id, draft: { opened, made, typed, add, remove, moved } };
+
+        // Back from the picker shows this sheet as it was opened last: open it with what the person did.
+        openSheet({ type: "workspace", ...workspace });
+        openSheet({ type: "cwd", mode: "pick", workspace });
+    };
 
     const save = async (event) => {
         event.preventDefault();

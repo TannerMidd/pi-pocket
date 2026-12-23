@@ -211,6 +211,21 @@ test("a person groups sessions by workspace, makes one, finds what needs them, a
     `);
     await shows(`document.querySelector(".workspace-elsewhere")`, "the line");
     assert.deepEqual(await texts(".workspace-elsewhere"), ["1 session needs you in Store"]);
+    // A real tap, on whatever is there.
+    await page.click({ selector: ".workspace-elsewhere" });
+    await shows(`location.pathname === "/s/1003"`, "the session that needs the person");
+    await shows(
+        `document.querySelector(".workspace-title-name")?.textContent === "Store"`,
+        "its workspace",
+    );
+    await shows(`!document.querySelector(".workspace-elsewhere")`, "no line there");
+    await run(`(await import("/store.js")).navigate(null)`);
+    await click(".workspace-title");
+    await click(".workspace-item", "docs");
+    await shows(
+        `document.querySelector(".workspace-title-name")?.textContent === "docs"`,
+        "docs again",
+    );
 
     // New says where it starts, and still leads to every folder and worktree.
     await click(".sidebar .new-button");
@@ -415,28 +430,33 @@ test("two devices, Undo, the folder picker, Home, and New in a filtered list kee
     await title("Shop");
     assert.deepEqual(await folders(), { Other: [api], Shop: [shop] });
 
-    // Escape and Cancel in the folder picker go back, with the name and the folders as they were.
-    await run(`(await import("/store.js")).openSheet({ type: "workspace" })`);
-    await shows(`document.querySelector(".workspace-folder")`, "the folders");
-    await type("Later");
-    await click(".workspace-folder input", "");
-
-    for (const back of ["Escape", "Cancel"]) {
+    // Each way out of the folder picker goes back, with the name and the folders as they were.
+    for (const back of ["Escape", "Cancel", "Close", "Back", "the browser's Back"]) {
+        await run(`(await import("/store.js")).openSheet({ type: "workspace" })`);
+        await shows(`document.querySelector(".workspace-folder")`, "the folders");
+        await type("Later");
+        await click(".workspace-folder input", "");
         await click(".workspace-add");
         await shows(`document.querySelector(".folder-sheet .fp-buttons")`, "the picker");
+        // History follows a moment later: a step for each sheet.
+        await shows(`history.state?.pocket?.layers === 2`, "the picker's step back");
 
         if (back === "Escape") {
             await page.press("Escape");
-        } else {
+        } else if (back === "Cancel") {
             await click(".fp-buttons button", "Cancel");
+        } else if (back === "the browser's Back") {
+            await page.go(-1);
+        } else {
+            await click(`.folder-sheet button[aria-label="${back}"]`);
         }
 
         await shows(`document.querySelector(".workspace-sheet")`, `the sheet after ${back}`);
         assert.equal(await read(`document.querySelector(".workspace-field input").value`), "Later");
         assert.equal(await read(`${checked}.length`), 1);
+        await run(`(await import("/store.js")).closeSheet()`);
+        await shows(`!history.state?.pocket?.layers`, "no sheet");
     }
-
-    await run(`(await import("/store.js")).closeSheet()`);
 
     // New in a list filtered by a tag: the session gets the tag, so the list shows it.
     await app.setExtensionEnabled(me, "session-tags.ts", true);
