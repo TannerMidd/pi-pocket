@@ -525,9 +525,9 @@ purify.addHook("beforeSanitizeAttributes", (node) => {
     if (node.nodeName === "IMG") {
         rewrite(node, "src", (src) => imageSource(src, rendering));
     } else if (node.nodeName === "A") {
-        // `app.ts:42` looks like a URL scheme to the sanitizer; `./app.ts:42` is the same local file.
+        // `app.ts:42` looks like a URL scheme to the sanitizer; `linkedPath` takes the `././` off again.
         rewrite(node, "href", (href) =>
-            /^[a-z][a-z0-9+.-]*:/i.test(href) && linkedPath(href) !== null ? `./${href}` : href,
+            /^[a-z][a-z0-9+.-]*:/i.test(href) && linkedPath(href) !== null ? `././${href}` : href,
         );
     }
 });
@@ -764,6 +764,13 @@ const FILE_TYPES = new Set(
     ),
 );
 
+/** Commands that people write with a path after them: quoted text that starts with one is no path. */
+const COMMANDS = new Set(
+    "apt awk bash brew bun cargo cat cd chmod chown code cp curl deno diff docker echo env eslint find gh git go grep head java jq kubectl less ln ls make mkdir mv node npm npx open perl php pip pip3 pnpm prettier pytest python python3 rg rm rsync ruby rustc scp sed sh source ssh sudo tail tar touch tsc tsx unzip uv vim wget yarn zip zsh".split(
+        " ",
+    ),
+);
+
 /**
  * Whether inline code names a file: `src/app.ts`, `./run.sh`, `~/notes.md`, `app.ts:42`, `package.json`. A path with
  * folders needs an extension of some kind; a bare name needs a common one. A folder can end in `/`
@@ -771,9 +778,10 @@ const FILE_TYPES = new Set(
  * folders people make do; then the path needs a `/`, so that a phrase in code (`npm run build`) or a slash command
  * with words after it (`/compact keep the plan`) stays code. In inline code (not `linked`), a command with a path
  * after it (`git diff src/app.ts`, `/model openai/gpt-5`) stays code too: no word is a flag, and the first name holds
- * no space unless the path starts with `~/`, `./`, or `../`. A spaced path at the top (`/`) needs two names.
+ * no space unless the path starts with `~/`, `./`, or `../`. A spaced path at the top (`/`) needs two names. In quotes
+ * (`quoted`) the first name can hold a space when no command starts it and a file's extension ends the path.
  */
-function looksLikePath(text, linked = false) {
+function looksLikePath(text, { linked = false, quoted = false } = {}) {
     if (text.length > 300) {
         return false;
     }
@@ -788,7 +796,7 @@ function looksLikePath(text, linked = false) {
         // A path ends with its file's extension or a folder's `/`, and a name with an extension ends its path: so
         // `./run.sh prod`, `/usr/bin/env node`, `src/a.ts and src/b.ts`, and `/etc/hosts (read-only)` stay code.
         if (
-            first.includes(" ") ||
+            (first.includes(" ") && !(quoted && isQuotedPath(text))) ||
             /(?:^| )--?\w/.test(text) ||
             /\.[A-Za-z][A-Za-z0-9]*[,;]? /.test(text) ||
             !/(?:\/|\.[A-Za-z0-9]{1,10})$/.test(text)
@@ -832,6 +840,12 @@ function looksLikePath(text, linked = false) {
     );
 }
 
+/** Whether quoted text with a space in its first name is one path: `my docs/plan.md`, not `git diff src/app.ts`. */
+const isQuotedPath = (text) =>
+    !text.startsWith("/") &&
+    !COMMANDS.has(text.slice(0, text.indexOf(" "))) &&
+    /\.[A-Za-z0-9]{1,10}$/.test(text);
+
 /**
  * The path that inline code names, or null: the code without quotes around it, punctuation at its end, or a fragment
  * (`"src/app.ts"`, `src/app.ts.`, `docs/api.md#errors`), when that is a path, else the code itself.
@@ -847,7 +861,7 @@ function barePath(text) {
         "",
     );
 
-    if (looksLikePath(bare)) {
+    if (looksLikePath(bare, { quoted: quoted !== undefined })) {
         return bare;
     }
 
@@ -880,9 +894,9 @@ function linkedPath(href) {
         const [file, fragment = ""] = href.split(/#(.*)/s);
         const line = FRAGMENT_LINE.exec(fragment)?.[1];
 
-        // `./C:\a.ts` is what the sanitizer got for `C:\a.ts`.
+        // `././` is from the sanitizer's hook: a `./` that someone wrote says where the path starts.
         path =
-            decodeURIComponent(file).replace(/^\.\/(?=[A-Za-z]:[\\/])/, "") +
+            decodeURIComponent(file.replace(/^\.\/\.\//, "")) +
             (line === undefined ? "" : `:${line}`);
     } catch {
         return null;
@@ -897,7 +911,7 @@ function linkedPath(href) {
         return null;
     }
 
-    return looksLikePath(path, true) ? path : null;
+    return looksLikePath(path, { linked: true }) ? path : null;
 }
 
 /** The folder of the Markdown file being rendered (`Markdown`'s `base`): its relative links name its neighbors. */

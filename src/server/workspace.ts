@@ -491,8 +491,8 @@ export class Workspace {
     }
 
     /**
-     * What a path in a message means, for the viewer: the first of `directPlaces` that is there, else the only one of
-     * `usedPlaces`, else the only file in the project that ends with the whole path. With several, or only a part of
+     * What a path in a message means, for the viewer: the first of `directPlaces` that is there, else the only one
+     * among `usedPlaces` and the files in the project that end with the whole path. With several, or only a part of
      * the path the same, it says which, and with none the nearest folder. A file is opened by `viewFile`, so its own
      * checks hold for the path it comes to. `target`: where a link led, for the owner.
      */
@@ -561,6 +561,17 @@ export class Workspace {
             throw new HttpError(400, "That path is too long to look for.");
         }
 
+        // By the real path: one file can be named through a link and without it.
+        const there = new Map<string, string>();
+
+        const look = async (place: string) => {
+            if ((await at(place)) !== undefined) {
+                const real = await realpath(place).catch(() => place);
+
+                there.set(real, there.get(real) ?? place);
+            }
+        };
+
         // Only now what the session used. Anyone but the owner gets what follows from the calls they see.
         if (!isAnchored(path)) {
             const used = await this.#toolPlaces(id);
@@ -569,30 +580,9 @@ export class Workspace {
                 policy === undefined ? used.all : used.shared,
                 this.#familyFolders(id, user),
             );
-            // By the real path: one file can be named through a link and without it.
-            const there = new Map<string, string>();
 
             for (const place of places) {
-                if ((await at(place)) !== undefined) {
-                    const real = await realpath(place).catch(() => place);
-
-                    there.set(real, there.get(real) ?? place);
-                }
-            }
-
-            const found = [...there.values()];
-
-            if (found.length === 1) {
-                return found[0]!;
-            }
-
-            if (found.length > 1) {
-                return {
-                    kind: "matches",
-                    whole: true,
-                    matches: found.slice(0, MATCHES_SHOWN).map(shown),
-                    more: Math.max(0, found.length - MATCHES_SHOWN),
-                };
+                await look(place);
             }
         }
 
@@ -606,32 +596,30 @@ export class Workspace {
             [id, user.id, user.role, user.sessions === undefined, top].join("\0"),
         );
         const { whole, paths } = sameEnding(listing.files, path);
-        const there: string[] = [];
+        // Files with only a part of the path the same are for when there is no better one.
+        const names = whole || there.size === 0 ? paths : [];
+        // `/a.ts`, `./a.ts`, and `../a.ts` name one place: another file is only ever offered for them.
+        const certain = (whole || there.size > 0) && !isAnchored(path);
 
         // Git still lists a tracked file that was deleted, and a list can be a moment old.
-        for (const each of paths.slice(0, MATCHES_CHECKED)) {
-            const place = join(top, each);
-
-            if ((await at(place)) !== undefined) {
-                there.push(place);
-            }
+        for (const each of names.slice(0, MATCHES_CHECKED)) {
+            await look(join(top, each));
         }
 
-        const more = Math.max(0, paths.length - MATCHES_CHECKED);
-        // `/a.ts`, `./a.ts`, and `../a.ts` name one place: another file is only ever offered for them.
-        const certain = whole && !isAnchored(path);
+        const found = [...there.values()];
+        const unchecked = Math.max(0, names.length - MATCHES_CHECKED);
 
         // The only one in a list that was cut short may have others beyond it.
-        if (certain && there.length === 1 && more === 0 && !listing.truncated) {
-            return there[0]!;
+        if (certain && found.length === 1 && unchecked === 0 && !listing.truncated) {
+            return found[0]!;
         }
 
-        if (there.length > 0) {
+        if (found.length > 0) {
             return {
                 kind: "matches",
                 whole: certain,
-                matches: there.slice(0, MATCHES_SHOWN).map(shown),
-                more: more + Math.max(0, there.length - MATCHES_SHOWN),
+                matches: found.slice(0, MATCHES_SHOWN).map(shown),
+                more: unchecked + Math.max(0, found.length - MATCHES_SHOWN),
             };
         }
 

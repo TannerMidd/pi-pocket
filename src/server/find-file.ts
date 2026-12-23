@@ -189,20 +189,17 @@ export const isAnchored = (written: string) =>
 
 /**
  * Where a written path may lead by itself, best first: the working folder, the same without a repeated folder name,
- * then the top of the repository in the same two ways.
+ * then the top of the repository in the same two ways. A path that says where it starts leads only there.
  */
 export function directPlaces(written: string, cwd: string): string[] {
     const forms = writtenForms(written);
     const places = forms.map((form) => resolve(cwd, expandHome(form)));
 
-    if (isWhole(written)) {
+    if (isAnchored(written)) {
         return [...new Set(places)];
     }
 
-    // `../a.ts` goes up from the working folder, not from the repository.
-    const root = forms.some((form) => form.split("/").includes("..")) ? cwd : repositoryRoot(cwd);
-
-    for (const folder of new Set([cwd, root ?? cwd])) {
+    for (const folder of new Set([cwd, repositoryRoot(cwd) ?? cwd])) {
         places.push(...forms.map((form) => resolve(folder, form)));
 
         for (const form of forms) {

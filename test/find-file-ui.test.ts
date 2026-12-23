@@ -187,10 +187,10 @@ test("quotes, punctuation, lines, and fragments still name the path", real, asyn
         const host = document.createElement("div");
         document.body.append(host);
         const code = ['"src/a.ts"', "src/a.ts.", "src/a.ts,", "src/a.ts:12", "src/a.ts:12:5", "src/a.ts#l12",
-            "docs/api.md#errors", '"docs/a b.md"', '"git diff src/a.ts"', "~/a.md.", "../a.ts", "a.ts", "..", "git diff src/a.ts",
+            "docs/api.md#errors", '"my docs/a b.md"', '"git diff src/a.ts"', '"my docs/a b"', '"see a.ts and b/c.ts"', "~/a.md.", "../a.ts", "a.ts", "..", "git diff src/a.ts",
             "store.state.", "owner/site.io#12", "localhost:3000"];
         const windows = ["C:\\\\work\\\\app\\\\a.ts", "C:\\\\work\\\\a.ts:12", "d:/work/Q2 review/", "C:\\\\"];
-        const links = ["src/a.ts#L12", "a.md#part", "a.md:42#part", "a%23b/c.md", "/a/page#part",
+        const links = ["src/a.ts#L12", "a.md#part", "a.md:42#part", "./a.md:42", "a%23b/c.md", "/a/page#part",
             "https://x.dev/a.md#L3", "#part"];
         const text = [...code.map((each) => "\`" + each + "\`"), ...links.map((each) => "[x](" + each + ")")].join("\\n\\n");
         render(h(Markdown, { text }), host);
@@ -205,7 +205,7 @@ test("quotes, punctuation, lines, and fragments still name the path", real, asyn
             JSON.stringify([...drives.querySelectorAll("code, a")].map((each) => each.dataset.path ?? null))]);
     `);
 
-    assert.deepEqual(marks.slice(0, 17), [
+    assert.deepEqual(marks.slice(0, 19), [
         "src/a.ts",
         "src/a.ts",
         "src/a.ts",
@@ -213,7 +213,9 @@ test("quotes, punctuation, lines, and fragments still name the path", real, asyn
         "src/a.ts:12:5",
         "src/a.ts#l12",
         "docs/api.md",
-        "docs/a b.md",
+        "my docs/a b.md",
+        null,
+        null,
         null,
         "~/a.md",
         "../a.ts",
@@ -224,24 +226,25 @@ test("quotes, punctuation, lines, and fragments still name the path", real, asyn
         null,
         null,
     ]);
-    assert.deepEqual(marks.slice(17, 24), [
+    assert.deepEqual(marks.slice(19, 27), [
         "src/a.ts:12",
         "a.md",
-        // The sanitizer would take `a.md:` for a scheme without the `./`.
+        // As written: the server tries more places for a path without `./`.
+        "a.md:42",
         "./a.md:42",
         null,
         null,
         null,
         null,
     ]);
-    assert.deepEqual(JSON.parse(marks[24]!), [
+    assert.deepEqual(JSON.parse(marks[27]!), [
         { path: "a.ts", line: 12 },
         { path: "a.ts", line: 12 },
         { path: "a.ts", line: 12 },
         { path: "a.ts", line: 12 },
         { path: "a.ts" },
     ]);
-    assert.deepEqual(JSON.parse(marks[25]!), [
+    assert.deepEqual(JSON.parse(marks[28]!), [
         "C:\\work\\app\\a.ts",
         "C:\\work\\a.ts:12",
         "d:/work/Q2 review/",

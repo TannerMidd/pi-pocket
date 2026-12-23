@@ -128,6 +128,13 @@ test("a session's places come from its tool calls: paths, cd, git -C, and codemo
         "/y/a.ts",
     ]);
     assert.deepEqual(directPlaces("/q/a.ts", "/w"), ["/q/a.ts"]);
+    // In a folder of a repository, `./` and `../` still mean that folder.
+    assert.deepEqual(directPlaces("./app/a.ts", join(repo, "packages/app")), [
+        join(repo, "packages/app/app/a.ts"),
+    ]);
+    assert.deepEqual(directPlaces("../a.ts", join(repo, "packages/app")), [
+        join(repo, "packages/a.ts"),
+    ]);
 
     for (const path of [
         "/a.ts",
@@ -158,7 +165,16 @@ test("a path opens the file it means, from the folder, its name, the repository,
     // The owner's case: the folder's own name repeated.
     assert.equal(await found(app, top, "hptnet/AGENTS.md"), agents);
     assert.equal(await found(app, top, "work/hptnet/AGENTS.md"), agents);
-    assert.equal(await found(app, top, "./hptnet/docs/"), join(repo, "docs"));
+    assert.equal(await found(app, top, "hptnet/docs/"), join(repo, "docs"));
+    // `./` says where it starts, so what the repeated name could mean is offered, not opened.
+    assert.deepEqual(await found(app, top, "./hptnet/AGENTS.md"), {
+        whole: false,
+        matches: ["AGENTS.md"],
+    });
+    assert.deepEqual(await found(app, inner, "./docs/guide.md"), {
+        whole: false,
+        matches: [join(repo, "docs/guide.md")],
+    });
     // From the top of the repository, in a session in a folder of it.
     assert.equal(
         await found(app, inner, "packages/app/src/main.ts"),
@@ -390,7 +406,7 @@ test("a corrected path wins over a file of that name elsewhere, and several of t
     const other = join(root, "other/hptnet");
     const link = join(root, "other/link");
 
-    files(other, ["AGENTS.md", "docs/guide.md", "only/one.md"]);
+    files(other, ["AGENTS.md", "docs/guide.md", "only/one.md", "src/main.ts"]);
     files(repo, ["pkg/a/README.md", "pkg/b/README.md"]);
     symlinkSync(other, link);
 
@@ -399,6 +415,7 @@ test("a corrected path wins over a file of that name elsewhere, and several of t
         join(link, "only/one.md"),
         "pkg/a/README.md",
         join(repo, "pkg/b/README.md"),
+        join(other, "src/main.ts"),
     ];
     const app = await openApp(calling(() => read.map((path) => fauxToolCall("read", { path }))));
 
@@ -415,6 +432,16 @@ test("a corrected path wins over a file of that name elsewhere, and several of t
     assert.equal(await found(app, inner, "hptnet/docs/guide.md"), join(repo, "docs/guide.md"));
     // The same file through a link is one file.
     assert.equal(await found(app, top, "only/one.md"), join(link, "only/one.md"));
+
+    // A file of a tool call and another in the project: a person chooses, unless Pi wrote the whole path.
+    const mixed = await app.workspace.findFile(top, owner(app), "src/main.ts");
+
+    assert.ok(mixed.kind === "matches");
+    assert.deepEqual(
+        mixed.matches.map((each) => each.path),
+        [join(other, "src/main.ts"), join(repo, "packages/app/src/main.ts")],
+    );
+    assert.equal(await found(app, top, join(other, "src/main.ts")), join(other, "src/main.ts"));
 
     for (const id of [top, inner]) {
         const several = await app.workspace.findFile(id, owner(app), "README.md");
