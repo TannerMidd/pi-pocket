@@ -23,6 +23,9 @@ const KEY = "linked-owner-command";
 const UNSAFE = new RegExp(`[${INVISIBLE_CLASS}\\p{Zl}\\p{Zp}]`, "u");
 const REFUSED =
     "No current owner approval for this command. Do not run it another way. Report this to the lead.";
+/** The same with Guard off, where no approval is missing. */
+const NOT_CURRENT =
+    "This command cannot run through this path now: it is not the one the lead sent, its one attempt or its 5 minutes are used, or the lead's or the worker's session changed (its folder, model, access or plan mode). Check team list, or send it again.";
 
 type Review = {
     lead: ConversationId;
@@ -45,6 +48,15 @@ export class LinkedApprovals {
 
     constructor(app: PocketApp) {
         this.#app = app;
+    }
+
+    /** Whether commands run with no review, as Lancet Guard is off: what a team's instructions say depends on it. */
+    get guardOff(): boolean {
+        return this.#app.guardOff();
+    }
+
+    #refused(): Error {
+        return new Error(this.guardOff ? NOT_CURRENT : REFUSED);
     }
 
     invalidate(id: ConversationId, by?: string): void {
@@ -77,7 +89,7 @@ export class LinkedApprovals {
         const user = app.steeringUser(lead, owner);
 
         if (user?.role !== "owner" || app.steeringUser(worker, owner) === undefined) {
-            throw new Error(REFUSED);
+            throw this.#refused();
         }
 
         for (const id of [lead, worker]) {
@@ -92,7 +104,7 @@ export class LinkedApprovals {
                 app.workspaceScheme(app.cwdOf(id)) !== undefined ||
                 app.sessionMeta(id)?.archived
             ) {
-                throw new Error(REFUSED);
+                throw this.#refused();
             }
 
             app.spend.check(user, id);
@@ -115,7 +127,7 @@ export class LinkedApprovals {
                         (call) => call.taskId === nested && call.parentTaskId === review.running,
                     ))
             ) {
-                throw new Error(REFUSED);
+                throw this.#refused();
             }
         } else if (live.run || (await tx.doc(InboxDoc, worker)).items.length) {
             throw new Error("Wait for the worker to be idle before requesting approval.");
@@ -146,7 +158,7 @@ export class LinkedApprovals {
                     app.now() < approvedAt ||
                     app.now() - approvedAt >= TTL))
         ) {
-            throw new Error(REFUSED);
+            throw this.#refused();
         }
     }
 
@@ -189,15 +201,20 @@ export class LinkedApprovals {
         const { worker, command, purpose } = input;
         const cwd = app.cwdOf(worker);
 
+        // With Guard off, the same sessions run any bash call unasked: a card here would guard nothing.
+        const unasked = app.guardOff();
+
+        if ([command, purpose].some((value) => !value.trim() || secretKinds(value).length)) {
+            throw new Error("Give a command and its purpose, with no secrets in them.");
+        }
+
+        // What the card must show whole.
         if (
-            [command, purpose, cwd].some(
-                (value) =>
-                    !value.trim() ||
-                    value.length > 1000 ||
-                    UNSAFE.test(value) ||
-                    secretKinds(value).length,
+            !unasked &&
+            ([command, purpose, cwd].some(
+                (value) => value.length > 1000 || UNSAFE.test(value) || secretKinds(value).length,
             ) ||
-            command.includes("<")
+                command.includes("<"))
         ) {
             throw new Error(
                 "Use one visible line each for the command and purpose (up to 1000 characters). No secrets or input redirection.",
@@ -208,7 +225,7 @@ export class LinkedApprovals {
             throw new Error("A command review is already open for this worker.");
         }
 
-        const review: Review = { ...input, cwd };
+        const review: Review = { ...input, cwd, ...(unasked ? { unasked } : {}) };
 
         this.#reviews.set(worker, review);
         let sent = false;
@@ -216,10 +233,7 @@ export class LinkedApprovals {
         try {
             await app.harness.commit((tx) => this.#check(tx, review, "ask"), context);
 
-            // With Guard off, the same sessions run any bash call unasked: a card here would guard nothing.
-            if (app.guardOff()) {
-                review.unasked = true;
-            } else if (!(await this.#allowed(review, api, context))) {
+            if (!unasked && !(await this.#allowed(review, api, context))) {
                 return false;
             }
 
@@ -276,21 +290,21 @@ export class LinkedApprovals {
         const review = this.#reviews.get(api.conversationId);
 
         if (!review || review.approvedAt === undefined || review.running !== undefined) {
-            throw new Error(REFUSED);
+            throw this.#refused();
         }
 
         // Only the live delivery can spend its attempt. Recheck the claim after the asynchronous check.
         await this.#app.harness.commit((tx) => this.#check(tx, review, "run"), context);
 
         if (this.#reviews.get(review.worker) !== review || review.running !== undefined) {
-            throw new Error(REFUSED);
+            throw this.#refused();
         }
 
         review.running = api.taskId;
 
         try {
             if (command !== review.command) {
-                throw new Error(REFUSED);
+                throw this.#refused();
             }
 
             return await api.executeTool("bash", { command }, context, { key: KEY });
@@ -313,13 +327,13 @@ export class LinkedApprovals {
                     review.command !== (args as { command?: unknown }).command ||
                     api.env?.cwd !== review.cwd
                 ) {
-                    throw new Error(REFUSED);
+                    throw this.#refused();
                 }
 
                 await api.commit((tx) => this.#check(tx, review, "run", api.taskId), context);
 
                 if (this.#reviews.get(review.worker) !== review) {
-                    throw new Error(REFUSED);
+                    throw this.#refused();
                 }
 
                 this.#reviews.delete(review.worker);

@@ -16,7 +16,7 @@ import {
 import { lstat } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { describe } from "./errors.ts";
-import { git } from "./git.ts";
+import { git, GitError } from "./git.ts";
 import { openNoFollow, openNoFollowSync } from "./no-follow.ts";
 import { workspaceScheme } from "./paths.ts";
 import { MAX_COPIED_BYTES, MAX_INCLUDE_BYTES } from "./worktrees.ts";
@@ -1013,7 +1013,17 @@ export async function resolveWorktreeProject(
                     reason: "The repository has no commits yet: commit once, then try again.",
                 };
             }
-        } catch {
+        } catch (error) {
+            // Git that did not get to answer (a busy disk) says nothing of the folder.
+            if (error instanceof GitError && error.exitCode === undefined) {
+                return {
+                    ok: false,
+                    status: "blocked",
+                    code: "git-error",
+                    reason: error.message,
+                };
+            }
+
             return {
                 ok: false,
                 status: "not-repo",
@@ -2397,7 +2407,7 @@ export function safeWorktreeReason(
         case "missing-folder":
             return "The selected folder does not exist or cannot be accessed.";
         case "git-error":
-            return "Could not verify the git repository for worktree placement.";
+            return "Could not verify the git repository for worktree placement. Git may be slow on a busy disk: try again.";
         case "invalid-data-dir":
             return isOwner
                 ? "Pi Pocket's data folder could not be verified."

@@ -13,13 +13,14 @@ import {
     readFileSync,
     realpathSync,
     renameSync,
+    rmdirSync,
     statSync,
 } from "node:fs";
-import { copyFile, lstat, mkdir, readFile, symlink } from "node:fs/promises";
+import { copyFile, lstat, mkdir, readFile, rm, symlink } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { inflateSync } from "node:zlib";
 import { describe, HttpError } from "./errors.ts";
-import { git as runGit, GitError } from "./git.ts";
+import { CHECKOUT_TIMEOUT_MS, git as runGit, GitError } from "./git.ts";
 import { workspaceScheme } from "./paths.ts";
 
 let git = runGit;
@@ -97,15 +98,45 @@ function drainGate(key: string, gate: RepoGate): void {
     }
 }
 
-async function withRepoRead<T>(key: string, fn: () => Promise<T>): Promise<T> {
+/** Wait for a turn at the gate. A stop leaves the queue, and those behind it go on. */
+function waitTurn(
+    key: string,
+    gate: RepoGate,
+    kind: "read" | "write",
+    signal?: AbortSignal,
+): Promise<void> {
+    return new Promise((resolveWait, reject) => {
+        const waiter = {
+            kind,
+            run: () => {
+                signal?.removeEventListener("abort", leave);
+                resolveWait();
+            },
+        };
+
+        const leave = () => {
+            gate.waiters.splice(gate.waiters.indexOf(waiter), 1);
+            reject(signal!.reason as Error);
+            drainGate(key, gate);
+        };
+
+        gate.waiters.push(waiter);
+        signal?.addEventListener("abort", leave, { once: true });
+    });
+}
+
+async function withRepoRead<T>(
+    key: string,
+    fn: () => Promise<T>,
+    signal?: AbortSignal,
+): Promise<T> {
+    signal?.throwIfAborted();
     const gate = gateOf(key);
 
     if (!gate.writer && gate.waiters.length === 0 && gate.readers < MAX_CONCURRENT_WORKTREE_ADDS) {
         gate.readers++;
     } else {
-        await new Promise<void>((resolveWait) => {
-            gate.waiters.push({ kind: "read", run: resolveWait });
-        });
+        await waitTurn(key, gate, "read", signal);
     }
 
     try {
@@ -116,15 +147,18 @@ async function withRepoRead<T>(key: string, fn: () => Promise<T>): Promise<T> {
     }
 }
 
-async function withRepoLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
+async function withRepoLock<T>(
+    key: string,
+    fn: () => Promise<T>,
+    signal?: AbortSignal,
+): Promise<T> {
+    signal?.throwIfAborted();
     const gate = gateOf(key);
 
     if (!gate.writer && gate.readers === 0 && gate.waiters.length === 0) {
         gate.writer = true;
     } else {
-        await new Promise<void>((resolveWait) => {
-            gate.waiters.push({ kind: "write", run: resolveWait });
-        });
+        await waitTurn(key, gate, "write", signal);
     }
 
     try {
@@ -145,24 +179,28 @@ type SourceSnapshot = {
 };
 
 /** Singleflight map coalescing strictly overlapping source-repo snapshots for the same `cwd` (deleted on settlement). */
-const sourceSnapshots = new Map<string, Promise<SourceSnapshot>>();
+const sourceSnapshots = new Map<
+    string,
+    { promise: Promise<SourceSnapshot>; waiting: number; stop: AbortController }
+>();
 
-async function readTrackedChanges(root: string): Promise<string> {
+/** Reads every file of the folder when git's index is stale: as slow as a checkout on a busy disk. */
+const SOURCE_READ = { timeoutMs: CHECKOUT_TIMEOUT_MS, purpose: "read the folder's changes" };
+
+async function readTrackedChanges(root: string, signal: AbortSignal): Promise<string> {
     // Only skip `stash create` when no-lock porcelain status positively confirms tracked files and submodules
     // are clean, avoiding a Git 2.56.1 false exit 1 on stale index stat entries with unchanged bytes.
-    const tracked = await git(root, [
-        "status",
-        "--porcelain=v1",
-        "-z",
-        "-uno",
-        "--ignore-submodules=none",
-    ]);
+    const tracked = await git(
+        root,
+        ["status", "--porcelain=v1", "-z", "-uno", "--ignore-submodules=none"],
+        { ...SOURCE_READ, signal },
+    );
 
     if (tracked === "") {
         return "";
     }
 
-    return (await git(root, ["stash", "create"])).trim();
+    return (await git(root, ["stash", "create"], { ...SOURCE_READ, signal })).trim();
 }
 
 async function readSourceSnapshot(
@@ -170,12 +208,16 @@ async function readSourceSnapshot(
     within: string,
     gitDir: string,
     head: string,
+    signal: AbortSignal,
 ): Promise<SourceSnapshot> {
     try {
         // Uncommitted changes to tracked files (as a commit object) and untracked file list, read once per concurrent wave.
         const [changes, untrackedRaw] = await Promise.all([
-            readTrackedChanges(root),
-            git(root, ["ls-files", "--others", "--exclude-standard", "-z"]),
+            readTrackedChanges(root, signal),
+            git(root, ["ls-files", "--others", "--exclude-standard", "-z"], {
+                ...SOURCE_READ,
+                signal,
+            }),
         ]);
 
         return {
@@ -191,56 +233,83 @@ async function readSourceSnapshot(
     }
 }
 
-function snapshotSource(cwd: string): Promise<SourceSnapshot> {
-    const existing = sourceSnapshots.get(cwd);
+async function takeSnapshot(cwd: string, signal: AbortSignal): Promise<SourceSnapshot> {
+    const read = ({ root, within, gitDir, head }: Awaited<ReturnType<typeof inspectRepo>>) =>
+        readSourceSnapshot(root, within, gitDir, head, signal);
+    const preKey = findGitCommonDirSync(cwd);
 
-    if (existing !== undefined) {
-        return existing;
+    if (preKey === undefined) {
+        const inspected = await inspectRepo(cwd);
+
+        return withRepoRead(inspected.gitDir, () => read(inspected), signal);
     }
 
-    const promise = (async () => {
-        const preKey = findGitCommonDirSync(cwd);
+    const result = await withRepoRead(
+        preKey,
+        async () => {
+            const inspected = await inspectRepo(cwd);
 
-        if (preKey !== undefined) {
-            const result = await withRepoRead(preKey, async () => {
-                const inspected = await inspectRepo(cwd);
+            return inspected.gitDir === preKey
+                ? { snapshot: await read(inspected) }
+                : { inspected };
+        },
+        signal,
+    );
 
-                if (inspected.gitDir === preKey) {
-                    return {
-                        done: true as const,
-                        snapshot: await readSourceSnapshot(
-                            inspected.root,
-                            inspected.within,
-                            inspected.gitDir,
-                            inspected.head,
-                        ),
-                    };
-                }
+    return result.snapshot !== undefined
+        ? result.snapshot
+        : withRepoRead(result.inspected.gitDir, () => read(result.inspected), signal);
+}
 
-                return { done: false as const, inspected };
-            });
+/** Its git stops only when everyone who waits for it stopped. */
+async function snapshotSource(cwd: string, signal?: AbortSignal): Promise<SourceSnapshot> {
+    signal?.throwIfAborted();
+    let shared = sourceSnapshots.get(cwd);
 
-            if (result.done) {
-                return result.snapshot;
+    if (shared === undefined) {
+        const stop = new AbortController();
+        const made = { promise: takeSnapshot(cwd, stop.signal), waiting: 0, stop };
+
+        shared = made;
+        sourceSnapshots.set(cwd, made);
+
+        const gone = () => {
+            if (sourceSnapshots.get(cwd) === made) {
+                sourceSnapshots.delete(cwd);
             }
+        };
 
-            const { root, within, gitDir, head } = result.inspected;
+        made.promise.then(gone, gone);
+    }
 
-            return await withRepoRead(gitDir, () => readSourceSnapshot(root, within, gitDir, head));
-        }
+    const { promise, stop } = shared;
 
-        const { root, within, gitDir, head } = await inspectRepo(cwd);
+    shared.waiting++;
 
-        return await withRepoRead(gitDir, () => readSourceSnapshot(root, within, gitDir, head));
-    })().finally(() => {
-        if (sourceSnapshots.get(cwd) === promise) {
+    if (signal === undefined) {
+        return promise;
+    }
+
+    const { promise: stopped, reject } = Promise.withResolvers<never>();
+
+    const leave = () => {
+        shared.waiting--;
+
+        if (shared.waiting === 0) {
             sourceSnapshots.delete(cwd);
+            stop.abort();
         }
-    });
 
-    sourceSnapshots.set(cwd, promise);
+        reject(signal.reason as Error);
+    };
 
-    return promise;
+    signal.addEventListener("abort", leave, { once: true });
+
+    try {
+        return await Promise.race([promise, stopped]);
+    } finally {
+        signal.removeEventListener("abort", leave);
+    }
 }
 
 const LOCK_RACE = /\b(?:index|packed-refs|config)\.lock\b|Unable to create .*\.lock/i;
@@ -782,7 +851,8 @@ async function copyNewFiles(
 
 /**
  * Make a worktree for a session that works in `cwd`, under `folder`, named after `label`. Returns it, the folder
- * inside it that matches `cwd`, and the new files too big to copy.
+ * inside it that matches `cwd`, and the new files too big to copy. `signal` stops it, waits for the repository's gate
+ * and git included, and what it made goes, as after a failure.
  */
 export async function createWorktree(
     cwd: string,
@@ -805,19 +875,25 @@ export async function createWorktree(
         }):
             | Promise<{ folder: string; release?: () => void }>
             | { folder: string; release?: () => void };
-        /** Before git makes it: a record that a crash in between leaves for the next start. */
+        /**
+         * Before each try, when neither its folder nor its branch exists: a record that a crash in between leaves for
+         * the next start.
+         */
         adding?(tree: Worktree): void;
+        /** That try failed, and nothing it made is left to clean up: its record goes. */
+        undone?(tree: Worktree): void;
         created(tree: Worktree): void;
         check(tree: Worktree): void;
         /** Why a failed setup could not be undone. */
         log?(line: string): void;
     },
+    signal?: AbortSignal,
 ): Promise<{ worktree: Worktree; cwd: string; skipped: string[] }> {
     if (workspaceScheme(cwd) !== undefined) {
         throw new HttpError(400, "Remote workspaces do not support worktrees.");
     }
 
-    const { root, within, gitDir, head, changes, untracked } = await snapshotSource(cwd);
+    const { root, within, gitDir, head, changes, untracked } = await snapshotSource(cwd, signal);
     const slug =
         label
             .toLowerCase()
@@ -839,7 +915,7 @@ export async function createWorktree(
     // `branch -D` (which rewrite `.git/config`) cannot interleave with them. A lock race (another program's git)
     // gets one retry.
     let prepared = false;
-    let addAttempted = false;
+    let attempt: AddAttempt | undefined;
     let added = false;
     let releaseReservation: (() => void) | undefined;
 
@@ -883,22 +959,54 @@ export async function createWorktree(
                 if (guard.prepareAdd === undefined) {
                     guard.root?.();
                 }
-
-                guard.adding?.(worktree);
             }
 
             prepared = true;
         }
 
-        addAttempted = true;
-        await git(root, ["worktree", "add", "-b", worktree.branch, worktree.path, head]);
+        // Before the record: what it names did not exist, so what the next start finds of it is this call's.
+        if (folderId(worktree.path) !== undefined) {
+            throw new HttpError(409, `${worktree.path} is there already. Try again.`);
+        }
+
+        if ((await branchTipIn(root, worktree.branch)) !== undefined) {
+            throw new HttpError(409, `The branch ${worktree.branch} is there already. Try again.`);
+        }
+
+        signal?.throwIfAborted();
+        guard?.adding?.(worktree);
+        attempt = { branch: false };
+        // Git takes an empty folder. Made here, it is this call's for certain: mkdir fails on one that is there.
+        mkdirSync(worktree.path);
+        attempt.folder = folderId(worktree.path);
+
+        // The branch on its own, as git refuses one that is there: only one it made here is this call's.
+        await git(root, ["branch", "--no-track", worktree.branch, head]);
+        attempt.branch = true;
+        await git(root, ["worktree", "add", worktree.path, worktree.branch], {
+            timeoutMs: CHECKOUT_TIMEOUT_MS,
+            purpose: "make the worktree",
+            signal,
+        });
         added = true;
         guard?.created(worktree);
     };
 
+    /** Under the lock. Names what stays, as it may not be this call's. */
+    const undo = async (): Promise<string[]> => {
+        const left = attempt === undefined ? [] : await undoAdd(root, worktree, head, attempt);
+
+        if (attempt !== undefined) {
+            attempt = undefined;
+            guard?.undone?.(worktree);
+        }
+
+        return left;
+    };
+
     try {
         try {
-            await withRepoLock(gitDir, add);
+            await withRepoLock(gitDir, add, signal);
         } catch (error) {
             if (added || !(error instanceof GitError) || !LOCK_RACE.test(describe(error))) {
                 throw error;
@@ -907,28 +1015,55 @@ export async function createWorktree(
             // Release the first attempt's reservation before waiting on the retry lock so retries
             // never double-reserve and always recheck live policy, destination, and free space.
             releaseNow();
-            await withRepoLock(gitDir, async () => {
-                await dropNewBranch(root, worktree.branch, head);
-                await add();
-            });
+            await withRepoLock(
+                gitDir,
+                async () => {
+                    const left = await undo();
+
+                    if (left.length > 0) {
+                        throw new HttpError(409, stays(error, left));
+                    }
+
+                    await add();
+                },
+                signal,
+            );
         }
 
         if (changes !== "") {
-            await withRepoRead(gitDir, () => git(worktree.path, ["stash", "apply", changes]));
+            await withRepoRead(
+                gitDir,
+                () =>
+                    git(worktree.path, ["stash", "apply", changes], {
+                        timeoutMs: CHECKOUT_TIMEOUT_MS,
+                        purpose: "copy the changes to the worktree",
+                        signal,
+                    }),
+                signal,
+            );
         }
 
         const skipped = await copyNewFiles(root, worktree.path, untracked);
 
         await applyWorktreeInclude(root, worktree.path);
+        signal?.throwIfAborted();
 
         return { worktree, cwd: resolve(worktree.path, within), skipped };
     } catch (error) {
         if (!added) {
-            // Git can make the branch and then fail: that branch, still where it started, goes too.
-            if (addAttempted) {
-                await withRepoLock(gitDir, () => dropNewBranch(root, worktree.branch, head)).catch(
-                    () => undefined,
-                );
+            // With nothing made there is nothing to wait for: a stop while another holds the lock ends at once.
+            if (attempt === undefined) {
+                throw error;
+            }
+
+            const left = await withRepoLock(gitDir, undo).catch((cleanup: unknown): string[] => {
+                guard?.log?.(`worktree ${worktree.path} left behind: ${describe(cleanup)}`);
+
+                return [];
+            });
+
+            if (left.length > 0) {
+                throw new HttpError(500, stays(error, left));
             }
 
             throw error;
@@ -1030,7 +1165,11 @@ async function removeWorktreeLocked(
     force: boolean,
 ): Promise<void> {
     try {
-        await git(root, ["worktree", "remove", ...(force ? ["--force"] : []), worktree.path]);
+        // No signal: stopped halfway, it would leave a session a folder with some of its files.
+        await git(root, ["worktree", "remove", ...(force ? ["--force"] : []), worktree.path], {
+            timeoutMs: CHECKOUT_TIMEOUT_MS,
+            purpose: "remove the worktree",
+        });
     } catch (error) {
         const message = describe(error);
 
@@ -1344,17 +1483,73 @@ export async function discardWorktree(worktree: Worktree, check?: () => void): P
     }
 }
 
-/** Delete `branch` only when it exists and is still at `at`: a branch Pocket just made, with no work on it. */
-async function dropNewBranch(root: string, branch: string, at: string): Promise<boolean> {
-    const tip = await branchTipIn(root, branch);
+/** What one try of `worktree add` made: the folder, by its identity on disk, and whether git made the branch. */
+type AddAttempt = { folder?: string; branch: boolean };
 
-    if (tip === undefined || tip !== at) {
-        return false;
+/** Tells a folder from another put at the same path. */
+function folderId(path: string): string | undefined {
+    const stats = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+
+    return stats === undefined ? undefined : `${String(stats.dev)}:${String(stats.ino)}`;
+}
+
+const stays = (error: unknown, left: string[]) =>
+    `${describe(error)} Left in place, as it may be someone else's: ${left.join(", ")}.`;
+
+/**
+ * Undo a `worktree add` that failed, under the repository's lock: git cleans up after itself, but not always. Stopped
+ * at its limit, it leaves a child that writes files for a moment more, and its own removal of the folder can miss one.
+ * Only what `made` says this try made goes; the rest is returned.
+ */
+async function undoAdd(
+    root: string,
+    worktree: Worktree,
+    head: string,
+    made: AddAttempt,
+): Promise<string[]> {
+    const { path, branch } = worktree;
+    const left: string[] = [];
+
+    const ours = () => {
+        const now = folderId(path);
+
+        return now === undefined || now === made.folder;
+    };
+
+    if (made.branch && ours()) {
+        // Also without the folder: its entry in `.git/worktrees` alone would hold the branch.
+        await git(root, ["worktree", "remove", "--force", "--force", path]).catch(() => {});
     }
 
-    await git(root, ["branch", "-D", branch]);
+    if (!ours()) {
+        left.push(path);
+    } else if (made.branch) {
+        await rm(path, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    } else if (!removeEmpty(path)) {
+        // Git wrote nothing there: someone else did.
+        left.push(path);
+    }
 
-    return true;
+    const tip = await branchTipIn(root, branch);
+
+    if (made.branch && tip === head) {
+        await git(root, ["branch", "-D", branch]);
+    } else if (tip !== undefined) {
+        left.push(`branch ${branch}`);
+    }
+
+    return left;
+}
+
+/** Remove a folder only when nothing is in it. True when it is gone. */
+function removeEmpty(path: string): boolean {
+    try {
+        rmdirSync(path);
+    } catch {
+        // Not empty, or not there.
+    }
+
+    return folderId(path) === undefined;
 }
 
 async function branchTipIn(root: string, branch: string): Promise<string | undefined> {
@@ -1405,7 +1600,10 @@ export async function discardHalfMade(
             return `its branch ${worktree.branch} has commits`;
         }
 
-        if (existsSync(worktree.path)) {
+        let onBranch = false;
+
+        // A stop between the folder and git leaves it empty.
+        if (existsSync(worktree.path) && !removeEmpty(worktree.path)) {
             // Its own HEAD too: a commit made there on a detached HEAD is on no branch, and would be lost with it.
             const [ref, head] = await Promise.all([
                 git(worktree.path, ["symbolic-ref", "-q", "HEAD"], { allowExit: [1] }).catch(
@@ -1428,6 +1626,12 @@ export async function discardHalfMade(
 
             check();
             await removeWorktreeLocked(root, worktree, false);
+            onBranch = true;
+        }
+
+        if (tip !== undefined && !onBranch) {
+            // Only a worktree on it shows that this creation made the branch.
+            return `its branch ${worktree.branch} has no worktree, and may be someone else's`;
         }
 
         if (tip !== undefined) {

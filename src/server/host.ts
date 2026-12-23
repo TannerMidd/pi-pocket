@@ -141,12 +141,14 @@ export interface LinkedActivity {
 export interface LinkedSessionsApi {
     /** Internal Agent Teams path; an ordinary send cannot assert an approval. */
     approveSend?: LinkedSessions["approveSend"];
-    ownerApprovals?: Pick<LinkedSessions["ownerApprovals"], "available" | "run">;
+    ownerApprovals?: Pick<LinkedSessions["ownerApprovals"], "available" | "run"> &
+        Partial<Pick<LinkedSessions["ownerApprovals"], "guardOff">>;
     /**
      * Start a session linked to `source`, in `cwd` or its folder, with a copy of its agent settings but not its history,
      * and send it `message` as its first message. `model` is `provider/modelId`; `thinking` any level; one the model lacks becomes its nearest lower one, else its lowest.
      * With `worktree` (since 0.33.0), it works in a git worktree of its own made from that folder, as a person's
-     * worktree session does, and the result names it.
+     * worktree session does, and the result names it. `signal` (since 0.37.0) stops the making of that worktree, and
+     * what was made of it goes.
      */
     start(
         source: ConversationId,
@@ -159,6 +161,7 @@ export interface LinkedSessionsApi {
             worktree?: boolean;
         },
         key: string,
+        signal?: AbortSignal,
     ): Promise<{
         session: ConversationId;
         address: string;

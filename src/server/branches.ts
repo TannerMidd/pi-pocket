@@ -6,7 +6,7 @@
 import { readFileSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { parseStatus } from "./changes.ts";
-import { git as runGit, GitError } from "./git.ts";
+import { CHECKOUT_TIMEOUT_MS, git as runGit, GitError } from "./git.ts";
 
 /** What a folder has checked out: a branch (one with no commits yet included), or a commit with no branch. */
 export type Head = { branch: string } | { detached: string };
@@ -223,7 +223,11 @@ export async function switchBranch(
               : ["switch", "--no-guess", target.name];
 
     try {
-        await git(cwd, args);
+        // Stopped halfway, it would leave files of both branches.
+        await runGit(cwd, args, {
+            timeoutMs: CHECKOUT_TIMEOUT_MS,
+            purpose: "switch the branch",
+        });
     } catch (error) {
         throw new GitError(
             error instanceof Error ? cleanMessage(error.message) : String(error),

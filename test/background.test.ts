@@ -569,7 +569,8 @@ test(
         const id = await session();
         const item = await app.background.start(id, {
             requestedBy: owner(app).id,
-            command: "seq 1 4000",
+            // A long command, as a script given inline is, is taken too.
+            command: `seq 1 4000 # ${"x".repeat(12_000)}`,
             notify: false,
         });
 
@@ -2397,7 +2398,7 @@ test("background_tasks section is gated on background tool availability and note
             }
         ).properties?.command?.description;
 
-        assert.match(commandDescription ?? "", /4,000 characters/);
+        assert.match(commandDescription ?? "", /16,000 characters/);
 
         const spawnAndObserve = async (name: string) => {
             await sayIn(gatingApp, parent, `spawn:${name}`);
