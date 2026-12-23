@@ -1601,9 +1601,7 @@ async function undoAdd(
         (error: unknown) => {
             // A checkout that did not complete took no commit. Any other failure of a folder with a `.git` says nothing
             // of what is in it.
-            const exit = error instanceof GitError ? error.exitCode : undefined;
-
-            if (folderId(join(path, ".git")) !== undefined && !unfinished(path, exit)) {
+            if (folderId(join(path, ".git")) !== undefined && !unfinished(worktree)) {
                 throw new HttpError(
                     409,
                     `They stay, as git cannot tell if there are commits: ${describe(error)}`,
@@ -1645,11 +1643,11 @@ async function undoAdd(
 }
 
 /**
- * Whether git did not finish the checkout in `path`, after it exited with `exit` for its HEAD. A stopped git deletes the
- * folder that `.git` names first, and can leave a `.git` that points to nothing. Exit 1 is "no such commit": git writes
- * the index when all files are there. Anything that cannot be read says nothing.
+ * Whether git did not finish the checkout of a worktree, or deleted its own records of it as it was stopped, which it
+ * does before it deletes the folder: the `.git` there names this worktree's place in the repository, which has neither a
+ * HEAD nor an index. Anything else, or anything that cannot be read, says nothing.
  */
-function unfinished(path: string, exit: number | undefined): boolean {
+function unfinished({ path, gitDir }: Worktree): boolean {
     const missing = (file: string): boolean => {
         try {
             lstatSync(file);
@@ -1661,10 +1659,21 @@ function unfinished(path: string, exit: number | undefined): boolean {
     };
 
     try {
-        const named = readFileSync(join(path, ".git"), "utf8").replace(/^gitdir:\s*/, "");
-        const admin = resolve(path, named.trim());
+        const named = /^gitdir: ([^\r\n]+)\r?\n?$/.exec(
+            readFileSync(join(path, ".git"), "utf8"),
+        )?.[1];
 
-        return missing(join(admin, "HEAD")) || (exit === 1 && missing(join(admin, "index")));
+        if (named === undefined || gitDir === undefined) {
+            return false;
+        }
+
+        const admin = resolve(path, named);
+
+        return (
+            real(admin) === join(real(gitDir), "worktrees", basename(path)) &&
+            missing(join(admin, "HEAD")) &&
+            missing(join(admin, "index"))
+        );
     } catch {
         return false;
     }

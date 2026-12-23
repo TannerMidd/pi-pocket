@@ -2343,31 +2343,57 @@ test("a stop keeps a new worktree where someone committed, or where a session wo
         assert.ok(unsure.message.includes(unsure.path) && unsure.message.includes(unsure.branch));
     }
 
-    // One that git did not finish goes: with no HEAD and no index yet, or with a `.git` that points to nothing, as a
-    // stopped git can leave it.
-    for (const leave of [
-        (admin: string) => {
-            rmSync(join(admin, "index"));
-            writeFileSync(join(admin, "HEAD"), "ref: refs/heads/none\n");
-        },
-        (admin: string) => rmSync(admin, { recursive: true }),
-    ]) {
+    // One that git did not finish, or whose records it deleted as it was stopped, goes. With any less than that, both
+    // stay.
+    const head = (admin: string) => join(admin, "HEAD");
+    const none = "ref: refs/heads/none\n";
+    const elsewhere = join(root, "no-such-repo", ".git", "worktrees");
+
+    for (const [what, goes, change] of [
+        ["no records", true, (admin) => rmSync(admin, { recursive: true })],
+        [
+            "neither HEAD nor index",
+            true,
+            (admin) => {
+                rmSync(head(admin));
+                rmSync(join(admin, "index"));
+            },
+        ],
+        ["no HEAD, but an index", false, (admin) => rmSync(head(admin))],
+        [
+            "a HEAD, but no index",
+            false,
+            (admin) => {
+                writeFileSync(head(admin), none);
+                rmSync(join(admin, "index"));
+            },
+        ],
+        ["a broken HEAD", false, (admin) => writeFileSync(head(admin), "broken\n")],
+        ["a malformed .git", false, (_admin, path) => writeFileSync(join(path, ".git"), "gone\n")],
+        [
+            "a .git that names another repository",
+            false,
+            (_admin, path) =>
+                writeFileSync(join(path, ".git"), `gitdir: ${join(elsewhere, basename(path))}\n`),
+        ],
+        [
+            "a .git that names another worktree",
+            false,
+            (admin, path) => writeFileSync(join(path, ".git"), `gitdir: ${admin}-other\n`),
+        ],
+    ] as [string, boolean, (admin: string, path: string) => void][]) {
         const partial = await stopped("worktree add", (path) =>
-            leave(gitIn(path, "rev-parse", "--absolute-git-dir")),
+            change(gitIn(path, "rev-parse", "--absolute-git-dir"), path),
         );
 
-        assert.equal(partial.message, "stopped");
-        assert.equal(existsSync(partial.path), false);
-        assert.equal(gitIn(own, "branch", "--list", partial.branch), "");
+        assert.equal(existsSync(join(partial.path, "a.txt")), !goes, what);
+        assert.equal(gitIn(own, "branch", "--list", partial.branch) === "", goes, what);
+        assert.match(
+            partial.message,
+            goes ? /^stopped$/ : /git cannot tell if there are commits/,
+            what,
+        );
     }
-
-    // A HEAD that is there but cannot be read says nothing: both stay.
-    const broken = await stopped("worktree add", (path) => {
-        writeFileSync(join(gitIn(path, "rev-parse", "--absolute-git-dir"), "HEAD"), "broken\n");
-    });
-
-    assert.equal(existsSync(join(broken.path, "a.txt")), true);
-    assert.match(broken.message, /git cannot tell if there are commits/);
 
     // With neither, all of it goes.
     const gone = await stopped("stash apply", () => {});
