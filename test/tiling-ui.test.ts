@@ -173,4 +173,35 @@ test("tiled windows: off for a new person until they turn them on, as before for
     await signOut();
     await signIn(invited.token, "kept");
     assert.equal(await shown(), "true on true");
+
+    // A tap before the server said who this is: on the screen at once, and saved for them once it did.
+    const early = await page.evaluate(`
+        const { store } = await import("/store.js");
+        const { prefs, setPrefs } = await import("/theme.js");
+        const { me } = store.state;
+
+        store.set({ me: undefined });
+        setPrefs({ tiling: false });
+        const unknown = [prefs().tiling, document.documentElement.dataset.tiling];
+
+        store.set({ me });
+
+        return unknown.join(" ");
+    `);
+
+    assert.equal(early, "false off");
+    await reload();
+    assert.equal(await shown(), "false off false");
+
+    // A save keeps the choice another tab made since this one started.
+    const kept = await page.evaluate(`
+        const saved = JSON.parse(localStorage.getItem("pocket.appearance"));
+        saved.tilingBy.elsewhere = true;
+        localStorage.setItem("pocket.appearance", JSON.stringify(saved));
+        (await import("/theme.js")).setPrefs({ text: 17 });
+
+        return JSON.parse(localStorage.getItem("pocket.appearance")).tilingBy.elsewhere;
+    `);
+
+    assert.equal(kept, "true");
 });

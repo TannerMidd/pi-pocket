@@ -240,17 +240,21 @@ const DEFAULT_CACHE = "pocket.themeDefault";
 const ownerDefault = (state = store.state) =>
     state.server ? (state.server.themeDefault ?? null) : readJson(DEFAULT_CACHE, null);
 
+/** A tiling switch tapped before the server said who this is: saved for them once it did (`startTheme`). */
+let unnamed;
+
 /**
  * Whether windows tile (wide screens' sidebar and conversation with gaps and borders) for the person signed in. What they
  * choose is saved by their id (`tilingBy`), so nobody gets another's choice. `tiling` is what a browser saved before that:
  * it counts only for a person from before, for whom windows tile with nothing saved. A person the server says starts
- * without them (`tilingOff` in `helloUser`) does. Before the server says who this is, as this browser showed last.
+ * without them (`tilingOff` in `helloUser`) does. Before the server says who this is, as tapped since, or as this browser
+ * showed last.
  */
 function tiled(state = store.state) {
     const { me } = state;
 
     if (!me) {
-        return readJson(CACHE, null)?.attrs?.tiling !== "off";
+        return unnamed ?? readJson(CACHE, null)?.attrs?.tiling !== "off";
     }
 
     return own.tilingBy?.[me.id] ?? (!me.tilingOff && (own.tiling ?? true));
@@ -368,11 +372,18 @@ export function setPrefs(patch) {
     // Only a change of the pins writes them.
     const { tiling, ...rest } = patch;
 
-    own = { ...own, railPins: latestPins(), ...rest };
+    // The choices of tiling as saved now: another tab can have made one since this one started.
+    own = { ...own, tilingBy: readJson(KEY, {}).tilingBy, railPins: latestPins(), ...rest };
 
     // Tiling is its person's, not the browser's (`tiled`): the `tiling` saved before stays as it was.
     if (tiling !== undefined) {
-        own.tilingBy = { ...own.tilingBy, [store.state.me.id]: tiling };
+        const { me } = store.state;
+
+        if (me) {
+            own.tilingBy = { ...own.tilingBy, [me.id]: tiling };
+        } else {
+            unnamed = tiling;
+        }
     }
 
     // Choosing the theme or the colors makes them this browser's own: the owner's default no longer moves them.
@@ -1144,6 +1155,13 @@ export function startTheme() {
     let fallback = defaults(store.state);
 
     store.subscribe((state) => {
+        if (state.me && unnamed !== undefined) {
+            const tiling = unnamed;
+
+            unnamed = undefined;
+            setPrefs({ tiling });
+        }
+
         const owners = JSON.stringify(ownerDefault(state));
         const next = defaults(state);
 
