@@ -238,7 +238,7 @@ defineItem("topbar", {
         const artifacts = store.state.view.artifacts?.length ?? 0;
 
         return html`<button
-            class=${`icon-button badge-host ${artifacts > 0 ? "quiet-phone" : "quiet"}`}
+            class=${`icon-button badge-host ${artifacts > 0 ? "top-toggle" : "quiet"}`}
             aria-label="Artifacts"
             title="Artifacts"
             onClick=${() => openSheet({ type: "artifacts" })}
@@ -281,7 +281,7 @@ defineItem("topbar", {
     render: () =>
         pipBoard() &&
         html`<button
-            class="icon-button"
+            class="icon-button pip-close"
             aria-label="Close PiP"
             title="Close PiP"
             onClick=${closePip}

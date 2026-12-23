@@ -1395,9 +1395,8 @@ function SessionRow({
         : sessionStatus(session, { failed, marked, unseen, unread, mark, slot, released });
     const label = status?.label ?? status?.text ?? mark.label;
     const timestamp = new Date(sessionTime(session, unseen)).toLocaleString();
-    const showAge =
-        !limit &&
-        (!status || (kids === null && !fork && !person && !session.background && ago.length <= 3));
+    // One of them: the state's tooltip has the time.
+    const showAge = !limit && !status;
     const tip = [title, why || status?.text, about].filter(Boolean).join(" · ");
 
     const inlineFold = Boolean(onToggleFamily && kids > 0);
@@ -1652,7 +1651,6 @@ function SessionRow({
                 session=${session}
                 ask=${ask}
                 folder=${previewFolder}
-                showAge=${showAge}
                 meId=${meId}
                 steers=${canReview}
                 ownCall=${ownCall}
@@ -1689,18 +1687,7 @@ function previewFolder(asking, sessions, home) {
 }
 
 /** A command that does not show whole is not allowed from here. Forms open where they wait. */
-function NeedAsk({
-    session,
-    ask,
-    folder,
-    showAge,
-    meId,
-    steers,
-    ownCall,
-    answering,
-    onReview,
-    onAnswer,
-}) {
+function NeedAsk({ session, ask, folder, meId, steers, ownCall, answering, onReview, onAnswer }) {
     const panel = useRef(null);
     const inTranscript = () =>
         !store.state.board &&
@@ -1784,7 +1771,7 @@ function NeedAsk({
                         <${Icon} name="folder" size=${12} />${folder}
                     </span>`
                 }
-                <span class=${showAge ? "need-age in-row" : "need-age"}>
+                <span class="need-age">
                     ${ago === "now" ? "just now" : `${ago} ago`}
                 </span>
                 ${ask.count > 1 && html`<span>+${ask.count - 1} more</span>`}

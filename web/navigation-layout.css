@@ -128,23 +128,16 @@
     flex: 1;
 }
 
-.sheet-host:is([data-navigation="sidebar"], [data-navigation="beside"])
-    .grouped-menu:not(:has(.sheet-back))
-    .sheet-head {
+.sheet-host[data-navigation="sidebar"] .grouped-menu:not(:has(.sheet-back)) .sheet-head {
     min-height: calc(46px + 12px * var(--space-y));
     padding-block: calc(10px * var(--space-y));
 }
 
-.sheet-host:is([data-navigation="sidebar"], [data-navigation="beside"])
-    .grouped-menu:not(:has(.sheet-back))
-    .sheet-eyebrow {
+.sheet-host[data-navigation="sidebar"] .grouped-menu:not(:has(.sheet-back)) .sheet-eyebrow {
     display: none;
 }
 
-.sheet-host:is([data-navigation="sidebar"], [data-navigation="beside"])
-    .grouped-menu:not(:has(.sheet-back))
-    .sheet-head
-    h2 {
+.sheet-host[data-navigation="sidebar"] .grouped-menu:not(:has(.sheet-back)) .sheet-head h2 {
     grid-row: 1 / 3;
     font-size: 18px;
     letter-spacing: -0.02em;
@@ -222,7 +215,7 @@
 
 /* Docked beside a conversation, a page of the menu has a bar as tall as its. */
 @media (min-width: 1200px) {
-    .layout > .sheet-host[data-navigation="beside"] .sheet > .sheet-head.sheet-head {
+    .layout > .sheet-host[data-navigation="beside"] .sheet > .sheet-head {
         min-height: var(--panel-bar-h);
         padding-block: 0;
 
@@ -238,6 +231,11 @@
         & > h2 {
             font-size: 14px;
             letter-spacing: normal;
+        }
+
+        /* In the middle, with no eyebrow over it. */
+        &:not(:has(> .sheet-back)) > h2 {
+            grid-row: 1 / 3;
         }
     }
 }

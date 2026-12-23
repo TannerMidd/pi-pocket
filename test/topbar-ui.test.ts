@@ -1,5 +1,5 @@
 /** A conversation's top bar: one slim line with few, plain icons; the menu has the rest. */
-import { cleanUp, newSession, openApp, root, say, scriptedModel, until } from "./helpers.ts";
+import { cleanUp, newSession, openApp, owner, root, say, scriptedModel, until } from "./helpers.ts";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
@@ -27,6 +27,8 @@ let page: BrowserPage;
 let base = "";
 let short: ConversationId;
 let long: ConversationId;
+/** In a folder with 12345 lines added and 6789 removed. */
+let large: ConversationId;
 
 const read = async <T>(script: string) => JSON.parse(await page.evaluate(script)) as T;
 const see = (expression: string) =>
@@ -100,11 +102,38 @@ before(async () => {
     git("add", ".");
     git("commit", "-qm", "a");
     writeFileSync(join(cwd, "a.txt"), "one\nthree\nfour\n");
-    app = await openApp(scriptedModel());
+    // A module that hands the page its `pocket`, for buttons and rows as a test needs them.
+    const data = join(root, "data-topbar");
+
+    mkdirSync(join(data, "extensions", "bar"), { recursive: true });
+    writeFileSync(
+        join(data, "extensions", "bar.ts"),
+        `/** Bar: a button for tests. */\nexport default (_host, web) => { web.client("bar", { access: "view" }); };\n`,
+    );
+    writeFileSync(
+        join(data, "extensions", "bar", "index.js"),
+        "export default (pocket) => { globalThis.barPocket = pocket; };\n",
+    );
+    app = await openApp(scriptedModel(), data);
+    await app.setExtensionEnabled(owner(app), "bar.ts", true);
     short = await newSession(app, cwd);
     await say(app, short, "Fix the login loop");
     long = await newSession(app, cwd);
     await say(app, long, "Long");
+    const big = join(root, "big");
+    const lines = (word: string, count: number) =>
+        Array.from({ length: count }, (_, index) => `${word} ${index}\n`).join("");
+    const inBig = (...args: string[]) =>
+        execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd: big });
+
+    mkdirSync(big, { recursive: true });
+    writeFileSync(join(big, "a.txt"), lines("old", 6789));
+    inBig("init", "-qb", "main");
+    inBig("add", ".");
+    inBig("commit", "-qm", "a");
+    writeFileSync(join(big, "a.txt"), lines("new", 12345));
+    large = await newSession(app, big);
+    await say(app, large, "Large");
     server = createServer(
         createHandler({ app, listen: { host: "127.0.0.1", port: 0 }, restart: () => {} }),
     );
@@ -348,7 +377,7 @@ test("alone, and with one group, no count says so again", real, async () => {
     assert.deepEqual(await counts(), []);
     await page.evaluate('document.querySelector(".sidebar button.group-head").click()');
     await see('document.querySelector(".sidebar .session-group.closed .group-count")');
-    assert.deepEqual(await counts(), ["2"]);
+    assert.deepEqual(await counts(), ["3"]);
     await page.evaluate('document.querySelector(".sidebar button.group-head").click()');
 });
 
@@ -451,4 +480,161 @@ test("the docked menu's and panels' bars meet the conversation's", real, async (
     await page.evaluate(`(await import("/files-panel.js")).setFilesOpen(true)`);
     await see(`${bottom(".files-bar")} === ${bottom(".topbar")}`);
     await page.evaluate(`(await import("/files-panel.js")).setFilesOpen(false)`);
+    // It closes with a step back, which must not meet the next page's address.
+    await see('document.querySelector(".files-bar") === null && !history.state?.pocket?.layers');
 });
+
+/** Give the pane a width, and let the bar fit it. */
+const paneWidth = async (width: number | null) => {
+    await page.evaluate(
+        `document.querySelector(".pane").style.cssText = "${width === null ? "" : `flex: none; width: ${width}px`}"`,
+    );
+    await page.evaluate("await new Promise((done) => setTimeout(done, 250))");
+};
+
+/** Whether a button shows, and whether Menu is whole in the bar, at its end or before what is after it. */
+const shows = (selector: string) =>
+    read<boolean>(
+        `return JSON.stringify(document.querySelector(${JSON.stringify(`.topbar ${selector}`)})?.checkVisibility() ?? false)`,
+    );
+const menuInside = () =>
+    read<boolean>(`
+        const bar = document.querySelector(".topbar").getBoundingClientRect();
+        const menu = document.querySelector(".topbar .navigation-trigger").getBoundingClientRect();
+
+        return JSON.stringify(menu.width > 0 && menu.right <= bar.right && document.querySelector(".topbar").scrollWidth <= document.querySelector(".topbar").clientWidth);
+    `);
+const MARA = `presence: [...S.presence.filter((each) => each.id !== "mara"), { id: "mara", name: "Mara", color: "#7aa2f7" }]`;
+
+test("large counts of changes give way to the menu", real, async () => {
+    await open(large, "Large");
+    await see(
+        `document.querySelector(".topbar .changes-button")?.textContent.replace(/\\s/g, "") === "+12345−6789"`,
+    );
+    await keep(
+        `store.set({ ${MARA}, view: { ...S.view, conversation: { ...S.view.conversation, title: ${JSON.stringify(LONG)} } } });`,
+        'document.querySelector(".topbar .people-button")?.checkVisibility()',
+    );
+
+    try {
+        assert.equal(await shows(".changes-button"), true, "with room");
+
+        for (const width of [368, 300]) {
+            await paneWidth(width);
+            assert.equal(await menuInside(), true, `the menu at ${width}px`);
+            assert.equal(await shows(".people-button"), true, `people at ${width}px`);
+        }
+
+        assert.equal(await shows(".changes-button"), false, "without room");
+
+        // The window's own buttons and the jump to the end take room too.
+        await paneWidth(368);
+        await page.evaluate(`
+            const bar = document.querySelector(".topbar");
+
+            bar.style.paddingLeft = "78px";
+            bar.querySelector(".title").insertAdjacentHTML("afterend", '<button class="jump" id="jump-here"></button>');
+            await new Promise((done) => setTimeout(done, 250));
+        `);
+        assert.equal(await menuInside(), true, "the menu beside the window's buttons");
+        assert.equal(await shows(".changes-button"), false, "beside the window's buttons");
+    } finally {
+        await page.evaluate(`
+            document.querySelector("#jump-here")?.remove();
+            document.querySelector(".topbar").style.paddingLeft = "";
+        `);
+        await paneWidth(null);
+    }
+
+    assert.equal(await shows(".changes-button"), true, "with room again");
+});
+
+test(
+    "an extension's button after the menu gives way too, and the menu has what no row does",
+    real,
+    async () => {
+        await open(large, "Large");
+        await see(
+            'globalThis.barPocket !== undefined && document.querySelector(".changes-button")',
+        );
+        await page.evaluate(`
+            const pocket = globalThis.barPocket;
+            const look = () => {};
+
+            globalThis.barItems = [
+                pocket.topbar({ id: "tests", title: "Run tests", after: "core:menu", run() { globalThis.barRan = "tests"; } }),
+                pocket.menu({ id: "run", label: "Run", group: "session", run() {} }),
+                pocket.topbar({ id: "look", title: "Look closer", run: look }),
+                pocket.menu({ id: "look", label: "Inspect", group: "session", run: look }),
+            ];
+        `);
+
+        try {
+            const tests = '[data-item="ext:bar:tests"]';
+
+            await see(`document.querySelector('.topbar .navigation-trigger ~ ${tests}')`);
+            assert.equal(await shows(tests), true, "with room");
+            await keep(
+                `store.set({ view: { ...S.view, conversation: { ...S.view.conversation, title: ${JSON.stringify(LONG)} } } });`,
+                'document.querySelector(".title-main").textContent.startsWith("Why")',
+            );
+            await paneWidth(368);
+            assert.equal(await shows(tests), false, "without room");
+            assert.equal(await menuInside(), true);
+            await page.evaluate(`document.querySelector('.topbar [aria-label="Menu"]').click()`);
+            await see('document.querySelector(".nav-menu .menu-row")');
+            const rows = await read<string[]>(
+                `return JSON.stringify([...document.querySelectorAll(".nav-menu .menu-row-label")].map((each) => each.innerText.trim()))`,
+            );
+
+            assert.ok(rows.includes("Run") && rows.includes("Run tests"), rows.join("|"));
+            assert.ok(rows.includes("Inspect") && !rows.includes("Look closer"), rows.join("|"));
+            await page.evaluate(
+                `[...document.querySelectorAll(".nav-menu .menu-row")].find((each) => each.innerText.trim() === "Run tests").click()`,
+            );
+            await see('globalThis.barRan === "tests"');
+        } finally {
+            await page.evaluate("globalThis.barItems.forEach((each) => each.remove())");
+            await paneWidth(null);
+        }
+    },
+);
+
+test(
+    "on a phone, changes go before people, and extensions' buttons are in the menu",
+    real,
+    async () => {
+        try {
+            for (const width of [320, 390]) {
+                await page.setViewport({ ...VIEWPORTS.mobile, width });
+                await open(large, "Large");
+                await see(
+                    'globalThis.barPocket !== undefined && document.querySelector(".changes-button")',
+                );
+                await page.evaluate(
+                    `globalThis.barItem = globalThis.barPocket.topbar({ id: "tests", title: "Run tests", run() {} })`,
+                );
+                await keep(
+                    `store.set({ ${MARA}, view: { ...S.view, artifacts: [{ id: "a" }], conversation: { ...S.view.conversation, title: ${JSON.stringify(LONG)} } } });`,
+                    'document.querySelector(".topbar .people-button")?.checkVisibility()',
+                );
+                await see("document.querySelector('.topbar [data-item=\"ext:bar:tests\"]')");
+                assert.equal(await menuInside(), true, `${width}px`);
+                assert.equal(await shows(".people-button"), true, `people at ${width}px`);
+                assert.equal(await shows('[data-item="ext:bar:tests"]'), false, `${width}px`);
+                assert.deepEqual(
+                    await read(
+                        `return JSON.stringify((await import("/store.js")).store.state.barLeft)`,
+                    ),
+                    ["ext:bar:tests"],
+                );
+
+                if (width === 320) {
+                    assert.equal(await shows(".changes-button"), false);
+                }
+            }
+        } finally {
+            await page.setViewport(DESKTOP);
+        }
+    },
+);

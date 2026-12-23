@@ -2690,7 +2690,7 @@ function revisionOf(spec) {
 
 /**
  * The status line's items that extensions added. One that opens or runs something is a button. A narrow line shows
- * each one's `short` form, after it gives up "1 here" and before the guard's word (`SHORTER`, status-line.js).
+ * each one's `short` form, after the cache goes and before the guard's word (`SHORTER`, status-line.js).
  */
 function statusItems() {
     return added("status").map(({ record, spec }) => ({
@@ -2735,11 +2735,15 @@ const inMenu = (id) => (IN_MENU.has(id) ? { optional: true, note: "In the menu" 
 
 /**
  * The menu's rows for extensions' top bar buttons that are not in the bar: those that wait there for a person
- * (`IN_MENU`), and those without room (`barLeft`, from `top-bar-fit.js`), but not one whose module has a row for it.
+ * (`IN_MENU`), and those without room (`barLeft`, from `top-bar-fit.js`), but not one whose module has a row that does the same.
  */
 export function topbarMenuItems() {
     const left = new Set(store.state.barLeft);
-    const rows = extensionMenuItems("session");
+    const rows = added("menu").filter(({ spec }) => spec.group === "session");
+    // What it does, as `activate` reads it: a page, a sheet, a panel, or a function.
+    const does = (spec) => spec.page ?? spec.sheet ?? spec.panel ?? spec.run;
+    const kind = (spec) => ["page", "sheet", "panel", "run"].find((each) => spec[each]);
+    const same = (a, b) => kind(a) === kind(b) && does(a) === does(b);
 
     for (const { item, hidden } of arranged("topbar")) {
         if (item.optional && hidden) {
@@ -2748,23 +2752,23 @@ export function topbarMenuItems() {
     }
 
     return [...added("panel"), ...added("topbar")]
-        .map(({ record, spec }) => ({ record, spec, id: itemId(record, spec) }))
+        .map(({ record, spec }) => ({
+            record,
+            spec,
+            id: itemId(record, spec),
+            action: spec.component === undefined ? spec : { panel: spec.id },
+        }))
         .filter(
-            ({ record, spec, id }) =>
+            ({ record, id, action }) =>
                 left.has(id) &&
-                !rows.some(
-                    (row) =>
-                        row.key.startsWith(`${record.module}:`) && spec.title.startsWith(row.label),
-                ),
+                !rows.some((row) => row.record === record && same(row.spec, action)),
         )
-        .map(({ record, spec, id }) => ({
+        .map(({ record, spec, id, action }) => ({
             key: `topbar:${id}`,
             label: spec.title,
             hint: String(badgeFor(spec)),
             iconPath: pathOf(spec),
             run: () => {
-                const action = spec.component === undefined ? spec : { panel: spec.id };
-
                 if (action.sheet === undefined) {
                     closeSheet();
                 }
@@ -2805,7 +2809,7 @@ function topbarButton(record, spec, action) {
     const badge = badgeFor(spec);
 
     return html`<button
-        class=${`icon-button badge-host top-toggle quiet-phone ext-top-button ${on ? "on" : ""}`}
+        class=${`icon-button badge-host top-toggle ext-top-button ${on ? "on" : ""}`}
         data-module=${record.module}
         data-item=${itemId(record, spec)}
         aria-label=${badge === "" ? spec.title : `${spec.title}, ${badge}`}

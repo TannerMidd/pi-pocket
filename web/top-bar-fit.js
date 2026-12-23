@@ -6,8 +6,8 @@ import { store } from "./store.js";
 /** What the title keeps while a button can still go for it. */
 const TITLE_MIN = 140;
 /** The bar's own buttons go last, in this order, after what a person put back and extensions' (from the right). */
-const LAST = [".files-toggle", ".find-toggle", ".people-button", ".changes-button"];
-const KEPT = ":first-child, .navigation-trigger, .navigation-trigger ~ *, .title, .jump";
+const LAST = [".files-toggle", ".find-toggle", ".changes-button", ".people-button"];
+const KEPT = ":first-child, .title, .jump, .navigation-trigger, .pip-close";
 
 function fit(bar) {
     const buttons = [...bar.children].filter((each) => !each.matches(KEPT));

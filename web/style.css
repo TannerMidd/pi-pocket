@@ -1323,16 +1323,6 @@ kbd {
     display: none;
 }
 
-/*
- * On a phone a few more go to the places by the message box, which show the same (artifacts made, a page open): the
- * top bar's buttons are a thumb wide each and must leave room for the title and the menu.
- */
-@media (max-width: 699px) {
-    .topbar .quiet-phone {
-        display: none;
-    }
-}
-
 /* ─── Session tabs: a strip of the numbered sessions above the top bar (Appearance → Switch sessions with → Tabs) ─── */
 
 .tabstrip {
@@ -1572,13 +1562,8 @@ kbd {
 }
 
 .topbar .icon-button .count {
-    position: static;
-    min-width: 0;
-    height: auto;
-    padding: 0;
-    background: none;
-    color: inherit;
     font-size: 12px;
+    font-weight: 700;
 }
 
 .topbar .icon-button:has(> .count) {
@@ -1624,11 +1609,6 @@ kbd {
         z-index: 1;
         color: var(--text);
     }
-}
-
-/* A button without room, which `top-bar-fit.js` marks: the menu has it. */
-.topbar > [data-no-room] {
-    display: none;
 }
 
 /* A phone's title gets their room, all at once. */
@@ -1774,6 +1754,11 @@ kbd {
     white-space: nowrap;
 }
 
+/* A button without room, which `top-bar-fit.js` marks: the menu has it. After every button above, to win. */
+.topbar > [data-no-room] {
+    display: none;
+}
+
 .changes-button .added,
 .changes-button .removed {
     font-family: var(--mono);
@@ -1842,8 +1827,7 @@ button.pop-menu-row.on[data-touch-press] {
     height: 24px;
 }
 
-.badge-host .badge,
-.icon-button .count {
+.badge-host .badge {
     position: absolute;
     top: 3px;
     right: 2px;
@@ -9028,25 +9012,6 @@ pre.diff .del {
     font-variant-numeric: tabular-nums;
 }
 
-.session-status + .session-time {
-    margin-inline-start: 3px;
-}
-
-@container sessions (max-width: 335px) {
-    .session-status + .session-time {
-        display: none;
-    }
-}
-
-@container sessions (min-width: 336px) {
-    .needs-you .session-side:has(.session-status + .session-time),
-    .needs-you .session-status + .session-time {
-        display: block;
-        text-align: right;
-        line-height: 1.1;
-    }
-}
-
 /* Hold Alt: each of the first nine rows shows the number that jumps to it, in the time's place. */
 .session-num {
     display: none;
@@ -9790,13 +9755,6 @@ div.group-head {
 .need-project .icon {
     margin-right: 5px;
     vertical-align: -2px;
-}
-
-/* At smaller widths the row hides its age. Keep it in the preview there. */
-@container sessions (min-width: 336px) {
-    .need-age.in-row {
-        display: none;
-    }
 }
 
 @container sessions (max-width: 279px) {
