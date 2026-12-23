@@ -891,7 +891,13 @@ function waitPanePopin() {
     `);
 }
 
-test("Alt+E sends typing to Go to file and returns to the selected draft", real, async () => {
+/** On a Mac, Option+E in a text field types an accent, as the app means it to: it does not leave or return to a draft. */
+const altInText = {
+    skip:
+        real.skip || (process.platform === "darwin" ? "Option+E types an accent on a Mac" : false),
+} as const;
+
+test("Alt+E sends typing to Go to file and returns to the selected draft", altInText, async () => {
     const id = await newSession(app);
     const draft = "Compare these steps";
 
@@ -915,7 +921,7 @@ test("Alt+E sends typing to Go to file and returns to the selected draft", real,
 
 test(
     "resizing Files keeps typing in its filter until Alt+E returns to the draft",
-    real,
+    altInText,
     async () => {
         const id = await newSession(app);
         const resize = (width: number) => page.setViewport({ ...VIEWPORTS.desktop, width });

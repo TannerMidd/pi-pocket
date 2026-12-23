@@ -315,9 +315,11 @@ test(
         await openSheetIn(ownerPage, { type: "cwd", mode: "new" });
         await waitForSelector(ownerPage, ".folder-sheet", "owner folder picker");
         const beforeShortcut = app.sessions().length;
+        // The app goes by the browser's platform, which is this machine's.
+        const mod = process.platform === "darwin" ? "metaKey" : "ctrlKey";
 
         await ownerPage.evaluate(
-            `document.querySelector('.fp-options input[type="checkbox"]').click(); await Promise.resolve(); await Promise.resolve(); window.dispatchEvent(new KeyboardEvent("keydown", { key: "1", code: "Digit1", ctrlKey: true, bubbles: true, cancelable: true }));`,
+            `document.querySelector('.fp-options input[type="checkbox"]').click(); await Promise.resolve(); await Promise.resolve(); window.dispatchEvent(new KeyboardEvent("keydown", { key: "1", code: "Digit1", ${mod}: true, bubbles: true, cancelable: true }));`,
         );
         await waitForSelector(
             ownerPage,
