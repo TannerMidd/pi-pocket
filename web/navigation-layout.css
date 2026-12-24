@@ -14,7 +14,8 @@
     justify-content: center;
     gap: 8px;
     width: auto;
-    min-height: 44px;
+    height: var(--scale-button, 40px);
+    min-height: var(--scale-button, 44px);
     padding: 0 12px;
     border: 1px solid var(--line);
     border-radius: var(--r-control);
