@@ -1301,13 +1301,16 @@ async function forgetRemovedFolder(root: string, branch: string): Promise<void> 
 /**
  * After the folder of a released worktree went: delete its branch, but only when a local branch that Pi Pocket did not
  * make has all of its commits, and nothing was saved for it. Else it stays, for a person to delete. Work in one saved ref
- * goes on top of it; no saved ref goes. Gives where the work is when that is not only the branch.
+ * goes on top of it; no saved ref goes. Gives where the work is when that is not only the branch. `again`: the worker
+ * goes on, so its branch stays. `beforeDelete` records the last commit: a crash after the delete must not lose it.
  */
 export async function settleReleasedBranch(
     released: ReleasedBranch,
     saved: readonly string[],
     check?: () => void | Promise<void>,
-): Promise<{ work: "gone" | "kept"; beside: string[] }> {
+    again = false,
+    beforeDelete?: (tip: string) => Promise<void>,
+): Promise<{ work: "gone" | "kept"; beside: string[]; tip?: string }> {
     const { branch } = released;
     const root = await releasedRoot(released);
     const { gitDir } = await requireRepository(released);
@@ -1363,6 +1366,10 @@ export async function settleReleasedBranch(
             return { work: "kept", beside: beside.map(([ref]) => ref) };
         }
 
+        if (again) {
+            return { work: "kept", beside: [] };
+        }
+
         // A symbolic ref is only another name of a branch, maybe of one that Pi Pocket made.
         const holder = (
             await git(root, [
@@ -1383,11 +1390,47 @@ export async function settleReleasedBranch(
             return { work: "kept", beside: [] };
         }
 
+        await beforeDelete?.(tip);
         await change([`verify ${holder[0]!} ${holder[1]!}`, `delete ${own} ${tip}`]);
         await forgetBranch(root, branch);
 
-        return { work: "gone", beside: [] };
+        return { work: "gone", beside: [], tip };
     });
+}
+
+/**
+ * Make the folder of a released worktree again, at its place, from its branch or, once that is gone, from its last commit.
+ * Gives why the files of `.worktreeinclude` are not in it, if so: the folder is there all the same.
+ */
+export async function restoreReleasedWorktree(
+    released: ReleasedBranch & { path: string; tip?: string },
+): Promise<string | undefined> {
+    const { branch, path, tip } = released;
+    const root = await releasedRoot(released);
+    const { gitDir } = await requireRepository(released);
+
+    await withRepoLock(gitDir, async () => {
+        await forgetRemovedFolder(root, branch);
+
+        if ((await folderId(path)) !== undefined) {
+            throw new HttpError(409, `${path} is there already.`);
+        }
+
+        if ((await branchTipIn(root, branch)) === undefined) {
+            if (tip === undefined) {
+                throw new HttpError(409, `The branch ${branch} was deleted.`);
+            }
+
+            await git(root, ["branch", "--no-track", branch, tip]);
+        }
+
+        await git(root, ["worktree", "add", path, branch], {
+            timeoutMs: CHECKOUT_TIMEOUT_MS,
+            purpose: "make the worktree",
+        });
+    });
+
+    return folders.read(path, "copyToWorktree", root, path, []).then(() => undefined, describe);
 }
 
 /** Delete the branch of a released worktree, and what was saved for it, for a person who saw the branch at `commit`. */

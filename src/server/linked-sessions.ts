@@ -354,6 +354,8 @@ export function recordOf(
 
 const running = (job: BackgroundTask) => job.status === "running" || job.status === "starting";
 
+/** How long a worker whose answer is not clearly the end keeps its folder with no new work. */
+const UNCLEAR_MS = 24 * 60 * 60 * 1000;
 /** How often owed run-end reports are tried again, besides each change of a spend limit. */
 const OWED_RETRY_MS = 30_000;
 /** How far back the sweep at start looks for run ends that did not reach their lead. */
@@ -555,6 +557,12 @@ function stoppedWords(stop: RunStop | undefined): string {
             return "was stopped before it answered. Send it the work again if it is still needed.";
     }
 }
+
+const textOf = (answer: AssistantMessage | undefined): string =>
+    (answer?.content ?? [])
+        .flatMap((part) => (part.type === "text" ? [part.text] : []))
+        .join("")
+        .trim();
 
 /** Stable across restarts, short enough that Commands.submit preserves the entire request key. */
 export function callKey(source: ConversationId, key: string): string {
@@ -1193,10 +1201,7 @@ export class LinkedSessions implements LinkedSessionsApi {
         // Only once the lead can take the report: a report that waits leaves the queue as it is.
         const stranded = end.outcome === "failed" ? await this.#unstrand(id, lead, end.anchor) : 0;
 
-        const text = (answer?.content ?? [])
-            .flatMap((part) => (part.type === "text" ? [part.text] : []))
-            .join("")
-            .trim();
+        const text = textOf(answer);
         const reportRef = end.answer === undefined ? undefined : `r-${String(end.answer)}`;
         const readHint =
             reportRef === undefined
@@ -1295,10 +1300,80 @@ export class LinkedSessions implements LinkedSessionsApi {
             worktreeNote,
             { skipExistingCheck: true },
         );
+        void app.sessionCleanup.autoWorktreeCleanup.releaseFinished(id);
 
         if (this.#owed.delete(owed)) {
             app.scheduleRoom?.(lead);
         }
+    }
+
+    /**
+     * Whether nobody needs `id` any more, as far as Pi Pocket can tell: its newest run ended, its lead has that
+     * report, and it asks for nothing. Not one that a person wrote to. Undefined, or the newest entry then, and when it answered.
+     * An answer that is not clearly the end (a question, or no classifier to tell), and a run that failed or was stopped,
+     * count after a day with no new work. `since`: from when it counts.
+     */
+    async finished(
+        id: ConversationId,
+    ): Promise<{ latest: number; at: number; since: number } | undefined> {
+        const app = this.#app;
+        const lead = app.sessionMeta(id)?.linkedFrom?.id as ConversationId | undefined;
+        const wrote = await app.harness.snapshot(AuthorsDoc, id, context);
+
+        if (
+            lead === undefined ||
+            app.isBusy(id) ||
+            this.hasPendingReport(id) ||
+            Object.keys(wrote?.entries ?? {}).length > 0
+        ) {
+            return undefined;
+        }
+
+        const user = this.#person(id);
+        const last = await app.harness.commit(async (tx) => {
+            const live = await tx.doc(LiveDoc, id);
+            const latest = await tx.latestEntryId(id);
+
+            if (live.run !== undefined || latest === undefined) {
+                return undefined;
+            }
+
+            const run = (await recentRuns(tx, id, 0, 1))[0] ?? {};
+            const end = endOf(run, undefined, undefined, undefined, Number(latest), true);
+
+            if (run.input === undefined && run.answer === undefined) {
+                return undefined;
+            }
+
+            if (live.runFailure !== undefined || end?.outcome !== "done") {
+                return { latest: Number(latest), at: app.sessionMeta(id)?.updatedAt ?? app.now() };
+            }
+
+            if (end.answer === undefined || !(await this.#sentIn(tx, id, lead, user.id, end))) {
+                return undefined;
+            }
+
+            const answer = (await tx.entry(end.answer as never))?.model?.[0] as
+                AssistantMessage | undefined;
+
+            return {
+                answer: end.answer,
+                text: textOf(answer),
+                latest: Number(latest),
+                at: answer?.timestamp ?? 0,
+            };
+        }, context);
+
+        if (last === undefined) {
+            return undefined;
+        }
+
+        const isClear =
+            last.answer !== undefined &&
+            (await app.classifyRunOutcome(id, last.answer, last.text)) === "Completed";
+        const since = isClear ? last.at : last.at + UNCLEAR_MS;
+
+        return app.now() < since ? undefined : { latest: last.latest, at: last.at, since };
     }
 
     hasPendingReport(id: ConversationId): boolean {
@@ -3210,6 +3285,7 @@ export class LinkedSessions implements LinkedSessionsApi {
 
         const id = target as unknown as ConversationId;
 
+        await app.commands.regainWorktree(id);
         app.requireWorktreeNotReleased(id);
 
         if (app.isIsolatedConversation(source) && !app.isIsolatedConversation(id)) {

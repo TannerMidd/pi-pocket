@@ -169,10 +169,15 @@ export async function openWorktreeApp(
         worktreeFsOps?: WorktreeStorageFsOps;
         now?: () => number;
         clockCheckMs?: number;
+        /** Whether finished workers go by themselves too. */
+        finishedGo?: boolean;
     },
 ): Promise<PocketApp> {
     const { oldProfile } = await import("./helpers.ts");
     const { PocketApp } = await import("../src/server/app.ts");
+    const { setFinishedGoForTest } = await import("../src/server/worktree-auto-cleanup.ts");
+
+    setFinishedGoForTest(options.finishedGo === true);
 
     await oldProfile(options.dataDir);
     const app = await PocketApp.open({

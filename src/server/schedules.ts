@@ -753,6 +753,7 @@ export class Schedules {
             throw new HttpError(400, "Only sessions can have scheduled messages.");
         }
 
+        await app.commands.regainWorktree(conversationId);
         app.requireWorktreeNotReleased(conversationId);
 
         const limits = this.limits;

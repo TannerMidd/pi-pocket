@@ -44,6 +44,7 @@ import { Launcher, launchSession } from "./launcher.js";
 import { walkthroughShown } from "./onboarding.js";
 import { Walkthrough } from "./onboarding-screen.js";
 import { OldWorktreesBar } from "./old-worktrees.js";
+import { DiskSpaceBar } from "./disk-space.js";
 import "./embedder.js";
 import "./window-controls.js";
 import { registerWorker, syncPushSubscription, updateBadge } from "./notify.js";
@@ -926,7 +927,7 @@ function App() {
         </aside>
         <${WidgetSlot} dock="left" />
         <div class=${`pane window ${placed ? "boarded" : ""}`} data-part="pane">
-            ${(!inConversation || placed) && html`<${OldWorktreesBar} />`}
+            ${(!inConversation || placed) && html`<${OldWorktreesBar} /><${DiskSpaceBar} />`}
             ${
                 board === "running"
                     ? html`<${RunningBoard} />`
@@ -944,6 +945,7 @@ function App() {
                     <${Topbar} jumpSlot=${jumpSlot} />
                     <${Notices} />
                     <${OldWorktreesBar} />
+                    <${DiskSpaceBar} />
                     <${LinkedSessions} />
                     ${
                         peeking &&

@@ -59,19 +59,19 @@ async function click(selector: string): Promise<void> {
     await page.evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
 }
 
-async function openCleanupSheet(): Promise<void> {
+async function openCleanupSheet(sheet = "cleanup"): Promise<void> {
     await until(
         async () =>
             (await inPage<boolean>(`
                 const { moduleSheetReady } = await import("/extension-ui.js");
-                return JSON.stringify(moduleSheetReady("session-cleanup", "cleanup"));
+                return JSON.stringify(moduleSheetReady("session-cleanup", "${sheet}"));
             `)) === true,
         "session-cleanup browser module ready",
         15_000,
     );
     await page.evaluate(`
         const { openModuleSheet } = await import("/extension-ui.js");
-        openModuleSheet("session-cleanup", "cleanup");
+        openModuleSheet("session-cleanup", "${sheet}");
     `);
     await waitForSelector(".cleanup-sheet", "cleanup sheet open");
 }
@@ -139,9 +139,19 @@ after(async () => {
     cleanUp();
 });
 
-test("a released worktree shows one state and one sentence", real, async () => {
+test("Worker folders shows each worker in one row, with the rest in its detail", real, async () => {
     const goes = await createWorktreeSession("UI goes");
     const kept = await createWorktreeSession("UI stays");
+
+    writeFileSync(
+        join(app.sessionMeta(kept)!.worktree!.path, "large.bin"),
+        Buffer.alloc(2_000_000, 1),
+    );
+    await app.harness.commit(async (tx) => {
+        for (const id of [goes, kept]) {
+            (await tx.doc(SessionsDoc)).items[String(id)]!.linkedFrom = { id: 999_999 };
+        }
+    }, context);
     const { id: finished } = await app.commands.createSession(owner(app), {
         cwd: repo,
         title: "UI finished",
@@ -171,36 +181,42 @@ test("a released worktree shows one state and one sentence", real, async () => {
               : releaseStatus(id, ...rest);
 
     try {
-        await openCleanupSheet();
-        await click('[data-action="scan-worktree-inventory"]');
-        await waitForSelector(".cleanup-inv-release", "released worktrees listed");
-        const shown = async (id: ConversationId) =>
-            inPage<string[]>(`
-                const item = [...document.querySelectorAll(".cleanup-inv-item")]
-                    .find((each) => each.textContent.includes(${JSON.stringify(app.sessionMeta(id)!.worktree!.branch)}));
+        await openCleanupSheet("workers");
+        await waitForSelector('[data-section="worker-folders"] .wf-item', "workers listed");
+        const rows = await inPage<string[][]>(`
+            return JSON.stringify([...document.querySelectorAll('[aria-label="Worker folders"] > .wf-item')]
+                .map((row) => [...row.querySelectorAll(".wf-open > span")].map((each) => each.textContent.trim())));
+        `);
 
-                return JSON.stringify(
-                    [...item.querySelectorAll(".cleanup-pill, .cleanup-inv-reason, .cleanup-inv-release")]
-                        .map((each) => each.textContent.trim()),
-                );
-            `);
-        const [state, sentence, ...more] = await shown(goes);
+        assert.deepEqual(
+            rows.map(([title]) => title),
+            ["UI stays", "UI goes"],
+            "the largest first",
+        );
+        assert.equal(rows[0]![2], "Kept");
+        assert.match(rows[1]![2]!, /^Goes at .*\d+:\d\d/);
+        assert.equal(
+            await inPage<boolean>(
+                `return JSON.stringify(document.querySelector(".wf-detail") !== null);`,
+            ),
+            false,
+        );
+        await click('[data-action="details"]');
+        await waitForSelector(".wf-detail", "the detail of the first");
+        const detail = await inPage<string>(
+            `return JSON.stringify(document.querySelector(".wf-detail").textContent);`,
+        );
 
-        assert.equal(state, "Goes");
-        assert.match(sentence!, /^Goes at .*\d+:\d\d.*\.$/);
-        assert.deepEqual(more, []);
-        assert.deepEqual(await shown(kept), ["Stays", 'Stays: The session "Other work" uses it.']);
+        assert.match(detail, /The session "Other work" uses it\./);
+        assert.ok(detail.includes(app.sessionMeta(kept)!.worktree!.branch));
 
         // A finished worker whose work is nowhere else: only its branch is left, with a button to delete it.
         const branchLine = await inPage<string>(
             `return JSON.stringify(document.querySelector('[data-section="kept-branches"]').textContent.replace(/\\s+/g, " "));`,
         );
 
-        assert.match(branchLine, /UI finished.*Branch only.*pocket\/ui-kept/);
-        assert.match(
-            branchLine,
-            /it can have work that is nowhere else\. Its \.env files are not on it\./,
-        );
+        assert.match(branchLine, /1 branch with unmerged work.*UI finished.*pocket\/ui-kept/);
+        assert.match(branchLine, /Its \.env files are not on the branch\./);
         await click('[data-action="delete-branch"]');
         await waitForSelector('[data-action="confirm-delete-branch"]', "asks first");
         assert.notEqual(gitIn(repo, "branch", "--list", "pocket/ui-kept"), "");
@@ -254,47 +270,87 @@ test(
         window.addEventListener("unhandledrejection", (e) => window.__ppErrors.push(String(e.reason)));
     `);
 
-        await openCleanupSheet();
+        await openCleanupSheet("workers");
+        await waitForSelector('[data-section="other-folders"]', "folders of no worker");
+        const others = await inPage<{ removes: number; orphan: boolean }>(`
+            const rows = [...document.querySelectorAll('[data-section="other-folders"] .wf-item')];
 
-        await click('[data-action="scan-worktree-inventory"]');
-        await waitForSelector(".cleanup-inv-list", "inventory list rendered");
+            document.querySelector('[data-section="other-folders"]').open = true;
 
-        const invCheck = await inPage<{
-            hasEligibleRemove: boolean;
-            orphanHasDelete: boolean;
-            hasStaleReg: boolean;
-            hasBranches: boolean;
-            staleHasButton: boolean;
-            branchHasButton: boolean;
-        }>(`
-        const orphan = document.querySelector('.cleanup-inv-item[data-kind="orphan"]');
-        const stale = document.querySelector('[data-section="stale-registrations"]');
-        const branches = document.querySelector('[data-section="retained-branches"]');
+            return JSON.stringify({
+                orphan: rows.some((row) => row.dataset.kind === "orphan"),
+                removes: document.querySelectorAll('[data-action="remove-worktree"]').length,
+            });
+        `);
 
-        return JSON.stringify({
-            hasEligibleRemove: document.querySelector('[data-action="remove-worktree"][data-session-id="${eligibleId}"]') !== null,
-            orphanHasDelete: orphan ? orphan.querySelector('button[data-action="remove-worktree"]') !== null : true,
-            hasStaleReg: stale !== null,
-            hasBranches: branches !== null,
-            staleHasButton: stale ? stale.querySelector("button") !== null : false,
-            branchHasButton: branches ? branches.querySelector("button") !== null : false,
-        });
+        assert.deepEqual(others, { orphan: true, removes: 0 });
+
+        /** Open the detail of the row with this title. */
+        const detailOf = async (title: string) => {
+            await page.evaluate(`
+                [...document.querySelectorAll(".wf-item")]
+                    .find((row) => row.querySelector(".cleanup-title").textContent === ${JSON.stringify(title)})
+                    .querySelector('[data-action="details"]').click();
+            `);
+            await waitForSelector(".wf-detail", `detail of ${title}`);
+        };
+
+        await detailOf("ui-orphan-folder");
+        await until(
+            async () =>
+                (
+                    await inPage<string>(
+                        `return JSON.stringify(document.querySelector(".wf-detail").textContent);`,
+                    )
+                ).includes("Unowned folder"),
+            "why it stays",
+        );
+        await waitForSelector(
+            `.wf-item[data-kind="orphan"] .wf-detail:not(:has([data-action="remove-worktree"]))`,
+            "an orphan has no button",
+        );
+
+        for (const [label, viewport] of [
+            ["desktop", { width: 1280, height: 800, scale: 1, mobile: false }],
+            ["phone", { width: 390, height: 844, scale: 2, mobile: true }],
+            ["short landscape", { width: 667, height: 375, scale: 2, mobile: true }],
+        ] as const) {
+            await page.setViewport(viewport);
+            const { over, low } = await inPage<{ over: number; low: number }>(`
+                const body = document.querySelector(".cleanup-sheet").closest(".sheet-body");
+
+                return JSON.stringify({
+                    over: body.scrollWidth - body.clientWidth,
+                    low: Math.min(...[...document.querySelectorAll(".wf-open")]
+                        .map((row) => row.getBoundingClientRect().height)
+                        .filter((height) => height > 0)),
+                });
+            `);
+
+            assert.ok(over <= 1, `${label}: the list must not overflow (${over})`);
+            assert.ok(low >= 38, `${label}: a row is easy to tap (${low})`);
+        }
+
+        await page.setViewport({ width: 1280, height: 800, scale: 1, mobile: false });
+        await detailOf("UI eligible idle");
+        await click(`[data-action="remove-worktree"][data-session-id="${eligibleId}"]`);
+        await until(() => !existsSync(eligibleTree.path), "worktree removed via UI", 10_000);
+        assert.ok(app.sessionMeta(eligibleId) !== undefined, "session stays");
+        assert.equal(
+            gitIn(repo, "branch", "--list", eligibleTree.branch),
+            eligibleTree.branch,
+            "branch stays",
+        );
+        assert.equal(existsSync(orphanDir), true, "orphan folder untouched");
+        await page.navigate(base);
+        await waitForSelector(".layout", "app shell loaded");
+        await page.evaluate(`
+        window.__ppErrors = [];
+        window.addEventListener("error", (e) => window.__ppErrors.push(e.message || String(e)));
+        window.addEventListener("unhandledrejection", (e) => window.__ppErrors.push(String(e.reason)));
     `);
-
-        assert.equal(
-            invCheck.hasEligibleRemove,
-            true,
-            "eligible archived worktree offers Remove worktree",
-        );
-        assert.equal(invCheck.orphanHasDelete, false, "orphan folder has NO delete button");
-        assert.equal(invCheck.hasStaleReg, true, "stale Git registration section shown");
-        assert.equal(invCheck.hasBranches, true, "retained Pocket branches section shown");
-        assert.equal(
-            invCheck.staleHasButton,
-            false,
-            "stale Git registration is strictly read-only",
-        );
-        assert.equal(invCheck.branchHasButton, false, "retained branches are strictly read-only");
+        await openCleanupSheet();
+        await waitForSelector("[data-auto-state]", "the setting for archived sessions");
 
         const autoInitial = await inPage<string>(
             `return JSON.stringify(document.querySelector('[data-auto-state]')?.dataset.autoState ?? "")`,
@@ -317,7 +373,7 @@ test(
                 `return JSON.stringify(document.querySelector('[data-preview-incomplete="true"]')?.textContent ?? "")`,
             );
 
-            assert.match(incompleteText, /1 of 3 archived worktrees/i);
+            assert.match(incompleteText, /1 of 2 archived worktrees/i);
         } finally {
             app.sessionCleanup.autoWorktreeCleanup.setBudgetForTest();
         }
@@ -350,84 +406,6 @@ test(
             10_000,
         );
         assert.equal(app.config.worktreeAutoCleanup.enabled, false);
-
-        await click('[data-section="retained-branches"] summary');
-        await waitForSelector('[data-section="retained-branches"][open] ul li');
-
-        for (const [label, viewport] of [
-            ["desktop 1280x800", { width: 1280, height: 800, scale: 1, mobile: false }],
-            ["phone 390x844", { width: 390, height: 844, scale: 2, mobile: true }],
-            ["short landscape 667x375", { width: 667, height: 375, scale: 2, mobile: true }],
-        ] as const) {
-            await page.setViewport(viewport);
-            const metrics = await inPage<{
-                docOverflow: number;
-                sheetOverflow: number;
-                minButtonHeight: number;
-                branches: Record<string, boolean>;
-            }>(`
-            const sheet = document.querySelector(".cleanup-sheet");
-            const buttons = [...document.querySelectorAll(".cleanup-sheet .button")]
-                .map((b) => b.getBoundingClientRect().height)
-                .filter((h) => h > 0);
-            const ul = document.querySelector('[data-section="retained-branches"] ul');
-            const rows = [...(ul?.querySelectorAll("li") ?? [])].map((el) => {
-                const kids = [...el.children].map((c) => c.getBoundingClientRect());
-                return { h: el.getBoundingClientRect().height, sh: el.scrollHeight, top: Math.min(...kids.map((r) => r.top)), bot: Math.max(...kids.map((r) => r.bottom)) };
-            });
-
-            return JSON.stringify({
-                docOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
-                // Its button bar reaches the dialog's edges, over the sheet's own padding: what counts is what scrolls.
-                sheetOverflow: sheet ? sheet.closest(".sheet-body").scrollWidth - sheet.closest(".sheet-body").clientWidth : 0,
-                minButtonHeight: buttons.length ? Math.min(...buttons) : 0,
-                branches: {
-                    enough: rows.length >= 8,
-                    scrollable: Boolean(ul && ul.scrollHeight > ul.clientHeight),
-                    intrinsic: rows.every((r) => r.sh - r.h <= 2),
-                    clear: rows.every((r, i) => !rows[i + 1] || r.bot <= rows[i + 1].top + 1),
-                },
-            });
-        `);
-
-            assert.ok(
-                metrics.docOverflow <= 1,
-                `${label}: page must not overflow horizontally (overflow=${metrics.docOverflow})`,
-            );
-            assert.ok(
-                metrics.sheetOverflow <= 1,
-                `${label}: cleanup sheet must not overflow horizontally (overflow=${metrics.sheetOverflow})`,
-            );
-            assert.deepEqual(
-                metrics.branches,
-                { enough: true, scrollable: true, intrinsic: true, clear: true },
-                `${label}: retained branch rows must keep intrinsic height, not overlap, and scroll`,
-            );
-
-            if (viewport.mobile) {
-                assert.ok(
-                    metrics.minButtonHeight >= 38,
-                    `${label}: touch buttons should be >= 38px (got ${metrics.minButtonHeight})`,
-                );
-            }
-        }
-
-        await click(`[data-action="remove-worktree"][data-session-id="${eligibleId}"]`);
-        await until(
-            () => !existsSync(eligibleTree.path),
-            "eligible worktree removed via UI",
-            10_000,
-        );
-        assert.ok(
-            app.sessionMeta(eligibleId) !== undefined,
-            "session stays after UI worktree removal",
-        );
-        assert.equal(
-            gitIn(repo, "branch", "--list", eligibleTree.branch),
-            eligibleTree.branch,
-            "branch stays after UI worktree removal",
-        );
-        assert.equal(existsSync(orphanDir), true, "orphan folder untouched");
 
         const pageErrors = await inPage<string[]>(`return JSON.stringify(window.__ppErrors)`);
 

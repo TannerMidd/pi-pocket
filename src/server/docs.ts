@@ -40,7 +40,12 @@ const rebasedOnDelete = {
         ),
 };
 
-export type WorktreeReleaseTrigger = "accept" | "archive";
+/** `report`: by itself, as its lead has its final report and gave it no more work. */
+export type WorktreeReleaseTrigger = "accept" | "archive" | "report";
+
+/** Whether a release holds only while the worker is archived. */
+export const needsArchive = (trigger: WorktreeReleaseTrigger | undefined): boolean =>
+    trigger !== "accept" && trigger !== "report";
 
 export type WorktreeReleaseHandoff = {
     token: string;
@@ -50,11 +55,15 @@ export type WorktreeReleaseHandoff = {
     lastEntryId?: number;
     /** Provenance distinguishing explicit lead acceptance from manual/legacy archive. */
     trigger?: WorktreeReleaseTrigger;
+    /** The owner asked for it now: it does not wait for its time. */
+    now?: true;
     /**
      * 2: made or taken over by a version that deletes all but the session. Absent: of an earlier one, so its time starts
      * again at the next start, and the owner hears of it first.
      */
     rule?: 2;
+    /** The worker finished before the update that removes such workers: its time starts once the owner saw the notice of it. */
+    unseen?: true;
     /** Of an earlier version, and something held it: no notice named it yet. Its time starts once one does. */
     unsaid?: true;
     /** Why the worktree is still there after its time, in words for a person. */
@@ -106,6 +115,11 @@ export type WorktreeReleaseRecord = {
      * or by a version that kept each branch.
      */
     branchWork?: "gone" | "kept";
+    /** Where the worktree was: a clone in the scratch folder can have it as its remote. */
+    path?: string;
+    /** Of a `report` release: what makes the folder again when the worker gets new work. `tip`: once the branch is gone. */
+    base?: string;
+    tip?: string;
 };
 
 export type SessionMeta = {
@@ -137,6 +151,8 @@ export type SessionMeta = {
      * it, while `worktreeCleanupOnComplete` is enabled. Cleared on unarchive (for an archive), new work, or removal.
      */
     worktreeReleaseHandoff?: WorktreeReleaseHandoff;
+    /** Refs with work from before the worktree went by itself and came back, which is not on its branch. */
+    worktreeSaved?: string[];
     /** Why a worktree that a lead accepted or archived before 0.37.0 was not released with the update, for a person. */
     worktreeKept?: string;
     /**
