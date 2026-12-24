@@ -1,8 +1,20 @@
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
-import { api, canSteer, closeSheet, openSheet, store } from "../store.js";
+import { actions } from "../actions.js";
+import { insertIntoComposer } from "../composer-state.js";
+import { api, canSteer, closeSheet, navigate, openSheet, store } from "../store.js";
 import { featureOn } from "../features.js";
-import { formatBytes, html, Icon, Loader, Sheet, timeAgo } from "../ui.js";
-import { closeWidget, openWidget } from "../widget-target.js";
+import { formatBytes, html, Icon, Loader, Sheet } from "../ui.js";
+import {
+    forgetWidget,
+    isFavorite,
+    loadWidgets,
+    openThisWidget,
+    toggleFavorite,
+    widgetList,
+} from "../widget-open.js";
+import { WidgetThumb } from "../widget-preview.js";
+import { Short } from "../widget-said.js";
+import { closeWidget } from "../widget-target.js";
 import { WidgetShare } from "./widget-share.js";
 
 const example = `<!doctype html>
@@ -80,148 +92,210 @@ function WidgetsOff({ saved }) {
     </div>`;
 }
 
-function Library() {
-    const [query, setQuery] = useState("");
-    const [mine, setMine] = useState(false);
-    const [result, setResult] = useState(null);
-    const [error, setError] = useState("");
-    const [refresh, setRefresh] = useState(0);
-    const owner = mine ? store.state.me.id : "";
-    const online = store.state.connection === "open";
-    const on = featureOn("things");
-    const saved = result?.length > 0;
-    // Off, with nothing saved, there is nothing to search.
-    const search = on || saved || query !== "" || mine;
+/** Put words in a message box for Pi, in this session or a new one: the person reads them and sends them. */
+async function askPi(words) {
+    if (store.state.conversationId === null) {
+        const created = await actions.createSession(store.state.server?.defaultCwd);
+
+        navigate(created.id);
+    }
+
+    insertIntoComposer(words);
+}
+
+/** What a tile's ⋯ does: the things that are not "open". Share and Delete take the sheets that do them. */
+function TileMenu({ item, onClose }) {
+    const menu = useRef(null);
+    const starred = isFavorite(item.id);
+    const admin = item.effectiveRole === "admin";
 
     useEffect(() => {
-        setResult(null);
+        menu.current.querySelector("button").focus({ preventScroll: true });
+
+        const outside = (event) =>
+            !menu.current?.parentElement.contains(event.target) && onClose(false);
+
+        document.addEventListener("pointerdown", outside);
+
+        return () => document.removeEventListener("pointerdown", outside);
+    }, []);
+
+    const choose = (act) => () => {
+        onClose(false);
+        act();
+    };
+
+    return html`<div
+        class="widget-menu"
+        role="menu"
+        ref=${menu}
+        onKeyDown=${(event) => {
+            if (event.key === "Escape") {
+                event.preventDefault();
+                event.stopPropagation();
+                onClose(true);
+            }
+        }}
+    >
+        <button role="menuitem" onClick=${choose(() => toggleFavorite(item))}>
+            ${starred ? "Remove favorite" : "Favorite"}
+        </button>
+        <button
+            role="menuitem"
+            onClick=${choose(() =>
+                openSheet({
+                    type: "widget-share",
+                    thing: item,
+                    version: item.newestVersion,
+                    admin,
+                    pinned: false,
+                }),
+            )}
+        >
+            Share…
+        </button>
+        ${
+            admin &&
+            html`<button
+                role="menuitem"
+                class="warn"
+                onClick=${choose(() => openSheet({ type: "widget-delete", thing: item, admin }))}
+            >
+                Delete…
+            </button>`
+        }
+    </div>`;
+}
+
+function Tile({ item }) {
+    const [menu, setMenu] = useState(false);
+    const more = useRef(null);
+    const starred = isFavorite(item.id);
+
+    const close = (refocus) => {
+        setMenu(false);
+
+        if (refocus) {
+            more.current.focus({ preventScroll: true });
+        }
+    };
+
+    return html`<li class="widget-tile">
+        <button
+            class="widget-open-tile"
+            onClick=${() => openThisWidget(item.id)}
+            onContextMenu=${(event) => {
+                event.preventDefault();
+                setMenu(true);
+            }}
+        >
+            <${WidgetThumb} id=${item.id} version=${item.newestVersion} name=${item.name} />
+            <span class="widget-tile-line">
+                <span class="widget-name" title=${item.description || item.name}>
+                    ${starred && html`<span class="widget-starred" aria-label="Favorite">★ </span>`}${item.name}
+                </span>
+                <${Short} id=${item.id} />
+            </span>
+        </button>
+        <span class="widget-more">
+            <button
+                ref=${more}
+                class="icon-button"
+                aria-label=${`More for ${item.name}`}
+                aria-haspopup="menu"
+                aria-expanded=${menu}
+                onClick=${() => setMenu(!menu)}
+            ><${Icon} name="more" size=${16} /></button>
+            ${menu && html`<${TileMenu} item=${item} onClose=${close} />`}
+        </span>
+    </li>`;
+}
+
+function Library() {
+    const [query, setQuery] = useState("");
+    const [error, setError] = useState("");
+    const online = store.state.connection === "open";
+    const on = featureOn("things");
+    const all = widgetList();
+    const needle = query.trim().toLowerCase();
+    const found = all?.filter((item) =>
+        `${item.name} ${item.description ?? ""}`.toLowerCase().includes(needle),
+    );
+    const saved = all?.length > 0;
+    // Off, with nothing saved, there is nothing to search.
+    const search = on || saved || query !== "";
+
+    useEffect(() => {
         setError("");
 
-        if (!online) {
-            return;
+        if (online) {
+            loadWidgets({ fresh: true })?.catch((reason) => setError(reason.message));
         }
-
-        const request = new AbortController();
-
-        const load = async () => {
-            const params = new URLSearchParams({ kind: "html-widget", limit: 100 });
-            const items = new Map();
-
-            if (query.trim()) {
-                params.set("q", query.trim());
-            }
-
-            if (owner) {
-                params.set("owner", owner);
-            }
-
-            for (let i = 0; i < 5; i++) {
-                const page = await api(`things?${params}`, undefined, { signal: request.signal });
-
-                for (const item of page.items) {
-                    items.set(item.id, item);
-                }
-
-                if (!page.nextCursor) {
-                    break;
-                }
-
-                params.set("cursor", page.nextCursor);
-            }
-
-            if (!request.signal.aborted) {
-                setResult([...items.values()]);
-            }
-        };
-
-        const timer = setTimeout(
-            () => {
-                load().catch((reason) => !request.signal.aborted && setError(reason.message));
-            },
-            query ? 180 : 0,
-        );
-
-        return () => {
-            clearTimeout(timer);
-            request.abort();
-        };
-    }, [online, owner, query, refresh]);
+    }, [online]);
 
     const create =
         on &&
         canSteer() &&
-        html`<button
-        class="button primary"
-        onClick=${() => openSheet({ type: "widget-edit" })}
-    >New widget</button>`;
+        html`<button class="button" onClick=${() => openSheet({ type: "widget-edit" })}>
+            New widget
+        </button>`;
 
-    return html`<${Sheet} title="Widgets" onClose=${closeSheet} size="list" actions=${create}>
+    const onKey = (event) => {
+        if (event.key === "Enter" && !event.isComposing && found?.[0]) {
+            openThisWidget(found[0].id);
+        }
+    };
+
+    return html`<${Sheet} title="Widgets" onClose=${closeSheet} size="wide" className="widget-library" actions=${create}>
         ${!on && html`<${WidgetsOff} saved=${saved} />`}
         ${
             search &&
             html`<div class="widget-row">
-            <input
-                class="grow"
-                type="search"
-                value=${query}
-                autofocus
-                placeholder="Search all widgets"
-                aria-label="Search widgets"
-                maxlength="200"
-                onInput=${(e) => setQuery(e.currentTarget.value)}
-            />
-            <button
-                class="button"
-                aria-pressed=${mine}
-                onClick=${() => setMine(!mine)}
-            >Mine</button>
-            <button
-                class="icon-button"
-                aria-label="Refresh widgets"
-                onClick=${() => setRefresh(refresh + 1)}
-            ><${Icon} name="reload" /></button>
-        </div>`
+                <input
+                    class="grow"
+                    type="search"
+                    value=${query}
+                    autofocus
+                    placeholder="Search widgets"
+                    aria-label="Search widgets"
+                    maxlength="200"
+                    onKeyDown=${onKey}
+                    onInput=${(e) => setQuery(e.currentTarget.value)}
+                />
+            </div>`
         }
         <div role="status">
             ${
-                !online
-                    ? html`<p>Offline. Reconnecting to your library…</p>`
-                    : error
-                      ? html`<p class="warn">${error}</p>`
-                      : !result
-                        ? html`<${Loader} label="Loading widgets" />`
-                        : result.length === 0 &&
-                          search &&
-                          html`<p class="muted">${
-                              query || mine
-                                  ? "No matching widgets. Try another search or turn off Mine."
-                                  : canSteer()
-                                    ? "No widgets yet. Paste HTML in New widget, try the shared counter, or ask Pi to make a widget."
-                                    : "No one has shared a widget with you yet."
-                          }</p>`
+                error
+                    ? html`<p class="warn">${error}</p>`
+                    : !all
+                      ? online
+                          ? html`<${Loader} label="Loading widgets" />`
+                          : html`<p>Offline. Reconnecting to your library…</p>`
+                      : found.length === 0 &&
+                        search &&
+                        html`<div class="widgets-none">
+                            <p class="muted">
+                                ${needle ? "No matching widgets." : "No widgets yet. Ask Pi for one."}
+                            </p>
+                            ${
+                                on &&
+                                canSteer() &&
+                                html`<button
+                                    class="button"
+                                    onClick=${() => askPi(`Make a widget: ${query.trim()}`)}
+                                >
+                                    ${needle ? `Ask Pi to make “${query.trim()}”` : "Ask Pi"}
+                                </button>`
+                            }
+                        </div>`
             }
         </div>
         ${
-            result?.length > 0 &&
-            html`<div class="overview-group widget-list">
-            ${result.map(
-                (item) => html`<button
-                key=${item.id}
-                class="overview-row dialog-row"
-                onClick=${() => openWidget(item.id)}
-            >
-                <${Icon} name="widget" size=${16} />
-                <span class="overview-main">
-                    <span class="overview-title">${item.name}</span>
-                    ${item.description && html`<span class="widget-description">${item.description}</span>`}
-                    <span class="muted small">
-                        ${item.ownerName} · ${item.scope} · ${item.effectiveRole} · ${timeAgo(item.updatedAt)}
-                    </span>
-                </span>
-                <span class="overview-version">v${item.newestVersion}</span>
-            </button>`,
-            )}
-        </div>`
+            found?.length > 0 &&
+            html`<ul class="widget-list">
+                ${found.map((item) => html`<${Tile} key=${item.id} item=${item} />`)}
+            </ul>`
         }
     <//>`;
 }
@@ -267,7 +341,7 @@ function Editor({ sheet, perform, pending, problem }) {
                     expectedVersion: thing.newestVersion,
                 });
 
-                return () => openWidget(thing.id);
+                return () => openThisWidget(thing.id);
             }
 
             const result = await api("things", {
@@ -276,7 +350,7 @@ function Editor({ sheet, perform, pending, problem }) {
                 html: source,
             });
 
-            return () => openWidget(result.thing.id);
+            return () => openThisWidget(result.thing.id);
         });
     const title = !thing ? "New widget" : `${write ? "Edit" : "Source"} · v${version}`;
 
@@ -360,9 +434,10 @@ function Remove({ sheet, perform, pending, problem }) {
     const remove = () =>
         perform(async () => {
             await api(`things/${thing.id}`, undefined, { method: "DELETE" });
+            forgetWidget(thing.id);
 
             return () => {
-                closeWidget();
+                closeWidget(thing.id);
                 closeSheet();
                 openSheet({ type: "widgets" });
             };

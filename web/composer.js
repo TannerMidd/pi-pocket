@@ -28,6 +28,8 @@ import {
     withQuotes,
 } from "./quote-text.js";
 import { loadFiles, mentionAt, mentionText, suggestFiles } from "./files.js";
+import { widgetsAvailable } from "./features.js";
+import { loadWidgets, widgetList, widgetMention } from "./widget-open.js";
 import { filesAvailable } from "./files-panel.js";
 import { remember, searchHistory, sentHistory } from "./history.js";
 import { personStorage } from "./person-storage.js";
@@ -258,6 +260,27 @@ function wordHits(line, query) {
 
 /** Sent messages longer than this are not kept for ↑: a long paste would crowd out the rest. */
 const REMEMBER_CHARS = 20_000;
+
+/**
+ * The saved widgets an @ offers, shaped as the file rows are: only ones with a word that starts as typed, so that a
+ * bare @ or a path stays about files.
+ */
+function suggestWidgets(query) {
+    const needle = query.toLowerCase();
+
+    return (widgetList() ?? [])
+        .filter((item) => needle !== "" && ` ${item.name.toLowerCase()}`.includes(` ${needle}`))
+        .slice(0, 3)
+        .map((item) => ({
+            widget: item,
+            path: item.id,
+            name: item.name,
+            parent: "widget",
+            nameHits: [],
+            parentHits: [],
+        }));
+}
+
 /** An @mention of a file (with a dot or a slash, unlike a person's name), for the Send files chip. */
 const MENTIONS_FILE = /(?:^|[\s([{])@(?:"[^"\n]+"|[^\s"]*[./][^\s"]*)/;
 const INLINE_KEY = "pocket.inlineFiles";
@@ -993,7 +1016,8 @@ export function Composer({ focusOnOpen = true }) {
             : null;
     const mention = typed && typed.start !== hiddenMention ? typed : null;
     const found = mention ? suggestFiles(mention.query) : null;
-    const matches = found?.items ?? [];
+    // Saved widgets come before files: at most 3, by name.
+    const matches = [...(mention ? suggestWidgets(mention.query) : []), ...(found?.items ?? [])];
     const chosenFile = matches[Math.min(pick, matches.length - 1)];
     const optionCount = recalled.length || suggestions.length || matches.length;
     const optionKind = searching
@@ -1008,6 +1032,10 @@ export function Composer({ focusOnOpen = true }) {
     useEffect(() => {
         if (mention) {
             loadFiles();
+
+            if (widgetsAvailable()) {
+                loadWidgets()?.catch(() => {});
+            }
         }
     }, [mention?.start, conversationId]);
     useEffect(() => {
@@ -1055,7 +1083,7 @@ export function Composer({ focusOnOpen = true }) {
      * and its own files show next.
      */
     const chooseFile = (item) => {
-        const written = mentionText(item.path);
+        const written = item.widget ? widgetMention(item.widget) : mentionText(item.path);
         const rest = text.slice(mention.end);
         const space = item.dir || /^\s/.test(rest) ? "" : " ";
         const at = mention.start + written.length + (item.dir ? 0 : 1);
@@ -1281,19 +1309,30 @@ export function Composer({ focusOnOpen = true }) {
         }
 
         const ok = await attempt(() =>
-            actions.submit(
-                message,
-                attachments,
-                busy
-                    ? other === true && sendMode !== "interrupt"
-                        ? sendMode === "steer"
-                            ? "followUp"
-                            : "steer"
-                        : sendMode
-                    : "followUp",
-                inlineFiles && mentionsFiles,
-                record.requestId,
-            ),
+            actions
+                .submit(
+                    message,
+                    attachments,
+                    busy
+                        ? other === true && sendMode !== "interrupt"
+                            ? sendMode === "steer"
+                                ? "followUp"
+                                : "steer"
+                            : sendMode
+                        : "followUp",
+                    inlineFiles && mentionsFiles,
+                    record.requestId,
+                )
+                .catch((error) => {
+                    if (error.message !== "Pick a model for this conversation first.") {
+                        throw error;
+                    }
+
+                    // The person must choose: the message opens the list.
+                    const pick = () => openSheet({ type: "model" });
+
+                    notify("error", error.message, pick, "Choose model");
+                }),
         );
 
         const editor = box.current?.closest(".composer-edit");
@@ -2338,13 +2377,14 @@ export function Composer({ focusOnOpen = true }) {
                                 key=${item.path}
                                 id=${`composer-option-${index}`}
                                 class=${`command file-option ${item === chosenFile ? "on" : ""}`}
+                                data-widget=${item.widget?.id}
                                 role="option"
                                 aria-selected=${item === chosenFile}
                                 onMouseDown=${(event) => event.preventDefault()}
                                 onClick=${() => chooseFile(item)}
                             >
                                 <${Icon}
-                                    name=${item.dir ? "folder" : "file"}
+                                    name=${item.widget ? "widget" : item.dir ? "folder" : "file"}
                                     size=${14}
                                     class="file-icon"
                                 />

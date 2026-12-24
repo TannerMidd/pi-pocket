@@ -9,6 +9,7 @@ import { hostCan, onPageVisibility, pageVisible } from "./host.js";
 import { familyPath, newFamilyVisit, restoreFamilyOpener, routeFamily } from "./family-route.js";
 import { moment } from "./clock.js";
 import * as disk from "./session-cache.js";
+import { clearWidgetCopies } from "./widget-copies.js";
 import { personStorage } from "./person-storage.js";
 import { notesDrafts } from "./notes-drafts.js";
 import { layoutPatch } from "./panel-layout.js";
@@ -249,6 +250,7 @@ function acceptPerson(user, generation) {
     }
 
     personStorage.identify(person);
+    void clearWidgetCopies(person);
 
     try {
         localStorage.setItem(PERSON_KEY, person ?? "");
@@ -280,7 +282,7 @@ export function signOut() {
         }
 
         try {
-            await disk.clear().catch(() => {});
+            await Promise.all([disk.clear().catch(() => {}), clearWidgetCopies()]);
             await api("logout", {});
             personStorage.clear();
 
@@ -312,6 +314,7 @@ export function signOut() {
 addEventListener("storage", (event) => {
     if (event.key === SIGNED_OUT_KEY) {
         stopDeviceCache();
+        void clearWidgetCopies();
         dispatchEvent(new Event("pocket:signedOut"));
     }
 });
@@ -344,6 +347,13 @@ export function helloRevision() {
 
 /** Who hears extensions' events: `extension-ui.js`, which imports this module and so cannot be imported here. */
 const extensionListeners = new Set();
+
+/** Who hears the events of open widgets: `widget-live.js`, which imports this module. */
+let widgetListener = null;
+
+export function onWidget(listener) {
+    widgetListener = listener;
+}
 
 /** Who hears the notifications for an embedder: `embedder.js`, which imports this module. */
 const embedderListeners = new Set();
@@ -466,6 +476,7 @@ const handlers = {
             users: keptEach(state.users, data.users),
             folderFavorites: kept(state.folderFavorites, data.folderFavorites ?? []),
             workspaces: kept(state.workspaces, data.workspaces ?? null),
+            widgetLayouts: data.widgetLayouts === true,
             models: kept(state.models, data.models),
             guard: kept(state.guard, data.guard),
             server: keptServer(state.server, data.server, asked),
@@ -549,6 +560,8 @@ const handlers = {
             ...(state.view.conversation?.id === data.conversationId ? { view: emptyView() } : {}),
         }));
     },
+    // An event of a widget this tab has open (`widget-live.js`).
+    widget: (data) => widgetListener?.(data),
     // An event an extension module sent its browser module (`extension-ui.js`).
     ext: (data) => {
         for (const listener of extensionListeners) {
@@ -757,6 +770,7 @@ async function restoreAccount() {
 
         if (error.status === 401) {
             personStorage.clear();
+            await clearWidgetCopies();
             reloadAccount();
         } else {
             accountFailures++;
@@ -1469,6 +1483,7 @@ export async function start() {
 
         if (error.status === 401) {
             personStorage.clear();
+            await clearWidgetCopies();
         }
 
         store.set({ me: error.status === 401 ? null : undefined });

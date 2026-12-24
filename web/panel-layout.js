@@ -25,7 +25,7 @@ const LAYOUT_MAX = 200;
 /** A session that shows no panel: what one never seen before shows. */
 export const NO_LAYOUT = Object.freeze({ panel: null, filesTab: "files" });
 
-const PANELS = new Set(["ext", "browser", "files", "people", "widget"]);
+const PANELS = new Set(["ext", "browser", "files", "people"]);
 
 /**
  * A session's layout, as kept: `{ panel, filesTab }`, and `ext` (`{ module, id }`) for an extension's panel. Anything
@@ -46,14 +46,6 @@ export function readLayout(kept) {
         return null;
     }
 
-    if (kept.panel === "widget") {
-        const { id, version } = kept.widget ?? {};
-
-        return validWidget(id, version)
-            ? { panel: "widget", widget: { id, version }, filesTab }
-            : null;
-    }
-
     if (kept.panel !== "ext") {
         return { panel: kept.panel, filesTab };
     }
@@ -63,6 +55,25 @@ export function readLayout(kept) {
     return typeof ext?.module === "string" && typeof ext.id === "string"
         ? { panel: "ext", ext: { module: ext.module, id: ext.id }, filesTab }
         : null;
+}
+
+/**
+ * The widgets that sessions showed as their panel before widgets were outside them: `[{ id, version }]` of kept pairs,
+ * each once, the one shown last at the end.
+ */
+export function widgetsOf(pairs) {
+    const found = new Map();
+
+    for (const [, layout] of pairs) {
+        const { id, version = null } = (layout?.panel === "widget" && layout.widget) || {};
+
+        if (validWidget(id, version)) {
+            found.delete(id);
+            found.set(id, version);
+        }
+    }
+
+    return [...found].map(([id, version]) => ({ id, version }));
 }
 
 /**
@@ -80,10 +91,6 @@ export function layoutOf(state) {
         return { panel: "files", filesTab };
     }
 
-    if (state.widgetPanel) {
-        return { panel: "widget", widget: state.widgetPanel, filesTab };
-    }
-
     if (state.extPanel !== null) {
         return { panel: "ext", ext: { ...state.extPanel }, filesTab };
     }
@@ -92,9 +99,8 @@ export function layoutOf(state) {
 }
 
 /** What the store's state takes to show `layout`. */
-export function layoutPatch({ panel, ext, widget, filesTab }) {
+export function layoutPatch({ panel, ext, filesTab }) {
     return {
-        widgetPanel: panel === "widget" ? widget : null,
         extPanel: panel === "ext" ? { ...ext } : null,
         browserOpen: panel === "browser",
         filesOpen: panel === "files",

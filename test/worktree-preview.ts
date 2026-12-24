@@ -79,7 +79,7 @@ const kinds: [name: string, count: number, goes: boolean, make: (w: Worker) => P
         [
             "Archived, idle reviewer",
             3,
-            true,
+            false,
             async (w) => {
                 await visitor(w, "Reviewer", true);
                 await archive(w);
@@ -175,7 +175,7 @@ for (const [line, count] of counts) {
 const lookAtNotice = () => app.sessionCleanup.oldReleasesNotice(owner(app).id);
 const notice = await lookAtNotice();
 
-assert.deepEqual([notice?.goes, notice?.stays], [25, 6]);
+assert.deepEqual([notice?.goes, notice?.stays], [22, 9]);
 
 if (process.argv[2] === undefined) {
     app.sessionCleanup.closeOldReleasesNotice(owner(app).id);
@@ -230,7 +230,7 @@ async function picture(file: string): Promise<void> {
     await page.navigate(`${base}/login?token=${encodeURIComponent(app.config.ownerToken)}`);
     // The bar of the first start, also after a reload, then the list that it opens.
     const bar = `document.querySelector(".old-worktrees-bar")`;
-    const says = `return String(/25 finished worktrees will be removed at .+\\. 6 stay\\./.test(${bar}?.textContent ?? ""));`;
+    const says = `return String(/22 finished worktrees will be removed at .+\\. 9 stay\\./.test(${bar}?.textContent ?? ""));`;
 
     await shows(says, "bar");
     await page.evaluate("location.reload();");
@@ -239,6 +239,27 @@ async function picture(file: string): Promise<void> {
         writeFileSync(to, Buffer.from((await page.screenshot()).data, "base64"));
 
     await save(file.replace(/(\.\w+)?$/, "-notice$1"));
+    assert.match(
+        await page.evaluate(`return ${bar}.textContent;`),
+        /\.env files are deleted for good.*turn this off in the setting/s,
+    );
+    await page.evaluate(
+        `[...${bar}.querySelectorAll(".button")].find((each) => each.textContent.trim() === "Setting").click();`,
+    );
+    await shows(
+        `return String(document.querySelector('[data-section="worktree-settings"]') !== null);`,
+        "the button opens the setting",
+    );
+    await page.evaluate(`(await import("/store.js")).closeSheet();`);
+    // The clean-up runs with the list's module off too, so the bar stays.
+    const hasList = `/Show list/.test(${bar}?.textContent ?? "Show list")`;
+
+    await app.setExtensionEnabled(owner(app), "session-cleanup.ts", false);
+    await shows(`return String(!${hasList});`, "the bar without its list");
+    await page.evaluate("location.reload();");
+    await shows(`return String(!${hasList});`, "the bar after a reload, with the module off");
+    await app.setExtensionEnabled(owner(app), "session-cleanup.ts", true);
+    await shows(`return String(${bar} !== null && ${hasList});`, "the list is back");
     await page.evaluate(`${bar}.querySelector(".button").click();`);
     await shows(
         `return String(document.querySelectorAll(".cleanup-inv-release").length > 3);`,

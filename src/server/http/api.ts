@@ -44,6 +44,8 @@ import {
     readJson,
 } from "./io.ts";
 import { pushRoutes } from "./push-routes.ts";
+import { isThingId } from "../things.ts";
+import { previewStyle } from "./thing-kit.ts";
 import { thingsRoutes } from "./things.ts";
 
 /** How long a symlink's target may take to answer before the folder picker leaves it out. */
@@ -546,6 +548,65 @@ export function createApi(options: HttpOptions, auth: Auth) {
                 body.ids.slice(0, MAX_PEEKS).map((id) => conversationId(String(id))),
                 body.seq as number | undefined,
             );
+
+            return json(response, 200, { ok: true });
+        }
+
+        // The widgets a connection has open: it gets `widget` events of them until it sends another list.
+        if (first === "widgets" && second === "open" && method === "POST") {
+            const body = await readJson<{
+                connection?: unknown;
+                ids?: unknown;
+                fresh?: unknown;
+                seq?: unknown;
+            }>(request);
+            const isList = (value: unknown): value is string[] =>
+                Array.isArray(value) && value.length <= 200 && value.every(isThingId);
+
+            if (!isList(body.ids) || !isList(body.fresh ?? [])) {
+                throw new HttpError(400, "ids and fresh must be lists of widget ids");
+            }
+
+            if (!Number.isSafeInteger(body.seq)) {
+                throw new HttpError(400, "seq must be a whole number");
+            }
+
+            app.setWidgets(
+                user,
+                String(body.connection ?? ""),
+                body.ids,
+                body.seq as number,
+                (body.fresh ?? []) as string[],
+            );
+
+            return json(response, 200, { ok: true });
+        }
+
+        // The look of the widget kit, for previews that run no script.
+        if (first === "widgets" && second === "kit.css" && method === "GET") {
+            response
+                .writeHead(200, {
+                    "content-type": "text/css; charset=utf-8",
+                    "cache-control": "no-cache",
+                })
+                .end(previewStyle());
+
+            return;
+        }
+
+        // Where this person's widgets are, on each of their devices (`widget-layouts.ts`).
+        if (first === "widget-layouts") {
+            if (second === undefined && method === "GET") {
+                return json(response, 200, { devices: await app.widgetLayouts.list(user) });
+            }
+
+            if (second !== undefined && method === "PUT") {
+                await app.widgetLayouts.save(user, second, await readJson(request));
+            } else if (second !== undefined && method === "DELETE") {
+                await app.widgetLayouts.forgetDevice(user, second);
+            } else {
+                throw new HttpError(405, "That route takes GET, PUT, or DELETE");
+            }
 
             return json(response, 200, { ok: true });
         }
@@ -1136,6 +1197,19 @@ export function createApi(options: HttpOptions, auth: Auth) {
             }
 
             return json(response, 200, { path: app.workspace.makeFolder(user, body.path) });
+        }
+
+        // The bar about old worktrees that go after an update: also with the session-cleanup module off.
+        if (first === "old-worktrees" && second === undefined && method === "GET") {
+            return json(response, 200, {
+                notice: await app.sessionCleanup.oldReleasesNotice(user.id),
+            });
+        }
+
+        if (first === "old-worktrees" && second === "closed" && method === "POST") {
+            app.sessionCleanup.closeOldReleasesNotice(user.id);
+
+            return json(response, 200, {});
         }
 
         if (first === "settings" && method === "POST") {

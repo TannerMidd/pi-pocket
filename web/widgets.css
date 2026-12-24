@@ -61,20 +61,183 @@
 }
 
 .widget-list {
-    margin-top: 14px;
+    display: grid;
+    /* Two on a phone, four or five on a computer, and the row is full. A single one does not grow past its own size. */
+    grid-template-columns: repeat(auto-fit, minmax(min(clamp(150px, 16vw, 230px), 100%), 1fr));
+    gap: 20px 14px;
+    margin: 16px 0 0;
+    padding: 0;
+    list-style: none;
 }
 
-.widget-list .overview-main {
+.widget-tile {
+    position: relative;
+    min-width: 0;
+    max-width: 340px;
+}
+
+.widget-tile-line {
     display: flex;
-    overflow-wrap: anywhere;
+    gap: 8px;
+    font-size: 13px;
 }
 
-.widget-description {
+.widget-tile-line > .widget-name {
+    flex: 1;
+    min-width: 0;
+}
+
+/* As high as what it holds: a few widgets leave no empty half below them. */
+.sheet.dialog.widget-library[data-size="wide"] {
+    min-height: 0;
+}
+
+/* Still there for a screen reader, with no gap of its own. */
+.widget-library [role="status"]:empty {
+    position: absolute;
+}
+
+.widget-open-tile {
+    display: grid;
+    gap: 8px;
+    width: 100%;
+    padding: 0;
+    border: none;
+    background: none;
+    color: var(--text);
+    font: inherit;
+    text-align: start;
+    cursor: pointer;
+}
+
+.widget-thumb {
+    position: relative;
+    aspect-ratio: 4 / 3;
+    overflow: hidden;
+    border-radius: var(--r-card);
+    background: var(--card);
+}
+
+.widget-inert {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: var(--widget-w, 340px);
+    height: calc(100% / var(--widget-scale, 0.5));
+    border: none;
+    transform: scale(var(--widget-scale, 0.5));
+    transform-origin: 0 0;
+    pointer-events: none;
+}
+
+.widget-inert.behind {
+    visibility: hidden;
+}
+
+.widget-symbol {
+    position: absolute;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    color: var(--muted);
+}
+
+.widget-open-tile:hover .widget-thumb,
+.widget-open-tile:focus-visible .widget-thumb {
+    outline: 1px solid var(--accent-line);
+}
+
+.widget-name {
     overflow: hidden;
     white-space: nowrap;
     text-overflow: ellipsis;
-    color: var(--body);
     font-size: 13px;
+}
+
+.widget-starred {
+    color: var(--accent);
+}
+
+.widget-more {
+    position: absolute;
+    top: 6px;
+    right: 6px;
+}
+
+.widget-more > .icon-button {
+    background: var(--card);
+    opacity: 0;
+}
+
+.widget-tile:hover .widget-more > .icon-button,
+.widget-more > .icon-button:focus-visible,
+.widget-more > .icon-button[aria-expanded="true"] {
+    opacity: 1;
+}
+
+@media (pointer: coarse) {
+    .widget-more {
+        top: 2px;
+        right: 2px;
+    }
+
+    .widget-more > .icon-button {
+        width: 32px;
+        height: 32px;
+        background: color-mix(in srgb, var(--card) 70%, transparent);
+        opacity: 0.8;
+    }
+}
+
+.widget-menu {
+    position: absolute;
+    z-index: 2;
+    top: calc(100% + 4px);
+    right: 0;
+    display: grid;
+    min-width: 150px;
+    padding: 4px;
+    background: var(--card);
+    border: 1px solid var(--hair-2);
+    border-radius: var(--r-card);
+    box-shadow: 0 8px 24px rgb(0 0 0 / 0.3);
+}
+
+.widget-menu button {
+    padding: 8px 10px;
+    min-height: 34px;
+    border: none;
+    border-radius: var(--r-control);
+    background: none;
+    color: inherit;
+    font: inherit;
+    font-size: 13px;
+    text-align: start;
+    cursor: pointer;
+}
+
+.widget-menu button.warn {
+    color: var(--warn);
+}
+
+.widget-menu button:hover,
+.widget-menu button:focus-visible {
+    background: var(--hair);
+}
+
+@media (pointer: coarse) {
+    .widget-menu button {
+        min-height: 44px;
+    }
+}
+
+.widgets-none {
+    display: grid;
+    justify-items: center;
+    gap: 4px;
+    padding: 24px 12px;
+    text-align: center;
+    overflow-wrap: anywhere;
 }
 
 .widget-editor #widget-source {
@@ -84,34 +247,17 @@
     tab-size: 4;
 }
 
-.widget-panel {
-    overflow: auto;
-    padding-bottom: env(safe-area-inset-bottom);
-}
-
-.widget-panel .ext-panel-bar .icon-button,
 .widget-row .icon-button {
     width: 40px;
     height: 40px;
 }
 
-.widget-tools,
-.widget-status,
 .widget-review {
     padding: 6px 14px;
     border-bottom: 1px solid var(--hair);
     flex: none;
 }
 
-.widget-status {
-    overflow-wrap: anywhere;
-    font-size: 13px;
-    max-height: 35dvh;
-    overflow: auto;
-    color: var(--body);
-}
-
-.widget-status summary,
 .widget-form summary {
     cursor: pointer;
     color: var(--text);
@@ -119,29 +265,34 @@
     min-height: 40px;
 }
 
-.widget-status .widget-form {
-    padding: 4px 0 12px;
-}
-
-.widget-dot {
-    display: inline-block;
-    width: 7px;
-    height: 7px;
-    margin-inline: 4px;
-    border-radius: 50%;
-    background: var(--muted);
-}
-
-.widget-dot[data-live="true"] {
-    background: var(--ok);
+/* The page that shows, and for a moment the next version of it, one over the other. */
+.widget-stage {
+    position: relative;
+    flex: 1;
+    min-height: 160px;
 }
 
 .widget-frame {
-    border: none;
+    position: absolute;
+    inset: 0;
     width: 100%;
-    flex: 1;
-    min-height: 160px;
+    height: 100%;
+    border: 0;
     background: Canvas;
+    opacity: 0;
+    transition: opacity var(--t-hover) var(--ease-out);
+}
+
+.widget-frame[data-kit] {
+    background: none;
+}
+
+.widget-frame:not([data-ready]) {
+    pointer-events: none;
+}
+
+.widget-frame[data-ready] {
+    opacity: 1;
 }
 
 .widget-review,
@@ -180,7 +331,6 @@
         font-size: 16px;
     }
 
-    .widget-panel .ext-panel-bar .icon-button,
     .widget-row .icon-button {
         width: 44px;
         height: 44px;
@@ -189,4 +339,864 @@
     .widget-editor #widget-source {
         font-size: 16px;
     }
+}
+
+/* The short value in the place of a favorite's symbol, as high as the symbol. */
+.widget-mark {
+    display: grid;
+    place-items: center;
+    height: 18px;
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: -0.02em;
+}
+
+.widget-mark .widget-short {
+    max-width: 52px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.widget-card {
+    display: grid;
+    gap: 8px;
+    justify-items: start;
+    width: min(260px, 100%);
+    margin-block: 6px;
+    padding: 0;
+    border: none;
+    background: none;
+    color: var(--text);
+    font: inherit;
+    font-size: 13px;
+    text-align: start;
+}
+
+button.widget-card {
+    cursor: pointer;
+}
+
+.widget-card .widget-thumb {
+    width: 100%;
+}
+
+.widget-card-line {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    max-width: 100%;
+}
+
+.widget-draft {
+    position: relative;
+    flex: 1;
+    min-height: 240px;
+}
+
+.widget-draft .widget-inert {
+    width: 100%;
+    height: 100%;
+    transform: none;
+}
+
+.widget-change {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 8px 14px;
+    border-top: 1px solid var(--hair);
+    flex: none;
+}
+
+.widget-change input {
+    flex: 1;
+    min-width: 0;
+    padding: 9px 10px;
+    color: var(--text);
+    background: var(--card);
+    border: 1px solid var(--hair-2);
+    border-radius: var(--r-control);
+    font: inherit;
+}
+
+.widget-change p {
+    width: 100%;
+    margin: 0;
+}
+
+@media (pointer: coarse) {
+    .widget-change input {
+        font-size: 16px;
+        min-height: 44px;
+    }
+}
+
+/* ─── Widgets anywhere (widget-layer.js) ───────────────────── */
+
+/* The layer covers nothing itself: over the conversation and its panels, under PiP, sheets, and the launcher. */
+.widget-layer {
+    position: fixed;
+    inset: 0;
+    z-index: 16;
+    pointer-events: none;
+    font: 13px/1.4 var(--sans);
+}
+
+.widget-boxes {
+    display: contents;
+}
+
+.widget-slot {
+    flex: none;
+    width: var(--dock-right);
+}
+
+.widget-slot[data-dock="left"] {
+    width: var(--dock-left);
+}
+
+/* A widget is held over this side: the app makes a little room before it lands. */
+.widget-slot[data-peek] {
+    animation: widget-peek var(--t-in) var(--ease-out);
+}
+
+@keyframes widget-peek {
+    from {
+        width: 0;
+    }
+}
+
+/* The docks below the conversation and the session list take their room from them. */
+:root[data-docks~="bottom"] .layout > :not(.sidebar, .widget-slot, .mobile-rail) {
+    margin-bottom: calc(var(--dock-bottom) + var(--dock-gap, 0px));
+}
+
+:root[data-docks~="bottom"] .layout > .pane {
+    height: auto;
+}
+
+:root[data-tiling="on"][data-docks~="bottom"] .layout {
+    --dock-gap: calc(var(--gap-in) * 2);
+}
+
+:root[data-docks~="sidebar"] .sidebar-clip > :is(.sessions, .sheet-host) {
+    margin-bottom: var(--dock-sidebar);
+}
+
+.widget-box {
+    position: absolute;
+    top: 0;
+    left: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    color: var(--text);
+    background: var(--bg);
+    pointer-events: auto;
+    contain: layout style;
+}
+
+.widget-box[data-place="float"] {
+    overflow: visible;
+    border-radius: var(--r-float);
+    box-shadow:
+        0 0 0 1px var(--hair-2),
+        0 2px 8px rgb(0 0 0 / var(--widget-shade, 0.12)),
+        0 24px 72px -8px rgb(0 0 0 / calc(var(--widget-shade, 0.12) * 3));
+    animation: widget-in var(--t-in) var(--ease-out);
+}
+
+@keyframes widget-in {
+    from {
+        opacity: 0;
+    }
+}
+
+.widget-box[data-place="float"] .widget-page {
+    border-radius: 0 0 var(--r-float) var(--r-float);
+}
+
+.widget-box[data-place="right"] {
+    box-shadow: inset 1px 0 var(--hair);
+}
+
+.widget-box[data-place="left"] {
+    box-shadow: inset -1px 0 var(--hair);
+}
+
+.widget-box:is([data-place="bottom"], [data-place="sidebar"]) {
+    box-shadow: inset 0 1px var(--hair);
+}
+
+.widget-box[data-place="sidebar"] {
+    background: var(--panel);
+}
+
+:root[data-tiling="on"]
+    .widget-box:is([data-place="left"], [data-place="right"], [data-place="bottom"]) {
+    border-radius: var(--r-window);
+    box-shadow: inset 0 0 0 var(--border) var(--window-border);
+}
+
+:root[data-tiling="on"][data-focus="widgets"]
+    .widget-box:is([data-place="left"], [data-place="right"], [data-place="bottom"]):is(
+        :hover,
+        :focus-within
+    ) {
+    box-shadow:
+        inset 0 0 0 var(--border) var(--window-border-active),
+        var(--window-ring);
+}
+
+/* Pills stand in a row of their own over the message box, or under a page without one. */
+:root[data-pills] .pane > .composer-wrap {
+    padding-top: 44px;
+}
+
+:root[data-pills] .pane:not(:has(> .composer-wrap)) {
+    padding-bottom: 48px;
+}
+
+/* Folded, or behind another tab: out of sight, and still running. */
+.widget-box:is([data-place="pill"], [data-place="tab"]) {
+    visibility: hidden;
+    pointer-events: none;
+}
+
+.widget-box[data-moving] {
+    transition:
+        transform 240ms var(--ease-out),
+        width 240ms var(--ease-out),
+        height 240ms var(--ease-out);
+}
+
+.widget-box[data-held] {
+    opacity: 0.96;
+    animation: none;
+    cursor: grabbing;
+}
+
+:root[data-mode="light"] .widget-layer {
+    --widget-shade: 0.06;
+}
+
+:root[data-widget-drag] iframe {
+    pointer-events: none;
+    user-select: none;
+}
+
+.widget-bar {
+    position: relative;
+    flex: none;
+    display: flex;
+    align-items: center;
+    height: 30px;
+    padding: 0 6px 0 12px;
+    cursor: grab;
+    touch-action: none;
+    user-select: none;
+}
+
+.widget-names {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    gap: 14px;
+    container: widget-names / inline-size;
+}
+
+/* In little room the short values go before a name is cut. */
+@container widget-names (max-width: 520px) {
+    .widget-names:has(> :nth-child(4)) .widget-short {
+        display: none;
+    }
+}
+
+@container widget-names (max-width: 380px) {
+    .widget-names:has(> :nth-child(3)) .widget-short {
+        display: none;
+    }
+}
+
+@container widget-names (max-width: 230px) {
+    .widget-names:has(> :nth-child(2)) .widget-short {
+        display: none;
+    }
+}
+
+.widget-tab {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    height: 30px;
+    padding: 0;
+    color: var(--muted);
+    background: none;
+    border: 0;
+    cursor: inherit;
+    transition: color var(--t-hover) var(--ease-out);
+}
+
+.widget-tab > span:not(.widget-short, .widget-off) {
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+
+.widget-tab[aria-selected="true"],
+.widget-bar:hover .widget-tab[aria-current] {
+    color: var(--text);
+}
+
+.widget-off {
+    flex: none;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--warn, var(--accent));
+}
+
+.widget-do {
+    display: flex;
+    opacity: 0;
+    transition: opacity var(--t-hover) var(--ease-out);
+}
+
+.widget-box:is(:hover, :focus-within) .widget-do {
+    opacity: 1;
+}
+
+.widget-do button {
+    display: grid;
+    place-items: center;
+    width: 26px;
+    height: 26px;
+    padding: 0;
+    color: var(--muted);
+    background: none;
+    border: 0;
+    border-radius: var(--r-control);
+    cursor: pointer;
+}
+
+.widget-do button:hover {
+    color: var(--text);
+    background: var(--card-2);
+}
+
+.widget-bar button:focus-visible,
+.widget-pill:focus-visible,
+.widget-edge:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+}
+
+.widget-tab:focus-visible {
+    outline-offset: -5px;
+    border-radius: 9px;
+}
+
+.widget-page {
+    position: relative;
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+}
+
+.widget-page > .widget-stage {
+    min-height: 0;
+}
+
+/* What Pi was writing, until the finished page has drawn over it. */
+.widget-veil {
+    position: absolute;
+    inset: 30px 0 0;
+    display: flex;
+    flex-direction: column;
+    pointer-events: none;
+}
+
+.widget-ask {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 2px 8px 8px 12px;
+}
+
+.widget-ask > span {
+    flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+    color: var(--body);
+}
+
+.widget-ask > .widget-aside {
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+
+.widget-busy {
+    flex: none;
+    color: var(--muted);
+    font-size: 12px;
+}
+
+.widget-wants {
+    flex: none;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--accent);
+}
+
+.widget-error {
+    position: absolute;
+    inset: 0;
+    display: grid;
+    place-content: center;
+    margin: 0;
+    padding: 16px;
+    text-align: center;
+    color: var(--muted);
+}
+
+.widget-page > .widget-review {
+    position: absolute;
+    inset: auto 8px 8px;
+    border: 1px solid var(--hair-2);
+    border-radius: var(--r-card);
+    box-shadow: var(--pop);
+}
+
+.widget-to {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.widget-to select {
+    flex: 1;
+    min-width: 0;
+    padding: 6px 8px;
+    color: var(--text);
+    background: var(--bg);
+    border: 1px solid var(--hair-2);
+    border-radius: var(--r-control);
+    font: inherit;
+}
+
+/* In the browser's top layer (`popover`), placed by its script: no dock cuts it off. */
+.widget-moves {
+    position: fixed;
+    inset: auto;
+    z-index: 95;
+    display: grid;
+    margin: 0;
+    color: var(--text);
+    overflow: auto;
+    overscroll-behavior: contain;
+    min-width: 176px;
+    padding: 4px;
+    background: var(--o-bg-dark);
+    border: 1px solid var(--hair-2);
+    border-radius: var(--r-float);
+    box-shadow: var(--pop);
+    animation: widget-in var(--t-hover) var(--ease-out);
+}
+
+.widget-moves > [role="menuitemcheckbox"] {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+}
+
+.widget-moves > button {
+    height: 30px;
+    padding: 0 8px;
+    text-align: start;
+}
+
+.widget-moves > select {
+    height: 30px;
+    max-width: 200px;
+    padding: 0 4px;
+    color: var(--text);
+    background: none;
+    border: 0;
+    border-radius: var(--r-control);
+    font: inherit;
+    cursor: pointer;
+}
+
+.widget-moves button {
+    color: var(--text);
+    background: none;
+    border: 0;
+    border-radius: var(--r-control);
+    cursor: pointer;
+}
+
+.widget-moves button:is(:hover, :focus-visible) {
+    background: var(--card-2);
+}
+
+.widget-where {
+    display: flex;
+    justify-content: space-between;
+    padding-bottom: 4px;
+    margin-bottom: 4px;
+    border-bottom: 1px solid var(--hair);
+}
+
+.widget-where button {
+    display: grid;
+    place-items: center;
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    color: var(--muted);
+}
+
+.widget-where button[aria-checked="true"] {
+    color: var(--accent);
+}
+
+.widget-grip {
+    position: absolute;
+    touch-action: none;
+}
+
+.widget-grip:is([data-edge="n"], [data-edge="s"]) {
+    left: 8px;
+    right: 8px;
+    height: 8px;
+    cursor: ns-resize;
+}
+
+.widget-grip:is([data-edge="e"], [data-edge="w"]) {
+    top: 8px;
+    bottom: 8px;
+    width: 8px;
+    cursor: ew-resize;
+}
+
+.widget-grip:is([data-edge="ne"], [data-edge="nw"], [data-edge="se"], [data-edge="sw"]) {
+    width: 14px;
+    height: 14px;
+    cursor: nwse-resize;
+}
+
+.widget-grip:is([data-edge="ne"], [data-edge="sw"]) {
+    cursor: nesw-resize;
+}
+
+.widget-grip[data-edge^="n"] {
+    top: -5px;
+}
+
+.widget-grip[data-edge^="s"] {
+    bottom: -5px;
+}
+
+.widget-grip[data-edge$="e"] {
+    right: -5px;
+}
+
+.widget-grip[data-edge$="w"] {
+    left: -5px;
+}
+
+.widget-edge {
+    position: absolute;
+    z-index: 2;
+    touch-action: none;
+}
+
+.widget-box:is([data-place="left"], [data-place="right"]) .widget-edge {
+    top: 0;
+    bottom: 0;
+    left: 0;
+    width: 7px;
+    cursor: col-resize;
+}
+
+.widget-box[data-place="left"] .widget-edge {
+    left: auto;
+    right: 0;
+}
+
+.widget-box:is([data-place="bottom"], [data-place="sidebar"]) .widget-edge {
+    top: 0;
+    left: 0;
+    right: 0;
+    height: 5px;
+    cursor: row-resize;
+}
+
+.widget-place {
+    position: absolute;
+    z-index: 80;
+    border-radius: var(--r-float);
+    border: 1px solid transparent;
+    animation: widget-in var(--t-in) var(--ease-out);
+    transition:
+        left var(--t-hover) var(--ease-out),
+        top var(--t-hover) var(--ease-out),
+        width var(--t-hover) var(--ease-out),
+        height var(--t-hover) var(--ease-out),
+        border-color var(--t-hover) var(--ease-out),
+        background-color var(--t-hover) var(--ease-out);
+}
+
+/* The other places: a short mark at the edge that each one starts from, just to be seen. */
+.widget-place:not([data-on])::after {
+    content: "";
+    position: absolute;
+    width: 3px;
+    height: 48px;
+    border-radius: 2px;
+    background: color-mix(in srgb, var(--accent) 40%, transparent);
+}
+
+.widget-place[data-dock="left"]::after {
+    top: calc(50% - 24px);
+    left: 4px;
+}
+
+.widget-place[data-dock="right"]::after {
+    top: calc(50% - 24px);
+    right: 4px;
+}
+
+.widget-place:is([data-dock="bottom"], [data-dock="sidebar"])::after {
+    bottom: 4px;
+    left: calc(50% - 24px);
+    width: 48px !important;
+    height: 3px !important;
+}
+
+.widget-place[data-on] {
+    z-index: 81;
+    border-color: color-mix(in srgb, var(--accent) 32%, transparent);
+    background: color-mix(in srgb, var(--accent) 7%, transparent);
+}
+
+.widget-pills {
+    position: absolute;
+    z-index: 15;
+    display: flex;
+    gap: 6px;
+    overflow-x: auto;
+    scrollbar-width: none;
+    animation: widget-in var(--t-in) var(--ease-out);
+}
+
+.widget-pill {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    max-width: 220px;
+    height: 32px;
+    padding: 0 12px;
+    color: var(--body);
+    background: var(--o-bg-dark);
+    border: 1px solid var(--hair-2);
+    border-radius: var(--r-pill);
+    pointer-events: auto;
+    cursor: pointer;
+}
+
+.widget-pills[data-all] {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+}
+
+.widget-pill[data-wants] > i {
+    background: var(--accent);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 28%, transparent);
+}
+
+.widget-pill:hover {
+    color: var(--text);
+    border-color: var(--accent-line);
+}
+
+.widget-pill > i {
+    flex: none;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--muted);
+}
+
+.widget-pill[data-tone="ok"] > i {
+    background: var(--ok);
+}
+
+.widget-pill[data-tone="warn"] > i {
+    background: var(--warn, var(--accent));
+}
+
+.widget-pill[data-tone="accent"] > i {
+    background: var(--accent);
+}
+
+.widget-pill > span:not(.widget-short) {
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+
+.widget-short {
+    color: var(--text);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+.widget-said {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+}
+
+/* On a phone: a sheet from the bottom edge, over any session. */
+.widget-box[data-place="sheet"] {
+    margin-top: var(--pull, 0);
+    border-radius: 14px 14px 0 0;
+    box-shadow: var(--pop);
+    padding-bottom: env(safe-area-inset-bottom);
+    animation: widget-up var(--t-in) var(--ease-out);
+}
+
+.widget-box[data-place="sheet"][data-swap] {
+    animation: none;
+}
+
+@keyframes widget-up {
+    from {
+        margin-top: 40dvh;
+    }
+}
+
+.widget-scrim {
+    position: absolute;
+    inset: 0;
+    background: color-mix(in srgb, #000 40%, transparent);
+    pointer-events: auto;
+    animation: widget-in var(--t-in) var(--ease-out);
+}
+
+.widget-box[data-place="sheet"] .widget-bar {
+    height: 44px;
+    padding-inline: 16px 6px;
+}
+
+.widget-box[data-place="sheet"] .widget-bar::before {
+    content: "";
+    position: absolute;
+    top: 6px;
+    left: calc(50% - 16px);
+    width: 32px;
+    height: 4px;
+    border-radius: 2px;
+    background: var(--hair-2);
+}
+
+@media (pointer: coarse) {
+    .widget-do {
+        opacity: 1;
+    }
+
+    .widget-do button {
+        width: 40px;
+        height: 40px;
+    }
+
+    .widget-pill {
+        height: 36px;
+    }
+
+    .widget-moves > :is(button, select) {
+        height: 44px;
+    }
+}
+
+/* A detached window holds the widget and nothing else. */
+.widget-window {
+    display: flex;
+    flex-direction: column;
+    height: 100dvh;
+    margin: 0;
+    background: var(--bg);
+    font: 13px/1.4 var(--sans);
+}
+
+/* Its name, and the way back: only under the mouse. */
+.widget-back {
+    position: absolute;
+    top: 0;
+    left: 0;
+    /* The corner at the top right is the widget's: the kit puts its own button there (`.corner`). */
+    max-width: calc(100% - 56px);
+    z-index: 2;
+    display: flex;
+    align-items: center;
+    height: 24px;
+    padding: 0 4px 0 10px;
+    color: var(--muted);
+    background: var(--panel);
+    border-radius: 0 0 var(--r-control);
+    font-size: 12px;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity var(--t-hover) var(--ease-out);
+}
+
+.widget-window:hover .widget-back,
+.widget-back:focus-within {
+    opacity: 1;
+}
+
+/* Only the button takes a click, and only while it shows: the widget's own top stays in reach. */
+.widget-window:hover .widget-back button,
+.widget-back:focus-within button {
+    pointer-events: auto;
+}
+
+.widget-back span {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+
+.widget-back button {
+    height: 20px;
+    padding: 0 6px;
+    color: var(--text);
+    background: none;
+    border: 0;
+    border-radius: var(--r-control);
+    font: inherit;
+    cursor: pointer;
+}
+
+.widget-back button:is(:hover, :focus-visible) {
+    background: var(--card-2);
+}
+
+:root[data-motion="reduced"]
+    :is(.widget-box, .widget-place, .widget-pills, .widget-scrim, .widget-moves) {
+    animation: none;
+    transition: none;
 }

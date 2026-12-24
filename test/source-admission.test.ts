@@ -78,6 +78,7 @@ function delivery(kind: Delivery) {
         rootOf: (id: ConversationId) => id,
         parentOf: () => undefined,
         isBusy: () => false,
+        guardOff: () => false,
         isIsolatedWorkspace: () => false,
         isIsolatedConversation: () => false,
         spend: { check: () => {}, onLimitsChanged: () => () => {} },

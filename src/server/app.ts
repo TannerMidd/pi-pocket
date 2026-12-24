@@ -103,10 +103,13 @@ import {
     WorkspaceNamesDoc,
     type WorktreeReleaseRecord,
 } from "./docs.ts";
+import { agentEnvChanges } from "./agent-env.ts";
 import { describe, HttpError } from "./errors.ts";
 import { ExtensionCommands } from "./extension-commands.ts";
 import { ExtensionWebs, mayUse } from "./extension-web.ts";
 import { FolderFavorites } from "./folder-favorites.ts";
+import { WidgetLayouts } from "./widget-layouts.ts";
+import { WidgetWatch } from "./widget-watch.ts";
 import { WorkspaceNames } from "./workspace-names.ts";
 import { Gallery } from "./gallery.ts";
 import { Goals } from "./goals.ts";
@@ -493,8 +496,12 @@ export interface OpenOptions {
 }
 
 /** Why a session whose worktree went takes no work, and where its work is. */
-const releasedMessage = ({ branch, saved = [] }: WorktreeReleaseRecord) =>
-    `This session's folder is gone: this worker's worktree was released after completion (branch ${branch} stays in the repository${saved.length === 0 ? "" : `, and uncommitted work is saved as ${saved.join(" and ")}`}). Start a new session or worker to continue.`;
+const releasedMessage = ({ branch, saved = [], branchWork }: WorktreeReleaseRecord) =>
+    `This session's folder is gone: this worker's worktree was released after completion${
+        branchWork === "gone"
+            ? ""
+            : ` (its work is on ${saved.length === 0 ? `the branch ${branch}` : saved.join(" and ")})`
+    }. Start a new session or worker to continue.`;
 
 export class PocketApp {
     readonly config: ConfigStore;
@@ -593,6 +600,8 @@ export class PocketApp {
     /** Each person's favorite working folders, shared by their devices. */
     readonly folderFavorites = new FolderFavorites(this);
     readonly workspaceNames = new WorkspaceNames(this);
+    readonly widgetLayouts = new WidgetLayouts(this);
+    readonly widgetWatch = new WidgetWatch(this);
     /** When each person last looked at each session, shared by their devices, in memory (`seen.ts`). */
     readonly seen = new SeenLooks(this);
     /** Artifacts published to anyone with their address (`share.ts`), which needs no sign-in. */
@@ -2419,7 +2428,7 @@ export class PocketApp {
         let env = this.#envs.get(cwd);
 
         if (env === undefined) {
-            env = new NodeExecutionEnv({ cwd });
+            env = new NodeExecutionEnv({ cwd, shellEnv: agentEnvChanges() });
             this.#envs.set(cwd, env);
         }
 
@@ -2717,6 +2726,7 @@ export class PocketApp {
         }
 
         client.peeks = undefined;
+        this.widgetWatch.drop(client);
         this.#closePip(client);
 
         if (!this.#online(client.user.id)) {
@@ -2796,6 +2806,21 @@ export class PocketApp {
                 if (!had.has(id)) {
                     void this.#peek(client, id);
                 }
+            }
+        }
+    }
+
+    /** The widgets a connection has open: it gets their events until it sends another list (`widget-watch.ts`). */
+    setWidgets(
+        user: User,
+        connection: string,
+        ids: readonly string[],
+        seq: number,
+        fresh: readonly string[] = [],
+    ): void {
+        for (const client of this.#clients) {
+            if (client.user.id === user.id && client.connection === connection) {
+                this.widgetWatch.set(client, ids, seq, fresh);
             }
         }
     }
@@ -3900,6 +3925,8 @@ export class PocketApp {
                 refreshModels: user.role === "owner",
                 // Tells the web app this server sends peek tiles (`POST /api/peeks`, `peek` events).
                 peeks: true,
+                // And open widgets on the tab's own connection (`POST /api/widgets/open`, `widget` events).
+                widgets: true,
                 // Tells the web app it may show another session on the connection it has (`POST /api/switch`).
                 switches: true,
                 // Sessions tabs keep are good for servers of this build (`have`).
@@ -3945,6 +3972,8 @@ export class PocketApp {
             // Read after the guard's wait, so a connecting device does not replace a live update with an older list.
             folderFavorites: await this.folderFavorites.list(user),
             workspaces: await this.workspaceNames.list(user),
+            // Another device of theirs, or this one before a sign-out, has open widgets (`GET /api/widget-layouts`).
+            widgetLayouts: await this.widgetLayouts.any(user),
             // Every theme folder, for Appearance and for the look this tab uses (`theme.js`).
             themes: this.themes.list(user.role === "owner"),
         };
@@ -4603,6 +4632,9 @@ export class PocketApp {
                           branch: meta.worktreeReleased.branch,
                           at: meta.worktreeReleased.at,
                           state: meta.worktreeReleased.state,
+                          ...(meta.worktreeReleased.branchWork === undefined
+                              ? {}
+                              : { branchWork: meta.worktreeReleased.branchWork }),
                           ...(meta.worktreeReleased.saved === undefined
                               ? {}
                               : { saved: [...meta.worktreeReleased.saved] }),
@@ -4918,6 +4950,12 @@ export class PocketApp {
             .forget(userId)
             .catch((error: unknown) =>
                 this.log(`Cannot delete a removed person's workspaces: ${describe(error)}`),
+            );
+
+        void this.widgetLayouts
+            .forget(userId)
+            .catch((error: unknown) =>
+                this.log(`Cannot delete a removed person's widget layouts: ${describe(error)}`),
             );
 
         // Their open tabs end now; reconnecting fails, so they land on the sign-in screen.

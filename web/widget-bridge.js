@@ -85,15 +85,91 @@ function validOps(ops) {
     return json(ops, 0) && ops.every(validOp) && JSON.stringify(ops).length <= 2097152;
 }
 
+const isText = (value, most) => typeof value === "string" && value.length <= most;
+const isPair = (each) => Array.isArray(each) && each.length === 2 && isText(each[0], 2000);
+/** What a page leaves when it cannot say it: its drafts as it last told them. */
+const leftOf = (drafts) => ({ ...drafts, scrolled: [], x: 0, y: 0 });
+const NO_DRAFTS = Object.freeze({ drafts: [], aside: [] });
+const KINDS = ["text", "html"];
+
+/** The texts of the person that nothing saved, rebuilt from the fields they may have (`thing-frame.ts`, "Drafts"). */
+export function readDrafts(raw) {
+    const clean = (list, most) =>
+        (Array.isArray(list) ? list : [])
+            .filter(
+                (each) =>
+                    each &&
+                    isText(each.way, 2000) &&
+                    KINDS.includes(each.kind) &&
+                    isText(each.value, each.kind === "html" ? 200000 : 20000) &&
+                    isText(each.words, 200000) &&
+                    index(each.base),
+            )
+            .slice(-most) // The newest are last.
+            .map(({ way, kind, value, words, base, here }) => ({
+                way,
+                kind,
+                value,
+                words,
+                base,
+                ...(here !== undefined && { here: here === true }),
+            }));
+
+    return { drafts: clean(raw?.drafts, 100), aside: clean(raw?.aside, 20) };
+}
+
+/** What `carry` a page takes that starts with only the drafts kept by the app: after a reload, say. */
+export const carryOf = (drafts) => ({ ...leftOf(readDrafts(drafts)), held: false, lost: false });
+
+/** What a page leaves for the one that takes its place, rebuilt from the fields it may have. */
+function carried(raw) {
+    if (!raw || ![raw.drafts, raw.aside, raw.scrolled].every(Array.isArray)) {
+        return null;
+    }
+
+    return {
+        // The page's own words and markup, back into the same widget in the same sandbox: the app never draws them.
+        ...readDrafts(raw),
+        scrolled: raw.scrolled
+            .filter((each) => isPair(each) && Number.isFinite(each[1]))
+            .slice(0, 20),
+        x: Number(raw.x) || 0,
+        y: Number(raw.y) || 0,
+        held: raw.held === true,
+        lost: raw.lost !== false,
+    };
+}
+
 export function attachWidget(
     frame,
-    { id, version, url, session, current, report, review, failed, loaded },
+    {
+        id,
+        version,
+        url,
+        current,
+        report,
+        review,
+        failed,
+        loaded,
+        drawn,
+        title,
+        short,
+        needs,
+        alert,
+        memory,
+        drafts,
+        key,
+    },
 ) {
+    // The page posts to the window it is in: the app's, or a detached one.
+    const host = frame.ownerDocument.defaultView;
     const path = `things/${id}`;
     const ticket = new URL(url, location.origin).searchParams.get("t");
     const request = new AbortController();
     const { signal } = request;
     const post = (suffix, body) => api(`${path}/${suffix}`, body, { signal });
+    // What the page asked to store is stored, also when the page ends meanwhile: it closed, sleeps, or moved.
+    const keep = (body) => api(`${path}/state`, body);
     let port;
     let loads = 0;
     let live;
@@ -110,6 +186,9 @@ export function attachWidget(
     const batch = [];
     const queue = [];
     let sending = false;
+    let left;
+    let kept = NO_DRAFTS;
+    let pictured;
     const active = () => !signal.aborted && frame.isConnected && current();
 
     const reply = (message) => {
@@ -169,11 +248,40 @@ export function attachWidget(
         });
     };
 
-    function update(view) {
-        const reconnect = !live?.online && view.online;
+    /** Where the widget is, how big, and whether anyone can see it. */
+    const show = (value) => reply({ kind: "view", value });
+    const theme = (value) => reply({ kind: "theme", value });
+    const fonts = (faces) => reply({ kind: "fonts", faces });
 
-        live = view;
-        receive(view.snapshot);
+    /**
+     * What the page has that nothing saved, for the page that takes its place. `lost`: a part of it cannot go along, or
+     * the page did not answer. `held`: the page asked to stay (`pi.hold`), or has a password or a file in it.
+     */
+    const leave = () =>
+        new Promise((resolve) => {
+            left = resolve;
+            reply({ kind: "leave" });
+            setTimeout(() => resolve({ ...leftOf(kept), held: false, lost: true }), 300);
+        });
+
+    /** The page's HTML as it looks now, or null when it does not answer. The page wrote it: trust nothing in it. */
+    const picture = () =>
+        new Promise((resolve) => {
+            pictured = resolve;
+            reply({ kind: "picture" });
+            setTimeout(resolve, 500, null);
+        });
+
+    const arrive = (carry) => {
+        kept = { drafts: carry.drafts, aside: carry.aside };
+        reply({ kind: "arrive", carry });
+    };
+
+    function update(now) {
+        const reconnect = !live?.online && now.online;
+
+        live = now;
+        receive(now.snapshot);
 
         if (!port) {
             return;
@@ -181,8 +289,8 @@ export function attachWidget(
 
         flush();
 
-        if (presence !== view.people) {
-            presence = view.people;
+        if (presence !== now.people) {
+            presence = now.people;
             const people = presence.map(({ personId, name, since, value }) => ({
                 person: personId,
                 name,
@@ -204,7 +312,7 @@ export function attachWidget(
     }
 
     async function commit() {
-        while (queue.length && active()) {
+        while (queue.length) {
             const change = queue[0];
 
             try {
@@ -212,7 +320,7 @@ export function attachWidget(
                     throw new Error("Offline. Wait for the widget to reconnect.");
                 }
 
-                const result = await post("state", {
+                const result = await keep({
                     ops: change.ops,
                     expectedRevision: change.revision,
                     requestId: change.requestId,
@@ -264,13 +372,14 @@ export function attachWidget(
     }
 
     function send(message) {
+        // The session is chosen when the person confirms, never by the page.
         const answer = (error) => reply({ kind: "sent", id: message.id, ok: !error, error });
 
-        if (!session || !live.online || store.state.me?.role === "viewer" || sending) {
+        if (!live.online || store.state.me?.role === "viewer" || sending) {
             answer(
                 sending
                     ? "Another message is awaiting review."
-                    : "Open beside a connected session you can steer.",
+                    : "Messages need a connection, and a person who can steer.",
             );
 
             return;
@@ -300,9 +409,9 @@ export function attachWidget(
                 answer("Cancelled.");
                 review(null);
             },
-            async confirm() {
-                if (!active() || !live.online || store.state.conversationId !== session) {
-                    throw new Error("Session no longer available.");
+            async confirm(session) {
+                if (!active() || !live.online || !session) {
+                    throw new Error("Choose a session first.");
                 }
 
                 await post("send", {
@@ -323,7 +432,34 @@ export function attachWidget(
             return;
         }
 
-        if (data.kind === "presence-set") {
+        const text = typeof data.text === "string" ? data.text.replace(/\s+/g, " ").trim() : "";
+
+        if (data.kind === "drawn") {
+            drawn?.();
+        } else if (data.kind === "left") {
+            left?.(carried(data.carry) ?? { ...leftOf(kept), held: false, lost: true });
+        } else if (data.kind === "drafts") {
+            kept = readDrafts(data.value);
+            drafts?.(kept);
+        } else if (data.kind === "picture") {
+            pictured?.(typeof data.html === "string" ? data.html : null);
+        } else if (data.kind === "title") {
+            title?.(text.slice(0, 60));
+        } else if (data.kind === "short") {
+            short?.(data.value);
+        } else if (data.kind === "needs") {
+            needs?.(data.on === true);
+        } else if (data.kind === "alert") {
+            if (text) {
+                alert?.(text.slice(0, 120));
+            }
+        } else if (data.kind === "memory") {
+            if (typeof data.json === "string" && data.json.length <= 65536) {
+                memory?.(data.json);
+            }
+        } else if (data.kind === "key") {
+            key?.(data.key === "Escape" ? "Escape" : "Alt+W");
+        } else if (data.kind === "presence-set") {
             if (typeof data.json === "string" && data.json.length <= 4096) {
                 try {
                     status = JSON.parse(data.json);
@@ -417,7 +553,7 @@ export function attachWidget(
         port = event.ports[0];
         port.onmessage = onMessage;
         clearTimeout(timeout);
-        loaded();
+        loaded({ kit: data.kit === true });
         update(live);
     }
 
@@ -433,7 +569,7 @@ export function attachWidget(
         }
     };
 
-    addEventListener("message", handshake);
+    host.addEventListener("message", handshake);
     frame.addEventListener("load", navigation);
 
     function dispose() {
@@ -441,10 +577,24 @@ export function attachWidget(
         clearTimeout(timeout);
         clearTimeout(presenceTimer);
         clearTimeout(errorTimer);
-        removeEventListener("message", handshake);
+        host.removeEventListener("message", handshake);
         frame.removeEventListener("load", navigation);
         port?.close();
     }
 
-    return { update, dispose };
+    return {
+        update,
+        show,
+        theme,
+        fonts,
+        leave,
+        picture,
+        arrive,
+        /** The person's text that newer data kept out goes into its field now, or is dropped: they said so. */
+        putBack: () => reply({ kind: "put-back" }),
+        forget: () => reply({ kind: "forget" }),
+        dispose,
+        /** A change on its way, or a message that the person reviews: the page must stay for it. */
+        busy: () => sending || queue.length > 0,
+    };
 }

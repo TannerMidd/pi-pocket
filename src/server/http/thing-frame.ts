@@ -8,6 +8,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import type { PocketApp } from "../app.ts";
 import { HttpError } from "../errors.ts";
 import { send } from "./io.ts";
+import { type Kit, kitFor } from "./thing-kit.ts";
 
 /** What a widget's frame may load: inline code and HTTPS resources, never the app's origin, forms, frames or plugins. */
 const FRAME_RESOURCES = [
@@ -40,7 +41,8 @@ export const THING_SHARE_CSP = [
 ].join("; ");
 
 /**
- * The bridge injected before a widget's own scripts: creates `window.pi` (`state`, `presence`, `send`) and one
+ * The bridge injected before a widget's own scripts: creates `window.pi` (`state`, `presence`, `send`, `view`, `theme`, `memory`, `title`, `short`,
+ * `needs`, `alert`, `hold`) and one
  * `MessageChannel`, posts `ready` with the frame ticket and transfers `port2`, and uses only that port afterwards.
  * The parent accepts `ready` only from this iframe's window, with an opaque origin and the ticket it granted, so a
  * second document loaded in the same iframe later receives neither the port nor any state. The script has no network
@@ -334,21 +336,29 @@ export const THING_BRIDGE_SCRIPT = `(() => {
             return;
         }
 
+        let refused = [];
+
         if (ok === true) {
-            pending.splice(index, 1)[0].resolve(revision);
+            const [batch] = pending.splice(index, 1);
+
+            drafts.stored(batch);
+            batch.resolve(revision);
         } else {
             if (typeof revision === "number" && revision > serverRevision && isObject(value)) {
                 serverValue = clone(value);
                 serverRevision = revision;
             }
 
+            refused = pending.splice(index);
+
             // Every later draft depends on this one, including changes still on their way to the parent.
-            for (const batch of pending.splice(index)) {
+            for (const batch of refused) {
                 batch.reject(new Error(String(error || "The state change was refused")));
             }
         }
 
         refresh();
+        drafts.refused(refused);
     };
 
     const state = Object.freeze({
@@ -410,13 +420,14 @@ export const THING_BRIDGE_SCRIPT = `(() => {
             changeSeq += 1;
             const id = "c" + changeSeq + "-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2);
             const settled = new Promise((resolve, reject) => {
-                pending.push({ id: id, ops: ops, resolve: resolve, reject: reject });
+                pending.push(Object.assign({ id: id, ops: ops, resolve: resolve, reject: reject }, drafts.sent(base, normalized)));
             });
 
             // Each earlier optimistic batch must commit once before this draft can apply.
             post({ channel: channelName, kind: "change", id: id, ops: ops,
                 revision: serverRevision + pending.length - 1, after: pending.at(-2)?.id });
             refresh();
+            drafts.drawn();
             return settled;
         },
     });
@@ -505,8 +516,557 @@ export const THING_BRIDGE_SCRIPT = `(() => {
         post({ channel: channelName, kind: "send", id: id, json: json });
     });
 
+    // What the app gives at the first paint, in the frame's name: the theme, the place, and the device memory. The name
+    // is emptied at once, so that nothing of it reaches a page that comes after this one.
+    let start = {};
+
+    try {
+        const named = JSON.parse(window.name);
+
+        if (named && named.channel === channelName) {
+            start = named;
+            window.name = "";
+        }
+    } catch {}
+
+    const live = (first) => {
+        const all = new Set();
+        let value = first ? Object.freeze(first) : null;
+        const tell = (watcher) => {
+            try {
+                watcher(value);
+            } catch (error) {
+                console.error(error);
+            }
+        };
+
+        return {
+            get: () => value,
+            set: (next) => {
+                value = Object.freeze(next);
+                Array.from(all).forEach(tell);
+            },
+            watch: (watcher) => {
+                all.add(watcher);
+
+                if (value) {
+                    tell(watcher);
+                }
+
+                return () => {
+                    all.delete(watcher);
+                };
+            },
+        };
+    };
+
+    const views = live(start.view);
+    const themes = live(start.theme);
+    const view = Object.freeze({
+        get value() {
+            return views.get();
+        },
+        watch: views.watch,
+    });
+    let fontsLoaded;
+    const fonts = new Promise((resolve) => { fontsLoaded = resolve; });
+    const theme = Object.freeze({
+        get value() {
+            return themes.get();
+        },
+        watch: themes.watch,
+        fonts: fonts,
+    });
+    const loadFonts = (faces) => {
+        const loading = faces.map(({ family, weight, data }) => {
+            const face = new FontFace(family, data, { weight: weight });
+
+            document.fonts.add(face);
+            return face.load();
+        });
+
+        Promise.allSettled(loading).then(fontsLoaded);
+    };
+
+    let kept = start.kept === undefined ? null : start.kept;
+    const memory = Object.freeze({
+        get value() {
+            return clone(kept);
+        },
+        get: () => Promise.resolve(clone(kept)),
+        set: (value) => {
+            const json = JSON.stringify(value === undefined ? null : value);
+
+            if (json === undefined || json.length > 65536) {
+                throw new Error("pi.memory.set: the value must be JSON of at most 65536 characters");
+            }
+
+            kept = JSON.parse(json);
+            post({ channel: channelName, kind: "memory", json: json });
+        },
+    });
+    const words = (text, most) => String(text === undefined || text === null ? "" : text).slice(0, most);
+    const title = (text) => post({ channel: channelName, kind: "title", text: words(text, 60) });
+    const short = (value) => post({ channel: channelName, kind: "short", value: value === undefined ? null : clone(value) });
+    const needs = (on) => post({ channel: channelName, kind: "needs", on: on !== false });
+    const alertPerson = (text) => post({ channel: channelName, kind: "alert", text: words(text, 120) });
+
+    // Another page of the widget takes over from this one: a new version, the same one in its own window, or the one
+    // that starts after a sleep or a reload. It starts with the shared data, as every page does, and with the scroll
+    // position. A password, a file, and a part that the widget holds (pi.hold) end with this one: then "lost" says so.
+    const secret = (each) => each.type === "password" || each.type === "file";
+    // An id or a name when it is the only one, else the way to the element from the top of the page.
+    const only = (name) => name && document.querySelectorAll(name).length === 1;
+    const wayTo = (element) => {
+        const mark = (name) => element.getAttribute(name) ? "[" + name + "=" + JSON.stringify(element.getAttribute(name)) + "]" : "";
+        const own = [element.id && "#" + CSS.escape(element.id), mark("name")].find(only);
+
+        if (own) {
+            return own;
+        }
+
+        const way = [];
+
+        for (let each = element; each.parentElement; each = each.parentElement) {
+            way.unshift(each.localName + ":nth-child(" + (Array.from(each.parentElement.children).indexOf(each) + 1) + ")");
+        }
+
+        return ":root > " + way.join(" > ") + mark("name") + mark("type") + mark("placeholder") + mark("aria-label");
+    };
+    let held = false;
+    const hold = (on) => {
+        held = on !== false;
+    };
+    const find = (way) => {
+        try {
+            return document.querySelector(way);
+        } catch {
+            return null;
+        }
+    };
+
+    // Drafts: the texts that the person typed here and that nothing saved. A draft belongs to its field. It ends when a
+    // save after the last typing there wrote its text, when the person types on, or when the page empties the field in
+    // answer to them. In all other cases it stands in its field, or it is "aside": the app offers it in a line, and only
+    // the click on "Put back" brings it to the page, as if the person typed it then. The next page gets no text by itself.
+    let moment = 0;
+    const drafts = (() => {
+        const fields = new Map();
+        let aside = [];
+        // The moments of the texts that ended: each typing has its own.
+        const ended = new Set();
+        // The field that the page hears of now, and how many draws can still come.
+        let typing = null;
+        let drawing = 0;
+        let told = JSON.stringify({ drafts: [], aside: [] });
+        let sentAt = 0;
+        let timer;
+
+        const kindOf = (each) => !(each instanceof HTMLElement) ? null : each.isContentEditable ? "html" :
+            each.matches("textarea, input:not([type=password], [type=file], [type=checkbox], [type=radio], [type=range], [type=color], [type=hidden], [type=button], [type=submit], [type=reset], [type=image])") ? "text" : null;
+        const read = (each) => each.isContentEditable ? each.innerHTML : each.value;
+        const words = (each) => each.isContentEditable ? each.innerText : each.value;
+        const fieldOf = (draft) => {
+            const each = find(draft.way);
+
+            return kindOf(each) === draft.kind ? each : null;
+        };
+        const shows = (draft) => {
+            const each = fieldOf(draft);
+
+            return each !== null && words(each).trim() === draft.words.trim();
+        };
+        // Whether the way still leads to the same field: a row of a list can be another one after a change of the data.
+        const sure = (draft) => {
+            if (draft.base === serverRevision || !draft.way.startsWith(":root")) {
+                return true;
+            }
+
+            const end = draft.way.slice(draft.way.lastIndexOf(":nth-child("));
+
+            return only(end.slice(end.indexOf(")") + 1) || "input, textarea, [contenteditable]");
+        };
+        const usable = (draft) => fieldOf(draft) !== null && sure(draft);
+        const byTime = (one, other) => one.at - other.at;
+        // In order of time, the newest last. A copy of a newer text of the same field goes, and so does its start.
+        const offer = (draft) => {
+            aside = aside.concat(draft).sort(byTime);
+            aside = aside.filter((each, at) => !aside.slice(at + 1).some((later) => later.way === each.way && later.words.startsWith(each.words)));
+        };
+        const open = (draft) => !ended.has(draft.at);
+        // Nothing saved it, and no save on its way has it.
+        const loose = (draft) => open(draft) && !pending.some((batch) => batch.saves.includes(draft.at));
+        const textsOf = (value) => value !== null && typeof value === "object" ? Object.values(value).flatMap(textsOf) :
+            ["string", "number"].includes(typeof value) ? [String(value)] : [];
+        // The text without each part that stands in it as whole words: "2" is not in "12".
+        const joined = (pair) => /^[\\p{L}\\p{N}]{2}$/u.test(pair);
+        const cut = (text, part) => {
+            const pieces = [];
+            let from = 0;
+
+            for (let at = text.indexOf(part); at >= 0; at = text.indexOf(part, at + part.length)) {
+                const end = at + part.length;
+
+                if (!joined(text.charAt(at - 1) + part.charAt(0)) && !joined(part.slice(-1) + text.charAt(end))) {
+                    pieces.push(text.slice(from, at));
+                    from = end;
+                }
+            }
+
+            return pieces.concat(text.slice(from));
+        };
+        // Which drafts a change writes: their text is in what it adds to the shared data. The longest first, and each
+        // part counts for one field: "2" in two fields needs two of them, else neither is sure.
+        const written = (before, after) => {
+            const mine = Array.from(fields.values());
+
+            if (!mine.some(loose)) {
+                return [];
+            }
+
+            const had = new Map();
+            const saves = [];
+
+            textsOf(before).forEach((text) => had.set(text, (had.get(text) || 0) + 1));
+
+            let added = textsOf(after).filter((text) => {
+                const left = had.get(text) || 0;
+
+                had.set(text, left - 1);
+                return left <= 0;
+            });
+
+            // A page can save the markup of a text.
+            for (const { value, words } of mine.filter((draft) => draft.kind === "html" && draft.value.trim() !== "")) {
+                added = added.map((text) => text.split(value.trim()).join(words.trim()));
+            }
+
+            for (const text of Array.from(new Set(mine.map((draft) => draft.words.trim()))).sort((one, other) => other.length - one.length)) {
+                const own = mine.filter((draft) => draft.words.trim() === text && loose(draft));
+                const pieces = added.flatMap((each) => cut(each, text));
+
+                if (pieces.length - added.length >= own.length) {
+                    saves.push(...own.map((draft) => draft.at));
+                }
+
+                added = pieces;
+            }
+
+            return saves;
+        };
+        const note = (each, at, base) => {
+            if (words(each).trim() === "") {
+                fields.delete(each);
+            } else {
+                fields.set(each, { way: wayTo(each), kind: kindOf(each), value: read(each), words: words(each), base: base, at: at });
+            }
+        };
+        // The texts that still stand in their fields. A page can also draw the same field again as a new element. One that
+        // is gone and not saved goes aside, but not when the page emptied the field in answer to the person (answer).
+        const typed = (answer, base) => {
+            for (const [each, draft] of Array.from(fields)) {
+                const now = each.isConnected ? each : fieldOf(draft);
+
+                fields.delete(each);
+
+                if (now !== null && (read(now) === draft.value || now === typing)) {
+                    note(now, draft.at, base || draft.base);
+                } else if (loose(draft) && !(answer && drawing === 0 && now !== null && words(now).trim() === "")) {
+                    offer(draft);
+                }
+            }
+
+            return Array.from(fields.values());
+        };
+        const plain = ({ way, kind, value, words, base }) => ({ way: way, kind: kind, value: value, words: words, base: base });
+        const all = () => {
+            const now = typed().filter(open);
+            // The page can empty a field before its save is stored.
+            const sent = pending.flatMap(({ mine }) => mine).filter((draft, at, every) => open(draft) &&
+                !now.concat(aside, every.slice(0, at)).some((each) => each.at === draft.at));
+            const old = (draft) => aside.some((each) => each.way === draft.way && each.at > draft.at);
+
+            // It is no news where its field shows it from the shared data: a page saved it.
+            aside = aside.filter((draft) => !shows(draft) || !sure(draft) || pending.length > 0 ||
+                !(draft.left || textsOf(serverValue).some((text) => text.includes(draft.words.trim()))));
+
+            return {
+                drafts: now.concat(sent.filter((draft) => !old(draft))).sort(byTime).map(plain),
+                aside: aside.concat(sent.filter(old)).sort(byTime).map((draft) => Object.assign(plain(draft), { here: usable(draft) })),
+            };
+        };
+        // What the line shows now (Aside in widget-layer.js picks the same): the newest text of each field, and first
+        // those that can go back. The others come after it.
+        const next = () => {
+            all();
+
+            const newest = aside.filter((draft, at) => !aside.slice(at + 1).some((each) => each.way === draft.way));
+
+            return newest.some(usable) ? newest.filter(usable) : newest;
+        };
+        const flush = () => {
+            clearTimeout(timer);
+            timer = undefined;
+            sentAt = Date.now();
+
+            const now = all();
+            const text = JSON.stringify(now);
+
+            if (text !== told) {
+                told = text;
+                post({ channel: channelName, kind: "drafts", value: now });
+            }
+        };
+        // At once, as a window that closes takes with it what waits for a timer. Only long texts wait for 60 ms, by the
+        // clock: a browser can hold back the timers of a page.
+        const tell = () => {
+            if (told.length < 20000 || Date.now() - sentAt >= 60) {
+                flush();
+            } else {
+                timer = timer || setTimeout(flush, 60);
+            }
+        };
+        const listen = (event) => {
+            const each = event.target;
+            const input = event.type === "input";
+
+            if (!event.isTrusted) {
+                return;
+            }
+
+            if (input && kindOf(each) !== null) {
+                // They typed on from the text that stood there.
+                if (fields.has(each)) {
+                    ended.add(fields.get(each).at);
+                }
+
+                typing = each;
+                note(each, ++moment, serverRevision);
+                tell();
+            } else {
+                typed();
+            }
+
+            // Once more after the page's own listeners: they may tidy the text, or take it.
+            setTimeout(() => {
+                if (fields.has(each) && each.isConnected && (input || drawing === 0)) {
+                    note(each, fields.get(each).at, fields.get(each).base);
+                }
+
+                typing = null;
+                typed(true);
+                tell();
+            });
+        };
+
+        if (typeof document === "object") {
+            for (const type of ["beforeinput", "input", "change", "focusout", "click", "keydown"]) {
+                addEventListener(type, listen, true);
+            }
+        }
+
+        // Data came: the page draws it now, or a moment later.
+        const drawn = () => {
+            drawing += 1;
+            tell();
+            setTimeout(() => {
+                // What stands there after that belongs to this revision.
+                typed(false, serverRevision);
+                drawing -= 1;
+                tell();
+            }, 40);
+        };
+
+        return {
+            drawn: drawn,
+            // What the person typed when the page asks for a change, and what of it the change writes.
+            sent: (before, after) => {
+                if (fields.has(typing) && words(typing).trim() !== "") {
+                    note(typing, fields.get(typing).at, fields.get(typing).base);
+                }
+
+                const batch = { mine: Array.from(fields.values()).filter(open), saves: written(before, after) };
+
+                // What the page emptied before it asked is its answer to the person.
+                typed(true);
+                return batch;
+            },
+            stored: (batch) => batch.saves.forEach((at) => ended.add(at)),
+            refused: (batches) => {
+                batches.flatMap(({ mine }) => mine).filter((draft) => loose(draft) && !shows(draft)).forEach(offer);
+                drawn();
+            },
+            // "unsaved" also while they are in the field: the next key would go nowhere.
+            leave: () => Object.assign(all(), { unsaved: aside.length > 0 || (document.hasFocus() && fields.has(document.activeElement)) ||
+                Array.from(fields.values()).some(open) }),
+            arrive: (from) => {
+                told = "";
+
+                // What waited there is older than what stood in the fields.
+                for (const draft of from.aside.concat(from.drafts)) {
+                    if (["text", "html"].includes(draft.kind) && draft.words.trim() !== "") {
+                        offer(Object.assign(plain(draft), { left: true, at: ++moment }));
+                    }
+                }
+
+                tell();
+                setTimeout(tell, 40);
+            },
+            putBack: () => {
+                const back = next().filter(usable);
+                const given = [];
+
+                aside = aside.filter((draft) => !back.includes(draft));
+
+                for (const draft of back) {
+                    const each = fieldOf(draft);
+
+                    if (each === null) {
+                        offer(draft);
+                        continue;
+                    }
+
+                    // What they typed there since then is not lost either.
+                    if (fields.has(each) && loose(fields.get(each)) && !shows(draft)) {
+                        offer(fields.get(each));
+                    }
+
+                    if (each.isContentEditable) {
+                        each.innerHTML = draft.value;
+                    } else {
+                        each.value = draft.value;
+                    }
+
+                    note(each, ++moment, serverRevision);
+                    each.focus({ preventScroll: true });
+                    each.dispatchEvent(new Event("input", { bubbles: true }));
+                    each.dispatchEvent(new Event("change", { bubbles: true }));
+
+                    // A field that is empty now: the page took the text, as it does at Enter.
+                    if (fieldOf(draft) === null || words(fieldOf(draft)).trim() !== "") {
+                        given.push(draft);
+                    }
+                }
+
+                // The page drew its old data over one text when it heard of another.
+                given.filter((draft) => !shows(draft)).forEach(offer);
+                tell();
+            },
+            drop: () => {
+                const gone = next();
+
+                for (const draft of gone) {
+                    if (shows(draft)) {
+                        fields.delete(fieldOf(draft));
+                    }
+
+                    ended.add(draft.at);
+                }
+
+                aside = aside.filter((draft) => !gone.includes(draft));
+                tell();
+            },
+        };
+    })();
+
+    const leave = () => {
+        const { drafts: mine, aside, unsaved } = drafts.leave();
+        const secrets = Array.from(document.querySelectorAll("input")).some((each) => secret(each) && each.value !== "" && each.value !== each.defaultValue);
+        const long = mine.concat(aside).some((each) => String(each.value).length > (each.kind === "html" ? 200000 : 20000)) || mine.length > 100;
+
+        return {
+            drafts: mine.slice(-100), aside: aside.slice(-20),
+            scrolled: Array.from(document.querySelectorAll("*")).filter((each) => each.scrollTop > 0 && each !== document.scrollingElement)
+                .slice(0, 20).map((each) => [wayTo(each), each.scrollTop]),
+            x: scrollX, y: scrollY,
+            // It stays while it can: another widget sleeps, and a new version waits.
+            held: held || secrets || unsaved,
+            lost: held || secrets || long,
+        };
+    };
+    // A still copy of the page as it looks now, for the library. The app takes out scripts and what is in fields
+    // (web/widget-picture.js); only the page itself can read what is on a canvas.
+    const picture = () => {
+        const copy = document.documentElement.cloneNode(true);
+        const canvases = Array.from(document.querySelectorAll("canvas"));
+
+        Array.from(copy.querySelectorAll("canvas")).forEach((each, index) => {
+            try {
+                const small = document.createElement("canvas");
+
+                small.width = Math.min(canvases[index].width, 680);
+                small.height = Math.round(canvases[index].height * small.width / canvases[index].width);
+                small.getContext("2d").drawImage(canvases[index], 0, 0, small.width, small.height);
+                each.style.background = "url(" + small.toDataURL("image/webp", 0.7) + ") 0 0 / 100% 100%";
+            } catch {}
+        });
+
+        return copy.outerHTML;
+    };
+    const arrive = (from) => {
+        drafts.arrive(from);
+
+        for (const [name, top] of from.scrolled) {
+            const part = find(name);
+
+            if (part) {
+                part.scrollTop = top;
+            }
+        }
+
+        scrollTo(from.x, from.y);
+    };
+
+    addEventListener("keydown", (event) => {
+        if (event.key === "Escape" && !event.defaultPrevented) {
+            post({ channel: channelName, kind: "key", key: "Escape" });
+        } else if (event.altKey && !event.ctrlKey && !event.metaKey && event.code === "KeyW") {
+            event.preventDefault();
+            post({ channel: channelName, kind: "key", key: "Alt+W" });
+        }
+    });
+
     const receive = (message) => {
         if (!message || typeof message !== "object" || message.channel !== channelName) {
+            return;
+        }
+
+        if (message.kind === "view" || message.kind === "theme") {
+            if (isObject(message.value)) {
+                (message.kind === "view" ? views : themes).set(message.value);
+            }
+
+            return;
+        }
+
+        if (message.kind === "fonts") {
+            loadFonts(message.faces);
+            return;
+        }
+
+        if (message.kind === "leave") {
+            post({ channel: channelName, kind: "left", carry: leave() });
+            return;
+        }
+
+        if (message.kind === "picture") {
+            post({ channel: channelName, kind: "picture", html: picture() });
+            return;
+        }
+
+        if (message.kind === "arrive") {
+            arrive(message.carry);
+            post({ channel: channelName, kind: "arrived" });
+            return;
+        }
+
+        if (message.kind === "put-back") {
+            drafts.putBack();
+            return;
+        }
+
+        if (message.kind === "forget") {
+            drafts.drop();
             return;
         }
 
@@ -529,15 +1089,19 @@ export const THING_BRIDGE_SCRIPT = `(() => {
                 if (own >= 0) {
                     const batch = pending[own];
                     pending.splice(own, 1);
+                    drafts.stored(batch);
                     batch.resolve(serverRevision);
                 }
             }
 
             refresh();
+            drafts.drawn();
 
             while (loadedWaiters.length > 0) {
                 loadedWaiters.shift()(currentShown);
             }
+
+            showDrawn();
 
             return;
         }
@@ -559,6 +1123,7 @@ export const THING_BRIDGE_SCRIPT = `(() => {
 
             serverRevision = message.revision;
             refresh();
+            drafts.drawn();
             return;
         }
 
@@ -602,18 +1167,52 @@ export const THING_BRIDGE_SCRIPT = `(() => {
         }
     };
 
+    // Tell the app once that the page has drawn its first state: a new version takes the old one's place then.
+    let drawn = false;
+    const showDrawn = () => {
+        if (drawn || typeof document !== "object") {
+            return;
+        }
+
+        drawn = true;
+
+        const tell = () => requestAnimationFrame(() => requestAnimationFrame(() => post({ channel: channelName, kind: "drawn" })));
+
+        if (document.readyState === "loading") {
+            addEventListener("DOMContentLoaded", tell);
+        } else {
+            tell();
+        }
+    };
+
     port.onmessage = (event) => receive(event.data);
     port.start();
     Object.defineProperty(globalThis, "pi", {
-        value: Object.freeze({ send: send, state: state, presence: presence }),
+        value: Object.freeze({ send: send, state: state, presence: presence, view: view, theme: theme,
+            memory: memory, title: title, short: short, needs: needs, alert: alertPerson, hold: hold }),
         enumerable: false,
     });
-    postWindow({ channel: channelName, kind: "ready", ticket: ticket, thing: thing, version: version }, [portChannel.port2]);
+    postWindow({ channel: channelName, kind: "ready", ticket: ticket, thing: thing, version: version,
+        kit: typeof document === "object" && document.getElementById("pocket-kit") !== null }, [portChannel.port2]);
 })();`;
 
-/** `html` with the bridge script before all of the widget's own markup, after a leading doctype. */
+/**
+ * `html` with the bridge script before all of the widget's own markup, after a leading doctype, and with the kit
+ * (`thing-kit.ts`) when the page asks for it. A page that does not ask gets no byte of the kit.
+ */
 export function framedThingPage(html: string): string {
-    const script = `<script>${THING_BRIDGE_SCRIPT.replace(/<\/script/gi, "<\\/script")}</script>`;
+    const bridge = `<script>${THING_BRIDGE_SCRIPT.replace(/<\/script/gi, "<\\/script")}</script>`;
+
+    return withHead(html, kitFor(html), bridge);
+}
+
+/** A public link's page: the widget's own, with the kit when it asks for it, and no bridge. */
+export function sharedThingPage(html: string): string {
+    return withHead(html, kitFor(html, true), "");
+}
+
+function withHead(html: string, kit: Kit | undefined, bridge: string): string {
+    const script = `${kit?.style ?? ""}${bridge}${kit?.script ?? ""}`;
     let start = 0;
 
     while (start < html.length) {
@@ -686,7 +1285,7 @@ export async function thingRoute(
             throw new HttpError(404, "No such widget share");
         }
 
-        return send(response, 200, shared.html, "text/html; charset=utf-8", {
+        return send(response, 200, sharedThingPage(shared.html), "text/html; charset=utf-8", {
             "content-security-policy": THING_SHARE_CSP,
             "x-frame-options": "DENY",
             "x-content-type-options": "nosniff",

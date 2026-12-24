@@ -12,6 +12,7 @@ import { createServer } from "node:http";
 import { networkInterfaces } from "node:os";
 import { resolve } from "node:path";
 // Only types from the app here: its modules load below, after the signal handlers (loading takes a moment).
+import { setServerEnv } from "./agent-env.ts";
 import type { AccessInfo, PocketApp } from "./app.ts";
 import { APP_ROOT, dataDir } from "./config.ts";
 import type { createHandler } from "./http.ts";
@@ -119,7 +120,7 @@ function parseArgs(argv: string[]) {
 
 const options = parseArgs(process.argv.slice(2));
 
-process.env.PI_POCKET_DIR = options.data;
+setServerEnv("PI_POCKET_DIR", options.data);
 // The data folder holds the database, sign-in tokens, push keys, and uploads: only this user may open it, also when
 // --data named a folder that already existed.
 mkdirSync(options.data, { recursive: true, mode: 0o700 });

@@ -87,7 +87,7 @@ async function checkFrameBoundary(page: BrowserPage) {
     const result = await page.evaluate(`return await (async () => {
         const {attachWidget} = await import('/widget-bridge.js');
         const {store} = await import('/store.js');
-        const frame = Object.assign(new EventTarget(), {contentWindow: window, isConnected:true});
+        const frame = Object.assign(new EventTarget(), {contentWindow: window, isConnected:true, ownerDocument: document});
         const channel = 'pocket-html-widget';
         const ready = {channel, kind:'ready', ticket:'fixture', thing:'test', version:1};
         const {port1,port2} = new MessageChannel();
@@ -227,11 +227,16 @@ test("Web Widgets: two people, pinned history, sends, revocation and reopening",
         const { read, see, click, button, choose, visible } = controls(page);
         const viewer = controls(phone);
         const sheet = ".sheet:not([data-state=closing])";
-        const panel = ".widget-panel:not(.leaving)";
-        const version = `${panel} [aria-label='Version history']`;
+        const box = ".widget-box:not([inert])";
+
+        /** The widget's menu, then one of its lines. */
+        const pick = async (label: string, on = { click, button }) => {
+            await on.click(`${box} .widget-do [aria-label=More]`);
+            await on.button(".widget-moves", label);
+        };
 
         const share = async () => {
-            await button(panel, "Share");
+            await pick("Share…");
             await click(`${sheet} details:nth-of-type(2) > summary`);
         };
 
@@ -244,9 +249,18 @@ test("Web Widgets: two people, pinned history, sends, revocation and reopening",
         await page.setViewport(VIEWPORTS.desktop);
         await page.navigate(`${base}/login?token=${encodeURIComponent(app.config.ownerToken)}`);
         await page.navigate(`${base}/s/${session}`);
+        // The library's copy of a page has what it looks like, and nothing that runs, loads, or was typed.
+        const still = await page.evaluate(`return (await import('/widget-picture.js')).stillOf(
+            '<style>p{color:red}</style><p onclick="go()">Seen</p><scr' + 'ipt>go()</scr' + 'ipt>' +
+            '<input value="typed"><input type="password" value="typed"><textarea>typed</textarea>' +
+            '<div contenteditable>typed</div><img src="https://example.com/a.png"><a href="javascript:go()">Link</a>')`);
+
+        assert.match(still, /p\{color:red\}/);
+        assert.match(still, /Seen/);
+        assert.doesNotMatch(still, /go\(\)|typed|example\.com|<script/);
         await click(".widget-open");
         await visible(".widget-frame");
-        const id = await read(`(await import('/store.js')).store.state.widgetPanel.id`);
+        const id = await read(`(await import('/store.js')).store.state.widgets.widgets[0].id`);
         const path = `/api/things/${id}`;
         const get = (key: string) => `(await (await fetch('${path}/${key}')).json())`;
 
@@ -455,20 +469,16 @@ test("Web Widgets: two people, pinned history, sends, revocation and reopening",
         await phone.navigate(`${base}/login?token=${encodeURIComponent(guest.token)}`);
         await phone.navigate(`${base}/?widget=${id}&version=1`);
         await viewer.visible(".widget-frame");
-        await viewer.see(`document.querySelector('.widget-panel').innerText.includes('Source')`);
+        await viewer.see(`document.querySelector('${box}').dataset.place === 'sheet'`);
         await viewer.see(`document.documentElement.scrollWidth <= innerWidth`);
-        await viewer.see(
-            `document.querySelector('.widget-panel').contains(document.activeElement)`,
-        );
-        await viewer.button(panel, "Source");
+        await pick("Source", viewer);
         await viewer.see(`document.querySelector('#widget-source')?.readOnly === true`);
         await phone.press("Escape");
         await viewer.see(`!document.querySelector('.sheet')`);
-        await see(`document.querySelector('.widget-panel summary').innerText.includes('2 here')`);
+        await see(`${get("presence")}.people.length === 2`);
 
-        // The agent's result opens the exact version. Switch to live mode, then append a version.
-        await choose(version, "");
-        await button(panel, "Edit");
+        // A widget opens at its latest version: a new one takes the place of the page that shows.
+        await pick("Edit");
         await visible("#widget-source");
         const before = await app.things.getState(owner(app), id);
         const next = `<script>
@@ -487,12 +497,13 @@ test("Web Widgets: two people, pinned history, sends, revocation and reopening",
         await see(
             `${get("presence")}.people.some(p => p.name === 'Jamie' && p.value?.count === 2)`,
         );
-        assert.equal(
-            await viewer.read(`document.querySelector('.widget-tools select').value`),
-            "1",
-        );
+        assert.match(await viewer.read(`document.querySelector('.widget-frame').src`), /\/1\?t=/);
         assert.equal(await read(`!!document.querySelector('.widget-transcript')`), "false");
-        await button(".widget-review", "Send to Pi");
+        assert.equal(
+            await read(`document.querySelector('.widget-review select').value`),
+            String(session),
+        );
+        await button(".widget-review", "Send");
         await see(`!!document.querySelector('.widget-transcript, .widget-review [role=alert]')`);
         assert.equal(
             await read(`document.querySelector('.widget-review [role=alert]')?.textContent ?? ''`),
@@ -562,80 +573,57 @@ test("Web Widgets: two people, pinned history, sends, revocation and reopening",
         );
         await button(".widget-review", "Cancel");
         await see(`${get("presence")}.people.some(p => p.value?.cancelled === true)`);
-        await see(`document.querySelector('.widget-status summary')?.innerText.includes('Errors')`);
+        await until(
+            async () =>
+                (await app.things.get(owner(app), id)).thing.errors?.items.some((each) =>
+                    each.text.includes("stale counter"),
+                ) === true,
+            "the reported error",
+        );
         assert.equal(await read(`document.querySelectorAll('.widget-transcript').length`), "1");
-        await phone.evaluate(`window.dispatchEvent(new Event('offline'))`);
-        await viewer.see(
-            `document.querySelector('.widget-panel').innerText.includes('Reconnecting')`,
-        );
-        await phone.evaluate(`window.dispatchEvent(new Event('online'))`);
-        await viewer.see(
-            `document.querySelector('.widget-panel summary').innerText.includes('2 here')`,
-        );
-        // Hold real stream events, then deliver the delayed opening snapshot after a newer poll.
+        // The one connection goes and comes back: the same page goes on, with what it missed.
         await phone.evaluate(`{
-            window.buffered = [];
-            window.EventSource = class extends EventSource {
-                addEventListener(name, handler) {
-                    if (!this.url.includes('${path}/stream')) return super.addEventListener(name, handler);
-                    super.addEventListener(name, event => window.buffered.push({name, deliver: () => handler(event)}));
-                }
-            };
             window.previousFrame = document.querySelector('.widget-frame');
+            (await import('/store.js')).store.set({connection: 'closed'});
         }`);
-        await viewer.click("[aria-label='Reload widget']");
-        await viewer.see(
-            `!window.previousFrame.isConnected && !!document.querySelector('.widget-frame')`,
-        );
-        await see(
-            `${get("presence")}.people.some(p => p.name === 'Jamie' && p.value?.count === 7)`,
-        );
-        const changed = await app.things.changeState(owner(app), id, {
-            ops: [["s", ["count"], 8]],
-        });
-
+        await viewer.visible(".widget-off");
+        await app.things.changeState(owner(app), id, { ops: [["s", ["count"], 8]] });
+        await phone.evaluate(`(await import('/store.js')).store.set({connection: 'open'})`);
+        await viewer.see(`!document.querySelector('.widget-off')`);
         await see(
             `${get("presence")}.people.some(p => p.name === 'Jamie' && p.value?.count === 8)`,
         );
-        await phone.evaluate(`window.buffered.find(event => event.name === 'ready').deliver();
-            await new Promise(resolve => requestAnimationFrame(resolve))`);
-        assert.equal(
-            await viewer.read(
-                `document.querySelector('.widget-status').textContent.includes('Shared data r${changed.revision}.')`,
-            ),
-            "true",
-        );
+        assert.equal(await viewer.read(`window.previousFrame.isConnected`), "true");
         await share();
         await click("[aria-label='Remove grant for Jamie']");
-        await viewer.see(
-            `!document.querySelector('.widget-frame') && document.querySelector('.widget-panel').innerText.includes('access removed')`,
-        );
-        await phone.evaluate("history.back()");
-        await viewer.see(`!document.querySelector('.widget-panel')`);
+        await viewer.see(`!document.querySelector('.widget-box, .widget-pill')`);
         await close();
         await page.navigate(`${base}/s/${other}`);
-        await page.press("Control+k");
+        await visible(".composer");
+        await page.press(process.platform === "darwin" ? "Meta+k" : "Control+k");
         await page.type({ selector: "[role=combobox]" }, "Widgets");
         await page.press("Enter");
         await visible('[aria-label="Search widgets"]');
         await page.type({ selector: '[aria-label="Search widgets"]' }, "nowhere");
         await see(`document.querySelector('.sheet').innerText.includes('No matching widgets')`);
         await page.type({ selector: '[aria-label="Search widgets"]' }, "Counter");
-        await click(".widget-list button");
-        await visible(".widget-frame");
+        await click(".widget-list .widget-open-tile");
+        await visible(`${box} .widget-frame`);
         assert.equal(await read(`location.pathname`), `/s/${other}`);
-        await page.navigate(`${base}/s/${session}`);
-        await visible(".widget-frame");
-        await click(".widget-panel summary");
-        await button(panel, "Delete widget");
+        await page.press(process.platform === "darwin" ? "Meta+k" : "Control+k");
+        await page.type({ selector: "[role=combobox]" }, "Widgets");
+        await page.press("Enter");
+        await click(".widget-more > button");
+        await button(".widget-menu", "Delete…");
         await button(sheet, "Delete widget");
+        await see(`!document.querySelector('.widget-box')`);
         await see(
             `document.querySelector('[data-sheet=widgets]')?.innerText.includes('No widgets yet')`,
         );
         await button(sheet, "New widget");
         await button(sheet, "Try a counter");
         await button(sheet, "Create widget");
-        await see(`document.querySelector('.widget-panel h2')?.textContent === 'Shared counter'`);
+        await see(`document.querySelector('.widget-tab')?.textContent === 'Shared counter'`);
     } finally {
         await browsers.closeAll({ final: true });
         server.closeAllConnections();
@@ -643,3 +631,140 @@ test("Web Widgets: two people, pinned history, sends, revocation and reopening",
         await app.close();
     }
 });
+
+test(
+    "Web Widgets stay: one page through sessions, docks, floats, pills, and a reload",
+    real,
+    async () => {
+        const app = await openApp(scriptedModel());
+        const server = createServer(
+            createHandler({ app, listen: { host: "127.0.0.1", port: 0 }, restart: () => {} }),
+        );
+        const browsers = new Browsers({
+            dataDir: mkdtempSync(join(root, "widget-layer-")),
+            load: async () => undefined,
+            save: () => {},
+        });
+
+        try {
+            const me = owner(app);
+
+            // The tests of a file share their data: this device starts with no layout of an earlier one.
+            await app.widgetLayouts.forget(me.id);
+            const [first, second] = [await newSession(app), await newSession(app)];
+            const ids: string[] = [];
+            const html =
+                '<!doctype html><p>Hi</p><input id="text"><script>pi.short("ok"); pi.memory.set({ starts: (pi.memory.value?.starts ?? 0) + 1 });</script>';
+
+            for (let i = 0; i < 12; i++) {
+                ids.push((await app.things.create(me, { name: `Widget ${i}`, html })).thing.id);
+            }
+
+            await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+            const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+            const page = await browsers.open(1);
+            const { read, see, visible, click } = controls(page);
+            const [a, b] = ids as [string, string];
+            const layer = (code: string) =>
+                page.evaluate(`{ const { layer, store, navigate } = window.app; ${code} }`);
+            const box = (id: string) => `.widget-box[data-id="${id}"]`;
+            const place = (id: string) => `document.querySelector('${box(id)}')?.dataset.place`;
+
+            await page.setViewport(VIEWPORTS.desktop);
+            await page.navigate(`${base}/login?token=${encodeURIComponent(app.config.ownerToken)}`);
+            await page.navigate(`${base}/s/${first}`);
+            await visible(".composer");
+            await page.evaluate(
+                `window.app = { layer: await import('/widget-target.js'), ...(await import('/store.js')) };`,
+            );
+            await layer(
+                `layer.openWidget('${a}'); layer.openWidget('${b}', null, { place: 'float' });`,
+            );
+            await visible(`${box(a)} [data-ready]`);
+            await visible(`${box(b)} [data-ready]`);
+            await page.evaluate(
+                `window.frames0 = [...document.querySelectorAll('.widget-frame')]; window.loads = 0; for (const each of window.frames0) each.addEventListener('load', () => window.loads++);`,
+            );
+
+            for (const step of [
+                `navigate(${second})`,
+                `layer.placeWidget('${b}', 'left')`,
+                `layer.placeWidget('${a}', 'bottom')`,
+                `navigate(null)`,
+                `layer.foldWidget('${a}', true)`,
+                `navigate(${first})`,
+                `layer.foldWidget('${a}', false)`,
+                `layer.placeWidget('${b}', 'bottom')`,
+            ]) {
+                await layer(step);
+            }
+
+            await see(`${place(b)} === 'bottom' && ${place(a)} === 'tab'`);
+            await see(`location.pathname === '/s/${first}'`);
+            assert.equal(
+                await read(`window.loads + ':' + window.frames0.every(each => each.isConnected)`),
+                "0:true",
+            );
+
+            // The menu holds each place, and a pill opens where the widget was.
+            await click(`${box(b)} .widget-do [aria-label=More]`);
+            await click(".widget-moves [aria-label=Right]");
+            await see(`${place(b)} === 'right'`);
+            await click(`${box(b)} [aria-label=Fold]`);
+            await click(`.widget-pill[data-id="${b}"]`);
+            await see(`${place(b)} === 'right'`);
+
+            // A draft of a widget that Pi writes gives its box to the widget, and never comes to the front.
+            await layer(
+                `layer.openDraft('call', { name: 'Draft', render: () => 'page' }); layer.openWidget('${ids[2]}', null, { focus: false, from: 'call' });`,
+            );
+            await see(`${place(ids[2]!)} === 'tab' && ${place(b)} === 'right'`);
+
+            // Above ten pages, the hidden ones sleep, and wake when they are asked for.
+            for (const id of ids.slice(3)) {
+                await layer(`layer.openWidget('${id}')`);
+            }
+
+            await see(`document.querySelectorAll('.widget-page').length === 10`);
+            await see(`document.querySelectorAll('.widget-box').length === 12`);
+            const sleeper = await read(
+                `[...document.querySelectorAll('.widget-box')].find(each => !each.querySelector('.widget-page')).dataset.id`,
+            );
+
+            await layer(`layer.openWidget('${sleeper}')`);
+            await visible(`${box(sleeper)} [data-ready]`);
+
+            // The device keeps the layout, and the server has a copy for after a sign-out.
+            await until(
+                async () => (await app.widgetLayouts.list(me))[0]?.form === "wide",
+                "the layout on the server",
+            );
+            await layer(
+                `for (const id of ${JSON.stringify(ids.slice(2))}) layer.closeWidget(id); layer.placeWidget('${a}', 'left');`,
+            );
+            await until(async () => {
+                const [device] = await app.widgetLayouts.list(me);
+
+                return (device?.layout as { widgets: unknown[] }).widgets.length === 2;
+            }, "the last change on the server");
+            await page.evaluate(
+                `for (const key of Object.keys(localStorage)) if (key.endsWith(':widgets')) localStorage.removeItem(key);`,
+            );
+            await page.navigate(`${base}/s/${second}`);
+            await see(`${place(a)} === 'left' && ${place(b)} === 'right'`);
+
+            // Sign-out ends them at the click, also when the request for it fails.
+            await page.evaluate(`{
+            const send = window.fetch.bind(window);
+            window.fetch = (url, init) => url === '/api/logout' ? Promise.reject(new TypeError('Failed to fetch')) : send(url, init);
+            void (await import('/store.js')).signOut();
+        }`);
+            await see(`!document.querySelector('.widget-box, .widget-pill')`);
+        } finally {
+            await browsers.closeAll({ final: true });
+            server.closeAllConnections();
+            server.close();
+            await app.close();
+        }
+    },
+);

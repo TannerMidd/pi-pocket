@@ -135,7 +135,6 @@ export function setFilesOpen(open, tab) {
             ? {
                   browserOpen: false,
                   extPanel: null,
-                  widgetPanel: null,
                   sheet: null,
                   filesAsk: { tab: tab ?? store.state.filesTab, at: Date.now() },
               }

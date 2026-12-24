@@ -943,8 +943,7 @@ export interface PocketHost {
         | "autoWorktreeCleanupStatus"
         | "setAutoWorktreeCleanup"
         | "previewAutoWorktreeCleanup"
-        | "oldReleasesNotice"
-        | "closeOldReleasesNotice"
+        | "deleteKeptBranch"
     >;
     /** A bounded status view for this session and its visible immediate workers. */
     jobSupervision(source: ConversationId, after?: string): Promise<JobSupervision>;

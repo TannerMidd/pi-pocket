@@ -16,7 +16,8 @@ import { fauxAssistantMessage, fauxText } from "@earendil-works/pi-ai/providers/
 // 0.34.0: Total Recall is on by default: its section and 2 tools, 4,422 characters (about 1,600 tokens).
 // Session plan drafts add two direct tools, about 700 characters, also available to strict leads.
 // Saved Widget Things add the `widget` tool and the `widgets` section, about 3,000 characters.
-const LEAN_LIMIT = 25_000;
+// 0.37.0: Agent Teams says who approves a worker's command and what an accept deletes, about 130 characters.
+const LEAN_LIMIT = 25_200;
 const DEFAULT_LIMIT = 50_000;
 /** Pi's own tools, and the owner's AGENTS.md and skills: not Pi Pocket's to count. */
 const NOT_OURS = new Set(["read", "bash", "edit", "write", "project_context", "skills"]);

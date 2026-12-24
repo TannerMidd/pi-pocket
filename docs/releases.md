@@ -2,7 +2,14 @@
 
 Pi Pocket ships a stable release every Friday. Between two Fridays, the next release comes out as betas that people can choose to run.
 
-**Latest patch: [0.36.12](https://github.com/TannerMidd/pi-pocket/releases/tag/v0.36.12).** Ask Pi to save a plan, even with **Strict delegation** on. Open **Plan · v1** by the message box to copy it or request changes. In Plan mode, approve the revision you reviewed. Saving a draft does not change files or approve work ([#644](https://github.com/TannerMidd/pi-pocket/pull/644)).
+**Latest beta: [0.37.0-beta.5](https://github.com/TannerMidd/pi-pocket/releases/tag/v0.37.0-beta.5) · Widgets that stay open beside your work.** Widgets now stay open when you change sessions: dock them, let them float, fold them, or give them a window of their own. Find one from the launcher, with `@`, or in **Tools → Widgets** ([guide](widgets.md)). The app is calmer on a computer, and a finished worker leaves only its chat and, when needed, its branch.
+
+> [!WARNING]
+> **0.37.0 deletes old worktree folders** of linked workers that their lead accepted or archived, 2 hours after its first start, with ignored files and uncommitted `.env` files. Conversations stay, and other uncommitted work is saved on the worker's branch first. That branch is deleted only when its last commit is on a local branch of yours and nothing was saved on it. To keep the folders, turn off **Clean up finished workers' worktrees** in **Menu → App settings → Worktrees** before you update.
+
+With Lancet Guard off, commands that a lead sends to a linked session run without an approval card ([#657](https://github.com/TannerMidd/pi-pocket/pull/657)). Tool search is off unless you chose a setting. An update in the app does not replace Node.js: the new [Windows](windows.md#updates) or [macOS](macos.md#updates) installer does.
+
+**Latest release: [0.36.12](https://github.com/TannerMidd/pi-pocket/releases/tag/v0.36.12).** Ask Pi to save a plan, even with **Strict delegation** on. Open **Plan · v1** by the message box to copy it or request changes. In Plan mode, approve the revision you reviewed. Saving a draft does not change files or approve work ([#644](https://github.com/TannerMidd/pi-pocket/pull/644)).
 
 The web app uses smaller corners across panels, menus and buttons. You can undo an extension setting reset before saving ([#645](https://github.com/TannerMidd/pi-pocket/pull/645)). The website and docs now link to [Pi Pocket Desktop](desktop-app.md) ([#643](https://github.com/TannerMidd/pi-pocket/pull/643)).
 

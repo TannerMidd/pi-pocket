@@ -1,0 +1,700 @@
+<!doctype html>
+<html lang="en">
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="pocket-kit" content="1" />
+    <title>Mixing desk</title>
+    <style>
+        main {
+            flex: 1;
+            flex-direction: row;
+            gap: 14px;
+            min-height: 0;
+        }
+        body {
+            height: 100%;
+            padding-top: 6px;
+        }
+        #desk {
+            flex: 1;
+            display: grid;
+            grid-template-columns: repeat(16, minmax(0, 1fr));
+            min-width: 0;
+            container: desk / inline-size;
+        }
+        .strip {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            gap: 6px;
+            min-width: 0;
+            min-height: 0;
+        }
+        .strip.first {
+            border-left: 1px solid var(--line);
+        }
+        .strip:first-child {
+            border: 0;
+        }
+        .ride {
+            flex: 1;
+            display: flex;
+            justify-content: center;
+            gap: 5px;
+            width: 100%;
+            min-height: 0;
+        }
+        .ride pi-fader {
+            height: auto;
+        }
+        .ride pi-meter {
+            height: auto;
+            margin-block: 11px;
+            width: 9px;
+        }
+        .ride pi-fader > i {
+            opacity: 0.4;
+        } /* the levels are the show */
+        .strip > span {
+            max-width: 100%;
+            overflow: hidden;
+            font-size: 11.5px;
+            white-space: nowrap;
+            text-overflow: clip;
+            color: var(--muted);
+            transition: color var(--fast);
+        }
+        .strip.lit > span {
+            color: var(--text);
+        }
+        .strip.off {
+            opacity: 0.38;
+        }
+        .strip.off pi-fader,
+        .strip.off pi-meter {
+            --tone: var(--muted);
+        }
+        .strip pi-fader,
+        .strip pi-meter {
+            transition: opacity var(--fast);
+        }
+        .keys {
+            display: flex;
+            gap: 3px;
+        }
+        .keys button {
+            width: 20px;
+            min-height: 20px;
+            padding: 0;
+            border-radius: 4px;
+            background: none;
+            color: var(--muted);
+            font-size: 11px;
+        }
+        .keys button[aria-pressed="true"] {
+            background: var(--raised);
+            color: var(--text);
+        }
+        .keys button.solo[aria-pressed="true"] {
+            background: var(--yellow);
+            color: var(--bg);
+        }
+        pi-dial {
+            width: 38px;
+            height: 38px;
+            display: none;
+        }
+        #master {
+            display: grid;
+            grid-template: "go wide" auto "fade fade" 1fr "scenes scenes" auto / auto auto;
+            gap: 8px 10px;
+            align-items: center;
+            justify-items: center;
+            min-height: 0;
+        }
+        #go {
+            grid-area: go;
+        }
+        #place {
+            grid-area: wide;
+            min-width: 58px;
+            font-size: 26px;
+        }
+        #sum {
+            grid-area: fade;
+            height: 100%;
+            display: flex;
+            gap: 5px;
+            min-height: 0;
+        }
+        #sum pi-fader {
+            height: auto;
+        }
+        #sum pi-meter {
+            height: auto;
+            margin-block: 11px;
+            width: 10px;
+            --tone: var(--accent);
+        }
+        #scenes {
+            grid-area: scenes;
+        }
+        @media (min-height: 430px) {
+            pi-dial {
+                display: block;
+            }
+            .strip {
+                gap: 10px;
+            }
+        }
+
+        /* Sixteen strips in little room: each one a fader over its own level. */
+        @media (min-width: 560px) and (max-width: 960px) {
+            .ride {
+                position: relative;
+            }
+            .ride pi-meter {
+                position: absolute;
+                inset-block: 0;
+                left: calc(50% - 5px);
+                width: 10px;
+            }
+            .ride pi-fader {
+                z-index: 1;
+            }
+            .ride pi-fader > i {
+                opacity: 0;
+            }
+            .strip > span {
+                font-size: 10px;
+                letter-spacing: -0.02em;
+                max-width: none;
+            }
+            .keys {
+                gap: 0;
+            }
+            .keys button {
+                width: 17px;
+            }
+        }
+        /* Narrow columns: a short name, so that each keeps a gap to the next. */
+        @container desk (max-width: 760px) {
+            @media (min-width: 560px) {
+                .strip > span[data-short] {
+                    font-size: 0;
+                }
+                .strip > span[data-short]::after {
+                    content: attr(data-short);
+                    font-size: 10px;
+                }
+            }
+        }
+        @container desk (max-width: 560px) {
+            @media (min-width: 560px) {
+                .keys {
+                    flex-direction: column;
+                }
+            }
+        }
+        @media (max-width: 559px) {
+            main {
+                flex-direction: column;
+                gap: 8px;
+            }
+            #master {
+                order: 0;
+                grid-template: "go wide fade" auto "scenes scenes scenes" auto / auto auto 1fr;
+            }
+            #sum {
+                height: auto;
+                width: 100%;
+                flex-direction: column;
+                gap: 2px;
+            }
+            #sum pi-fader {
+                height: 30px;
+            }
+            #sum pi-meter {
+                width: calc(100% - 22px);
+                height: 8px;
+                margin: 0 11px;
+            }
+            #scenes {
+                width: 100%;
+            }
+            #desk {
+                display: flex;
+                flex-direction: column;
+                min-height: 0;
+                overflow-y: auto; /* a low window scrolls the strips, and the master stays */
+                scrollbar-width: none;
+            }
+            .strip {
+                flex: 1 0 34px;
+                flex-direction: row;
+                gap: 8px;
+            }
+            .strip.first {
+                border-left: 0;
+            }
+            .strip > span {
+                order: -1;
+                width: 58px;
+                flex: none;
+                font-size: 12.5px;
+            }
+            .ride {
+                flex-direction: column;
+                gap: 0;
+                justify-content: flex-start;
+                height: 36px;
+                flex: 1;
+                position: relative;
+            }
+            .ride pi-fader {
+                height: 30px;
+            }
+            .ride pi-meter {
+                position: absolute;
+                bottom: 0;
+                left: 11px;
+                width: calc(100% - 22px);
+                height: 6px;
+                margin: 0;
+            }
+            pi-dial {
+                display: none;
+            }
+        }
+        @media (max-height: 190px), (max-width: 230px) {
+            #desk {
+                display: none;
+            }
+            #master {
+                flex: 1;
+                align-content: center;
+            }
+        }
+    </style>
+    <main>
+        <section id="desk"></section>
+        <section id="master">
+            <button id="go" class="primary round" data-icon="play" aria-label="Play"></button>
+            <pi-number id="place" class="big">1.1</pi-number>
+            <div id="sum">
+                <pi-fader id="main" label="Main" rest="0.75"></pi-fader
+                ><pi-meter label="Left"></pi-meter><pi-meter label="Right"></pi-meter>
+            </div>
+            <pi-tabs id="scenes" class="extra"
+                ><button value="band">Band</button><button value="quiet">Quiet</button
+                ><button value="voices">Voices</button></pi-tabs
+            >
+        </section>
+    </main>
+    <script>
+        // ─── The band: each player is a few oscillators. at(step) tells what it plays on that sixteenth of the 4 bars. ───
+        const BPM = 104;
+        const STEP = 60 / BPM / 4;
+        const CHORDS = [
+            [45, 57, 60, 64],
+            [41, 57, 60, 65],
+            [48, 55, 60, 64],
+            [43, 55, 59, 62],
+        ]; // Am F C G
+        const MELODY = {
+            0: 76,
+            6: 74,
+            10: 72,
+            16: 69,
+            24: 72,
+            28: 74,
+            32: 76,
+            38: 79,
+            42: 76,
+            48: 74,
+            54: 71,
+            58: 74,
+        };
+        const BAND = [
+            ["Kick", "blue", 0, (s) => [0, 7, 10].includes(s % 16) && kick()],
+            [
+                "Snare",
+                "blue",
+                0.05,
+                (s) => s % 8 === 4 && (hiss(1900, 0.2, 0.75), tone("triangle", 190, 0.12, 0.5)),
+            ],
+            ["Hat", "blue", 0.3, (s) => s % 2 === 0 && hiss(9000, s % 4 === 2 ? 0.09 : 0.04, 0.4)],
+            [
+                "Toms",
+                "blue",
+                -0.3,
+                (s) => s >= 58 && tone("sine", 190 - (s - 58) * 18, 0.26, 0.9, { to: 60 }),
+            ],
+            [
+                "Cymbal",
+                "blue",
+                -0.4,
+                (s) => (s === 0 ? hiss(6500, 1.8, 0.6) : s % 4 === 0 && hiss(7800, 0.3, 0.13)),
+            ],
+            ["Shaker", "blue", 0.5, (s) => hiss(5200, 0.05, [0.3, 0.1, 0.22, 0.14][s % 4])],
+            [
+                "Bass",
+                "green",
+                0,
+                (s, c) =>
+                    [0, 3, 6, 8, 11, 14].includes(s % 16) &&
+                    tone("sawtooth", note(c[0] - 12 + (s % 16 === 14 ? 7 : 0)), 0.24, 0.75, {
+                        cut: 520,
+                    }),
+            ],
+            ["Gtr L", "green", -0.7, (s, c) => [0, 6, 12].includes(s % 16) && strum(c, 0.42)],
+            ["Gtr R", "green", 0.7, (s, c) => [2, 8, 14].includes(s % 16) && strum(c, 0.36)],
+            [
+                "Folk",
+                "green",
+                -0.25,
+                (s, c) =>
+                    s % 2 === 0 &&
+                    tone("triangle", note(c[1 + ((s / 2) % 3)] + 12), 0.3, 0.42, { cut: 3200 }),
+            ],
+            [
+                "Piano",
+                "violet",
+                0.2,
+                (s, c) =>
+                    [0, 8, 11].includes(s % 16) &&
+                    c.slice(1).forEach((n) => tone("triangle", note(n), 0.9, 0.3, { cut: 2600 })),
+            ],
+            [
+                "Organ",
+                "violet",
+                -0.2,
+                (s, c) =>
+                    s % 16 === 0 &&
+                    c.slice(1).forEach((n) =>
+                        tone("sine", note(n + 12), STEP * 15.5, 0.16, {
+                            soft: 0.05,
+                            hold: true,
+                        }),
+                    ),
+            ],
+            [
+                "Strings",
+                "violet",
+                0.35,
+                (s, c) =>
+                    s % 16 === 0 &&
+                    c.slice(1).forEach((n) =>
+                        tone("sawtooth", note(n + 12), STEP * 16.5, 0.11, {
+                            soft: 0.5,
+                            cut: 1500,
+                            hold: true,
+                        }),
+                    ),
+            ],
+            ["Lead", "yellow", 0, (s) => MELODY[s] && sing(MELODY[s], 0.55)],
+            ["Alto", "yellow", -0.45, (s) => s >= 32 && MELODY[s] && sing(MELODY[s] - 4, 0.3)],
+            ["Tenor", "yellow", 0.45, (s) => s >= 32 && MELODY[s] && sing(MELODY[s] - 9, 0.3)],
+        ];
+        const SHORT = {
+            Snare: "Snr",
+            Toms: "Tom",
+            Cymbal: "Cym",
+            Shaker: "Shk",
+            "Gtr L": "GL",
+            "Gtr R": "GR",
+            Piano: "Pno",
+            Organ: "Org",
+            Strings: "Str",
+            Tenor: "Ten",
+        };
+        const SCENES = {
+            band: [78, 74, 60, 66, 52, 50, 76, 62, 62, 58, 64, 50, 56, 82, 64, 64],
+            quiet: [40, 0, 22, 0, 18, 34, 60, 0, 0, 80, 74, 0, 62, 76, 40, 40],
+            voices: [30, 0, 0, 0, 0, 24, 34, 0, 0, 30, 36, 28, 30, 86, 80, 80],
+        };
+        const keyOf = (at) => BAND[at][0].toLowerCase().replace(" ", "-");
+        const note = (midi) => 440 * 2 ** ((midi - 69) / 12);
+        const loud = (part) => (part <= 0.001 ? 0 : (part / 0.75) ** 2.4);
+        const words = (part) =>
+            part <= 0.001
+                ? "−∞"
+                : `${(20 * Math.log10(loud(part))).toFixed(1).replace("-", "−")} dB`;
+
+        let audio, room, noise, when, player;
+
+        function kick() {
+            tone("sine", 150, 0.3, 1.1, { to: 44 });
+        }
+        function strum(chord, level) {
+            chord.forEach((n, at) =>
+                tone("sawtooth", note(n), 0.34, level * 0.5, { cut: 1900, late: at * 0.012 }),
+            );
+        }
+        function sing(midi, level) {
+            tone("sawtooth", note(midi), STEP * 5, level, {
+                soft: 0.05,
+                cut: 1150,
+                sharp: 5,
+                hold: true,
+                sway: 5,
+            });
+        }
+
+        function tone(
+            type,
+            pitch,
+            length,
+            level,
+            { to, cut, soft = 0.004, sharp = 0.7, late = 0, hold, sway } = {},
+        ) {
+            const start = when + late;
+            const source = new OscillatorNode(audio, { type, frequency: pitch });
+            const volume = new GainNode(audio, { gain: 0 });
+            let last = source;
+
+            if (to) source.frequency.exponentialRampToValueAtTime(to, start + length * 0.6);
+            if (cut)
+                last = last.connect(
+                    new BiquadFilterNode(audio, { type: "lowpass", frequency: cut, Q: sharp }),
+                );
+
+            if (sway) {
+                const wave = new OscillatorNode(audio, { frequency: sway });
+
+                wave.connect(new GainNode(audio, { gain: pitch * 0.008 })).connect(
+                    source.frequency,
+                );
+                wave.start(start);
+                wave.stop(start + length + 0.1);
+            }
+
+            volume.gain.setValueAtTime(0, start);
+            volume.gain.linearRampToValueAtTime(level, start + soft);
+            if (hold) volume.gain.setValueAtTime(level, start + length * 0.75);
+            volume.gain.exponentialRampToValueAtTime(0.0005, start + length);
+            last.connect(volume).connect(player);
+            source.start(start);
+            source.stop(start + length + 0.05);
+        }
+
+        function hiss(pitch, length, level) {
+            const source = new AudioBufferSourceNode(audio, { buffer: noise, loop: true });
+            const volume = new GainNode(audio, { gain: level });
+
+            volume.gain.setValueAtTime(level, when);
+            volume.gain.exponentialRampToValueAtTime(0.0005, when + length);
+            source
+                .connect(
+                    new BiquadFilterNode(audio, {
+                        type: pitch > 4000 ? "highpass" : "bandpass",
+                        frequency: pitch,
+                        Q: 0.6,
+                    }),
+                )
+                .connect(volume)
+                .connect(player);
+            source.start(when, Math.random());
+            source.stop(when + length);
+        }
+
+        // ─── The desk ───
+        const $ = (id) => document.getElementById(id);
+        const change = (edit) => window.pi?.state.change(edit).catch(() => {});
+        const small = matchMedia("(max-width: 559px)");
+        let mixed = {};
+
+        const strips = BAND.map(([name, tint], at) => {
+            const strip = document.createElement("div");
+            const key = keyOf(at);
+
+            strip.className = `strip${BAND[at - 1]?.[1] === tint ? "" : " first"}`;
+            strip.style = `--tone: var(--${tint})`;
+            strip.innerHTML = `<pi-dial min="-1" max="1" rest="0" value="${BAND[at][2]}" label="${name} pan"></pi-dial><div class="ride"><pi-fader rest="0.75" value="${SCENES.band[at] / 100}" label="${name}"></pi-fader><pi-meter label="${name} level"></pi-meter></div><div class="keys"><button aria-label="Mute ${name}">M</button><button class="solo" aria-label="Solo ${name}">S</button></div><span${SHORT[name] ? ` data-short="${SHORT[name]}"` : ""}>${name}</span>`;
+            $("desk").append(strip);
+
+            const [dial, fader, meter, mute, solo] = [
+                "pi-dial",
+                "pi-fader",
+                "pi-meter",
+                "button",
+                ".solo",
+            ].map((each) => strip.querySelector(each));
+
+            fader.format = words;
+            dial.format = (value) =>
+                Math.abs(value) < 0.02
+                    ? "C"
+                    : `${value < 0 ? "L" : "R"} ${Math.round(Math.abs(value) * 100)}`;
+            fader.oninput = dial.oninput = mix;
+            fader.onchange = () =>
+                change((draft) => {
+                    draft[`fader:${key}`] = fader.value;
+                });
+            dial.onchange = () =>
+                change((draft) => {
+                    draft[`pan:${key}`] = dial.value;
+                });
+            mute.onclick = () =>
+                change((draft) => {
+                    draft[`mute:${key}`] = !draft[`mute:${key}`];
+                });
+            solo.onclick = () =>
+                change((draft) => {
+                    draft[`solo:${key}`] = !draft[`solo:${key}`];
+                });
+
+            return { key, strip, dial, fader, meter, mute, solo };
+        });
+        const [left, right] = $("sum").querySelectorAll("pi-meter");
+
+        $("main").format = words;
+        $("main").oninput = mix;
+        $("main").onchange = () =>
+            change((draft) => {
+                draft["fader:main"] = $("main").value;
+            });
+
+        const turn = () =>
+            document
+                .querySelectorAll("pi-fader, pi-meter")
+                .forEach((each) => each.toggleAttribute("across", small.matches));
+
+        small.onchange = turn;
+        turn();
+
+        /** What the hands and the shared data say, to the sound. */
+        function mix() {
+            const alone = strips.some(({ key }) => mixed[`solo:${key}`]);
+
+            strips.forEach(({ key, strip, mute, solo, dial, fader, line }) => {
+                const off = mixed[`mute:${key}`] || (alone && !mixed[`solo:${key}`]);
+
+                strip.classList.toggle("off", Boolean(off));
+                mute.ariaPressed = String(Boolean(mixed[`mute:${key}`]));
+                solo.ariaPressed = String(Boolean(mixed[`solo:${key}`]));
+                line?.volume.gain.setTargetAtTime(
+                    off ? 0 : loud(fader.value),
+                    audio.currentTime,
+                    0.02,
+                );
+                line?.pan.pan.setTargetAtTime(dial.value, audio.currentTime, 0.02);
+            });
+            room?.gain.setTargetAtTime(loud($("main").value) * 0.42, audio.currentTime, 0.02);
+        }
+
+        // The faders have motors: a scene, or another person, moves all of them.
+        window.pi?.state.watch((state) => {
+            mixed = state;
+            strips.forEach(({ key, fader, dial }, at) => {
+                fader.value = state[`fader:${key}`] ?? SCENES.band[at] / 100;
+                dial.value = state[`pan:${key}`] ?? BAND[at][2];
+            });
+            $("main").value = state["fader:main"] ?? 0.75;
+            $("scenes").value = state.scene ?? "band";
+            mix();
+            glide();
+        });
+        $("scenes").onchange = () =>
+            change((draft) => {
+                draft.scene = $("scenes").value;
+                strips.forEach(({ key }, at) => {
+                    draft[`fader:${key}`] = SCENES[draft.scene][at] / 100;
+                });
+            });
+
+        /** A fader that moves by itself takes its sound along at the end of the way. */
+        function glide() {
+            if (audio) mix();
+        }
+
+        // ─── Play ───
+        let step = 0;
+        let clock;
+
+        function start() {
+            if (!audio) {
+                audio = new AudioContext();
+                room = new GainNode(audio, { gain: 0.42 });
+                noise = new AudioBuffer({ length: audio.sampleRate, sampleRate: audio.sampleRate });
+                noise.getChannelData(0).forEach((_, at, all) => {
+                    all[at] = Math.random() * 2 - 1;
+                });
+
+                const press = new DynamicsCompressorNode(audio, { threshold: -14, ratio: 4 });
+                const split = new ChannelSplitterNode(audio, { numberOfOutputs: 2 });
+
+                room.connect(press).connect(audio.destination);
+                press.connect(split);
+                left.ear = new AnalyserNode(audio, { fftSize: 512 });
+                right.ear = new AnalyserNode(audio, { fftSize: 512 });
+                split.connect(left.ear, 0);
+                split.connect(right.ear, 1);
+                strips.forEach((each, at) => {
+                    const volume = new GainNode(audio);
+                    const pan = new StereoPannerNode(audio, { pan: BAND[at][2] });
+
+                    each.meter.ear = new AnalyserNode(audio, { fftSize: 512 });
+                    volume.connect(each.meter.ear);
+                    volume.connect(pan).connect(room);
+                    each.line = { volume, pan };
+                });
+                mix();
+            }
+
+            audio.resume();
+            step = 0;
+            let next = audio.currentTime + 0.08;
+
+            clock = setInterval(() => {
+                while (next < audio.currentTime + 0.25) {
+                    when = next;
+                    BAND.forEach(([, , , play], at) => {
+                        player = strips[at].line.volume;
+                        play(step % 64, CHORDS[(step >> 4) % 4]);
+                    });
+                    step += 1;
+                    next += STEP;
+                }
+            }, 60);
+            window.pi?.hold(true); // a new page would stop the music
+            window.kit.frame(listen);
+        }
+
+        const heard = new Float32Array(512);
+
+        function listen() {
+            [...strips.map(({ meter }) => meter), left, right].forEach((meter) => {
+                meter.ear.getFloatTimeDomainData(heard);
+
+                const power = Math.sqrt(
+                    heard.reduce((sum, each) => sum + each * each, 0) / heard.length,
+                );
+                const level = clock
+                    ? Math.max(0, 1 + (20 * Math.log10(power * 1.9 + 1e-6)) / 44)
+                    : 0;
+
+                meter.value = level;
+                meter.closest(".strip")?.classList.toggle("lit", level > 0.5);
+            });
+
+            if (clock) $("place").value = `${((step >> 4) % 4) + 1}.${((step >> 2) % 4) + 1}`;
+
+            return Boolean(clock) || left.value > 0;
+        }
+
+        $("go").onclick = () => {
+            if (clock) {
+                clearInterval(clock);
+                clock = undefined;
+                window.pi?.hold(false);
+            } else {
+                start();
+            }
+
+            $("go").dataset.icon = clock ? "pause" : "play";
+            $("go").ariaLabel = clock ? "Stop" : "Play";
+            window.pi?.short(clock ? { text: `${BPM} bpm`, tone: "accent" } : null);
+        };
+    </script>
+</html>

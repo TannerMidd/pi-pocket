@@ -28,7 +28,7 @@ import {
 import type { PocketApp } from "./app.ts";
 import { detectClippedSource, isCitableEntry } from "./compaction-evidence.ts";
 import { ARCHIVED_LINE, RESTORED_LINE } from "./collab.ts";
-import type { User } from "./config.ts";
+import { afterLabel, type User } from "./config.ts";
 import type {
     HumanLinkedSessions,
     LinkedActivity,
@@ -293,8 +293,6 @@ function tooLong(message: string): void {
         );
     }
 }
-
-export const hoursLabel = (hours: number) => (hours === 1 ? "1 hour" : `${String(hours)} hours`);
 
 type StoppedJob = { id: string; command: string };
 type CallOutcome =
@@ -1302,7 +1300,7 @@ export class LinkedSessions implements LinkedSessionsApi {
                 app.config.worktreeCleanupOnComplete &&
                 app.config.userById(app.sessionMeta(id)?.createdBy ?? "")?.role === "owner"
             ) {
-                worktreeNote = `${worktreeNote} Once you have reviewed this work and need no follow-up, call team archive on this worker (or team accept, to keep it in the list). Its worktree folder goes after ${hoursLabel(app.config.worktreeCleanupDelayHours)}; its branch and transcript stay.`;
+                worktreeNote = `${worktreeNote} Once you have reviewed this work and need no follow-up, call team archive on this worker (or team accept, to keep it in the list). Its worktree folder then goes ${afterLabel(app.config.worktreeCleanupDelayHours)}, with ignored files and .env files. Its branch goes too if a local branch of yours has all of its commits, so merge it first. Its transcript stays.`;
             }
         }
 
@@ -1965,9 +1963,11 @@ export class LinkedSessions implements LinkedSessionsApi {
                 state: meta.worktreeReleased.state,
                 ...(stays === undefined ? {} : { stays }),
                 ...(historyReadable ? { history: true as const } : {}),
-                ...(meta.worktreeReleased.saved === undefined
-                    ? {}
-                    : { saved: [...meta.worktreeReleased.saved] }),
+                ...(meta.worktreeReleased.saved !== undefined
+                    ? { saved: [...meta.worktreeReleased.saved] }
+                    : meta.worktreeReleased.branchWork === "kept"
+                      ? { saved: [meta.worktreeReleased.branch] }
+                      : {}),
             };
         } else if (meta?.worktree !== undefined) {
             const release = app.sessionCleanup.autoWorktreeCleanup.pendingRelease(meta);
@@ -3749,7 +3749,7 @@ export class LinkedSessions implements LinkedSessionsApi {
             await app.collab.activity(
                 id,
                 user,
-                `accepted the worker's result; its worktree goes after ${hoursLabel(result.delayHours)}, and the branch stays`,
+                `accepted the worker's result; its worktree goes ${afterLabel(result.delayHours)}`,
                 false,
             );
         }

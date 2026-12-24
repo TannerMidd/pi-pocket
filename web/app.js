@@ -22,8 +22,9 @@ import {
 import { folderColor } from "./avatar.js";
 import { canGoBack, goBack, replaceAddress, startHistory, useBack } from "./back.js";
 import { BrowserButton, BrowserPanel } from "./browser-panel.js";
-import { WidgetPanel } from "./widget-panel.js";
-import { closeWidget, launchWidget } from "./widget-target.js";
+import { nextWidget, WidgetLayer, WidgetSlot } from "./widget-layer.js";
+import { launchWidget } from "./widget-target.js";
+import "./widget-work.js";
 import { browserAvailable, setBrowserOpen, toggleBrowser } from "./browser.js";
 import { PeopleButton, PeoplePanel } from "./chat.js";
 import { Composer, openingByAlt, shortModel, StatusLine } from "./composer.js";
@@ -739,7 +740,6 @@ const PANELS = {
     files: FilesPanel,
     browser: BrowserPanel,
     extension: ExtensionPanel,
-    widget: WidgetPanel,
 };
 const activePanel = ".layout > :is(.files-tile, .browser, .ext-panel):not(.leaving)";
 
@@ -894,16 +894,14 @@ function App() {
         inConversation && !placed && state.browserOpen && browserAvailable() && !state.missing;
     const filing = !placed && filesShown(state);
     // An extension's panel, in the same place: one panel at a time, so opening one closes the others.
-    const paneling =
-        !placed && !browsing && !filing && (Boolean(state.widgetPanel) || extPanelShown(state));
+    const paneling = !placed && !browsing && !filing && extPanelShown(state);
     const people = !placed && !browsing && !filing && !paneling && peopleDocked(state);
     const peeking = !placed && peeksWanted(state);
     const tiles = peeking ? peekTiles(state) : [];
     // The column takes the place beside the conversation when Browser and People leave it free; otherwise a strip,
     // which only shows when there are tiles.
     const peekColumn = peeking && PEEK_WIDE.matches && !browsing && !filing && !paneling && !people;
-    const sidePanel = state.widgetPanel ? "widget" : "extension";
-    const panel = browsing ? "browser" : filing ? "files" : paneling ? sidePanel : null;
+    const panel = browsing ? "browser" : filing ? "files" : paneling ? "extension" : null;
 
     return html`<div
         class=${`layout ${inConversation || placed ? "" : "home"} ${browsing ? "browsing" : ""} ${filing ? "filing" : ""} ${paneling ? "paneling" : ""} ${mobileRail ? "has-mobile-rail" : ""}`}
@@ -926,6 +924,7 @@ function App() {
                     ${!rail && html`<${ResizeHandle} />`}`
             }
         </aside>
+        <${WidgetSlot} dock="left" />
         <div class=${`pane window ${placed ? "boarded" : ""}`} data-part="pane">
             ${(!inConversation || placed) && html`<${OldWorktreesBar} />`}
             ${
@@ -963,7 +962,7 @@ function App() {
                                   key=${state.conversationId}
                                   focusOnOpen=${
                                       !openingAsk &&
-                                      (!(filing || state.widgetPanel) || panelsBeside()) &&
+                                      (!filing || panelsBeside()) &&
                                       state.conversationId !== chatLaunch &&
                                       state.conversationId !== boardOver.current
                                   }
@@ -999,6 +998,7 @@ function App() {
             inConversation &&
             html`<${PeopleHost} shown=${people} replaced=${panel || peekColumn || placed || !panelsBeside()} />`
         }
+        <${WidgetSlot} dock="right" />
         ${mobileRail && html`<${RailNav} mobile=${true} />`}
         <${Drawer} />
         <${PipHost} />
@@ -1012,6 +1012,7 @@ function App() {
             sidebarOpen=${sidebar && !rail}
         />
     </div>
+    <${WidgetLayer} />
     <${AssistantHost} />`;
 }
 
@@ -1073,16 +1074,17 @@ function focusWindow(event) {
         return;
     }
 
-    const win = event.target.closest?.(".window");
+    const win = event.target.closest?.(".window, .widget-box");
 
     if (!win) {
         return;
     }
 
     // By the window's part name, as themes know it: `sidebar`, `peeks`, `people-panel`, `browser-panel`, `files-panel`,
-    // `extension-panel`.
+    // `extension-panel`, `widgets`.
     const name =
         [
+            "widgets",
             "sidebar",
             "peeks",
             "people-panel",
@@ -1297,6 +1299,12 @@ addEventListener("keydown", (event) => {
             return;
         }
 
+        if (event.code === "KeyW" && nextWidget()) {
+            event.preventDefault();
+
+            return;
+        }
+
         if (event.code === "KeyP" && store.state.server?.peeks === true) {
             event.preventDefault();
             togglePeeks();
@@ -1386,8 +1394,6 @@ addEventListener("keydown", (event) => {
             setFilesOpen(false);
         } else if (cover.classList.contains("browser")) {
             setBrowserOpen(false);
-        } else if (cover.classList.contains("widget-panel")) {
-            closeWidget();
         } else {
             closeExtPanel();
         }
