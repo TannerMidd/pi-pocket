@@ -332,6 +332,8 @@ async function run(ask: Work, context: Context): Promise<{ result: Sent; handle?
 
     if (ask.kind === "exec") {
         const output = gather(ask.id, ask.options?.window);
+
+        say({ kind: "began", id: ask.id });
         const result = await env.exec(
             ask.command,
             {

@@ -40,6 +40,7 @@ import {
     mostAgents,
     toolRunner,
 } from "../src/server/agent-process.ts";
+import { withQuietLimit } from "../src/server/deadline.ts";
 
 void home;
 const windows = process.platform === "win32";
@@ -311,11 +312,16 @@ test("with as many processes as may run, the next agent waits, and one with noth
     let done = false;
     const long = own
         .env(1, folder)
-        .exec("sleep 1", undefined, context)
+        .exec("sleep 2", undefined, context)
         .then(() => (done = true));
 
     await delay(50);
-    const second = await own.env(2, folder).exec("true", undefined, context);
+    // The time it waits is no quiet time of its command.
+    const second = await withQuietLimit(own.env(2, folder), () => 700).exec(
+        "true",
+        undefined,
+        context,
+    );
 
     assert.equal(second.ok, true);
     assert.equal(done, true, "after the first");

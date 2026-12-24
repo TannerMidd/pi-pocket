@@ -43,6 +43,7 @@ import {
     type Sent,
     type SentError,
 } from "./agent-frames.ts";
+import type { WaitingExecOptions } from "./deadline.ts";
 import { APP_ROOT } from "./config.ts";
 import { describe } from "./errors.ts";
 import { folders } from "./folders.ts";
@@ -97,6 +98,7 @@ class CallStopped extends Error {
 type Done = Extract<Say, { kind: "done" }>;
 type Work = Extract<Ask, { id: number; cwd: string }>;
 type Hooks = {
+    began?: () => void;
     output?: (text: string, info: ShellOutputInfo) => void;
     change?: (change: FileChange) => void;
 };
@@ -339,6 +341,11 @@ class AgentProcess {
 
                 return;
             }
+
+            case "began":
+                this.#calls.get(said.id)?.hooks.began?.();
+
+                return;
 
             case "change":
                 this.#changes.get(said.id)?.(said.change as FileChange);
@@ -1069,8 +1076,12 @@ class AgentEnv implements ExecutionEnv {
         options: ShellExecOptions | undefined,
         context: Context,
     ): ReturnType<ExecutionEnv["exec"]> {
-        const { onOutput, ...rest } = options ?? {};
+        const { onOutput, onWait, ...rest }: WaitingExecOptions = options ?? {};
         let failed: Error | undefined;
+
+        // For a place, for the process, or for what it does now.
+        onWait?.(true);
+
         const { signal, abort } = linked(context.abortSignal);
 
         try {
@@ -1085,6 +1096,7 @@ class AgentEnv implements ExecutionEnv {
                     output: onOutput !== undefined,
                 },
                 {
+                    began: () => onWait?.(false),
                     output: (text, info) => {
                         if (failed !== undefined) {
                             return;

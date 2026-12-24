@@ -52,6 +52,8 @@ export type Say =
           /** What was left out right before, of output that nobody keeps. */
           skipped?: ShellOutputSkip;
       }
+    /** The command of this call starts now. */
+    | { kind: "began"; id: number }
     | { kind: "change"; id: number; change: unknown }
     /** A command started (`on`) or ended: its process group goes when this process has to be ended. */
     | { kind: "command"; pid: number; on: boolean }
