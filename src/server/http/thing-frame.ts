@@ -420,13 +420,14 @@ export const THING_BRIDGE_SCRIPT = `(() => {
             changeSeq += 1;
             const id = "c" + changeSeq + "-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2);
             const settled = new Promise((resolve, reject) => {
-                pending.push({ id: id, ops: ops, at: ++moment, mine: drafts.typed(), resolve: resolve, reject: reject });
+                pending.push(Object.assign({ id: id, ops: ops, resolve: resolve, reject: reject }, drafts.sent(base, normalized)));
             });
 
             // Each earlier optimistic batch must commit once before this draft can apply.
             post({ channel: channelName, kind: "change", id: id, ops: ops,
                 revision: serverRevision + pending.length - 1, after: pending.at(-2)?.id });
             refresh();
+            drafts.drawn();
             return settled;
         },
     });
@@ -644,15 +645,19 @@ export const THING_BRIDGE_SCRIPT = `(() => {
         }
     };
 
-    // Drafts: the texts that the person typed here and that stand in their fields, saved or not: only the page knows what
-    // it saves. A draft belongs to its field, and ends when the page itself changes the field. The next page never gets a
-    // text by itself. A draft that its field does not show there is "aside": the app offers it in a line, and only the
-    // click on "Put back" brings it to the page, as if the person typed it then. So does a text whose save was refused.
+    // Drafts: the texts that the person typed here and that nothing saved. A draft belongs to its field. It ends when a
+    // save after the last typing there wrote its text, when the person types on, or when the page empties the field in
+    // answer to them. In all other cases it stands in its field, or it is "aside": the app offers it in a line, and only
+    // the click on "Put back" brings it to the page, as if the person typed it then. The next page gets no text by itself.
     let moment = 0;
     const drafts = (() => {
         const fields = new Map();
         let aside = [];
-        let storedAt = 0;
+        // The moments of the texts that ended: each typing has its own.
+        const ended = new Set();
+        // The field that the page hears of now, and how many draws can still come.
+        let typing = null;
+        let drawing = 0;
         let told = JSON.stringify({ drafts: [], aside: [] });
         let sentAt = 0;
         let timer;
@@ -681,11 +686,73 @@ export const THING_BRIDGE_SCRIPT = `(() => {
 
             return only(end.slice(end.indexOf(")") + 1) || "input, textarea, [contenteditable]");
         };
-        const same = (one) => (other) => one.way === other.way && one.words === other.words;
+        const usable = (draft) => fieldOf(draft) !== null && sure(draft);
+        const byTime = (one, other) => one.at - other.at;
+        // In order of time, the newest last. A copy of a newer text of the same field goes, and so does its start.
         const offer = (draft) => {
-            if (!aside.some(same(draft))) {
-                aside.push(draft);
+            aside = aside.concat(draft).sort(byTime);
+            aside = aside.filter((each, at) => !aside.slice(at + 1).some((later) => later.way === each.way && later.words.startsWith(each.words)));
+        };
+        const open = (draft) => !ended.has(draft.at);
+        // Nothing saved it, and no save on its way has it.
+        const loose = (draft) => open(draft) && !pending.some((batch) => batch.saves.includes(draft.at));
+        const textsOf = (value) => value !== null && typeof value === "object" ? Object.values(value).flatMap(textsOf) :
+            ["string", "number"].includes(typeof value) ? [String(value)] : [];
+        // The text without each part that stands in it as whole words: "2" is not in "12".
+        const joined = (pair) => /^[\\p{L}\\p{N}]{2}$/u.test(pair);
+        const cut = (text, part) => {
+            const pieces = [];
+            let from = 0;
+
+            for (let at = text.indexOf(part); at >= 0; at = text.indexOf(part, at + part.length)) {
+                const end = at + part.length;
+
+                if (!joined(text.charAt(at - 1) + part.charAt(0)) && !joined(part.slice(-1) + text.charAt(end))) {
+                    pieces.push(text.slice(from, at));
+                    from = end;
+                }
             }
+
+            return pieces.concat(text.slice(from));
+        };
+        // Which drafts a change writes: their text is in what it adds to the shared data. The longest first, and each
+        // part counts for one field: "2" in two fields needs two of them, else neither is sure.
+        const written = (before, after) => {
+            const mine = Array.from(fields.values());
+
+            if (!mine.some(loose)) {
+                return [];
+            }
+
+            const had = new Map();
+            const saves = [];
+
+            textsOf(before).forEach((text) => had.set(text, (had.get(text) || 0) + 1));
+
+            let added = textsOf(after).filter((text) => {
+                const left = had.get(text) || 0;
+
+                had.set(text, left - 1);
+                return left <= 0;
+            });
+
+            // A page can save the markup of a text.
+            for (const { value, words } of mine.filter((draft) => draft.kind === "html" && draft.value.trim() !== "")) {
+                added = added.map((text) => text.split(value.trim()).join(words.trim()));
+            }
+
+            for (const text of Array.from(new Set(mine.map((draft) => draft.words.trim()))).sort((one, other) => other.length - one.length)) {
+                const own = mine.filter((draft) => draft.words.trim() === text && loose(draft));
+                const pieces = added.flatMap((each) => cut(each, text));
+
+                if (pieces.length - added.length >= own.length) {
+                    saves.push(...own.map((draft) => draft.at));
+                }
+
+                added = pieces;
+            }
+
+            return saves;
         };
         const note = (each, at, base) => {
             if (words(each).trim() === "") {
@@ -695,18 +762,16 @@ export const THING_BRIDGE_SCRIPT = `(() => {
             }
         };
         // The texts that still stand in their fields. A page can also draw the same field again as a new element. One that
-        // new data drew over goes aside, if the page asked for no change since the person typed it.
-        const typed = (drawn, base) => {
-            const asked = Math.max(storedAt, ...pending.map((batch) => batch.at));
-
+        // is gone and not saved goes aside, but not when the page emptied the field in answer to the person (answer).
+        const typed = (answer, base) => {
             for (const [each, draft] of Array.from(fields)) {
                 const now = each.isConnected ? each : fieldOf(draft);
 
                 fields.delete(each);
 
-                if (now !== null && read(now) === draft.value) {
+                if (now !== null && (read(now) === draft.value || now === typing)) {
                     note(now, draft.at, base || draft.base);
-                } else if (drawn && draft.at > asked) {
+                } else if (loose(draft) && !(answer && drawing === 0 && now !== null && words(now).trim() === "")) {
                     offer(draft);
                 }
             }
@@ -715,17 +780,29 @@ export const THING_BRIDGE_SCRIPT = `(() => {
         };
         const plain = ({ way, kind, value, words, base }) => ({ way: way, kind: kind, value: value, words: words, base: base });
         const all = () => {
-            const now = typed();
-
+            const now = typed().filter(open);
             // The page can empty a field before its save is stored.
-            for (const { mine } of pending) {
-                now.push(...mine.filter((draft) => !now.some(same(draft))));
-            }
+            const sent = pending.flatMap(({ mine }) => mine).filter((draft, at, every) => open(draft) &&
+                !now.concat(aside, every.slice(0, at)).some((each) => each.at === draft.at));
+            const old = (draft) => aside.some((each) => each.way === draft.way && each.at > draft.at);
 
-            // What an earlier page left is no news where its field shows it: that page saved it.
-            aside = aside.filter((draft) => !draft.left || !shows(draft) || !sure(draft));
+            // It is no news where its field shows it from the shared data: a page saved it.
+            aside = aside.filter((draft) => !shows(draft) || !sure(draft) || pending.length > 0 ||
+                !(draft.left || textsOf(serverValue).some((text) => text.includes(draft.words.trim()))));
 
-            return { drafts: now.map(plain), aside: aside.map((draft) => Object.assign(plain(draft), { here: fieldOf(draft) !== null && sure(draft) })) };
+            return {
+                drafts: now.concat(sent.filter((draft) => !old(draft))).sort(byTime).map(plain),
+                aside: aside.concat(sent.filter(old)).sort(byTime).map((draft) => Object.assign(plain(draft), { here: usable(draft) })),
+            };
+        };
+        // What the line shows now (Aside in widget-layer.js picks the same): the newest text of each field, and first
+        // those that can go back. The others come after it.
+        const next = () => {
+            all();
+
+            const newest = aside.filter((draft, at) => !aside.slice(at + 1).some((each) => each.way === draft.way));
+
+            return newest.some(usable) ? newest.filter(usable) : newest;
         };
         const flush = () => {
             clearTimeout(timer);
@@ -751,12 +828,19 @@ export const THING_BRIDGE_SCRIPT = `(() => {
         };
         const listen = (event) => {
             const each = event.target;
+            const input = event.type === "input";
 
             if (!event.isTrusted) {
                 return;
             }
 
-            if (event.type === "input" && kindOf(each) !== null) {
+            if (input && kindOf(each) !== null) {
+                // They typed on from the text that stood there.
+                if (fields.has(each)) {
+                    ended.add(fields.get(each).at);
+                }
+
+                typing = each;
                 note(each, ++moment, serverRevision);
                 tell();
             } else {
@@ -765,59 +849,63 @@ export const THING_BRIDGE_SCRIPT = `(() => {
 
             // Once more after the page's own listeners: they may tidy the text, or take it.
             setTimeout(() => {
-                if (fields.has(each) && each.isConnected) {
+                if (fields.has(each) && each.isConnected && (input || drawing === 0)) {
                     note(each, fields.get(each).at, fields.get(each).base);
                 }
 
+                typing = null;
+                typed(true);
                 tell();
             });
         };
 
         if (typeof document === "object") {
-            for (const type of ["input", "change", "focusout", "click", "keydown"]) {
+            for (const type of ["beforeinput", "input", "change", "focusout", "click", "keydown"]) {
                 addEventListener(type, listen, true);
             }
         }
 
-        return {
-            tell: tell,
-            // Data came: the page drew it now, or does so a moment later.
-            drawn: () => {
-                typed(true);
+        // Data came: the page draws it now, or a moment later.
+        const drawn = () => {
+            drawing += 1;
+            tell();
+            setTimeout(() => {
+                // What stands there after that belongs to this revision.
+                typed(false, serverRevision);
+                drawing -= 1;
                 tell();
-                setTimeout(() => {
-                    // What stands there after that belongs to this revision.
-                    typed(true, serverRevision);
-                    tell();
-                }, 40);
-            },
-            typed: () => Array.from(fields.values()),
-            stored: (batch) => {
-                storedAt = Math.max(storedAt, batch.at);
-                // The page tried again, and its field still has the text.
-                aside = aside.filter((draft) => draft.left || draft.at > batch.at || !shows(draft));
-                setTimeout(tell);
-            },
-            refused: (batches) => {
-                for (const { at, mine } of batches) {
-                    for (const draft of mine.filter((each) => each.at > storedAt)) {
-                        // They typed on since the last refusal: one line for the text, not one for each key.
-                        aside = aside.filter((each) => each.left || each.way !== draft.way || !draft.words.includes(each.words));
-                        offer(Object.assign({}, draft, { at: at }));
-                    }
+            }, 40);
+        };
+
+        return {
+            drawn: drawn,
+            // What the person typed when the page asks for a change, and what of it the change writes.
+            sent: (before, after) => {
+                if (fields.has(typing) && words(typing).trim() !== "") {
+                    note(typing, fields.get(typing).at, fields.get(typing).base);
                 }
 
-                tell();
+                const batch = { mine: Array.from(fields.values()).filter(open), saves: written(before, after) };
+
+                // What the page emptied before it asked is its answer to the person.
+                typed(true);
+                return batch;
+            },
+            stored: (batch) => batch.saves.forEach((at) => ended.add(at)),
+            refused: (batches) => {
+                batches.flatMap(({ mine }) => mine).filter((draft) => loose(draft) && !shows(draft)).forEach(offer);
+                drawn();
             },
             // "unsaved" also while they are in the field: the next key would go nowhere.
             leave: () => Object.assign(all(), { unsaved: aside.length > 0 || (document.hasFocus() && fields.has(document.activeElement)) ||
-                Array.from(fields.values()).some((draft) => draft.at > storedAt) }),
+                Array.from(fields.values()).some(open) }),
             arrive: (from) => {
                 told = "";
 
-                for (const draft of from.drafts.concat(from.aside)) {
+                // What waited there is older than what stood in the fields.
+                for (const draft of from.aside.concat(from.drafts)) {
                     if (["text", "html"].includes(draft.kind) && draft.words.trim() !== "") {
-                        offer(Object.assign(plain(draft), { left: true }));
+                        offer(Object.assign(plain(draft), { left: true, at: ++moment }));
                     }
                 }
 
@@ -825,10 +913,8 @@ export const THING_BRIDGE_SCRIPT = `(() => {
                 setTimeout(tell, 40);
             },
             putBack: () => {
-                const { aside: offered } = all();
-                // One text for each field, the newest. The others stay in the line.
-                const back = aside.filter((draft, at) => offered[at].here && !aside.slice(at + 1).some((each) => each.way === draft.way));
-                const done = [];
+                const back = next().filter(usable);
+                const given = [];
 
                 aside = aside.filter((draft) => !back.includes(draft));
 
@@ -841,7 +927,7 @@ export const THING_BRIDGE_SCRIPT = `(() => {
                     }
 
                     // What they typed there since then is not lost either.
-                    if (fields.has(each) && fields.get(each).at > storedAt && !shows(draft)) {
+                    if (fields.has(each) && loose(fields.get(each)) && !shows(draft)) {
                         offer(fields.get(each));
                     }
 
@@ -858,22 +944,26 @@ export const THING_BRIDGE_SCRIPT = `(() => {
 
                     // A field that is empty now: the page took the text, as it does at Enter.
                     if (fieldOf(draft) === null || words(fieldOf(draft)).trim() !== "") {
-                        done.push(draft);
+                        given.push(draft);
                     }
                 }
 
                 // The page drew its old data over one text when it heard of another.
-                done.filter((draft) => !shows(draft)).forEach(offer);
+                given.filter((draft) => !shows(draft)).forEach(offer);
                 tell();
             },
             drop: () => {
-                for (const draft of aside) {
+                const gone = next();
+
+                for (const draft of gone) {
                     if (shows(draft)) {
                         fields.delete(fieldOf(draft));
                     }
+
+                    ended.add(draft.at);
                 }
 
-                aside = [];
+                aside = aside.filter((draft) => !gone.includes(draft));
                 tell();
             },
         };
@@ -885,10 +975,10 @@ export const THING_BRIDGE_SCRIPT = `(() => {
         const long = mine.concat(aside).some((each) => String(each.value).length > (each.kind === "html" ? 200000 : 20000)) || mine.length > 100;
 
         return {
-            drafts: mine.slice(0, 100), aside: aside.slice(0, 20), revision: serverRevision,
+            drafts: mine.slice(-100), aside: aside.slice(-20),
             scrolled: Array.from(document.querySelectorAll("*")).filter((each) => each.scrollTop > 0 && each !== document.scrollingElement)
                 .slice(0, 20).map((each) => [wayTo(each), each.scrollTop]),
-            tabs: [], focus: null, caret: null, x: scrollX, y: scrollY,
+            x: scrollX, y: scrollY,
             // It stays while it can: another widget sleeps, and a new version waits.
             held: held || secrets || unsaved,
             lost: held || secrets || long,

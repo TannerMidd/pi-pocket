@@ -27,6 +27,12 @@ export function mountWidget(holder, { id, name, kept, carry, ready, failed, ...o
     void widgetFonts();
 
     const drop = (one) => {
+        // The question for the new version goes with it.
+        if (one.waits) {
+            one.waits = false;
+            options.waits?.(false);
+        }
+
         one.request.abort();
         one.bridge?.dispose();
         one.frame?.remove();
@@ -44,6 +50,7 @@ export function mountWidget(holder, { id, name, kept, carry, ready, failed, ...o
         // Something runs there that a new page would stop, or a text stands in it that nothing saved: the new version
         // waits until that is over, or until the person asks for it.
         while (front && from.held && next === one && !one.asked) {
+            one.waits = true;
             options.waits?.(true);
             await Promise.race([wait(2000), new Promise((resolve) => (one.go = resolve))]);
             from = await front.bridge.leave();
@@ -53,6 +60,7 @@ export function mountWidget(holder, { id, name, kept, carry, ready, failed, ...o
             return;
         }
 
+        one.waits = false;
         options.waits?.(false);
 
         const old = front;

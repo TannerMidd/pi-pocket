@@ -396,10 +396,18 @@ function ConfirmSend({ message, online }) {
     </section>`;
 }
 
-/** What the person typed and nothing saved, from the page before this one. The widget gets it only by this click. */
+/**
+ * What the person typed and nothing saved, from the page before this one. The widget gets it only by this click. The
+ * texts are in order of time: the line has what the buttons act on (`next` in `thing-frame.ts`), and the others after it.
+ */
 function Aside({ texts, widget }) {
-    const here = texts.some((each) => each.here);
-    const words = texts.map((each) => each.words.trim()).join("\n\n");
+    const newest = texts.filter(
+        (each, at) => !texts.slice(at + 1).some((later) => later.way === each.way),
+    );
+    const here = newest.some((each) => each.here);
+    const words = (here ? newest.filter((each) => each.here) : newest)
+        .map((each) => each.words.trim())
+        .join("\n\n");
 
     const copy = async () => {
         try {
@@ -606,7 +614,10 @@ function Page({ id, version, live, view, front, attempt }) {
             <button class="button small" onClick=${() => widget.current?.renew()}>Show</button>
         </div>`
         }
-        <div class="widget-stage" ref=${holder}></div>
+        ${
+            // The key: without one, a line that comes over the page can take its element, with the frame in it.
+            html`<div class="widget-stage" key="stage" ref=${holder}></div>`
+        }
         ${error && html`<p class="widget-error" role="alert">${error}</p>`}
         ${message && html`<${ConfirmSend} message=${message} online=${live.online} />`}
         ${asksMove && html`<${AskMove} id=${id} />`}

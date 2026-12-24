@@ -88,9 +88,9 @@ function validOps(ops) {
 const isText = (value, most) => typeof value === "string" && value.length <= most;
 const isPair = (each) => Array.isArray(each) && each.length === 2 && isText(each[0], 2000);
 /** What a page leaves when it cannot say it: its drafts as it last told them. */
-const leftOf = (drafts) => ({ ...drafts, revision: -1, scrolled: [], tabs: [], x: 0, y: 0 });
+const leftOf = (drafts) => ({ ...drafts, scrolled: [], x: 0, y: 0 });
 const NO_DRAFTS = Object.freeze({ drafts: [], aside: [] });
-const KINDS = ["text", "html", "mark", "pick"];
+const KINDS = ["text", "html"];
 
 /** The texts of the person that nothing saved, rebuilt from the fields they may have (`thing-frame.ts`, "Drafts"). */
 export function readDrafts(raw) {
@@ -101,13 +101,11 @@ export function readDrafts(raw) {
                     each &&
                     isText(each.way, 2000) &&
                     KINDS.includes(each.kind) &&
-                    (each.kind === "mark"
-                        ? typeof each.value === "boolean"
-                        : isText(each.value, each.kind === "html" ? 200000 : 20000)) &&
+                    isText(each.value, each.kind === "html" ? 200000 : 20000) &&
                     isText(each.words, 200000) &&
                     index(each.base),
             )
-            .slice(0, most)
+            .slice(-most) // The newest are last.
             .map(({ way, kind, value, words, base, here }) => ({
                 way,
                 kind,
@@ -125,23 +123,16 @@ export const carryOf = (drafts) => ({ ...leftOf(readDrafts(drafts)), held: false
 
 /** What a page leaves for the one that takes its place, rebuilt from the fields it may have. */
 function carried(raw) {
-    if (!raw || ![raw.drafts, raw.aside, raw.scrolled, raw.tabs].every(Array.isArray)) {
+    if (!raw || ![raw.drafts, raw.aside, raw.scrolled].every(Array.isArray)) {
         return null;
     }
 
     return {
         // The page's own words and markup, back into the same widget in the same sandbox: the app never draws them.
         ...readDrafts(raw),
-        revision: index(raw.revision) ? raw.revision : -1,
         scrolled: raw.scrolled
             .filter((each) => isPair(each) && Number.isFinite(each[1]))
             .slice(0, 20),
-        tabs: raw.tabs.slice(0, 20).map((each) => (isText(each, 200) ? each : undefined)),
-        focus: isText(raw.focus, 2000) ? raw.focus : null,
-        caret:
-            Array.isArray(raw.caret) && raw.caret.length === 2 && raw.caret.every(index)
-                ? raw.caret
-                : null,
         x: Number(raw.x) || 0,
         y: Number(raw.y) || 0,
         held: raw.held === true,
