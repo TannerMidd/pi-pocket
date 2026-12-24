@@ -141,6 +141,22 @@ after(async () => {
 test("a released worktree shows one state and one sentence", real, async () => {
     const goes = await createWorktreeSession("UI goes");
     const kept = await createWorktreeSession("UI stays");
+    const { id: finished } = await app.commands.createSession(owner(app), {
+        cwd: repo,
+        title: "UI finished",
+    });
+
+    gitIn(repo, "branch", "pocket/ui-kept");
+    await app.harness.commit(async (tx) => {
+        (await tx.doc(SessionsDoc)).items[String(finished)]!.worktreeReleased = {
+            branch: "pocket/ui-kept",
+            source: repo,
+            at: Date.now(),
+            state: "released",
+            branchWork: "kept",
+            envLeft: true,
+        };
+    }, context);
     const cleanup = app.sessionCleanup.autoWorktreeCleanup;
     const releaseStatus = cleanup.releaseStatus.bind(cleanup);
 
@@ -171,6 +187,26 @@ test("a released worktree shows one state and one sentence", real, async () => {
         assert.match(sentence!, /^Goes at .*\d+:\d\d.*\.$/);
         assert.deepEqual(more, []);
         assert.deepEqual(await shown(kept), ["Stays", 'Stays: The session "Other work" uses it.']);
+
+        // A finished worker whose work is nowhere else: only its branch is left, with a button to delete it.
+        const branchLine = await inPage<string>(
+            `return JSON.stringify(document.querySelector('[data-section="kept-branches"]').textContent.replace(/\\s+/g, " "));`,
+        );
+
+        assert.match(branchLine, /UI finished.*Branch only.*pocket\/ui-kept/);
+        assert.match(
+            branchLine,
+            /it can have work that is nowhere else\. Its \.env files are not on it\./,
+        );
+        await click('[data-action="delete-branch"]');
+        await waitForSelector('[data-action="confirm-delete-branch"]', "asks first");
+        assert.notEqual(gitIn(repo, "branch", "--list", "pocket/ui-kept"), "");
+        await click('[data-action="confirm-delete-branch"]');
+        await until(
+            () => app.sessionMeta(finished)?.worktreeReleased?.branchWork === "gone",
+            "branch deleted",
+        );
+        assert.equal(gitIn(repo, "branch", "--list", "pocket/ui-kept"), "");
     } finally {
         cleanup.releaseStatus = releaseStatus;
         await page.navigate(base);

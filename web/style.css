@@ -14619,6 +14619,11 @@ textarea.notes {
 }
 
 /* In the pane, not above the message box. */
+.old-worktrees-what {
+    display: block;
+    color: var(--muted);
+}
+
 .old-worktrees-bar {
     margin: 8px 12px;
 }

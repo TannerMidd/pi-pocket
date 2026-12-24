@@ -4,6 +4,7 @@ import {
     existsSync,
     lstatSync,
     mkdirSync,
+    readdirSync,
     readFileSync,
     renameSync,
     rmSync,
@@ -95,7 +96,7 @@ const waitWorkerIdle = (app: PocketApp, session: ConversationId, label: string) 
     until(() => !app.isBusy(session) && !app.linkedSessions.hasPendingReport(session), label);
 
 const waitReleased = (app: PocketApp, session: ConversationId, label: string) =>
-    until(() => app.sessionMeta(session)?.worktreeReleased?.state === "released", label);
+    until(() => app.sessionMeta(session)?.worktreeReleased?.branchWork !== undefined, label);
 
 const setArchived = (app: PocketApp, session: ConversationId, archived: boolean) =>
     app.commands.updateSession(session, owner(app), { archived });
@@ -446,9 +447,11 @@ test("ignored files go, uncommitted work is saved in git first, and a worktree i
     await archiveWorker(app, lead.id, shared, "arch-shared");
 
     const savedText = (session: ConversationId, file = "app.ts") => {
-        const [ref] = app.sessionMeta(session)!.worktreeReleased!.saved!;
+        const { branch, branchWork } = app.sessionMeta(session)!.worktreeReleased!;
 
-        return gitIn(repo, "show", `${ref!}:${file}`);
+        assert.equal(branchWork, "kept");
+
+        return gitIn(repo, "show", `${branch}:${file}`);
     };
 
     for (const [flag, key] of [
@@ -470,7 +473,12 @@ test("ignored files go, uncommitted work is saved in git first, and a worktree i
     assert.equal(existsSync(dirtyPath), false);
     assert.equal(existsSync(ignoredPath), false);
     assert.equal(savedText(dirty.session), "export const v = 999;");
-    assert.equal(app.sessionMeta(ignored.session)?.worktreeReleased?.saved, undefined);
+    // Without work of its own, nothing but the session is left.
+    const gone = app.sessionMeta(ignored.session)!.worktreeReleased!;
+
+    assert.equal(gone.branchWork, "gone");
+    assert.equal(gitIn(repo, "branch", "--list", gone.branch), "");
+    assert.equal(gitIn(repo, "for-each-ref", `refs/pocket/saved/${gone.branch.slice(7)}-*`), "");
 
     await until(
         () => app.sessionMeta(shared.session)?.worktreeReleaseHandoff?.kept !== undefined,
@@ -488,7 +496,7 @@ test("ignored files go, uncommitted work is saved in git first, and a worktree i
     await app.commands.configure(occupant.id, owner(app), { cwd: repo });
     await waitReleased(app, shared.session, "shared worker released once the other session left");
 
-    // An idle helper of the same lead is no use of the folder; a message that waits for it is.
+    // A second session of the same lead in the folder is use of it, also an idle one, until it is archived.
     const helped = await startFinishedWorker(app, lead.id, "Helped", "helped-1");
     const helpedPath = app.sessionMeta(helped.session)!.worktree!.path;
     const helper = await app.commands.createSession(owner(app), {
@@ -499,20 +507,38 @@ test("ignored files go, uncommitted work is saved in git first, and a worktree i
     await commitSessionMeta(app, context, helper.id, (meta) => {
         meta.linkedFrom = { id: Number(lead.id) };
     });
-    const inboxCount = app.inboxCount.bind(app);
-
-    app.inboxCount = (id) => (id === helper.id ? 1 : inboxCount(id));
     await archiveWorker(app, lead.id, helped, "arch-helped");
     await until(
         () => app.sessionMeta(helped.session)?.worktreeReleaseHandoff?.kept !== undefined,
-        "a waiting message holds the folder",
+        "a second session holds the folder",
     );
     assert.match(
         app.sessionMeta(helped.session)!.worktreeReleaseHandoff!.kept!,
-        /Messages still wait/,
+        /The session "Helper" uses it/,
     );
-    app.inboxCount = inboxCount;
-    await waitReleased(app, helped.session, "worker with an idle helper released");
+    assert.equal(existsSync(helpedPath), true);
+    // Archived, but a job of its subagent still runs in the folder, while the session itself is somewhere else.
+    const subagent = 987_654 as unknown as ConversationId;
+    const { conversationsOf, cwdOf } = app;
+    const list = app.background.list.bind(app.background);
+
+    app.conversationsOf = (id) =>
+        id === helper.id ? [id, subagent] : conversationsOf.call(app, id);
+    app.cwdOf = (id) =>
+        id === subagent ? helpedPath : id === helper.id ? repo : cwdOf.call(app, id);
+    app.background.list = async (id) =>
+        id === subagent ? [{ status: "running" } as never] : await list(id);
+    await setArchived(app, helper.id, true);
+    await until(
+        () =>
+            app.sessionMeta(helped.session)?.worktreeReleaseHandoff?.kept ===
+            "A background job still runs in it.",
+        "a job of a subagent holds the folder",
+    );
+    assert.equal(existsSync(helpedPath), true);
+    Object.assign(app, { conversationsOf, cwdOf });
+    app.background.list = list;
+    await waitReleased(app, helped.session, "worker released once its helper is archived");
 
     // A worktree that someone made inside it, in a folder that git ignores.
     const outer = await startFinishedWorker(app, lead.id, "Outer", "outer-1");
@@ -825,14 +851,18 @@ test("commits of a detached HEAD, files that change during the save, and folders
     const detachedPath = app.sessionMeta(detached.session)!.worktree!.path;
 
     gitIn(detachedPath, "checkout", "-q", "--detach", "HEAD");
-    gitIn(detachedPath, "commit", "--allow-empty", "-qm", "on no branch");
+    writeFileSync(join(detachedPath, "own.ts"), "own\n");
+    gitIn(detachedPath, "add", "own.ts");
+    gitIn(detachedPath, "commit", "-qm", "on no branch");
     const commit = gitIn(detachedPath, "rev-parse", "HEAD");
 
     await archiveWorker(app, lead.id, detached, "arch-rdb");
     await waitReleased(app, detached.session, "detached worker released");
-    const [ref] = app.sessionMeta(detached.session)!.worktreeReleased!.saved!;
 
-    assert.equal(gitIn(repo, "rev-parse", ref!), commit);
+    assert.equal(
+        gitIn(repo, "rev-parse", app.sessionMeta(detached.session)!.worktreeReleased!.branch),
+        commit,
+    );
 
     const late = await startFinishedWorker(app, lead.id, "Late", "ri-1");
 
@@ -848,11 +878,7 @@ test("commits of a detached HEAD, files that change during the save, and folders
     await waitReleased(app, late.session, "late worker released");
     app.sessionCleanup.autoWorktreeCleanup.setAfterIsolateHookForTest(undefined);
     assert.equal(
-        gitIn(
-            repo,
-            "show",
-            `${app.sessionMeta(late.session)!.worktreeReleased!.saved![0]!}:late.ts`,
-        ),
+        gitIn(repo, "show", `${app.sessionMeta(late.session)!.worktreeReleased!.branch}:late.ts`),
         "late",
     );
     assert.equal(gitIn(repo, "worktree", "list").split("\n").length, 1);
@@ -870,11 +896,7 @@ test("commits of a detached HEAD, files that change during the save, and folders
     await waitReleased(app, after.session, "worker with a late file released");
     app.sessionCleanup.autoWorktreeCleanup.setAfterIsolateHookForTest(undefined);
     assert.equal(
-        gitIn(
-            repo,
-            "show",
-            `${app.sessionMeta(after.session)!.worktreeReleased!.saved![0]!}:after.ts`,
-        ),
+        gitIn(repo, "show", `${app.sessionMeta(after.session)!.worktreeReleased!.branch}:after.ts`),
         "after",
     );
 
@@ -1100,6 +1122,27 @@ test("a removal that a stop cut off goes on, and releases of older versions are 
     const after = restarted.sessionCleanup;
 
     assert.equal((await after.oldReleasesNotice(owner(restarted).id))?.goes, 2);
+    // One that had its time does not take the notice of the others away.
+    const cleanup = after.autoWorktreeCleanup;
+    const schedule = cleanup.scheduleCompletionRelease.bind(cleanup);
+
+    const moveTime = async (by: number, hours: number) => {
+        await commitSessionMeta(restarted, context, archived.session, (meta) => {
+            meta.worktreeReleaseHandoff!.at += by;
+        });
+        await restarted.setWorktreeCleanupDelayHours(owner(restarted), hours);
+    };
+
+    cleanup.scheduleCompletionRelease = () => {};
+
+    await moveTime(-200_000, 24);
+    const left = await after.oldReleasesNotice(owner(restarted).id);
+
+    assert.equal(left?.goes, 1);
+    assert.ok(left.at > Date.now());
+    await moveTime(200_000, 2);
+    cleanup.scheduleCompletionRelease = schedule;
+
     // A release of today is not of the old ones, also when it is the only one.
     const noticeFile = join(dataDir, "worktree-releases-notice");
     const stored = readFileSync(noticeFile, "utf8");
@@ -1122,20 +1165,15 @@ test("a removal that a stop cut off goes on, and releases of older versions are 
     const lastNotice = last.sessionCleanup.autoWorktreeCleanup;
 
     // What cannot be checked counts as staying.
-    const conversationsOf = last.conversationsOf.bind(last);
+    const list = last.background.list.bind(last.background);
 
-    last.conversationsOf = (id) => {
-        if (id === archived.session) {
-            throw new Error("an error of another kind");
-        }
-
-        return conversationsOf(id);
-    };
+    last.background.list = (id) =>
+        id === archived.session ? Promise.reject(new Error("an error of another kind")) : list(id);
 
     const { goes, stays } = (await lastNotice.oldReleasesNotice(owner(last).id))!;
 
     assert.deepEqual([goes, stays], [1, 4]);
-    last.conversationsOf = conversationsOf;
+    last.background.list = list;
     lastNotice.closeOldReleasesNotice(owner(last).id);
     assert.equal(await lastNotice.oldReleasesNotice(owner(last).id), undefined);
     await last.close();
@@ -1143,18 +1181,20 @@ test("a removal that a stop cut off goes on, and releases of older versions are 
 
     await waitReleased(updated, cut.session, "removal that was cut off ends");
     assert.equal(existsSync(isolatedPath), false);
-    const cutSaved = updated.sessionMeta(cut.session)!.worktreeReleased!.saved!;
-
-    assert.equal(cutSaved.length, 2);
-    assert.equal(gitIn(repo, "show", `${cutSaved[1]!}:half.ts`), "half");
+    await until(
+        () => updated.sessionMeta(cut.session)?.worktreeReleased?.branchWork === "kept",
+        "the branch of the removal stays",
+    );
+    assert.equal(gitIn(repo, "show", `${cutTree.branch}:half.ts`), "half");
+    assert.notEqual(gitIn(repo, "for-each-ref", "refs/pocket/saved/cut"), "");
     await waitReleased(updated, accepted.session, "old accepted worker released");
     await waitReleased(updated, archived.session, "old lead-archived worker released");
-    const [ref] = updated.sessionMeta(accepted.session)!.worktreeReleased!.saved!;
+    const { branch } = updated.sessionMeta(accepted.session)!.worktreeReleased!;
 
-    assert.equal(gitIn(repo, "show", `${ref!}:left.ts`), "left");
+    assert.equal(gitIn(repo, "show", `${branch}:left.ts`), "left");
     assert.throws(
         () => updated.requireWorktreeNotReleased(accepted.session),
-        expectHttpStatus(409, ref!),
+        expectHttpStatus(409, branch),
     );
     await sleep(100);
 
@@ -1516,6 +1556,8 @@ test("explicit lead accept releases eligible worktree worker without archiving, 
         branch: workerTree.branch,
         state: "released",
         history: true,
+        // Its commit is not merged.
+        saved: [workerTree.branch],
     });
     assert.deepEqual(afterList.find((each) => each.address === manualWorker.address)?.worktree, {
         branch: manualTree.branch,
@@ -1660,7 +1702,7 @@ test("configurable inactivity delay validates server-side, respects boundaries a
         403,
     );
 
-    for (const invalid of [0, -1, 3, 0.5, 48, "1", null]) {
+    for (const invalid of [-1, 3, 0.5, 48, "1", null]) {
         assert.equal(
             (
                 await apiPost(url, "/api/settings", app.config.ownerToken, {
@@ -1740,11 +1782,30 @@ test("configurable inactivity delay validates server-side, respects boundaries a
     });
 
     assert.equal(reopened.config.worktreeCleanupDelayHours, 1);
+    await until(
+        () => reopened.sessionMeta(beta1Worker.session)?.worktreeReleaseHandoff?.rule === 2,
+        "the handoff of an earlier version starts its time again",
+    );
+    const notice = await reopened.sessionCleanup.autoWorktreeCleanup.oldReleasesNotice(
+        owner(reopened).id,
+    );
+
+    assert.equal(notice?.goes, 1, "the owner hears of it");
+    assert.ok(notice.at > clock() + 59 * 60 * 1000);
+    await reopened.setWorktreeCleanupDelayHours(owner(reopened), 24);
+    const later = await reopened.sessionCleanup.autoWorktreeCleanup.oldReleasesNotice(
+        owner(reopened).id,
+    );
+
+    assert.ok(later!.at > notice.at + 22 * HOUR_MS, "a new setting shows at once");
+    await reopened.setWorktreeCleanupDelayHours(owner(reopened), 1);
+    // The time of the earlier version would end here.
+    offsetMs += 31 * 60 * 1000;
     await sleep(150);
     assert.equal(existsSync(beta1Tree.path), true);
     assert.equal(reopened.sessionMeta(beta1Worker.session)?.worktreeReleased, undefined);
 
-    offsetMs += 31 * 60 * 1000;
+    offsetMs += 30 * 60 * 1000;
     await waitReleased(reopened, beta1Worker.session, "beta 1 handoff released after full 1h");
     assert.equal(reopened.sessionMeta(beta1Worker.session)?.worktreeReleased?.trigger, undefined);
     assert.equal(existsSync(beta1Tree.path), false);
@@ -1754,7 +1815,7 @@ test("configurable inactivity delay validates server-side, respects boundaries a
     const configPath = join(dataDir, "config.json");
     const rawConfig = JSON.parse(readFileSync(configPath, "utf8")) as Record<string, unknown>;
 
-    rawConfig.worktreeCleanupDelayHours = 0;
+    rawConfig.worktreeCleanupDelayHours = 3;
     writeFileSync(configPath, `${JSON.stringify(rawConfig, null, 2)}\n`);
     const fromCorrupt = await openWorktreeApp(t, {
         dataDir,
@@ -1764,6 +1825,249 @@ test("configurable inactivity delay validates server-side, respects boundaries a
     });
 
     assert.equal(fromCorrupt.config.worktreeCleanupDelayHours, 2);
+});
+
+test("at once means at once, and 1 week means 1 week", async (t) => {
+    const base = makeTempDir(t, "pp-6-times-");
+    const dataDir = join(base, "data");
+    const repo = initWorktreeRepo(join(base, "repo"), REPO_FILES);
+    let offsetMs = 0;
+    const app = await openWorktreeApp(t, {
+        dataDir,
+        defaultCwd: repo,
+        provider: scriptedModel().provider,
+        now: () => Date.now() + offsetMs,
+        clockCheckMs: 30,
+    });
+    const lead = await app.commands.createSession(owner(app), { cwd: repo }, MODEL_OPT);
+    const { base: url } = await startPrivateHttp(t, app);
+
+    const set = async (worktreeCleanupDelayHours: number) => {
+        const answer = await apiPost(url, "/api/settings", app.config.ownerToken, {
+            worktreeCleanupDelayHours,
+        });
+
+        assert.equal(answer.status, 200);
+        assert.equal(app.config.worktreeCleanupDelayHours, worktreeCleanupDelayHours);
+    };
+
+    await say(app, lead.id, "ready");
+    const week = await startFinishedWorker(app, lead.id, "Week", "t-week");
+    const now = await startFinishedWorker(app, lead.id, "Now", "t-now");
+    const nobody = await startFinishedWorker(app, lead.id, "Not accepted", "t-nobody");
+
+    await set(168);
+    await app.linkedSessions.accept(lead.id, { to: week.address }, "t-week-1");
+    offsetMs += 168 * 60 * 60 * 1000 - 5_000;
+    await sleep(150);
+    assert.equal(app.sessionMeta(week.session)?.worktreeReleased, undefined);
+    offsetMs += 5_000;
+    await waitReleased(app, week.session, "gone after 1 week");
+
+    await set(0);
+    await app.linkedSessions.accept(lead.id, { to: now.address }, "t-now-1");
+    await waitReleased(app, now.session, "gone at once");
+    assert.equal(existsSync(app.sessionMeta(nobody.session)!.worktree!.path), true);
+    assert.equal(app.sessionMeta(nobody.session)?.worktreeReleased, undefined);
+});
+
+test("after the time only the stored session is left, and a branch that no local branch has, until it is merged or deleted", async (t) => {
+    const { base, dataDir, repo, app, lead } = await setupSuite(t, "pp-6-all-");
+    const clean = await startFinishedWorker(app, lead.id, "Clean", "all-clean");
+    const merged = await startFinishedWorker(app, lead.id, "Merged later", "all-merged");
+    const deleted = await startFinishedWorker(app, lead.id, "Deleted", "all-deleted");
+    const workers = [clean, merged, deleted];
+    const trees = workers.map((each) => app.sessionMeta(each.session)!.worktree!);
+    const branches = () => gitIn(repo, "branch", "--format=%(refname:short)").split("\n").sort();
+    const main = gitIn(repo, "branch", "--show-current");
+    const task = await app.background.start(clean.session, {
+        command: "echo from the job",
+        requestedBy: owner(app).id,
+    });
+    const logs = join(dataDir, "background", String(clean.session));
+
+    await until(
+        async () =>
+            (await app.background.list(clean.session)).find((each) => each.id === task.id)
+                ?.status === "exited",
+        "the job ended",
+        60_000,
+    );
+    await waitWorkerIdle(app, clean.session, "the worker heard of its job");
+    assert.equal(existsSync(logs), true);
+
+    for (const { path } of trees) {
+        mkdirSync(join(path, "dist"));
+        writeFileSync(join(path, "dist", "out.js"), "ignored\n");
+        writeFileSync(join(path, ".env"), "KEY=secret\n");
+    }
+
+    // Git ignores only `.env`.
+    writeFileSync(join(trees[2]!.path, ".env.local"), "KEY=secret\n");
+    writeFileSync(join(trees[2]!.path, "loose.ts"), "loose\n");
+    writeFileSync(join(trees[1]!.path, "new.ts"), "new\n");
+    gitIn(trees[1]!.path, "add", "new.ts");
+    gitIn(trees[1]!.path, "commit", "-qm", "new");
+
+    for (const each of workers) {
+        await app.linkedSessions.archive(lead.id, { to: each.address }, `all-${each.address}`);
+        await waitReleased(app, each.session, "worker released");
+    }
+
+    assert.deepEqual(branches(), [main, trees[1]!.branch, trees[2]!.branch].sort());
+    assert.equal(gitIn(repo, "worktree", "list").split("\n").length, 1);
+    assert.deepEqual(readdirSync(join(dataDir, "worktrees")), []);
+    assert.equal(existsSync(join(dataDir, "saved-env")), false);
+    assert.equal(existsSync(logs), false, "the output of its jobs went");
+
+    for (const each of workers) {
+        assert.ok(
+            (await app.transcripts.history(each.session, Number.MAX_SAFE_INTEGER)).length > 0,
+            "the session still reads",
+        );
+    }
+
+    assert.throws(
+        () => app.requireWorktreeNotReleased(clean.session),
+        (error: Error) => !error.message.includes("branch"),
+    );
+
+    const kept = async (from: PocketApp) =>
+        (await scanWorktreeInventory(from)).branches.filter((each) => each.kept !== undefined);
+    const list = await kept(app);
+    const entry = list.find((each) => each.branch === trees[2]!.branch)!;
+
+    assert.equal(list.length, 2);
+    assert.deepEqual(entry.kept, { envLeft: true }, "the list says that .env files are not on it");
+    assert.equal(gitIn(repo, "ls-tree", "-r", "--name-only", entry.branch).includes(".env"), false);
+
+    const { base: url } = await startPrivateHttp(t, app);
+    const guest = app.config.addUser("Guest", "guest");
+    const remove = async (token: string, commit: string, session = deleted.session) =>
+        (
+            await apiPost(url, "/api/x/session-cleanup/delete-kept-branch", token, {
+                sessionId: Number(session),
+                commit,
+            })
+        ).status;
+
+    assert.equal(await remove(guest.token, entry.commit), 404, "a guest finds no such route");
+    await assert.rejects(
+        app.sessionCleanup.deleteKeptBranch(guest.user.id, Number(deleted.session), entry.commit),
+        expectHttpStatus(403, "owner"),
+    );
+    assert.equal(await remove(app.config.ownerToken, "0".repeat(40)), 409);
+    assert.equal(await remove(app.config.ownerToken, entry.commit, clean.session), 404);
+    assert.equal(await remove(app.config.ownerToken, entry.commit), 200);
+    assert.deepEqual(branches(), [main, trees[1]!.branch].sort());
+
+    // As earlier versions left it: no word of the branch or its repository, and copies of env files.
+    const forget = async (from: PocketApp, source = repo) =>
+        commitSessionMeta(from, context, merged.session, (meta) => {
+            const { branch, at } = meta.worktreeReleased!;
+
+            meta.worktreeReleased = {
+                branch,
+                source,
+                at,
+                state: "released",
+                savedEnv: "saved-env/one-0123abcd",
+            };
+        });
+
+    await forget(app);
+    await app.close();
+
+    const copies = join(dataDir, "saved-env");
+
+    for (const name of ["one-0123abcd", "mine"]) {
+        mkdirSync(join(copies, name), { recursive: true });
+        writeFileSync(join(copies, name, ".env"), "KEY=secret\n");
+    }
+
+    symlinkSync(base, join(copies, "link-0123abcd"));
+    gitIn(repo, "merge", "-q", "--no-edit", trees[1]!.branch);
+
+    // The owner hears of the old branches first, also with the list's module off, and they get the whole time.
+    const waits = await openTestApp(t, dataDir, repo, 60 * 60 * 1000);
+
+    await waits.setExtensionEnabled(owner(waits), "session-cleanup.ts", false);
+    const { base: waitsUrl } = await startPrivateHttp(t, waits);
+    const answer = await fetch(`${waitsUrl}/api/old-worktrees`, {
+        headers: { "X-Pocket": "1", Authorization: `Bearer ${waits.config.ownerToken}` },
+    });
+    const { notice } = (await answer.json()) as { notice: { branches: number; at: number } };
+
+    assert.equal(notice.branches, 1);
+    assert.ok(notice.at > Date.now() + 59 * 60 * 1000);
+    await sleep(300);
+    assert.equal(waits.sessionMeta(merged.session)!.worktreeReleased!.branchWork, undefined);
+    assert.ok(branches().includes(trees[1]!.branch));
+    await waits.setWorktreeCleanupOnComplete(owner(waits), false);
+    await waits.close();
+
+    // Off: nothing goes, also not what had its time.
+    const off = await openTestApp(t, dataDir, repo);
+
+    await sleep(300);
+    assert.ok(branches().includes(trees[1]!.branch));
+    assert.equal(
+        await off.sessionCleanup.autoWorktreeCleanup.oldReleasesNotice(owner(off).id),
+        undefined,
+    );
+    await off.setWorktreeCleanupOnComplete(owner(off), true);
+
+    // A record that leads through a link proves no repository: the list says why the branch stays.
+    symlinkSync(repo, join(base, "link"));
+    await forget(off, join(base, "link"));
+    await off.close();
+    const unsure = await openTestApp(t, dataDir, repo);
+
+    await until(
+        () => unsure.sessionMeta(merged.session)?.worktreeReleased?.branchWork === "kept",
+        "an old branch that cannot be proved stays",
+    );
+    assert.match((await kept(unsure))[0]!.kept!.why!, /cannot be sure/);
+    await forget(unsure);
+    await unsure.close();
+    const later = await openTestApp(t, dataDir, repo);
+
+    await until(
+        () => later.sessionMeta(merged.session)?.worktreeReleased?.branchWork === "gone",
+        "the branch went once it was merged",
+    );
+    assert.deepEqual(branches(), [main]);
+    assert.deepEqual(await kept(later), []);
+    assert.deepEqual(readdirSync(copies).sort(), ["link-0123abcd", "mine"]);
+    assert.equal(existsSync(repo), true);
+});
+
+test("a worktree whose source folder leads to another repository now stays, and says so", async (t) => {
+    const { base, repo, app, lead } = await setupSuite(t, "pp-6-moved-");
+    const worker = await startFinishedWorker(app, lead.id, "Moved", "moved");
+    const { path, branch } = app.sessionMeta(worker.session)!.worktree!;
+    const other = initWorktreeRepo(join(base, "other"), { "a.ts": "a\n" });
+    const link = join(base, "source");
+
+    gitIn(other, "branch", branch);
+    symlinkSync(other, link);
+    await commitSessionMeta(app, context, worker.session, (meta) => {
+        meta.worktree!.source = link;
+    });
+    await app.linkedSessions.accept(lead.id, { to: worker.address }, "moved-accept");
+    await until(
+        () => app.sessionMeta(worker.session)?.worktreeReleaseHandoff?.kept !== undefined,
+        "the worktree stays",
+    );
+    assert.match(
+        app.sessionMeta(worker.session)!.worktreeReleaseHandoff!.kept!,
+        /another Git repository/,
+    );
+    assert.equal(existsSync(path), true);
+
+    for (const each of [repo, other]) {
+        assert.notEqual(gitIn(each, "branch", "--list", branch), "");
+    }
 });
 
 test("Agent Teams tool accepts a worktree worker without archiving, reports status in team list, refuses send when released, and omits accept from worker schema", async (t) => {

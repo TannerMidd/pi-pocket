@@ -569,6 +569,7 @@ export default function setup(pocket) {
         const section = useRef(null);
         const [scanning, setScanning] = useState(false);
         const [removingId, setRemovingId] = useState(null);
+        const [asking, setAsking] = useState(null);
         const [inventory, setInventory] = useState(null);
         const [error, setError] = useState(null);
 
@@ -592,6 +593,25 @@ export default function setup(pocket) {
                 void scan().then(() => section.current?.scrollIntoView({ block: "start" }));
             }
         }, []);
+
+        const deleteBranch = async (entry) => {
+            setRemovingId(entry.branch);
+            setError(null);
+
+            try {
+                await pocket.api("delete-kept-branch", {
+                    sessionId: entry.ownership.sessionId,
+                    commit: entry.commit,
+                });
+                pocket.notify("info", `Deleted the branch ${entry.branch}.`);
+                await scan();
+            } catch (failure) {
+                setError(failure.message);
+            }
+
+            setAsking(null);
+            setRemovingId(null);
+        };
 
         const removeEligible = async (ids, label) => {
             if (ids.length === 0) {
@@ -631,6 +651,7 @@ export default function setup(pocket) {
         const releasedCount =
             inventory?.folders.filter((item) => !item.eligibleForRemoval && releaseOf(item.release))
                 .length ?? 0;
+        const keptBranches = inventory?.branches.filter((entry) => entry.kept) ?? [];
         const limitNotes = [];
 
         if (inventory?.limits) {
@@ -685,7 +706,7 @@ export default function setup(pocket) {
                 </button>
             </div>
             <p class="muted small">
-                ${"Reconciles Pocket's managed worktree roots, session records, stale Git registrations, and retained Pocket branches across known local repositories on demand. Orphans, ambiguous entries, branches, and Git records are read-only and never deleted here."}
+                ${"Reconciles Pocket's managed worktree roots, session records, stale Git registrations, and retained Pocket branches across known local repositories on demand. Orphans, ambiguous entries, and Git records are read-only and never deleted here. A branch goes only when you delete it."}
             </p>
             ${error && html`<div class="error-box small">${error}</div>`}
             ${
@@ -940,6 +961,84 @@ export default function setup(pocket) {
                               </ul>`
                     }
                     ${
+                        keptBranches.length > 0 &&
+                        html`<ul
+                            class="cleanup-inv-list"
+                            data-section="kept-branches"
+                            aria-label="Branches of finished workers"
+                        >
+                            ${keptBranches.map(
+                                (entry) =>
+                                    html`<li
+                                        key=${`${entry.repoPath}:${entry.branch}`}
+                                        class="cleanup-inv-item"
+                                    >
+                                        <div class="cleanup-inv-top">
+                                            <span class="cleanup-inv-name">
+                                                ${entry.ownership.title}
+                                            </span>
+                                            <span class="cleanup-pill">Branch only</span>
+                                        </div>
+                                        <div class="muted small mono">${entry.branch}</div>
+                                        <div class="muted small">
+                                            ${[
+                                                "The folder is deleted.",
+                                                entry.kept.why
+                                                    ? `The branch stays. ${entry.kept.why}`
+                                                    : "The branch stays, as it can have work that is nowhere else.",
+                                                ...(entry.kept.saved
+                                                    ? [
+                                                          `All of its work is on ${entry.kept.saved.join(", ")}.`,
+                                                      ]
+                                                    : []),
+                                                ...(entry.kept.envLeft
+                                                    ? ["Its .env files are not on it."]
+                                                    : []),
+                                            ].join(" ")}
+                                        </div>
+                                        ${
+                                            asking === entry.branch &&
+                                            html`<div class="small">
+                                                Delete this work for good?
+                                            </div>`
+                                        }
+                                        <div class="cleanup-inv-actions">
+                                            ${
+                                                asking === entry.branch
+                                                    ? html`<button
+                                                              class="button"
+                                                              disabled=${busy}
+                                                              onClick=${() => setAsking(null)}
+                                                          >
+                                                              Cancel
+                                                          </button>
+                                                          <button
+                                                              class="button danger"
+                                                              data-action="confirm-delete-branch"
+                                                              disabled=${busy}
+                                                              onClick=${() => deleteBranch(entry)}
+                                                          >
+                                                              ${
+                                                                  removingId === entry.branch
+                                                                      ? "Deleting…"
+                                                                      : "Delete branch"
+                                                              }
+                                                          </button>`
+                                                    : html`<button
+                                                          class="button"
+                                                          data-action="delete-branch"
+                                                          disabled=${busy}
+                                                          onClick=${() => setAsking(entry.branch)}
+                                                      >
+                                                          Delete
+                                                      </button>`
+                                            }
+                                        </div>
+                                    </li>`,
+                            )}
+                        </ul>`
+                    }
+                    ${
                         inventory.staleRegistrations.length > 0 &&
                         html`<details class="cleanup-stays" data-section="stale-registrations">
                             <summary>
@@ -969,7 +1068,7 @@ export default function setup(pocket) {
                                 ${`Pocket branches in known repos (${inventory.branches.length} total · ${inventory.summary.leftoverBranchCount} without worktree)`}
                             </summary>
                             <p class="muted small cleanup-subnote">
-                                ${"Branches are kept by default so commits are never lost. Review and delete unneeded branches manually with git."}
+                                ${"The branch of a finished worker goes when its work is in another branch. Other branches stay: delete them with git."}
                             </p>
                             <ul>
                                 ${inventory.branches.map(

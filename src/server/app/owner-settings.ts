@@ -8,6 +8,7 @@ import { clampThinkingLevel, type ModelThinkingLevel } from "@earendil-works/pi-
 import type { PocketApp } from "../app.ts";
 import { maxAutoCompactThreshold, minAutoCompactThreshold } from "../compaction.ts";
 import {
+    afterLabel,
     isValidWorktreeCleanupDelayHours,
     type User,
     WORKTREE_CLEANUP_DELAY_CHOICES,
@@ -373,7 +374,7 @@ export async function setWorktreeCleanupDelayHours(
     await internal.refreshClients();
     app.notice(
         "info",
-        `${user.name} set finished worker worktree cleanup delay to ${hours === 1 ? "1 hour" : `${String(hours)} hours`}.`,
+        `${user.name} set it: a finished worker's worktree now goes ${afterLabel(hours)}.`,
     );
 }
 
