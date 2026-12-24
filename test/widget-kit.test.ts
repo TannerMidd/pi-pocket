@@ -252,11 +252,16 @@ const moving = `<!doctype html>${META}<main><pi-ring id="ring"><pi-number id="co
     $("fader").oninput = $("fader").onchange = ({ type }) => heard.push(type);
     $("ring").value = 0.5; $("count").value = 1733; $("line").push(4); $("days").data = { [new Date().toLocaleDateString("en-CA")]: 2 };
     setInterval(() => { $("level").value = 0.8; }, 50);
-    pi.state.watch(({ fader }) => { if (fader !== undefined) $("fader").value = fader; });
+    let pressed = false;
+    pi.state.watch(({ fader, key }) => {
+        if (key && !pressed) {
+            pressed = true;
+            $("fader").dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+        } else if (fader !== undefined && !key) { $("fader").value = fader; }
+    });
     setInterval(() => pi.presence.set({ frames, heard, fader: $("fader").value, at: $("fader").style.getPropertyValue("--at"),
         ring: $("ring").querySelector(".done").style.strokeDashoffset, words: $("count").ariaLabel,
-        level: $("level").style.getPropertyValue("--level"), days: $("days").children.length,
-        box: $("fader").getBoundingClientRect().toJSON() }), 100);
+        level: $("level").style.getPropertyValue("--level"), days: $("days").children.length }), 100);
 </script>`;
 
 test("the visual parts move, rest while nobody sees them, and take a hand", real, async () => {
@@ -288,17 +293,13 @@ test("the visual parts move, rest while nobody sees them, and take a hand", real
 
         await tab.navigate(`${base}/login?token=${encodeURIComponent(app.config.ownerToken)}`);
         await tab.navigate(`${base}/s/${session}`);
-        await tab.evaluate(`return await (async () => {
-            const { mountWidget } = await import("/widget-frame.js");
-            const { watchWidget } = await import("/widget-live.js");
-            const holder = document.body.appendChild(document.createElement("div"));
-            holder.className = "widget-stage";
-            holder.style = "position:fixed;inset:0 auto auto 0;width:340px;height:700px;z-index:9999;background:#111";
-            const widget = window.moving = mountWidget(holder, { id: "${thing.id}", failed() {}, review() {} });
-            watchWidget("${thing.id}", (live) => widget.update(live));
-            widget.show({ place: "right", width: 340, height: 700, visible: true });
-            widget.open(1);
-        })()`);
+        const layer = (code: string) =>
+            tab.evaluate(`return await (async () => {
+                const layer = await import("/widget-target.js");
+                ${code}
+            })()`);
+
+        await layer(`layer.openWidget("${thing.id}", null, { place: "right" })`);
         await until(async () => (await value())?.ring === "500", "the ring is half full");
 
         const first = await value();
@@ -312,17 +313,12 @@ test("the visual parts move, rest while nobody sees them, and take a hand", real
         await until(async () => (await value()).at === "0.5000", "the fader is there");
         assert.deepEqual((await value()).heard, []);
 
-        const { box } = await value();
-
-        await tab.click({ x: box.x + box.width / 2, y: box.y + box.height / 2 });
-        await tab.press("ArrowUp");
+        // The key is pressed in the widget's page: this browser's mouse does not reach into a sandboxed frame.
+        await app.things.changeState(owner(app), thing.id, { ops: [["s", ["key"], "ArrowUp"]] });
         await until(async () => (await value()).heard.includes("input"), "a key moves it");
         assert.ok(Math.abs((await value()).fader - 0.55) < 0.001);
 
-        const show = (visible: boolean) =>
-            tab.evaluate(
-                `window.moving.show({ place: "right", width: 340, height: 700, visible: ${visible} })`,
-            );
+        const show = (visible: boolean) => layer(`layer.foldWidget("${thing.id}", ${!visible})`);
 
         await show(false);
         await pause(400);
