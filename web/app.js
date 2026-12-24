@@ -23,7 +23,8 @@ import { folderColor } from "./avatar.js";
 import { canGoBack, goBack, replaceAddress, startHistory, useBack } from "./back.js";
 import { BrowserButton, BrowserPanel } from "./browser-panel.js";
 import { WidgetPanel } from "./widget-panel.js";
-import { closeWidget, launchWidget } from "./widget-target.js";
+import { nextWidget, WidgetLayer, WidgetSlot } from "./widget-layer.js";
+import { launchWidget } from "./widget-target.js";
 import { browserAvailable, setBrowserOpen, toggleBrowser } from "./browser.js";
 import { PeopleButton, PeoplePanel } from "./chat.js";
 import { Composer, openingByAlt, shortModel, StatusLine } from "./composer.js";
@@ -926,6 +927,7 @@ function App() {
                     ${!rail && html`<${ResizeHandle} />`}`
             }
         </aside>
+        <${WidgetSlot} dock="left" />
         <div class=${`pane window ${placed ? "boarded" : ""}`} data-part="pane">
             ${(!inConversation || placed) && html`<${OldWorktreesBar} />`}
             ${
@@ -999,6 +1001,7 @@ function App() {
             inConversation &&
             html`<${PeopleHost} shown=${people} replaced=${panel || peekColumn || placed || !panelsBeside()} />`
         }
+        <${WidgetSlot} dock="right" />
         ${mobileRail && html`<${RailNav} mobile=${true} />`}
         <${Drawer} />
         <${PipHost} />
@@ -1012,6 +1015,7 @@ function App() {
             sidebarOpen=${sidebar && !rail}
         />
     </div>
+    <${WidgetLayer} />
     <${AssistantHost} />`;
 }
 
@@ -1297,6 +1301,12 @@ addEventListener("keydown", (event) => {
             return;
         }
 
+        if (event.code === "KeyW" && nextWidget()) {
+            event.preventDefault();
+
+            return;
+        }
+
         if (event.code === "KeyP" && store.state.server?.peeks === true) {
             event.preventDefault();
             togglePeeks();
@@ -1387,7 +1397,7 @@ addEventListener("keydown", (event) => {
         } else if (cover.classList.contains("browser")) {
             setBrowserOpen(false);
         } else if (cover.classList.contains("widget-panel")) {
-            closeWidget();
+            store.set({ widgetPanel: null });
         } else {
             closeExtPanel();
         }

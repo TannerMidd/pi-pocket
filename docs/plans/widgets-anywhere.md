@@ -14,15 +14,15 @@ All sizes are logical pixels (CSS pixels in the web app, points in the native ap
 
 ## 2. The places
 
-| Place     | What it is                                     | Default size  | Limits                                         |
-| --------- | ---------------------------------------------- | ------------- | ---------------------------------------------- |
-| `right`   | A column at the right, beside the chat         | 340 wide      | 260 to 50% of the app                          |
-| `left`    | A column between the sidebar and the chat      | 340 wide      | 260 to 50% of the app                          |
-| `bottom`  | A row below the chat, from sidebar to app edge | 240 high      | 140 to 50% of the app                          |
-| `sidebar` | Below the session list, as wide as the sidebar | 220 high      | 120 to 50% of the sidebar                      |
-| `float`   | A small window in the app, over the chat       | 340 x 420     | 220 x 140, to the app less 12 on each side     |
-| `window`  | A real window of the computer                  | the last size | 220 x 140; the system limits the maximum       |
-| `sheet`   | Phone only: over the session, from the bottom  | 60% high      | 1 sheet at a time                              |
+| Place     | What it is                                     | Default size  | Limits                                     |
+| --------- | ---------------------------------------------- | ------------- | ------------------------------------------ |
+| `right`   | A column at the right, beside the chat         | 340 wide      | 260 to 50% of the app                      |
+| `left`    | A column between the sidebar and the chat      | 340 wide      | 260 to 50% of the app                      |
+| `bottom`  | A row below the chat, from sidebar to app edge | 240 high      | 140 to 50% of the app                      |
+| `sidebar` | Below the session list, as wide as the sidebar | 220 high      | 120 to 50% of the sidebar                  |
+| `float`   | A small window in the app, over the chat       | 340 x 420     | 220 x 140, to the app less 12 on each side |
+| `window`  | A real window of the computer                  | the last size | 220 x 140; the system limits the maximum   |
+| `sheet`   | Phone only: over the session, from the bottom  | 60% high      | 1 sheet at a time                          |
 
 - **Folded** is not a place. It is a switch on any place. A folded widget is a pill, and it goes back to its place when it opens.
 - A new widget opens in `right`, or where it was last on this device. On a phone it opens as a sheet.
@@ -72,15 +72,15 @@ The bar is 28 high. At rest it shows only the name, in muted text. On hover, on 
 
 ## 3. Keys
 
-| Key                              | Result                                                                    |
-| -------------------------------- | ------------------------------------------------------------------------- |
-| Alt+W (Option+W)                 | Go to the next widget (its bar). From inside a widget too.                |
-| Enter or Space on a bar          | Open the menu. The menu holds each place, so all moves work with keys.    |
-| Arrows on the bar of a float     | Move 16. With Shift: change the size by 16.                               |
-| Arrows on the bar in a dock      | Go to the other tabs.                                                     |
-| F on a bar                       | Fold or open.                                                             |
-| Escape on a bar                  | Go back to where the focus was.                                           |
-| Arrows on the edge of a dock     | Change its size by 16.                                                    |
+| Key                          | Result                                                                 |
+| ---------------------------- | ---------------------------------------------------------------------- |
+| Alt+W (Option+W)             | Go to the next widget (its bar). From inside a widget too.             |
+| Enter or Space on a bar      | Open the menu. The menu holds each place, so all moves work with keys. |
+| Arrows on the bar of a float | Move 16. With Shift: change the size by 16.                            |
+| Arrows on the bar in a dock  | Go to the other tabs.                                                  |
+| F on a bar                   | Fold or open.                                                          |
+| Escape on a bar              | Go back to where the focus was.                                        |
+| Arrows on the edge of a dock | Change its size by 16.                                                 |
 
 A widget never takes the focus by itself. A screen reader hears each move, for example "Focus timer, docked at the right".
 
@@ -101,7 +101,7 @@ The confirmation always shows. There is no "always allow".
 `web/widget-layer.js` is the only module that opens, moves, or closes a widget.
 
 ```js
-openWidget(id, version = null, { place, focus = true } = {}); // version null: always the latest
+openWidget(id, (version = null), ({ place, focus = true } = {})); // version null: always the latest
 placeWidget(id, place); // "right" | "left" | "bottom" | "sidebar" | "float" | "window"
 foldWidget(id, folded);
 closeWidget(id);
@@ -211,11 +211,11 @@ Device memory (section 6) and the short value do not go to the server.
 
 ## 10. Who builds what
 
-| Part                                                                   | Owner       |
-| ---------------------------------------------------------------------- | ----------- |
-| `web/widget-layer.js`, `web/widget-places.js`, layout, detach, phone   | A, places   |
-| The native app                                                         | B, desktop  |
-| `web/widget-bridge.js`, `thing-frame.ts`, theme, controls, agent guide | C, look     |
-| The library, make, edit, share, launcher, the button in a reply        | D, flow     |
+| Part                                                                   | Owner      |
+| ---------------------------------------------------------------------- | ---------- |
+| `web/widget-layer.js`, `web/widget-places.js`, layout, detach, phone   | A, places  |
+| The native app                                                         | B, desktop |
+| `web/widget-bridge.js`, `thing-frame.ts`, theme, controls, agent guide | C, look    |
+| The library, make, edit, share, launcher, the button in a reply        | D, flow    |
 
 `web/widget-panel.js` goes away: its bar moves to the layer, its version list and share move to the menu.

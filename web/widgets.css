@@ -190,3 +190,567 @@
         font-size: 16px;
     }
 }
+
+/* ─── Widgets anywhere (widget-layer.js) ───────────────────── */
+
+/* The layer covers nothing itself: over the conversation and its panels, under PiP, sheets, and the launcher. */
+.widget-layer {
+    position: fixed;
+    inset: 0;
+    z-index: 16;
+    pointer-events: none;
+    font: 13px/1.4 var(--sans);
+}
+
+.widget-boxes {
+    display: contents;
+}
+
+.widget-slot {
+    flex: none;
+    width: var(--dock-right);
+}
+
+.widget-slot[data-dock="left"] {
+    width: var(--dock-left);
+}
+
+/* The docks below the conversation and the session list take their room from them. */
+:root[data-docks~="bottom"] .layout > :not(.sidebar, .widget-slot, .mobile-rail) {
+    margin-bottom: calc(var(--dock-bottom) + var(--dock-gap, 0px));
+}
+
+:root[data-docks~="bottom"] .layout > .pane {
+    height: auto;
+}
+
+:root[data-tiling="on"][data-docks~="bottom"] .layout {
+    --dock-gap: calc(var(--gap-in) * 2);
+}
+
+:root[data-docks~="sidebar"] .sidebar-clip > :is(.sessions, .sheet-host) {
+    margin-bottom: var(--dock-sidebar);
+}
+
+.widget-box {
+    position: absolute;
+    top: 0;
+    left: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    color: var(--text);
+    background: var(--bg);
+    pointer-events: auto;
+    contain: layout style;
+}
+
+.widget-box[data-place="float"] {
+    overflow: visible;
+    border-radius: var(--r-float);
+    box-shadow:
+        0 0 0 1px var(--hair-2),
+        var(--pop);
+    animation: widget-in var(--t-in) var(--ease-out);
+}
+
+@keyframes widget-in {
+    from {
+        opacity: 0;
+    }
+}
+
+.widget-box[data-place="float"] .widget-page {
+    border-radius: 0 0 var(--r-float) var(--r-float);
+}
+
+.widget-box[data-place="right"] {
+    box-shadow: inset 1px 0 var(--hair);
+}
+
+.widget-box[data-place="left"] {
+    box-shadow: inset -1px 0 var(--hair);
+}
+
+.widget-box:is([data-place="bottom"], [data-place="sidebar"]) {
+    box-shadow: inset 0 1px var(--hair);
+}
+
+.widget-box[data-place="sidebar"] {
+    background: var(--panel);
+}
+
+:root[data-tiling="on"]
+    .widget-box:is([data-place="left"], [data-place="right"], [data-place="bottom"]) {
+    border-radius: var(--r-window);
+    box-shadow: inset 0 0 0 var(--border) var(--window-border);
+}
+
+/* Folded, or behind another tab: out of sight, and still running. */
+.widget-box:is([data-place="pill"], [data-place="tab"]) {
+    visibility: hidden;
+    pointer-events: none;
+}
+
+.widget-box[data-moving] {
+    transition:
+        transform 240ms var(--ease-out),
+        width 240ms var(--ease-out),
+        height 240ms var(--ease-out);
+}
+
+.widget-box[data-held] {
+    opacity: 0.96;
+    animation: none;
+    cursor: grabbing;
+}
+
+:root[data-widget-drag] :is(iframe, .widget-box) {
+    pointer-events: none;
+    user-select: none;
+}
+
+.widget-bar {
+    position: relative;
+    flex: none;
+    display: flex;
+    align-items: center;
+    height: 30px;
+    padding: 0 6px 0 12px;
+    cursor: grab;
+    touch-action: none;
+    user-select: none;
+}
+
+.widget-names {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    gap: 14px;
+}
+
+.widget-name {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    height: 30px;
+    padding: 0;
+    color: var(--muted);
+    background: none;
+    border: 0;
+    cursor: inherit;
+    transition: color var(--t-hover) var(--ease-out);
+}
+
+.widget-name > span:not(.widget-short, .widget-off) {
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+
+.widget-name[aria-selected="true"],
+.widget-bar:hover .widget-name[aria-current] {
+    color: var(--text);
+}
+
+.widget-off {
+    flex: none;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--warn, var(--accent));
+}
+
+.widget-do {
+    display: flex;
+    opacity: 0;
+    transition: opacity var(--t-hover) var(--ease-out);
+}
+
+.widget-box:is(:hover, :focus-within) .widget-do {
+    opacity: 1;
+}
+
+.widget-do button {
+    display: grid;
+    place-items: center;
+    width: 26px;
+    height: 26px;
+    padding: 0;
+    color: var(--muted);
+    background: none;
+    border: 0;
+    border-radius: var(--r-control);
+    cursor: pointer;
+}
+
+.widget-do button:hover {
+    color: var(--text);
+    background: var(--card-2);
+}
+
+.widget-bar button:focus-visible,
+.widget-pill:focus-visible,
+.widget-edge:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+}
+
+.widget-name:focus-visible {
+    outline-offset: -5px;
+    border-radius: 9px;
+}
+
+.widget-page {
+    position: relative;
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+}
+
+.widget-hold {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+}
+
+.widget-hold > .widget-frame {
+    min-height: 0;
+    background: transparent;
+    opacity: 0;
+    transition: opacity var(--t-in) var(--ease-out);
+}
+
+.widget-hold > .widget-frame[data-ready] {
+    opacity: 1;
+}
+
+.widget-error {
+    position: absolute;
+    inset: 0;
+    display: grid;
+    place-content: center;
+    margin: 0;
+    padding: 16px;
+    text-align: center;
+    color: var(--muted);
+}
+
+.widget-page > .widget-review {
+    position: absolute;
+    inset: auto 8px 8px;
+    border: 1px solid var(--hair-2);
+    border-radius: var(--r-card);
+    box-shadow: var(--pop);
+}
+
+.widget-to {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.widget-to select {
+    flex: 1;
+    min-width: 0;
+    padding: 6px 8px;
+    color: var(--text);
+    background: var(--bg);
+    border: 1px solid var(--hair-2);
+    border-radius: var(--r-control);
+    font: inherit;
+}
+
+.widget-menu {
+    position: absolute;
+    top: 28px;
+    right: 6px;
+    z-index: 3;
+    display: grid;
+    min-width: 176px;
+    padding: 4px;
+    background: var(--o-bg-dark);
+    border: 1px solid var(--hair-2);
+    border-radius: var(--r-float);
+    box-shadow: var(--pop);
+    animation: widget-in var(--t-hover) var(--ease-out);
+}
+
+.widget-menu > button {
+    height: 30px;
+    padding: 0 8px;
+    text-align: start;
+}
+
+.widget-menu button {
+    color: var(--text);
+    background: none;
+    border: 0;
+    border-radius: var(--r-control);
+    cursor: pointer;
+}
+
+.widget-menu button:is(:hover, :focus-visible) {
+    background: var(--card-2);
+}
+
+.widget-where {
+    display: flex;
+    justify-content: space-between;
+    padding-bottom: 4px;
+    margin-bottom: 4px;
+    border-bottom: 1px solid var(--hair);
+}
+
+.widget-where button {
+    display: grid;
+    place-items: center;
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    color: var(--muted);
+}
+
+.widget-where button[aria-checked="true"] {
+    color: var(--accent);
+}
+
+.widget-grip {
+    position: absolute;
+    touch-action: none;
+}
+
+.widget-grip:is([data-edge="n"], [data-edge="s"]) {
+    left: 8px;
+    right: 8px;
+    height: 8px;
+    cursor: ns-resize;
+}
+
+.widget-grip:is([data-edge="e"], [data-edge="w"]) {
+    top: 8px;
+    bottom: 8px;
+    width: 8px;
+    cursor: ew-resize;
+}
+
+.widget-grip:is([data-edge="ne"], [data-edge="nw"], [data-edge="se"], [data-edge="sw"]) {
+    width: 14px;
+    height: 14px;
+    cursor: nwse-resize;
+}
+
+.widget-grip:is([data-edge="ne"], [data-edge="sw"]) {
+    cursor: nesw-resize;
+}
+
+.widget-grip[data-edge^="n"] {
+    top: -5px;
+}
+
+.widget-grip[data-edge^="s"] {
+    bottom: -5px;
+}
+
+.widget-grip[data-edge$="e"] {
+    right: -5px;
+}
+
+.widget-grip[data-edge$="w"] {
+    left: -5px;
+}
+
+.widget-edge {
+    position: absolute;
+    z-index: 2;
+    touch-action: none;
+}
+
+.widget-box:is([data-place="left"], [data-place="right"]) .widget-edge {
+    top: 0;
+    bottom: 0;
+    left: 0;
+    width: 7px;
+    cursor: col-resize;
+}
+
+.widget-box[data-place="left"] .widget-edge {
+    left: auto;
+    right: 0;
+}
+
+.widget-box:is([data-place="bottom"], [data-place="sidebar"]) .widget-edge {
+    top: 0;
+    left: 0;
+    right: 0;
+    height: 5px;
+    cursor: row-resize;
+}
+
+.widget-place {
+    position: absolute;
+    z-index: 80;
+    border-radius: var(--r-float);
+    background: color-mix(in srgb, var(--accent) 9%, transparent);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 22%, transparent);
+    animation: widget-in var(--t-in) var(--ease-out);
+    transition:
+        left var(--t-hover) var(--ease-out),
+        top var(--t-hover) var(--ease-out),
+        width var(--t-hover) var(--ease-out),
+        height var(--t-hover) var(--ease-out),
+        background-color var(--t-hover) var(--ease-out);
+}
+
+.widget-place[data-on] {
+    background: color-mix(in srgb, var(--accent) 20%, transparent);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent);
+}
+
+.widget-pills {
+    position: absolute;
+    z-index: 15;
+    display: flex;
+    gap: 6px;
+    overflow-x: auto;
+    scrollbar-width: none;
+    animation: widget-in var(--t-in) var(--ease-out);
+}
+
+.widget-pill {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    max-width: 220px;
+    height: 32px;
+    padding: 0 12px;
+    color: var(--body);
+    background: var(--o-bg-dark);
+    border: 1px solid var(--hair-2);
+    border-radius: var(--r-pill);
+    pointer-events: auto;
+    cursor: pointer;
+}
+
+.widget-pill:hover {
+    color: var(--text);
+    border-color: var(--accent-line);
+}
+
+.widget-pill > i {
+    flex: none;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--muted);
+}
+
+.widget-pill[data-tone="ok"] > i {
+    background: var(--ok);
+}
+
+.widget-pill[data-tone="warn"] > i {
+    background: var(--warn, var(--accent));
+}
+
+.widget-pill[data-tone="accent"] > i {
+    background: var(--accent);
+}
+
+.widget-pill > span:not(.widget-short) {
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+
+.widget-short {
+    color: var(--text);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+.widget-said {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+}
+
+/* On a phone: a sheet from the bottom edge, over any session. */
+.widget-box[data-place="sheet"] {
+    margin-top: var(--pull, 0);
+    border-radius: 14px 14px 0 0;
+    box-shadow: var(--pop);
+    padding-bottom: env(safe-area-inset-bottom);
+    animation: widget-up var(--t-in) var(--ease-out);
+}
+
+@keyframes widget-up {
+    from {
+        margin-top: 40dvh;
+    }
+}
+
+.widget-scrim {
+    position: absolute;
+    inset: 0;
+    background: color-mix(in srgb, #000 40%, transparent);
+    pointer-events: auto;
+    animation: widget-in var(--t-in) var(--ease-out);
+}
+
+.widget-box[data-place="sheet"] .widget-bar {
+    height: 44px;
+    padding-inline: 16px 6px;
+}
+
+.widget-box[data-place="sheet"] .widget-bar::before {
+    content: "";
+    position: absolute;
+    top: 6px;
+    left: calc(50% - 16px);
+    width: 32px;
+    height: 4px;
+    border-radius: 2px;
+    background: var(--hair-2);
+}
+
+@media (pointer: coarse) {
+    .widget-do {
+        opacity: 1;
+    }
+
+    .widget-do button {
+        width: 40px;
+        height: 40px;
+    }
+
+    .widget-pill {
+        height: 36px;
+    }
+
+    .widget-menu > button {
+        height: 44px;
+    }
+}
+
+/* A detached window holds the widget and nothing else. */
+.widget-window {
+    display: flex;
+    flex-direction: column;
+    height: 100dvh;
+    margin: 0;
+    background: var(--bg);
+    font: 13px/1.4 var(--sans);
+}
+
+:root[data-motion="reduced"]
+    :is(.widget-box, .widget-place, .widget-pills, .widget-scrim, .widget-menu) {
+    animation: none;
+    transition: none;
+}

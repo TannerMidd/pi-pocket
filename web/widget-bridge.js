@@ -87,8 +87,10 @@ function validOps(ops) {
 
 export function attachWidget(
     frame,
-    { id, version, url, session, current, report, review, failed, loaded },
+    { id, version, url, current, report, review, failed, loaded, title, short, memory, key, kept },
 ) {
+    // The page posts to the window it is in: the app's, or a detached one.
+    const host = frame.ownerDocument.defaultView;
     const path = `things/${id}`;
     const ticket = new URL(url, location.origin).searchParams.get("t");
     const request = new AbortController();
@@ -110,6 +112,7 @@ export function attachWidget(
     const batch = [];
     const queue = [];
     let sending = false;
+    let view = null;
     const active = () => !signal.aborted && frame.isConnected && current();
 
     const reply = (message) => {
@@ -169,11 +172,17 @@ export function attachWidget(
         });
     };
 
-    function update(view) {
-        const reconnect = !live?.online && view.online;
+    /** Where the widget is, how big, and whether anyone can see it. */
+    function show(next) {
+        view = next;
+        reply({ kind: "view", view });
+    }
 
-        live = view;
-        receive(view.snapshot);
+    function update(now) {
+        const reconnect = !live?.online && now.online;
+
+        live = now;
+        receive(now.snapshot);
 
         if (!port) {
             return;
@@ -181,8 +190,8 @@ export function attachWidget(
 
         flush();
 
-        if (presence !== view.people) {
-            presence = view.people;
+        if (presence !== now.people) {
+            presence = now.people;
             const people = presence.map(({ personId, name, since, value }) => ({
                 person: personId,
                 name,
@@ -264,13 +273,14 @@ export function attachWidget(
     }
 
     function send(message) {
+        // The session is chosen when the person confirms, never by the page.
         const answer = (error) => reply({ kind: "sent", id: message.id, ok: !error, error });
 
-        if (!session || !live.online || store.state.me?.role === "viewer" || sending) {
+        if (!live.online || store.state.me?.role === "viewer" || sending) {
             answer(
                 sending
                     ? "Another message is awaiting review."
-                    : "Open beside a connected session you can steer.",
+                    : "Messages need a connection, and a person who can steer.",
             );
 
             return;
@@ -300,9 +310,9 @@ export function attachWidget(
                 answer("Cancelled.");
                 review(null);
             },
-            async confirm() {
-                if (!active() || !live.online || store.state.conversationId !== session) {
-                    throw new Error("Session no longer available.");
+            async confirm(session) {
+                if (!active() || !live.online || !session) {
+                    throw new Error("Choose a session first.");
                 }
 
                 await post("send", {
@@ -323,7 +333,15 @@ export function attachWidget(
             return;
         }
 
-        if (data.kind === "presence-set") {
+        if (data.kind === "title") {
+            title(typeof data.text === "string" ? data.text.trim().slice(0, 60) : "");
+        } else if (data.kind === "short") {
+            short(data.value);
+        } else if (data.kind === "memory") {
+            memory(data.json);
+        } else if (data.kind === "key") {
+            key(data.key === "Escape" ? "Escape" : "Alt+W");
+        } else if (data.kind === "presence-set") {
             if (typeof data.json === "string" && data.json.length <= 4096) {
                 try {
                     status = JSON.parse(data.json);
@@ -418,6 +436,7 @@ export function attachWidget(
         port.onmessage = onMessage;
         clearTimeout(timeout);
         loaded();
+        reply({ kind: "hello", kept, view });
         update(live);
     }
 
@@ -433,7 +452,7 @@ export function attachWidget(
         }
     };
 
-    addEventListener("message", handshake);
+    host.addEventListener("message", handshake);
     frame.addEventListener("load", navigation);
 
     function dispose() {
@@ -441,10 +460,10 @@ export function attachWidget(
         clearTimeout(timeout);
         clearTimeout(presenceTimer);
         clearTimeout(errorTimer);
-        removeEventListener("message", handshake);
+        host.removeEventListener("message", handshake);
         frame.removeEventListener("load", navigation);
         port?.close();
     }
 
-    return { update, dispose };
+    return { update, show, dispose };
 }

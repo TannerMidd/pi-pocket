@@ -505,8 +505,84 @@ export const THING_BRIDGE_SCRIPT = `(() => {
         post({ channel: channelName, kind: "send", id: id, json: json });
     });
 
+    const viewWatchers = new Set();
+    let currentView = null;
+    let keptMemory = null;
+    let heardHello;
+    const hello = new Promise((resolve) => { heardHello = resolve; });
+    const showView = (value) => {
+        currentView = Object.freeze(Object.assign({}, value));
+
+        for (const watcher of Array.from(viewWatchers)) {
+            try {
+                watcher(currentView);
+            } catch (error) {
+                console.error(error);
+            }
+        }
+    };
+    const view = Object.freeze({
+        get value() {
+            return currentView;
+        },
+        watch: (watcher) => {
+            viewWatchers.add(watcher);
+
+            if (currentView) {
+                watcher(currentView);
+            }
+
+            return () => {
+                viewWatchers.delete(watcher);
+            };
+        },
+    });
+    const memory = Object.freeze({
+        get: () => hello.then(() => clone(keptMemory)),
+        set: (value) => {
+            const json = JSON.stringify(value === undefined ? null : value);
+
+            if (json === undefined || json.length > 65536) {
+                throw new Error("pi.memory.set: the value must be JSON of at most 65536 characters");
+            }
+
+            keptMemory = JSON.parse(json);
+            post({ channel: channelName, kind: "memory", json: json });
+        },
+    });
+    const title = (text) => post({ channel: channelName, kind: "title", text: String(text).slice(0, 60) });
+    const short = (value) => post({ channel: channelName, kind: "short", value: value === undefined ? null : clone(value) });
+
+    addEventListener("keydown", (event) => {
+        if (event.key === "Escape" && !event.defaultPrevented) {
+            post({ channel: channelName, kind: "key", key: "Escape" });
+        } else if (event.altKey && !event.ctrlKey && !event.metaKey && event.code === "KeyW") {
+            event.preventDefault();
+            post({ channel: channelName, kind: "key", key: "Alt+W" });
+        }
+    });
+
     const receive = (message) => {
         if (!message || typeof message !== "object" || message.channel !== channelName) {
+            return;
+        }
+
+        if (message.kind === "hello") {
+            keptMemory = message.kept === undefined ? null : message.kept;
+            heardHello();
+
+            if (message.view) {
+                showView(message.view);
+            }
+
+            return;
+        }
+
+        if (message.kind === "view") {
+            if (message.view) {
+                showView(message.view);
+            }
+
             return;
         }
 
@@ -605,7 +681,7 @@ export const THING_BRIDGE_SCRIPT = `(() => {
     port.onmessage = (event) => receive(event.data);
     port.start();
     Object.defineProperty(globalThis, "pi", {
-        value: Object.freeze({ send: send, state: state, presence: presence }),
+        value: Object.freeze({ send: send, state: state, presence: presence, view: view, memory: memory, title: title, short: short }),
         enumerable: false,
     });
     postWindow({ channel: channelName, kind: "ready", ticket: ticket, thing: thing, version: version }, [portChannel.port2]);

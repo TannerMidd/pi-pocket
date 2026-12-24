@@ -190,14 +190,11 @@ export function watchWidget(id, draw) {
         });
         on("deleted", () => {
             // The event may beat the response to our own DELETE.
-            const { sheet, widgetPanel } = store.state;
+            const { sheet } = store.state;
 
-            if (
-                sheet?.type === "widget-delete" &&
-                sheet.thing.id === id &&
-                widgetPanel?.id === id
-            ) {
-                closeWidget();
+            closeWidget(id);
+
+            if (sheet?.type === "widget-delete" && sheet.thing.id === id) {
                 closeSheet();
                 openSheet({ type: "widgets" });
             }

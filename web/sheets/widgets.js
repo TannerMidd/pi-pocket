@@ -362,7 +362,7 @@ function Remove({ sheet, perform, pending, problem }) {
             await api(`things/${thing.id}`, undefined, { method: "DELETE" });
 
             return () => {
-                closeWidget();
+                closeWidget(sheet.thing.id);
                 closeSheet();
                 openSheet({ type: "widgets" });
             };
