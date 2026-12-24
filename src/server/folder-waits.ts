@@ -5,6 +5,7 @@
  * read of that folder that does not answer. What a folder that answers has wrong besides is asked about on its own.
  */
 import type { ConversationId } from "@earendil-works/pi-durable";
+import { setTimeout as delay } from "node:timers/promises";
 import type { User } from "./config.ts";
 import { FileUnread, folders, FolderSilent, type ReadName } from "./folders.ts";
 
@@ -16,7 +17,7 @@ export type FolderWait = {
     left?: string[];
 };
 
-/** How soon a file that cannot be read is tried again. */
+/** How soon a file that cannot be read is tried again: the first time, then twice as long, up to 30 s. */
 export const UNREAD_AGAIN = { ms: 5000 };
 /** How long a folder that a person chose to go on without still gets for each read. */
 export const SKIPPED_READ = { ms: 500 };
@@ -32,7 +33,16 @@ const PARTS: Partial<Record<ReadName, string>> = {
     projectFolder: "the project's lessons",
 };
 
-type Waiting = { shown: FolderWait; fault: string; choose: () => void };
+type Waiting = {
+    shown: FolderWait;
+    fault: string;
+    chosen: Promise<typeof CHOSEN>;
+    choose: () => void;
+    /** Chosen already. */
+    over: boolean;
+};
+
+const CHOSEN = Symbol("chosen");
 
 /** What a person chose to go on without, for the message Pi works on. */
 type Skipped = { path: string; reason: FolderWait["reason"]; left: Set<string>; by: User };
@@ -43,11 +53,29 @@ const faultOf = (error: FolderSilent | FileUnread, folder: string) =>
 export class FolderWaits {
     readonly #waiting = new Map<ConversationId, Set<Waiting>>();
     readonly #skipped = new Map<ConversationId, Map<string, Skipped>>();
-    readonly #changed: (id: ConversationId) => void;
+    readonly #tell: (id: ConversationId) => void;
+    /** The line of each session, as last told. */
+    readonly #told = new Map<ConversationId, string>();
 
-    /** `changed` is called when a session's line comes or goes. */
+    /** `changed` is called when a session's line comes, goes, or says something else: never for a new try. */
     constructor(changed: (id: ConversationId) => void) {
-        this.#changed = changed;
+        this.#tell = changed;
+    }
+
+    #changed(id: ConversationId): void {
+        const line = JSON.stringify(this.of(id));
+
+        if (line === this.#told.get(id)) {
+            return;
+        }
+
+        if (line === undefined) {
+            this.#told.delete(id);
+        } else {
+            this.#told.set(id, line);
+        }
+
+        this.#tell(id);
     }
 
     of(id: ConversationId): FolderWait | undefined {
@@ -117,58 +145,90 @@ export class FolderWaits {
         attempt: () => Promise<T>,
         signal?: AbortSignal,
     ): Promise<T | typeof LEFT_OUT> {
-        for (;;) {
-            signal?.throwIfAborted();
+        let waiting: Waiting | undefined;
 
-            try {
-                const silent = this.#skipped.get(id)?.has(`silent\0${folder}`) === true;
+        try {
+            for (let tries = 0; ; tries++) {
+                signal?.throwIfAborted();
 
-                return await untilAborted(silent ? briefly(attempt(), folder) : attempt(), signal);
-            } catch (error) {
-                if (!(error instanceof FolderSilent) && !(error instanceof FileUnread)) {
-                    throw error;
-                }
+                try {
+                    const silent = this.#skipped.get(id)?.has(`silent\0${folder}`) === true;
+                    const read = silent ? briefly(attempt(), folder) : attempt();
+                    // The line stays during a new try, and a person can still choose.
+                    const got = await untilAborted<T | typeof CHOSEN>(
+                        waiting === undefined ? read : Promise.race([read, waiting.chosen]),
+                        signal,
+                    );
 
-                const skipped = this.#skipped.get(id)?.get(faultOf(error, folder));
-
-                if (skipped !== undefined) {
-                    const part = PARTS[name] ?? "a part of it";
-
-                    if (!skipped.left.has(part)) {
-                        skipped.left.add(part);
-                        this.#changed(id);
+                    if (got !== CHOSEN) {
+                        return got;
+                    }
+                } catch (error) {
+                    if (!(error instanceof FolderSilent) && !(error instanceof FileUnread)) {
+                        throw error;
                     }
 
-                    return LEFT_OUT;
+                    const fault = faultOf(error, folder);
+                    const skipped = this.#skipped.get(id)?.get(fault);
+
+                    if (skipped !== undefined) {
+                        const part = PARTS[name] ?? "a part of it";
+
+                        if (!skipped.left.has(part)) {
+                            skipped.left.add(part);
+                            this.#changed(id);
+                        }
+
+                        return LEFT_OUT;
+                    }
+
+                    if (waiting?.fault !== fault) {
+                        this.#over(id, waiting);
+                        waiting = this.#wait(id, error, fault);
+                    }
+
+                    const again = new AbortController();
+                    const back =
+                        error instanceof FolderSilent
+                            ? folders.back(folder, name, tries)
+                            : delay(
+                                  Math.min(UNREAD_AGAIN.ms * 2 ** Math.min(tries, 10), 30_000),
+                                  undefined,
+                                  { signal: again.signal },
+                              ).catch(() => {});
+
+                    try {
+                        await untilAborted(Promise.race([back, waiting.chosen]), signal);
+                    } finally {
+                        again.abort();
+                    }
                 }
 
-                await this.#wait(id, folder, name, error, signal);
+                if (waiting?.over === true) {
+                    // What a person chose counts from here on: it is no longer waited for.
+                    this.#over(id, waiting);
+                    waiting = undefined;
+                }
             }
+        } finally {
+            this.#over(id, waiting);
         }
     }
 
-    async #wait(
-        id: ConversationId,
-        folder: string,
-        name: ReadName,
-        error: FolderSilent | FileUnread,
-        signal: AbortSignal | undefined,
-    ): Promise<void> {
-        const { promise: chosen, resolve: choose } = Promise.withResolvers<void>();
-        let timer: NodeJS.Timeout | undefined;
-        const back =
-            error instanceof FolderSilent
-                ? folders.back(folder, name)
-                : new Promise<void>((resolve) => {
-                      timer = setTimeout(resolve, UNREAD_AGAIN.ms);
-                  });
+    #wait(id: ConversationId, error: FolderSilent | FileUnread, fault: string): Waiting {
+        const { promise: chosen, resolve } = Promise.withResolvers<typeof CHOSEN>();
         const waiting: Waiting = {
             shown:
                 error instanceof FolderSilent
                     ? { path: error.folder, reason: "silent" }
                     : { path: error.path, reason: "unread", detail: error.message },
-            fault: faultOf(error, folder),
-            choose,
+            fault,
+            chosen,
+            choose: () => {
+                waiting.over = true;
+                resolve(CHOSEN);
+            },
+            over: false,
         };
         const all = this.#waiting.get(id) ?? new Set();
 
@@ -176,18 +236,21 @@ export class FolderWaits {
         this.#waiting.set(id, all);
         this.#changed(id);
 
-        try {
-            await untilAborted(Promise.race([back, chosen]), signal);
-        } finally {
-            clearTimeout(timer);
-            all.delete(waiting);
+        return waiting;
+    }
 
-            if (all.size === 0 && this.#waiting.get(id) === all) {
-                this.#waiting.delete(id);
-            }
+    #over(id: ConversationId, waiting: Waiting | undefined): void {
+        const all = this.#waiting.get(id);
 
-            this.#changed(id);
+        if (waiting === undefined || all?.delete(waiting) !== true) {
+            return;
         }
+
+        if (all.size === 0) {
+            this.#waiting.delete(id);
+        }
+
+        this.#changed(id);
     }
 }
 

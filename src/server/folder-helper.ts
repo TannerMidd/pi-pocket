@@ -3,7 +3,8 @@ import { HttpError } from "./errors.ts";
 import { loadRead } from "./folder-reads.ts";
 import { type Answer, type Ask, FileUnread } from "./folders.ts";
 
-const send = (answer: Answer) => void process.send!(answer);
+// With nobody to tell when the server is gone: `disconnect` ends this process.
+const send = (answer: Answer) => void process.send!(answer, () => {});
 
 process.on("message", async ({ id, name, args }: Ask) => {
     try {

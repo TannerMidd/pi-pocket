@@ -1021,6 +1021,7 @@ export async function scanWorktreeInventory(
         timedOut: false,
     };
 
+    await app.managedStorage.look();
     const managedRoots = app.managedStorage.worktreeRoots();
     const defaultRoot = managedRoots[0]!;
     const rootPath = defaultRoot.path;
@@ -1597,6 +1598,8 @@ export async function scanWorktreeInventory(
 
             for (const { id, meta } of list) {
                 const worktree = meta.worktree!;
+
+                await app.managedStorage.look(worktree.path);
                 const ownerRoot =
                     managedRootFor(canonical) ??
                     app.managedStorage.worktreeRootState(worktree.path);
@@ -2089,6 +2092,8 @@ async function inspectOwnedSessionFolder(params: {
 
     // Verify managedStorage pin before trusting folder for git commands.
     let verifiedFolder: string | undefined;
+
+    await app.managedStorage.look(worktree.path);
 
     try {
         verifiedFolder = app.managedStorage.worktreeFolder(worktree.path);

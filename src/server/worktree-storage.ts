@@ -7,11 +7,17 @@ import {
     constants,
     fstatSync,
     lstatSync,
+    mkdirSync,
+    opendirSync,
+    openSync,
     readSync,
     realpathSync,
+    rmdirSync,
+    rmSync,
     type Stats,
     type StatFsOptions,
     statfsSync,
+    writeFileSync,
 } from "node:fs";
 import { lstat } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
@@ -20,7 +26,7 @@ import { folders } from "./folders.ts";
 import { git, GitError } from "./git.ts";
 import { openNoFollow, openNoFollowSync } from "./no-follow.ts";
 import { workspaceScheme } from "./paths.ts";
-import { MAX_COPIED_BYTES, MAX_INCLUDE_BYTES } from "./worktrees.ts";
+import { MAX_COPIED_BYTES, MAX_INCLUDE_BYTES } from "./worktree-copy.ts";
 
 export const WORKTREE_ROOT_PREFIX = ".pi-pocket-worktrees-";
 export const WORKTREE_ROOT_MARKER = ".pi-pocket-worktrees.json";
@@ -138,6 +144,17 @@ export type PlacementBlockCode =
 export type ExternalRootVerification =
     | { ok: true; marker: WorktreeRootMarker; stat: BigIntStats }
     | { ok: false; reason: string; code: "missing" | "changed" | "untrusted" };
+
+/** What is at a path, as a helper tells the server. A link, or a folder reached through one, is `other`. */
+export type Seen =
+    | { kind: "absent" | "other" }
+    | { kind: "folder"; dev: bigint; ino: bigint; born: bigint; changed: bigint }
+    | { kind: "error"; code?: string; message: string };
+
+/** What one look at a registered root saw, and at folders in it. */
+export type RootSight =
+    | Extract<ExternalRootVerification, { ok: false }>
+    | { ok: true; root: Seen; children: [name: string, seen: Seen][] };
 
 export type RootSelection =
     | {
@@ -769,6 +786,149 @@ function parseMarkerJson(raw: string): WorktreeRootMarker | undefined {
         kind: obj.kind,
         createdAt: obj.createdAt,
     };
+}
+
+export function seeFolder(path: string): Seen {
+    try {
+        const stat = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+
+        if (stat === undefined) {
+            return { kind: "absent" };
+        }
+
+        return stat.isDirectory() && realpathSync.native(path) === path
+            ? {
+                  kind: "folder",
+                  dev: stat.dev,
+                  ino: stat.ino,
+                  born: stat.birthtimeNs,
+                  changed: stat.ctimeNs,
+              }
+            : { kind: "other" };
+    } catch (error) {
+        const { code } = error as NodeJS.ErrnoException;
+
+        return {
+            kind: "error",
+            ...(code === undefined ? {} : { code }),
+            message: describe(error),
+        };
+    }
+}
+
+/**
+ * Verify a registered root, see what is at `names` in it (or at its first folders, up to a number), and verify it once
+ * more: a disk that goes away in between never makes a folder look absent.
+ */
+export function seeManagedRoot(
+    canonicalDataDir: string,
+    record: ManagedWorktreeRootRecord,
+    names: string[] | number,
+): RootSight {
+    const verify = () => {
+        const found = verifyExternalWorktreeRoot(record.path, canonicalDataDir, record);
+
+        return found.ok ? undefined : found;
+    };
+
+    const wrong = verify();
+
+    if (wrong !== undefined) {
+        return wrong;
+    }
+
+    const listed: string[] = typeof names === "number" ? [] : names;
+
+    if (typeof names === "number") {
+        const dir = opendirSync(record.path);
+
+        try {
+            for (let i = 0; i < names; i++) {
+                const entry = dir.readSync();
+
+                if (entry === null) {
+                    break;
+                }
+
+                if (entry.isDirectory()) {
+                    listed.push(entry.name);
+                }
+            }
+        } finally {
+            dir.closeSync();
+        }
+    }
+
+    const root = seeFolder(record.path);
+    const children = listed.map((name): [string, Seen] => [
+        name,
+        seeFolder(join(record.path, name)),
+    ]);
+
+    return verify() ?? { ok: true, root, children };
+}
+
+/** Make a new root with its marker, in a folder that is there. Undoes its own work when it fails. */
+export function makeManagedRoot(
+    rootPath: string,
+    marker: WorktreeRootMarker,
+    expectedDev: bigint | undefined,
+): Seen {
+    const onDisk = (seen: Seen) =>
+        seen.kind === "folder" && (expectedDev === undefined || seen.dev === expectedDev);
+
+    if (!onDisk(seeFolder(dirname(rootPath)))) {
+        throw new Error("Not the expected managed storage folder.");
+    }
+
+    if (seeFolder(rootPath).kind !== "absent") {
+        throw new Error(`An unmanaged entry already exists at ${rootPath}; refusing to adopt it.`);
+    }
+
+    mkdirSync(rootPath, { mode: 0o700 });
+    let marked = false;
+
+    try {
+        const flags = constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY;
+        const fd = openSync(
+            join(rootPath, WORKTREE_ROOT_MARKER),
+            flags | (constants.O_NOFOLLOW ?? 0),
+            0o600,
+        );
+
+        marked = true;
+
+        try {
+            writeFileSync(fd, `${JSON.stringify(marker, null, "\t")}\n`);
+        } finally {
+            closeSync(fd);
+        }
+
+        const seen = seeFolder(rootPath);
+
+        if (!onDisk(seen)) {
+            throw new Error("Not the expected managed storage folder.");
+        }
+
+        return seen;
+    } catch (error) {
+        dropManagedRoot(rootPath, marked);
+
+        throw error;
+    }
+}
+
+/** Undo `makeManagedRoot`, as far as nothing else is in the folder. */
+export function dropManagedRoot(rootPath: string, marked = true): void {
+    if (marked) {
+        rmSync(join(rootPath, WORKTREE_ROOT_MARKER), { force: true });
+    }
+
+    try {
+        rmdirSync(rootPath);
+    } catch {
+        // Something is in it by now.
+    }
 }
 
 export function verifyExternalWorktreeRoot(

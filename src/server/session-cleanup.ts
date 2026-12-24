@@ -601,7 +601,9 @@ export class SessionCleanup {
             .sort(([a, x], [b, y]) => x.createdAt - y.createdAt || Number(a) - Number(b));
     }
 
-    #worktreeFolder(worktree: Worktree): string | undefined {
+    async #worktreeFolder(worktree: Worktree): Promise<string | undefined> {
+        await this.#app.managedStorage.look(worktree.path);
+
         return this.#app.managedStorage.worktreeFolder(worktree.path);
     }
 
@@ -610,7 +612,7 @@ export class SessionCleanup {
         worktree: Worktree,
         backgroundBlocked = false,
     ): Promise<SessionPlan["worktree"]> {
-        if (this.#worktreeFolder(worktree) === undefined) {
+        if ((await this.#worktreeFolder(worktree)) === undefined) {
             return undefined;
         }
 
@@ -901,7 +903,7 @@ export class SessionCleanup {
                 let folder;
 
                 try {
-                    folder = this.#worktreeFolder(meta.worktree);
+                    folder = await this.#worktreeFolder(meta.worktree);
                 } catch (error) {
                     outcomes.push({ id: Number(id), done: false, why: describe(error) });
                     continue;
@@ -915,7 +917,7 @@ export class SessionCleanup {
                 const bytes = folder === undefined ? 0 : await sizeOf(folder);
 
                 try {
-                    if (this.#worktreeFolder(meta.worktree) !== folder) {
+                    if ((await this.#worktreeFolder(meta.worktree)) !== folder) {
                         throw new Error("The worktree changed during cleanup.");
                     }
 
@@ -1247,6 +1249,9 @@ export class SessionCleanup {
             return { id: Number(id), done: false, why: plan.blocked };
         }
 
+        // For its proof, which the commit takes at once.
+        await app.managedStorage.look(...(seen === undefined ? [] : [seen]));
+
         const conversations = app.conversationsOf(id);
         const tree = conversations.map(Number);
         const numbers = new Set(tree);
@@ -1458,9 +1463,16 @@ export class SessionCleanup {
 
         if (tree !== undefined) {
             await step(`its worktree ${tree.path}`, async () => {
-                const checkedFolder = () =>
-                    app.managedStorage.verifiedWorktreeFolder(tree.path, record.folders?.worktree);
-                const folder = checkedFolder();
+                const checkedFolder = async () => {
+                    await app.managedStorage.look(tree.path);
+
+                    return app.managedStorage.verifiedWorktreeFolder(
+                        tree.path,
+                        record.folders?.worktree,
+                    );
+                };
+
+                const folder = await checkedFolder();
 
                 if (folder === undefined) {
                     return;
@@ -1487,7 +1499,7 @@ export class SessionCleanup {
                         }
 
                         await removeWorktree(tree, false, async () => {
-                            if (checkedFolder() === folder) {
+                            if ((await checkedFolder()) === folder) {
                                 return;
                             }
 

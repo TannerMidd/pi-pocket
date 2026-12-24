@@ -108,6 +108,7 @@ export default function createPrompt(host: PocketHost) {
     // a request more (the app reads Pi's settings again in the background as often).
     const resources = new Map<string, Resources>();
     const trustFile = join(host.agentDir, "trust.json");
+    let lastTrust: number | undefined;
 
     const load = async (input: PromptInput, { abortSignal }: Context): Promise<Resources> => {
         const cwd = cwdOf(input);
@@ -116,6 +117,13 @@ export default function createPrompt(host: PocketHost) {
         const trust = await folders
             .read(host.agentDir, "trustChanged", trustFile)
             .catch(() => cached?.trust ?? 0);
+
+        // Changed by Pi's own CLI, too: an answer from before it may have skills that are not trusted now.
+        if (lastTrust !== undefined && trust !== lastTrust) {
+            folders.changed();
+        }
+
+        lastTrust = trust;
 
         if (cached !== undefined && Date.now() - cached.at < STALE_MS && cached.trust === trust) {
             return cached;

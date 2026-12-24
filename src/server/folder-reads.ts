@@ -15,6 +15,7 @@ import {
 import { join } from "node:path";
 import { describe, HttpError } from "./errors.ts";
 import type { DesignSystem, SystemChange } from "./design/system-types.ts";
+import { FOLDER_EXISTS, SYSTEM_EXISTS } from "./design/tokens-base.ts";
 import type { ReadName } from "./folders.ts";
 import { FileUnread } from "./folders.ts";
 import * as repo from "./repo-files.ts";
@@ -154,12 +155,27 @@ export const reads = {
 
     designSystem: async (cwd: string) => (await design()).loadDesignSystem(cwd),
     designSystemWithRaw: async (cwd: string) => (await design()).loadDesignSystemWithRaw(cwd),
-    writeDesignSystem: async (cwd: string, change: SystemChange): Promise<DesignSystem> =>
-        (await design()).writeDesignSystem(cwd, change),
+    /** `asNew`: refuse where there is one, looked at here, as the writes of a folder take turns. */
+    writeDesignSystem: async (
+        cwd: string,
+        change: SystemChange,
+        asNew = false,
+    ): Promise<DesignSystem> => {
+        if (asNew && (await import("./design/tokens-io.ts")).readDesignFile(cwd, "tokens.json")) {
+            throw new Error(SYSTEM_EXISTS);
+        }
+
+        return (await design()).writeDesignSystem(cwd, change);
+    },
     designText: async (cwd: string) =>
         (await import("./design/system.ts")).readDesignSystemText(cwd),
-    writeDesignText: async (cwd: string, content: string) =>
-        (await import("./design/system.ts")).writeDesignSystemText(cwd, content),
+    writeDesignText: async (cwd: string, content: string) => {
+        if ((await design()).loadDesignSystem(cwd) !== undefined) {
+            throw new Error(FOLDER_EXISTS);
+        }
+
+        return (await import("./design/system.ts")).writeDesignSystemText(cwd, content);
+    },
     designFile: async (cwd: string, name: string) =>
         (await import("./design/tokens-io.ts")).readDesignFile(cwd, name),
     designScanRoot: async (cwd: string, path: string | undefined) => {
@@ -214,6 +230,18 @@ export const reads = {
     volume: async (path: string) => (await import("./worktree-storage.ts")).readVolumeInfo(path),
     worktreeRoot: async (input: SelectWorktreeRootInput) =>
         (await import("./worktree-storage.ts")).selectWorktreeRoot(input),
+    /** What is at a registered root for worktrees on another disk, and in it (`ManagedStorage.look`). */
+    managedRoot: async (
+        ...args: Parameters<typeof import("./worktree-storage.ts").seeManagedRoot>
+    ) => (await import("./worktree-storage.ts")).seeManagedRoot(...args),
+    makeManagedRoot: async (
+        ...args: Parameters<typeof import("./worktree-storage.ts").makeManagedRoot>
+    ) => (await import("./worktree-storage.ts")).makeManagedRoot(...args),
+    dropManagedRoot: async (rootPath: string) =>
+        (await import("./worktree-storage.ts")).dropManagedRoot(rootPath),
+    copyToWorktree: async (
+        ...args: Parameters<typeof import("./worktree-copy.ts").copyToWorktree>
+    ) => (await import("./worktree-copy.ts")).copyToWorktree(...args),
     gitLocks: async (path: string, commonDir: string | undefined) =>
         (await import("./worktree-inventory.ts")).readGitLocks(path, commonDir),
     /** Tells a repository's git folder from another one at the same place, also after a restart. */
@@ -378,6 +406,10 @@ const NEEDS: Partial<Record<ReadName, () => Promise<unknown>>> = {
     attachPiEdits: () => import("./changes.ts"),
     volume: () => import("./worktree-storage.ts"),
     worktreeRoot: () => import("./worktree-storage.ts"),
+    managedRoot: () => import("./worktree-storage.ts"),
+    makeManagedRoot: () => import("./worktree-storage.ts"),
+    dropManagedRoot: () => import("./worktree-storage.ts"),
+    copyToWorktree: () => import("./worktree-copy.ts"),
     gitLocks: () => import("./worktree-inventory.ts"),
     decideFiles: policy,
     privateWorktreePaths: policy,

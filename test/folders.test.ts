@@ -45,7 +45,10 @@ import {
     folders,
     FolderSilent,
 } from "../src/server/folders.ts";
+import { throughFolder } from "../src/server/github.ts";
 import { createHandler } from "../src/server/http.ts";
+import { REPORT_LOOK } from "../src/server/linked-sessions.ts";
+import { externalWorktreeRootName } from "../src/server/worktree-storage.ts";
 import { leadsTo, lookAtPaths } from "../src/server/worktrees.ts";
 
 const project = join(root, "far-away");
@@ -545,6 +548,143 @@ test("a session that waits for its turn never holds the server's thread", async 
     assert.equal(stdout, "free");
 });
 
+test("20 sessions that wait for 10 s keep the server's thread free, and tell the browsers once", async () => {
+    const url = (name: string) => JSON.stringify(new URL(`../src/server/${name}`, import.meta.url));
+
+    hang();
+    const { stdout } = await promisify(execFile)(
+        process.execPath,
+        [
+            "--input-type=module",
+            "-e",
+            `import { performance } from "node:perf_hooks";
+            import { FOLDER_LIMITS, folders } from ${url("folders.ts")};
+            import { FolderWaits } from ${url("folder-waits.ts")};
+            FOLDER_LIMITS.readMs = 400;
+            let updates = 0;
+            const waits = new FolderWaits(() => updates++);
+            const sources = { agentDir: "/none", home: "/none", settingsPaths: [], defaultProjectTrust: "ask" };
+            const far = (each) => ${JSON.stringify(project)} + (each % 2 ? "/part-" + each : "");
+            for (let id = 0; id < 20; id++) {
+                void waits.run(id, far(id), "prompt", () => folders.read(far(id), "prompt", far(id), sources));
+            }
+            // A helper that loads its code is not waited for yet: that can take a while on a busy machine.
+            const waiting = () =>
+                Array.from({ length: 20 }, (_, id) => waits.of(id)).filter((each) => each?.reason === "silent").length;
+            for (let each = 0; waiting() < 20 && each < 300; each++) {
+                await new Promise((done) => setTimeout(done, 100));
+            }
+            const before = performance.nodeTiming.uvMetricsInfo.loopCount;
+            const { active } = performance.eventLoopUtilization();
+            await new Promise((done) => setTimeout(done, 10_000));
+            process.stdout.write(JSON.stringify({
+                updates,
+                waiting: waiting(),
+                turns: performance.nodeTiming.uvMetricsInfo.loopCount - before,
+                busy: performance.eventLoopUtilization().active - active,
+            }));
+            process.exit();`,
+        ],
+        { timeout: 60_000, killSignal: "SIGKILL" },
+    );
+    const seen = JSON.parse(stdout) as Record<"updates" | "waiting" | "turns" | "busy", number>;
+
+    assert.equal(seen.waiting, 20);
+    assert.equal(seen.updates, 20, "one for each session, as its line comes");
+    assert.ok(seen.turns < 300, `${seen.turns} turns in 10 s`);
+    assert.ok(seen.busy < 1000, `${seen.busy} ms of work in 10 s`);
+});
+
+test("a read waits for a helper no longer than its limit, and a new try never takes the last one", async () => {
+    const own = new Folders();
+    const { helpers } = FOLDER_LIMITS;
+
+    FOLDER_LIMITS.helpers = 2;
+
+    try {
+        hang();
+        const far = [1, 2].map((each) => {
+            const path = join(project, `place-${each}`, "x");
+
+            return assert.rejects(own.read(path, "trustChanged", path), FolderSilent);
+        });
+
+        await until(() => own.pids().length === 2, "both helpers to be busy");
+        FOLDER_LIMITS.readMs = 200;
+        const at = performance.now();
+
+        await assert.rejects(own.read(home, "exists", home), FolderSilent);
+        assert.ok(performance.now() - at < 2000);
+        await Promise.all(far);
+
+        // Both folders are tried again and again: one of the two helpers stays for the rest.
+        FOLDER_LIMITS.readMs = 5000;
+        FOLDER_LIMITS.longestMs = 5000;
+        await delay(1500);
+        assert.equal(await own.read(home, "exists", home), true);
+    } finally {
+        FOLDER_LIMITS.helpers = helpers;
+    }
+});
+
+test("past the limit of its queue, a read and a write fail at once", async () => {
+    const own = new Folders();
+    const { queue, writes } = FOLDER_LIMITS;
+    const file = join(project, "made");
+
+    FOLDER_LIMITS.readMs = 1000;
+    hang();
+    Object.assign(FOLDER_LIMITS, { queue: 1 });
+
+    try {
+        const reads = Array.from({ length: 5 }, (_, each) =>
+            own.read(project, "exists", `${file}-${each}`).catch((error: unknown) => error),
+        );
+
+        const at = performance.now();
+
+        assert.ok((await reads[4]!) instanceof FolderSilent);
+        assert.ok(performance.now() - at < 500);
+        answer();
+        await Promise.all(reads);
+
+        Object.assign(FOLDER_LIMITS, { queue, writes: 1, readMs: 10_000 });
+        const made = await Promise.allSettled(
+            [1, 2, 3].map((each) => own.read(project, "makeFolder", join(project, `made-${each}`))),
+        );
+
+        assert.deepEqual(
+            made.map((each) => each.status),
+            ["fulfilled", "rejected", "rejected"],
+        );
+    } finally {
+        Object.assign(FOLDER_LIMITS, { queue, writes });
+    }
+});
+
+test("a write, and a change of what Pi trusts, drop what was read before it", async () => {
+    const own = new Folders();
+    const agentDir = mkdtempSync(join(root, "trust-"));
+    const sources = { agentDir, home, settingsPaths: [], defaultProjectTrust: "ask" as const };
+    const names = async () =>
+        (await own.read(project, "prompt", project, sources)).skills.map((each) => each.name);
+
+    FOLDER_LIMITS.readMs = 10_000;
+    await own.read(project, "saveProjectTrust", project, agentDir, "trust");
+    assert.deepEqual(await names(), ["one"]);
+
+    FOLDER_LIMITS.readMs = 400;
+    drag(100);
+    await assert.rejects(names(), FolderSilent);
+    answer();
+    await own.back(project, "prompt");
+    // Kept for those who waited, until the change.
+    FOLDER_LIMITS.readMs = 10_000;
+    await own.read(home, "saveProjectTrust", project, agentDir, "distrust");
+    assert.deepEqual(await names(), []);
+    await own.read(home, "saveProjectTrust", project, agentDir, "trust");
+});
+
 test("a worker's report goes out when nobody can look at its files, and they are looked at together", async (t) => {
     const lead = await newSession(app);
 
@@ -592,6 +732,37 @@ test("a worker's report goes out when nobody can look at its files, and they are
         20_000,
     );
     assert.ok(looked.length <= 1, "one look for all of them");
+});
+
+test("a worker's report does not wait for a look at its files that never ends", async (t) => {
+    const lead = await newSession(app);
+    const read = folders.read.bind(folders);
+    const { ms } = REPORT_LOOK;
+
+    await say(app, lead, "ready");
+    FOLDER_LIMITS.readMs = 10_000;
+    REPORT_LOOK.ms = 300;
+    t.after(() => (REPORT_LOOK.ms = ms));
+    t.mock.method(folders, "read", ((folder: string, name: string, ...args: unknown[]) =>
+        // As git that the system holds in a read.
+        name === "worktreeHead"
+            ? new Promise(() => {})
+            : (read as (...all: unknown[]) => Promise<unknown>)(
+                  folder,
+                  name,
+                  ...args,
+              )) as typeof folders.read);
+
+    await app.linkedSessions.start(
+        lead,
+        { message: "do little", cwd: project, worktree: true },
+        "little",
+    );
+    await until(
+        async () => (await modelTexts(app, lead)).some((text) => /finished/i.test(text)),
+        "the report",
+        20_000,
+    );
 });
 
 test("a folder that needs longer than the first try still gets its answer, and it is used", async () => {
@@ -673,6 +844,107 @@ test("two changes of a design system at once are both kept, by whatever name the
 
     assert.match(text, /111111/);
     assert.match(text, /222222/);
+});
+
+test("of two that make a design system at once, one is refused", async () => {
+    const fresh = join(root, "fresh-design");
+    const make = (value: string) =>
+        folders.read(
+            fresh,
+            "writeDesignSystem",
+            fresh,
+            { tokens: { color: { $type: "color", base: { $value: value } } } },
+            true,
+        );
+
+    mkdirSync(fresh);
+    FOLDER_LIMITS.readMs = 10_000;
+    const made = await Promise.allSettled([make("#111111"), make("#222222")]);
+
+    assert.deepEqual(
+        made.map((each) => each.status),
+        ["fulfilled", "rejected"],
+    );
+    assert.match(String((made[1] as PromiseRejectedResult).reason), /already exists/);
+    await assert.rejects(
+        folders.read(fresh, "writeDesignText", fresh, "# Text"),
+        /has a design system folder/,
+    );
+});
+
+test("the copy of new files to a worktree ends when a disk does not answer", async () => {
+    const into = join(root, "copy-into");
+
+    mkdirSync(into);
+    writeFileSync(join(project, ".worktreeinclude"), "AGENTS.md\n");
+    hang();
+    FOLDER_LIMITS.longestMs = 500;
+    await assert.rejects(
+        folders.read(into, "copyToWorktree", project, into, ["AGENTS.md"]),
+        FolderSilent,
+    );
+    answer();
+    FOLDER_LIMITS.longestMs = 10_000;
+
+    try {
+        assert.deepEqual(await folders.read(into, "copyToWorktree", project, into, []), []);
+        assert.equal(existsSync(join(into, "AGENTS.md")), true);
+    } finally {
+        rmSync(join(project, ".worktreeinclude"));
+    }
+});
+
+test("the server starts while its default folder and a disk with worktrees do not answer", async (t) => {
+    const dataDir = mkdtempSync(join(root, "start-"));
+    const first = await openApp(scriptedModel(), dataDir);
+    const disk = join(project, externalWorktreeRootName(first.canonicalDataDir));
+
+    FOLDER_LIMITS.readMs = 10_000;
+    await first.managedStorage.ensureExternalWorktreeRoot({ rootPath: disk, kind: "override" });
+    const tree = join(disk, "one");
+
+    mkdirSync(tree);
+    await first.managedStorage.look(tree);
+    first.managedStorage.recordWorktree(tree);
+    await first.close();
+
+    Object.assign(FOLDER_LIMITS, { readMs: 60_000, longestMs: 60_000 });
+    calls.clear();
+    hang();
+    const at = performance.now();
+    const again = await openApp(scriptedModel(), dataDir, undefined, undefined, {
+        defaultCwd: project,
+    });
+
+    t.after(() => again.close());
+    assert.ok(performance.now() - at < 10_000, `${performance.now() - at} ms`);
+    assert.deepEqual([...calls], []);
+    assert.equal(
+        again.managedStorage.worktreeRootState(tree)?.reason,
+        "This disk does not answer.",
+    );
+    assert.throws(() => again.managedStorage.worktreeFolder(tree));
+
+    answer();
+    await again.managedStorage.look(tree);
+    assert.equal(again.managedStorage.worktreeFolder(tree), tree);
+    rmSync(disk, { recursive: true });
+});
+
+test("on Windows, gh goes to its folder in another process", async () => {
+    const bin = join(root, "gh-bin");
+
+    mkdirSync(bin);
+    writeFileSync(join(bin, "gh"), '#!/bin/sh\necho "$PWD $*"\n', { mode: 0o755 });
+
+    for (const platform of ["win32", "linux"] as const) {
+        const [command, before] = throughFolder(project, platform);
+        const { stdout } = await promisify(execFile)(command, [...before, "pr", "--json", "x"], {
+            env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
+        });
+
+        assert.equal(stdout.trim(), `${project} pr --json x`);
+    }
 });
 
 test("one choice counts for each read of the folder that does not answer, at once, and says what it left out", async () => {

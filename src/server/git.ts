@@ -183,6 +183,7 @@ export function git(cwd: string, args: string[], options: GitOptions = {}): Prom
                 const code = typeof error?.code === "number" ? error.code : undefined;
 
                 clearTimeout(limit);
+                clearTimeout(held);
                 signal?.removeEventListener("abort", onStop);
 
                 if (error !== null && ended !== undefined) {
@@ -220,6 +221,12 @@ export function git(cwd: string, args: string[], options: GitOptions = {}): Prom
             }
         };
 
+        // Elsewhere Node kills it at the limit, but calls back only when it has ended, which one that the system holds
+        // in a read does not.
+        const held =
+            !windows && timeoutMs > 0
+                ? setTimeout(() => whenEnded(child, () => reject(tookTooLong())), timeoutMs)
+                : undefined;
         const onStop = () => end("stop");
         // As in Node, 0 is no limit.
         const limit =

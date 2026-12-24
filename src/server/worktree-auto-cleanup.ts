@@ -1203,7 +1203,7 @@ export class WorktreeAutoCleanup {
     ): Promise<string | undefined> {
         try {
             await this.#requireFree(id as unknown as ConversationId, worktree, false, signal);
-            const folder = this.#requireOwnFolder(worktree, await this.#snapshotState());
+            const folder = await this.#requireOwnFolder(worktree);
 
             await this.#requireGitFolder(folder, worktree);
             await requireSavable(folder, signal).catch(rethrowUnsaved);
@@ -2437,6 +2437,7 @@ export class WorktreeAutoCleanup {
         const worktree = meta.worktree;
 
         await app.lookAtFolders();
+        await app.managedStorage.look(...(worktree === undefined ? [] : [worktree.path]));
 
         if (meta.pip !== undefined) {
             return { eligible: false, reason: "PiP sessions are excluded." };
@@ -2820,6 +2821,8 @@ export class WorktreeAutoCleanup {
                       checkHeadRef ? expectedWorktree.branch : undefined,
                   );
 
+        await this.#app.managedStorage.look(expectedWorktree.path);
+
         if (isCancelled()) {
             throw new AutoCleanupSkipError("Automatic cleanup was disabled, changed, or stopped.");
         }
@@ -3100,8 +3103,11 @@ export class WorktreeAutoCleanup {
     }
 
     /** The folder of a worktree that Pi Pocket made and that no other record holds, or throws why it stays. */
-    #requireOwnFolder(worktree: Worktree, snapshot: CleanupSnapshot): string {
+    async #requireOwnFolder(worktree: Worktree): Promise<string> {
         const app = this.#app;
+        const snapshot = await this.#snapshotState();
+
+        await app.managedStorage.look(worktree.path);
         const state = app.managedStorage.worktreeRootState(worktree.path);
 
         if (
@@ -3378,9 +3384,7 @@ export class WorktreeAutoCleanup {
             }
 
             const folder =
-                unfinished === undefined
-                    ? this.#requireOwnFolder(worktree, await this.#snapshotState())
-                    : undefined;
+                unfinished === undefined ? await this.#requireOwnFolder(worktree) : undefined;
             const steps: Parameters<typeof app.commands.releaseCompletedWorktree>[2] = {
                 handoffToken: token,
                 beforeRemove: async () => {
@@ -3390,7 +3394,7 @@ export class WorktreeAutoCleanup {
 
                     if (
                         folder === undefined ||
-                        this.#requireOwnFolder(worktree, await this.#snapshotState()) !== folder
+                        (await this.#requireOwnFolder(worktree)) !== folder
                     ) {
                         throw new WorktreeStaysError("Its folder changed.", true);
                     }
@@ -3408,6 +3412,8 @@ export class WorktreeAutoCleanup {
                 saveIsolated: async (isolatedPath, proof) => {
                     await this.#afterIsolateForTest?.(id, isolatedPath);
                     const handoff = requireActive();
+
+                    await app.managedStorage.look(isolatedPath);
 
                     if (!this.#isVerifiedWorktreeAt(isolatedPath, proof)) {
                         throw new WorktreeStaysError("Its folder changed.", true);
@@ -3460,6 +3466,10 @@ export class WorktreeAutoCleanup {
                             (await folders.read(folder, "lstat", folder)) !== undefined) ||
                             gitState === undefined ||
                             (await readGitState(gitState.wtAdmin)) !== gitState.read);
+
+                    if (isolated !== undefined) {
+                        await app.managedStorage.look(isolated.path);
+                    }
 
                     requireActive();
                     this.#requireNotUsed(convId, worktree, true);

@@ -106,7 +106,7 @@ import {
 import { agentEnvChanges } from "./agent-env.ts";
 import { describe, HttpError } from "./errors.ts";
 import { FolderWaits } from "./folder-waits.ts";
-import { folders } from "./folders.ts";
+import { folders, within } from "./folders.ts";
 import { lookAtPaths } from "./worktrees.ts";
 import { ExtensionCommands } from "./extension-commands.ts";
 import { ExtensionWebs, mayUse } from "./extension-web.ts";
@@ -505,6 +505,9 @@ const releasedMessage = ({ branch, saved = [], branchWork }: WorktreeReleaseReco
             ? ""
             : ` (its work is on ${saved.length === 0 ? `the branch ${branch}` : saved.join(" and ")})`
     }. Start a new session or worker to continue.`;
+
+/** How long the start waits for folders outside Pi Pocket's own. */
+const START_LOOK_MS = 3000;
 
 export class PocketApp {
     readonly config: ConfigStore;
@@ -1173,7 +1176,7 @@ export class PocketApp {
 
         // Not with the default folder's own settings: `reloadSettings` adds them, as that folder may not answer.
         this.settings = SettingsManager.create(this.dataDir);
-        await this.reloadSettings();
+        await this.reloadSettings(START_LOOK_MS);
 
         try {
             configureHttp(
@@ -1458,18 +1461,7 @@ export class PocketApp {
         await this.pip.tuneAll((line) => this.#log(line));
         // A restart must not resume work for a person who no longer has steering access.
         await this.#cancelRevoked(conversations);
-        // A worktree that a stop left half made goes first: a session's removed worktree must not look half made.
-        await this.commands
-            .recoverWorktrees()
-            .catch((error: unknown) =>
-                this.#log(`Worktrees could not be recovered: ${describe(error)}`),
-            );
-        // A Remove worktree that a stop cut off goes on before any work can start in the folder that is gone.
-        await this.commands
-            .finishWorktreeRemovals()
-            .catch((error: unknown) =>
-                this.#log(`Worktree removals could not go on: ${describe(error)}`),
-            );
+        await this.#recoverWorktrees();
         this.harness.resume();
         this.#resumed = true;
         this.#armWake(this.#wakeAt);
@@ -5082,10 +5074,39 @@ export class PocketApp {
             paths.push(agent?.cwd);
         }
 
-        await Promise.all([
-            lookAtPaths(paths.filter((path) => path !== undefined)),
-            this.managedStorage.lookAtRoots(),
-        ]);
+        await lookAtPaths(paths.filter((path) => path !== undefined));
+    }
+
+    /** At start: finish what a stop cut off. Not waited for when the disk of a worktree does not answer. */
+    async #recoverWorktrees(): Promise<void> {
+        const trees = Object.values(this.#sessions).flatMap((meta) => meta?.worktree ?? []);
+        const answered = await within(
+            Promise.all([
+                this.managedStorage.look(),
+                lookAtPaths(trees.flatMap(({ path, source }) => [path, source])),
+            ]),
+            START_LOOK_MS,
+        );
+        const done = (async () => {
+            // A worktree that a stop left half made goes first: a session's removed worktree must not look half made.
+            await this.commands
+                .recoverWorktrees()
+                .catch((error: unknown) =>
+                    this.#log(`Worktrees could not be recovered: ${describe(error)}`),
+                );
+            await this.commands
+                .finishWorktreeRemovals()
+                .catch((error: unknown) =>
+                    this.#log(`Worktree removals could not go on: ${describe(error)}`),
+                );
+        })();
+
+        if (answered) {
+            // A Remove worktree that a stop cut off goes on before any work can start in the folder that is gone.
+            await done;
+        } else {
+            this.#log("The disk of a worktree does not answer. The start does not wait for it.");
+        }
     }
 
     /** The folder a conversation works in. */
@@ -5094,13 +5115,19 @@ export class PocketApp {
     }
 
     /** Read Pi's settings again: the global ones, and over them those of the default folder, as Pi does there. */
-    async reloadSettings(): Promise<void> {
+    async reloadSettings(limitMs = Infinity): Promise<void> {
         const file = join(this.defaultCwd, ".pi", "settings.json");
-
-        this.#projectSettings = await folders
+        const read = folders
             .read(this.defaultCwd, "text", file)
             // While that folder does not answer, the last ones count.
             .catch(() => this.#projectSettings);
+
+        if (limitMs === Infinity || (await within(read, limitMs))) {
+            this.#projectSettings = await read;
+        } else {
+            void read.then(() => this.reloadSettings()).catch(() => {});
+        }
+
         await this.settings.reload();
 
         if (this.#projectSettings === undefined) {

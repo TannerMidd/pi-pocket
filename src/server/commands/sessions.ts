@@ -311,7 +311,13 @@ export class SessionCommands {
         return { id: conversation.id };
     }
 
-    #checkWorktree(worktree: Worktree): void {
+    async #checkWorktree(worktree: Worktree): Promise<void> {
+        await this.#app.managedStorage.look(worktree.path);
+        this.#requireManaged(worktree);
+    }
+
+    /** At once, after a look: what the app knows was checked in the same turn. */
+    #requireManaged(worktree: Worktree): void {
         try {
             this.#app.managedStorage.worktreeFolder(worktree.path);
         } catch {
@@ -339,7 +345,11 @@ export class SessionCommands {
         );
     }
 
-    #isSelectedRootPinnedOk(mode: WorktreeRootMode, rootPath: string, exists: boolean): boolean {
+    async #isSelectedRootPinnedOk(
+        mode: WorktreeRootMode,
+        rootPath: string,
+        exists: boolean,
+    ): Promise<boolean> {
         const storage = this.#app.managedStorage;
         const defaultRoot = join(storage.canonicalDataDir, "worktrees");
 
@@ -354,6 +364,8 @@ export class SessionCommands {
         if (!exists) {
             return true;
         }
+
+        await storage.look(rootPath);
 
         return (
             storage.worktreeRoots().find((entry) => entry.path === rootPath)?.state === "verified"
@@ -508,11 +520,11 @@ export class SessionCommands {
 
         if (
             raw.placement !== undefined &&
-            !this.#isSelectedRootPinnedOk(
+            !(await this.#isSelectedRootPinnedOk(
                 raw.placement.mode,
                 raw.placement.rootPath,
                 raw.placement.exists,
-            )
+            ))
         ) {
             return this.#formatPreview(
                 {
@@ -686,11 +698,11 @@ export class SessionCommands {
             const preSelection = await this.#selectRootForProject(preResolved.project, isOwner);
 
             if (
-                !this.#isSelectedRootPinnedOk(
+                !(await this.#isSelectedRootPinnedOk(
                     preSelection.mode,
                     preSelection.rootPath,
                     preSelection.exists,
-                )
+                ))
             ) {
                 throw this.#placementError(
                     "untrusted-existing-root",
@@ -844,8 +856,6 @@ export class SessionCommands {
                                 );
                             }
 
-                            await storage.lookAtRoots();
-
                             try {
                                 if (
                                     finalSelection.mode === "data-dir" ||
@@ -853,7 +863,7 @@ export class SessionCommands {
                                 ) {
                                     storage.root("worktrees");
                                 } else {
-                                    storage.ensureExternalWorktreeRoot({
+                                    await storage.ensureExternalWorktreeRoot({
                                         rootPath: finalSelection.rootPath,
                                         kind: finalSelection.mode,
                                         expectedDev: liveVolume.dev,
@@ -879,7 +889,10 @@ export class SessionCommands {
                             this.#settled(pending?.file);
                             pending = undefined;
                         },
-                        created: (worktree) => storage.recordWorktree(worktree.path),
+                        created: async (worktree) => {
+                            await storage.look(worktree.path);
+                            storage.recordWorktree(worktree.path);
+                        },
                         check: (worktree) => this.#checkWorktree(worktree),
                         unused: (worktree) => this.#checkUnused(worktree),
                     },
@@ -911,7 +924,7 @@ export class SessionCommands {
             try {
                 await discardWorktree(made.worktree, async () => {
                     await this.#checkUnused(made.worktree);
-                    this.#checkWorktree(made.worktree);
+                    await this.#checkWorktree(made.worktree);
                 });
             } catch (cleanup) {
                 throw this.#leftover(halfUndone(made.worktree, error, cleanup), isOwner);
@@ -1088,7 +1101,7 @@ export class SessionCommands {
                 const worktree = tree as Worktree;
 
                 await app.lookAtFolders(worktree.path, worktree.source);
-                this.#checkWorktree(worktree);
+                await this.#checkWorktree(worktree);
                 const owner = await this.#ownerOf(worktree);
                 const stays =
                     owner ?? (await discardHalfMade(worktree, () => this.#checkWorktree(worktree)));
@@ -1271,8 +1284,9 @@ export class SessionCommands {
                 worktree,
                 force === true,
                 async () => {
+                    await this.#app.managedStorage.look(worktree.path);
                     await options?.check?.();
-                    this.#checkWorktree(worktree);
+                    this.#requireManaged(worktree);
                 },
                 beforeRemove,
             );
@@ -1506,6 +1520,7 @@ export class SessionCommands {
                         const folder = await options.beforeRemove();
 
                         await options.check();
+                        await app.managedStorage.look(worktree.path);
                         const proof = app.managedStorage.captureWorktree(worktree.path);
 
                         if (proof.state !== "verified") {
@@ -1603,7 +1618,7 @@ export class SessionCommands {
                         return { originalPath: folder, isolatedPath };
                     },
                     checkBeforeMove: async (originalPath, isolatedPath) => {
-                        this.#checkWorktree(worktree);
+                        await this.#checkWorktree(worktree);
 
                         if (
                             app.managedStorage.verifyWorktreeAt(originalPath, recordedProof) !==
@@ -1632,10 +1647,12 @@ export class SessionCommands {
                         });
                     },
                     checkBeforeRemove: async (isolatedPath) => {
-                        this.#checkWorktree(worktree);
+                        await this.#checkWorktree(worktree);
                         await options.check({ path: isolatedPath, proof: recordedProof! });
                     },
                     canRestore: async (originalPath, isolatedPath) => {
+                        await app.managedStorage.look(isolatedPath);
+
                         try {
                             return (
                                 app.managedStorage.verifyWorktreeAt(isolatedPath, recordedProof) ===
@@ -1647,7 +1664,9 @@ export class SessionCommands {
                             return false;
                         }
                     },
-                    onRestored: (originalPath) => {
+                    onRestored: async (originalPath) => {
+                        await app.managedStorage.look(originalPath);
+
                         try {
                             if (
                                 app.managedStorage.verifyWorktreeAt(originalPath, recordedProof) ===
@@ -1678,6 +1697,7 @@ export class SessionCommands {
                         }
                     };
 
+                    await app.managedStorage.look(recordedOriginal, recordedIsolated);
                     const origState = probeState(recordedOriginal);
                     const isoState = probeState(recordedIsolated);
 
@@ -1699,6 +1719,10 @@ export class SessionCommands {
 
             // Confirm BOTH original and isolated paths are genuinely absent on the STILL-VERIFIED managed root
             // before recording `state: "released"` (never treat an offline drive as successful release).
+            await app.managedStorage.look(
+                ...[recordedOriginal, recordedIsolated].filter((path) => path !== undefined),
+            );
+
             if (
                 recordedOriginal === undefined ||
                 recordedIsolated === undefined ||
@@ -1796,6 +1820,8 @@ export class SessionCommands {
         }
 
         return this.whileRemoving(worktree, async () => {
+            await managedStorage.look(isolatedPath);
+
             if (managedStorage.verifyWorktreeAt(isolatedPath, proof) !== undefined) {
                 await continueIsolatedRemoval(worktree, isolatedPath, {
                     verifyIsolated: () =>
@@ -1807,6 +1833,8 @@ export class SessionCommands {
                     checkBeforeRemove: () => options.check({ path: isolatedPath, proof }),
                 });
             }
+
+            await managedStorage.look(isolatedPath);
 
             if (managedStorage.verifyWorktreeAt(isolatedPath, proof) !== undefined) {
                 throw new HttpError(500, "Its folder could not be deleted.");
@@ -1822,6 +1850,11 @@ export class SessionCommands {
         record: WorktreeReleaseRecord,
     ): Promise<void> {
         const app = this.#app;
+
+        await app.managedStorage.look(
+            worktree.path,
+            ...(record.isolatedPath === undefined ? [] : [record.isolatedPath]),
+        );
         const rootState = app.managedStorage.worktreeRootState(worktree.path);
 
         if (rootState?.state !== "verified") {
@@ -1905,6 +1938,8 @@ export class SessionCommands {
                         isolatedVerified,
                         canonicalOriginal,
                         async () => {
+                            await app.managedStorage.look(isolatedVerified);
+
                             if (
                                 app.managedStorage.verifyWorktreeAt(
                                     isolatedVerified,
@@ -1932,6 +1967,8 @@ export class SessionCommands {
                             }
                         },
                     );
+
+                    await app.managedStorage.look(canonicalOriginal);
 
                     if (
                         app.managedStorage.verifyWorktreeAt(canonicalOriginal, record.proof) !==
@@ -2015,13 +2052,13 @@ export class SessionCommands {
                 continue;
             }
 
-            if (await folders.read(worktree.path, "exists", worktree.path)) {
-                continue;
-            }
-
             try {
+                if (await folders.read(worktree.path, "exists", worktree.path)) {
+                    continue;
+                }
+
                 await app.lookAtFolders();
-                this.#checkWorktree(worktree);
+                await this.#checkWorktree(worktree);
                 const inside = (cwd: string) => inWorktree(worktree, cwd);
                 const back = await sourceFolders(worktree);
                 // A folder that is gone counts as in it, too: one spelled through another link never stays behind.

@@ -38,8 +38,8 @@ import type { FauxResponseStep } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { SubagentsDoc } from "../src/server/docs.ts";
 import { git as runGit, GitError } from "../src/server/git.ts";
+import { checkWorktreeDestination, type WorktreeDestProbe } from "../src/server/worktree-copy.ts";
 import {
-    checkWorktreeDestination,
     createWorktree,
     discardWorktree,
     inWorktree,
@@ -47,7 +47,6 @@ import {
     removeWorktree,
     setWorktreeGitForTest,
     type Worktree,
-    type WorktreeDestProbe,
     worktreeReportFacts,
 } from "../src/server/worktrees.ts";
 import { canEnforcePosixPermissions, initWorktreeRepo } from "./worktree-helpers.ts";

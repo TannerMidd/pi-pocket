@@ -5,27 +5,16 @@
  * are: the last commit, uncommitted changes, and new files. Ignored files, such as node_modules, are not copied.
  */
 import { randomUUID } from "node:crypto";
-import { constants } from "node:fs";
-import {
-    chmod,
-    copyFile,
-    lstat,
-    mkdir,
-    readdir,
-    readFile,
-    rename,
-    rm,
-    rmdir,
-    symlink,
-} from "node:fs/promises";
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { chmod, mkdir, readdir, rename, rm, rmdir } from "node:fs/promises";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { describe, HttpError } from "./errors.ts";
 import { CHECKOUT_TIMEOUT_MS, git as runGit, GitError } from "./git.ts";
 import { folders } from "./folders.ts";
 import { workspaceScheme } from "./paths.ts";
 
+export { MAX_COPIED_BYTES, MAX_INCLUDE_BYTES } from "./worktree-copy.ts";
+
 const real = (path: string) => folders.read(path, "real", path);
-const realStrict = (path: string) => folders.read(path, "realStrict", path);
 const exists = (path: string) => folders.read(path, "exists", path);
 const pointsAt = (folder: string, expected: string) =>
     folders.read(folder, "worktreePointsAt", folder, expected);
@@ -60,11 +49,6 @@ export type Worktree = {
     repoId?: string;
 };
 
-/** How many bytes of new files a new worktree gets, all together; any file that would go past it is left out. */
-export const MAX_COPIED_BYTES = 50 * 1024 * 1024;
-
-/** Maximum size of a repo-root `.worktreeinclude` manifest. */
-export const MAX_INCLUDE_BYTES = 64 * 1024;
 /** Maximum parallel `git worktree add` commands per repository. */
 const MAX_CONCURRENT_WORKTREE_ADDS = 8;
 
@@ -393,274 +377,6 @@ async function inspectRepo(
     throw new HttpError(400, "The repository has no commits yet: commit once, then try again.");
 }
 
-export type WorktreeDestProbe =
-    | { kind: "missing" }
-    | { kind: "dir"; realPath: string }
-    | { kind: "symlink" }
-    | { kind: "other" }
-    | { kind: "error" };
-
-function withinDir(root: string, candidate: string): boolean {
-    const prefix = root.endsWith(sep) ? root : root + sep;
-
-    return candidate.startsWith(prefix);
-}
-
-async function probeWorktreePath(target: string): Promise<WorktreeDestProbe> {
-    try {
-        const stats = await lstat(target);
-
-        if (stats.isSymbolicLink()) {
-            return { kind: "symlink" };
-        }
-
-        if (stats.isDirectory()) {
-            const realPath = await realStrict(target);
-
-            return realPath === undefined ? { kind: "error" } : { kind: "dir", realPath };
-        }
-
-        return { kind: "other" };
-    } catch (error) {
-        return (error as NodeJS.ErrnoException).code === "ENOENT"
-            ? { kind: "missing" }
-            : { kind: "error" };
-    }
-}
-
-/**
- * Verify that `parts` targets a non-existent leaf under real, confined parent directories inside `realInto`.
- * Fails closed on symlinks (valid or dangling), non-directory parents, existing leaves, or ambiguous OS errors.
- */
-export async function checkWorktreeDestination(
-    realInto: string,
-    parts: readonly string[],
-    probe: (target: string) => Promise<WorktreeDestProbe> = probeWorktreePath,
-): Promise<{ dest: string; missingFrom: number } | undefined> {
-    if (
-        parts.length === 0 ||
-        parts[0] === ".git" ||
-        parts.some(
-            (part) =>
-                part === "" ||
-                part === "." ||
-                part === ".." ||
-                part.includes("/") ||
-                (sep === "\\" && part.includes("\\")),
-        )
-    ) {
-        return undefined;
-    }
-
-    const dest = resolve(realInto, ...parts);
-
-    if (!withinDir(realInto, dest)) {
-        return undefined;
-    }
-
-    let current = realInto;
-    let missingFrom = -1;
-
-    for (let i = 0; i < parts.length - 1; i++) {
-        current = join(current, parts[i]!);
-        const state = await probe(current);
-
-        if (state.kind === "missing") {
-            missingFrom = i;
-
-            break;
-        }
-
-        if (state.kind !== "dir" || !withinDir(realInto, state.realPath)) {
-            return undefined;
-        }
-    }
-
-    if (missingFrom === -1) {
-        const leaf = await probe(dest);
-
-        if (leaf.kind !== "missing") {
-            return undefined;
-        }
-    }
-
-    return { dest, missingFrom };
-}
-
-async function prepareWorktreeDestination(
-    realInto: string,
-    parts: readonly string[],
-): Promise<string | undefined> {
-    const checked = await checkWorktreeDestination(realInto, parts);
-
-    if (checked === undefined) {
-        return undefined;
-    }
-
-    if (checked.missingFrom >= 0) {
-        let current = resolve(realInto, ...parts.slice(0, checked.missingFrom));
-
-        for (let i = checked.missingFrom; i < parts.length - 1; i++) {
-            current = join(current, parts[i]!);
-
-            try {
-                await mkdir(current);
-            } catch (error) {
-                if ((error as NodeJS.ErrnoException).code !== "EEXIST") {
-                    return undefined;
-                }
-            }
-
-            const state = await probeWorktreePath(current);
-
-            if (state.kind !== "dir" || !withinDir(realInto, state.realPath)) {
-                return undefined;
-            }
-        }
-    }
-
-    const leaf = await probeWorktreePath(checked.dest);
-
-    return leaf.kind === "missing" ? checked.dest : undefined;
-}
-
-/**
- * Bootstrap optional repo-root `.worktreeinclude` entries into `into`: directories (such as `node_modules`) are
- * symlinked, regular files are copied up to `MAX_COPIED_BYTES`. Only safe relative paths resolving inside `root`
- * (never `.git`) and targeting confined, non-existent destinations inside `into` are allowed.
- */
-async function applyWorktreeInclude(root: string, into: string): Promise<void> {
-    const manifest = join(root, ".worktreeinclude");
-    const stats = await lstat(manifest).catch(() => undefined);
-
-    if (stats === undefined || !stats.isFile() || stats.size > MAX_INCLUDE_BYTES) {
-        return;
-    }
-
-    const raw = await readFile(manifest, "utf8").catch(() => "");
-    const realRoot = await realStrict(root);
-    const realInto = await realStrict(into);
-
-    if (realRoot === undefined || realInto === undefined) {
-        return;
-    }
-
-    let copied = 0;
-
-    for (const rawLine of raw.split(/\r?\n/)) {
-        const line = rawLine.trim().replace(/\\/g, "/").replace(/\/+$/, "");
-
-        if (line === "" || line.startsWith("#")) {
-            continue;
-        }
-
-        if (isAbsolute(line) || /^[A-Za-z]:/.test(line)) {
-            continue;
-        }
-
-        const parts = line.split("/");
-
-        if (
-            parts.some((part) => part === "" || part === "." || part === "..") ||
-            parts[0] === ".git"
-        ) {
-            continue;
-        }
-
-        const from = resolve(realRoot, ...parts);
-
-        if (!withinDir(realRoot, from)) {
-            continue;
-        }
-
-        const entry = await lstat(from).catch(() => undefined);
-
-        if (entry === undefined) {
-            continue;
-        }
-
-        const resolvedFrom = await realStrict(from);
-
-        // Reject symlinks escaping the repository root or paths that fail to resolve.
-        if (
-            resolvedFrom === undefined ||
-            (resolvedFrom !== realRoot && !withinDir(realRoot, resolvedFrom))
-        ) {
-            continue;
-        }
-
-        if (entry.isDirectory()) {
-            const dest = await prepareWorktreeDestination(realInto, parts);
-
-            if (dest !== undefined) {
-                await symlink(resolvedFrom, dest, "junction").catch(() => undefined);
-            }
-        } else if (entry.isFile() && copied + entry.size <= MAX_COPIED_BYTES) {
-            const dest = await prepareWorktreeDestination(realInto, parts);
-
-            if (dest !== undefined) {
-                const ok = await copyFile(resolvedFrom, dest, constants.COPYFILE_EXCL)
-                    .then(() => true)
-                    .catch(() => false);
-
-                if (ok) {
-                    copied += entry.size;
-                }
-            }
-        }
-    }
-}
-
-/** Copy the repository's new (untracked, not ignored) files into the worktree. Returns the ones left out for size. */
-async function copyNewFiles(
-    root: string,
-    into: string,
-    untracked: readonly string[],
-): Promise<string[]> {
-    if (untracked.length === 0) {
-        return [];
-    }
-
-    const realInto = await realStrict(into);
-
-    if (realInto === undefined) {
-        return [];
-    }
-
-    const skipped: string[] = [];
-    let copied = 0;
-
-    for (const path of untracked) {
-        if (path === "") {
-            continue;
-        }
-
-        const parts = path.split("/");
-        const from = join(root, path);
-        const stats = await lstat(from).catch(() => undefined);
-
-        if (stats === undefined || !stats.isFile()) {
-            continue;
-        }
-
-        if (copied + stats.size > MAX_COPIED_BYTES) {
-            skipped.push(path);
-            continue;
-        }
-
-        const dest = await prepareWorktreeDestination(realInto, parts);
-
-        if (dest === undefined) {
-            continue;
-        }
-
-        await copyFile(from, dest, constants.COPYFILE_EXCL);
-        copied += stats.size;
-    }
-
-    return skipped;
-}
-
 /**
  * Make a worktree for a session that works in `cwd`, under `folder`, named after `label`. Returns it, the folder
  * inside it that matches `cwd`, and the new files too big to copy. `signal` stops it, waits for the repository's gate
@@ -694,8 +410,8 @@ export async function createWorktree(
         adding?(tree: Worktree): void;
         /** That try failed, and nothing it made is left to clean up: its record goes. */
         undone?(tree: Worktree): void;
-        created(tree: Worktree): void;
-        check(tree: Worktree): void;
+        created(tree: Worktree): void | Promise<void>;
+        check(tree: Worktree): void | Promise<void>;
         /** Before a clean-up: throws when a session has the worktree, or works in it. */
         unused?(tree: Worktree): Promise<void>;
     },
@@ -802,7 +518,7 @@ export async function createWorktree(
             signal,
         });
         added = true;
-        guard?.created(worktree);
+        await guard?.created(worktree);
     };
 
     /** Under the lock. Names what stays, as it may not be this call's. */
@@ -859,9 +575,14 @@ export async function createWorktree(
             );
         }
 
-        const skipped = await copyNewFiles(root, worktree.path, untracked);
+        const skipped = await folders.read(
+            worktree.path,
+            "copyToWorktree",
+            root,
+            worktree.path,
+            untracked,
+        );
 
-        await applyWorktreeInclude(root, worktree.path);
         signal?.throwIfAborted();
 
         return { worktree, cwd: resolve(worktree.path, within), skipped };
@@ -888,7 +609,7 @@ export async function createWorktree(
 
         await discardWorktree(worktree, async () => {
             await guard?.unused?.(worktree);
-            guard?.check(worktree);
+            await guard?.check(worktree);
         }).catch((cleanup: unknown) => {
             throw halfUndone(worktree, error, cleanup);
         });
@@ -1246,7 +967,7 @@ export async function isolateAndRemoveWorktree(
         verifyIsolated: (isolatedPath: string) => Promise<void>;
         checkBeforeRemove: (isolatedPath: string) => void | Promise<void>;
         canRestore: (originalPath: string, isolatedPath: string) => Promise<boolean>;
-        onRestored?: (originalPath: string) => void;
+        onRestored?: (originalPath: string) => void | Promise<void>;
     },
 ): Promise<void> {
     await withWorktreeLock(worktree, undefined, async (rootOverride) => {
@@ -1275,7 +996,7 @@ export async function isolateAndRemoveWorktree(
 
             try {
                 await moveWorktreeLocked(root, isolatedPath, originalPath);
-                options.onRestored?.(originalPath);
+                await options.onRestored?.(originalPath);
             } catch {
                 // If `git worktree move` was cut off right after `rename` before updating `gitdir`,
                 // restore only when `gitdir` still points at `originalPath/.git` and `canRestore` still holds.
@@ -1283,7 +1004,7 @@ export async function isolateAndRemoveWorktree(
 
                 if (stillThere && (await options.canRestore(originalPath, isolatedPath))) {
                     await rename(isolatedPath, originalPath);
-                    options.onRestored?.(originalPath);
+                    await options.onRestored?.(originalPath);
                 }
             }
         };
@@ -1862,9 +1583,9 @@ export async function worktreeLeftovers(worktree: Worktree): Promise<boolean> {
  */
 export async function discardHalfMade(
     worktree: Worktree,
-    check: () => void,
+    check: () => void | Promise<void>,
 ): Promise<string | undefined> {
-    check();
+    await check();
     const root = await repositoryOf(worktree.source);
 
     if (root === undefined || worktree.base === undefined) {
@@ -1874,7 +1595,7 @@ export async function discardHalfMade(
     const key = (await gitCommonDirOf(root)) ?? (await real(root));
 
     return withRepoLock(key, async () => {
-        check();
+        await check();
         // A stop between the folder and git leaves it empty.
         const onBranch = (await isThere(worktree.path)) && !(await removeEmpty(worktree.path));
         const { tip, work } = await newWork(root, worktree);

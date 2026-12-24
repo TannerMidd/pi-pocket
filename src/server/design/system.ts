@@ -16,7 +16,7 @@ import { arr, bool, obj, opt, str, union, unknown } from "@earendil-works/pi-sch
 import { defineTool, type ToolRegistration } from "@earendil-works/pi-durable";
 import { INVISIBLE_CLASS, defang } from "../fence.ts";
 import { openNoFollowSync } from "../no-follow.ts";
-import { TOKEN_TYPES, boundedText } from "./tokens-base.ts";
+import { SYSTEM_EXISTS, TOKEN_TYPES, boundedText } from "./tokens-base.ts";
 import { checkTokensBlock, scanProject, scanReport } from "./scan.ts";
 import type { Draft } from "./scan-scales.ts";
 import type { DesignSystem, SystemChange } from "./system-types.ts";
@@ -403,8 +403,8 @@ export function designSystemTool(): ToolRegistration {
             }
 
             const load = () => folders.read(cwd, "designSystem", cwd);
-            const write = (value: SystemChange) =>
-                folders.read(cwd, "writeDesignSystem", cwd, value);
+            const write = (value: SystemChange, asNew = false) =>
+                folders.read(cwd, "writeDesignSystem", cwd, value, asNew);
 
             const scanned = async () => {
                 const { root, fig } = await folders.read(cwd, "designScanRoot", cwd, args.path);
@@ -435,12 +435,6 @@ export function designSystemTool(): ToolRegistration {
                         throw new Error("write needs the new design system in content.");
                     }
 
-                    if ((await load()) !== undefined) {
-                        throw new Error(
-                            "This project has a design system folder (.pi/design/), which replaces .pi/design-system.md. Change it with set, component, guidelines, or init (replace: true).",
-                        );
-                    }
-
                     const hasTokens = checkTokensBlock(args.content);
                     const size = await folders.read(cwd, "writeDesignText", cwd, args.content);
 
@@ -454,9 +448,7 @@ export function designSystemTool(): ToolRegistration {
                         (await folders.read(cwd, "designFile", cwd, "tokens.json")) !== undefined;
 
                     if (existing && args.replace !== true) {
-                        throw new Error(
-                            "A design system already exists in .pi/design/. Change it with set, component, or guidelines, or with resync when the code changed; or pass replace: true to start over (the old tokens are overwritten).",
-                        );
+                        throw new Error(SYSTEM_EXISTS);
                     }
 
                     let tokens = args.tokens;
@@ -485,7 +477,7 @@ export function designSystemTool(): ToolRegistration {
                         );
                     }
 
-                    const system = await write({
+                    const wanted: SystemChange = {
                         tokens,
                         modes,
                         ...(args.name === undefined ? {} : { name: args.name }),
@@ -496,7 +488,8 @@ export function designSystemTool(): ToolRegistration {
                             ? {}
                             : { set: toSet(defaultModeName(tokens)) }),
                         ...(args.content === undefined ? {} : { guidelines: args.content }),
-                    });
+                    };
+                    const system = await write(wanted, args.replace !== true);
 
                     return text(afterWrite(system, "Saved the design system."));
                 }

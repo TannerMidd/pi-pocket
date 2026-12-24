@@ -60,7 +60,7 @@ import {
 import { defang, INVISIBLE_CLASS, quoted } from "./fence.ts";
 import { LinkedApprovals } from "./linked-approvals.ts";
 import { isPrivateManagedWorktreePath } from "./file-policy.ts";
-import { folders } from "./folders.ts";
+import { folders, within } from "./folders.ts";
 import { isThinkingLevel, levelFor, resolveModel, THINKING_LEVELS } from "./models.ts";
 import { snippet } from "./projection.ts";
 import { requestFor, requestPerson } from "./requests.ts";
@@ -122,7 +122,11 @@ const turnsOf = (value: { on?: boolean; driver?: string }) =>
  */
 const KEEP_CALLS_MS = 30 * 24 * 60 * 60 * 1000;
 const KEEP_CALLS = 1000;
+
 /** The longest message a linked session gets, and the longest title. */
+/** How long a report waits for a look at the worker's files. */
+export const REPORT_LOOK = { ms: 8000 };
+
 const MAX_MESSAGE = 20_000;
 const MAX_TITLE = 120;
 /** The longest step a session says it is at, and the most minutes left it may give. */
@@ -1224,7 +1228,14 @@ export class LinkedSessions implements LinkedSessionsApi {
         if (worktree !== undefined && end.outcome === "done") {
             // What it changed is an extra: its report goes out also when nobody can look at its folder.
             try {
-                const facts = await worktreeReportFacts(worktree);
+                const looked = worktreeReportFacts(worktree);
+
+                // Git that hangs in the file system does not end at its own limit.
+                if (!(await within(looked, REPORT_LOOK.ms))) {
+                    throw new Error("its folder did not answer in time.");
+                }
+
+                const facts = await looked;
 
                 if (facts !== undefined) {
                     await this.#recordChanged(
@@ -3664,7 +3675,7 @@ export class LinkedSessions implements LinkedSessionsApi {
 
             if (
                 !meta.worktree.branch.startsWith("pocket/") ||
-                app.managedStorage.worktreeRootState(meta.worktree.path) === undefined
+                app.managedStorage.resolveWorktreePath(meta.worktree.path) === undefined
             ) {
                 throw new HttpError(409, "Pi Pocket did not make that worktree.");
             }
