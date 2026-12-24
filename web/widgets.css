@@ -715,6 +715,12 @@ button.widget-card {
     color: var(--body);
 }
 
+.widget-ask > .widget-aside {
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+
 .widget-busy {
     flex: none;
     color: var(--muted);

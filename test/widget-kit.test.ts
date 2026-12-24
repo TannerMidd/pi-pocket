@@ -85,7 +85,7 @@ test("a page gets only the parts that it names, and all of them stay small", () 
 
 const page = (words: string) => `<!doctype html>${META}<title>Kit</title>
 <main><h1>${words}</h1><form><input placeholder="Draft"></form><input id="code" type="password">
-<label class="field"><input type="range" name="size" value="10"><output>10</output></label>
+<label class="field"><input type="checkbox" name="size"><output>10</output></label>
 <ul class="list" id="rows" data-empty="Nothing"></ul><p style="height:2000px"></p></main>
 <script>
     const probe = (extra) => pi.presence.set({
@@ -95,20 +95,21 @@ const page = (words: string) => `<!doctype html>${META}<title>Kit</title>
         bg: getComputedStyle(document.documentElement).backgroundColor, mode: pi.theme.value.mode,
         font: document.fonts.check("14px Geist") && [...document.fonts].length,
         memory: pi.memory.value, place: pi.view.value?.place, named: window.name, extra });
-    document.querySelector("[name=size]").oninput = (event) => { document.querySelector("output").textContent = event.target.value; };
+    document.querySelector("[name=size]").oninput = (event) => { document.querySelector("output").textContent = event.target.checked ? "40" : "10"; };
     pi.memory.set({ starts: (pi.memory.value?.starts ?? 0) + 1 });
     pi.short("${words}");
-    addEventListener("message", () => {});
-    pi.state.watch((state) => {
-        if (state.type) {
-            const field = document.querySelector("form input");
-            field.value = "half a sentence"; field.focus();
-            const size = document.querySelector("[name=size]");
-            size.value = 40; size.dispatchEvent(new Event("input"));
+    addEventListener("message", ({ data }) => {
+        if (data === "hold" || data === "let go") pi.hold(data === "hold");
+        if (data === "type") {
+            document.querySelector("[name=size]").click();
+            // As typed by a person: the browser trusts the events of these two, and of no other script.
+            document.querySelector("form input").focus();
+            document.execCommand("insertText", false, "half a sentence");
             scrollTo(0, 300);
         }
+    });
+    pi.state.watch((state) => {
         if (state.secret !== undefined) document.querySelector("#code").value = state.secret;
-        pi.hold(state.hold === true);
     });
     setInterval(probe, 100);
 </script>`;
@@ -183,16 +184,16 @@ test(
 
             const result = await tab.evaluate(`return await (async () => {
             const { call, path, seen, holder, log, widget, stop, first, light, sameFrame, memory } = window.kit;
-            await call(path + "/state", { ops: [["s", ["type"], true]] });
+            holder.querySelector("iframe").contentWindow.postMessage("hold", "*");
+            holder.querySelector("iframe").contentWindow.postMessage("type", "*");
             await seen((v) => v.draft, "a draft");
-            await call(path + "/state", { ops: [["s", ["type"], false], ["s", ["hold"], true]] });
             await new Promise((resolve) => setTimeout(resolve, 200));
             const { version } = await call(path + "/versions", { html: ${JSON.stringify(page("two"))} });
             widget.open(version.version ?? version);
             await new Promise((resolve) => setTimeout(resolve, 1500));
             log.frames = holder.querySelectorAll("iframe").length;
             const waited = log.ready.length === 1;
-            await call(path + "/state", { ops: [["s", ["hold"], false]] });
+            holder.querySelector("iframe").contentWindow.postMessage("let go", "*");
             const second = await seen((v) => v.words === "two" && v.draft && v.focus, "the second version");
             await new Promise((resolve) => setTimeout(resolve, 400));
             const left = holder.querySelectorAll("iframe").length;

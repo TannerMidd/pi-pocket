@@ -87,22 +87,52 @@ function validOps(ops) {
 
 const isText = (value, most) => typeof value === "string" && value.length <= most;
 const isPair = (each) => Array.isArray(each) && each.length === 2 && isText(each[0], 2000);
-const NO_ANSWER = Object.freeze({ fields: [], texts: [], scrolled: [], tabs: [], lost: true });
+/** What a page leaves when it cannot say it: its drafts as it last told them. */
+const leftOf = (drafts) => ({ ...drafts, revision: -1, scrolled: [], tabs: [], x: 0, y: 0 });
+const NO_DRAFTS = Object.freeze({ drafts: [], aside: [] });
+const KINDS = ["text", "html", "mark", "pick"];
+
+/** The texts of the person that nothing saved, rebuilt from the fields they may have (`thing-frame.ts`, "Drafts"). */
+export function readDrafts(raw) {
+    const clean = (list, most) =>
+        (Array.isArray(list) ? list : [])
+            .filter(
+                (each) =>
+                    each &&
+                    isText(each.way, 2000) &&
+                    KINDS.includes(each.kind) &&
+                    (each.kind === "mark"
+                        ? typeof each.value === "boolean"
+                        : isText(each.value, each.kind === "html" ? 200000 : 20000)) &&
+                    isText(each.words, 200000) &&
+                    index(each.base),
+            )
+            .slice(0, most)
+            .map(({ way, kind, value, words, base, here }) => ({
+                way,
+                kind,
+                value,
+                words,
+                base,
+                ...(here !== undefined && { here: here === true }),
+            }));
+
+    return { drafts: clean(raw?.drafts, 100), aside: clean(raw?.aside, 20) };
+}
+
+/** What `carry` a page takes that starts with only the drafts kept by the app: after a reload, say. */
+export const carryOf = (drafts) => ({ ...leftOf(readDrafts(drafts)), held: false, lost: false });
 
 /** What a page leaves for the one that takes its place, rebuilt from the fields it may have. */
 function carried(raw) {
-    if (!raw || ![raw.fields, raw.texts, raw.scrolled, raw.tabs].every(Array.isArray)) {
-        return NO_ANSWER;
+    if (!raw || ![raw.drafts, raw.aside, raw.scrolled, raw.tabs].every(Array.isArray)) {
+        return null;
     }
 
     return {
-        fields: raw.fields
-            .filter(
-                (each) => isPair(each) && (typeof each[1] === "boolean" || isText(each[1], 20000)),
-            )
-            .slice(0, 100),
-        // The page's own markup, back into the same widget in the same sandbox: the app never draws it.
-        texts: raw.texts.filter((each) => isPair(each) && isText(each[1], 200000)).slice(0, 20),
+        // The page's own words and markup, back into the same widget in the same sandbox: the app never draws them.
+        ...readDrafts(raw),
+        revision: index(raw.revision) ? raw.revision : -1,
         scrolled: raw.scrolled
             .filter((each) => isPair(each) && Number.isFinite(each[1]))
             .slice(0, 20),
@@ -136,6 +166,7 @@ export function attachWidget(
         needs,
         alert,
         memory,
+        drafts,
         key,
     },
 ) {
@@ -163,6 +194,7 @@ export function attachWidget(
     const queue = [];
     let sending = false;
     let left;
+    let kept = NO_DRAFTS;
     let pictured;
     const active = () => !signal.aborted && frame.isConnected && current();
 
@@ -236,7 +268,7 @@ export function attachWidget(
         new Promise((resolve) => {
             left = resolve;
             reply({ kind: "leave" });
-            setTimeout(resolve, 300, NO_ANSWER);
+            setTimeout(() => resolve({ ...leftOf(kept), held: false, lost: true }), 300);
         });
 
     /** The page's HTML as it looks now, or null when it does not answer. The page wrote it: trust nothing in it. */
@@ -247,7 +279,10 @@ export function attachWidget(
             setTimeout(resolve, 500, null);
         });
 
-    const arrive = (carry) => reply({ kind: "arrive", carry });
+    const arrive = (carry) => {
+        kept = { drafts: carry.drafts, aside: carry.aside };
+        reply({ kind: "arrive", carry });
+    };
 
     function update(now) {
         const reconnect = !live?.online && now.online;
@@ -409,7 +444,10 @@ export function attachWidget(
         if (data.kind === "drawn") {
             drawn?.();
         } else if (data.kind === "left") {
-            left?.(carried(data.carry));
+            left?.(carried(data.carry) ?? { ...leftOf(kept), held: false, lost: true });
+        } else if (data.kind === "drafts") {
+            kept = readDrafts(data.value);
+            drafts?.(kept);
         } else if (data.kind === "picture") {
             pictured?.(typeof data.html === "string" ? data.html : null);
         } else if (data.kind === "title") {
@@ -559,6 +597,9 @@ export function attachWidget(
         leave,
         picture,
         arrive,
+        /** The person's text that newer data kept out goes into its field now, or is dropped: they said so. */
+        putBack: () => reply({ kind: "put-back" }),
+        forget: () => reply({ kind: "forget" }),
         dispose,
         /** A change on its way, or a message that the person reviews: the page must stay for it. */
         busy: () => sending || queue.length > 0,

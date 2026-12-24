@@ -183,6 +183,7 @@ export function mountWidget(holder, { id, name, kept, carry, ready, failed, ...o
                 short: heard("short"),
                 needs: heard("needs"),
                 memory: heard("memory"),
+                drafts: heard("drafts"),
                 alert: (text) => front === one && options.alert?.(text),
                 // Only the page that shows can ask: another one's question comes when it shows.
                 review: heard("review"),
@@ -242,7 +243,19 @@ export function mountWidget(holder, { id, name, kept, carry, ready, failed, ...o
             both((bridge) => bridge.show(view));
         },
         /** `{ lost, … }`: give it as `carry` to the mount that comes after. null while no page shows. */
-        leave: async () => (front ? front.bridge.leave() : null),
+        async leave() {
+            // A change on its way to the server ends first: the page that sent it hears that it is stored.
+            for (let tries = 0; tries < 20 && front?.bridge.busy(); tries++) {
+                await wait(50);
+            }
+
+            const busy = front?.bridge.busy();
+            const left = front ? await front.bridge.leave() : null;
+
+            return left && busy ? { ...left, held: true } : left;
+        },
+        putBack: () => front?.bridge.putBack(),
+        forget: () => front?.bridge.forget(),
         /** `{ html, width, version }`: the page as it looks now (`widget-picture.js`). null while none shows. */
         async picture() {
             const one = front;

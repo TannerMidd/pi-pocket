@@ -6,9 +6,10 @@ import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { useBack } from "./back.js";
 import { canSteer, notify, openSheet, store } from "./store.js";
 import { motionLevel } from "./theme.js";
-import { html, Icon } from "./ui.js";
+import { copyText, html, Icon } from "./ui.js";
 import { alertWidget, allowAlerts, mayAlert, ringAt, stopAlerts } from "./widget-alert.js";
 import { ChangeWidget } from "./widget-card.js";
+import { carryOf } from "./widget-bridge.js";
 import { mountWidget } from "./widget-frame.js";
 import { watchWidget } from "./widget-live.js";
 import { openCamera, takePicture } from "./widget-picture.js";
@@ -84,6 +85,43 @@ const windows = new Map();
 const pages = new Map();
 /** What the last page of a widget had that nothing saved, for its next one: after a move to a window, or a sleep. */
 const carries = new Map();
+
+/** The drafts of a widget's page, as it last told them: they outlive a reload of the app, in this tab only. */
+const draftsKey = (id) => `pocket.widget-drafts.${store.state.me?.id}.${id}`;
+
+function keepDrafts(id, value) {
+    try {
+        if (value.drafts.length + value.aside.length > 0) {
+            sessionStorage.setItem(draftsKey(id), JSON.stringify(value));
+        } else {
+            sessionStorage.removeItem(draftsKey(id));
+        }
+    } catch {
+        // No room, or not allowed: the drafts still go along with a move and a sleep.
+    }
+}
+
+function keptDrafts(id) {
+    try {
+        const kept = sessionStorage.getItem(draftsKey(id));
+
+        return kept ? carryOf(JSON.parse(kept)) : undefined;
+    } catch {
+        return undefined;
+    }
+}
+
+addEventListener("pocket:signedOut", () => {
+    try {
+        for (const key of Object.keys(sessionStorage)) {
+            if (key.startsWith("pocket.widget-drafts.")) {
+                sessionStorage.removeItem(key);
+            }
+        }
+    } catch {
+        // Nothing was kept there.
+    }
+});
 /** The widgets whose page is closed because too many run. */
 const asleep = new Set();
 /** When each widget was last in view. */
@@ -342,6 +380,29 @@ function ConfirmSend({ message, online }) {
     </section>`;
 }
 
+/** Someone changed the data while the person typed: the new data shows, and this line has their text. */
+function Aside({ texts, widget }) {
+    const here = texts.some((each) => each.here);
+    const words = texts.map((each) => each.words.trim()).join("\n\n");
+
+    const copy = async () => {
+        try {
+            await copyText(words);
+            widget.current?.forget();
+        } catch {
+            notify("error", "The browser did not allow a copy.");
+        }
+    };
+
+    return html`<div class="widget-ask" role="status">
+        <span class="widget-aside" title=${words}>Not saved: ${words}</span>
+        <button class="button small" onClick=${here ? () => widget.current?.putBack() : copy}>
+            ${here ? "Put back" : "Copy"}
+        </button>
+        <button class="icon-button" aria-label="Drop this text" onClick=${() => widget.current?.forget()}><${Icon} name="close" /></button>
+    </div>`;
+}
+
 /** Before a move that would lose something: ask once. */
 function AskMove({ id }) {
     const answer = (action) => () => {
@@ -367,6 +428,8 @@ function Page({ id, version, live, view, front, attempt }) {
     const [message, setMessage] = useState(null);
     const [error, setError] = useState("");
     const [notice, setNotice] = useState("");
+    // What the person typed, which newer data of someone else kept out of its field.
+    const [aside, setAside] = useState([]);
     const shown = version ?? live.detail?.thing.newestVersion;
     const ready = Boolean(live.snapshot && shown);
     const { asksAlert, asksMove } = saidOf(id);
@@ -385,7 +448,7 @@ function Page({ id, version, live, view, front, attempt }) {
             id,
             name: () => nameOf(id),
             kept: () => widgetMemory(id),
-            carry: carries.get(id),
+            carry: carries.get(id) ?? keptDrafts(id),
             current: () => widgetOf(id) !== undefined,
             ready() {
                 setError("");
@@ -415,6 +478,10 @@ function Page({ id, version, live, view, front, attempt }) {
             needs: (on) => say(id, { needs: on }),
             alert: (text) => ring(id, text),
             memory: (json) => keepWidgetMemory(id, json),
+            drafts(value) {
+                keepDrafts(id, value);
+                setAside(value.aside);
+            },
             key: (name) => (name === "Escape" ? focusBar(id) : nextWidget(id)),
         });
 
@@ -504,6 +571,7 @@ function Page({ id, version, live, view, front, attempt }) {
             <button class="icon-button" aria-label="Dismiss" onClick=${() => setNotice("")}><${Icon} name="close" /></button>
         </div>`
         }
+        ${aside.length > 0 && html`<${Aside} texts=${aside} widget=${widget} />`}
         <div class="widget-stage" ref=${holder}></div>
         ${error && html`<p class="widget-error" role="alert">${error}</p>`}
         ${message && html`<${ConfirmSend} message=${message} online=${live.online} />`}
@@ -1178,6 +1246,17 @@ function Box({ entry, place, rect, tabs, depth, swap }) {
         }
     });
 
+    // Its page starts again with what the person typed. One that does not answer starts again all the same.
+    const reload = async () => {
+        const left = await pages.get(id)?.leave();
+
+        if (left) {
+            carries.set(id, left);
+        }
+
+        setAttempt((n) => n + 1);
+    };
+
     // A pill or a hidden tab keeps the size it had, so its page does not lay itself out for nothing.
     const box = visible ? rect : last.current.rect;
 
@@ -1287,7 +1366,7 @@ function Box({ entry, place, rect, tabs, depth, swap }) {
                     <${Icon} name="more" size=${15} />
                 </button>
             </div>
-            ${menu && html`<${Menu} id=${id} place=${entry.place} close=${() => setMenu(false)} change=${() => setAsking(true)} reload=${() => setAttempt((n) => n + 1)} />`}
+            ${menu && html`<${Menu} id=${id} place=${entry.place} close=${() => setMenu(false)} change=${() => setAsking(true)} reload=${reload} />`}
         </header>
         ${
             !draft &&
