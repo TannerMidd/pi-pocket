@@ -3,9 +3,8 @@
 // in a field. Kept on this device for this person (IndexedDB, or only in this tab where the server allows no device
 // cache), and gone at sign-out. The library draws it in the same frame as any preview, which runs and loads nothing.
 import { store } from "./store.js";
+import { keepsCopies, onDisk } from "./widget-copies.js";
 
-const NAME = "pocket-widget-pictures";
-const OPEN_MS = 1000;
 /** A larger page keeps no copy. */
 const LONGEST = 400_000;
 /** The copies used longest ago go first. */
@@ -15,49 +14,42 @@ const MOST = 60;
 const pictures = new Map();
 /** The open widgets: how to ask each one's page for a copy (`widget-layer.js`). */
 const cameras = new Map();
-let opening;
 
 const keyOf = (id) => `${store.state.me?.id}:${id}`;
-const onDevice = () => store.state.server?.deviceCache === true && typeof indexedDB !== "undefined";
+const onDevice = () => store.state.server?.deviceCache === true && keepsCopies();
 
-function database() {
-    opening ??= new Promise((resolve, reject) => {
-        const request = indexedDB.open(NAME, 1);
+/**
+ * CSS without any address: only pictures that are in the text itself (`data:image/`) and marks of the same page
+ * (`url(#…)`) stay. A name can hide behind escapes, so those of letters are read first. The frame that draws the copy
+ * loads nothing either; this keeps the addresses off the device too.
+ */
+export function withoutAddresses(css) {
+    const kept = [];
 
-        setTimeout(() => reject(new Error("The widget pictures did not open")), OPEN_MS);
-        request.onupgradeneeded = () => request.result.createObjectStore("pictures");
-        request.onerror = () => reject(request.error);
+    return (
+        css
+            .replace(/\0/g, "")
+            .replace(/\/\*[^]*?(?:\*\/|$)/g, "")
+            .replace(/\\([0-9a-f]{1,6})\s?/gi, (all, code) => {
+                const letter = String.fromCodePoint(Math.min(parseInt(code, 16), 0x10ffff));
 
-        request.onsuccess = () => {
-            request.result.onversionchange = () => {
-                request.result.close();
-                opening = undefined;
-            };
-
-            resolve(request.result);
-        };
-    }).catch((error) => {
-        opening = undefined;
-
-        throw error;
-    });
-
-    return opening;
-}
-
-/** Run `action` on the kept copies. A browser that refuses keeps nothing: a copy is only something nice to have. */
-async function onDisk(mode, action) {
-    try {
-        const pile = (await database()).transaction("pictures", mode).objectStore("pictures");
-        const request = action(pile);
-
-        return await new Promise((resolve) => {
-            request.onsuccess = () => resolve(request.result);
-            request.onerror = () => resolve(undefined);
-        });
-    } catch {
-        return undefined;
-    }
+                return /[a-z-]/i.test(letter) ? letter : all;
+            })
+            .replace(/\\([g-z])/gi, "$1")
+            .replace(/@import\b(?:"[^"]*"|'[^']*'|[^;"'])*(?:;|$)/gi, "")
+            .replace(
+                /\burl\(\s*("(?:[^"\\]|\\[^])*"|'(?:[^'\\]|\\[^])*'|[^)"']*)\s*(?:\)|$)/gi,
+                (all, address) =>
+                    /^["']?\s*(?:data:image\/|#)/i.test(address)
+                        ? `\0${kept.push(all) - 1}\0`
+                        : "none",
+            )
+            // What is written so oddly that the lines above did not read it.
+            .replace(/@import/gi, "")
+            .replace(/(?:-webkit-)?image-set\(|\b(?:url|src|image)\(/gi, "none(")
+            .replace(/(?:[a-z][a-z0-9+.-]*:)?\/\/[^\s"')]*/gi, "")
+            .replace(/\0(\d+)\0/g, (_, at) => kept[at])
+    );
 }
 
 /** Make a page's copy safe and small: the page wrote it, so nothing of it is trusted. "" when it shows nothing. */
@@ -68,7 +60,7 @@ export function stillOf(source) {
 
     // The app gives the kit's style and the colors of now (`InertPage`), so they are not in the copy.
     for (const each of page.querySelectorAll(
-        "script, noscript, template, meta, base, link, title, iframe, frame, object, embed, portal, #pocket-kit",
+        "script, noscript, template, meta, base, link, title, iframe, frame, object, embed, portal, animate, set, animateMotion, animateTransform, #pocket-kit",
     )) {
         each.remove();
     }
@@ -76,6 +68,8 @@ export function stillOf(source) {
     for (const each of page.querySelectorAll("style")) {
         if (each.textContent.startsWith("@layer pocket{:root{")) {
             each.remove();
+        } else {
+            each.textContent = withoutAddresses(each.textContent);
         }
     }
 
@@ -93,10 +87,14 @@ export function stillOf(source) {
     for (const each of page.querySelectorAll("*")) {
         for (const { name, value } of [...each.attributes]) {
             if (
-                /^(on|srcdoc$|srcset$|ping$|action$|formaction$|autofocus$)/i.test(name) ||
+                /^(on|srcdoc$|srcset$|imagesrcset$|ping$|action$|formaction$|autofocus$|background$|lowsrc$|dynsrc$|cite$|longdesc$|codebase$|manifest$)/i.test(
+                    name,
+                ) ||
                 (/(^|:)(href|src|data|poster)$/i.test(name) && !/^(data:image\/|#)/i.test(value))
             ) {
                 each.removeAttribute(name);
+            } else if (name === "style" || /[(\\]/.test(value)) {
+                each.setAttribute(name, withoutAddresses(value));
             }
         }
     }
@@ -139,7 +137,7 @@ export async function takePicture(id) {
     const shot = await cameras.get(id)?.();
 
     // The account can change while the page answers.
-    if (!shot || !owner || key !== keyOf(id) || shot.html.length > LONGEST) {
+    if (!shot || !owner || !keepsCopies() || key !== keyOf(id) || shot.html.length > LONGEST) {
         return;
     }
 
@@ -187,10 +185,6 @@ export async function keepPictures(ids) {
         }
     }
 
-    if (typeof indexedDB === "undefined") {
-        return;
-    }
-
     if (!onDevice()) {
         await onDisk("readwrite", (pile) => pile.clear());
 
@@ -207,11 +201,8 @@ export async function keepPictures(ids) {
     }
 }
 
+// The copies on the device go with `personStorage` (`store.js`).
 addEventListener("pocket:signedOut", () => {
     pictures.clear();
     cameras.clear();
-
-    if (typeof indexedDB !== "undefined") {
-        void onDisk("readwrite", (pile) => pile.clear());
-    }
 });

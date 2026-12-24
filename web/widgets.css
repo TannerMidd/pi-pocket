@@ -771,12 +771,16 @@ button.widget-card {
     font: inherit;
 }
 
+/* In the browser's top layer (`popover`), placed by its script: no dock cuts it off. */
 .widget-moves {
-    position: absolute;
-    top: 28px;
-    right: 6px;
-    z-index: 3;
+    position: fixed;
+    inset: auto;
+    z-index: 95;
     display: grid;
+    margin: 0;
+    color: var(--text);
+    overflow: auto;
+    overscroll-behavior: contain;
     min-width: 176px;
     padding: 4px;
     background: var(--o-bg-dark);
@@ -1129,12 +1133,19 @@ button.widget-card {
     background: var(--panel);
     font-size: 12px;
     opacity: 0;
+    pointer-events: none;
     transition: opacity var(--t-hover) var(--ease-out);
 }
 
 .widget-window:hover .widget-back,
 .widget-back:focus-within {
     opacity: 1;
+}
+
+/* Only the button takes a click, and only while it shows: the widget's own top stays in reach. */
+.widget-window:hover .widget-back button,
+.widget-back:focus-within button {
+    pointer-events: auto;
 }
 
 .widget-back span {

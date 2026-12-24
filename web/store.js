@@ -9,6 +9,7 @@ import { hostCan, onPageVisibility, pageVisible } from "./host.js";
 import { familyPath, newFamilyVisit, restoreFamilyOpener, routeFamily } from "./family-route.js";
 import { moment } from "./clock.js";
 import * as disk from "./session-cache.js";
+import { clearWidgetCopies } from "./widget-copies.js";
 import { personStorage } from "./person-storage.js";
 import { notesDrafts } from "./notes-drafts.js";
 import { layoutPatch } from "./panel-layout.js";
@@ -249,6 +250,7 @@ function acceptPerson(user, generation) {
     }
 
     personStorage.identify(person);
+    void clearWidgetCopies(person);
 
     try {
         localStorage.setItem(PERSON_KEY, person ?? "");
@@ -280,7 +282,7 @@ export function signOut() {
         }
 
         try {
-            await disk.clear().catch(() => {});
+            await Promise.all([disk.clear().catch(() => {}), clearWidgetCopies()]);
             await api("logout", {});
             personStorage.clear();
 
@@ -312,6 +314,7 @@ export function signOut() {
 addEventListener("storage", (event) => {
     if (event.key === SIGNED_OUT_KEY) {
         stopDeviceCache();
+        void clearWidgetCopies();
         dispatchEvent(new Event("pocket:signedOut"));
     }
 });
@@ -767,6 +770,7 @@ async function restoreAccount() {
 
         if (error.status === 401) {
             personStorage.clear();
+            await clearWidgetCopies();
             reloadAccount();
         } else {
             accountFailures++;
@@ -1479,6 +1483,7 @@ export async function start() {
 
         if (error.status === 401) {
             personStorage.clear();
+            await clearWidgetCopies();
         }
 
         store.set({ me: error.status === 401 ? null : undefined });

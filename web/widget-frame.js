@@ -252,7 +252,7 @@ export function mountWidget(holder, { id, name, kept, carry, ready, failed, ...o
             const busy = front?.bridge.busy();
             const left = front ? await front.bridge.leave() : null;
 
-            return left && busy ? { ...left, held: true } : left;
+            return left && busy ? { ...left, held: true, lost: true } : left;
         },
         putBack: () => front?.bridge.putBack(),
         forget: () => front?.bridge.forget(),

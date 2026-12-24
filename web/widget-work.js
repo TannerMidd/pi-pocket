@@ -103,7 +103,8 @@ function finish(state) {
                 closeDraft(entry.callId);
             }
         } else if (id && call.action === "open" && call.mine) {
-            openWidget(id, null, { focus: false });
+            // Beside the chat where that covers nothing of theirs, else a pill.
+            openWidget(id, null, { focus: false, folded: !roomBeside(state) });
         }
     }
 }

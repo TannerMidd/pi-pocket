@@ -123,7 +123,7 @@ closeDraft(key);
 - `openWidget` without `place` uses the last place on this device, then `right`. It opens a folded widget. It keeps the present signature `openWidget(id, version)`, so old calls work.
 - `place: "window"` works only in a click or a key press, because browsers block other windows.
 - It shows its own error for a bad ID or no access. The caller does nothing more.
-- The address `/?widget=ID&version=N` calls the same function. `&place=float` is new and optional. `&session=N` opens that session first.
+- The address `/?widget=ID&version=N` calls the same function. `&place=` is new and optional: `left`, `right`, `bottom`, `sidebar`, or `float`. A window needs a click, so a link cannot ask for one. `&session=N` opens that session first.
 - **Draft.** The layer gives a draft a box in the usual place. `render()` gives what the box shows, and the app draws it again at each change. A draft is not stored. The next `openWidget(id, null, { focus: false, from: key })` takes the same box, with no jump.
 - **Without a click**, the app can open a widget only in a dock, only for the person whose request runs, and never with focus. With no room, or on a phone, it opens as a pill. A floating or a detached window always needs a click.
 
@@ -227,7 +227,7 @@ Device memory (section 6) and the short value do not go to the server.
 
 - **1 connection: the one the tab has.** A browser permits 6 connections to 1 server without HTTP/2, and with 1 stream for each widget the app stopped at the fifth. Now a tab sends `POST /api/widgets/open` with `{ connection, ids, fresh, seq }`: all the widgets it has open. The server sends `widget` events (`{ thing, event, data }`) on `/api/events`, or in the polls. `event` is `ready`, `state`, `presence`, `version`, `thing`, `errors`, `closed`, or `deleted`. `fresh` lists those that need their state again. The server checks the access when a widget opens, when access changes, and each 15 s. The native app can use the same call, or the old stream for each widget.
 - **Hidden widgets** get `visible: false`. They must stop animations. State and presence still arrive, but at most 1 time each second.
-- **10 live pages** on a computer and 4 on a phone. Above this, the hidden widget that was not used for the longest time goes to sleep: its page closes, and its pill keeps the last short value and the countdown. It starts again with its device memory and the typed text when it opens. A page that holds something does not sleep; the app looks at it again after 1 minute.
+- **10 live pages** on a computer and 4 on a phone. Above this, the hidden widget that was not used for the longest time goes to sleep: its page closes, and its pill keeps the last short value and the countdown. It starts again with its device memory and the typed text when it opens. It never writes shared data by itself: if somebody changed the data, the new data shows, and 1 quiet line has the text of the person. A page that holds something does not sleep; the app looks at it again after 1 minute.
 - A drag changes only a transform. The app makes the layout again 2 times: when the widget leaves its dock, and when it lands.
 - The layer must not measure the page at each update of a running session. It measures only when a size changes.
 

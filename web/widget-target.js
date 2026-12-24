@@ -182,9 +182,9 @@ function put(layout, entry, from, front) {
 /**
  * Open a saved widget, or bring it to the front. It belongs to the person, not to the session on the screen. With
  * `focus: false` nobody clicked: it shows in a dock, behind the tab in front there, or as a pill where there is no room.
- * `from` is the key of the draft whose box it takes.
+ * `folded`: as a pill. `from` is the key of the draft whose box it takes.
  */
-export function openWidget(id, version = null, { place, focus = true, from } = {}) {
+export function openWidget(id, version = null, { place, focus = true, folded = false, from } = {}) {
     if (!validWidget(id, version)) {
         notify("error", "This widget link is invalid.");
 
@@ -215,7 +215,7 @@ export function openWidget(id, version = null, { place, focus = true, from } = {
         id,
         version,
         place: focus || DOCKS.includes(wanted) ? wanted : "right",
-        folded: draft?.folded ?? false,
+        folded: draft?.folded ?? folded,
     };
 
     delete entry.draft;
@@ -291,7 +291,6 @@ export function closeWidget(id) {
     drafts.delete(id);
     boxes.delete(id);
     veils.delete(id);
-    personStorage.set(memoryKey(id), null);
 
     if (widgetOf(id, layout)) {
         save({ ...layout, widgets: layout.widgets.filter((each) => each.id !== id) });
@@ -307,10 +306,37 @@ export function widgetMemory(id) {
     }
 }
 
+/** The widgets that keep something here, the newest last. */
+const MEMORIES = "widget-memories";
+const MEMORIES_MAX = 100;
+
+/** It stays when the widget closes, as another tab can have it open. The one not written for longest goes first. */
 export function keepWidgetMemory(id, json) {
-    if (typeof json === "string" && json.length <= MEMORY_MAX && widgetOf(id)) {
-        personStorage.set(memoryKey(id), json === "null" ? null : json);
+    if (typeof json !== "string" || json.length > MEMORY_MAX || !widgetOf(id)) {
+        return;
     }
+
+    personStorage.set(memoryKey(id), json === "null" ? null : json);
+
+    let known;
+
+    try {
+        known = JSON.parse(personStorage.get(MEMORIES) ?? "[]");
+    } catch {
+        known = [];
+    }
+
+    if (known.at?.(-1) === id) {
+        return;
+    }
+
+    const all = [...(Array.isArray(known) ? known : []).filter((each) => each !== id), id];
+
+    for (const old of all.splice(0, Math.max(0, all.length - MEMORIES_MAX))) {
+        personStorage.set(memoryKey(old), null);
+    }
+
+    personStorage.set(MEMORIES, JSON.stringify(all));
 }
 
 export function widgetLink(id, version) {
@@ -337,6 +363,8 @@ export function launchWidget() {
     const versionText = params.get("version");
     const version = versionText === null ? null : parseWidgetVersion(versionText);
     const session = params.has("session") ? Number(params.get("session")) : null;
+    // A window needs a click in the app, so a link cannot ask for one.
+    const place = [...DOCKS, "float"].find((each) => each === params.get("place"));
     const path = location.href;
     const stop = store.subscribe((state) => {
         if (location.href !== path) {
@@ -358,7 +386,7 @@ export function launchWidget() {
                 navigate(session, { replace: true });
             }
 
-            openWidget(id, version);
+            openWidget(id, version, { place });
         }
     });
 }

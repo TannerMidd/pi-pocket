@@ -73,10 +73,14 @@ const hasBegun = (page) =>
         .replace(/<[^>]*$/, "")
         .trim() !== "";
 
+/** A link element could still open a connection to somewhere (`preconnect`), whatever the policy says. */
+export const withoutLinks = (page) => page.replace(/<link\b(?:"[^"]*"|'[^']*'|[^'">])*>?/gi, "");
+
 /**
  * Two frames that take turns: the next page loads out of sight and then shows, so a growing page does not flash.
  */
-export function InertPage({ source: page, title }) {
+export function InertPage({ source: written, title }) {
+    const page = withoutLinks(written);
     const first = useRef(null);
     const style = useKit(page, first);
     // Nothing shows until the kit is here, and until Pi writes past the head: it would be a white page for a moment.

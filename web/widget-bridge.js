@@ -177,6 +177,8 @@ export function attachWidget(
     const request = new AbortController();
     const { signal } = request;
     const post = (suffix, body) => api(`${path}/${suffix}`, body, { signal });
+    // What the page asked to store is stored, also when the page ends meanwhile: it closed, sleeps, or moved.
+    const keep = (body) => api(`${path}/state`, body);
     let port;
     let loads = 0;
     let live;
@@ -319,7 +321,7 @@ export function attachWidget(
     }
 
     async function commit() {
-        while (queue.length && active()) {
+        while (queue.length) {
             const change = queue[0];
 
             try {
@@ -327,7 +329,7 @@ export function attachWidget(
                     throw new Error("Offline. Wait for the widget to reconnect.");
                 }
 
-                const result = await post("state", {
+                const result = await keep({
                     ops: change.ops,
                     expectedRevision: change.revision,
                     requestId: change.requestId,

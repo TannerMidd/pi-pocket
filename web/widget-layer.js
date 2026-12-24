@@ -10,6 +10,7 @@ import { copyText, html, Icon } from "./ui.js";
 import { alertWidget, allowAlerts, mayAlert, ringAt, stopAlerts } from "./widget-alert.js";
 import { ChangeWidget } from "./widget-card.js";
 import { carryOf } from "./widget-bridge.js";
+import { keepDrafts, keptDrafts } from "./widget-copies.js";
 import { mountWidget } from "./widget-frame.js";
 import { watchWidget } from "./widget-live.js";
 import { openCamera, takePicture } from "./widget-picture.js";
@@ -86,42 +87,13 @@ const pages = new Map();
 /** What the last page of a widget had that nothing saved, for its next one: after a move to a window, or a sleep. */
 const carries = new Map();
 
-/** The drafts of a widget's page, as it last told them: they outlive a reload of the app, in this tab only. */
-const draftsKey = (id) => `pocket.widget-drafts.${store.state.me?.id}.${id}`;
+/** The drafts of a widget as its page last told them: they outlive a reload of the app, in this tab only. */
+function draftsOnDevice(id) {
+    const kept = keptDrafts(store.state.me?.id, id);
 
-function keepDrafts(id, value) {
-    try {
-        if (value.drafts.length + value.aside.length > 0) {
-            sessionStorage.setItem(draftsKey(id), JSON.stringify(value));
-        } else {
-            sessionStorage.removeItem(draftsKey(id));
-        }
-    } catch {
-        // No room, or not allowed: the drafts still go along with a move and a sleep.
-    }
+    return kept ? carryOf(kept) : undefined;
 }
 
-function keptDrafts(id) {
-    try {
-        const kept = sessionStorage.getItem(draftsKey(id));
-
-        return kept ? carryOf(JSON.parse(kept)) : undefined;
-    } catch {
-        return undefined;
-    }
-}
-
-addEventListener("pocket:signedOut", () => {
-    try {
-        for (const key of Object.keys(sessionStorage)) {
-            if (key.startsWith("pocket.widget-drafts.")) {
-                sessionStorage.removeItem(key);
-            }
-        }
-    } catch {
-        // Nothing was kept there.
-    }
-});
 /** The widgets whose page is closed because too many run. */
 const asleep = new Set();
 /** When each widget was last in view. */
@@ -172,7 +144,22 @@ function controlsHigh() {
 }
 
 /** The room that docks share: the app beside its sidebar, on whichever side a theme has it, and the session list. */
+let measured = null;
+/** The layer listens to what changes the room. */
+let watched = false;
+
+/** Measure again at the next question: a size changed, or what stands beside what. */
+const forgetRooms = () => {
+    measured = null;
+};
+
+/** As measured last (`forgetRooms`): each drawing of the app asks some times, and each measure makes a layout. */
 function rooms() {
+    // Only an open layer hears of changes.
+    return watched ? (measured ??= measureRooms()) : measureRooms();
+}
+
+function measureRooms() {
     const layout = boxOf(document.querySelector(".layout")) ?? {
         x: 0,
         y: 0,
@@ -301,9 +288,20 @@ export function WidgetSlot({ dock }) {
         : null;
 }
 
+let published = false;
+
 /** Publish the docks' sizes, for the slots and for the room that the bottom and the sidebar docks take (widgets.css). */
 function publishDocks(layout) {
     const root = document.documentElement;
+    const some = layout.widgets.length > 0 || dragging !== null;
+
+    // Most people have no widget open most of the time: they pay nothing, once the last one left.
+    if (!some && !published) {
+        return;
+    }
+
+    published = some;
+
     const { docks } = layout.widgets.length > 0 ? shownNow(layout) : { docks: new Set() };
     const { main, list } = rooms();
     const room = { left: main.w, right: main.w, bottom: main.h, sidebar: list?.h ?? 0 };
@@ -338,17 +336,38 @@ function publishDocks(layout) {
 
     if ((root.dataset.docks ?? "") !== shown) {
         root.dataset.docks = shown;
+        // The slots are the app's to draw, and it may not know that the room changed.
+        queueMicrotask(redraw);
     }
 }
 
 // ─── The page ────────────────────────────────────────────────────────────────────
 
+/** The session that the person sees now, `{ id, title }`; null over a board or a page, which hide it. */
+function sessionHere() {
+    const { board, conversationId: id, page, sessions, view } = store.state;
+
+    if (id === null || board || page) {
+        return null;
+    }
+
+    const known = sessions.find((each) => each.id === id) ?? view.conversation;
+
+    return { id, title: known?.id === id ? known.title : "" };
+}
+
 /** The sessions a message can go to, and the one on the screen when the widget asked. */
 function ConfirmSend({ message, online }) {
-    const [session, setSession] = useState(message.session ?? "");
+    const [session, setSession] = useState(message.here?.id ?? "");
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState("");
-    const sessions = store.state.sessions.filter((each) => !each.archived && !each.parentId);
+    const listed = store.state.sessions.filter((each) => !each.archived && !each.parentId);
+    // An archived session, or a subagent's, is in no list: when it is the one on the screen, it is in this one.
+    const sessions =
+        message.here && !listed.some((each) => each.id === message.here.id)
+            ? [message.here, ...listed]
+            : listed;
+    const known = sessions.some((each) => String(each.id) === String(session));
 
     const confirm = async () => {
         setBusy(true);
@@ -364,7 +383,7 @@ function ConfirmSend({ message, online }) {
     return html`<section class="widget-review" aria-label="Review widget message" aria-live="polite">
         <label class="widget-to">
             <span>Send to</span>
-            <select value=${session} onChange=${(event) => setSession(event.target.value)}>
+            <select value=${known ? session : ""} onChange=${(event) => setSession(event.target.value)}>
                 <option value="" disabled>Choose a session</option>
                 ${sessions.map((each) => html`<option key=${each.id} value=${each.id}>${each.title || `Session ${each.id}`}</option>`)}
             </select>
@@ -373,7 +392,7 @@ function ConfirmSend({ message, online }) {
         ${error && html`<p role="alert" class="warn">${error}</p>`}
         <div class="widget-row">
             <button class="button grow" disabled=${busy} onClick=${message.cancel}>Cancel</button>
-            <button class="button primary" disabled=${busy || !online || session === ""} onClick=${confirm}>
+            <button class="button primary" disabled=${busy || !online || !known} onClick=${confirm}>
                 ${busy ? "Sending…" : "Send"}
             </button>
         </div>
@@ -448,7 +467,7 @@ function Page({ id, version, live, view, front, attempt }) {
             id,
             name: () => nameOf(id),
             kept: () => widgetMemory(id),
-            carry: carries.get(id) ?? keptDrafts(id),
+            carry: carries.get(id) ?? draftsOnDevice(id),
             current: () => widgetOf(id) !== undefined,
             ready() {
                 setError("");
@@ -465,9 +484,7 @@ function Page({ id, version, live, view, front, attempt }) {
                 if (next && !inFront.current) {
                     next.cancel();
                 } else {
-                    setMessage(
-                        next && { ...next, session: canSteer() && store.state.conversationId },
-                    );
+                    setMessage(next && { ...next, here: canSteer() ? sessionHere() : null });
                 }
             },
             title: (text) => say(id, { title: text }),
@@ -479,7 +496,7 @@ function Page({ id, version, live, view, front, attempt }) {
             alert: (text) => ring(id, text),
             memory: (json) => keepWidgetMemory(id, json),
             drafts(value) {
-                keepDrafts(id, value);
+                keepDrafts(store.state.me?.id, id, value);
                 setAside(value.aside);
             },
             key: (name) => (name === "Escape" ? focusBar(id) : nextWidget(id)),
@@ -580,10 +597,13 @@ function Page({ id, version, live, view, front, attempt }) {
 }
 
 /** Tell the person: a mark on the widget until they see it, and the sound they allowed. */
-function ring(id, text) {
+function ring(id, said) {
     if (!widgetOf(id)) {
         return;
     }
+
+    // The page wrote it, and a notification of the system shows it: one line, and no more than fits there.
+    const text = said.replace(/\s+/g, " ").trim().slice(0, 120);
 
     if (text) {
         alertWidget(id, nameOf(id), text, () => say(id, { asksAlert: true }));
@@ -851,6 +871,8 @@ function PlacePicture({ place }) {
     </svg>`;
 }
 
+const clampTo = (n, low, high) => Math.min(Math.max(n, low), Math.max(low, high));
+
 function Menu({ id, place, close, reload, change }) {
     const ref = useRef(null);
     const { detail } = saidOf(id);
@@ -858,8 +880,20 @@ function Menu({ id, place, close, reload, change }) {
 
     useLayoutEffect(() => {
         const before = document.activeElement;
+        const menu = ref.current;
+        const bar = menu.closest(".widget-bar").getBoundingClientRect();
+        const below = innerHeight - bar.bottom - 8;
+        const above = bar.top - 8;
 
-        ref.current.querySelector("button, select").focus({ preventScroll: true });
+        // Over everything, as a dock cuts off what stands out of it. Upward where there is less room below.
+        menu.showPopover?.();
+        const up = menu.offsetHeight > below && above > below;
+
+        menu.style.maxHeight = `${Math.floor(up ? above : below)}px`;
+        menu.style.left = `${Math.round(clampTo(bar.right - 6 - menu.offsetWidth, 8, innerWidth - 8 - menu.offsetWidth))}px`;
+        menu.style[up ? "bottom" : "top"] =
+            `${Math.round(up ? innerHeight - bar.top + 2 : bar.bottom - 2)}px`;
+        menu.querySelector("button, select").focus({ preventScroll: true });
 
         const outside = (event) => {
             if (!ref.current?.contains(event.target)) {
@@ -869,10 +903,12 @@ function Menu({ id, place, close, reload, change }) {
 
         addEventListener("pointerdown", outside, true);
         addEventListener("blur", close);
+        addEventListener("resize", close);
 
         return () => {
             removeEventListener("pointerdown", outside, true);
             removeEventListener("blur", close);
+            removeEventListener("resize", close);
 
             if (before?.isConnected) {
                 before.focus({ preventScroll: true });
@@ -908,12 +944,12 @@ function Menu({ id, place, close, reload, change }) {
         html`<button role="menuitem" onClick=${run(action)}>${label}</button>`;
 
     if (draftOf(id)) {
-        return html`<div class="widget-moves" role="menu" aria-label=${nameOf(id)} ref=${ref} onKeyDown=${keys}>
+        return html`<div class="widget-moves" popover="manual" role="menu" aria-label=${nameOf(id)} ref=${ref} onKeyDown=${keys}>
             ${item("Close", () => closeWidget(id))}
         </div>`;
     }
 
-    return html`<div class="widget-moves" role="menu" aria-label=${nameOf(id)} ref=${ref} onKeyDown=${keys}>
+    return html`<div class="widget-moves" popover="manual" role="menu" aria-label=${nameOf(id)} ref=${ref} onKeyDown=${keys}>
         ${
             !phone &&
             html`<div class="widget-where">
@@ -1564,6 +1600,9 @@ async function rest(id) {
     }
 }
 
+/** What the layer itself writes on the root: no reason to measure again. */
+const OURS = new Set(["style", "data-docks", "data-pills", "data-focus", "data-widget-drag"]);
+
 /** Frames keep their place in the page for life: the order they first opened in, which nothing sorts again. */
 const pageOrder = [];
 
@@ -1581,12 +1620,38 @@ export function WidgetLayer() {
             return;
         }
 
-        const again = () => tick((n) => n + 1);
+        const again = () => {
+            forgetRooms();
+            tick((n) => n + 1);
+        };
+
         const observer = new ResizeObserver(again);
 
-        for (const each of document.querySelectorAll(".layout, .layout > *, .composer-wrap")) {
-            observer.observe(each);
+        const watch = () => {
+            for (const each of document.querySelectorAll(
+                ".layout, .layout > *, .sidebar-clip > *, .composer-wrap",
+            )) {
+                observer.observe(each);
+            }
+        };
+
+        // A panel or a list that comes, goes, or changes its side.
+        const changes = new MutationObserver((all) => {
+            if (all.some(({ attributeName }) => !OURS.has(attributeName))) {
+                watch();
+                again();
+            }
+        });
+
+        watch();
+        forgetRooms();
+        watched = true;
+
+        for (const each of document.querySelectorAll(".layout, .sidebar-clip")) {
+            changes.observe(each, { childList: true });
         }
+
+        changes.observe(document.documentElement, { attributes: true });
 
         addEventListener("resize", again);
         addEventListener("focus", again);
@@ -1596,6 +1661,9 @@ export function WidgetLayer() {
         PHONE.addEventListener("change", again);
 
         return () => {
+            watched = false;
+            forgetRooms();
+            changes.disconnect();
             observer.disconnect();
             removeEventListener("resize", again);
             removeEventListener("focus", again);

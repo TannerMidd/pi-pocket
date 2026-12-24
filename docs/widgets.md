@@ -5,7 +5,7 @@ Use a widget for a tool you want to reopen, such as a shared checklist. Its HTML
 ## Create and reopen one
 
 1. Open **Tools → Widgets**, or use the launcher and search for **Widgets**. Widgets is pinned to the rail until you unpin it, but a browser with saved pins keeps those. When widgets are off, the owner can choose **Turn on widgets** there.
-2. The library shows each widget as a preview, favorites first, then the ones you opened last. Search by name. The previews are drawn without running the widget: no scripts and no network. A widget that you opened on this device shows as it looked then: the app keeps a still copy of the page, without scripts and without what is in fields, until you sign out. A tile's **⋯** (or a right click) has **Favorite**, **Share…** and **Delete…**.
+2. The library shows each widget as a preview, favorites first, then the ones you opened last. Search by name. The previews are drawn without running the widget: no scripts and no network. A widget that you opened on this device shows as it looked then: the app keeps a still copy of the page, without scripts and without what is in fields, with no address that it would load, until your sign-in ends. A tile's **⋯** (or a right click) has **Favorite**, **Share…** and **Delete…**.
 3. To open one from anywhere: type its name in the launcher, type `@` and its name in a message (Pi gets a link with its ID), click a link to it in the chat, or click a favorite in the sidebar. Favorites are kept in this browser.
 4. Choose **New widget** to paste a complete HTML document, or **Try a counter**. Only you and the server owner have access at first.
 
@@ -74,15 +74,17 @@ The kit also has visual parts that move: `<pi-ring>`, `<pi-number>` (digits that
 - `pi.view.value` and `pi.view.watch(callback)` give `{ place, width, height, visible }`. Stop work that nobody sees.
 - `pi.title(text)` replaces the name in the widget's bar (60 characters). `pi.short(value)` is the value on the folded widget: a text of up to 16 characters, or `{ text, tone, progress, until, alert }`. With `until`, a time in milliseconds, the app counts down itself, and alerts with the text of `alert` at the end.
 - `pi.needs(true)` puts a quiet mark on the widget until the person looks at it. `pi.alert(text)` does this too. The first time, the app asks the person if this widget may alert them. After a yes, an alert also plays a short sound, and shows a notification while the app is out of sight.
-- `pi.memory.value` and `pi.memory.set(value)` keep up to 64 KB of JSON for this person on this device. It is there when the script starts.
+- `pi.memory.value` and `pi.memory.set(value)` keep up to 64 KB of JSON for this person on this device. It is there when the script starts, and it stays when the widget closes. The app keeps it for the last 100 widgets that wrote one.
 - `pi.theme.value` and `pi.theme.watch(callback)` give `{ mode, motion, vars }`, for a canvas.
 
 ### A new version
 
 An open widget on **Latest** changes in its place. The new page loads behind the old one and shows when it has drawn. Text that nobody saved, the scroll position, the chosen tab, and the focus go along. A page with a password or a chosen file in it stays until these are gone. So does one that called `pi.hold(true)`, until `pi.hold(false)`.
 
+What a person typed and nobody saved is never written by itself. After a sleep, a move, a new version, or a reload, it goes back into its field if the shared data is still what it was. If somebody changed that data, the new data shows, and one line has the text: **Put back** or **Copy**.
+
 ### Data, people, and messages
 
 - `await pi.state.get()` waits for the shared JSON object (up to 1 MiB). `pi.state.watch(callback)` calls back when data loads or changes. It returns a function to stop watching. Change only the draft in `pi.state.change`. The frame shows the change immediately, then rolls it back if the server rejects it. Each draft uses the revision it was based on, including earlier pending changes. If another person saved first, the stale draft and dependent changes roll back. Check the new value and try again. The agent can pass `expectedRevision` to `change_state` for the same check. Without it, the server applies the operations to the current state. The app reconnects automatically. It does not queue offline writes.
 - `pi.presence.watch(callback)` reports the people with the widget open. `pi.presence.set(value)` shares a temporary JSON value (up to 4,096 characters). Use `null` to clear it.
-- `await pi.send(value)` requests confirmation for a JSON message (up to 65,536 characters, depth 32). Handle rejection, including cancellation. Treat all shared data as untrusted. Render text as text, not HTML.
+- `await pi.send(value)` requests confirmation for a JSON message (up to 65,536 characters, depth 32). The question names the session on the screen, and the person can choose another. Over a board or a page it names none, and waits for a choice. Handle rejection, including cancellation. Treat all shared data as untrusted. Render text as text, not HTML.

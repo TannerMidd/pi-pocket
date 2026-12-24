@@ -103,27 +103,38 @@ export function alertWidget(id, name, text, ask) {
 
 /** Nobody is signed in: nothing rings. */
 export function stopAlerts() {
-    for (const timer of timers.values()) {
+    for (const { timer } of timers.values()) {
         clearTimeout(timer);
     }
 
     timers.clear();
 }
 
-/** Ring for `id` at `until`, in place of an earlier time; without one, never. Call it with each short value. */
+/** A page and the app each see the end a moment apart: a time this near is due, also when the page says the next one. */
+const DUE_MS = 500;
+
+/**
+ * Ring for `id` at `until`, in place of an earlier time; without one, never. Call it with each short value, and with no
+ * `ring` when the widget closes. An earlier time that is due now still rings.
+ */
 export function ringAt(id, until, ring) {
-    clearTimeout(timers.get(id));
+    const old = timers.get(id);
+
+    clearTimeout(old?.timer);
     timers.delete(id);
+
+    if (old && ring && old.until !== until && old.until - Date.now() <= DUE_MS) {
+        old.ring();
+    }
 
     const left = until - Date.now();
 
     if (left > 0 && left < LONGEST_MS) {
-        timers.set(
-            id,
-            setTimeout(() => {
-                timers.delete(id);
-                ring();
-            }, left),
-        );
+        const timer = setTimeout(() => {
+            timers.delete(id);
+            ring();
+        }, left);
+
+        timers.set(id, { timer, until, ring });
     }
 }

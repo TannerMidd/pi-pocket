@@ -20,6 +20,7 @@
             display: grid;
             grid-template-columns: repeat(16, minmax(0, 1fr));
             min-width: 0;
+            container: desk / inline-size;
         }
         .strip {
             display: flex;
@@ -174,6 +175,25 @@
             }
             .keys button {
                 width: 17px;
+            }
+        }
+        /* Narrow columns: a short name, so that each keeps a gap to the next. */
+        @container desk (max-width: 760px) {
+            @media (min-width: 560px) {
+                .strip > span[data-short] {
+                    font-size: 0;
+                }
+                .strip > span[data-short]::after {
+                    content: attr(data-short);
+                    font-size: 10px;
+                }
+            }
+        }
+        @container desk (max-width: 560px) {
+            @media (min-width: 560px) {
+                .keys {
+                    flex-direction: column;
+                }
             }
         }
         @media (max-width: 559px) {
@@ -376,6 +396,18 @@
             ["Alto", "yellow", -0.45, (s) => s >= 32 && MELODY[s] && sing(MELODY[s] - 4, 0.3)],
             ["Tenor", "yellow", 0.45, (s) => s >= 32 && MELODY[s] && sing(MELODY[s] - 9, 0.3)],
         ];
+        const SHORT = {
+            Snare: "Snr",
+            Toms: "Tom",
+            Cymbal: "Cym",
+            Shaker: "Shk",
+            "Gtr L": "GL",
+            "Gtr R": "GR",
+            Piano: "Pno",
+            Organ: "Org",
+            Strings: "Str",
+            Tenor: "Ten",
+        };
         const SCENES = {
             band: [78, 74, 60, 66, 52, 50, 76, 62, 62, 58, 64, 50, 56, 82, 64, 64],
             quiet: [40, 0, 22, 0, 18, 34, 60, 0, 0, 80, 74, 0, 62, 76, 40, 40],
@@ -478,7 +510,7 @@
 
             strip.className = `strip${BAND[at - 1]?.[1] === tint ? "" : " first"}`;
             strip.style = `--tone: var(--${tint})`;
-            strip.innerHTML = `<pi-dial min="-1" max="1" rest="0" value="${BAND[at][2]}" label="${name} pan"></pi-dial><div class="ride"><pi-fader rest="0.75" value="${SCENES.band[at] / 100}" label="${name}"></pi-fader><pi-meter label="${name} level"></pi-meter></div><div class="keys"><button aria-label="Mute ${name}">M</button><button class="solo" aria-label="Solo ${name}">S</button></div><span>${name}</span>`;
+            strip.innerHTML = `<pi-dial min="-1" max="1" rest="0" value="${BAND[at][2]}" label="${name} pan"></pi-dial><div class="ride"><pi-fader rest="0.75" value="${SCENES.band[at] / 100}" label="${name}"></pi-fader><pi-meter label="${name} level"></pi-meter></div><div class="keys"><button aria-label="Mute ${name}">M</button><button class="solo" aria-label="Solo ${name}">S</button></div><span${SHORT[name] ? ` data-short="${SHORT[name]}"` : ""}>${name}</span>`;
             $("desk").append(strip);
 
             const [dial, fader, meter, mute, solo] = [
