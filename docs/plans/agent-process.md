@@ -1,6 +1,6 @@
 # A process for each agent
 
-Status: step 1 is built (`src/server/folders.ts`). Steps 2 and 3 are not. The section "The order now" replaces what the other sections say where they differ. The result to reach: no agent can lock up the server. If 1 agent works hard, hangs, or crashes, the browser, all other agents, and Stop continue to work.
+Status: step 1 (`src/server/folders.ts`) and step 2 (`src/server/agent-process.ts`) are built. Step 3 is not. The section "The order now" replaces what the other sections say where they differ. The result to reach: no agent can lock up the server. If 1 agent works hard, hangs, or crashes, the browser, all other agents, and Stop continue to work.
 
 ## What blocks the server today
 
@@ -35,9 +35,11 @@ After 2 reviews, the lead changed the order and some answers:
 
 **Not now:** the database thread. It saves about 200 ms and does not prevent a stop.
 
-**Systems:** on Windows, 1 job object for each agent process, `windowsHide`, and no `SIGTERM`. On Linux, `/proc` can be hidden in a container.
+**Systems:** on Windows, `windowsHide`, no `SIGTERM`, and `taskkill` for the commands. A job object would also stop a development server that an earlier command left running. A command is ended only while its process number is still its own. On Linux, `/proc` can be hidden in a container.
 
-**The final proof:** 10 busy agents, 1 that hangs without an end, 1 killed, and 1 folder that does not answer. The server answers in less than 500 ms the complete time, Stop works in less than 1 s, all others finish, and no command runs 2 times.
+**The final proof:** 10 busy agents, 1 that hangs without an end, 1 killed, and 1 folder that does not answer. The server answers in less than 500 ms the complete time, Stop works in less than 1 s, all others finish, and no command runs 2 times. `node test/load/main.ts <data folder> proof` is this test.
+
+The first run (1 run, a database of 100 MB, contexts of about 2 MB, macOS with other work, load average 26 to 55): the slowest of 3,043 answers took 464 ms, 99% took less than 43 ms, Stop took 416 ms, all others finished, and none of the 35 commands ran 2 times. An earlier run at a load average of 85 had 1 answer after 1,093 ms.
 
 ## The design
 

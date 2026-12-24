@@ -7,7 +7,7 @@ import { join } from "node:path";
 import type { ConversationId, Tx } from "@earendil-works/pi-durable";
 import { keepAssets, nextVersion } from "../../artifacts.ts";
 import { readBundle } from "../../design/bundle.ts";
-import { localFolder, REMOTE_DESIGN, writeExport } from "../../design/files.ts";
+import { localFolder, REMOTE_DESIGN } from "../../design/files.ts";
 import { applyExactFixes } from "../../design/fix.ts";
 import { VIEWPORTS } from "../../design/render.ts";
 import { derived } from "../../design/tokens-cache.ts";
@@ -1004,7 +1004,7 @@ export function systemRoutes(web: ExtensionWeb, host: PocketHost): void {
                 const bytes = zip(
                     files.map(([file, text]) => ({ name: file, bytes: Buffer.from(text) })),
                 );
-                const path = await writeExport(cwd, `exports/${name}`, bytes);
+                const path = await folders.read(cwd, "writeExport", cwd, `exports/${name}`, bytes);
 
                 return { path, relative: `exports/${name}`, name, size: bytes.length };
             } catch (error) {

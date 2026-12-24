@@ -1,7 +1,7 @@
 /** Portable bundle, screenshot, print, and image-slide presentation exports. */
 import { basename } from "node:path";
 import type { PocketHost } from "../host.ts";
-import { writeExport } from "./files.ts";
+import { folders } from "../folders.ts";
 import type { DesignBundle } from "./bundle.ts";
 import { pptx } from "./pptx.ts";
 import {
@@ -77,7 +77,7 @@ export async function saveDesignExport(
         (slides
             ? `exports/${options.id}-v${bundle.version}-slides.zip`
             : `exports/${options.id}-v${bundle.version}.${EXPORT_TYPES[options.format].extension}`);
-    const path = await writeExport(options.cwd, target, bytes);
+    const path = await folders.read(options.cwd, "writeExport", options.cwd, target, bytes);
 
     return { path, name: basename(path), size: bytes.length };
 }

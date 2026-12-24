@@ -3,11 +3,22 @@
  * agents on a fake model server, tabs on event streams, and a probe in another process that asks for `/api/me` all the
  * time. For each phase it prints the probe's times, the blocks of the main thread, and the code that they came from.
  */
-import { cleanUp, context, openApp, owner, root, scriptedModel, until, work } from "../helpers.ts";
+import {
+    cleanUp,
+    context,
+    newSession,
+    openApp,
+    owner,
+    root,
+    scriptedModel,
+    until,
+    work,
+} from "../helpers.ts";
 import { fork, spawn } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, get } from "node:http";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import type { ConversationId } from "@earendil-works/pi-durable";
 import { createHandler } from "../../src/server/http.ts";
 import { Blocks } from "./profile.ts";
@@ -50,10 +61,6 @@ writeFileSync(
         },
     }),
 );
-writeFileSync(
-    join(work, "sample.txt"),
-    "a line of a sample file with some text in it\n".repeat(900),
-);
 
 if (process.env.LOAD_STORE === "thread") {
     const { SqliteStorage } = await import("@earendil-works/pi-durable/storage/sqlite");
@@ -73,11 +80,33 @@ const report = async (phase: string, tookMs: number, probe?: unknown) => {
     );
 };
 
+// The proof has a folder that stops to answer: for the helpers that read folders (`slow-fs.mjs`).
+const far = join(realpathSync(root), "far");
+const hangs = join(root, "hangs");
+
+mkdirSync(far);
+Object.assign(process.env, {
+    SLOW_FOLDER: far,
+    SLOW_FLAG: hangs,
+    NODE_OPTIONS: `--import=${pathToFileURL(join(import.meta.dirname, "slow-fs.mjs")).href}`,
+});
+
 await blocks.start();
 let started = performance.now();
 const app = await openApp(scriptedModel(), dataDir);
 
 await report("open", performance.now() - started);
+// The seeded sessions work in a folder of the run that seeded them.
+const folders = [...new Set([work, far, ...busy.map((id) => app.cwdOf(id as never))])];
+
+for (const folder of folders) {
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(
+        join(folder, "sample.txt"),
+        "a line of a sample file with some text in it\n".repeat(900),
+    );
+}
+
 await app.models.getAvailable();
 const server = createServer(
     createHandler({ app, listen: { host: "127.0.0.1", port: 0 }, restart: () => {} }),
@@ -131,7 +160,7 @@ const send = async (id: ConversationId, text: string) => {
     }
 };
 
-for (const id of [long, ...busy]) {
+const useModel = async (id: number) => {
     await app.commands.configure(id as never, owner(app), {
         model: { provider: "load", modelId: "load-1" },
         thinkingLevel: "off",
@@ -142,6 +171,10 @@ for (const id of [long, ...busy]) {
         { modelTools: { remove: [], add: [{ name: "transcript_search" }] } } as never,
         context,
     );
+};
+
+for (const id of [long, ...busy]) {
+    await useModel(id);
 }
 
 await phase("quiet", () => new Promise((resolve) => setTimeout(resolve, 5000)));
@@ -177,6 +210,61 @@ await phase("compact", async () => {
             await app.harness.waitForTask(task, context);
         }),
     );
+});
+
+/**
+ * The proof: with all the busy agents, one whose process hangs without an end, one whose process is killed, and one in a
+ * folder that does not answer. The server answers all the time, Stop works, the others finish, and nothing runs twice.
+ */
+await phase("proof", async () => {
+    const [hung, killed, away] = [
+        Number(await newSession(app)),
+        Number(await newSession(app)),
+        Number(await newSession(app, far)),
+    ];
+
+    for (const id of [hung, killed, away]) {
+        await useModel(id);
+    }
+
+    writeFileSync(hangs, "");
+    const began = performance.now();
+
+    const done = async (id: number, text: string) => {
+        await send(id as never, text);
+        console.log(`${id} ended after ${Math.round((performance.now() - began) / 1000)} s`);
+    };
+
+    const others = Promise.all(busy.slice(0, agents).map((id) => done(id, `[turns=${turns}] go`)));
+    const stuck = done(hung, "[turns=2] [run=kill -STOP $PPID; sleep 600] go");
+    const lost = done(killed, `[turns=${turns}] [run=kill -9 $PPID; sleep 600] go`);
+    const waits = done(away, "[turns=1] go");
+
+    await until(
+        async () => app.isBusy(hung as never) && app.agentProcesses.pids.length > 1,
+        "the agents to work",
+        60_000,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 8000));
+    const at = performance.now();
+
+    await app.commands.abort(hung as never, owner(app));
+    await stuck;
+    console.log(`Stop of the agent that hangs: ${Math.round(performance.now() - at)} ms`);
+    console.log(
+        `the one in a folder that does not answer: ${JSON.stringify(app.folderWaits.of(away as never))}`,
+    );
+    await Promise.all([others, lost]);
+    rmSync(hangs);
+    await waits;
+
+    const ran = folders.flatMap((folder) =>
+        existsSync(join(folder, "ran.txt"))
+            ? readFileSync(join(folder, "ran.txt"), "utf8").trim().split("\n")
+            : [],
+    );
+
+    console.log(`${ran.length} commands, ${ran.length - new Set(ran).size} of them ran twice`);
 });
 tabs.forEach((each) => each.destroy());
 await until(() => true, "end");

@@ -2,7 +2,6 @@
  * Relay connects chat services and feeds (Discord, Telegram, Slack, Matrix, RSS, any HTTP API, or a drop-in's own
  * connector) to a session: what comes is delivered there as fenced data, and Pi answers with the relay_reply tool.
  */
-import { mkdir, realpath } from "node:fs/promises";
 import { extname, join, relative } from "node:path";
 import { arr, num, obj, opt, str } from "@earendil-works/pi-schema";
 import {
@@ -15,12 +14,11 @@ import {
     type ToolRegistration,
     type Tx,
 } from "@earendil-works/pi-durable";
+import { folders } from "../folders.ts";
 import type { ExtensionWeb, PocketHost, WebRequest } from "../host.ts";
 import {
     EXTENSIONS,
-    FETCH_FOLDER,
     folderOf,
-    inside,
     readFiles,
     publishFetchedFile,
     safeName,
@@ -533,24 +531,15 @@ export default function createRelay(host: PocketHost, web?: ExtensionWeb) {
                 Number(args.attachment),
                 context.abortSignal ?? new AbortController().signal,
             );
-            const top = await realpath(join(root, FETCH_FOLDER)).catch(() => undefined);
-
-            if (top !== undefined && !inside(root, top)) {
-                throw new Error(
-                    `${FETCH_FOLDER} in this session's folder leads outside it: nothing was kept.`,
-                );
-            }
-
-            const folder = join(root, FETCH_FOLDER, safeName(args.event, "event"));
 
             got.checkCurrent();
-            await mkdir(folder, { recursive: true });
 
-            if (!inside(root, await realpath(folder))) {
-                throw new Error(
-                    `${FETCH_FOLDER} in this session's folder leads outside it: nothing was kept.`,
-                );
-            }
+            const folder = await folders.read(
+                root,
+                "relayFolder",
+                root,
+                safeName(args.event, "event"),
+            );
 
             let name = safeName(got.name);
             const extension = EXTENSIONS[got.type];

@@ -10,8 +10,10 @@ import {
     readdirSync,
     readFileSync,
     realpathSync,
+    renameSync,
     rmSync,
     statSync,
+    writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
 import { describe, HttpError } from "./errors.ts";
@@ -118,6 +120,8 @@ const skills = () => import("./skills.ts");
 const design = () => import("./design/tokens.ts");
 const policy = () => import("./file-policy.ts");
 const files = () => import("./files.ts");
+const relay = () => import("./extensions/pocket-relay/files.ts");
+const antigravity = () => import("./extensions/antigravity/places.ts");
 
 export const reads = {
     // ─── What a request's system prompt has of the project ───────────────────
@@ -341,6 +345,10 @@ export const reads = {
             );
         }
     },
+    /** A new file; an error when something is there already. */
+    newFile: async (path: string, data: Uint8Array): Promise<void> =>
+        writeFileSync(path, data, { flag: "wx", mode: 0o600 }),
+    renameFile: async (from: string, to: string): Promise<void> => renameSync(from, to),
     removeFile: async (path: string): Promise<void> => rmSync(path, { force: true }),
     /** A folder's entries, for the folder picker. */
     entries: async (path: string) =>
@@ -366,6 +374,18 @@ export const reads = {
         (await import("./find-file.ts")).usedPlaces(...args),
     attachPiEdits: async (...args: Parameters<typeof import("./changes.ts").attachPiEdits>) =>
         (await import("./changes.ts")).attachPiEdits(...args),
+
+    // ─── What tools of extensions do in a session's folder ───────────────────
+
+    writeExport: async (...args: Parameters<typeof import("./design/files.ts").writeExport>) =>
+        (await import("./design/files.ts")).writeExport(...args),
+    relayFolder: async (root: string, name: string) => (await relay()).fetchFolder(root, name),
+    relayFiles: async (
+        ...args: Parameters<typeof import("./extensions/pocket-relay/files.ts").readFilesIn>
+    ) => (await relay()).readFilesIn(...args),
+    folderInside: async (cwd: string, folder: string | undefined) =>
+        (await antigravity()).folderInside(cwd, folder),
+    diffPlace: async (root: string, asked: string) => (await antigravity()).diffPlace(root, asked),
 
     // ─── Who may read what ───────────────────────────────────────────────────
 
@@ -413,6 +433,11 @@ const NEEDS: Partial<Record<ReadName, () => Promise<unknown>>> = {
     dropManagedRoot: () => import("./worktree-storage.ts"),
     copyToWorktree: () => import("./worktree-copy.ts"),
     gitLocks: () => import("./worktree-inventory.ts"),
+    writeExport: () => import("./design/files.ts"),
+    relayFolder: relay,
+    relayFiles: relay,
+    folderInside: antigravity,
+    diffPlace: antigravity,
     decideFiles: policy,
     privateWorktreePaths: policy,
     secretInPaths: () => import("./secrets.ts"),

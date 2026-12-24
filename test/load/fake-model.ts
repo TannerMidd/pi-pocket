@@ -1,7 +1,9 @@
 /**
  * A model server for load tests: Anthropic's streaming Messages API, scripted, in a process of its own, so that its work
- * does not count as the server's. A message that has `[turns=N]` gets N tool calls and then an answer.
+ * does not count as the server's. A message that has `[turns=N]` gets N tool calls and then an answer; `[run=COMMAND]`
+ * is the first of them.
  */
+import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 
 const EVENT_MS = 25;
@@ -37,7 +39,8 @@ function callOf(turn: number, tools: Set<string>): { name: string; input: unknow
             return {
                 name: "bash",
                 input: {
-                    command: "for i in 1 2 3 4 5; do head -c 3000 sample.txt; sleep 0.05; done",
+                    // Each call leaves a line of its own: one that ran twice shows.
+                    command: `echo ${randomUUID()} >> ran.txt; for i in 1 2 3 4 5; do head -c 3000 sample.txt; sleep 0.05; done`,
                 },
             };
     }
@@ -95,7 +98,14 @@ const server = createServer((request, response) => {
         send("content_block_stop", { index: 0 });
 
         if (done < turns) {
-            const call = callOf(done, new Set((body.tools ?? []).map((tool) => tool.name)));
+            const first = /\[run=([^\]]+)\]/.exec(textOf(body.messages[last]!))?.[1];
+            const call =
+                done === 0 && first !== undefined
+                    ? {
+                          name: "bash",
+                          input: { command: `echo ${randomUUID()} >> ran.txt; ${first}` },
+                      }
+                    : callOf(done, new Set((body.tools ?? []).map((tool) => tool.name)));
             const input = JSON.stringify(call.input);
 
             send("content_block_start", {
