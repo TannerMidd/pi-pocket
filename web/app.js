@@ -24,6 +24,7 @@ import { canGoBack, goBack, replaceAddress, startHistory, useBack } from "./back
 import { BrowserButton, BrowserPanel } from "./browser-panel.js";
 import { WidgetPanel } from "./widget-panel.js";
 import { closeWidget, launchWidget } from "./widget-target.js";
+import "./widget-work.js";
 import { browserAvailable, setBrowserOpen, toggleBrowser } from "./browser.js";
 import { PeopleButton, PeoplePanel } from "./chat.js";
 import { Composer, openingByAlt, shortModel, StatusLine } from "./composer.js";

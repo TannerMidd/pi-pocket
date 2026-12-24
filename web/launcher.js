@@ -75,6 +75,7 @@ import {
 } from "./theme.js";
 import { trustAvailable } from "./trust.js";
 import { moduleDictationAvailable } from "./voice.js";
+import { isFavorite, loadWidgets, openThisWidget, widgetList } from "./widget-open.js";
 import {
     APPLE,
     BOTTOM_SHEETS,
@@ -780,7 +781,27 @@ function themeItems() {
     ];
 }
 
-const GROUP_NAMES = { session: "Sessions", action: "Actions", theme: "Themes" };
+/** Saved widgets, found by name: favorites show before anything is typed. */
+function widgetItems(needle) {
+    return (widgetList() ?? [])
+        .filter((item) => needle !== "" || isFavorite(item.id))
+        .map((item) => ({
+            kind: "widget",
+            key: `widget:${item.id}`,
+            label: item.name,
+            text: item.name,
+            icon: isFavorite(item.id) ? "star" : "widget",
+            rank: isFavorite(item.id) ? 2 : 0,
+            run: () => openThisWidget(item.id),
+        }));
+}
+
+const GROUP_NAMES = {
+    session: "Sessions",
+    widget: "Widgets",
+    action: "Actions",
+    theme: "Themes",
+};
 const PREFIXES = { ">": "action", "@": "session", "#": "theme" };
 
 /** Hits in one displayed field, without changing the text or score used by the fuzzy matcher. */
@@ -839,6 +860,7 @@ export function Launcher({ leaving, returnTo, over = null }) {
     const groups = useMemo(() => {
         const all = [
             ...(prefix === undefined || prefix === "session" ? sessionItems() : []),
+            ...(prefix === undefined ? widgetItems(needle) : []),
             ...(prefix === undefined || prefix === "action" ? actionItems() : []),
             ...((prefix === undefined && needle !== "") || prefix === "theme" ? themeItems() : []),
         ];
@@ -930,7 +952,16 @@ export function Launcher({ leaving, returnTo, over = null }) {
         store.state.server,
         store.state.folderFavorites,
         store.state.extensionsRev,
+        store.state.widgetIndex,
+        store.state.widgetFavorites,
     ]);
+
+    useEffect(() => {
+        // Only where widgets are on: the list is one request, and a failed one shows no widgets.
+        if (!leaving && widgetsAvailable()) {
+            loadWidgets()?.catch(() => {});
+        }
+    }, [leaving]);
 
     const flat = useMemo(() => groups.flatMap((group) => group.items), [groups]);
     const index = Math.min(pick, Math.max(0, flat.length - 1));

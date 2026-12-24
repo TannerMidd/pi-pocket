@@ -5,6 +5,9 @@ import { html, Icon, Loader } from "./ui.js";
 import { attachWidget } from "./widget-bridge.js";
 import { watchWidget } from "./widget-live.js";
 import { closeWidget, openWidget } from "./widget-target.js";
+import { ChangeWidget, WidgetDraft } from "./widget-card.js";
+import { isFavorite, toggleFavorite } from "./widget-open.js";
+import { changing } from "./widget-work.js";
 
 function ConfirmSend({ message, session, online }) {
     const [busy, setBusy] = useState(false);
@@ -200,6 +203,9 @@ function Viewer({ target, leaving, beside }) {
     const write = detail?.access.capabilities.write;
     const choose = (event) => openWidget(id, Number(event.target.value) || null);
 
+    const [asking, setAsking] = useState(false);
+    const starred = isFavorite(id);
+
     const reload = () => {
         setLive({ people: [], online: false });
         setAttempt((n) => n + 1);
@@ -226,6 +232,17 @@ function Viewer({ target, leaving, beside }) {
                 onClick=${() => openSheet({ type: "widgets" })}
             ><${Icon} name="widget" /></button>
             <div class="ext-panel-title"><h2 title=${thing?.name}>${thing?.name ?? "Widget"}</h2></div>
+            ${changing(id) && html`<span class="muted small" role="status">Changing…</span>`}
+            ${
+                thing &&
+                html`<button
+                    class="icon-button widget-star-bar"
+                    aria-pressed=${starred}
+                    aria-label="Favorite"
+                    title=${starred ? "Remove from favorites" : "Favorite"}
+                    onClick=${() => toggleFavorite(thing)}
+                ><${Icon} name="star" /></button>`
+            }
             <button class="icon-button" title="Reload widget" aria-label="Reload widget" onClick=${reload}>
                 <${Icon} name="reload" />
             </button>
@@ -256,6 +273,14 @@ function Viewer({ target, leaving, beside }) {
                     </option>`,
                     )}
                 </select>
+                ${
+                    write &&
+                    html`<button
+                        class="button"
+                        aria-expanded=${asking}
+                        onClick=${() => setAsking(!asking)}
+                    >Change</button>`
+                }
                 <button
                     class="button"
                     disabled=${!live.online}
@@ -276,7 +301,8 @@ function Viewer({ target, leaving, beside }) {
                 version=${version}
                 session=${session}
             />`
-            }`
+            }
+            ${asking && html`<${ChangeWidget} id=${id} name=${thing.name} onDone=${() => setAsking(false)} />`}`
         }`;
 }
 
@@ -296,6 +322,15 @@ export function WidgetPanel({ leaving }) {
         tabindex="-1"
         inert=${leaving}
     >
-        <${Viewer} key=${last.current.id} target=${last.current} beside=${beside} leaving=${leaving} />
+        ${
+            last.current.draft
+                ? html`<${WidgetDraft} callId=${last.current.draft} onClose=${closeWidget} />`
+                : html`<${Viewer}
+                      key=${last.current.id}
+                      target=${last.current}
+                      beside=${beside}
+                      leaving=${leaving}
+                  />`
+        }
     </section>`;
 }

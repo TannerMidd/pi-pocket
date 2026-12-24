@@ -8,6 +8,7 @@ import { prefetchRunning } from "./running-fetch.js";
 import { closeSheet, openSheet, store } from "./store.js";
 import { isRailPinned, railPins, toggleRailPin } from "./theme.js";
 import { html, Icon, railState, useScrollMore } from "./ui.js";
+import { favorites, openThisWidget } from "./widget-open.js";
 
 function countSubagents(sessions) {
     const totals = { working: 0, waiting: 0, failed: 0, dealt: 0 };
@@ -43,8 +44,9 @@ function scrollFocusedIntoView(event) {
 /** Resolve all currently available pinned shortcuts in the user's pin order. */
 export function resolvedRailPins() {
     const ids = railPins();
+    const starred = widgetsAvailable() ? favorites() : [];
 
-    if (ids.length === 0) {
+    if (ids.length === 0 && starred.length === 0) {
         return [];
     }
 
@@ -207,6 +209,23 @@ export function resolvedRailPins() {
         }
     }
 
+    // Favorite widgets: one tap from anywhere. Their letters tell them apart, as one icon would not.
+    for (const widget of starred.slice(0, 6)) {
+        items.push({
+            id: `widget:${widget.id}`,
+            label: widget.name,
+            title: widget.name,
+            mark: widget.name.slice(0, 2),
+            badge: "",
+            open: store.state.widgetPanel?.id === widget.id,
+            toggles: false,
+            onClick: () => {
+                closeSheet();
+                openThisWidget(widget.id);
+            },
+        });
+    }
+
     return items;
 }
 
@@ -221,9 +240,11 @@ export function PinnedRailShortcuts({ compact = false, onPick = null }) {
 
     const renderButton = (item) => {
         const icon =
-            item.iconPath !== undefined
-                ? html`<${Icon} path=${item.iconPath} size=${compact ? 16 : 18} />`
-                : html`<${Icon} name=${item.icon} size=${compact ? 16 : 18} />`;
+            item.mark !== undefined
+                ? html`<span class="widget-mark" aria-hidden="true">${item.mark}</span>`
+                : item.iconPath !== undefined
+                  ? html`<${Icon} path=${item.iconPath} size=${compact ? 16 : 18} />`
+                  : html`<${Icon} name=${item.icon} size=${compact ? 16 : 18} />`;
         const ariaLabel = [
             item.title,
             item.badge,

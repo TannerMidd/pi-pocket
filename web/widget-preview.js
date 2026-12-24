@@ -1,0 +1,156 @@
+// A widget's page drawn without running it: no scripts, no network, no way out. It is what the library shows, and what
+// grows beside the chat while Pi writes a widget. The running widget keeps its own sandbox (`thing-frame.ts`).
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { api } from "./store.js";
+import { html } from "./ui.js";
+
+/** Stronger than the running widget's policy: nothing loads and nothing runs. The `sandbox` attribute is empty too. */
+const POLICY =
+    '<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; ' +
+    "style-src 'unsafe-inline'; img-src data:; font-src data:\">";
+
+/**
+ * Two frames that take turns: the next page loads out of sight and then shows, so a growing page does not flash.
+ */
+export function InertPage({ source, title }) {
+    const [pages, setPages] = useState({ front: 0, docs: [source, ""] });
+    const wanted = useRef(source);
+    const loading = useRef(null);
+
+    wanted.current = source;
+
+    // At most one new page each 250 ms, however fast the words come.
+    useEffect(() => {
+        if (loading.current !== null || pages.docs[pages.front] === source) {
+            return;
+        }
+
+        loading.current = setTimeout(() => {
+            setPages(({ front, docs }) => {
+                const next = [...docs];
+
+                next[1 - front] = wanted.current;
+
+                return { front, docs: next };
+            });
+        }, 250);
+    }, [source, pages]);
+    useEffect(() => () => clearTimeout(loading.current), []);
+
+    const loaded = (side) => () => {
+        if (side !== pages.front && pages.docs[side] !== "") {
+            loading.current = null;
+            setPages(({ docs }) => ({ front: side, docs }));
+        }
+    };
+
+    return pages.docs.map(
+        (doc, side) => html`<iframe
+            key=${side}
+            class=${`widget-inert ${side === pages.front ? "" : "behind"}`}
+            sandbox=""
+            tabindex="-1"
+            aria-hidden=${side !== pages.front}
+            title=${title}
+            referrerpolicy="no-referrer"
+            srcdoc=${doc === "" ? undefined : POLICY + doc}
+            onLoad=${loaded(side)}
+        ></iframe>`,
+    );
+}
+
+/** Whether a page has something to show before its scripts run. */
+export function drawsSomething(source) {
+    const page = new DOMParser().parseFromString(source, "text/html");
+
+    for (const node of page.body?.querySelectorAll("script, style, template, noscript") ?? []) {
+        node.remove();
+    }
+
+    return Boolean(
+        page.body?.textContent.trim().length > 12 ||
+        page.body?.querySelector("svg, canvas, img, table, input, button"),
+    );
+}
+
+const sources = new Map();
+
+function sourceOf(id, version) {
+    const key = `${id}@${version}`;
+
+    if (!sources.has(key)) {
+        const request = api(`things/${id}/versions/${version}`).then((data) => data.html);
+
+        request.catch(() => sources.delete(key));
+        sources.set(key, request);
+
+        // The newest 60 pages stay: enough for a screen of them, and each is at most 2 MB.
+        if (sources.size > 60) {
+            sources.delete(sources.keys().next().value);
+        }
+    }
+
+    return sources.get(key);
+}
+
+/** The size a preview draws at before it is scaled to its box: the default floating window of a widget. */
+const WIDTH = 340;
+
+/** A box that scales a page of `WIDTH` to its own width, once it comes near the screen. */
+export function ScaledPage({ children, onNear }) {
+    const box = useRef(null);
+
+    useLayoutEffect(() => {
+        const element = box.current;
+        const fit = new ResizeObserver(([entry]) =>
+            element.style.setProperty("--widget-scale", entry.contentRect.width / WIDTH),
+        );
+        const near = new IntersectionObserver(
+            ([entry]) => {
+                if (entry.isIntersecting) {
+                    near.disconnect();
+                    onNear?.();
+                }
+            },
+            { rootMargin: "200px" },
+        );
+
+        fit.observe(element);
+        near.observe(element);
+
+        return () => {
+            fit.disconnect();
+            near.disconnect();
+        };
+    }, []);
+
+    return html`<div ref=${box} class="widget-thumb">${children}</div>`;
+}
+
+/** The preview of a saved widget: its page, or its first letter when scripts draw all of it. */
+export function WidgetThumb({ id, version, name }) {
+    const [near, setNear] = useState(false);
+    const [source, setSource] = useState(null);
+
+    useEffect(() => {
+        if (!near) {
+            return;
+        }
+
+        let current = true;
+
+        sourceOf(id, version).then(
+            (page) => current && setSource(drawsSomething(page) ? page : ""),
+            () => current && setSource(""),
+        );
+
+        return () => {
+            current = false;
+        };
+    }, [id, version, near]);
+
+    return html`<${ScaledPage} onNear=${() => setNear(true)}>
+        ${source && html`<${InertPage} source=${source} title=${name} />`}
+        ${source === "" && html`<span class="widget-letter" aria-hidden="true">${name.slice(0, 1)}</span>`}
+    <//>`;
+}
