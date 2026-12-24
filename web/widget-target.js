@@ -191,6 +191,13 @@ export function openWidget(id, version = null, { place, focus = true, from } = {
         return;
     }
 
+    // The sign-out failed, and this tab already let go of everything.
+    if (over) {
+        notify("info", "Reload Pi Pocket to open widgets again.");
+
+        return;
+    }
+
     const layout = widgets();
     const old = widgetOf(id, layout);
     const draft = from === undefined ? undefined : widgetOf(draftId(from), layout);
