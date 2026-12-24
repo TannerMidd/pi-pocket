@@ -1207,8 +1207,13 @@ export function createApi(options: HttpOptions, auth: Auth) {
         }
 
         if (first === "old-worktrees" && second === "seen" && method === "POST") {
+            const { workers } = await readJson<{ workers?: unknown }>(request);
+
             return json(response, 200, {
-                notice: await app.sessionCleanup.autoWorktreeCleanup.sawOldReleases(user.id),
+                notice: await app.sessionCleanup.autoWorktreeCleanup.sawOldReleases(
+                    user.id,
+                    workers,
+                ),
             });
         }
 
@@ -1217,13 +1222,21 @@ export function createApi(options: HttpOptions, auth: Auth) {
             (second === "now" || second === "keep") &&
             method === "POST"
         ) {
-            await app.sessionCleanup.autoWorktreeCleanup.answerOldReleases(user.id, second);
+            const { workers } = await readJson<{ workers?: unknown }>(request);
+
+            await app.sessionCleanup.autoWorktreeCleanup.answerOldReleases(
+                user.id,
+                second,
+                workers,
+            );
 
             return json(response, 200, {});
         }
 
         if (first === "old-worktrees" && second === "closed" && method === "POST") {
-            app.sessionCleanup.closeOldReleasesNotice(user.id);
+            const { workers } = await readJson<{ workers?: unknown }>(request);
+
+            app.sessionCleanup.closeOldReleasesNotice(user.id, workers);
 
             return json(response, 200, {});
         }

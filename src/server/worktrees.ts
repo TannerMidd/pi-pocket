@@ -1793,13 +1793,14 @@ async function forgetRemovedFolder(root: string, branch: string): Promise<void> 
  * After the folder of a released worktree went: delete its branch, but only when a local branch that Pi Pocket did not
  * make has all of its commits, and nothing was saved for it. Else it stays, for a person to delete. Work in one saved ref
  * goes on top of it; no saved ref goes. Gives where the work is when that is not only the branch. `again`: the worker
- * goes on, so its branch stays.
+ * goes on, so its branch stays. `beforeDelete` records the last commit: a crash after the delete must not lose it.
  */
 export async function settleReleasedBranch(
     released: ReleasedBranch,
     saved: readonly string[],
     check?: () => void,
     again = false,
+    beforeDelete?: (tip: string) => Promise<void>,
 ): Promise<{ work: "gone" | "kept"; beside: string[]; tip?: string }> {
     const { branch } = released;
     const root = await releasedRoot(released);
@@ -1880,6 +1881,7 @@ export async function settleReleasedBranch(
             return { work: "kept", beside: [] };
         }
 
+        await beforeDelete?.(tip);
         await change([`verify ${holder[0]!} ${holder[1]!}`, `delete ${own} ${tip}`]);
         await forgetBranch(root, branch);
 

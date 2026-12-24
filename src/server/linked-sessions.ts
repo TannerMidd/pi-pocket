@@ -350,6 +350,8 @@ export function recordOf(
 
 const running = (job: BackgroundTask) => job.status === "running" || job.status === "starting";
 
+/** How long a worker whose answer is not clearly the end keeps its folder with no new work. */
+const UNCLEAR_MS = 24 * 60 * 60 * 1000;
 /** How often owed run-end reports are tried again, besides each change of a spend limit. */
 const OWED_RETRY_MS = 30_000;
 /** How far back the sweep at start looks for run ends that did not reach their lead. */
@@ -1345,6 +1347,7 @@ export class LinkedSessions implements LinkedSessionsApi {
     /**
      * Whether nobody needs `id` any more, as far as Pi Pocket can tell: its newest run ended with an answer, its lead has
      * that report, and it asks for nothing. Not one that a person wrote to. Undefined, or the newest entry then, and when it answered.
+     * An answer that is not clearly the end (a question, or no classifier to tell) counts after a day with no new work.
      */
     async finished(id: ConversationId): Promise<{ latest: number; at: number } | undefined> {
         const app = this.#app;
@@ -1395,11 +1398,10 @@ export class LinkedSessions implements LinkedSessionsApi {
             return undefined;
         }
 
-        const label = await app.classifyRunOutcome(id, last.answer, last.text);
-
-        return label === "Needs input" || label === "Blocked"
-            ? undefined
-            : { latest: last.latest, at: last.at };
+        return app.now() >= last.at + UNCLEAR_MS ||
+            (await app.classifyRunOutcome(id, last.answer, last.text)) === "Completed"
+            ? { latest: last.latest, at: last.at }
+            : undefined;
     }
 
     hasPendingReport(id: ConversationId): boolean {

@@ -570,15 +570,40 @@ export class SessionCommands {
         }
     }
 
+    /** Somebody removed the worktree with git already: only its record is left to close. The branch stays. */
+    closeRemovedWorktree(id: ConversationId, worktree: Worktree, token: string): Promise<void> {
+        return this.#commitWorktreeReleased(id, worktree, this.#app.now(), token);
+    }
+
     async #commitWorktreeReleased(
         id: ConversationId,
         worktree: Worktree,
         at: number,
+        removedByHand?: string,
     ): Promise<void> {
         await this.#app.harness.commit(async (tx) => {
             const meta = (await tx.doc(SessionsDoc)).items[String(id)];
+            const handoff = meta?.worktreeReleaseHandoff;
+
+            if (removedByHand !== undefined && handoff?.token !== removedByHand) {
+                throw new HttpError(409, "Its release changed.");
+            }
 
             if (meta !== undefined) {
+                if (removedByHand !== undefined && handoff !== undefined) {
+                    const { trigger, lastEntryId } = handoff;
+
+                    meta.worktreeReleased = {
+                        branch: worktree.branch,
+                        source: worktree.source,
+                        at,
+                        state: "released",
+                        ...(trigger === undefined ? {} : { trigger }),
+                        ...(lastEntryId === undefined ? {} : { lastEntryId }),
+                        ...savedFields(handoff),
+                    };
+                }
+
                 const trigger = meta.worktreeReleased?.trigger;
                 const lastEntryId =
                     meta.worktreeReleased?.lastEntryId !== undefined &&
@@ -610,6 +635,7 @@ export class SessionCommands {
                     ...(trigger !== "report" || worktree.base === undefined
                         ? {}
                         : { base: worktree.base }),
+                    ...(removedByHand === undefined ? {} : { branchWork: "kept" as const }),
                 };
             }
         }, context);

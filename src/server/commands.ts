@@ -225,6 +225,10 @@ export class Commands {
         return this.#sessions.releaseCompletedWorktree(id, worktree, options);
     }
 
+    closeRemovedWorktree(id: ConversationId, worktree: Worktree, token: string): Promise<void> {
+        return this.#sessions.closeRemovedWorktree(id, worktree, token);
+    }
+
     /** Run `remove` as the one removal of `worktree` (`SessionCommands.whileRemoving`). */
     whileRemoving<T>(
         worktree: Worktree,

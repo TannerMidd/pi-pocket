@@ -2248,9 +2248,14 @@ async function addScratch(
     folders: WorktreeFolderEntry[],
 ): Promise<void> {
     for (const [path, { bytes, truncated }] of sizes) {
-        const id = Number(basename(path));
+        const name = basename(path);
+        const id = String(Number(name)) === name ? Number(name) : -1;
 
-        if (dirname(path) !== app.workerSpace.root || !Number.isInteger(id)) {
+        // One that is on its way out is not there any more.
+        if (
+            dirname(path) !== app.workerSpace.root ||
+            (name.startsWith(".gone-") && (await app.workerSpace.isOurs(name)))
+        ) {
             continue;
         }
 
@@ -2274,7 +2279,7 @@ async function addScratch(
         const release = await app.sessionCleanup.autoWorktreeCleanup.scratchStatus(id);
 
         folders.push({
-            name: `Scratch folder ${String(id)}`,
+            name: `Scratch folder ${name}`,
             path,
             kind: "scratch",
             ownership:

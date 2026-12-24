@@ -1537,8 +1537,8 @@ export class BackgroundTasks {
                                 sent.every((item) => this.#askable(conversationId, item))
                             ) {
                                 // It works again: its worktree does not go at the time set before.
-                                await app.requireWorktreeNotReleasedInTx(tx, conversationId);
-                                app.sessionCleanup.autoWorktreeCleanup.cancelCompletionRelease(
+                                await app.sessionCleanup.autoWorktreeCleanup.wokeAgain(
+                                    tx,
                                     conversationId,
                                 );
                                 await app.commands.gate(tx, conversationId);

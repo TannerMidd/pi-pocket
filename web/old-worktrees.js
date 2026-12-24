@@ -1,7 +1,7 @@
 // The first start of 0.37.0 releases the old workers that a lead accepted or archived before, or that finished before.
 // This bar tells the owner what goes and when, until they answer, close it, or the time ends. The time of those that only
-// finished starts once this bar shows. The server keeps all of it.
-import { useEffect, useState } from "preact/hooks";
+// finished starts once this bar is on the screen. The server keeps all of it.
+import { useEffect, useRef, useState } from "preact/hooks";
 import { api } from "./api-client.js";
 import { moduleSheetReady, openModuleSheet } from "./extension-ui.js";
 import { attempt } from "./notices.js";
@@ -25,11 +25,22 @@ function clock(at) {
     });
 }
 
+function isOnScreen(element) {
+    if (!element || document.hidden) {
+        return false;
+    }
+
+    const { left, top, width, height } = element.getBoundingClientRect();
+
+    return element.contains(document.elementFromPoint(left + width / 2, top + height / 2));
+}
+
 export function OldWorktreesBar() {
     // The clean-up runs with the module off too: then only its list is missing.
     const ready = store.state.me?.role === "owner";
     const [notice, setNotice] = useState(null);
     const [turn, setTurn] = useState(0);
+    const bar = useRef(null);
     const { worktreeCleanupOnComplete, worktreeCleanupDelayHours } = store.state.server ?? {};
 
     useEffect(() => {
@@ -47,11 +58,7 @@ export function OldWorktreesBar() {
                 return;
             }
 
-            let answer = await api(ROUTE).catch(() => undefined);
-
-            if (!gone && answer?.notice?.unseen) {
-                answer = await api(`${ROUTE}/seen`, {}).catch(() => undefined);
-            }
+            const answer = await api(ROUTE).catch(() => undefined);
 
             if (!gone && answer !== undefined) {
                 setNotice(answer.notice ?? null);
@@ -84,20 +91,46 @@ export function OldWorktreesBar() {
         return () => clearTimeout(timer);
     }, [notice]);
 
+    // Not at once: only a bar that a person can look at counts, and not one under a sheet.
+    useEffect(() => {
+        if (!ready || !notice?.unseen) {
+            return;
+        }
+
+        let sent = false;
+        const timer = setInterval(async () => {
+            if (sent || !isOnScreen(bar.current)) {
+                return;
+            }
+
+            sent = true;
+            const { workers } = notice;
+            const answer = await api(`${ROUTE}/seen`, { workers }).catch(() => undefined);
+
+            sent = answer !== undefined;
+
+            if (sent) {
+                setNotice((now) => (now === notice ? (answer.notice ?? null) : now));
+            }
+        }, 1000);
+
+        return () => clearInterval(timer);
+    }, [ready, notice]);
+
     if (!ready || !notice) {
         return null;
     }
 
     const answer = (what) =>
         attempt(async () => {
-            await api(`${ROUTE}/${what}`, {});
+            await api(`${ROUTE}/${what}`, { workers: notice.workers });
             setNotice(null);
         });
     const close = () => answer("closed");
 
     const { goes, stays, branches, bytes, at } = notice;
 
-    return html`<div class="trust-bar old-worktrees-bar" role="status">
+    return html`<div class="trust-bar old-worktrees-bar" role="status" ref=${bar}>
         <span class="grow">
             ${`${[
                 ...(goes === 0

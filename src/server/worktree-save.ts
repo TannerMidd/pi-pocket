@@ -263,6 +263,15 @@ export async function unsafeRepositories(
 ): Promise<string[]> {
     const { repositories, bare, packages } = await survey(folder, signal);
     const unsafe: string[] = [];
+    // The survey is of what is inside a folder: a worker can have made this one a repository too.
+    const names = await readdir(folder);
+
+    if (names.includes(".git")) {
+        repositories.unshift("");
+    } else if (["HEAD", "objects", "refs"].every((name) => names.includes(name))) {
+        repositories.unshift("");
+        bare.add("");
+    }
 
     for (const path of [...repositories, ...[...packages.values()].flat()]) {
         if (!(await nestedIsSafe(join(folder, path), bare.has(path), signal, moved))) {
@@ -272,6 +281,10 @@ export async function unsafeRepositories(
 
     return unsafe;
 }
+
+/** Whether git has no file of `path` in the repository at `folder`. */
+export const isUntracked = async (folder: string, path: string, signal?: AbortSignal) =>
+    (await git(folder, ["ls-files", "--", path], { safeReadOnly: true, signal })) === "";
 
 /** What git ignores in the repository at `folder`: whole folders where it can. No tracked file is in it. */
 export async function ignoredIn(folder: string, signal?: AbortSignal): Promise<string[]> {

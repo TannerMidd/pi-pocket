@@ -399,8 +399,8 @@ export class SessionCleanup {
         return this.autoWorktreeCleanup.oldReleasesNotice(...args);
     }
 
-    closeOldReleasesNotice(userId: string): void {
-        this.autoWorktreeCleanup.closeOldReleasesNotice(userId);
+    closeOldReleasesNotice(userId: string, workers?: unknown): void {
+        this.autoWorktreeCleanup.closeOldReleasesNotice(userId, workers);
     }
 
     deleteKeptBranch(userId: string, sessionId: unknown, commit: unknown): Promise<void> {

@@ -27,7 +27,7 @@ import { NOTE_ENTRY } from "./entry-format.ts";
 import { describe, HttpError } from "./errors.ts";
 import type { CommandRun } from "./hidden.ts";
 import { workspaceScheme } from "./paths.ts";
-import { ignoredIn, unsafeRepositories } from "./worktree-save.ts";
+import { ignoredIn, isUntracked, unsafeRepositories } from "./worktree-save.ts";
 
 const HELPER = fileURLToPath(new URL("./worker-space-helper.js", import.meta.url));
 const GB = 1024 ** 3;
@@ -41,6 +41,8 @@ const REMOVE_MS = 30 * 60 * 1000;
 const MAX_TMP_PATH = 60;
 /** What was said of a disk that is almost full, until it has room again. */
 const DISK_FILE = "disk-space.json";
+/** The scratch folders that Pi Pocket made, by name, and for whom: it deletes no other. */
+const FOLDERS_FILE = "scratch-folders.json";
 
 type Job =
     | { do: "sizes"; parents: string[]; ms: number }
@@ -49,6 +51,9 @@ type Job =
     | { do: "read"; paths: string[] };
 
 export type Size = { bytes: number; truncated: boolean };
+
+/** `folder` tells it from another at the same place. `worker`: when its session was made, as a number can come again. */
+type OwnFolder = { folder: string; worker: number };
 
 type DiskState = { low?: true; told?: true; closed?: true };
 
@@ -68,6 +73,14 @@ const gigabytes = (bytes: number) =>
         : bytes >= GB / 10
           ? `${(bytes / GB).toFixed(1)} GB`
           : `${String(Math.ceil(bytes / 1024 ** 2))} MB`;
+
+async function identityOf(folder: string): Promise<string | undefined> {
+    const info = await lstat(folder, { bigint: true }).catch(() => undefined);
+
+    return info?.isDirectory() === true
+        ? `${String(info.ino)}:${String(info.birthtimeNs)}`
+        : undefined;
+}
 
 /** Put a note of Pi Pocket in a session's transcript, for its agent, without a run. */
 export async function noteTo(
@@ -112,6 +125,8 @@ export class WorkerSpace {
     #timer: NodeJS.Timeout | undefined;
     #sweeping: Promise<void> = Promise.resolve();
     #disk: DiskState = {};
+    #folders: Promise<Map<string, OwnFolder>> | undefined;
+    #writing: Promise<void> = Promise.resolve();
 
     constructor(app: PocketApp) {
         this.#app = app;
@@ -139,13 +154,17 @@ export class WorkerSpace {
             return undefined;
         }
 
-        await this.#removals.get(Number(root));
+        while (this.#removals.has(Number(root))) {
+            await this.#removals.get(Number(root));
+        }
+
         // The worker works in it again.
         this.#stays.delete(Number(root));
         const scratch = this.folder(root);
         const tmp = join(scratch, "t");
         const windows = process.platform === "win32";
 
+        await this.#make(root, scratch);
         await mkdir(tmp, { recursive: true, mode: 0o700 });
 
         return {
@@ -153,6 +172,72 @@ export class WorkerSpace {
             ...(!windows && tmp.length > MAX_TMP_PATH ? {} : { TMPDIR: tmp }),
             ...(windows ? { TEMP: tmp, TMP: tmp } : {}),
         };
+    }
+
+    /** What a crash in the middle leaves has no record, and stays. */
+    async #make(root: ConversationId, scratch: string): Promise<void> {
+        await mkdir(this.root, { recursive: true, mode: 0o700 });
+
+        try {
+            await mkdir(scratch, { mode: 0o700 });
+        } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== "EEXIST") {
+                throw error;
+            }
+
+            return;
+        }
+
+        const folder = await identityOf(scratch);
+        const worker = this.#app.sessionMeta(root)?.createdAt;
+
+        if (folder !== undefined && worker !== undefined) {
+            await this.#record(String(root), { folder, worker });
+        }
+    }
+
+    #ownFolders(): Promise<Map<string, OwnFolder>> {
+        this.#folders ??= readFile(join(this.#app.dataDir, FOLDERS_FILE), "utf8")
+            .then((text) => new Map(Object.entries(JSON.parse(text) as Record<string, OwnFolder>)))
+            .catch(() => new Map<string, OwnFolder>());
+
+        return this.#folders;
+    }
+
+    async #record(name: string, own: OwnFolder | undefined): Promise<void> {
+        const folders = await this.#ownFolders();
+
+        if (own === undefined) {
+            folders.delete(name);
+        } else {
+            folders.set(name, own);
+        }
+
+        const file = join(this.#app.dataDir, FOLDERS_FILE);
+        const write = this.#writing.then(async () => {
+            await writeFile(`${file}.new`, JSON.stringify(Object.fromEntries(folders)), {
+                mode: 0o600,
+            });
+            await rename(`${file}.new`, file);
+        });
+
+        // A full disk must not stop a command, or a removal that makes room. At worst a folder stays after a restart.
+        this.#writing = write.catch((error: unknown) =>
+            this.#app.log(`The list of scratch folders could not be written: ${describe(error)}`),
+        );
+        await this.#writing;
+    }
+
+    /** Whether Pi Pocket made the folder with this name in `scratch/`, for the worker with this number. */
+    async isOurs(name: number | string): Promise<boolean> {
+        const own = (await this.#ownFolders()).get(String(name));
+        const made = this.#app.sessionMeta(Number(name) as unknown as ConversationId)?.createdAt;
+
+        return (
+            own !== undefined &&
+            (made === undefined || made === own.worker) &&
+            (await identityOf(join(this.root, String(name)))) === own.folder
+        );
     }
 
     start(): void {
@@ -276,6 +361,10 @@ export class WorkerSpace {
             if (!(await lstat(folder)).isDirectory() || (await realpath(folder)) !== folder) {
                 throw new Error("It is a link, or not a folder, so Pi Pocket does not touch it.");
             }
+
+            if (!(await this.isOurs(id))) {
+                throw new Error("Pi Pocket did not make it.");
+            }
         };
 
         await requireOwn();
@@ -295,46 +384,58 @@ export class WorkerSpace {
             path === undefined || gitDir === undefined ? undefined : { from: path, to: gitDir };
         const keep = all
             ? []
-            : (await unsafeRepositories(folder, signal, moved)).map((each) => join(folder, each));
+            : (await unsafeRepositories(folder, signal, moved)).map((each) =>
+                  each === "" ? folder : join(folder, each),
+              );
         const ignored: string[] = [];
 
         for (const each of keep) {
             // One that git cannot read stays whole.
             ignored.push(...(await ignoredIn(each, signal).catch(() => [])));
+
+            // The folder for temporary files is no work of a repository that the worker made around it.
+            if (each === folder && (await isUntracked(folder, "t", signal).catch(() => false))) {
+                ignored.push(join(folder, "t"));
+            }
         }
 
-        await check();
-        await requireOwn();
+        const name = `.gone-${String(id)}-${randomBytes(4).toString("hex")}`;
+        const gone = join(this.root, name);
+        const { promise, resolve } = Promise.withResolvers<void>();
 
-        if (keep.length > 0) {
-            await this.#run({ do: "remove", path: folder, keep, ignored }, REMOVE_MS);
-
-            const why = `The Git repository at ${keep[0]!} has work that is on no remote, or its remote does not answer.`;
-
-            this.#stays.set(id, { why, again: Date.now() + STAYS_MS });
-
-            return;
-        }
-
-        this.#stays.delete(id);
-
-        const gone = join(this.root, `.gone-${String(id)}-${randomBytes(4).toString("hex")}`);
-        const move = rename(folder, gone);
-
-        // A command that starts now waits for the move, and gets a new folder.
-        this.#removals.set(
-            id,
-            move.catch(() => {}),
-        );
+        // A command that starts now waits, then has what stays, or a new folder. One from before shows in the check.
+        this.#removals.set(id, promise);
 
         try {
-            await move;
+            await check();
+            await requireOwn();
+
+            if (keep.length > 0) {
+                await this.#run({ do: "remove", path: folder, keep, ignored }, REMOVE_MS);
+
+                const why = `The Git repository at ${keep[0]!} has work that is on no remote, or its remote does not answer.`;
+
+                this.#stays.set(id, { why, again: Date.now() + STAYS_MS });
+
+                return;
+            }
+
+            this.#stays.delete(id);
+            await this.#record(name, (await this.#ownFolders()).get(String(id)));
+            await rename(folder, gone);
         } finally {
             this.#removals.delete(id);
+            resolve();
         }
 
         this.#sizes.delete(folder);
         await this.#run({ do: "remove", path: gone, keep: [], ignored: [] }, REMOVE_MS);
+        await this.#record(name, undefined);
+
+        // Not when a command made a new one meanwhile.
+        if (!(await this.isOurs(id)) && (await identityOf(folder)) === undefined) {
+            await this.#record(String(id), undefined);
+        }
     }
 
     /** Delete what stayed of a scratch folder, with the work in it, for the owner who saw it in the list. */
@@ -372,6 +473,10 @@ export class WorkerSpace {
 
                 try {
                     if (/^\.gone-\d+-[0-9a-f]{8}$/.test(name)) {
+                        if (!(await this.isOurs(name))) {
+                            continue;
+                        }
+
                         const job: Job = {
                             do: "remove",
                             path: join(this.root, name),
@@ -380,6 +485,7 @@ export class WorkerSpace {
                         };
 
                         await this.#run(job, REMOVE_MS);
+                        await this.#record(name, undefined);
                     } else if (
                         String(Number(name)) === name &&
                         (now || (this.#stays.get(Number(name))?.again ?? 0) <= Date.now())
