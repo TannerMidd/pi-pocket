@@ -988,6 +988,16 @@ test(
         await page.setViewport(VIEWPORTS.desktop);
         assert.ok(await page.waitFor({ selector: side(second) }));
 
+        // The app's entrance moves the list, and a press on what moves is held: wait until it stands still.
+        await page.evaluate(`
+            await Promise.allSettled(
+                document
+                    .getAnimations()
+                    .filter((each) => Number.isFinite(each.effect.getComputedTiming().endTime))
+                    .map((each) => each.finished),
+            );
+        `);
+
         // Well inside the 280 ms in which a tap that lands on something that just moved is let go.
         await page.click({ selector: side(first) });
         await page.click({ selector: side(second) });
