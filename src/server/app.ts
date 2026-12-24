@@ -103,6 +103,7 @@ import {
     WorkspaceNamesDoc,
     type WorktreeReleaseRecord,
 } from "./docs.ts";
+import { agentEnvChanges } from "./agent-env.ts";
 import { describe, HttpError } from "./errors.ts";
 import { ExtensionCommands } from "./extension-commands.ts";
 import { ExtensionWebs, mayUse } from "./extension-web.ts";
@@ -2419,7 +2420,7 @@ export class PocketApp {
         let env = this.#envs.get(cwd);
 
         if (env === undefined) {
-            env = new NodeExecutionEnv({ cwd });
+            env = new NodeExecutionEnv({ cwd, shellEnv: agentEnvChanges() });
             this.#envs.set(cwd, env);
         }
 
