@@ -11,6 +11,7 @@ import { html, Icon } from "./ui.js";
 const MODULE = "session-cleanup";
 const SHEET = "cleanup";
 const ROUTE = "old-worktrees";
+const LOOK_MS = 10 * 60 * 1000;
 
 /** When it is, in the time of this device: with the day, when that is not today. */
 function clock(at) {
@@ -52,11 +53,15 @@ export function OldWorktreesBar() {
             }
         };
 
+        // One that something held at the update comes later.
+        const timer = setInterval(look, LOOK_MS);
+
         document.addEventListener("visibilitychange", look);
         void look();
 
         return () => {
             gone = true;
+            clearInterval(timer);
             document.removeEventListener("visibilitychange", look);
         };
     }, [ready, turn, worktreeCleanupOnComplete, worktreeCleanupDelayHours]);

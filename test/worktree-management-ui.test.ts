@@ -19,6 +19,7 @@ import { Browsers } from "../src/server/browser.ts";
 import { findBrowser } from "../src/server/browser/discovery.ts";
 import type { BrowserPage } from "../src/server/browser/page.ts";
 import { SessionsDoc } from "../src/server/docs.ts";
+import { repositoryId } from "../src/server/worktrees.ts";
 import { createHandler } from "../src/server/http.ts";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -155,6 +156,8 @@ test("a released worktree shows one state and one sentence", real, async () => {
             state: "released",
             branchWork: "kept",
             envLeft: true,
+            gitDir: join(repo, ".git"),
+            repoId: repositoryId(join(repo, ".git")),
         };
     }, context);
     const cleanup = app.sessionCleanup.autoWorktreeCleanup;

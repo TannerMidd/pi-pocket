@@ -253,7 +253,15 @@ test("a file written in a clone inside it after the save fails the last look", a
 
 test("env files that nobody committed are in no save, staged or not; committed ones and templates are normal files", async (t) => {
     const { repo, path, saveAll } = setup(t);
-    const names = ["node_modules/dev/.env", ".envrc", "sub/.env.new", "staged/.env", "prod.env"];
+    const names = [
+        "node_modules/dev/.env",
+        ".envrc",
+        "sub/.env.local",
+        ".env.production.local",
+        "staged/.env",
+        "prod.env",
+        ".plane.env",
+    ];
 
     writeFileSync(join(path, ".env.committed"), "OLD=1\n");
     gitIn(path, "add", "-f", ".env.committed");
@@ -271,8 +279,19 @@ test("env files that nobody committed are in no save, staged or not; committed o
     assert.deepEqual((await saveAll()).refs, [], "env files alone are no work to save");
     writeFileSync(join(path, ".env.committed"), "NEW=1\n");
     writeFileSync(join(path, ".env.example"), "KEY=\n");
-    writeFileSync(join(path, ".environment.ts"), "x\n");
-    writeFileSync(join(path, ".envoy.yaml"), "x\n");
+
+    // Names that only look like it are normal files, staged or not.
+    for (const name of [
+        ".env.d.ts",
+        ".env.local.example",
+        ".environment.ts",
+        ".envoy.yaml",
+        "x.env",
+    ]) {
+        writeFileSync(join(path, name), "x\n");
+    }
+
+    gitIn(path, "add", ".env.local.example", ".env.d.ts");
     writeFileSync(join(path, "node_modules", "dev", "index.js"), "x\n");
     const { refs, envLeft } = await saveAll();
     const [ref] = refs;
@@ -280,10 +299,13 @@ test("env files that nobody committed are in no save, staged or not; committed o
     assert.equal(envLeft, true);
     assert.deepEqual(gitIn(repo, "diff", "--name-only", "pocket/one", ref!).split("\n"), [
         ".env.committed",
+        ".env.d.ts",
         ".env.example",
+        ".env.local.example",
         ".environment.ts",
         ".envoy.yaml",
         "node_modules/dev/index.js",
+        "x.env",
     ]);
 
     for (const commit of gitIn(repo, "rev-list", ref!).split("\n")) {
@@ -610,6 +632,16 @@ test("a source folder that leads to another repository, or a repository in the p
     );
     assert.notEqual(gitIn(other, "branch", "--list", "pocket/one"), "");
 
+    // A record of an earlier version, with no proof of its repository: a clone can have the name too.
+    const { gitDir: _gitDir, repoId: _repoId, ...unproved } = linked;
+
+    await assert.rejects(
+        deleteReleasedBranch(unproved, gitIn(other, "rev-parse", "pocket/one")),
+        /cannot be sure.*git branch -D pocket\/one/,
+    );
+    await assert.rejects(settleReleasedBranch(unproved, []), /cannot be sure/);
+    assert.notEqual(gitIn(other, "branch", "--list", "pocket/one"), "");
+
     // The same place, but not the same repository.
     renameSync(repo, join(base, "moved"));
     renameSync(other, repo);
@@ -693,6 +725,33 @@ test("work beside the branch stays in its own ref, and is named", async (t) => {
     assert.deepEqual(await own.release(), []);
     assert.deepEqual(await own.settle(), GONE);
     assert.equal(gitIn(own.repo, "show", "feature:new.ts"), "n");
+});
+
+test("uncommitted work of a worker that renamed its branch gets that branch again, but never over one that is there", async (t) => {
+    const { repo, path, worktree, write, commit, release, settle, left } = released(t);
+
+    commit("new.ts", "n\n");
+    gitIn(path, "branch", "-m", "feat");
+    write("loose.ts", "loose\n");
+    const refs = await release();
+    const feat = gitIn(repo, "rev-parse", "feat");
+
+    assert.deepEqual(await settle(refs), KEPT);
+    const tip = gitIn(repo, "rev-parse", BRANCH);
+
+    assert.equal(tip, gitIn(repo, "rev-parse", refs[0]!));
+    assert.equal(gitIn(repo, "show", "pocket/one:loose.ts"), "loose");
+    assert.equal(gitIn(repo, "rev-parse", "feat"), feat);
+    await deleteReleasedBranch(worktree, tip);
+    assert.equal(left(), "");
+
+    // Another commit is on a branch of that name by now.
+    gitIn(repo, "update-ref", refs[0]!, tip);
+    gitIn(repo, "branch", "pocket/one", gitIn(repo, "commit-tree", "HEAD^{tree}", "-m", "other"));
+    const other = gitIn(repo, "rev-parse", BRANCH);
+
+    assert.deepEqual(await settle(refs), { work: "kept", beside: refs });
+    assert.equal(gitIn(repo, "rev-parse", BRANCH), other);
 });
 
 test("a removal that stopped after the folder went leaves no record in Git that holds the branch", async (t) => {

@@ -55,6 +55,8 @@ export type WorktreeReleaseHandoff = {
      * again at the next start, and the owner hears of it first.
      */
     rule?: 2;
+    /** Of an earlier version, and something held it: no notice named it yet. Its time starts once one does. */
+    unsaid?: true;
     /** Why the worktree is still there after its time, in words for a person. */
     kept?: string;
     /** Refs of uncommitted work that a try saved before it failed. */
