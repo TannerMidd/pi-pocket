@@ -603,6 +603,26 @@ button.widget-card {
     min-width: 0;
     display: flex;
     gap: 14px;
+    container: widget-names / inline-size;
+}
+
+/* In little room the short values go before a name is cut. */
+@container widget-names (max-width: 520px) {
+    .widget-names:has(> :nth-child(4)) .widget-short {
+        display: none;
+    }
+}
+
+@container widget-names (max-width: 380px) {
+    .widget-names:has(> :nth-child(3)) .widget-short {
+        display: none;
+    }
+}
+
+@container widget-names (max-width: 230px) {
+    .widget-names:has(> :nth-child(2)) .widget-short {
+        display: none;
+    }
 }
 
 .widget-tab {
@@ -1123,7 +1143,10 @@ button.widget-card {
 /* Its name, and the way back: only under the mouse. */
 .widget-back {
     position: absolute;
-    inset: 0 0 auto;
+    top: 0;
+    left: 0;
+    /* The corner at the top right is the widget's: the kit puts its own button there (`.corner`). */
+    max-width: calc(100% - 56px);
     z-index: 2;
     display: flex;
     align-items: center;
@@ -1131,6 +1154,7 @@ button.widget-card {
     padding: 0 4px 0 10px;
     color: var(--muted);
     background: var(--panel);
+    border-radius: 0 0 var(--r-control);
     font-size: 12px;
     opacity: 0;
     pointer-events: none;

@@ -81,7 +81,9 @@ The kit also has visual parts that move: `<pi-ring>`, `<pi-number>` (digits that
 
 An open widget on **Latest** changes in its place. The new page loads behind the old one and shows when it has drawn. Text that nobody saved, the scroll position, the chosen tab, and the focus go along. A page with a password or a chosen file in it stays until these are gone. So does one that called `pi.hold(true)`, until `pi.hold(false)`.
 
-What a person typed and nobody saved is never written by itself. After a sleep, a move, a new version, or a reload, it goes back into its field if the shared data is still what it was. If somebody changed that data, the new data shows, and one line has the text: **Put back** or **Copy**.
+What a person typed and nobody saved is never written by itself. After a sleep, a move, a new version, a reload, or a close by mistake, it goes back into its field if the shared data is still what it was. If somebody changed that data, the new data shows. In both cases one line has the text. **Put back** tells the widget, which can then save it. Typing on in the field does so too. If the field is gone, the button is **Copy**.
+
+The page gets no `input` or `change` event for a text that was put back. Until the person decides, a `pi.state.change` with that text in it ends normally but stores nothing, unless it comes at once from their click or key.
 
 ### Data, people, and messages
 

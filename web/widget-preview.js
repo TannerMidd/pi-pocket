@@ -62,16 +62,19 @@ function useKit(source, at) {
     return wants ? style : null;
 }
 
-/** Whether a page that is still being written has a first element or word for its body. */
-const hasBegun = (page) =>
-    page
+/** Whether a page that is still being written has a first element or word for its body. It reads each part once. */
+export function hasBegun(page) {
+    const rest = page
         .replace(/<(style|script|title)\b[^]*?(?:<\/\1\s*>|$)/gi, "")
         .replace(
-            /<!--[^]*?(?:-->|$)|<!doctype[^>]*>|<\/?(?:html|head|meta|link|body)\b[^>]*>/gi,
+            /<!--[^]*?(?:-->|$)|<!doctype[^<>]*>|<\/?(?:html|head|meta|link|body)\b[^<>]*>/gi,
             "",
-        )
-        .replace(/<[^>]*$/, "")
-        .trim() !== "";
+        );
+    // A tag that is not all there yet.
+    const open = rest.indexOf("<", rest.lastIndexOf(">") + 1);
+
+    return (open === -1 ? rest : rest.slice(0, open)).trim() !== "";
+}
 
 /** A link element could still open a connection to somewhere (`preconnect`), whatever the policy says. */
 export const withoutLinks = (page) => page.replace(/<link\b(?:"[^"]*"|'[^']*'|[^'">])*>?/gi, "");

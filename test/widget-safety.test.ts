@@ -153,6 +153,33 @@ test("a page that Pi still writes opens no connection", real, async () => {
     );
 });
 
+test("no text that a page can write stops the app", real, async () => {
+    // Each of these makes a regular expression that goes back for another try take from seconds to hours.
+    const slow = await run(String.raw`
+        const { withoutAddresses, stillOf } = await import("/widget-picture.js");
+        const { hasBegun, withoutLinks } = await import("/widget-preview.js");
+        const many = (text) => text.repeat(100000);
+        const still = (css) => stillOf("<p style='" + css.replaceAll("'", '"') + "'>x</p>");
+        const texts = {
+            spaces: "url(" + many(" ") + '"', urls: many("url(") + '"', open: many('url("a'), marks: many("url('"),
+            imports: many("@import ") + '"', quotes: many('@import "'), scheme: many("aaaa") + " b", slashes: many("//"),
+            comments: many("/*"), escapes: many("\\6"), tags: many("<") + ">", html: many("<html "), types: many("<!doctype "),
+            links: many("<link ") + '"', style: "<style" + many("</style "), ends: many("<!--"),
+        };
+        const found = [];
+        for (const [name, text] of Object.entries(texts)) {
+            for (const [by, read] of Object.entries({ withoutAddresses, hasBegun, withoutLinks, still })) {
+                const from = performance.now();
+                read(text);
+                const took = Math.round(performance.now() - from);
+                if (took > 1500) found.push(name + " in " + by + ": " + took + " ms");
+            }
+        }
+        return found.join()`);
+
+    assert.equal(slow, "");
+});
+
 test(
     "the copies and drafts of a person end with their sign-in, also when the server ends it",
     real,
@@ -361,4 +388,80 @@ test("a link opens a widget in the place it names", real, async () => {
 
     await start(`/?widget=${id}&place=float&session=${session}`);
     await see(`document.querySelector('${box(id)}')?.dataset.place === "float"`);
+});
+
+/** Start the app as an earlier visit left this device, or this tab. */
+const startWith = async (where: "device" | "tab", key: string, kept: unknown) => {
+    await run(`const { personStorage } = await import("/person-storage.js");
+        const kept = ${JSON.stringify(JSON.stringify(kept))};
+        personStorage.set("widgets", null);
+        ${where === "device" ? "personStorage.set" : "sessionStorage.setItem"}("${key}", kept);
+        return 1`);
+    await start();
+};
+
+test("a widget whose window went with a reload stands in front in its dock", real, async () => {
+    const [id, other] = [await make("Detached"), await make("Folded")];
+
+    await startWith("device", "widgets", {
+        v: 1,
+        docks: { right: { active: other } },
+        widgets: [
+            { id: other, version: null, place: "right", back: "right", folded: true },
+            { id, version: null, place: "window", back: "right", folded: false },
+        ],
+    });
+    await see(`document.querySelector('${box(id)}')?.dataset.place === "right"`);
+    await see(`document.querySelector('${box(id)} .widget-frame[data-ready]')`);
+});
+
+test(
+    "the widgets that were a session's panel before the update are open after it, once",
+    real,
+    async () => {
+        const [first, last] = [await make("First"), await make("Last")];
+        const person = await run(`return String(store.state.me.id)`);
+        const panel = (id: string, version: number | null) => ({
+            panel: "widget",
+            widget: { id, version },
+            filesTab: "files",
+        });
+
+        await app.widgetLayouts.forget(owner(app).id);
+        await startWith("tab", "pocket.layouts", {
+            person,
+            pairs: [
+                [session + 1000, panel(first, 1)],
+                [session + 1001, { panel: "files", filesTab: "files" }],
+                [session + 1002, panel("broken", null)],
+                [session, panel(last, null)],
+            ],
+        });
+        await see(`document.querySelector('${box(last)}')?.dataset.place === "right"`);
+        await see(`document.querySelector('.widget-pill[data-id="${first}"]')`);
+        assert.equal(await run(`return String(layer.widgetOf("${first}").version)`), "1");
+        await run(`layer.closeWidget("${first}"); layer.closeWidget("${last}"); return 1`);
+        await start();
+        await new Promise((resolve) => setTimeout(resolve, 500));
+        assert.equal(await run(`return String(layer.widgets().widgets.length)`), "0");
+    },
+);
+
+test("one click opens a pill, also when its dock has no room", real, async () => {
+    const id = await make("Pill");
+    const pill = `document.querySelector('.widget-pill[data-id="${id}"]')`;
+
+    const press = async () => {
+        await see(pill);
+        await run(`${pill}.click(); return 1`);
+    };
+
+    await tab.setViewport({ ...VIEWPORTS.desktop, width: 1100, height: 620 });
+    await run(`layer.openWidget("${id}", null, { place: "left", folded: true }); return 1`);
+    await press();
+    await see(`document.querySelector('${box(id)}').dataset.place === "float"`);
+    await tab.setViewport(VIEWPORTS.desktop);
+    await run(`layer.placeWidget("${id}", "left"); layer.foldWidget("${id}", true); return 1`);
+    await press();
+    await see(`document.querySelector('${box(id)}').dataset.place === "left"`);
 });

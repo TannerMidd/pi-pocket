@@ -58,6 +58,25 @@ export function readLayout(kept) {
 }
 
 /**
+ * The widgets that sessions showed as their panel before widgets were outside them: `[{ id, version }]` of kept pairs,
+ * each once, the one shown last at the end.
+ */
+export function widgetsOf(pairs) {
+    const found = new Map();
+
+    for (const [, layout] of pairs) {
+        const { id, version = null } = (layout?.panel === "widget" && layout.widget) || {};
+
+        if (validWidget(id, version)) {
+            found.delete(id);
+            found.set(id, version);
+        }
+    }
+
+    return [...found].map(([id, version]) => ({ id, version }));
+}
+
+/**
  * The layout the store's state shows. One panel at a time; were more than one asked for, the one `App` draws, in its
  * order: Browser, Files, an extension's, People.
  */

@@ -2,6 +2,7 @@
 // session on the screen. Only this module opens, moves, and closes one; `widget-layer.js` draws them.
 import { replaceAddress } from "./back.js";
 import { parseWidgetVersion, validWidget } from "./panel-layout.js";
+import { panelWidgets } from "./panel-state.js";
 import { personStorage } from "./person-storage.js";
 import { navigate, notify, store } from "./store.js";
 import { DOCKS, NO_WIDGETS, readWidgets } from "./widget-places.js";
@@ -49,12 +50,36 @@ export function widgets() {
         store.state.widgets = read(raw);
 
         if (raw === null) {
-            void restore(person);
+            const panels = panelWidgets();
+
+            if (panels.length > 0) {
+                // Not while something draws: this is asked for in the middle of it.
+                store.state.widgets = fromPanels(panels);
+                queueMicrotask(() => loadedFor === person && save(store.state.widgets));
+            } else {
+                void restore(person);
+            }
         }
     }
 
     return store.state.widgets;
 }
+
+/**
+ * The first start after the update: the widgets that the sessions showed as a panel, before widgets were outside them.
+ * The one that showed last stands at the right, and the others are pills, so that the app does not fill up.
+ */
+const fromPanels = (panels) => ({
+    ...NO_WIDGETS,
+    widgets: panels.map(({ id, version }, at) => ({
+        id,
+        version,
+        place: "right",
+        back: "right",
+        folded: at < panels.length - 1,
+    })),
+    docks: { right: { active: panels.at(-1).id } },
+});
 
 /** This device keeps nothing: take what the server has, unless the person opened something first. */
 async function restore(person) {
@@ -110,9 +135,16 @@ function save(layout) {
 
 export const widgetOf = (id, layout = widgets()) => layout.widgets.find((each) => each.id === id);
 
+/** The detached windows open now, by widget (`widget-layer.js` opens and closes them). */
+export const windows = new Map();
+
+/** A widget's place now: the dock it came from when its window went with a reload, as only a click opens one. */
+export const placeNow = (each) =>
+    each.place === "window" && !windows.has(each.id) ? each.back : each.place;
+
 /** The widget in front in `dock`: the one kept, else the last one there that is not folded. */
 export function activeIn(dock, layout = widgets()) {
-    const here = layout.widgets.filter((each) => each.place === dock && !each.folded);
+    const here = layout.widgets.filter((each) => placeNow(each) === dock && !each.folded);
     const kept = layout.docks[dock]?.active;
 
     return here.some((each) => each.id === kept) ? kept : (here.at(-1)?.id ?? null);

@@ -44,6 +44,7 @@ import {
     keepWidgetMemory,
     liftVeil,
     PHONE,
+    placeNow,
     placeWidget,
     raiseWidget,
     sizeDock,
@@ -51,6 +52,7 @@ import {
     widgetMemory,
     widgetOf,
     widgets,
+    windows,
 } from "./widget-target.js";
 import { changing } from "./widget-work.js";
 
@@ -80,8 +82,6 @@ const PICTURES = {
     window: ["M10 6H4v13h13v-6", "M13 4h7v7h-7z"],
 };
 
-/** The detached windows open now, by widget. */
-const windows = new Map();
 /** The pages that run now, by widget: what `mountWidget` gave. */
 const pages = new Map();
 /** What the last page of a widget had that nothing saved, for its next one: after a move to a window, or a sleep. */
@@ -93,6 +93,8 @@ function draftsOnDevice(id) {
 
     return kept ? carryOf(kept) : undefined;
 }
+
+const NOTHING_TYPED = { drafts: [], aside: [] };
 
 /** The widgets whose page is closed because too many run. */
 const asleep = new Set();
@@ -250,23 +252,18 @@ function shownNow(layout) {
 
     // The room of a widget that someone drags away goes back to the app at once.
     const wanted = new Set(
-        layout.widgets
-            .filter((each) => !each.folded && each.id !== dragging?.id)
-            .map((each) =>
-                each.place === "window" && !windows.has(each.id) ? each.back : each.place,
-            ),
+        layout.widgets.filter((each) => !each.folded && each.id !== dragging?.id).map(placeNow),
     );
     const docks = docksThatFit(layout, wanted, rooms());
 
     return {
         docks,
         place(each) {
-            if (each.place === "window" && windows.has(each.id)) {
-                return "window";
-            }
+            const place = placeNow(each);
 
-            // Its window went with a reload: a browser opens one only for a click.
-            const place = each.place === "window" ? each.back : each.place;
+            if (place === "window") {
+                return place;
+            }
 
             return each.folded || (DOCKS.includes(place) && !docks.has(place)) ? "pill" : place;
         },
@@ -399,7 +396,10 @@ function ConfirmSend({ message, online }) {
     </section>`;
 }
 
-/** Someone changed the data while the person typed: the new data shows, and this line has their text. */
+/**
+ * What the person typed and nothing saved, after newer data took its field, or after its page started again: then it is
+ * in the field, but the page does not know it. Only this click tells the page.
+ */
 function Aside({ texts, widget }) {
     const here = texts.some((each) => each.here);
     const words = texts.map((each) => each.words.trim()).join("\n\n");
@@ -496,8 +496,17 @@ function Page({ id, version, live, view, front, attempt }) {
             alert: (text) => ring(id, text),
             memory: (json) => keepWidgetMemory(id, json),
             drafts(value) {
+                if (!widgetOf(id)) {
+                    return;
+                }
+
                 keepDrafts(store.state.me?.id, id, value);
                 setAside(value.aside);
+
+                // Newer than what the window's page left a moment ago (`Detached`).
+                if (carries.has(id)) {
+                    carries.set(id, { ...carries.get(id), ...value });
+                }
             },
             key: (name) => (name === "Escape" ? focusBar(id) : nextWidget(id)),
         });
@@ -1256,8 +1265,11 @@ function Box({ entry, place, rect, tabs, depth, swap }) {
                     detail: next.detail,
                 });
 
+                // Deleted, or not theirs to see any more: what they typed in it goes too. A widget that the person
+                // closes keeps that, for the next time it opens in this tab.
                 if (next.gone) {
                     closeWidget(id);
+                    keepDrafts(store.state.me?.id, id, NOTHING_TYPED);
                 }
             });
         }
@@ -1478,6 +1490,15 @@ function startSwipe(event, id, tabs) {
     });
 }
 
+/** Whether a widget would still be a pill when it unfolds, as its dock has no room. */
+function staysPill(entry) {
+    const layout = widgets();
+    const next = { ...entry, folded: false };
+    const others = layout.widgets.map((each) => (each.id === entry.id ? next : each));
+
+    return shownNow({ ...layout, widgets: others }).place(next) === "pill";
+}
+
 function Pill({ entry }) {
     const { id } = entry;
     const short = saidOf(id).short;
@@ -1487,11 +1508,11 @@ function Pill({ entry }) {
             dragged = false;
         } else if (PHONE.matches) {
             openSheetOf(id);
-        } else if (entry.folded) {
-            changeWidget(id, { folded: false });
+        } else if (staysPill(entry)) {
+            // Its dock has no room: it opens over the app.
+            changeWidget(id, { place: "float", folded: false });
         } else {
-            // Its dock has no room: it opens over the app and keeps its dock for later.
-            changeWidget(id, { place: "float" });
+            changeWidget(id, { folded: false });
         }
     };
 

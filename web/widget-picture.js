@@ -18,38 +18,92 @@ const cameras = new Map();
 const keyOf = (id) => `${store.state.me?.id}:${id}`;
 const onDevice = () => store.state.server?.deviceCache === true && keepsCopies();
 
+/** What can hold an address in CSS. */
+const ADDRESSES = /@import|(?:-webkit-)?image-set\(|\b(?:url|src|image)\(|\/\//gi;
+
+/** Where the quoted text that starts at `at` ends, after its quote; the end of `css` when nothing closes it. */
+function endOfText(css, at) {
+    for (let end = at + 1; end < css.length; end++) {
+        if (css[end] === "\\") {
+            end++;
+        } else if (css[end] === css[at]) {
+            return end + 1;
+        }
+    }
+
+    return css.length;
+}
+
 /**
  * CSS without any address: only pictures that are in the text itself (`data:image/`) and marks of the same page
  * (`url(#…)`) stay. A name can hide behind escapes, so those of letters are read first. The frame that draws the copy
- * loads nothing either; this keeps the addresses off the device too.
+ * loads nothing either; this keeps the addresses off the device too. The page wrote the text, so this reads it once from
+ * start to end: a regular expression that goes back for another try can take minutes for a text made for that.
  */
-export function withoutAddresses(css) {
+export function withoutAddresses(written) {
+    const css = written
+        .replace(/\/\*[^]*?(?:\*\/|$)/g, "")
+        .replace(/\\([0-9a-f]{1,6})\s?/gi, (all, code) => {
+            const letter = String.fromCodePoint(Math.min(parseInt(code, 16), 0x10ffff));
+
+            return /[a-z-]/i.test(letter) ? letter : all;
+        })
+        .replace(/\\([g-z])/gi, "$1");
     const kept = [];
+    let from = 0;
+    let found;
 
-    return (
-        css
-            .replace(/\0/g, "")
-            .replace(/\/\*[^]*?(?:\*\/|$)/g, "")
-            .replace(/\\([0-9a-f]{1,6})\s?/gi, (all, code) => {
-                const letter = String.fromCodePoint(Math.min(parseInt(code, 16), 0x10ffff));
+    ADDRESSES.lastIndex = 0;
 
-                return /[a-z-]/i.test(letter) ? letter : all;
-            })
-            .replace(/\\([g-z])/gi, "$1")
-            .replace(/@import\b(?:"[^"]*"|'[^']*'|[^;"'])*(?:;|$)/gi, "")
-            .replace(
-                /\burl\(\s*("(?:[^"\\]|\\[^])*"|'(?:[^'\\]|\\[^])*'|[^)"']*)\s*(?:\)|$)/gi,
-                (all, address) =>
-                    /^["']?\s*(?:data:image\/|#)/i.test(address)
-                        ? `\0${kept.push(all) - 1}\0`
-                        : "none",
-            )
-            // What is written so oddly that the lines above did not read it.
-            .replace(/@import/gi, "")
-            .replace(/(?:-webkit-)?image-set\(|\b(?:url|src|image)\(/gi, "none(")
-            .replace(/(?:[a-z][a-z0-9+.-]*:)?\/\/[^\s"')]*/gi, "")
-            .replace(/\0(\d+)\0/g, (_, at) => kept[at])
-    );
+    while ((found = ADDRESSES.exec(css)) !== null) {
+        const word = found[0].toLowerCase();
+        let at = found.index + word.length;
+
+        kept.push(css.slice(from, found.index));
+
+        if (word === "@import") {
+            while (at < css.length && css[at] !== ";") {
+                at = css[at] === '"' || css[at] === "'" ? endOfText(css, at) : at + 1;
+            }
+
+            at++;
+        } else if (word === "//") {
+            while (at < css.length && !/[\s"')]/.test(css[at])) {
+                at++;
+            }
+        } else if (word === "url(") {
+            while (/\s/.test(css[at] ?? "")) {
+                at++;
+            }
+
+            const start = at;
+
+            if (css[at] === '"' || css[at] === "'") {
+                at = endOfText(css, at);
+            }
+
+            const close = css.indexOf(")", at);
+            const address = css.slice(start, close === -1 ? css.length : close);
+
+            at = close === -1 ? css.length : close + 1;
+            // A line break ends a quoted text for the browser: what comes after it would be CSS again.
+            kept.push(
+                close !== -1 &&
+                    /^["']?(?:data:image\/|#)/i.test(address) &&
+                    !/[\n\r\f]/.test(address)
+                    ? `url(${address})`
+                    : "none",
+            );
+        } else {
+            kept.push("none(");
+        }
+
+        from = ADDRESSES.lastIndex = Math.min(at, css.length);
+    }
+
+    kept.push(css.slice(from));
+
+    return kept.join("");
 }
 
 /** Make a page's copy safe and small: the page wrote it, so nothing of it is trusted. "" when it shows nothing. */
