@@ -1,4 +1,4 @@
-// Pi Pocket's docs, read where they are in the repository, with no copies: docs/**/*.md (not docs/design/),
+// Pi Pocket's docs, read where they are in the repository, with no copies: docs/**/*.md (not UNPUBLISHED),
 // SECURITY.md, and CONTRIBUTING.md. Pi reads the same files, and GitHub shows them, so they stay plain Markdown
 // without front matter.
 //
@@ -43,10 +43,10 @@ export const VERSION = JSON.parse(readFileSync(join(REPO, "package.json"), "utf8
 const ROOT_PAGES = ["SECURITY.md", "CONTRIBUTING.md"];
 
 /**
- * Folders of docs/ that the site does not publish: Design mode's notes, and the example design system (a project's
- * `.pi/design/` folder, with its generated files), which goes with them.
+ * Folders of docs/ that the site does not publish: Design mode's notes, plans of work, and the example design system (a
+ * project's `.pi/design/` folder, with its generated files), which goes with the notes.
  */
-const UNPUBLISHED = ["docs/design/", "docs/examples/design-system/"];
+const UNPUBLISHED = ["docs/design/", "docs/plans/", "docs/examples/design-system/"];
 
 /** Whether a repository path is a page of the site (it may not exist yet). */
 export function isPagePath(repoPath) {
