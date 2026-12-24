@@ -7,6 +7,7 @@
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, readdirSync, readFileSync } from "node:fs";
+import { uptime } from "node:os";
 import { win32 } from "node:path";
 import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
@@ -452,6 +453,7 @@ export function run(file: string, args: string[], limitMs = 10_000): Promise<str
     return new Promise((resolve, reject) => {
         const child = spawn(file, args, {
             stdio: ["ignore", "pipe", "ignore"],
+            windowsHide: true,
             env: { ...process.env, LC_ALL: "C", TZ: "UTC0" },
         });
         const chunks: Buffer[] = [];
@@ -477,6 +479,37 @@ export function run(file: string, args: string[], limitMs = 10_000): Promise<str
             }
         });
     });
+}
+
+/** When a process started, in ms since 1970, to the second; undefined when there is none with this pid. */
+export async function startedAt(pid: number): Promise<number | undefined> {
+    if (process.platform === "linux") {
+        const table = new LinuxTable();
+        const found = table.stat(pid);
+
+        return found === undefined
+            ? undefined
+            : Date.now() - uptime() * 1000 + (found.start / table.ticks) * 1000;
+    }
+
+    if (process.platform === "win32") {
+        const text = await run(
+            "powershell.exe",
+            [
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                `([DateTimeOffset](Get-Process -Id ${pid} -ErrorAction Stop).StartTime).ToUnixTimeMilliseconds()`,
+            ],
+            30_000,
+        );
+
+        return /^\d+\s*$/.test(text) ? Number(text) : undefined;
+    }
+
+    const start = parseLstart((await run("/bin/ps", ["-o", "lstart=", "-p", String(pid)])).trim());
+
+    return start === undefined ? undefined : start * 1000;
 }
 
 function byProcess(text: string): Map<string, string> {

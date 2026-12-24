@@ -205,6 +205,8 @@ interface PocketConfig {
      * release handoff can never be replayed after a rapid off/on toggle or restart.
      */
     worktreeCleanupOnCompleteGen?: number;
+    /** Whether each agent at work has a process of its own (`agent-process.ts`). Absent (default): true. */
+    agentProcesses?: boolean;
 }
 
 export type Onboarding = "pending" | "done";
@@ -529,6 +531,10 @@ export class ConfigStore {
         }
 
         this.save();
+    }
+
+    get agentProcesses(): boolean {
+        return this.#config.agentProcesses !== false && process.env.PI_POCKET_AGENT_PROCESS !== "off";
     }
 
     get worktreeCleanupOnComplete(): boolean {

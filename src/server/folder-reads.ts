@@ -10,6 +10,7 @@ import {
     readdirSync,
     readFileSync,
     realpathSync,
+    rmSync,
     statSync,
 } from "node:fs";
 import { join } from "node:path";
@@ -340,6 +341,7 @@ export const reads = {
             );
         }
     },
+    removeFile: async (path: string): Promise<void> => rmSync(path, { force: true }),
     /** A folder's entries, for the folder picker. */
     entries: async (path: string) =>
         readdirSync(path, { withFileTypes: true }).map((entry: Dirent) => ({

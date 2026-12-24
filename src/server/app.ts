@@ -103,6 +103,7 @@ import {
     WorkspaceNamesDoc,
     type WorktreeReleaseRecord,
 } from "./docs.ts";
+import { AgentProcesses, inAgentProcess } from "./agent-process.ts";
 import { agentEnvChanges } from "./agent-env.ts";
 import { describe, HttpError } from "./errors.ts";
 import { FolderWaits } from "./folder-waits.ts";
@@ -646,6 +647,8 @@ export class PocketApp {
     readonly #clients = new Set<Client>();
     readonly #rooms = new Map<ConversationId, Promise<Room>>();
     readonly #envs = new Map<string, ExecutionEnv>();
+    /** The process of each agent at work (`agent-process.ts`). */
+    readonly agentProcesses: AgentProcesses;
     readonly #workspaceProviders = new Map<
         string,
         { token: symbol; provider: WorkspaceProvider }[]
@@ -792,6 +795,7 @@ export class PocketApp {
         this.config = new ConfigStore(options.dataDir);
         this.managedStorage = new ManagedStorage(options.dataDir);
         this.canonicalDataDir = this.managedStorage.canonicalDataDir;
+        this.agentProcesses = new AgentProcesses(this.canonicalDataDir, (line) => this.#log(line));
         this.#lockFile = join(options.dataDir, "harness.lock");
         this.#log = options.log ?? ((line) => console.log(line));
         this.cacheKeeper = new CacheKeeper({
@@ -1461,6 +1465,7 @@ export class PocketApp {
         await this.pip.tuneAll((line) => this.#log(line));
         // A restart must not resume work for a person who no longer has steering access.
         await this.#cancelRevoked(conversations);
+        void this.agentProcesses.sweep();
         await this.#recoverWorktrees();
         this.harness.resume();
         this.#resumed = true;
@@ -2421,7 +2426,7 @@ export class PocketApp {
 
         return withQuietLimit(
             wrapEnv(
-                this.#env(cwd),
+                this.#env(id, cwd),
                 Number(id),
                 cwd,
                 this.isIsolatedWorkspace(cwd) ? undefined : this.commandEnvs,
@@ -2431,7 +2436,7 @@ export class PocketApp {
         );
     }
 
-    #env(cwd: string): ExecutionEnv {
+    #env(id: ConversationId, cwd: string): ExecutionEnv {
         const scheme = this.workspaceScheme(cwd);
 
         if (scheme !== undefined) {
@@ -2442,6 +2447,10 @@ export class PocketApp {
             }
 
             return provider.env(cwd);
+        }
+
+        if (this.config.agentProcesses) {
+            return this.agentProcesses.env(Number(id), cwd);
         }
 
         let env = this.#envs.get(cwd);
@@ -5542,6 +5551,8 @@ export class PocketApp {
                 this.#unsubscribeRunEnds?.();
                 storageClosed = true;
 
+                await this.agentProcesses.close();
+
                 for (const env of this.#envs.values()) {
                     await env.cleanup(context);
                 }
@@ -5615,10 +5626,10 @@ async function codingTools(log: (line: string) => void) {
         // Where Pi Durable loads it from, so a missing package shows now and not on the first image.
         createRequire(node).resolve("@silvia-odwyer/photon/photon_rs_bg.wasm");
 
-        return createCodingTools({ images: await createNodePhotonImages() });
+        return inAgentProcess(createCodingTools({ images: await createNodePhotonImages() }));
     } catch (error) {
         log(`read cannot shrink images, Photon is missing: ${describe(error)}`);
 
-        return CodingTools;
+        return inAgentProcess(CodingTools);
     }
 }

@@ -116,6 +116,7 @@ const WRITES: ReadonlySet<ReadName> = new Set<ReadName>([
     "makeManagedRoot",
     "dropManagedRoot",
     "copyToWorktree",
+    "removeFile",
 ]);
 
 /**
