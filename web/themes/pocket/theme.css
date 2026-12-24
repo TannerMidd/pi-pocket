@@ -1281,6 +1281,39 @@ a.list-item {
     }
 }
 
+/* In Pocket's own colors your message box is the native app's, as it draws on screen (its raised card, hairline, and code
+ * chip), here and in PiP. Every other palette keeps the accent's wash above. */
+:root[data-colors="pocket-neutral"] {
+    --said: #212329;
+    --said-line: #34363c;
+    --said-code: #32343a;
+}
+
+:root[data-colors="pocket-neutral-light"] {
+    --said: #f3f6fb;
+    --said-line: #d9dce1;
+    --said-code: #dfe3e8;
+}
+
+:root[data-colors^="pocket-neutral"] {
+    .user-row > .prompt,
+    .user-row > .prompt.tappable:hover,
+    .pip-you {
+        border: 1px solid var(--said-line);
+        background: var(--said);
+        /* A message just sent arrives with this hairline, not the accent's. */
+        --accent-line: var(--said-line);
+    }
+
+    .pip-you.pending {
+        border-style: dashed;
+    }
+
+    .prompt-body .user-text > code {
+        background: var(--said-code);
+    }
+}
+
 .prompt-body {
     padding-left: 0;
     font-size: 1.04em;
