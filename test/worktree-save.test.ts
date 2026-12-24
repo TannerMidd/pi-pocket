@@ -632,6 +632,16 @@ test("a source folder that leads to another repository, or a repository in the p
     );
     assert.notEqual(gitIn(other, "branch", "--list", "pocket/one"), "");
 
+    // A record of an earlier version, with no proof of its repository: a clone can have the name too.
+    const { gitDir: _gitDir, repoId: _repoId, ...unproved } = linked;
+
+    await assert.rejects(
+        deleteReleasedBranch(unproved, gitIn(other, "rev-parse", "pocket/one")),
+        /cannot be sure.*git branch -D pocket\/one/,
+    );
+    await assert.rejects(settleReleasedBranch(unproved, []), /cannot be sure/);
+    assert.notEqual(gitIn(other, "branch", "--list", "pocket/one"), "");
+
     // The same place, but not the same repository.
     renameSync(repo, join(base, "moved"));
     renameSync(other, repo);

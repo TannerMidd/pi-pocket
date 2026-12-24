@@ -1728,6 +1728,14 @@ async function releasedRoot(released: ReleasedBranch): Promise<string> {
         throw new HttpError(409, `Pi Pocket did not make the branch ${branch}.`);
     }
 
+    if (gitDir === undefined || released.repoId === undefined) {
+        throw new HttpError(
+            409,
+            `Pi Pocket cannot be sure that it made this branch in this repository, so it does not delete it. To delete it yourself: git branch -D ${branch}`,
+        );
+    }
+
+    await requireRepository(released);
     const live = await liveSource({ path: "", branch, source, gitDir });
     const root = live === undefined ? undefined : await repositoryOf(live);
 
@@ -1880,12 +1888,9 @@ export async function deleteReleasedBranch(
 ): Promise<void> {
     const { branch } = released;
     const root = await releasedRoot(released);
+    const { gitDir } = await requireRepository(released);
 
-    if (released.gitDir !== undefined) {
-        await requireRepository(released);
-    }
-
-    await withRepoLock((await gitCommonDirOf(root)) ?? real(root), async () => {
+    await withRepoLock(gitDir, async () => {
         await forgetRemovedFolder(root, branch);
 
         const own = `refs/heads/${branch}`;
@@ -1907,6 +1912,7 @@ export async function deleteReleasedBranch(
         ];
 
         if (changes.length > 0) {
+            await requireRepository(released);
             await updateRefs(root, changes);
             await forgetBranch(root, branch);
         }

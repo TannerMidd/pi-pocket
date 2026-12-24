@@ -104,7 +104,7 @@ Since 0.37.0, `accept` and `archive` by the lead start the same timer (Menu → 
 - The complete worktree folder goes, and Git's own record of it. Files that Git ignores and `.env` files are deleted with the folder, and there is no copy of them.
 - The branch goes only when a local branch that Pi Pocket did not make has all of its commits (you merged it, or it has none of its own), and nothing was saved for it. Each hour Pi Pocket looks again.
 - **In all other cases the branch stays**, with uncommitted work on it: also after a squash merge, when only a remote has the commits, or when only another `pocket/` branch has them. **Clean up archived sessions** → **Worktree inventory** shows it with **Delete**, and the lead gets a note.
-- The branch also stays, and the list says why, when the source folder leads to another repository now.
+- The branch also stays, and the list says why, when the source folder leads to another repository now. **Delete** needs the same proof of the repository: without it, it deletes nothing and says why.
 - The output of the background jobs that the worker ran goes too. Its uploads stay, as part of the session.
 - A remote branch is never deleted, and neither is a branch that Pi Pocket did not make or one that is checked out.
 - When **Clean up finished workers' worktrees** is off, nothing is deleted, also not what waited already.
