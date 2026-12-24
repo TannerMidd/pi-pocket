@@ -977,6 +977,41 @@ test("a docked menu does not become a closing modal when Files replaces it", rea
     await page.evaluate(`(await import("/files-panel.js")).setFilesOpen(false)`);
 });
 
+test(
+    "a quick click on another session row wins, and a double tap opens one session",
+    real,
+    async () => {
+        const second = await newSession(app);
+        const side = (id: ConversationId) => `aside.sidebar .session-row[data-id="${id}"] .session`;
+
+        await fresh();
+        await page.setViewport(VIEWPORTS.desktop);
+        assert.ok(await page.waitFor({ selector: side(second) }));
+
+        // Well inside the 280 ms in which a tap that lands on something that just moved is let go.
+        await page.click({ selector: side(first) });
+        await page.click({ selector: side(second) });
+        await reach({ path: `/s/${second}` }, "the row clicked last");
+
+        // A double tap stays one: its second press is held, beside the list and where the session slid in.
+        for (const [viewport, selector] of [
+            [VIEWPORTS.desktop, side(first)],
+            [VIEWPORTS.mobile, row(first)],
+        ] as const) {
+            await fresh();
+            await page.setViewport(viewport);
+            assert.ok(await page.waitFor({ selector }));
+            await page.evaluate(`
+            window.__held = [];
+            addEventListener("click", (event) => __held.push(event.defaultPrevented), true);
+        `);
+            await page.click({ selector }, { count: 2 });
+            await reach({ path: `/s/${first}`, sheet: null, files: false }, "the tapped session");
+            assert.deepEqual(await inPage(`return JSON.stringify(window.__held)`), [false, true]);
+        }
+    },
+);
+
 test("a swipe reversed at lift leaves Files open", real, async () => {
     await fresh();
     await tap(row(first));

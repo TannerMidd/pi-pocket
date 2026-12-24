@@ -2024,13 +2024,13 @@ export class SessionCommands {
     }
 
     /**
-     * The model a new session starts with, always one a person chose: `prefer` (with its thinking level) when it is
-     * signed in here, or else the owner's default, even when it is not signed in now: the session then shows that, and
+     * The model a new session starts with. First `prefer` (with its thinking level) when it is signed in here, or
+     * else the owner's default, even when it is not signed in now: the session then shows that, and
      * its first message fails in sight, where another model would spend on what nobody chose for it. Without an owner's
      * default, ordinary sessions consult trusted project defaults in their final cwd, then the last picked model (at
      * its level in Pi's `modelThinkingLevels`, when it has one), then Pi's global default. A no-cwd caller (imports and
-     * PiP itself) keeps the legacy default selection. Never the first model there is: with none chosen, the session
-     * starts without a model, and someone picks one.
+     * PiP itself) keeps the legacy default selection. With no owner's default and none of those, the only model
+     * signed in is used. Never the first of several: the session then starts without a model, and someone picks one.
      */
     defaultModel(
         prefer?: {
@@ -2073,7 +2073,8 @@ export class SessionCommands {
                       cwd === undefined ? settings.getDefaultModel() : global?.defaultModel,
                   )
                 : undefined;
-        const model = preferred ?? owners ?? project?.model ?? lastPicked ?? pis;
+        const only = chosen === undefined && available.length === 1 ? available[0] : undefined;
+        const model = preferred ?? owners ?? project?.model ?? lastPicked ?? pis ?? only;
 
         if (model === undefined) {
             return {};
