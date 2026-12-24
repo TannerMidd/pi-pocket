@@ -18,7 +18,6 @@ import {
 import { access, readdir } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
 import { git, type GitOptions } from "./git.ts";
-import { isEnvFile } from "./secrets.ts";
 
 /** A large file is saved as any other, so it takes its size again in the repository; a save that takes longer fails. */
 const SAVE_TIMEOUT_MS = 10 * 60 * 1000;
@@ -40,9 +39,13 @@ export type SavedWork = {
 const isThere = (path: string) => lstatSync(path, { throwIfNoEntry: false }) !== undefined;
 const lines = (output: string) => output.split("\0").filter((line) => line !== "");
 
-/** Git gets none of these from here, unless a commit has them already. Templates (`.env.example`) are normal files. */
-const isEnv = (path: string) =>
-    isEnvFile(basename(path)) || basename(path).toLowerCase() === ".envrc";
+/**
+ * Git gets none of these from here, unless a commit has them already. An exact list, with the names that `isEnvFile` knows
+ * from use: any other name is a file to save.
+ */
+const ENV_NAME =
+    /^(?:\.env(?:rc|(?:\.(?:local|development|production|test|staging))?(?:\.local)?)|\.plane\.env|prod\.env)$/;
+const isEnv = (path: string) => ENV_NAME.test(basename(path));
 
 /** Go through each folder from `start` on, but follow no link. Throws for a folder that cannot be read. */
 async function walk(

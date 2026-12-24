@@ -253,7 +253,15 @@ test("a file written in a clone inside it after the save fails the last look", a
 
 test("env files that nobody committed are in no save, staged or not; committed ones and templates are normal files", async (t) => {
     const { repo, path, saveAll } = setup(t);
-    const names = ["node_modules/dev/.env", ".envrc", "sub/.env.new", "staged/.env", "prod.env"];
+    const names = [
+        "node_modules/dev/.env",
+        ".envrc",
+        "sub/.env.local",
+        ".env.production.local",
+        "staged/.env",
+        "prod.env",
+        ".plane.env",
+    ];
 
     writeFileSync(join(path, ".env.committed"), "OLD=1\n");
     gitIn(path, "add", "-f", ".env.committed");
@@ -271,8 +279,19 @@ test("env files that nobody committed are in no save, staged or not; committed o
     assert.deepEqual((await saveAll()).refs, [], "env files alone are no work to save");
     writeFileSync(join(path, ".env.committed"), "NEW=1\n");
     writeFileSync(join(path, ".env.example"), "KEY=\n");
-    writeFileSync(join(path, ".environment.ts"), "x\n");
-    writeFileSync(join(path, ".envoy.yaml"), "x\n");
+
+    // Names that only look like it are normal files, staged or not.
+    for (const name of [
+        ".env.d.ts",
+        ".env.local.example",
+        ".environment.ts",
+        ".envoy.yaml",
+        "x.env",
+    ]) {
+        writeFileSync(join(path, name), "x\n");
+    }
+
+    gitIn(path, "add", ".env.local.example", ".env.d.ts");
     writeFileSync(join(path, "node_modules", "dev", "index.js"), "x\n");
     const { refs, envLeft } = await saveAll();
     const [ref] = refs;
@@ -280,10 +299,13 @@ test("env files that nobody committed are in no save, staged or not; committed o
     assert.equal(envLeft, true);
     assert.deepEqual(gitIn(repo, "diff", "--name-only", "pocket/one", ref!).split("\n"), [
         ".env.committed",
+        ".env.d.ts",
         ".env.example",
+        ".env.local.example",
         ".environment.ts",
         ".envoy.yaml",
         "node_modules/dev/index.js",
+        "x.env",
     ]);
 
     for (const commit of gitIn(repo, "rev-list", ref!).split("\n")) {
