@@ -39,7 +39,15 @@ After 2 reviews, the lead changed the order and some answers:
 
 **The final proof:** 10 busy agents, 1 that hangs without an end, 1 killed, and 1 folder that does not answer. The server answers in less than 500 ms the complete time, Stop works in less than 1 s, all others finish, and no command runs 2 times. `node test/load/main.ts <data folder> proof` is this test.
 
-The first run (1 run, a database of 100 MB, contexts of about 2 MB, macOS with other work, load average 26 to 55): the slowest of 3,043 answers took 464 ms, 99% took less than 43 ms, Stop took 416 ms, all others finished, and none of the 35 commands ran 2 times. An earlier run at a load average of 85 had 1 answer after 1,093 ms.
+The result, on the owner's Mac (macOS, load average 3 to 4, a database of 1.3 GB, contexts of about 2 MB, 12 tool calls for each agent, 1 run):
+
+- The slowest of 881 answers took 303 ms, and 99% took less than 66 ms.
+- Stop of the agent that hung took 408 ms.
+- All 10 others finished. So did the agent whose process was killed: 1 call said that nobody knows if it finished.
+- The session in the folder that did not answer said so, and went on when the folder answered.
+- None of the 57 commands ran 2 times.
+
+2 other runs, with smaller loads, had slowest answers of 194 and 464 ms. 1 more, at a load average of 85, had 1 answer after 1,093 ms.
 
 ## The design
 

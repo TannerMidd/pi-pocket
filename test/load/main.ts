@@ -25,6 +25,8 @@ import { Blocks } from "./profile.ts";
 
 const dataDir = process.argv[2]!;
 const only = process.argv[3]?.split(",");
+/** Of what a call says whose process ended. */
+const LOST = "It is not known if it finished";
 const agents = Number(process.env.LOAD_AGENTS ?? 10);
 const turns = Number(process.env.LOAD_TURNS ?? 6);
 const { long, busy } = JSON.parse(readFileSync(join(dataDir, "load.json"), "utf8")) as {
@@ -251,10 +253,22 @@ await phase("proof", async () => {
     await app.commands.abort(hung as never, owner(app));
     await stuck;
     console.log(`Stop of the agent that hangs: ${Math.round(performance.now() - at)} ms`);
-    console.log(
-        `the one in a folder that does not answer: ${JSON.stringify(app.folderWaits.of(away as never))}`,
-    );
     await Promise.all([others, lost]);
+    // It says so after the time limit of a read.
+    await until(
+        () => app.folderWaits.of(away as never) !== undefined,
+        "the session that waits for its folder",
+        60_000,
+    );
+    console.log(
+        `the one in a folder that does not answer waits: ${JSON.stringify(app.folderWaits.of(away as never))}`,
+    );
+
+    const told = (await (await app.conversation(killed as never)).context(context)).messages.filter(
+        (each) => each.role === "toolResult" && JSON.stringify(each.content).includes(LOST),
+    );
+
+    console.log(`calls of the killed process that say so: ${told.length}`);
     rmSync(hangs);
     await waits;
 
