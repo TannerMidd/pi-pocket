@@ -117,6 +117,7 @@ export function mergeView(current, data) {
         held: data.held ?? base.held,
         // No goal is null, which the server sends too: only a missing field keeps the last value.
         goal: data.goal === undefined ? base.goal : data.goal,
+        folderWait: data.folderWait === undefined ? base.folderWait : data.folderWait,
         // The session's PR watch, or null: the same.
         watch: data.watch === undefined ? base.watch : data.watch,
         // Why subagents' reports wait (a spend limit), or null when none do: the subagents bar says it.

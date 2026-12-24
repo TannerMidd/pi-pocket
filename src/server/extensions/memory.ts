@@ -319,10 +319,11 @@ export default function createMemory(host: PocketHost, web?: ExtensionWeb) {
         name: MEMORY_EXTENSION,
         tools: [tool],
         sections: [
-            section("memory", async (input) => {
+            section("memory", async (input, context) => {
                 const { project, lessons } = await memory.inForce(
                     input.conversationId,
                     input.agent.cwd,
+                    context.abortSignal,
                 );
 
                 return render(project, lessons);

@@ -70,6 +70,8 @@ import type {
  * types (with `@since`) or here.
  */
 type Internal =
+    | "projectPrompt"
+    | "folderRead"
     | "pip"
     | "pipCompaction"
     | "gallery"

@@ -1125,8 +1125,7 @@ async function git(
             }
         };
 
-        const child = spawn("git", [...flags, ...args], {
-            cwd,
+        const child = spawn("git", ["-C", cwd, ...flags, ...args], {
             env: gitEnv(),
             stdio: ["ignore", "pipe", "ignore"],
         });

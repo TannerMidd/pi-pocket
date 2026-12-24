@@ -48,7 +48,8 @@ import { forModel, issuedModelImage } from "./model-images.ts";
 import { homePath } from "./paths.ts";
 import { isThinkingLevel, THINKING_LEVELS } from "./models.ts";
 import { piGlobalSettings, rememberedLevel } from "./project-model.ts";
-import { expandPromptTemplate, expandSkillCommand } from "./prompts.ts";
+import { folders } from "./folders.ts";
+import { expandPromptTemplate } from "./prompts.ts";
 import { clientKey, ownRequest, requestFor } from "./requests.ts";
 import { afterStops, type CanSteer, type Interrupt, interruptTask, resendTask } from "./resend.ts";
 import { Automations } from "./commands/automations.ts";
@@ -318,9 +319,14 @@ export class Commands {
         const typed = request.text.trim();
         // `/skill:name request` sends the skill with the request; `/name arguments`, Pi's prompt template of that name.
         const expanded = typed.startsWith("/skill:")
-            ? (expandSkillCommand(typed, app.skillCommands(id)) ?? typed)
+            ? ((await folders.read(
+                  app.cwdOf(id),
+                  "expandSkill",
+                  typed,
+                  await app.skillCommands(id),
+              )) ?? typed)
             : typed.startsWith("/")
-              ? (expandPromptTemplate(typed, app.promptTemplates(id)) ?? typed)
+              ? (expandPromptTemplate(typed, await app.promptTemplates(id)) ?? typed)
               : typed;
         // A value an extension hides (`host.hide`), pasted into the message, is never stored nor sent to the model.
         const text = app.hidden.replace(expanded, id);

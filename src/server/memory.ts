@@ -8,9 +8,7 @@
  * could otherwise write instructions into every later session.
  */
 import { randomUUID } from "node:crypto";
-import { existsSync, readFileSync, statSync } from "node:fs";
-import { realpath } from "node:fs/promises";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, resolve } from "node:path";
 import type { Context } from "@earendil-works/chord/context";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { ConversationId, Tx } from "@earendil-works/pi-durable";
@@ -19,6 +17,8 @@ import { addActivity } from "./collab.ts";
 import type { User } from "./config.ts";
 import { ChatDoc, type Lesson, MemoryDoc } from "./docs.ts";
 import { HttpError } from "./errors.ts";
+import { LEFT_OUT } from "./folder-waits.ts";
+import { folders } from "./folders.ts";
 import { INVISIBLE_CLASS } from "./fence.ts";
 import { git } from "./git.ts";
 import { workspaceScheme } from "./paths.ts";
@@ -128,69 +128,6 @@ const sessionName = (title: string | undefined) => `session “${named(title ?? 
 const ordered = (lessons: Lesson[]) =>
     lessons.sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id));
 
-/** Fast filesystem lookup for a folder's shared `.git` directory; returns undefined to fall back to `git rev-parse`. */
-function gitCommonDirSync(folder: string): string | undefined {
-    try {
-        let current = folder;
-
-        for (let depth = 0; depth < 32; depth++) {
-            const dotGit = join(current, ".git");
-
-            if (existsSync(dotGit)) {
-                const stats = statSync(dotGit);
-
-                if (stats.isDirectory()) {
-                    return dotGit;
-                }
-
-                if (stats.isFile()) {
-                    const match = /^gitdir:\s*(.+)$/m.exec(readFileSync(dotGit, "utf8"));
-
-                    if (match === null) {
-                        return undefined;
-                    }
-
-                    const gitDir = resolve(current, match[1]!.trim());
-                    const commondirPath = join(gitDir, "commondir");
-
-                    if (existsSync(commondirPath)) {
-                        const rel = readFileSync(commondirPath, "utf8").trim();
-
-                        if (rel !== "") {
-                            return resolve(gitDir, rel);
-                        }
-                    }
-
-                    return gitDir;
-                }
-
-                return undefined;
-            }
-
-            // A bare repository (or `.git` dir itself) inside another checkout must defer to `git rev-parse`.
-            if (
-                existsSync(join(current, "HEAD")) &&
-                existsSync(join(current, "objects")) &&
-                existsSync(join(current, "refs"))
-            ) {
-                return undefined;
-            }
-
-            const parent = dirname(current);
-
-            if (parent === current) {
-                return undefined;
-            }
-
-            current = parent;
-        }
-
-        return undefined;
-    } catch {
-        return undefined;
-    }
-}
-
 /** The project a folder belongs to: its repository's shared git folder, or the folder itself. */
 async function projectOf(cwd: string): Promise<Project> {
     // A workspace URI names a folder on another machine: it is its own project, with no git here.
@@ -198,9 +135,9 @@ async function projectOf(cwd: string): Promise<Project> {
         return { key: cwd, name: named(basename(cwd), cwd) };
     }
 
-    const folder = await realpath(cwd).catch(() => resolve(cwd));
+    const { folder, gitDir } = await folders.read(cwd, "projectFolder", cwd);
     const common =
-        gitCommonDirSync(folder) ??
+        gitDir ??
         (await git(folder, ["rev-parse", "--path-format=absolute", "--git-common-dir"])
             .catch(() => git(folder, ["rev-parse", "--git-common-dir"]))
             .then(
@@ -212,7 +149,7 @@ async function projectOf(cwd: string): Promise<Project> {
         return { key: folder, name: named(basename(folder), folder) };
     }
 
-    const key = await realpath(resolve(folder, common)).catch(() => resolve(folder, common));
+    const key = gitDir ?? (await folders.read(cwd, "realOr", resolve(folder, common)));
     // `repo/.git` is named for `repo`; a bare repository (`repo.git`) for itself.
     const name =
         basename(key) === ".git" ? basename(dirname(key)) : basename(key).replace(/\.git$/, "");
@@ -250,6 +187,8 @@ export class Memory {
         if (cached === undefined || now - cached.at > PROJECT_FOR_MS) {
             cached = { at: now, project: projectOf(folder) };
             this.#projects.set(folder, cached);
+            // A folder that did not answer is asked again the next time.
+            cached.project.catch(() => this.#projects.delete(folder));
         }
 
         return cached.project;
@@ -294,8 +233,16 @@ export class Memory {
     async inForce(
         conversationId: ConversationId,
         cwd: string | undefined,
+        signal?: AbortSignal,
     ): Promise<{ project: Project | undefined; lessons: Lesson[] }> {
-        const project = await this.project(conversationId, cwd);
+        const found = await this.#app.folderWaits.run(
+            conversationId,
+            cwd ?? this.#app.cwdOf(conversationId),
+            "projectFolder",
+            () => this.project(conversationId, cwd),
+            signal,
+        );
+        const project = found === LEFT_OUT ? undefined : found;
         const lessons = (await this.applying(project, conversationId)).filter(
             (lesson) => lesson.pending !== true,
         );

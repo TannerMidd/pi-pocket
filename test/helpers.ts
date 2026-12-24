@@ -130,7 +130,7 @@ export async function openApp(
     dataDir = join(root, "data"),
     now?: () => number,
     limits?: Partial<LimitTuning>,
-    { newProfile = false }: { newProfile?: boolean } = {},
+    { newProfile = false, defaultCwd = work }: { newProfile?: boolean; defaultCwd?: string } = {},
 ): Promise<App> {
     if (!newProfile) {
         await oldProfile(dataDir);
@@ -140,7 +140,7 @@ export async function openApp(
 
     return PocketApp.open({
         dataDir,
-        defaultCwd: work,
+        defaultCwd,
         supervised: false,
         log: () => {},
         configureModels: (models) => models.registerNativeProvider(model.provider),

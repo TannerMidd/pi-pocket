@@ -16,11 +16,11 @@ import { arr, bool, obj, opt, str, union, unknown } from "@earendil-works/pi-sch
 import { defineTool, type ToolRegistration } from "@earendil-works/pi-durable";
 import { INVISIBLE_CLASS, defang } from "../fence.ts";
 import { openNoFollowSync } from "../no-follow.ts";
-import { TOKEN_TYPES, boundedText } from "./tokens-base.ts";
-import { checkTokensBlock, scanProject, scanReport, scanRoot } from "./scan.ts";
+import { SYSTEM_EXISTS, TOKEN_TYPES, boundedText } from "./tokens-base.ts";
+import { checkTokensBlock, scanProject, scanReport } from "./scan.ts";
 import type { Draft } from "./scan-scales.ts";
 import type { DesignSystem, SystemChange } from "./system-types.ts";
-import { readDesignFile } from "./tokens-io.ts";
+import { folders } from "../folders.ts";
 import { localFolder, REMOTE_DESIGN } from "./files.ts";
 import {
     planResync,
@@ -29,14 +29,7 @@ import {
     scanPathLabel,
     type ResyncPlan,
 } from "./tokens-resync.ts";
-import {
-    defaultModeName,
-    loadDesignSystem,
-    loadDesignSystemWithRaw,
-    problemLine,
-    systemSummary,
-    writeDesignSystem,
-} from "./tokens.ts";
+import { defaultModeName, problemLine, systemSummary } from "./tokens.ts";
 import { literal, record } from "../tool-schema.ts";
 
 export { boundedText, utf8Cut } from "./tokens-base.ts";
@@ -281,8 +274,11 @@ function checkParameters(action: string, args: Record<string, unknown>): void {
  * the scan runs in between and the folder can change while it does: an edit made in that time is in the plan, so a write
  * keeps it instead of writing the scan's token over it.
  */
-export function resyncPlan(cwd: string, draft: Draft): { system: DesignSystem; plan: ResyncPlan } {
-    const loaded = loadDesignSystemWithRaw(cwd);
+export async function resyncPlan(
+    cwd: string,
+    draft: Draft,
+): Promise<{ system: DesignSystem; plan: ResyncPlan }> {
+    const loaded = await folders.read(cwd, "designSystemWithRaw", cwd);
 
     if (loaded === undefined || loaded.system.tokens.length === 0) {
         throw new Error(
@@ -406,8 +402,18 @@ export function designSystemTool(): ToolRegistration {
                 throw new Error(REMOTE_DESIGN);
             }
 
-            const change = (value: SystemChange, headline: string) =>
-                text(afterWrite(writeDesignSystem(cwd, value), headline));
+            const load = () => folders.read(cwd, "designSystem", cwd);
+            const write = (value: SystemChange, asNew = false) =>
+                folders.read(cwd, "writeDesignSystem", cwd, value, asNew);
+
+            const scanned = async () => {
+                const { root, fig } = await folders.read(cwd, "designScanRoot", cwd, args.path);
+
+                return scanProject(root, { fig });
+            };
+
+            const change = async (value: SystemChange, headline: string) =>
+                text(afterWrite(await write(value), headline));
             const toSet = (defaultMode: string): SystemChange["set"] =>
                 (args.changes ?? []).map((entry) => ({
                     mode: entry.mode ?? defaultMode,
@@ -419,10 +425,7 @@ export function designSystemTool(): ToolRegistration {
 
             switch (args.action) {
                 case "scan": {
-                    const draft = scanReport(
-                        await scanProject(scanRoot(cwd, args.path)),
-                        args.path,
-                    );
+                    const draft = scanReport(await scanned(), args.path);
 
                     return text(draft);
                 }
@@ -432,14 +435,8 @@ export function designSystemTool(): ToolRegistration {
                         throw new Error("write needs the new design system in content.");
                     }
 
-                    if (loadDesignSystem(cwd) !== undefined) {
-                        throw new Error(
-                            "This project has a design system folder (.pi/design/), which replaces .pi/design-system.md. Change it with set, component, guidelines, or init (replace: true).",
-                        );
-                    }
-
                     const hasTokens = checkTokensBlock(args.content);
-                    const size = writeDesignSystemText(cwd, args.content);
+                    const size = await folders.read(cwd, "writeDesignText", cwd, args.content);
 
                     return text(
                         `Wrote ${SYSTEM_FILE} (${size} bytes). The next design request reads it.${hasTokens ? "" : " It has no fenced JSON tokens block; add one so designs can read the tokens."} For a design system that compiles to CSS, Tailwind, and JSON, and that designs can link, use init instead.`,
@@ -447,12 +444,11 @@ export function designSystemTool(): ToolRegistration {
                 }
 
                 case "init": {
-                    const existing = readFolderTokens(cwd);
+                    const existing =
+                        (await folders.read(cwd, "designFile", cwd, "tokens.json")) !== undefined;
 
                     if (existing && args.replace !== true) {
-                        throw new Error(
-                            "A design system already exists in .pi/design/. Change it with set, component, or guidelines, or with resync when the code changed; or pass replace: true to start over (the old tokens are overwritten).",
-                        );
+                        throw new Error(SYSTEM_EXISTS);
                     }
 
                     let tokens = args.tokens;
@@ -463,7 +459,7 @@ export function designSystemTool(): ToolRegistration {
                             throw new Error("Give fromScan or tokens, not both.");
                         }
 
-                        const scan = await scanProject(scanRoot(cwd, args.path));
+                        const scan = await scanned();
 
                         if (Object.keys(scan.draft.tokens).every((key) => key.startsWith("$"))) {
                             throw new Error(
@@ -481,7 +477,7 @@ export function designSystemTool(): ToolRegistration {
                         );
                     }
 
-                    const system = writeDesignSystem(cwd, {
+                    const wanted: SystemChange = {
                         tokens,
                         modes,
                         ...(args.name === undefined ? {} : { name: args.name }),
@@ -492,13 +488,14 @@ export function designSystemTool(): ToolRegistration {
                             ? {}
                             : { set: toSet(defaultModeName(tokens)) }),
                         ...(args.content === undefined ? {} : { guidelines: args.content }),
-                    });
+                    };
+                    const system = await write(wanted, args.replace !== true);
 
                     return text(afterWrite(system, "Saved the design system."));
                 }
 
                 case "resync": {
-                    const system = loadDesignSystem(cwd);
+                    const system = await load();
 
                     if (system === undefined) {
                         throw new Error(
@@ -519,10 +516,10 @@ export function designSystemTool(): ToolRegistration {
                         );
                     }
 
-                    const scan = await scanProject(scanRoot(cwd, args.path));
+                    const scan = await scanned();
                     // The scan runs between the two loads, and the folder can change while it does: resyncPlan reads
                     // the system again, so an edit made in that time is in the plan and the write keeps it.
-                    const { system: current, plan } = resyncPlan(cwd, scan.draft);
+                    const { system: current, plan } = await resyncPlan(cwd, scan.draft);
                     const path = scanPathLabel(args.path);
                     const report = resyncReport({
                         name: current.name,
@@ -559,8 +556,7 @@ export function designSystemTool(): ToolRegistration {
                         );
                     }
 
-                    const written = writeDesignSystem(
-                        cwd,
+                    const written = await write(
                         resyncChange(plan, {
                             path,
                             scannedAt: new Date().toISOString(),
@@ -580,7 +576,7 @@ export function designSystemTool(): ToolRegistration {
                         );
                     }
 
-                    const system = loadDesignSystem(cwd);
+                    const system = await load();
 
                     return change(
                         {
@@ -627,7 +623,7 @@ export function designSystemTool(): ToolRegistration {
                 }
 
                 case "validate": {
-                    const system = loadDesignSystem(cwd);
+                    const system = await load();
 
                     if (system === undefined) {
                         return text(noSystem());
@@ -641,7 +637,7 @@ export function designSystemTool(): ToolRegistration {
                 }
 
                 case "compile": {
-                    if (loadDesignSystem(cwd) === undefined) {
+                    if ((await load()) === undefined) {
                         return text(noSystem());
                     }
 
@@ -650,7 +646,7 @@ export function designSystemTool(): ToolRegistration {
 
                 default: {
                     if (args.file !== undefined) {
-                        const file = readDesignFile(cwd, args.file);
+                        const file = await folders.read(cwd, "designFile", cwd, args.file);
 
                         if (file === undefined) {
                             throw new Error(`${args.file} does not exist in .pi/design/.`);
@@ -663,7 +659,7 @@ export function designSystemTool(): ToolRegistration {
                         );
                     }
 
-                    const system = loadDesignSystem(cwd);
+                    const system = await load();
 
                     if (system !== undefined) {
                         const problems = problemsText(system);
@@ -673,7 +669,7 @@ export function designSystemTool(): ToolRegistration {
                         );
                     }
 
-                    const read = readDesignSystemText(cwd);
+                    const read = await folders.read(cwd, "designText", cwd);
 
                     if (read === undefined) {
                         return text(noSystem());
@@ -692,8 +688,4 @@ export function designSystemTool(): ToolRegistration {
 
 function noSystem(): string {
     return `There is no design system in this session yet (no .pi/design/ and no ${SYSTEM_FILE}). Run design_system scan for a draft from the project's styles, then init with fromScan: true (or your own tokens); or init with tokens when there is no code to scan.`;
-}
-
-function readFolderTokens(cwd: string): boolean {
-    return readDesignFile(cwd, "tokens.json") !== undefined;
 }

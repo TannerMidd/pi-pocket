@@ -160,6 +160,8 @@ test("non-Git walks apply the same visible cap without creating a large fixture"
     });
 
     syncBuiltinESMExports();
+    // Read in this process, which has the folder of the test.
+    process.env.PI_POCKET_FOLDER_HELPER = "0";
 
     try {
         const owner = await listFiles(dir);
@@ -172,6 +174,7 @@ test("non-Git walks apply the same visible cap without creating a large fixture"
         assert.equal(owner.truncated, true);
         assert.deepEqual(restricted, owner);
     } finally {
+        delete process.env.PI_POCKET_FOLDER_HELPER;
         open.mock.restore();
         syncBuiltinESMExports();
     }
@@ -353,6 +356,7 @@ test("outside a repository, listFiles skips OS home and media folders while keep
 
     process.env.HOME = fakeHome;
     process.env.USERPROFILE = fakeHome;
+    process.env.PI_POCKET_FOLDER_HELPER = "0";
 
     try {
         const list = await listFiles(fakeHome);
@@ -372,6 +376,8 @@ test("outside a repository, listFiles skips OS home and media folders while keep
             assert.ok(!list.files.includes("AppData/Local/cache.bin"));
         }
     } finally {
+        delete process.env.PI_POCKET_FOLDER_HELPER;
+
         if (savedHome === undefined) {
             delete process.env.HOME;
         } else {

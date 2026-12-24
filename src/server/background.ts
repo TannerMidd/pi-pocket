@@ -52,6 +52,7 @@ import {
     type BackgroundTask,
 } from "./docs.ts";
 import { HttpError } from "./errors.ts";
+import { folders } from "./folders.ts";
 import { defang, quoted } from "./fence.ts";
 import { agentEnv } from "./agent-env.ts";
 import { BACKGROUND_MARKER, type TaskProcesses, type TaskRef, taskProcesses } from "./processes.ts";
@@ -142,12 +143,13 @@ const HOLD =
  * without rewriting a file the command still writes to. The command's exit code, and `split`'s, are written once the
  * pipe ends: a log that failed (a full disk) is told, not hidden behind the command's code. A stop
  * signals the whole group, the wrapper too, so a stopped command leaves no exit code. Neither gets fd 9, a heavy
- * task's turn: a daemon the command leaves cannot keep it.
+ * task's turn: a daemon the command leaves cannot keep it. Only the command goes to its folder: the server waits until
+ * the wrapper has started, and a folder that does not answer would hold it.
  */
 const WRAPPER =
-    "cmd=$PI_POCKET_BACKGROUND_COMMAND; out=$PI_POCKET_BACKGROUND_EXIT; log=$PI_POCKET_BACKGROUND_LOG; size=$PI_POCKET_BACKGROUND_SEGMENT; turn=$PI_POCKET_BACKGROUND_TURN; turns=$PI_POCKET_BACKGROUND_TURNS; unset PI_POCKET_BACKGROUND_COMMAND PI_POCKET_BACKGROUND_EXIT PI_POCKET_BACKGROUND_LOG PI_POCKET_BACKGROUND_SEGMENT PI_POCKET_BACKGROUND_TURN PI_POCKET_BACKGROUND_TURNS; " +
+    "cmd=$PI_POCKET_BACKGROUND_COMMAND; cwd=$PI_POCKET_BACKGROUND_CWD; out=$PI_POCKET_BACKGROUND_EXIT; log=$PI_POCKET_BACKGROUND_LOG; size=$PI_POCKET_BACKGROUND_SEGMENT; turn=$PI_POCKET_BACKGROUND_TURN; turns=$PI_POCKET_BACKGROUND_TURNS; unset PI_POCKET_BACKGROUND_COMMAND PI_POCKET_BACKGROUND_CWD PI_POCKET_BACKGROUND_EXIT PI_POCKET_BACKGROUND_LOG PI_POCKET_BACKGROUND_SEGMENT PI_POCKET_BACKGROUND_TURN PI_POCKET_BACKGROUND_TURNS; " +
     TURN +
-    'bash -c "$cmd" 9>&- 2>&1 | split -a 6 -b "$size" - "$log" 9>&-; codes=("${PIPESTATUS[@]}"); printf "%s %s" "${codes[0]}" "${codes[1]}" > "$out"' +
+    '{ cd -- "$cwd" && unset OLDPWD && exec bash -c "$cmd"; } 9>&- 2>&1 | split -a 6 -b "$size" - "$log" 9>&-; codes=("${PIPESTATUS[@]}"); printf "%s %s" "${codes[0]}" "${codes[1]}" > "$out"' +
     HOLD;
 /** How often a watch reads a task's CPU time, at most: a task that used a fifteenth of a core since is at work. */
 const CPU_LOOK_MS = 15_000;
@@ -2144,7 +2146,7 @@ export class BackgroundTasks {
             throw new HttpError(501, unsupported);
         }
 
-        if (!existsSync(cwd)) {
+        if (!(await folders.read(cwd, "exists", cwd))) {
             throw new HttpError(400, `The session's folder is not there: ${cwd}`);
         }
 
@@ -2356,7 +2358,7 @@ export class BackgroundTasks {
             // The adapter can throw after it creates a process but before it returns a PID.
             spawnAttempted = true;
             const { pid: spawned, start } = await this.#procs
-                .spawn(WRAPPER, item.cwd, env, ref, authorize)
+                .spawn(WRAPPER, app.dataDir, env, ref, authorize)
                 .catch((error: Error) => {
                     authorize?.();
 
@@ -2444,6 +2446,7 @@ export class BackgroundTasks {
             ...added,
             [BACKGROUND_MARKER]: this.#marker(conversationId, item.id),
             PI_POCKET_BACKGROUND_COMMAND: item.command,
+            PI_POCKET_BACKGROUND_CWD: item.cwd,
             PI_POCKET_BACKGROUND_EXIT: this.#exitFile(conversationId, item.id),
             PI_POCKET_BACKGROUND_LOG: this.#logPrefix(conversationId, item.id),
             PI_POCKET_BACKGROUND_SEGMENT: String(item.segment ?? SEGMENT_BYTES),

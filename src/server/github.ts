@@ -6,6 +6,7 @@
  * would let them hand Pi work.
  */
 import { execFile } from "node:child_process";
+import { APP_ROOT } from "./config.ts";
 import { describe, HttpError } from "./errors.ts";
 import { git } from "./git.ts";
 import { snippet } from "./projection.ts";
@@ -15,14 +16,40 @@ export type Gh = (args: string[], cwd?: string, timeoutMs?: number) => Promise<s
 
 const GH_TIMEOUT_MS = 60_000;
 
+/** Goes to a folder and runs `gh` there, on Windows, which has no `sh`. */
+const GO_THERE = `const { spawn } = require("node:child_process");
+const [cwd, ...args] = process.argv.slice(1);
+process.chdir(cwd);
+spawn("gh", args, { stdio: "inherit", windowsHide: true })
+    .on("error", () => process.exit(127))
+    .on("exit", (code) => process.exit(code ?? 1));`;
+
+/** The program that runs `gh` in `cwd`, and its arguments before those of `gh`. */
+export function throughFolder(
+    cwd: string | undefined,
+    platform: NodeJS.Platform = process.platform,
+): [command: string, args: string[]] {
+    if (cwd === undefined) {
+        return ["gh", []];
+    }
+
+    return platform === "win32"
+        ? [process.execPath, ["-e", GO_THERE, "--", cwd]]
+        : ["sh", ["-c", 'cd -- "$0" && exec gh "$@"', cwd]];
+}
+
 /** The `gh` on this machine, never asking anything: watches run with nobody there to answer. */
 export const runGh: Gh = (args, cwd, timeoutMs = GH_TIMEOUT_MS) =>
     new Promise((resolve, reject) => {
+        // Another process goes to the folder: starting one in a folder that does not answer holds the whole server.
+        const [command, before] = throughFolder(cwd);
+
         execFile(
-            "gh",
-            args,
+            command,
+            [...before, ...args],
             {
-                ...(cwd === undefined ? {} : { cwd }),
+                cwd: APP_ROOT,
+                windowsHide: true,
                 timeout: timeoutMs,
                 maxBuffer: 64 * 1024 * 1024,
                 env: {
@@ -39,7 +66,7 @@ export const runGh: Gh = (args, cwd, timeoutMs = GH_TIMEOUT_MS) =>
                     return resolve(stdout);
                 }
 
-                if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+                if (["ENOENT", 127].includes(error.code as string | number)) {
                     return reject(
                         new Error(
                             "GitHub's gh command is not installed here. Install it, then sign in with gh auth login.",

@@ -160,7 +160,11 @@ export class LancetGuard {
      * module is on, whatever the package, its settings file, or PI_POCKET_GUARD say.
      */
     protect:
-        | ((tool: string, args: Record<string, unknown>, cwd: string) => string | undefined)
+        | ((
+              tool: string,
+              args: Record<string, unknown>,
+              cwd: string,
+          ) => Promise<string | undefined>)
         | undefined;
 
     /** True when PI_POCKET_GUARD=off turned the guard off for this process. */
@@ -563,7 +567,22 @@ export class LancetGuard {
             return undefined;
         }
 
-        const secret = this.protect?.(tool, args, cwd);
+        let secret: string | undefined;
+
+        try {
+            secret = await this.protect?.(tool, args, cwd);
+        } catch (error) {
+            // Where the call leads is not known, so it may lead to a secret.
+            return {
+                subject: subjectOf(tool, args),
+                decision: {
+                    action: "block",
+                    source: "unavailable",
+                    reason: `what it names could not be checked: ${describe(error)}`,
+                    terminate: false,
+                },
+            };
+        }
 
         if (secret !== undefined) {
             return {
