@@ -396,10 +396,7 @@ function ConfirmSend({ message, online }) {
     </section>`;
 }
 
-/**
- * What the person typed and nothing saved, after newer data took its field, or after its page started again: then it is
- * in the field, but the page does not know it. Only this click tells the page.
- */
+/** What the person typed and nothing saved, from the page before this one. The widget gets it only by this click. */
 function Aside({ texts, widget }) {
     const here = texts.some((each) => each.here);
     const words = texts.map((each) => each.words.trim()).join("\n\n");
@@ -418,7 +415,7 @@ function Aside({ texts, widget }) {
         <button class="button small" onClick=${here ? () => widget.current?.putBack() : copy}>
             ${here ? "Put back" : "Copy"}
         </button>
-        <button class="icon-button" aria-label="Drop this text" onClick=${() => widget.current?.forget()}><${Icon} name="close" /></button>
+        <button class="button small ghost" onClick=${() => widget.current?.forget()}>Drop</button>
     </div>`;
 }
 
@@ -447,8 +444,10 @@ function Page({ id, version, live, view, front, attempt }) {
     const [message, setMessage] = useState(null);
     const [error, setError] = useState("");
     const [notice, setNotice] = useState("");
-    // What the person typed, which newer data of someone else kept out of its field.
+    // What the person typed before in it, and nothing saved.
     const [aside, setAside] = useState([]);
+    // A new version is there, and this page has something that it would end.
+    const [newer, setNewer] = useState(false);
     const shown = version ?? live.detail?.thing.newestVersion;
     const ready = Boolean(live.snapshot && shown);
     const { asksAlert, asksMove } = saidOf(id);
@@ -508,6 +507,7 @@ function Page({ id, version, live, view, front, attempt }) {
                     carries.set(id, { ...carries.get(id), ...value });
                 }
             },
+            waits: setNewer,
             key: (name) => (name === "Escape" ? focusBar(id) : nextWidget(id)),
         });
 
@@ -527,6 +527,7 @@ function Page({ id, version, live, view, front, attempt }) {
             mounted.dispose();
             widget.current = null;
             setMessage(null);
+            setNewer(false);
 
             if (pages.get(id) === mounted) {
                 pages.delete(id);
@@ -598,6 +599,13 @@ function Page({ id, version, live, view, front, attempt }) {
         </div>`
         }
         ${aside.length > 0 && html`<${Aside} texts=${aside} widget=${widget} />`}
+        ${
+            newer &&
+            html`<div class="widget-ask" role="status">
+            <span>There is a new version.</span>
+            <button class="button small" onClick=${() => widget.current?.renew()}>Show</button>
+        </div>`
+        }
         <div class="widget-stage" ref=${holder}></div>
         ${error && html`<p class="widget-error" role="alert">${error}</p>`}
         ${message && html`<${ConfirmSend} message=${message} online=${live.online} />`}
@@ -656,7 +664,7 @@ function dress(win) {
 
 /**
  * Give a widget a real window. In a click only: browsers refuse it at another time. Its page starts again there, with
- * what the person typed; when a part of that cannot go along, it asks first (`sure`: they said yes).
+ * the shared data; when it has a part that cannot go along, it asks first (`sure`: they said yes).
  */
 async function detach(id, sure = false) {
     if (windows.has(id)) {
@@ -735,7 +743,7 @@ async function detach(id, sure = false) {
     return true;
 }
 
-/** The window's widget goes back to its place in the app, with what the person typed. */
+/** The window's widget goes back to its place in the app. */
 async function putBack(id, sure = false) {
     const left = await pages.get(id)?.leave();
     const win = windows.get(id);
@@ -1294,7 +1302,7 @@ function Box({ entry, place, rect, tabs, depth, swap }) {
         }
     });
 
-    // Its page starts again with what the person typed. One that does not answer starts again all the same.
+    // Its page starts again. One that does not answer does so all the same.
     const reload = async () => {
         const left = await pages.get(id)?.leave();
 

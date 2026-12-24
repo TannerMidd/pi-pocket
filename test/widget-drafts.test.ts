@@ -1,7 +1,7 @@
 /**
  * What a person typed into a widget and nothing saved, when its page ends and another one starts: a sleep, its own
- * window, a new version, a reload of the widget and of the app, and a second window. It never writes shared data by
- * itself, never hides newer data, and is never lost without a word (`thing-frame.ts`, "Drafts").
+ * window, a new version, a reload of the widget and of the app. The new page starts with the shared data only, whatever
+ * savers it has, and the app offers the text in one line (`thing-frame.ts`, "Drafts").
  */
 import assert from "node:assert/strict";
 import { mkdtempSync, writeFileSync } from "node:fs";
@@ -47,7 +47,8 @@ const page = (words: string, box = "add") => `<!doctype html><p>${words}</p>
 <script>
     let deaf = false, heard = 0;
     const $ = (id) => document.getElementById(id);
-    pi.state.watch((state) => { if ($("note").value !== (state.note ?? "")) $("note").value = state.note ?? ""; });
+    let drawn = "";
+    pi.state.watch(({ note = "" }) => { if (note !== drawn) $("note").value = drawn = note; });
     $("note").oninput = () => { heard++; if (!deaf) pi.state.change((draft) => { draft.note = $("note").value; }); };
     $("${box}").oninput = async () => { await null; if (!deaf) pi.state.change((draft) => { draft.add = $("${box}").value; }); };
     let timer;
@@ -62,6 +63,7 @@ const page = (words: string, box = "add") => `<!doctype html><p>${words}</p>
             document.execCommand("selectAll");
             document.execCommand("insertText", false, data.type);
         }
+        if (data.other) pi.state.change((draft) => { draft.other = (draft.other ?? 0) + 1; });
         if (data.blur) document.activeElement.blur();
         port.postMessage({ words: document.querySelector("p").textContent, heard, note: $("note").value,
             add: $("${box}").value, rich: $("rich").textContent, state: pi.state.value,
@@ -115,17 +117,21 @@ type Seen = {
     at?: [number, number];
     active?: string | false;
 };
-type Doing = { into?: string; type?: string; deaf?: boolean; blur?: boolean };
+type Doing = { into?: string; type?: string; deaf?: boolean; blur?: boolean; other?: boolean };
 
-/** The same page with savers of its own: some look at the field, and some come a while after the typing. */
+/** The same page with savers of its own, which look at the fields again and again and save what is new to them. */
 const SAVES = [1000, 3100, 10_000];
 const saving = (words: string) =>
     page(words).replace(
         "</script>",
-        `const save = (text) => deaf || text === (pi.state.value?.note ?? "") || pi.state.change((draft) => { draft.note = text; }).catch(() => {});
+        `const save = () => {
+            const text = $("note").value, now = pi.state.value;
+            if (deaf || !now || text === (now.note ?? "")) return;
+            pi.state.change((draft) => { draft.note = text; draft.lines = text.split("\\n"); draft.loud = text.toUpperCase(); draft.size = text.length * 60; });
+        };
         for (const ms of ${JSON.stringify(SAVES)}) {
-            setInterval(() => save($("note").value), ms);
-            $("note").addEventListener("input", () => { const text = $("note").value; setTimeout(save, ms, text); });
+            setInterval(save, ms);
+            $("note").addEventListener("input", () => setTimeout(save, ms));
         }</script>`,
     );
 
@@ -220,6 +226,38 @@ const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const write = (id: string, note: string) =>
     app.things.changeState(owner(app), id, { ops: [["s", ["note"], note]] });
 
+const button = (label: string) =>
+    `[...document.querySelectorAll(".widget-ask button")].some((each) => each.textContent.trim() === "${label}")`;
+const revisionOf = async (id: string) => (await stored(id)).revision;
+const has = (view: Window, id: string, note: string) =>
+    until(async () => (await view.ask(id)).note === note, `the note ${note}`);
+const lineIs = (view: Window, id: string, line: string) =>
+    until(async () => (await view.line(id)) === line, `the line "${line}"`);
+
+/** Open ten others, so that `id` is the widget that nobody looked at for longest. */
+async function crowd(view: Window, id: string) {
+    const others: string[] = [];
+
+    for (let at = 0; at < 10; at++) {
+        others.push(await make(`Other ${at}`));
+    }
+
+    await view.layer(`layer.foldWidget("${id}", true)`);
+
+    for (const other of others) {
+        await view.layer(`layer.openWidget("${other}", null, { place: "bottom" })`);
+        await pause(60);
+    }
+
+    return () =>
+        view.layer(
+            `for (const id of ${JSON.stringify(others)}) layer.closeWidget(id); layer.foldWidget("${id}", false)`,
+        );
+}
+
+const asleep = (id: string) =>
+    `!document.querySelector('.widget-box[data-id="${id}"] .widget-page')`;
+
 /** Ways for a page to end and another one to start. `between` runs when a change of someone else would come. */
 const PATHS: Record<
     string,
@@ -231,36 +269,32 @@ const PATHS: Record<
     ) => Promise<void>
 > = {
     "a sleep": async (view, id, between) => {
-        const others: string[] = [];
+        // A page with a text that nothing saved stays awake. One that saved something else since looks as if it did.
+        const revision = await revisionOf(id);
 
-        for (let at = 0; at < 10; at++) {
-            others.push(await make(`Other ${at}`));
-        }
+        await view.ask(id, { blur: true, other: true, deaf: true });
+        await until(async () => (await revisionOf(id)) > revision, "the other save");
 
-        // Each one is seen for a moment, so this widget is the one that nobody looked at for longest.
-        await view.layer(`layer.foldWidget("${id}", true)`);
+        const back = await crowd(view, id);
 
-        for (const other of others) {
-            await view.layer(`layer.openWidget("${other}", null, { place: "bottom" })`);
-            await pause(60);
-        }
-
-        await until(
-            () => view.is(`!document.querySelector('.widget-box[data-id="${id}"] .widget-page')`),
-            "the sleep",
-        );
+        await until(() => view.is(asleep(id)), "the sleep");
         await between();
-        await view.layer(
-            `for (const id of ${JSON.stringify(others)}) layer.closeWidget(id); layer.foldWidget("${id}", false)`,
-        );
+        await back();
     },
     "a new version": async (view, id, between, next = page) => {
+        await view.ask(id, { blur: true, deaf: true });
         await between();
         await app.things.writeVersion(owner(app), id, { html: next("two") });
-        await until(
-            async () => (await view.ask(id).catch(() => null))?.words === "two",
-            "the new version",
-        );
+        await until(async () => {
+            const { words } = await view.ask(id).catch(() => ({ words: "" }));
+
+            // It waits for the person when the page has a text that nothing saved.
+            if (words === "one" && (await view.is(button("Show")))) {
+                await view.press(id, "Show");
+            }
+
+            return words === "two";
+        }, "the new version");
     },
     "a reload of the widget": async (view, id, between) => {
         await between();
@@ -279,57 +313,58 @@ const PATHS: Record<
     },
 };
 
+/** A widget with the note A, open at the right. */
+async function begin(name: string, html = page("one")) {
+    const id = await make(name, html);
+    const tab = await browsers.open(1);
+    const view = await open(tab);
+
+    await write(id, "A");
+    await view.layer(`layer.openWidget("${id}", null, { place: "right" })`);
+    await view.ready(id);
+    await has(view, id, "A");
+
+    return { id, tab, view };
+}
+
 for (const [name, path] of Object.entries(PATHS)) {
-    test(
-        `${name}: shared data that somebody changed stays, and nothing is written`,
-        real,
-        async () => {
-            const id = await make(name);
-            const view = await open(await browsers.open(1));
+    test(`${name}: what the page drew itself is no text of the person`, real, async () => {
+        const { id, view } = await begin(name);
 
-            await write(id, "A");
-            await view.layer(`layer.openWidget("${id}", null, { place: "right" })`);
-            await view.ready(id);
-            // The page wrote A into the field itself: that is no text of the person.
-            assert.equal((await view.ask(id)).note, "A");
-            await path(view, id, () => write(id, "B"));
-            await view.ready(id);
-            await until(async () => (await view.ask(id)).note === "B", "the newer note");
-            await pause(400);
-
-            const { revision, value } = await stored(id);
-
-            assert.deepEqual([revision, value.note], [2, "B"]);
-            assert.equal((await view.ask(id)).heard, 0);
-            assert.equal(await view.line(id), "");
-        },
-    );
+        await path(view, id, () => write(id, "B"));
+        await view.ready(id);
+        await has(view, id, "B");
+        await pause(300);
+        assert.equal((await stored(id)).value.note, "B");
+        assert.equal((await view.ask(id)).heard, 0);
+        assert.equal(await view.line(id), "");
+    });
 
     test(
-        `${name}: a draft comes back when nobody changed the data, and is not written by itself`,
+        `${name}: the new page starts with the shared data, and "Put back" is an edit`,
         real,
         async () => {
-            const id = await make(name);
-            const view = await open(await browsers.open(1));
+            const { id, view } = await begin(name);
 
-            await write(id, "A");
-            await view.layer(`layer.openWidget("${id}", null, { place: "right" })`);
-            await view.ready(id);
             await view.ask(id, { into: "add", type: "milk", deaf: true });
             await view.ask(id, { into: "rich", type: "bold plan", deaf: true });
             await view.ask(id, { into: "note", type: "A and more", deaf: true });
-            await pause(150);
             await path(view, id, async () => {});
             await view.ready(id);
-            await until(async () => (await view.ask(id)).note === "A and more", "the draft");
-            await pause(400);
+            await until(async () => (await view.line(id)) !== "", "the line");
 
+            const revision = await revisionOf(id);
+
+            await pause(400);
             const seen = await view.ask(id);
 
-            // It stands in the field, and the page has heard nothing: the line says so.
-            assert.deepEqual([seen.add, seen.rich, seen.heard], ["milk", "bold plan", 0]);
-            assert.equal((await stored(id)).revision, 1);
-            assert.match(await view.line(id), /^Not saved: [^]*A and more/);
+            assert.deepEqual([seen.note, seen.add, seen.heard], ["A", "", 0]);
+
+            for (const text of ["milk", "bold plan", "A and more"]) {
+                assert.ok((await view.line(id)).includes(text), text);
+            }
+
+            assert.equal(await revisionOf(id), revision);
             await view.press(id, "Put back");
             await until(async () => {
                 const { value } = await stored(id);
@@ -339,85 +374,51 @@ for (const [name, path] of Object.entries(PATHS)) {
                     '["A and more","milk","bold plan"]'
                 );
             }, "the save");
-            await until(async () => (await view.line(id)) === "", "the end of the line");
+            await lineIs(view, id, "");
         },
     );
 
     test(
-        `${name}: no saver of the page writes a waiting text, however late, also over a newer note`,
+        `${name}: no saver of the page writes the text, however late; "Drop" only drops it`,
         real,
         async () => {
-            const id = await make(name, saving("one"));
-            const view = await open(await browsers.open(1));
+            const { id, view } = await begin(name, saving("one"));
 
-            await write(id, "A");
-            await view.layer(`layer.openWidget("${id}", null, { place: "right" })`);
-            await view.ready(id);
             await view.ask(id, { into: "note", type: "mine", deaf: true });
-            await pause(150);
-            await path(view, id, async () => {}, saving);
+            await path(view, id, () => write(id, "B"), saving);
             await view.ready(id);
-            await until(async () => (await view.ask(id)).note === "mine", "the draft");
-            await pause(3500);
-            assert.equal((await stored(id)).revision, 1);
-            await write(id, "B");
-            await until(async () => (await view.ask(id)).note === "B", "the newer note");
+            await has(view, id, "B");
+            await lineIs(view, id, "Not saved: mine");
+
+            const revision = await revisionOf(id);
+
             await pause(SAVES.at(-1)! + 500);
-            assert.deepEqual(
-                [(await stored(id)).revision, (await stored(id)).value.note],
-                [2, "B"],
-            );
             assert.equal(await view.line(id), "Not saved: mine");
-        },
-    );
-
-    test(
-        `${name}: the person types on in a text that was put back, and that saves it`,
-        real,
-        async () => {
-            const id = await make(name, saving("one"));
-            const view = await open(await browsers.open(1));
-
-            await write(id, "A");
-            await view.layer(`layer.openWidget("${id}", null, { place: "right" })`);
-            await view.ready(id);
-            await view.ask(id, { into: "note", type: "mine", deaf: true });
-            await pause(150);
-            await path(view, id, async () => {}, saving);
-            await view.ready(id);
-            await until(async () => (await view.line(id)) === "Not saved: mine", "the line");
-            await view.ask(id, { into: "note", type: "mine and more" });
-            await until(async () => (await stored(id)).value.note === "mine and more", "the save");
-            await until(async () => (await view.line(id)) === "", "the end of the line");
-        },
-    );
-
-    test(
-        `${name}: a draft that newer data keeps out waits in one line, and goes back when asked`,
-        real,
-        async () => {
-            const id = await make(name);
-            const view = await open(await browsers.open(1));
-
-            await write(id, "A");
-            await view.layer(`layer.openWidget("${id}", null, { place: "right" })`);
-            await view.ready(id);
-            await view.ask(id, { into: "note", type: "mine", deaf: true });
-            await view.ask(id, { blur: true });
-            await pause(150);
-            await path(view, id, () => write(id, "B"));
-            await view.ready(id);
-            await until(async () => (await view.line(id)) === "Not saved: mine", "the line");
+            await view.press(id, "Drop");
+            await lineIs(view, id, "");
+            await pause(1500);
+            assert.equal(await revisionOf(id), revision);
             assert.equal((await view.ask(id)).note, "B");
-            assert.deepEqual((await stored(id)).revision, 2);
-
-            await view.press(id, "Put back");
-            await until(async () => (await stored(id)).value.note === "mine", "the person's text");
-            await until(async () => (await view.line(id)) === "", "the end of the line");
-            assert.deepEqual((await stored(id)).revision, 3);
-            assert.equal((await view.ask(id)).note, "mine");
+            await view.start();
+            await view.ready(id);
+            await has(view, id, "B");
+            assert.equal(await view.line(id), "");
         },
     );
+
+    test(`${name}: "Put back" goes over newer data, as the person asks for it`, real, async () => {
+        const { id, view } = await begin(name, saving("one"));
+
+        await view.ask(id, { into: "note", type: "mine", deaf: true });
+        await path(view, id, () => write(id, "B"), saving);
+        await view.ready(id);
+        await has(view, id, "B");
+        await lineIs(view, id, "Not saved: mine");
+        await view.press(id, "Put back");
+        await until(async () => (await stored(id)).value.note === "mine", "the person's text");
+        await lineIs(view, id, "");
+        assert.equal((await view.ask(id)).note, "mine");
+    });
 }
 
 // The window is a frame here: this browser gives a test no window of its own, and the layer only needs its document.
@@ -430,59 +431,9 @@ const WINDOWS = `window.open = () => {
     return win;
 }; Object.defineProperty(window, "documentPictureInPicture", { value: undefined, configurable: true })`;
 
-test("its own window and back: the same rules, and the draft goes both ways", real, async () => {
-    const id = await make("Window", saving("one"));
-    const tab = await browsers.open(1);
-    const view = await open(tab);
-    const inside = (what: Doing = {}) =>
-        talk(tab, `".widget-frame[data-ready]"`, what, "window.child.document");
-    const line = () =>
-        tab.evaluate(
-            `return window.child.document.querySelector(".widget-aside")?.textContent ?? ""`,
-        );
-
-    const detach = async () => {
-        await view.layer(
-            `document.querySelector('.widget-box[data-id="${id}"] .widget-do button:nth-child(2)').click()`,
-        );
-        await until(
-            () => view.is(`window.child?.document.querySelector(".widget-frame[data-ready]")`),
-            "the window",
-        );
-    };
-
-    await write(id, "A");
+/** Give the widget its own window, and what a test does there. */
+async function detach(tab: BrowserPage, view: Window, id: string) {
     await view.layer(WINDOWS);
-    await view.layer(`layer.openWidget("${id}", null, { place: "right" })`);
-    await view.ready(id);
-    await view.ask(id, { into: "note", type: "mine", deaf: true });
-    await detach();
-    await until(async () => (await inside()).note === "mine", "the draft in the window");
-    await pause(3500);
-    assert.equal((await stored(id)).revision, 1);
-
-    // Somebody else writes while it is there: their note shows, and the text waits beside it, also after the way back.
-    await write(id, "B");
-    await until(async () => (await line()) === "Not saved: mine", "the line in the window");
-    assert.equal((await inside()).note, "B");
-    await pause(SAVES.at(-1)! + 500);
-    assert.deepEqual([(await stored(id)).revision, (await stored(id)).value.note], [2, "B"]);
-    await view.layer(`child.document.querySelector(".widget-back button").click()`);
-    await view.ready(id);
-    await until(async () => (await view.line(id)) === "Not saved: mine", "the line in the app");
-    assert.deepEqual([(await view.ask(id)).note, (await stored(id)).revision], ["B", 2]);
-    await view.press(id, "Put back");
-    await until(async () => (await stored(id)).value.note === "mine", "the person's text");
-});
-
-test("its own window closes: the last words come along, also the newest", real, async () => {
-    const id = await make("Closing");
-    const tab = await browsers.open(1);
-    const view = await open(tab);
-
-    await view.layer(WINDOWS);
-    await view.layer(`layer.openWidget("${id}", null, { place: "right" })`);
-    await view.ready(id);
     await view.layer(
         `document.querySelector('.widget-box[data-id="${id}"] .widget-do button:nth-child(2)').click()`,
     );
@@ -490,40 +441,99 @@ test("its own window closes: the last words come along, also the newest", real, 
         () => view.is(`window.child?.document.querySelector(".widget-frame[data-ready]")`),
         "the window",
     );
+
+    return {
+        ask: (what: Doing = {}) =>
+            talk(tab, `".widget-frame[data-ready]"`, what, "window.child.document"),
+        line: () =>
+            tab.evaluate(
+                `return window.child.document.querySelector(".widget-aside")?.textContent ?? ""`,
+            ),
+    };
+}
+
+test("its own window and back: the same rules both ways", real, async () => {
+    const { id, tab, view } = await begin("Window", saving("one"));
+
+    await view.ask(id, { into: "note", type: "mine", deaf: true });
+
+    const win = await detach(tab, view, id);
+
+    await until(async () => (await win.line()) === "Not saved: mine", "the line in the window");
+    assert.equal((await win.ask()).note, "A");
+    await write(id, "B");
+    await until(async () => (await win.ask()).note === "B", "the newer note");
+    await pause(SAVES.at(-1)! + 500);
+    assert.deepEqual([await revisionOf(id), (await stored(id)).value.note], [2, "B"]);
+    await view.layer(`child.document.querySelector(".widget-back button").click()`);
+    await view.ready(id);
+    await lineIs(view, id, "Not saved: mine");
+    await has(view, id, "B");
+    assert.equal(await revisionOf(id), 2);
+    await view.press(id, "Put back");
+    await until(async () => (await stored(id)).value.note === "mine", "the person's text");
+});
+
+test("its own window closes: the line has the last words, also the newest", real, async () => {
+    const { id, tab, view } = await begin("Closing");
+    const win = await detach(tab, view, id);
+
     // Long enough for the snapshot that the app makes each second.
     await pause(1300);
 
-    for (const words of ["first", "first and last words"]) {
-        await talk(
-            tab,
-            `".widget-frame[data-ready]"`,
-            { into: "note", type: words, deaf: true },
-            "window.child.document",
-        );
+    for (const type of ["first", "first and last words"]) {
+        await win.ask({ into: "note", type, deaf: true });
     }
 
     await view.layer(`window.child.close()`);
     await view.ready(id);
-    await until(async () => (await view.ask(id)).note === "first and last words", "the last words");
-    assert.equal(await view.line(id), "Not saved: first and last words");
+    await lineIs(view, id, "Not saved: first and last words");
+    assert.equal(await revisionOf(id), 1);
 });
 
-test("a save that fails keeps the text, through the rollback and a reload", real, async () => {
-    const id = await make("Refused");
-    const view = await open(await browsers.open(1));
+test(
+    "a page with a text that nothing saved does not sleep, and a new version waits for a click",
+    real,
+    async () => {
+        const { id, view } = await begin("Stays");
 
-    await write(id, "A");
-    await view.layer(`layer.openWidget("${id}", null, { place: "right" })`);
-    await view.ready(id);
+        await view.ask(id, { into: "note", type: "mine", deaf: true });
+        await view.ask(id, { blur: true, deaf: true });
+
+        const back = await crowd(view, id);
+
+        await pause(1000);
+        assert.equal(await view.is(asleep(id)), false);
+        await back();
+        assert.equal((await view.ask(id)).note, "mine");
+
+        await app.things.writeVersion(owner(app), id, { html: page("two") });
+        await until(() => view.is(button("Show")), "the question");
+        await pause(2500);
+        assert.deepEqual([(await view.ask(id)).words, (await view.ask(id)).note], ["one", "mine"]);
+
+        // Saved: now it comes by itself, once the person is out of the field.
+        await view.ask(id, { into: "note", type: "mine too" });
+        await until(async () => (await stored(id)).value.note === "mine too", "the save");
+        await view.ask(id, { blur: true });
+        await until(async () => (await view.ask(id)).words === "two", "the new version");
+        await has(view, id, "mine too");
+        assert.equal(await view.line(id), "");
+    },
+);
+
+test("a save that fails keeps the text, through the rollback and a reload", real, async () => {
+    const { id, view } = await begin("Refused");
+
     await view.layer(`const send = window.fetch.bind(window);
         window.fetch = (url, init) => String(url).endsWith("/state") && init?.method === "POST"
             ? Promise.resolve(Response.json({ error: "Try again" }, { status: 503 })) : send(url, init)`);
     await view.ask(id, { into: "note", type: "mine" });
-    await until(async () => (await view.ask(id)).note === "A", "the old note");
-    await until(async () => (await view.line(id)) === "Not saved: mine", "the line");
+    await has(view, id, "A");
+    await lineIs(view, id, "Not saved: mine");
     await view.start();
     await view.ready(id);
-    await until(async () => (await view.line(id)) === "Not saved: mine", "the line again");
+    await lineIs(view, id, "Not saved: mine");
     assert.equal((await stored(id)).value.note, "A");
     await view.press(id, "Put back");
     await until(async () => (await stored(id)).value.note === "mine", "the person's text");
@@ -533,12 +543,9 @@ test(
     "a widget that the person closed offers their text again; one that is gone keeps nothing",
     real,
     async () => {
-        const id = await make("Closed");
-        const view = await open(await browsers.open(1));
+        const { id, view } = await begin("Closed");
         const kept = `Object.keys(sessionStorage).some((key) => key.includes("${id}"))`;
 
-        await view.layer(`layer.openWidget("${id}", null, { place: "right" })`);
-        await view.ready(id);
         await view.ask(id, { into: "note", type: "mine", deaf: true });
         await view.layer(`layer.closeWidget("${id}")`);
         await until(
@@ -548,8 +555,8 @@ test(
         assert.ok(await view.is(kept));
         await view.layer(`layer.openWidget("${id}", null, { place: "right" })`);
         await view.ready(id);
-        await until(async () => (await view.line(id)) === "Not saved: mine", "the line");
-        assert.equal((await view.ask(id)).note, "mine");
+        await lineIs(view, id, "Not saved: mine");
+        assert.equal((await view.ask(id)).note, "A");
 
         await app.things.remove(owner(app), id);
         await until(
@@ -560,61 +567,28 @@ test(
     },
 );
 
-test(
-    "a click in the widget saves its form; the line drops a text that nobody wants",
-    real,
-    async () => {
-        const form = `<button id="go" style="position:fixed;inset:auto 0 0 auto">Go</button><script>
-        document.getElementById("go").onclick = () => pi.state.change((draft) => { draft.note = document.getElementById("note").value; });</script>`;
-        const id = await make("Form", page("one") + form);
-        const tab = await browsers.open(1);
-        const view = await open(tab);
+test("a new version without the field gives the text to copy", real, async () => {
+    const { id, view } = await begin("Gone");
 
-        await write(id, "A");
-
-        const again = async (words: string) => {
-            await view.ask(id, { into: "note", type: words, deaf: true });
-            await pause(150);
-            await view.start();
-            await view.ready(id);
-            await until(async () => (await view.line(id)) === `Not saved: ${words}`, "the line");
-        };
-
-        await view.layer(`layer.openWidget("${id}", null, { place: "right" })`);
-        await view.ready(id);
-        await again("mine");
-        const { x, y } = JSON.parse(
-            await tab.evaluate(
-                `const { right, bottom } = document.querySelector(".widget-frame[data-ready]").getBoundingClientRect(); return JSON.stringify({ x: right - 12, y: bottom - 10 })`,
-            ),
-        ) as { x: number; y: number };
-
-        await tab.input([{ type: "click", x, y }]);
-        await until(async () => (await stored(id)).value.note === "mine", "the save of the click");
-        await until(async () => (await view.line(id)) === "", "the end of the line");
-
-        await again("not this");
-        await view.layer(
-            `document.querySelector(".widget-ask [aria-label='Drop this text']").click()`,
-        );
-        await until(async () => (await view.ask(id)).note === "mine", "the saved note");
-        await until(async () => (await view.line(id)) === "", "the end of the line");
-        assert.equal((await stored(id)).value.note, "mine");
-    },
-);
+    await view.ask(id, { into: "add", type: "milk", deaf: true });
+    await PATHS["a new version"]!(
+        view,
+        id,
+        async () => {},
+        (words) => page(words, "other"),
+    );
+    await lineIs(view, id, "Not saved: milk");
+    assert.ok(await view.is(button("Copy")));
+});
 
 /** It saves nothing more while it waits for a save, and has no `finally`. */
 const BUSY = `let busy = false;
-    const asked = [];
     const save = async () => {
         const text = $("note").value;
         if (deaf || busy || text === (pi.state.value?.note ?? "")) return;
         busy = true;
-        asked.push(text);
         await pi.state.change((draft) => { draft.note = text; });
         busy = false;
-        asked.push("done");
-        document.querySelector("p").textContent = asked.slice(0, 2).join();
     };
     $("note").oninput = () => setTimeout(save, 300);
     setInterval(save, 500);
@@ -625,91 +599,126 @@ for (const newer of [false, true]) {
         `a widget that waits for its save goes on after a restart, ${newer ? "with" : "without"} newer data`,
         real,
         async () => {
-            const id = await make("Busy", page("one").replace("</script>", BUSY));
-            const view = await open(await browsers.open(1));
+            const { id, view } = await begin("Busy", page("one").replace("</script>", BUSY));
 
-            await write(id, "A");
-            await view.layer(`layer.openWidget("${id}", null, { place: "right" })`);
-            await view.ready(id);
             await view.ask(id, { into: "note", type: "mine", deaf: true });
-            await pause(150);
             await view.start();
             await view.ready(id);
-            await until(async () => (await view.line(id)) === "Not saved: mine", "the line");
-            // Its timer asked for a save that nobody clicked for: that ends, and saves nothing.
-            await until(
-                async () => (await view.ask(id)).words === "mine,done",
-                "the end of the save",
-            );
+            await lineIs(view, id, "Not saved: mine");
 
             if (newer) {
                 await write(id, "B");
-                await until(async () => (await view.ask(id)).note === "B", "the newer note");
+                await has(view, id, "B");
             }
 
             await pause(1500);
             assert.equal((await stored(id)).value.note, newer ? "B" : "A");
+            await view.press(id, "Put back");
+            await until(async () => (await stored(id)).value.note === "mine", "the person's text");
 
             for (const words of ["mine again", "and again"]) {
                 await view.ask(id, { into: "note", type: words });
                 await until(async () => (await stored(id)).value.note === words, "the save");
             }
 
-            // A text that newer data put aside is there until the person says so.
-            await until(
-                async () => (await view.line(id)) === (newer ? "Not saved: mine" : ""),
-                "the line",
-            );
+            await lineIs(view, id, "");
         },
     );
 }
 
-test("two windows: each keeps its own text, and neither writes over the other", real, async () => {
-    const id = await make("Two", saving("one"));
-    const one = await open(await browsers.open(1));
-    const two = await open(await browsers.open(2));
+test(
+    "a draft belongs to its field: a save of the same text in another one does not end it",
+    real,
+    async () => {
+        const { id, view } = await begin("Same");
 
-    await write(id, "A");
+        await view.ask(id, { into: "add", type: "2", deaf: true });
+        await view.ask(id, { into: "note", type: "2" });
+        await until(async () => (await stored(id)).value.note === "2", "the save");
+        await view.start();
+        await view.ready(id);
+        await has(view, id, "2");
+        // The note shows what it saved. The other one has not.
+        await lineIs(view, id, "Not saved: 2");
+        assert.deepEqual([(await view.ask(id)).add, await revisionOf(id)], ["", 2]);
+        await view.press(id, "Put back");
+        await until(async () => (await stored(id)).value.add === "2", "the other save");
+        await lineIs(view, id, "");
+    },
+);
 
-    for (const view of [one, two]) {
+/** Rows with no name of their own, and a field that Enter empties. */
+const LIST = `<!doctype html><p>list</p><ul></ul><input id="new" placeholder="Add"><script>
+    let deaf = false;
+    const $ = (id) => document.getElementById(id);
+    const list = document.querySelector("ul");
+    pi.state.watch(({ items = [] }) => {
+        list.replaceChildren(...items.map((text, at) => {
+            const row = document.createElement("li"), field = document.createElement("input");
+            field.value = text;
+            field.oninput = () => deaf || pi.state.change((draft) => { draft.items[at] = field.value; });
+            row.append(field);
+            return row;
+        }));
+    });
+    $("new").onkeydown = ({ key }) => {
+        if (key !== "Enter") return;
+        const text = $("new").value;
+        $("new").value = "";
+        pi.state.change((draft) => { draft.items = [...(draft.items ?? []), text]; });
+    };
+    addEventListener("message", ({ data, ports: [port] }) => {
+        const field = data.into === "row" ? list.lastChild.firstChild : $("new");
+        if (data.deaf !== undefined) deaf = data.deaf;
+        if (data.type !== undefined) {
+            document.execCommand("selectAll");
+            document.execCommand("insertText", false, data.type);
+        }
+        const { x, y, width, height } = field.getBoundingClientRect();
+        port.postMessage({ words: "list", at: [x + width / 2, y + height / 2],
+            active: document.hasFocus() && document.activeElement === field && data.into !== "row" ? "new" : document.activeElement.parentElement?.localName === "li" ? "row" : "",
+            rich: [...list.querySelectorAll("input")].map((each) => each.value).join() });
+    });
+</script>`;
+
+test(
+    "a list: what Enter saved leaves no line, and a row that can be another one now is only copied",
+    real,
+    async () => {
+        const id = await make("List", LIST);
+        const tab = await browsers.open(1);
+        const view = await open(tab);
+        const items = async () =>
+            (
+                (await app.things.getState(owner(app), id)).value as { items?: string[] }
+            ).items?.join();
+
         await view.layer(`layer.openWidget("${id}", null, { place: "right" })`);
         await view.ready(id);
-    }
 
-    await one.ask(id, { into: "add", type: "milk", deaf: true });
-    // Its own savers come 1, 3.1, and 10 seconds after this, when the other window has written.
-    await one.ask(id, { into: "note", type: "first window", deaf: true });
-    await one.ask(id, { blur: true });
-    await two.ask(id, { into: "note", type: "second window" });
-    await until(async () => (await one.line(id)) === "Not saved: first window", "the line");
+        for (const text of ["milk", "eggs"]) {
+            await view.ask(id, { into: "new", type: text });
+            await tab.press("Enter");
+            await until(async () => (await items())?.endsWith(text) === true, text);
+        }
 
-    const seen = await one.ask(id);
+        await view.start();
+        await view.ready(id);
+        await until(async () => (await view.ask(id)).rich === "milk,eggs", "the list");
+        await pause(300);
+        assert.equal(await view.line(id), "");
 
-    // What nothing drew over stays where it was typed.
-    assert.deepEqual([seen.note, seen.add], ["second window", "milk"]);
-    assert.equal(await two.line(id), "");
-    await one.ask(id, { deaf: false });
-    await pause(SAVES.at(-1)! + 500);
-    assert.deepEqual(
-        [(await stored(id)).revision, (await stored(id)).value.note],
-        [2, "second window"],
-    );
-    assert.equal(await one.line(id), "Not saved: first window");
-});
-
-test("a new version without the field gives the text to copy", real, async () => {
-    const id = await make("Gone");
-    const view = await open(await browsers.open(1));
-
-    await view.layer(`layer.openWidget("${id}", null, { place: "right" })`);
-    await view.ready(id);
-    await view.ask(id, { into: "add", type: "milk", deaf: true });
-    await pause(150);
-    await app.things.writeVersion(owner(app), id, { html: page("two", "other") });
-    await until(async () => (await view.line(id)) === "Not saved: milk", "the line");
-    assert.ok(
-        await view.is(
-            `[...document.querySelectorAll(".widget-ask button")].some((each) => each.textContent.trim() === "Copy")`,
-        ),
-    );
-});
+        await view.ask(id, { into: "row", type: "ten eggs", deaf: true });
+        await app.things.changeState(owner(app), id, {
+            ops: [["s", ["items"], ["bread", "milk", "eggs", "salt"]]],
+        });
+        await until(async () => (await view.ask(id)).rich.startsWith("bread"), "the new rows");
+        await view.start();
+        await view.ready(id);
+        await lineIs(view, id, "Not saved: ten eggs");
+        assert.ok(await view.is(button("Copy")));
+        assert.ok(await view.is(`!(${button("Put back")})`));
+        assert.equal(await items(), "bread,milk,eggs,salt");
+        assert.equal(await revisionOf(id), 3);
+    },
+);

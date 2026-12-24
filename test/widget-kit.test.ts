@@ -114,33 +114,30 @@ const page = (words: string) => `<!doctype html>${META}<title>Kit</title>
     setInterval(probe, 100);
 </script>`;
 
-test(
-    "the theme is live, and a new version takes over in place with what was typed",
-    real,
-    async () => {
-        const app = await openApp(scriptedModel());
-        const server = createServer(
-            createHandler({ app, listen: { host: "127.0.0.1", port: 0 }, restart: () => {} }),
-        );
-        const browsers = new Browsers({
-            dataDir: mkdtempSync(join(root, "widget-kit-")),
-            load: async () => undefined,
-            save: () => {},
-        });
+test("the theme is live, and a new version takes over in place when it may", real, async () => {
+    const app = await openApp(scriptedModel());
+    const server = createServer(
+        createHandler({ app, listen: { host: "127.0.0.1", port: 0 }, restart: () => {} }),
+    );
+    const browsers = new Browsers({
+        dataDir: mkdtempSync(join(root, "widget-kit-")),
+        load: async () => undefined,
+        save: () => {},
+    });
 
-        try {
-            const session = await newSession(app);
+    try {
+        const session = await newSession(app);
 
-            await say(app, session, "hello");
-            await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+        await say(app, session, "hello");
+        await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
 
-            const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
-            const tab = await browsers.open(1);
+        const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+        const tab = await browsers.open(1);
 
-            await tab.navigate(`${base}/login?token=${encodeURIComponent(app.config.ownerToken)}`);
-            await tab.navigate(`${base}/s/${session}`);
+        await tab.navigate(`${base}/login?token=${encodeURIComponent(app.config.ownerToken)}`);
+        await tab.navigate(`${base}/s/${session}`);
 
-            await tab.evaluate(`return await (async () => {
+        await tab.evaluate(`return await (async () => {
             const { setPrefs } = await import("/theme.js");
             const { mountWidget } = await import("/widget-frame.js");
             const call = async (path, body) => {
@@ -179,10 +176,10 @@ test(
 
             Object.assign(window, { kit: { call, path, seen, holder, log, widget, stop, first, light, sameFrame, memory: () => memory } });
         })()`);
-            // A real click: a browser gives a page in a frame the focus only from the person.
-            await tab.click({ x: 150, y: 75 });
+        // A real click: a browser gives a page in a frame the focus only from the person.
+        await tab.click({ x: 150, y: 75 });
 
-            const result = await tab.evaluate(`return await (async () => {
+        const result = await tab.evaluate(`return await (async () => {
             const { call, path, seen, holder, log, widget, stop, first, light, sameFrame, memory } = window.kit;
             holder.querySelector("iframe").contentWindow.postMessage("hold", "*");
             holder.querySelector("iframe").contentWindow.postMessage("type", "*");
@@ -194,57 +191,54 @@ test(
             log.frames = holder.querySelectorAll("iframe").length;
             const waited = log.ready.length === 1;
             holder.querySelector("iframe").contentWindow.postMessage("let go", "*");
-            const second = await seen((v) => v.words === "two" && v.draft && v.focus, "the second version");
+            await new Promise((resolve) => setTimeout(resolve, 2500));
+            const asks = log.ready.length === 1;
+            widget.renew();
+            const second = await seen((v) => v.words === "two" && v.top === 300, "the second version");
             await new Promise((resolve) => setTimeout(resolve, 400));
             const left = holder.querySelectorAll("iframe").length;
             widget.putBack();
-            const back = await seen((v) => v.size === "40", "the page to hear of it");
+            const back = await seen((v) => v.draft, "the text");
             const plain = await widget.leave();
             await call(path + "/state", { ops: [["s", ["secret"], "hunter2"]] });
             await new Promise((resolve) => setTimeout(resolve, 200));
             const secret = await widget.leave();
             stop();
             widget.dispose();
-            return JSON.stringify({ first, light, sameFrame, waited, second, back, left, log, memory: memory(),
+            return JSON.stringify({ first, light, sameFrame, waited, asks, second, back, left, log, memory: memory(),
                 lost: [plain.lost, secret.lost], leaks: JSON.stringify(secret).includes("hunter2"), empty: holder.children.length });
         })()`);
-            const seen = JSON.parse(result as string);
+        const seen = JSON.parse(result as string);
 
-            assert.equal(seen.first.mode, "dark");
-            assert.equal(seen.first.bg, "rgb(1, 2, 3)", "the page has the colour of its place");
-            assert.equal(seen.first.place, "float");
-            assert.equal(seen.first.named, "", "the first script empties the frame's name");
-            assert.ok(seen.first.font >= 1, "the app's font is on the page");
-            assert.ok(seen.sameFrame, "a new theme loads no page again");
-            assert.ok(seen.waited, "a held page keeps its place");
-            assert.equal(seen.log.frames, 2);
-            assert.equal(seen.second.draft, "half a sentence");
-            assert.equal(seen.second.ticked, true, "a control that nothing saved keeps its value");
-            assert.equal(seen.second.size, "10", "the page does not hear of it without the person");
-            assert.equal(seen.back.ticked, true);
-            assert.equal(seen.second.top, 300);
-            assert.equal(seen.second.focus, "Draft");
-            assert.equal(seen.second.mode, "light");
-            assert.equal(seen.second.memory.starts, 2);
-            assert.equal(seen.left, 1);
-            assert.deepEqual(seen.log.ready, [1, 2]);
-            assert.deepEqual(
-                seen.log.short,
-                ["one", "two"],
-                "a version is heard from when it shows",
-            );
-            assert.deepEqual(seen.log.failed, []);
-            assert.deepEqual(seen.lost, [false, true]);
-            assert.equal(seen.leaks, false, "a password stays in its page");
-            assert.equal(seen.empty, 0);
-        } finally {
-            await browsers.closeAll({ final: true });
-            server.closeAllConnections();
-            server.close();
-            await app.close();
-        }
-    },
-);
+        assert.equal(seen.first.mode, "dark");
+        assert.equal(seen.first.bg, "rgb(1, 2, 3)", "the page has the colour of its place");
+        assert.equal(seen.first.place, "float");
+        assert.equal(seen.first.named, "", "the first script empties the frame's name");
+        assert.ok(seen.first.font >= 1, "the app's font is on the page");
+        assert.ok(seen.sameFrame, "a new theme loads no page again");
+        assert.ok(seen.waited, "a held page keeps its place");
+        assert.equal(seen.log.frames, 2);
+        assert.ok(seen.asks, "a page with a text that nothing saved waits for the person");
+        assert.equal(seen.second.draft, "", "the new page starts with the shared data only");
+        assert.equal(seen.second.ticked, false);
+        assert.equal(seen.back.draft, "half a sentence");
+        assert.equal(seen.second.top, 300);
+        assert.equal(seen.second.mode, "light");
+        assert.equal(seen.second.memory.starts, 2);
+        assert.equal(seen.left, 1);
+        assert.deepEqual(seen.log.ready, [1, 2]);
+        assert.deepEqual(seen.log.short, ["one", "two"], "a version is heard from when it shows");
+        assert.deepEqual(seen.log.failed, []);
+        assert.deepEqual(seen.lost, [false, true]);
+        assert.equal(seen.leaks, false, "a password stays in its page");
+        assert.equal(seen.empty, 0);
+    } finally {
+        await browsers.closeAll({ final: true });
+        server.closeAllConnections();
+        server.close();
+        await app.close();
+    }
+});
 
 const moving = `<!doctype html>${META}<main><pi-ring id="ring"><pi-number id="count" class="big">0</pi-number></pi-ring>
 <pi-meter id="level"></pi-meter><pi-fader id="fader" label="Bass" rest="0.75" value="0.2"></pi-fader><pi-dial id="pan"></pi-dial>

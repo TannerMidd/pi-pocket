@@ -300,14 +300,9 @@ export const THING_BRIDGE_SCRIPT = `(() => {
     const watchers = new Set();
     let showings = 0;
 
-    // "from" says whose stored change it is: "others", "own", or nothing while this page only shows its own change.
-    const refresh = (from) => {
+    const refresh = () => {
         if (!loaded) {
             return;
-        }
-
-        if (from) {
-            drafts.tidy();
         }
 
         let value = clone(serverValue);
@@ -332,15 +327,6 @@ export const THING_BRIDGE_SCRIPT = `(() => {
                 console.error(error);
             }
         }
-
-        if (from) {
-            drafts.covered();
-        }
-
-        // A page may draw a moment later. After its own change it may also empty a field then, which covers nothing.
-        if (from === "others") {
-            setTimeout(drafts.covered, 40);
-        }
     };
 
     const settle = ({ id, ok, revision, error, value }) => {
@@ -350,21 +336,20 @@ export const THING_BRIDGE_SCRIPT = `(() => {
             return;
         }
 
-        let from;
+        let refused = [];
 
         if (ok === true) {
-            pending.splice(index, 1)[0].resolve(revision);
+            const [batch] = pending.splice(index, 1);
+
+            drafts.stored(batch);
+            batch.resolve(revision);
         } else {
             if (typeof revision === "number" && revision > serverRevision && isObject(value)) {
                 serverValue = clone(value);
                 serverRevision = revision;
             }
 
-            const refused = pending.splice(index);
-
-            // The page takes the change back now. What the person typed for it does not go with it.
-            from = "others";
-            drafts.refused(refused);
+            refused = pending.splice(index);
 
             // Every later draft depends on this one, including changes still on their way to the parent.
             for (const batch of refused) {
@@ -372,7 +357,8 @@ export const THING_BRIDGE_SCRIPT = `(() => {
             }
         }
 
-        refresh(from);
+        refresh();
+        drafts.refused(refused);
     };
 
     const state = Object.freeze({
@@ -431,17 +417,10 @@ export const THING_BRIDGE_SCRIPT = `(() => {
                 return Promise.resolve();
             }
 
-            // Nobody clicked for it, and it has a text that waits for the person (Drafts, below). It ends like any other
-            // change, or a page that waits for it would save nothing more, and a moment later, or a page that tries
-            // again at once would never stop.
-            if (drafts.waits(ops)) {
-                return new Promise((resolve) => setTimeout(resolve, 20, serverRevision));
-            }
-
             changeSeq += 1;
             const id = "c" + changeSeq + "-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2);
             const settled = new Promise((resolve, reject) => {
-                pending.push({ id: id, ops: ops, at: ++moment, mine: drafts.within(ops), resolve: resolve, reject: reject });
+                pending.push({ id: id, ops: ops, at: ++moment, mine: drafts.typed(), resolve: resolve, reject: reject });
             });
 
             // Each earlier optimistic batch must commit once before this draft can apply.
@@ -632,16 +611,14 @@ export const THING_BRIDGE_SCRIPT = `(() => {
     const alertPerson = (text) => post({ channel: channelName, kind: "alert", text: words(text, 120) });
 
     // Another page of the widget takes over from this one: a new version, the same one in its own window, or the one
-    // that starts after a sleep or a reload. What the person typed and nothing saved goes along, with the scroll
-    // position, the chosen tab, and the focus. A password, a file, and a part that the widget holds (pi.hold) cannot:
-    // then "lost" says so.
-    const isField = (each) => each instanceof HTMLElement && each.matches("input, textarea, select");
-    const marked = (each) => each.type === "checkbox" || each.type === "radio";
+    // that starts after a sleep or a reload. It starts with the shared data, as every page does, and with the scroll
+    // position. A password, a file, and a part that the widget holds (pi.hold) end with this one: then "lost" says so.
     const secret = (each) => each.type === "password" || each.type === "file";
     // An id or a name when it is the only one, else the way to the element from the top of the page.
+    const only = (name) => name && document.querySelectorAll(name).length === 1;
     const wayTo = (element) => {
-        const names = [element.id && "#" + CSS.escape(element.id), element.getAttribute("name") && "[name=" + JSON.stringify(element.getAttribute("name")) + "]"];
-        const own = names.find((name) => name && document.querySelectorAll(name).length === 1);
+        const mark = (name) => element.getAttribute(name) ? "[" + name + "=" + JSON.stringify(element.getAttribute(name)) + "]" : "";
+        const own = [element.id && "#" + CSS.escape(element.id), mark("name")].find(only);
 
         if (own) {
             return own;
@@ -653,7 +630,7 @@ export const THING_BRIDGE_SCRIPT = `(() => {
             way.unshift(each.localName + ":nth-child(" + (Array.from(each.parentElement.children).indexOf(each) + 1) + ")");
         }
 
-        return ":root > " + way.join(" > ");
+        return ":root > " + way.join(" > ") + mark("name") + mark("type") + mark("placeholder") + mark("aria-label");
     };
     let held = false;
     const hold = (on) => {
@@ -667,64 +644,95 @@ export const THING_BRIDGE_SCRIPT = `(() => {
         }
     };
 
-    // Drafts: only what the person typed here, each with the revision of the shared data that it started from. What the
-    // page wrote into a field itself (from pi.state, say) is no draft, so it is never put back over newer data. A draft
-    // ends when a change of this page saved its text, or when the page changed the field itself. When someone else
-    // changed the data, the newer data stays and the text goes "aside": the app offers it to the person.
+    // Drafts: the texts that the person typed here and that stand in their fields, saved or not: only the page knows what
+    // it saves. A draft belongs to its field, and ends when the page itself changes the field. The next page never gets a
+    // text by itself. A draft that its field does not show there is "aside": the app offers it in a line, and only the
+    // click on "Put back" brings it to the page, as if the person typed it then. So does a text whose save was refused.
     let moment = 0;
-
-    // Nothing here writes shared data without the person. A draft put back into its field "waits": the page gets no event
-    // for it, and the app shows a line with it. Until the person types there, clicks "Put back", or drops the text, a
-    // change that has a waiting text in it goes nowhere, however late a timer of the page asks for it. So does one with
-    // a text that newer data put aside. What the page does at once in a click or a key of the person is their own act.
-    let acting = 0;
-    const act = (event) => {
-        if (event.isTrusted) {
-            acting += 1;
-            setTimeout(() => { acting -= 1; });
-        }
-    };
-
-    if (typeof document === "object") {
-        for (const type of ["click", "submit", "keydown"]) {
-            addEventListener(type, act, true);
-        }
-    }
-
     const drafts = (() => {
-        const all = new Map();
-        // The drafts that were put back and that the page has not heard of, each with what its field showed before.
-        const waiting = new Map();
-        // The tabs that were chosen again here: the page heard of these, and the person has done nothing yet.
-        const chosen = new Set();
+        const fields = new Map();
         let aside = [];
-        let choosing = false;
-        let timer;
-        let sentAt = 0;
+        let storedAt = 0;
         let told = JSON.stringify({ drafts: [], aside: [] });
+        let sentAt = 0;
+        let timer;
 
-        const kindOf = (each) => each.isContentEditable ? "html" : isField(each) ? (marked(each) ? "mark" : each.localName === "select" || each.type === "range" || each.type === "color" ? "pick" : "text") : null;
-        const read = (each) => each.isContentEditable ? each.innerHTML : marked(each) ? each.checked : each.value;
-        const words = (each) => each.isContentEditable ? each.innerText : String(each.value);
-        const write = (each, value) => {
-            if (each.isContentEditable) {
-                each.innerHTML = String(value);
-            } else if (marked(each)) {
-                each.checked = value === true;
-            } else {
-                each.value = String(value);
+        const kindOf = (each) => !(each instanceof HTMLElement) ? null : each.isContentEditable ? "html" :
+            each.matches("textarea, input:not([type=password], [type=file], [type=checkbox], [type=radio], [type=range], [type=color], [type=hidden], [type=button], [type=submit], [type=reset], [type=image])") ? "text" : null;
+        const read = (each) => each.isContentEditable ? each.innerHTML : each.value;
+        const words = (each) => each.isContentEditable ? each.innerText : each.value;
+        const fieldOf = (draft) => {
+            const each = find(draft.way);
+
+            return kindOf(each) === draft.kind ? each : null;
+        };
+        const shows = (draft) => {
+            const each = fieldOf(draft);
+
+            return each !== null && words(each).trim() === draft.words.trim();
+        };
+        // Whether the way still leads to the same field: a row of a list can be another one after a change of the data.
+        const sure = (draft) => {
+            if (draft.base === serverRevision || !draft.way.startsWith(":root")) {
+                return true;
+            }
+
+            const end = draft.way.slice(draft.way.lastIndexOf(":nth-child("));
+
+            return only(end.slice(end.indexOf(")") + 1) || "input, textarea, [contenteditable]");
+        };
+        const same = (one) => (other) => one.way === other.way && one.words === other.words;
+        const offer = (draft) => {
+            if (!aside.some(same(draft))) {
+                aside.push(draft);
             }
         };
-        const list = () => Array.from(all).map(([each, draft]) => ({ way: each.isConnected ? wayTo(each) : draft.way, kind: draft.kind, value: draft.value, words: draft.words, base: draft.base }));
-        // The app keeps the newest drafts too: a page can end with no time to ask it.
+        const note = (each, at, base) => {
+            if (words(each).trim() === "") {
+                fields.delete(each);
+            } else {
+                fields.set(each, { way: wayTo(each), kind: kindOf(each), value: read(each), words: words(each), base: base, at: at });
+            }
+        };
+        // The texts that still stand in their fields. A page can also draw the same field again as a new element. One that
+        // new data drew over goes aside, if the page asked for no change since the person typed it.
+        const typed = (drawn, base) => {
+            const asked = Math.max(storedAt, ...pending.map((batch) => batch.at));
+
+            for (const [each, draft] of Array.from(fields)) {
+                const now = each.isConnected ? each : fieldOf(draft);
+
+                fields.delete(each);
+
+                if (now !== null && read(now) === draft.value) {
+                    note(now, draft.at, base || draft.base);
+                } else if (drawn && draft.at > asked) {
+                    offer(draft);
+                }
+            }
+
+            return Array.from(fields.values());
+        };
+        const plain = ({ way, kind, value, words, base }) => ({ way: way, kind: kind, value: value, words: words, base: base });
+        const all = () => {
+            const now = typed();
+
+            // The page can empty a field before its save is stored.
+            for (const { mine } of pending) {
+                now.push(...mine.filter((draft) => !now.some(same(draft))));
+            }
+
+            // What an earlier page left is no news where its field shows it: that page saved it.
+            aside = aside.filter((draft) => !draft.left || !shows(draft) || !sure(draft));
+
+            return { drafts: now.map(plain), aside: aside.map((draft) => Object.assign(plain(draft), { here: fieldOf(draft) !== null && sure(draft) })) };
+        };
         const flush = () => {
             clearTimeout(timer);
             timer = undefined;
             sentAt = Date.now();
-            // To the app, a draft that waits in its field is a text to offer like the ones aside.
-            const waits = Array.from(waiting.keys()).filter((each) => all.has(each)).map((each) => all.get(each));
-            const now = { drafts: list(), aside: waits.concat(aside).map(({ way, kind, value, words, base }) => ({ way: way, kind: kind, value: value,
-                words: words.trim() === "" ? "a change" : words, base: base, here: usable(find(way), { kind: kind }) })) };
+
+            const now = all();
             const text = JSON.stringify(now);
 
             if (text !== told) {
@@ -741,330 +749,148 @@ export const THING_BRIDGE_SCRIPT = `(() => {
                 timer = timer || setTimeout(flush, 60);
             }
         };
-        const usable = (each, draft) => each !== null && each.isConnected && !(isField(each) && secret(each)) && kindOf(each) === draft.kind;
-        const put = (draft) => {
-            const each = find(draft.way);
-
-            if (usable(each, draft) && read(each) === draft.value) {
-                return;
-            }
-
-            if ((draft.kind === "text" || draft.kind === "html") && draft.words.trim() !== "" && String(draft.value).trim() !== "" && !aside.some((each) => each.way === draft.way && each.words === draft.words)) {
-                aside.push({ way: draft.way, kind: draft.kind, value: draft.value, words: draft.words, base: draft.base });
-            }
-        };
-        const note = (each) => {
-            const kind = kindOf(each);
-
-            if (!kind || !each.isConnected || (isField(each) && secret(each))) {
-                return;
-            }
-
-            const old = all.get(each);
-
-            all.set(each, { way: wayTo(each), kind: kind, value: read(each), words: kind === "mark" ? "" : words(each),
-                base: old ? old.base : serverRevision, at: ++moment });
-            tell();
-        };
-        // The text of a value, however the page keeps it: with other line breaks, or as a part of a longer one.
-        const bare = (value) => String(value).replace(/\\s+/g, "");
-        const leaves = (value, found) => {
-            if (value && typeof value === "object") {
-                Object.values(value).forEach((each) => leaves(each, found));
-            } else if (value !== null && value !== undefined) {
-                found.push(typeof value === "boolean" ? value : bare(value));
-            }
-
-            return found;
-        };
-        const textsOf = (ops) => leaves(ops.map((op) => [op[1], op[0] === "p" ? op[4] : op[2]]), []);
-        const has = (texts, draft, part) => {
-            if (draft.kind === "mark") {
-                return texts.includes(draft.value);
-            }
-
-            const mine = [bare(draft.value), bare(draft.words)];
-
-            return texts.some((each) => mine.includes(each) || (part && typeof each === "string" && mine.some((text) => text.length > 3 && each.includes(text))));
-        };
-        const later = (event) => {
+        const listen = (event) => {
             const each = event.target;
 
-            if (!event.isTrusted || !(each instanceof HTMLElement)) {
+            if (!event.isTrusted) {
                 return;
             }
 
-            if (event.type === "input") {
-                const way = wayTo(each);
-
-                waiting.delete(each);
-                chosen.clear();
-                // They go on here: what they type now is theirs to save, also when it begins with the text aside.
-                aside = aside.map((one) => one.way === way ? Object.assign({}, one, { typed: true }) : one);
-                note(each);
+            if (event.type === "input" && kindOf(each) !== null) {
+                note(each, ++moment, serverRevision);
+                tell();
+            } else {
+                typed();
             }
 
-            // Once more after the page's own listeners: they may tidy the text.
-            setTimeout(() => all.has(each) && note(each));
+            // Once more after the page's own listeners: they may tidy the text, or take it.
+            setTimeout(() => {
+                if (fields.has(each) && each.isConnected) {
+                    note(each, fields.get(each).at, fields.get(each).base);
+                }
+
+                tell();
+            });
         };
-        if (typeof document === "object") {
-            for (const type of ["input", "change", "focusout"]) {
-                addEventListener(type, later, true);
-            }
 
-            addEventListener("click", (event) => event.isTrusted && chosen.clear(), true);
+        if (typeof document === "object") {
+            for (const type of ["input", "change", "focusout", "click", "keydown"]) {
+                addEventListener(type, listen, true);
+            }
         }
 
-        const self = {
-            // Before other people's data draws: a field that the page changed since is not a draft any more.
-            tidy: () => {
-                for (const [each, draft] of all) {
-                    if (!each.isConnected || read(each) !== draft.value) {
-                        all.delete(each);
-                        waiting.delete(each);
-                    }
-                }
-
+        return {
+            tell: tell,
+            // Data came: the page drew it now, or does so a moment later.
+            drawn: () => {
+                typed(true);
                 tell();
+                setTimeout(() => {
+                    // What stands there after that belongs to this revision.
+                    typed(true, serverRevision);
+                    tell();
+                }, 40);
             },
-            // After it: a draft that was drawn over, or whose field is gone, goes aside.
-            covered: () => {
-                for (const [each, draft] of all) {
-                    if (each.isConnected && read(each) === draft.value) {
-                        continue;
-                    }
-
-                    const now = each.isConnected ? each : find(draft.way);
-
-                    const drew = waiting.get(each);
-
-                    all.delete(each);
-                    waiting.delete(each);
-
-                    if (now !== each && usable(now, draft) && read(now) === draft.value) {
-                        all.set(now, draft);
-
-                        if (drew !== undefined) {
-                            waiting.set(now, drew);
-                        }
-                    } else {
-                        put(draft);
-                    }
-                }
-
-                tell();
+            typed: () => Array.from(fields.values()),
+            stored: (batch) => {
+                storedAt = Math.max(storedAt, batch.at);
+                // The page tried again, and its field still has the text.
+                aside = aside.filter((draft) => draft.left || draft.at > batch.at || !shows(draft));
+                setTimeout(tell);
             },
-            // The drafts that a change stores, as they are now: the page can empty their fields before the answer.
-            within: (ops) => {
-                const texts = textsOf(ops);
-
-                return Array.from(all.values()).filter((draft) => draft.words.trim() !== "" && has(texts, draft, true)).map((draft) => Object.assign({}, draft));
-            },
-            // Whether a change must not go: nobody clicked for it, and it has a text that waits for the person.
-            waits: (ops) => {
-                if (acting > 0) {
-                    return false;
-                }
-
-                if (choosing) {
-                    return true;
-                }
-
-                const texts = textsOf(ops);
-                const hits = Array.from(waiting.keys()).filter((each) => all.has(each) && has(texts, all.get(each), true));
-
-                if (hits.length === 0) {
-                    return aside.some((each) => !each.typed && each.base !== serverRevision && has(texts, each, true)) || Array.from(chosen).some((each) => texts.includes(each));
-                }
-
-                const typed = Array.from(all).filter(([each, draft]) => !waiting.has(each) && has(texts, draft, false));
-
-                // The whole form, after the person typed in another field of it: theirs, and nobody has written since.
-                if (typed.length > 0 && hits.every((each) => all.get(each).base === serverRevision)) {
-                    return false;
-                }
-
-                // It is not saved either: the line has it too.
-                for (const [each] of typed) {
-                    waiting.set(each, null);
-                }
-
-                tell();
-                return true;
-            },
-            // The page showed a tab again that the person had chosen: what it does in answer is not their act.
-            choose: (value, run) => {
-                chosen.add(bare(value));
-                choosing = true;
-
-                try {
-                    run();
-                } finally {
-                    // One task later: what follows an await in the page is still a part of it.
-                    setTimeout(() => { choosing = false; });
-                }
-            },
-            // Changes that the server refused: before the page draws the old data again, the texts go to the app.
             refused: (batches) => {
-                for (const { mine } of batches) {
-                    for (const draft of mine) {
-                        const each = find(draft.way);
-
-                        if (usable(each, draft) && read(each) === draft.value && !all.has(each)) {
-                            all.set(each, draft);
-                        } else {
-                            put(draft);
-                        }
+                for (const { at, mine } of batches) {
+                    for (const draft of mine.filter((each) => each.at > storedAt)) {
+                        // They typed on since the last refusal: one line for the text, not one for each key.
+                        aside = aside.filter((each) => each.left || each.way !== draft.way || !draft.words.includes(each.words));
+                        offer(Object.assign({}, draft, { at: at }));
                     }
                 }
 
                 tell();
             },
-            // A change of this page is stored: its text is no draft, and the others start from the new revision.
-            saved: (batch, revision) => {
-                const found = textsOf(batch.ops);
-
-                for (const [each, draft] of all) {
-                    if (draft.base === revision - 1) {
-                        draft.base = revision;
-                    }
-
-                    if (draft.at < batch.at && draft.words.trim() !== "" && has(found, draft, false)) {
-                        all.delete(each);
-                        waiting.delete(each);
-                    }
-                }
-
-                aside = aside.filter((each) => !has(found, each, false)).map((each) => each.base === revision - 1 ? Object.assign({}, each, { base: revision }) : each);
-                tell();
-            },
-            leave: () => {
-                self.tidy();
-                return { drafts: list(), aside: aside };
-            },
+            // "unsaved" also while they are in the field: the next key would go nowhere.
+            leave: () => Object.assign(all(), { unsaved: aside.length > 0 || (document.hasFocus() && fields.has(document.activeElement)) ||
+                Array.from(fields.values()).some((draft) => draft.at > storedAt) }),
             arrive: (from) => {
                 told = "";
 
-                for (const draft of from.drafts) {
-                    const each = find(draft.way);
-                    const fits = usable(each, draft);
-
-                    if (fits && read(each) === draft.value) {
-                        continue;
+                for (const draft of from.drafts.concat(from.aside)) {
+                    if (["text", "html"].includes(draft.kind) && draft.words.trim() !== "") {
+                        offer(Object.assign(plain(draft), { left: true }));
                     }
-
-                    if (!fits || draft.base !== serverRevision) {
-                        put(draft);
-                        continue;
-                    }
-
-                    const drew = read(each);
-
-                    write(each, draft.value);
-
-                    // A choice that this version does not have.
-                    if (read(each) !== draft.value) {
-                        write(each, drew);
-                        put(draft);
-                        continue;
-                    }
-
-                    all.set(each, Object.assign({}, draft, { at: ++moment }));
-                    waiting.set(each, drew);
-                }
-
-                // After the fields have theirs: a text that stands in its field again is not aside.
-                for (const draft of from.aside) {
-                    put(draft);
                 }
 
                 tell();
+                setTimeout(tell, 40);
             },
-            // The person asked for their text: it goes over what is there, and the page hears it as if they typed it now.
             putBack: () => {
-                const back = Array.from(waiting.keys()).filter((each) => all.has(each) && each.isConnected);
-                const texts = aside;
+                const { aside: offered } = all();
+                // One text for each field, the newest. The others stay in the line.
+                const back = aside.filter((draft, at) => offered[at].here && !aside.slice(at + 1).some((each) => each.way === draft.way));
+                const done = [];
 
-                waiting.clear();
-                chosen.clear();
-                aside = [];
+                aside = aside.filter((draft) => !back.includes(draft));
 
-                for (const each of back) {
-                    Object.assign(all.get(each), { base: serverRevision, at: ++moment });
-                }
+                for (const draft of back) {
+                    const each = fieldOf(draft);
 
-                for (const draft of texts) {
-                    const each = find(draft.way);
-
-                    if (!usable(each, draft)) {
-                        aside.push(draft);
+                    if (each === null) {
+                        offer(draft);
                         continue;
                     }
 
-                    const other = all.get(each);
-
-                    write(each, draft.value);
-                    all.set(each, { way: draft.way, kind: draft.kind, value: read(each), words: draft.words, base: serverRevision, at: ++moment });
-
-                    if (!back.includes(each)) {
-                        back.push(each);
+                    // What they typed there since then is not lost either.
+                    if (fields.has(each) && fields.get(each).at > storedAt && !shows(draft)) {
+                        offer(fields.get(each));
                     }
 
-                    // The field had another text of theirs: that one waits in the line now.
-                    if (other && other.value !== draft.value) {
-                        put(other);
-                    }
-                }
-
-                for (const each of back) {
-                    if (each === back.at(-1)) {
-                        each.focus({ preventScroll: true });
+                    if (each.isContentEditable) {
+                        each.innerHTML = draft.value;
+                    } else {
+                        each.value = draft.value;
                     }
 
+                    note(each, ++moment, serverRevision);
+                    each.focus({ preventScroll: true });
                     each.dispatchEvent(new Event("input", { bubbles: true }));
                     each.dispatchEvent(new Event("change", { bubbles: true }));
+
+                    // A field that is empty now: the page took the text, as it does at Enter.
+                    if (fieldOf(draft) === null || words(fieldOf(draft)).trim() !== "") {
+                        done.push(draft);
+                    }
                 }
 
+                // The page drew its old data over one text when it heard of another.
+                done.filter((draft) => !shows(draft)).forEach(offer);
                 tell();
             },
-            forget: () => {
-                aside = [];
-
-                for (const [each, drew] of waiting) {
-                    if (drew !== null && each.isConnected) {
-                        write(each, drew);
+            drop: () => {
+                for (const draft of aside) {
+                    if (shows(draft)) {
+                        fields.delete(fieldOf(draft));
                     }
-
-                    all.delete(each);
                 }
 
-                waiting.clear();
+                aside = [];
                 tell();
             },
         };
-
-        return self;
     })();
 
     const leave = () => {
-        const active = document.activeElement;
-        const focus = active && active !== document.body ? wayTo(active) : null;
-        const mine = drafts.leave();
+        const { drafts: mine, aside, unsaved } = drafts.leave();
         const secrets = Array.from(document.querySelectorAll("input")).some((each) => secret(each) && each.value !== "" && each.value !== each.defaultValue);
-        const long = mine.drafts.concat(mine.aside).some((each) => String(each.value).length > (each.kind === "html" ? 200000 : 20000)) || mine.drafts.length > 100;
-        let caret = null;
-
-        try {
-            caret = typeof active.selectionStart === "number" ? [active.selectionStart, active.selectionEnd] : null;
-        } catch {}
+        const long = mine.concat(aside).some((each) => String(each.value).length > (each.kind === "html" ? 200000 : 20000)) || mine.length > 100;
 
         return {
-            drafts: mine.drafts.slice(0, 100), aside: mine.aside.slice(0, 20), revision: serverRevision,
+            drafts: mine.slice(0, 100), aside: aside.slice(0, 20), revision: serverRevision,
             scrolled: Array.from(document.querySelectorAll("*")).filter((each) => each.scrollTop > 0 && each !== document.scrollingElement)
                 .slice(0, 20).map((each) => [wayTo(each), each.scrollTop]),
-            tabs: Array.from(document.querySelectorAll("pi-tabs")).slice(0, 20).map((each) => each.value),
-            focus: focus, caret: caret, x: scrollX, y: scrollY,
-            held: held || secrets,
+            tabs: [], focus: null, caret: null, x: scrollX, y: scrollY,
+            // It stays while it can: another widget sleeps, and a new version waits.
+            held: held || secrets || unsaved,
             lost: held || secrets || long,
         };
     };
@@ -1088,16 +914,6 @@ export const THING_BRIDGE_SCRIPT = `(() => {
         return copy.outerHTML;
     };
     const arrive = (from) => {
-        // A tab can stand for shared data: with newer data, what the page drew stays.
-        if (from.revision === serverRevision) {
-            Array.from(document.querySelectorAll("pi-tabs")).forEach((each, index) => {
-                if (from.tabs[index] !== undefined && from.tabs[index] !== each.value) {
-                    each.value = from.tabs[index];
-                    drafts.choose(each.value, () => each.dispatchEvent(new Event("change", { bubbles: true })));
-                }
-            });
-        }
-
         drafts.arrive(from);
 
         for (const [name, top] of from.scrolled) {
@@ -1109,31 +925,6 @@ export const THING_BRIDGE_SCRIPT = `(() => {
         }
 
         scrollTo(from.x, from.y);
-
-        const focused = from.focus && find(from.focus);
-
-        // The app gives this page the focus only when the old one had it, and that comes a moment later.
-        const take = (tries) => {
-            if (!document.hasFocus()) {
-                if (tries > 0) {
-                    setTimeout(take, 20, tries - 1);
-                }
-
-                return;
-            }
-
-            focused.focus({ preventScroll: true });
-
-            if (from.caret) {
-                try {
-                    focused.setSelectionRange(from.caret[0], from.caret[1]);
-                } catch {}
-            }
-        };
-
-        if (focused) {
-            take(25);
-        }
     };
 
     addEventListener("keydown", (event) => {
@@ -1185,7 +976,7 @@ export const THING_BRIDGE_SCRIPT = `(() => {
         }
 
         if (message.kind === "forget") {
-            drafts.forget();
+            drafts.drop();
             return;
         }
 
@@ -1198,8 +989,6 @@ export const THING_BRIDGE_SCRIPT = `(() => {
                 return;
             }
 
-            const from = message.requestId !== undefined ? "own" : loaded && message.revision > serverRevision ? "others" : undefined;
-
             serverValue = clone(message.value);
             serverRevision = message.revision;
             loaded = true;
@@ -1210,12 +999,13 @@ export const THING_BRIDGE_SCRIPT = `(() => {
                 if (own >= 0) {
                     const batch = pending[own];
                     pending.splice(own, 1);
-                    drafts.saved(batch, serverRevision);
+                    drafts.stored(batch);
                     batch.resolve(serverRevision);
                 }
             }
 
-            refresh(from);
+            refresh();
+            drafts.drawn();
 
             while (loadedWaiters.length > 0) {
                 loadedWaiters.shift()(currentShown);
@@ -1242,7 +1032,8 @@ export const THING_BRIDGE_SCRIPT = `(() => {
             }
 
             serverRevision = message.revision;
-            refresh("others");
+            refresh();
+            drafts.drawn();
             return;
         }
 

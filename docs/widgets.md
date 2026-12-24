@@ -20,7 +20,7 @@ To change a widget, choose **⋯ → Change…** on it and say what you want: Pi
 An open widget belongs to you and not to a session: it stays, and goes on running, when you change sessions. Drag its bar to the left, the right, the bottom, or the session list to dock it. Let go somewhere else and it floats. Two widgets in one dock are tabs. The same places are in **⋯**.
 
 - **Fold** makes it a pill over the message box, with its short value, such as the time left. A click opens it again. On a phone, open widgets are pills and one sheet: swipe its bar sideways, or tap a name, for the next one, and swipe down to fold it.
-- **Open in its own window**, or a drag out of the app, gives it a real window. The first one stays on top in Chrome and Edge. What you typed goes along; when something cannot (a password, a file, a recording), it asks first. **Put back**, or closing the window, returns it.
+- **Open in its own window**, or a drag out of the app, gives it a real window. The first one stays on top in Chrome and Edge. What you typed waits there in one line, with **Put back**; when something cannot come along (a password, a file, a recording), it asks first. **Put back**, or closing the window, returns it.
 - Keys: `Alt+W` goes to the next widget. On its bar, `Enter` opens the menu, `F` folds, the arrows move a floating one (with `Shift`, its size) or go to the next tab, and `Escape` goes back.
 - Your layout is kept for each device. Ten pages run at once (4 on a phone); above that, hidden ones sleep and start again when you open them.
 - Signing out closes them all, also those in their own windows.
@@ -79,11 +79,9 @@ The kit also has visual parts that move: `<pi-ring>`, `<pi-number>` (digits that
 
 ### A new version
 
-An open widget on **Latest** changes in its place. The new page loads behind the old one and shows when it has drawn. Text that nobody saved, the scroll position, the chosen tab, and the focus go along. A page with a password or a chosen file in it stays until these are gone. So does one that called `pi.hold(true)`, until `pi.hold(false)`.
+An open widget on **Latest** changes in its place. The new page loads behind the old one and shows when it has drawn, at the same scroll position. It waits while the old page has something that would end: a text that nobody saved, a password, a chosen file, or a `pi.hold(true)`. One line says so, and **Show** brings the new version at once.
 
-What a person typed and nobody saved is never written by itself. After a sleep, a move, a new version, a reload, or a close by mistake, it goes back into its field if the shared data is still what it was. If somebody changed that data, the new data shows. In both cases one line has the text. **Put back** tells the widget, which can then save it. Typing on in the field does so too. If the field is gone, the button is **Copy**.
-
-The page gets no `input` or `change` event for a text that was put back. Until the person decides, a `pi.state.change` with that text in it ends normally but stores nothing, unless it comes at once from their click or key.
+Each page starts with the shared data and nothing else. A text that a person typed and nobody saved is not put into a new page. After a new version, a move to another window, a reload, or a close by mistake, one line over the widget has it: **Put back** fills the fields and sends the usual `input` and `change` events, as if the person typed it now, and **Drop** deletes it. The line goes away by itself only when the same field shows the text. If the field is gone, or can be another row now, the button is **Copy**. A page with such a text does not sleep. Ticks and choices that nobody saved start new: keep them in `pi.memory` or `pi.state`.
 
 ### Data, people, and messages
 

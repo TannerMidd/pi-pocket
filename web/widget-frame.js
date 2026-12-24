@@ -1,6 +1,6 @@
 // A widget's page in an element of the app: its signed address, its frame, its line to the app (widget-bridge.js), and
 // the app's look (widget-theme.js). A new version loads behind the page that shows and takes its place once it has drawn,
-// with what the person typed, the scroll position, and the focus. Plain DOM: nothing that draws the app again moves it.
+// at the same scroll position. Plain DOM: nothing that draws the app again moves it.
 import { api } from "./store.js";
 import { attachWidget } from "./widget-bridge.js";
 import { watchTheme, widgetFonts, widgetTheme } from "./widget-theme.js";
@@ -32,7 +32,7 @@ export function mountWidget(holder, { id, name, kept, carry, ready, failed, ...o
         one.frame?.remove();
     };
 
-    /** The new page shows: the old one's drafts go to it, and it fades in over the old one. */
+    /** The new page shows, and fades in over the old one. What the person typed there and nothing saved goes to the line. */
     async function swap(one) {
         // A change on its way, or a message that the person reviews, ends first.
         while (front?.bridge.busy() && next === one) {
@@ -41,15 +41,19 @@ export function mountWidget(holder, { id, name, kept, carry, ready, failed, ...o
 
         let from = front ? await front.bridge.leave() : carry;
 
-        // Something runs there that a new page would stop, or a password stands in it: the new version waits.
-        while (front && from.held && next === one) {
-            await wait(2000);
+        // Something runs there that a new page would stop, or a text stands in it that nothing saved: the new version
+        // waits until that is over, or until the person asks for it.
+        while (front && from.held && next === one && !one.asked) {
+            options.waits?.(true);
+            await Promise.race([wait(2000), new Promise((resolve) => (one.go = resolve))]);
             from = await front.bridge.leave();
         }
 
         if (next !== one) {
             return;
         }
+
+        options.waits?.(false);
 
         const old = front;
 
@@ -256,6 +260,13 @@ export function mountWidget(holder, { id, name, kept, carry, ready, failed, ...o
         },
         putBack: () => front?.bridge.putBack(),
         forget: () => front?.bridge.forget(),
+        /** The person wants the new version now. */
+        renew() {
+            if (next) {
+                next.asked = true;
+                next.go?.();
+            }
+        },
         /** `{ html, width, version }`: the page as it looks now (`widget-picture.js`). null while none shows. */
         async picture() {
             const one = front;
