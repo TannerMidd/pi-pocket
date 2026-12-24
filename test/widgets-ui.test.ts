@@ -591,7 +591,7 @@ test("Web Widgets: two people, pinned history, sends, revocation and reopening",
         await close();
         await page.navigate(`${base}/s/${other}`);
         await visible(".composer");
-        await page.press("Control+k");
+        await page.press(process.platform === "darwin" ? "Meta+k" : "Control+k");
         await page.type({ selector: "[role=combobox]" }, "Widgets");
         await page.press("Enter");
         await visible('[aria-label="Search widgets"]');
@@ -601,7 +601,7 @@ test("Web Widgets: two people, pinned history, sends, revocation and reopening",
         await click(".widget-list .widget-open-tile");
         await visible(`${box} .widget-frame`);
         assert.equal(await read(`location.pathname`), `/s/${other}`);
-        await page.press("Control+k");
+        await page.press(process.platform === "darwin" ? "Meta+k" : "Control+k");
         await page.type({ selector: "[role=combobox]" }, "Widgets");
         await page.press("Enter");
         await click(".widget-more > button");

@@ -360,10 +360,12 @@ test("Widgets is the default pin, and its sheet turns widgets on", real, async (
     assert.match(await words(guestPage), /They are off.*The owner can turn them on/);
     assert.deepEqual(await pins(guestPage), ["core:widgets"]);
     await ownerPage.evaluate(
-        `[...document.querySelectorAll(".sheet-host .overview-row")].at(-1).click()`,
+        `[...document.querySelectorAll(".sheet-host .widget-open-tile")].at(-1).click()`,
     );
-    await see(ownerPage, 'document.querySelector(".widget-panel iframe, iframe")');
-    await ownerPage.evaluate('(await import("/widget-target.js")).closeWidget()');
+    await see(ownerPage, 'document.querySelector(".widget-box iframe")');
+    await ownerPage.evaluate(
+        'const layer = await import("/widget-target.js"); for (const { id } of layer.widgets().widgets) layer.closeWidget(id);',
+    );
 });
 
 test("saved pins win, and the default pin comes once", real, async () => {

@@ -156,8 +156,16 @@
 }
 
 @media (pointer: coarse) {
+    .widget-more {
+        top: 2px;
+        right: 2px;
+    }
+
     .widget-more > .icon-button {
-        opacity: 0.85;
+        width: 32px;
+        height: 32px;
+        background: color-mix(in srgb, var(--card) 70%, transparent);
+        opacity: 0.8;
     }
 }
 

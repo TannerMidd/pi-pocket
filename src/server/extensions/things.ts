@@ -82,7 +82,7 @@ function render(action: string, details: unknown): string {
         case "make":
             return `Made widget "${String(result.name)}" as ${String(result.thing)}, version ${String(result.version)}. Open it with /?widget=${String(result.thing)} or change it with action write/edit.`;
         case "open":
-            return `Showed widget "${String(result.name)}" (${String(result.thing)}) to the person.`;
+            return `Offered widget "${String(result.name)}" (${String(result.thing)}): it shows beside the chat when there is room, else as a card in your reply.`;
         case "write":
         case "edit":
             return `Wrote widget ${String(result.thing)}, version ${String(result.version)}.`;

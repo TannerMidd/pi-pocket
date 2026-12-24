@@ -261,12 +261,15 @@ function wordHits(line, query) {
 /** Sent messages longer than this are not kept for ↑: a long paste would crowd out the rest. */
 const REMEMBER_CHARS = 20_000;
 
-/** The saved widgets an @ offers, shaped as the file rows are. */
+/**
+ * The saved widgets an @ offers, shaped as the file rows are: only ones with a word that starts as typed, so that a
+ * bare @ or a path stays about files.
+ */
 function suggestWidgets(query) {
     const needle = query.toLowerCase();
 
     return (widgetList() ?? [])
-        .filter((item) => item.name.toLowerCase().includes(needle))
+        .filter((item) => needle !== "" && ` ${item.name.toLowerCase()}`.includes(` ${needle}`))
         .slice(0, 3)
         .map((item) => ({
             widget: item,

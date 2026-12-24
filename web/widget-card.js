@@ -4,7 +4,7 @@ import { actions } from "./actions.js";
 import { navigate, store } from "./store.js";
 import { useState } from "preact/hooks";
 import { html, Icon } from "./ui.js";
-import { openThisWidget, widgetList } from "./widget-open.js";
+import { openThisWidget, widgetList, widgetMention } from "./widget-open.js";
 import { widgets } from "./widget-target.js";
 import { InertPage, ScaledPage, WidgetThumb } from "./widget-preview.js";
 
@@ -95,8 +95,9 @@ export function ChangeWidget({ id, name, onDone }) {
                 navigate(created.id);
             }
 
+            // The person's words come first: they name a new session.
             await actions.submit(
-                `Change the widget [${name}](/?widget=${id}): ${words.trim()}`,
+                `${words.trim()}\n\nChange the widget ${widgetMention({ id, name })}.`,
                 [],
                 "followUp",
             );

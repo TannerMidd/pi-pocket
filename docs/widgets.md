@@ -5,10 +5,13 @@ Use a widget for a tool you want to reopen, such as a shared checklist. Its HTML
 ## Create and reopen one
 
 1. Open **Tools → Widgets**, or use the launcher and search for **Widgets**. Widgets is pinned to the rail until you unpin it, but a browser with saved pins keeps those. When widgets are off, the owner can choose **Turn on widgets** there.
-2. Choose **New widget**. Enter a name and paste a complete HTML document, or choose **Try a counter**. Choose **Create widget**. Only you and the server owner have access at first.
-3. In another session, open **Widgets** again. Search by name, or use **Mine** to filter the list. Opening the widget here uses the same data. The list does not run the HTML.
+2. The library shows each widget as a preview, favorites first, then the ones you opened last. Search by name. The previews are drawn without running the widget: no scripts and no network. A tile's **⋯** (or a right click) has **Favorite**, **Share…** and **Delete…**.
+3. To open one from anywhere: type its name in the launcher, type `@` and its name in a message (Pi gets a link with its ID), click a link to it in the chat, or click a favorite in the sidebar. Favorites are kept in this browser.
+4. Choose **New widget** to paste a complete HTML document, or **Try a counter**. Only you and the server owner have access at first.
 
-You can also ask Pi, for example: “Use the widget tool to make a shared grocery list. Let me add, check off and remove items.” The button in the reply opens the version Pi made. Ask Pi to change that widget, or use **Edit → Save new version** yourself. Saving adds a version. It does not overwrite earlier versions. If someone saved first, copy your draft, reopen the newest version and apply your changes there.
+You can also ask Pi, for example: “Use the widget tool to make a shared grocery list. Let me add, check off and remove items.” While Pi writes it, the widget grows beside the chat, if there is room and Pi answers your message; on a phone it grows in the reply. Pi can also show a widget you ask for, with `open`. Neither takes the focus.
+
+To change a widget, choose **Change** on it and say what you want: Pi gets it in the session on screen, which the field names. Or use **Edit → Save new version** yourself. Saving adds a version. It does not overwrite earlier versions. If someone saved first, copy your draft, reopen the newest version and apply your changes there.
 
 **Latest** follows new versions as people publish them. Select a numbered version to keep it open. **All versions read and change the same data.** Opening an older version does not undo data changes. If you change the data format, account for older scripts. The status row shows who is here, the current data revision, reported errors and, for admins, **Delete widget**. Deletion removes all versions, data and links for everyone. It cannot retract messages or source already in a transcript.
 
