@@ -61,14 +61,25 @@ function useKit(source, at) {
     return wants ? style : null;
 }
 
+/** Whether a page that is still being written has a first element or word for its body. */
+const hasBegun = (page) =>
+    page
+        .replace(/<(style|script|title)\b[^]*?(?:<\/\1\s*>|$)/gi, "")
+        .replace(
+            /<!--[^]*?(?:-->|$)|<!doctype[^>]*>|<\/?(?:html|head|meta|link|body)\b[^>]*>/gi,
+            "",
+        )
+        .replace(/<[^>]*$/, "")
+        .trim() !== "";
+
 /**
  * Two frames that take turns: the next page loads out of sight and then shows, so a growing page does not flash.
  */
 export function InertPage({ source: page, title }) {
     const first = useRef(null);
     const style = useKit(page, first);
-    // Until the kit is here a page made with it shows nothing: it would be black on white for a moment.
-    const source = style === "" ? "" : (style ?? "") + page;
+    // Nothing shows until the kit is here, and until Pi writes past the head: it would be a white page for a moment.
+    const source = style === "" || !hasBegun(page) ? "" : (style ?? "") + page;
     const [pages, setPages] = useState({ front: 0, docs: [source, ""] });
     const wanted = useRef(source);
     const loading = useRef(null);
@@ -77,7 +88,7 @@ export function InertPage({ source: page, title }) {
 
     // At most one new page each 250 ms, however fast the words come.
     useEffect(() => {
-        if (loading.current !== null || pages.docs[pages.front] === source) {
+        if (source === "" || loading.current !== null || pages.docs[pages.front] === source) {
             return;
         }
 
@@ -104,7 +115,7 @@ export function InertPage({ source: page, title }) {
         (doc, side) => html`<iframe
             key=${side}
             ref=${side === 0 ? first : undefined}
-            class=${`widget-inert ${side === pages.front ? "" : "behind"}`}
+            class=${`widget-inert ${side === pages.front && doc !== "" ? "" : "behind"}`}
             sandbox=""
             tabindex="-1"
             aria-hidden=${side !== pages.front}
