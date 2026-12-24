@@ -40,37 +40,48 @@ A request to send JSON shows the value and the session on screen, and you can ch
 
 ## Write an interactive widget
 
-Use a single HTML document (up to 2 MiB) with inline CSS and JavaScript. Set the viewport for phones. For example:
+Use a single HTML document (up to 2 MiB) with inline CSS and JavaScript. Pi reads [the full guide](../src/server/guides/widget.md) before it makes one: a page to start from, each element of the kit, and the rules for a good look. A small example:
 
 ```html
 <!doctype html>
 <meta name="viewport" content="width=device-width,initial-scale=1" />
-<button disabled>Add one</button>
-<p role="status"></p>
+<meta name="pocket-kit" content="1" />
+<main class="center">
+    <div class="big">0</div>
+    <button class="primary">Add one</button>
+</main>
 <script>
-    const button = document.querySelector("button");
-    const status = document.querySelector("p");
+    const change = (edit) => pi.state.change(edit).catch(() => {});
 
-    if (window.pi) {
-        pi.state.watch(({ count = 0 }, { pending }) => {
-            button.textContent = "Add one · " + count;
-            button.disabled = pending > 0;
+    pi.state.watch(({ count = 0 }) => {
+        document.querySelector(".big").textContent = count;
+    });
+    document.querySelector("button").onclick = () =>
+        change((draft) => {
+            draft.count = (draft.count ?? 0) + 1;
         });
-        button.onclick = async () => {
-            status.textContent = "";
-            try {
-                await pi.state.change((draft) => {
-                    draft.count = (draft.count ?? 0) + 1;
-                });
-            } catch (error) {
-                status.textContent = error.message;
-            }
-        };
-    } else {
-        status.textContent = "Open in Pi Pocket to change the counter.";
-    }
 </script>
 ```
+
+### The kit
+
+`<meta name="pocket-kit" content="1">` in the head gives a widget the app's look: its colors, font, corners, and motion, which change with the theme at once, and plain HTML elements drawn as the app draws its own. Write it before the first `<style>` or `<script>`. A widget without this line gets nothing from the kit, and looks as its author wrote it. Rules of your own always win over the kit's. The `1` is the kit's version, so that a later kit does not change a widget that exists.
+
+The kit also has visual parts that move: `<pi-ring>`, `<pi-number>` (digits that roll), `<pi-line>` (live), `<pi-chart>`, `<pi-heat>` (a calendar), `<pi-meter>`, `<pi-fader>`, `<pi-dial>`, and `kit.cheer(element)`. A page gets only the parts that it names. They rest while nobody sees the widget, and stand still for a person who wants less motion. [mixing-desk.html](examples/widgets/mixing-desk.html) is a full example.
+
+### The place
+
+- `pi.view.value` and `pi.view.watch(callback)` give `{ place, width, height, visible }`. Stop work that nobody sees.
+- `pi.title(text)` replaces the name in the widget's bar (60 characters). `pi.short(value)` is the value on the folded widget: a text of up to 16 characters, or `{ text, tone, progress, until, alert }`. With `until`, a time in milliseconds, the app counts down itself, and alerts with the text of `alert` at the end.
+- `pi.needs(true)` puts a quiet mark on the widget until the person looks at it. `pi.alert(text)` does this too. The first time, the app asks the person if this widget may alert them. After a yes, an alert also plays a short sound, and shows a notification while the app is out of sight.
+- `pi.memory.value` and `pi.memory.set(value)` keep up to 64 KB of JSON for this person on this device. It is there when the script starts.
+- `pi.theme.value` and `pi.theme.watch(callback)` give `{ mode, motion, vars }`, for a canvas.
+
+### A new version
+
+An open widget on **Latest** changes in its place. The new page loads behind the old one and shows when it has drawn. Text that nobody saved, the scroll position, the chosen tab, and the focus go along. A page with a password or a chosen file in it stays until these are gone. So does one that called `pi.hold(true)`, until `pi.hold(false)`.
+
+### Data, people, and messages
 
 - `await pi.state.get()` waits for the shared JSON object (up to 1 MiB). `pi.state.watch(callback)` calls back when data loads or changes. It returns a function to stop watching. Change only the draft in `pi.state.change`. The frame shows the change immediately, then rolls it back if the server rejects it. Each draft uses the revision it was based on, including earlier pending changes. If another person saved first, the stale draft and dependent changes roll back. Check the new value and try again. The agent can pass `expectedRevision` to `change_state` for the same check. Without it, the server applies the operations to the current state. The app reconnects automatically. It does not queue offline writes.
 - `pi.presence.watch(callback)` reports the people with the widget open. `pi.presence.set(value)` shares a temporary JSON value (up to 4,096 characters). Use `null` to clear it.

@@ -1,5 +1,5 @@
 /**
- * A throwaway Pi Pocket with invented sessions and three saved widgets (docs/examples/widgets), for looking at widgets
+ * A throwaway Pi Pocket with invented sessions and four saved widgets (docs/examples/widgets), for looking at widgets
  * that stay, float, dock, fold, and detach. As `test/serve.ts`: its own temporary data, deleted on exit.
  *
  *   node test/widgets-demo.ts [port] [host]     (defaults: 8899 and 127.0.0.1)
@@ -64,6 +64,7 @@ for (const [name, file] of [
     ["Focus", "focus-timer"],
     ["Agents", "agent-board"],
     ["Quiet sounds", "quiet-sounds"],
+    ["Mixing desk", "mixing-desk"],
 ] as const) {
     const created = await app.things.create(me, { name, html: read(file) });
 

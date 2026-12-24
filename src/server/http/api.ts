@@ -45,6 +45,7 @@ import {
 } from "./io.ts";
 import { pushRoutes } from "./push-routes.ts";
 import { isThingId } from "../things.ts";
+import { previewStyle } from "./thing-kit.ts";
 import { thingsRoutes } from "./things.ts";
 
 /** How long a symlink's target may take to answer before the folder picker leaves it out. */
@@ -579,6 +580,18 @@ export function createApi(options: HttpOptions, auth: Auth) {
             );
 
             return json(response, 200, { ok: true });
+        }
+
+        // The look of the widget kit, for previews that run no script.
+        if (first === "widgets" && second === "kit.css" && method === "GET") {
+            response
+                .writeHead(200, {
+                    "content-type": "text/css; charset=utf-8",
+                    "cache-control": "no-cache",
+                })
+                .end(previewStyle());
+
+            return;
         }
 
         // Where this person's widgets are, on each of their devices (`widget-layouts.ts`).

@@ -22,6 +22,7 @@ export function mountWidget(holder, { id, name, kept, carry, ready, failed, ...o
     let view = null;
     let theme = widgetTheme(holder);
     let gone = false;
+    let wanted = null;
 
     void widgetFonts();
 
@@ -50,22 +51,28 @@ export function mountWidget(holder, { id, name, kept, carry, ready, failed, ...o
             return;
         }
 
+        const old = front;
+
+        one.frame.removeAttribute("tabindex");
+
+        // Never take the focus from someone who types elsewhere in the app.
+        if (old && page.activeElement === old.frame) {
+            one.frame.focus({ preventScroll: true });
+        }
+
         if (from) {
             one.bridge.arrive(from);
         }
-
-        const old = front;
 
         carry = null;
         front = one;
         next = null;
         one.said.forEach((tell) => tell());
         one.frame.dataset.ready = "";
-        one.frame.inert = false;
         ready?.(one.version);
 
         if (old) {
-            old.frame.inert = true;
+            old.frame.tabIndex = -1;
             await wait(FADE_MS);
             drop(old);
         }
@@ -73,7 +80,15 @@ export function mountWidget(holder, { id, name, kept, carry, ready, failed, ...o
 
     /** Show `version`. The page that shows stays until this one has drawn, or for good when it does not start. */
     async function open(version) {
-        if (gone || next?.version === version || (!next && front?.version === version)) {
+        // A page starts with its state: before the first one is here, only note which version it is about.
+        wanted = version;
+
+        if (
+            gone ||
+            !live?.snapshot ||
+            next?.version === version ||
+            (!next && front?.version === version)
+        ) {
             return;
         }
 
@@ -89,10 +104,10 @@ export function mountWidget(holder, { id, name, kept, carry, ready, failed, ...o
             drop(one);
 
             if (front === one) {
-                front = null;
+                front = wanted = null;
                 failed(message);
             } else if (next === one) {
-                next = null;
+                next = wanted = null;
 
                 if (front) {
                     options.report?.(`Version ${version} did not start. ${message}`);
@@ -129,7 +144,8 @@ export function mountWidget(holder, { id, name, kept, carry, ready, failed, ...o
             frame.title = `${name?.() ?? "Widget"} · v${version}`;
             frame.setAttribute("sandbox", "allow-scripts allow-modals");
             frame.referrerPolicy = "no-referrer";
-            frame.inert = true;
+            // Not inert: that ends too late for the focus to go into the page.
+            frame.tabIndex = -1;
             // The page's first script reads this and empties it: the look and the memory are there at the first paint.
             frame.name = JSON.stringify({
                 channel: "pocket-html-widget",
@@ -216,6 +232,10 @@ export function mountWidget(holder, { id, name, kept, carry, ready, failed, ...o
         update(value) {
             live = value;
             both((bridge) => bridge.update(live));
+
+            if (!front && !next && wanted !== null) {
+                void open(wanted);
+            }
         },
         show(value) {
             view = value;

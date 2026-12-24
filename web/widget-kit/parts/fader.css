@@ -1,0 +1,178 @@
+@layer pocket {
+    pi-fader,
+    pi-dial {
+        position: relative;
+        display: block;
+        flex: none;
+        color: var(--tone, var(--accent));
+        cursor: grab;
+        touch-action: none;
+        user-select: none;
+    }
+
+    :is(pi-fader, pi-dial)[data-held] {
+        cursor: grabbing;
+        z-index: 2;
+    }
+
+    /* The value, while the hand is on it. */
+    :is(pi-fader, pi-dial)::after {
+        content: attr(data-words);
+        position: absolute;
+        bottom: calc(100% + 2px);
+        left: 50%;
+        padding: 2px 7px;
+        border-radius: var(--radius);
+        background: var(--raised);
+        color: var(--text);
+        font-size: 11.5px;
+        font-variant-numeric: tabular-nums;
+        white-space: nowrap;
+        transform: translate(-50%, 4px);
+        opacity: 0;
+        pointer-events: none;
+        transition:
+            opacity var(--fast) var(--ease),
+            transform var(--fast) var(--ease);
+    }
+
+    :is(pi-fader, pi-dial):is([data-held], :focus-visible)::after {
+        transform: translate(-50%, 0);
+        opacity: 1;
+    }
+
+    pi-fader {
+        width: 30px;
+        height: 160px;
+        container-type: size;
+    }
+
+    /* The slot, with the part under the cap in its colour, and the mark of the rest. */
+    pi-fader::before {
+        content: "";
+        position: absolute;
+        inset: calc(100% - 15px - var(--rest, -9) * (100% - 30px)) 2px auto;
+        height: 1px;
+        background: var(--muted);
+        opacity: 0.6;
+    }
+
+    pi-fader > i {
+        position: absolute;
+        inset: 11px auto 11px calc(50% - 2px);
+        width: 4px;
+        border-radius: 4px;
+        background: linear-gradient(
+            to top,
+            currentColor calc(var(--at) * 100%),
+            var(--field) calc(var(--at) * 100%)
+        );
+        box-shadow: 0 0 0 1px var(--line);
+    }
+
+    /* The cap: a grip that lies on the slot. */
+    pi-fader > b {
+        position: absolute;
+        bottom: 0;
+        left: calc(50% - 12px);
+        width: 24px;
+        height: 30px;
+        border-radius: max(4px, var(--radius));
+        background:
+            linear-gradient(currentColor, currentColor) center / 16px 2px no-repeat,
+            linear-gradient(
+                color-mix(in oklab, var(--body) 34%, var(--bg)),
+                color-mix(in oklab, var(--body) 20%, var(--bg)) 46%,
+                color-mix(in oklab, var(--body) 26%, var(--bg)) 54%,
+                color-mix(in oklab, var(--body) 14%, var(--bg))
+            );
+        box-shadow:
+            inset 0 1px 0 color-mix(in srgb, #fff 16%, transparent),
+            0 3px 8px -2px rgb(0 0 0 / 45%);
+        transform: translateY(calc(var(--at) * (30px - 100cqh))) scale(var(--grip, 1));
+        transition: scale var(--fast) var(--ease);
+    }
+
+    pi-fader:hover > b {
+        scale: 1.05;
+    }
+
+    pi-fader[data-held] > b {
+        scale: 1.12;
+    }
+
+    pi-fader[across] {
+        width: 100%;
+        height: 30px;
+    }
+
+    pi-fader[across]::before {
+        inset: 4px auto 4px calc(15px + var(--rest, -9) * (100% - 30px));
+        width: 1px;
+        height: auto;
+    }
+
+    pi-fader[across] > i {
+        inset: calc(50% - 2px) 11px auto;
+        width: auto;
+        height: 4px;
+        background: linear-gradient(
+            to right,
+            currentColor calc(var(--at) * 100%),
+            var(--field) calc(var(--at) * 100%)
+        );
+    }
+
+    pi-fader[across] > b {
+        top: calc(50% - 11px);
+        bottom: auto;
+        left: 0;
+        width: 30px;
+        height: 22px;
+        background:
+            linear-gradient(currentColor, currentColor) center / 2px 12px no-repeat,
+            linear-gradient(
+                color-mix(in oklab, var(--body) 32%, var(--bg)),
+                color-mix(in oklab, var(--body) 16%, var(--bg))
+            );
+        transform: translateX(calc(var(--at) * (100cqw - 30px)));
+    }
+
+    pi-dial {
+        width: 48px;
+        height: 48px;
+    }
+
+    pi-dial > svg {
+        position: absolute;
+        inset: 0;
+    }
+
+    pi-dial path {
+        fill: none;
+        stroke: var(--raised);
+        stroke-width: 4;
+        stroke-linecap: round;
+    }
+
+    pi-dial path + path {
+        stroke: currentColor;
+        /* From the rest to the hand. */
+        --from: min(var(--at), var(--rest, 0));
+        stroke-dasharray: calc((max(var(--at), var(--rest, 0)) - var(--from)) * 100 + 0.1) 200;
+        stroke-dashoffset: calc(var(--from) * -100);
+    }
+
+    pi-dial > b {
+        position: absolute;
+        inset: 23%;
+        border-radius: 50%;
+        background:
+            linear-gradient(var(--text), var(--text)) center 12% / 2px 28% no-repeat,
+            linear-gradient(
+                color-mix(in oklab, var(--body) 24%, var(--bg)),
+                color-mix(in oklab, var(--body) 12%, var(--bg))
+            );
+        transform: rotate(calc(-135deg + var(--at) * 270deg));
+    }
+}

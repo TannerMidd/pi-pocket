@@ -27,7 +27,9 @@ function useKit(source, at) {
         let current = true;
 
         const draw = () => {
-            kitStyle ??= fetch("/widget-kit/kit.css").then((answer) => answer.text());
+            kitStyle ??= fetch("/api/widgets/kit.css", { headers: { "X-Pocket": "1" } }).then(
+                (answer) => (answer.ok ? answer.text() : Promise.reject(new Error("No kit"))),
+            );
             kitStyle.then(
                 (css) => {
                     const { mode, vars } = widgetTheme(at.current?.parentElement ?? document.body);

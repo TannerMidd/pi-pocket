@@ -725,7 +725,16 @@ export const THING_BRIDGE_SCRIPT = `(() => {
 
         const focused = from.focus && find(from.focus);
 
-        if (focused) {
+        // The app gives this page the focus only when the old one had it, and that comes a moment later.
+        const take = (tries) => {
+            if (!document.hasFocus()) {
+                if (tries > 0) {
+                    setTimeout(take, 20, tries - 1);
+                }
+
+                return;
+            }
+
             focused.focus({ preventScroll: true });
 
             if (from.caret) {
@@ -733,6 +742,10 @@ export const THING_BRIDGE_SCRIPT = `(() => {
                     focused.setSelectionRange(from.caret[0], from.caret[1]);
                 } catch {}
             }
+        };
+
+        if (focused) {
+            take(25);
         }
     };
 
@@ -909,7 +922,7 @@ export function framedThingPage(html: string): string {
 
 /** A public link's page: the widget's own, with the kit when it asks for it, and no bridge. */
 export function sharedThingPage(html: string): string {
-    return withHead(html, kitFor(html), "");
+    return withHead(html, kitFor(html, true), "");
 }
 
 function withHead(html: string, kit: Kit | undefined, bridge: string): string {

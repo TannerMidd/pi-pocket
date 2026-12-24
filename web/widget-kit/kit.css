@@ -2,8 +2,14 @@
  * The widget kit's look (docs/widgets.md, "The kit"). A widget that asks for it with <meta name="pocket-kit" content="1">
  * gets this sheet before its own markup (src/server/http/thing-frame.ts). It draws plain HTML elements as the app draws
  * its own, in a layer, so any rule that a widget writes wins. The app gives the values of the theme in use; the ones
- * here are for a public link, which has no app around it.
+ * here are for a public link, which has no app around it (light.css has the light ones).
  */
+@property --part {
+    syntax: "<number>";
+    inherits: true;
+    initial-value: 0;
+}
+
 @layer pocket {
     :root {
         color-scheme: dark;
@@ -36,30 +42,8 @@
         --ease: cubic-bezier(0.23, 1, 0.32, 1);
         --fast: 140ms;
         --tap: 32px;
-        --pad: 16px;
+        --pad: 12px;
         --gap: 12px;
-    }
-
-    @media (prefers-color-scheme: light) {
-        :root {
-            color-scheme: light;
-            --bg: #fbfbfc;
-            --body: #343a46;
-            --text: #14161b;
-            --field: #fff;
-            --muted: color-mix(in oklab, var(--body) 80%, var(--bg));
-            --accent: #b93f26;
-            --accent-fill: #c9462b;
-            --accent-ink: #fff;
-            --focus: #3a6ea8;
-            --ok: #2c7a4b;
-            --warn: #8a6414;
-            --err: #b32440;
-            --blue: #3a6ea8;
-            --green: #2c7a4b;
-            --violet: #7a4fb5;
-            --yellow: #8a6414;
-        }
     }
 
     @media (pointer: coarse) {
@@ -127,6 +111,11 @@
         animation-duration: 1ms !important;
         animation-iteration-count: 1 !important;
         transition-duration: 1ms !important;
+    }
+
+    html[data-motion="reduced"] progress:indeterminate {
+        animation: none;
+        background-position: 50% 0;
     }
 
     [hidden] {
@@ -303,7 +292,6 @@
         width: 16px;
         height: 16px;
         background: currentColor;
-        -webkit-mask: var(--icon) center / contain no-repeat;
         mask: var(--icon) center / contain no-repeat;
     }
 
@@ -529,7 +517,7 @@
     /* ─── Slider: the filled part is the image of the thumb's border, cut at the ends of the control ─── */
 
     input[type="range"] {
-        --at: linear-gradient(90deg, var(--accent-fill) 50%, var(--raised) 0);
+        --at: linear-gradient(90deg, var(--tone, var(--muted)) 50%, var(--raised) 0);
         appearance: none;
         height: 24px;
         min-height: 0;
@@ -640,6 +628,7 @@
         margin-inline: -8px;
         padding: 0;
         list-style: none;
+        text-align: start;
     }
 
     .list > li {
@@ -654,7 +643,7 @@
     }
 
     .list > li > :last-child:not(button, label) {
-        padding-right: 8px;
+        margin-right: 8px;
     }
 
     .list > li > label {
@@ -673,8 +662,26 @@
         text-decoration-color: var(--edge);
     }
 
+    /* What is done steps back. */
+    .list input[type="checkbox"]:checked:not([role="switch"]) {
+        border-color: transparent;
+        background: var(--raised);
+        color: var(--muted);
+    }
+
+    /* A row that fills like a bar: style="--part: 0.6". */
+    .list > li[style*="--part"] {
+        margin-block: 2px;
+        background: linear-gradient(
+            90deg,
+            var(--tone, var(--raised)) calc(var(--part) * 100%),
+            var(--card) calc(var(--part) * 100%)
+        );
+        transition: --part 600ms var(--ease);
+    }
+
     @media (hover: hover) {
-        .list > li:hover {
+        .list > li:not([style*="--part"]):hover {
             background: var(--hover);
         }
 
@@ -697,8 +704,8 @@
             opacity: 1;
         }
 
-        .list > li > :nth-last-child(2):not(label) {
-            padding-right: 8px;
+        .list > li:has(> button.quiet:last-child) > :nth-last-child(2):not(label) {
+            margin-right: 8px;
         }
     }
 
@@ -755,142 +762,41 @@
         font-size: 12px;
     }
 
-    /* ─── Tabs ─── */
-
-    pi-tabs {
-        position: relative;
-        display: flex;
-        gap: 2px;
-        padding: 3px;
-        border-radius: calc(var(--radius) + 3px);
+    /* What a button calls up (popovertarget): the form or the settings that nobody needs to see all the time. */
+    [popover] {
+        inset: auto 8px 8px;
+        width: auto;
+        max-width: 420px;
+        max-height: calc(100% - 16px);
+        margin: 0 0 0 auto;
+        padding: 12px;
+        border: 0;
+        border-radius: var(--radius-card);
         background: var(--card);
-    }
-
-    pi-tabs::before {
-        content: "";
-        position: absolute;
-        inset: 3px auto 3px 0;
-        width: var(--w, 0);
-        border-radius: var(--radius);
-        background: var(--raised);
-        transform: translateX(var(--x, 0));
+        color: inherit;
+        box-shadow:
+            0 0 0 1px var(--edge),
+            0 14px 30px -10px rgb(0 0 0 / 50%);
         transition:
-            transform 220ms var(--ease),
-            width 220ms var(--ease);
+            opacity var(--fast) var(--ease),
+            translate 220ms var(--ease);
     }
 
-    pi-tabs > button,
-    pi-tabs > button:hover {
-        position: relative;
-        flex: 1;
-        min-width: 0;
-        min-height: calc(var(--tap) - 4px);
-        padding: 0 10px;
-        background: none;
-        color: var(--muted);
-        overflow: hidden;
-        text-overflow: ellipsis;
+    [popover]:not(:popover-open) {
+        display: none;
     }
 
-    pi-tabs > button[aria-selected="true"] {
-        color: var(--text);
+    @starting-style {
+        [popover]:popover-open {
+            opacity: 0;
+            translate: 0 12px;
+        }
     }
 
-    /* ─── Chart ─── */
-
-    pi-chart {
-        position: relative;
-        display: block;
-        flex: 1 1 96px;
-        min-height: 72px;
-        max-height: 240px;
-        color: var(--tone, var(--accent));
-        touch-action: pan-y;
-    }
-
-    pi-chart > div {
-        position: absolute;
-        inset: 6px 0 2px;
-    }
-
-    pi-chart[data-names] > div:first-child {
-        bottom: 22px;
-    }
-
-    pi-chart svg {
-        position: absolute;
-        width: 100%;
-        height: 100%;
-        overflow: visible;
-    }
-
-    pi-chart path {
-        fill: none;
-        stroke: currentColor;
-        stroke-width: 2;
-        stroke-linecap: round;
-        stroke-linejoin: round;
-        vector-effect: non-scaling-stroke;
-    }
-
-    pi-chart path + path {
-        fill: currentColor;
-        fill-opacity: 0.1;
-        stroke: none;
-    }
-
-    pi-chart .bars {
-        display: flex;
-        align-items: flex-end;
-        gap: clamp(2px, 1%, 8px);
-        border-bottom: 1px solid var(--line);
-    }
-
-    pi-chart .bars > i {
-        flex: 1;
-        min-height: 2px;
-        border-radius: 3px 3px 0 0;
-        background: color-mix(in srgb, var(--body) 22%, transparent);
-        transition:
-            height 300ms var(--ease),
-            background-color var(--fast) var(--ease);
-    }
-
-    pi-chart .bars > i.on {
-        background: currentColor;
-    }
-
-    pi-chart .dot {
-        position: absolute;
-        width: 8px;
-        height: 8px;
-        margin: -4px;
-        border-radius: 50%;
-        background: currentColor;
-        box-shadow: 0 0 0 3px var(--bg);
-    }
-
-    pi-chart .tip {
-        position: absolute;
-        z-index: 1;
-        top: 0;
-        padding: 3px 8px;
-        border-radius: var(--radius);
-        background: var(--raised);
-        color: var(--text);
-        font-size: 12px;
-        font-variant-numeric: tabular-nums;
-        white-space: nowrap;
-        pointer-events: none;
-    }
-
-    pi-chart .names {
-        position: absolute;
-        inset: auto 0 0;
-        display: flex;
-        justify-content: space-between;
-        color: var(--muted);
-        font-size: 11.5px;
+    .corner {
+        position: fixed;
+        top: 2px;
+        right: 6px;
     }
 
     /* ─── Places: tall at a side, wide at the bottom, very small ─── */
@@ -903,6 +809,10 @@
         justify-content: center;
         gap: var(--gap);
         text-align: center;
+    }
+
+    .split > :has(> pi-chart) {
+        flex: 1;
     }
 
     .grid {
@@ -925,11 +835,31 @@
         .split > * {
             flex: 1 1 0;
         }
+
+        body:has(> .corner) > .split {
+            padding-right: 36px;
+        }
+    }
+
+    /* Wide and low: each part scrolls by itself. The room at its sides is for focus rings and rows. */
+    @media (min-width: 560px) and (max-height: 480px) {
+        body:has(.split) {
+            height: 100%;
+        }
+
+        .split {
+            min-height: 0;
+        }
+
+        .split > * {
+            overflow: auto;
+            margin-inline: -8px;
+            padding-inline: 8px;
+        }
     }
 
     @media (max-height: 190px), (max-width: 230px) {
         :root {
-            --pad: 12px;
             --gap: 8px;
         }
 
