@@ -407,6 +407,10 @@ export class SessionCleanup {
         return this.autoWorktreeCleanup.deleteKeptBranch(userId, sessionId, commit);
     }
 
+    deleteKeptScratch(userId: string, id: unknown): Promise<void> {
+        return this.#app.workerSpace.deleteKept(userId, id);
+    }
+
     autoWorktreeCleanupStatus(userId: string): AutoCleanupStatus {
         return this.autoWorktreeCleanup.status(userId);
     }

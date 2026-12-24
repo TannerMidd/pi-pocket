@@ -90,6 +90,8 @@ export type WorktreeFolderEntry = {
     inUse?: true;
     /** What of `bytes` is in the scratch folder of the worker. */
     scratchBytes?: number;
+    /** The number of a scratch folder that stays, as a clone in it has work that is only there. */
+    unsaved?: number;
     gitState: WorktreeGitState;
     eligibleForRemoval: boolean;
     protectedReason?: string;
@@ -2293,6 +2295,7 @@ async function addScratch(
             bytes,
             ...(truncated ? { bytesTruncated: true } : {}),
             scratchBytes: bytes,
+            ...(app.workerSpace.staysBecause(id) === undefined ? {} : { unsaved: id }),
             ...(release === undefined ? { inUse: true as const } : { release }),
             gitState: "not-checked",
             eligibleForRemoval: false,

@@ -377,10 +377,18 @@ test("the clean-up does not go through a link, and takes no folder of a subagent
     assert.ok(existsSync(join(other, "mine")), "a link in the place of the folder");
 
     // The helper itself, with a link above what stays.
-    spawnSync(process.execPath, [
-        join(import.meta.dirname, "../src/server/worker-space-helper.js"),
-        JSON.stringify({ do: "remove", path: scratch, keep: [join(scratch, "unpushed")] }),
-    ]);
+    spawnSync(
+        process.execPath,
+        [join(import.meta.dirname, "../src/server/worker-space-helper.js")],
+        {
+            input: JSON.stringify({
+                do: "remove",
+                path: scratch,
+                keep: [join(scratch, "unpushed")],
+                ignored: [join(scratch, "mine")],
+            }),
+        },
+    );
     assert.ok(existsSync(join(other, "mine")));
 });
 
@@ -465,4 +473,51 @@ test("the output of a job, or a subagent, that wakes the worker takes the time a
     await until(() => handoffOf(app, session)?.token !== second, "looked at again");
     await new Promise((resolve) => setTimeout(resolve, 300));
     assert.ok(existsSync(path));
+});
+
+test("a clone that stays for its unsaved work loses what git ignores, and the owner can delete it", async (t) => {
+    const { app, base, repo, worker, wait } = await setup(t);
+    const { session } = await worker("changed", false);
+    const me = owner(app).id;
+
+    await envOf(app, session, repo);
+    const scratch = app.workerSpace.folder(session);
+    const clone = join(scratch, "copy");
+    const target = join(clone, "ignored", "target");
+    const outside = join(base, "outside");
+
+    mkdirSync(outside);
+    writeFileSync(join(outside, "mine"), "x");
+    gitIn(scratch, "clone", "-q", repo, "copy");
+    writeFileSync(join(clone, "app.ts"), "changed\n");
+    writeFileSync(join(clone, ".git", "info", "exclude"), "link\ntracked/\n");
+    symlinkSync(outside, join(clone, "link"), "junction");
+    // A tracked file in an ignored folder, and a repository with work in another.
+    mkdirSync(join(clone, "tracked"));
+    writeFileSync(join(clone, "tracked", "by-git"), "x");
+    gitIn(clone, "add", "-f", "tracked/by-git");
+    writeFileSync(join(clone, "tracked", "built"), "x");
+    mkdirSync(target, { recursive: true });
+    writeFileSync(join(target, "big"), Buffer.alloc(20_000_000, 1));
+    gitIn(join(clone, "ignored"), "clone", "-q", repo, "nested");
+    writeFileSync(join(clone, "ignored", "nested", "new.ts"), "only here\n");
+
+    await assert.rejects(app.workerSpace.deleteKept(me, Number(session)), /may use its folder/);
+    wait(3);
+    await app.workerSpace.sweep();
+    assert.equal(readFileSync(join(clone, "app.ts"), "utf8"), "changed\n");
+    assert.ok(existsSync(join(clone, "tracked", "by-git")));
+    assert.ok(existsSync(join(clone, "ignored", "nested", "new.ts")));
+    assert.equal(existsSync(join(clone, "tracked", "built")), false);
+    assert.equal(existsSync(target), false);
+    assert.equal(existsSync(join(clone, "link")), false);
+    assert.ok(existsSync(join(outside, "mine")));
+
+    const line = (await scanWorktreeInventory(app)).folders.find(({ path }) => path === scratch);
+
+    assert.equal(line?.unsaved, Number(session));
+    assert.ok(line!.bytes! < 5_000_000);
+    assert.throws(() => app.workerSpace.deleteKept("nobody", Number(session)), /Only the owner/);
+    await app.workerSpace.deleteKept(me, Number(session));
+    assert.equal(existsSync(scratch), false);
 });

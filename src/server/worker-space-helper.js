@@ -1,11 +1,11 @@
 // What `worker-space.ts` does with files, in a process of its own: a drive or a cloud folder that does not answer stops
-// this process, and the server ends it. It gets one job as JSON and prints one JSON line for each result.
+// this process, and the server ends it. It gets one job as JSON on its input and prints one JSON line for each result.
 import { spawnSync } from "node:child_process";
-import { lstatSync, readdirSync, readlinkSync, realpathSync, rmSync } from "node:fs";
+import { lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync } from "node:fs";
 import { constants, setPriority } from "node:os";
-import { join, sep } from "node:path";
+import { dirname, join, sep } from "node:path";
 
-const job = JSON.parse(process.argv[2]);
+const job = JSON.parse(readFileSync(0, "utf8"));
 const say = (value) => process.stdout.write(`${JSON.stringify(value)}\n`);
 
 /** What a read gives, or undefined for what is gone or cannot be read. */
@@ -141,6 +141,13 @@ if (job.do === "sizes") {
     say({ user: userOf(realpathSync(job.path)) });
 } else if (job.do === "remove") {
     remove(job.path, job.keep);
+
+    // What git ignores in the repositories that stay.
+    for (const path of job.ignored) {
+        if (tryTo(() => realpathSync.native(dirname(path))) === dirname(path)) {
+            remove(path, job.keep);
+        }
+    }
 } else if (job.do === "read") {
     for (const path of job.paths) {
         tryTo(() => (lstatSync(path).isDirectory() ? readdirSync(path) : undefined));

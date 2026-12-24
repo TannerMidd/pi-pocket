@@ -273,6 +273,17 @@ export async function unsafeRepositories(
     return unsafe;
 }
 
+/** What git ignores in the repository at `folder`: whole folders where it can. No tracked file is in it. */
+export async function ignoredIn(folder: string, signal?: AbortSignal): Promise<string[]> {
+    return lines(
+        await git(
+            folder,
+            ["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"],
+            { safeReadOnly: true, timeoutMs: SAVE_TIMEOUT_MS, maxBuffer: MAX_LIST_BYTES, signal },
+        ),
+    ).map((path) => join(folder, path.replace(/\/$/, "")));
+}
+
 /** Throws why the worktree at `folder` cannot be saved, as far as a look tells. Writes nothing. */
 export async function requireSavable(folder: string, signal?: AbortSignal): Promise<Survey> {
     const found = await survey(folder, signal);

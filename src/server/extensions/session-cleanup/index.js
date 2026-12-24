@@ -526,6 +526,10 @@ export default function setup(pocket) {
             return "In use";
         }
 
+        if (item.unsaved !== undefined) {
+            return "Kept: unsaved work";
+        }
+
         const release = releaseOf(item.release);
 
         return release?.state === "Goes" ? release.text.replace(/\.$/, "") : "Kept";
@@ -641,6 +645,8 @@ export default function setup(pocket) {
                 }),
             );
 
+        const deleteScratch = (id) => act(() => pocket.api("delete-kept-scratch", { id }));
+
         const folders = [...(inventory?.folders ?? [])].sort(
             (a, b) => (b.bytes ?? 0) - (a.bytes ?? 0),
         );
@@ -650,6 +656,28 @@ export default function setup(pocket) {
         const others = folders.filter((item) => !isWorker(item));
         const branches = inventory?.branches.filter((entry) => entry.kept) ?? [];
         const offline = (inventory?.roots ?? []).filter((root) => root.state !== "verified");
+        /** Delete, then ask once more. */
+        const deleteButtons = (key, what, onDelete) =>
+            asking === key
+                ? html`<button class="button" disabled=${working} onClick=${() => setAsking(null)}>
+                          Cancel
+                      </button>
+                      <button
+                          class="button danger"
+                          data-action=${`confirm-delete-${what}`}
+                          disabled=${working}
+                          onClick=${onDelete}
+                      >
+                          Delete this work for good
+                      </button>`
+                : html`<button
+                      class="button"
+                      data-action=${`delete-${what}`}
+                      disabled=${working}
+                      onClick=${() => setAsking(key)}
+                  >
+                      Delete
+                  </button>`;
         const list = (items, label) =>
             html`<ul class="wf-list" aria-label=${label}>
                 ${items.map((item) => {
@@ -682,6 +710,12 @@ export default function setup(pocket) {
                             >
                                 Remove folder
                             </button>`
+                        }
+                        ${
+                            item.unsaved !== undefined &&
+                            html`<span class="cleanup-buttons">
+                                ${deleteButtons(item.path, "scratch", () => deleteScratch(item.unsaved))}
+                            </span>`
                         }
                     <//>`;
                 })}
@@ -740,32 +774,7 @@ export default function setup(pocket) {
                                         ].join(" ")}
                                     </span>
                                     <span class="cleanup-buttons">
-                                        ${
-                                            asking === entry.branch
-                                                ? html`<button
-                                                          class="button"
-                                                          disabled=${working}
-                                                          onClick=${() => setAsking(null)}
-                                                      >
-                                                          Cancel
-                                                      </button>
-                                                      <button
-                                                          class="button danger"
-                                                          data-action="confirm-delete-branch"
-                                                          disabled=${working}
-                                                          onClick=${() => deleteBranch(entry)}
-                                                      >
-                                                          Delete this work for good
-                                                      </button>`
-                                                : html`<button
-                                                      class="button"
-                                                      data-action="delete-branch"
-                                                      disabled=${working}
-                                                      onClick=${() => setAsking(entry.branch)}
-                                                  >
-                                                      Delete
-                                                  </button>`
-                                        }
+                                        ${deleteButtons(entry.branch, "branch", () => deleteBranch(entry))}
                                     </span>
                                 </li>`,
                         )}

@@ -944,6 +944,7 @@ export interface PocketHost {
         | "setAutoWorktreeCleanup"
         | "previewAutoWorktreeCleanup"
         | "deleteKeptBranch"
+        | "deleteKeptScratch"
     >;
     /** A bounded status view for this session and its visible immediate workers. */
     jobSupervision(source: ConversationId, after?: string): Promise<JobSupervision>;

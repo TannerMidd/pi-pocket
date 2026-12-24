@@ -27,7 +27,7 @@ import { NOTE_ENTRY } from "./entry-format.ts";
 import { describe, HttpError } from "./errors.ts";
 import type { CommandRun } from "./hidden.ts";
 import { workspaceScheme } from "./paths.ts";
-import { unsafeRepositories } from "./worktree-save.ts";
+import { ignoredIn, unsafeRepositories } from "./worktree-save.ts";
 
 const HELPER = fileURLToPath(new URL("./worker-space-helper.js", import.meta.url));
 const GB = 1024 ** 3;
@@ -45,7 +45,7 @@ const DISK_FILE = "disk-space.json";
 type Job =
     | { do: "sizes"; parents: string[]; ms: number }
     | { do: "user"; path: string }
-    | { do: "remove"; path: string; keep: string[] }
+    | { do: "remove"; path: string; keep: string[]; ignored: string[] }
     | { do: "read"; paths: string[] };
 
 export type Size = { bytes: number; truncated: boolean };
@@ -140,6 +140,8 @@ export class WorkerSpace {
         }
 
         await this.#removals.get(Number(root));
+        // The worker works in it again.
+        this.#stays.delete(Number(root));
         const scratch = this.folder(root);
         const tmp = join(scratch, "t");
         const windows = process.platform === "win32";
@@ -184,10 +186,7 @@ export class WorkerSpace {
 
         return new Promise((resolve, reject) => {
             stop.throwIfAborted();
-            const child = spawn(process.execPath, [HELPER, JSON.stringify(job)], {
-                stdio: ["ignore", "pipe", "pipe"],
-                windowsHide: true,
-            });
+            const child = spawn(process.execPath, [HELPER], { windowsHide: true });
             let out = "";
             let problem = "";
 
@@ -203,6 +202,8 @@ export class WorkerSpace {
             child.stdout.setEncoding("utf8").on("data", (text: string) => (out += text));
             child.stderr.setEncoding("utf8").on("data", (text: string) => (problem += text));
             child.once("error", reject);
+            // It may end before it has read the job: its exit says so.
+            child.stdin.on("error", () => {}).end(JSON.stringify(job));
             child.once("close", (code) => {
                 stop.removeEventListener("abort", end);
 
@@ -261,9 +262,9 @@ export class WorkerSpace {
 
     /**
      * Delete the scratch folder of a worker that nothing uses, or throw who uses it. A clone with work that is only
-     * there stays (`staysBecause`).
+     * there stays (`staysBecause`), but not what git ignores in it. `all`: a person deletes that work too.
      */
-    async remove(id: number, check: () => Promise<void>): Promise<void> {
+    async remove(id: number, check: () => Promise<void>, all = false): Promise<void> {
         const folder = this.folder(id);
         const { signal } = this.#stop;
 
@@ -290,22 +291,25 @@ export class WorkerSpace {
 
         const { path, gitDir } =
             this.#app.sessionMeta(id as unknown as ConversationId)?.worktreeReleased ?? {};
-        const keep = await unsafeRepositories(
-            folder,
-            signal,
-            path === undefined || gitDir === undefined ? undefined : { from: path, to: gitDir },
-        );
+        const moved =
+            path === undefined || gitDir === undefined ? undefined : { from: path, to: gitDir };
+        const keep = all
+            ? []
+            : (await unsafeRepositories(folder, signal, moved)).map((each) => join(folder, each));
+        const ignored: string[] = [];
+
+        for (const each of keep) {
+            // One that git cannot read stays whole.
+            ignored.push(...(await ignoredIn(each, signal).catch(() => [])));
+        }
 
         await check();
         await requireOwn();
 
         if (keep.length > 0) {
-            await this.#run(
-                { do: "remove", path: folder, keep: keep.map((path) => join(folder, path)) },
-                REMOVE_MS,
-            );
+            await this.#run({ do: "remove", path: folder, keep, ignored }, REMOVE_MS);
 
-            const why = `The Git repository at ${join(folder, keep[0]!)} has work that is on no remote, or its remote does not answer.`;
+            const why = `The Git repository at ${keep[0]!} has work that is on no remote, or its remote does not answer.`;
 
             this.#stays.set(id, { why, again: Date.now() + STAYS_MS });
 
@@ -315,22 +319,45 @@ export class WorkerSpace {
         this.#stays.delete(id);
 
         const gone = join(this.root, `.gone-${String(id)}-${randomBytes(4).toString("hex")}`);
-        const moved = rename(folder, gone);
+        const move = rename(folder, gone);
 
         // A command that starts now waits for the move, and gets a new folder.
         this.#removals.set(
             id,
-            moved.catch(() => {}),
+            move.catch(() => {}),
         );
 
         try {
-            await moved;
+            await move;
         } finally {
             this.#removals.delete(id);
         }
 
         this.#sizes.delete(folder);
-        await this.#run({ do: "remove", path: gone, keep: [] }, REMOVE_MS);
+        await this.#run({ do: "remove", path: gone, keep: [], ignored: [] }, REMOVE_MS);
+    }
+
+    /** Delete what stayed of a scratch folder, with the work in it, for the owner who saw it in the list. */
+    deleteKept(userId: string, id: unknown): Promise<void> {
+        this.#requireOwner(userId);
+        const work = this.#sweeping.then(async () => {
+            const changed = () =>
+                new HttpError(409, "The worker may use its folder again. Look at the list again.");
+
+            if (typeof id !== "number" || !this.#stays.has(id)) {
+                throw changed();
+            }
+
+            await this.#app.sessionCleanup.autoWorktreeCleanup.removeScratch(id, true, true);
+
+            if ((await lstat(this.folder(id)).catch(() => undefined)) !== undefined) {
+                throw changed();
+            }
+        });
+
+        this.#sweeping = work.catch(() => {});
+
+        return work;
     }
 
     /** Delete the scratch folders whose time ended, then look at the disk. `now`: do not wait for their time. */
@@ -345,7 +372,12 @@ export class WorkerSpace {
 
                 try {
                     if (/^\.gone-\d+-[0-9a-f]{8}$/.test(name)) {
-                        const job: Job = { do: "remove", path: join(this.root, name), keep: [] };
+                        const job: Job = {
+                            do: "remove",
+                            path: join(this.root, name),
+                            keep: [],
+                            ignored: [],
+                        };
 
                         await this.#run(job, REMOVE_MS);
                     } else if (

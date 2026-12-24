@@ -1750,8 +1750,8 @@ export class WorktreeAutoCleanup {
         await this.#completionInFlight.get(Number(id))?.work;
     }
 
-    /** Delete the scratch folder of a session, once its worktree went, or once it is finished and never had one. */
-    async removeScratch(id: number, now = false): Promise<void> {
+    /** Delete the scratch folder of a session, once its worktree went, or once it is finished and never had one. `all`: `WorkerSpace.remove`. */
+    async removeScratch(id: number, now = false, all = false): Promise<void> {
         const app = this.#app;
         const convId = id as unknown as ConversationId;
         const meta = app.sessionMeta(convId);
@@ -1764,7 +1764,7 @@ export class WorktreeAutoCleanup {
 
         // The session was removed from the app.
         if (meta === undefined) {
-            return app.workerSpace.remove(id, async () => {});
+            return app.workerSpace.remove(id, async () => {}, all);
         }
 
         const goes = () => {
@@ -1772,7 +1772,7 @@ export class WorktreeAutoCleanup {
 
             return (
                 !this.#closed &&
-                app.config.worktreeCleanupOnComplete &&
+                (all || app.config.worktreeCleanupOnComplete) &&
                 current !== undefined &&
                 current.worktree === undefined &&
                 current.updatedAt === meta.updatedAt
@@ -1795,18 +1795,22 @@ export class WorktreeAutoCleanup {
             }
         }
 
-        await app.workerSpace.remove(id, async () => {
-            await this.#requireFree(
-                convId,
-                { path, branch: "", source: path },
-                false,
-                new AbortController().signal,
-            );
+        await app.workerSpace.remove(
+            id,
+            async () => {
+                await this.#requireFree(
+                    convId,
+                    { path, branch: "", source: path },
+                    false,
+                    new AbortController().signal,
+                );
 
-            if (!goes()) {
-                throw new WorktreeStaysError("The worker works again.", true);
-            }
-        });
+                if (!goes()) {
+                    throw new WorktreeStaysError("The worker works again.", true);
+                }
+            },
+            all,
+        );
     }
 
     rescheduleCompletionReleases(): void {
