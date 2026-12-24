@@ -90,7 +90,7 @@ const page = (words: string) => `<!doctype html>${META}<title>Kit</title>
 <script>
     const probe = (extra) => pi.presence.set({
         words: ${JSON.stringify(words)}, draft: document.querySelector("form input").value,
-        size: document.querySelector("output").textContent, top: scrollY,
+        size: document.querySelector("output").textContent, ticked: document.querySelector("[name=size]").checked, top: scrollY,
         focus: document.activeElement.getAttribute("placeholder"),
         bg: getComputedStyle(document.documentElement).backgroundColor, mode: pi.theme.value.mode,
         font: document.fonts.check("14px Geist") && [...document.fonts].length,
@@ -197,13 +197,15 @@ test(
             const second = await seen((v) => v.words === "two" && v.draft && v.focus, "the second version");
             await new Promise((resolve) => setTimeout(resolve, 400));
             const left = holder.querySelectorAll("iframe").length;
+            widget.putBack();
+            const back = await seen((v) => v.size === "40", "the page to hear of it");
             const plain = await widget.leave();
             await call(path + "/state", { ops: [["s", ["secret"], "hunter2"]] });
             await new Promise((resolve) => setTimeout(resolve, 200));
             const secret = await widget.leave();
             stop();
             widget.dispose();
-            return JSON.stringify({ first, light, sameFrame, waited, second, left, log, memory: memory(),
+            return JSON.stringify({ first, light, sameFrame, waited, second, back, left, log, memory: memory(),
                 lost: [plain.lost, secret.lost], leaks: JSON.stringify(secret).includes("hunter2"), empty: holder.children.length });
         })()`);
             const seen = JSON.parse(result as string);
@@ -217,7 +219,9 @@ test(
             assert.ok(seen.waited, "a held page keeps its place");
             assert.equal(seen.log.frames, 2);
             assert.equal(seen.second.draft, "half a sentence");
-            assert.equal(seen.second.size, "40", "a control that nothing saved keeps its value");
+            assert.equal(seen.second.ticked, true, "a control that nothing saved keeps its value");
+            assert.equal(seen.second.size, "10", "the page does not hear of it without the person");
+            assert.equal(seen.back.ticked, true);
             assert.equal(seen.second.top, 300);
             assert.equal(seen.second.focus, "Draft");
             assert.equal(seen.second.mode, "light");
