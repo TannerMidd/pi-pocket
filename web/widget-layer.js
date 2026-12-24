@@ -410,6 +410,8 @@ function Page({ id, version, live, view, front, attempt }) {
             key: (name) => (name === "Escape" ? focusBar(id) : nextWidget(id)),
         });
 
+        // At once, also when it starts hidden: the page takes its first answers from it.
+        mounted.update(newest.current);
         carries.delete(id);
         setError("");
         widget.current = mounted;
@@ -1430,10 +1432,10 @@ function restPages(places) {
             seen.set(id, visible ? now : 0);
         }
 
-        if (!asleep.has(id)) {
+        if (!asleep.has(id) && !resting.has(id)) {
             awake.push({
                 id,
-                visible: visible || resting.has(id) || kept.get(id) > now,
+                visible: visible || kept.get(id) > now,
                 seen: seen.get(id),
             });
         }

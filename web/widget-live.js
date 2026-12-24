@@ -57,11 +57,13 @@ function sendOpen(without = null) {
 store.subscribe((state) => {
     const now = state.connection === "closed" ? null : state.streamId;
 
-    if (now === stream || open.size === 0) {
+    if (now === stream) {
         return;
     }
 
     stream = now;
+    // The new connection knows none of them.
+    sent = null;
 
     for (const id of open.keys()) {
         update(id, { online: false, people: [] });
