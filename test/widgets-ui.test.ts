@@ -614,7 +614,7 @@ test("Web Widgets: two people, pinned history, sends, revocation and reopening",
         await viewer.see(`!document.querySelector('.widget-panel')`);
         await close();
         await page.navigate(`${base}/s/${other}`);
-        await page.press("Control+k");
+        await page.press(process.platform === "darwin" ? "Meta+k" : "Control+k");
         await page.type({ selector: "[role=combobox]" }, "Widgets");
         await page.press("Enter");
         await visible('[aria-label="Search widgets"]');
