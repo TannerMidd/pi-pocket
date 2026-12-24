@@ -30,7 +30,14 @@ import type { ConversationId } from "@earendil-works/pi-durable";
 import { context } from "./helpers.ts";
 import { type BackgroundTask, wait } from "../src/server/background.ts";
 import { BackgroundDoc } from "../src/server/docs.ts";
-import { taskProcesses, type TaskRef, WindowsProcesses } from "../src/server/processes.ts";
+import {
+    DarwinTable,
+    PosixProcesses,
+    run,
+    taskProcesses,
+    type TaskRef,
+    WindowsProcesses,
+} from "../src/server/processes.ts";
 
 const model = scriptedModel(() => fauxAssistantMessage([fauxText("noted")]));
 const dataDir = join(root, "platforms");
@@ -325,6 +332,29 @@ test("Windows recovery does not identify a process by its PID file and a timesta
     writeFileSync(`${task.files}.pid`, "41");
     assert.equal(await processes.find(task), undefined);
     assert.equal(await processes.members(task, true), undefined);
+});
+
+test("after a ps that timed out, the next start looks again and works", async () => {
+    let calls = 0;
+    let slow = true;
+    const processes = new PosixProcesses(
+        new DarwinTable(async () => {
+            calls++;
+
+            return slow
+                ? run(process.execPath, ["-e", "setInterval(() => {}, 1000)"], 50)
+                : "    1     1 Ss   Thu Nov 20 20:01:02 2026\n";
+        }),
+    );
+
+    assert.match((await processes.unsupported())!, /with ps: .+ timed out$/);
+    assert.match((await processes.unsupported())!, /timed out$/, "still slow: refused again");
+    assert.equal(calls, 2, "one try for each start");
+    slow = false;
+    assert.equal(await processes.unsupported(), undefined);
+    assert.equal(calls, 3);
+    assert.equal(await processes.unsupported(), undefined);
+    assert.equal(calls, 3, "a table that was read needs no new look");
 });
 
 // The Darwin Nix builder can deny /bin/ps. Outside that builder, a broken ps must fail the tests.
