@@ -27,7 +27,7 @@
                         : ""
                 }<g ${ticks > 0 ? 'mask="url(#pi-ring-ticks)"' : ""}>${circle('class="track"')}${circle(
                     'class="done" pathLength="1000"',
-                )}</g>${ticks > 0 ? "" : '<circle class="head" cx="100" cy="7" r="3"/>'}</svg>`,
+                )}</g></svg>`,
             );
             this.value = this.getAttribute("value") ?? 0;
         }
@@ -78,7 +78,6 @@
             if (done) {
                 done.style.strokeDashoffset = 1000 - this.#shown * 1000;
                 done.style.opacity = this.#shown > 0.001 ? 1 : 0;
-                this.style.setProperty("--turn", `${this.#shown}turn`);
             }
         }
     }

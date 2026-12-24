@@ -517,7 +517,7 @@
     /* ─── Slider: the filled part is the image of the thumb's border, cut at the ends of the control ─── */
 
     input[type="range"] {
-        --at: linear-gradient(90deg, var(--accent-fill) 50%, var(--raised) 0);
+        --at: linear-gradient(90deg, var(--tone, var(--muted)) 50%, var(--raised) 0);
         appearance: none;
         height: 24px;
         min-height: 0;
@@ -628,6 +628,7 @@
         margin-inline: -8px;
         padding: 0;
         list-style: none;
+        text-align: start;
     }
 
     .list > li {
@@ -659,6 +660,13 @@
         color: var(--muted);
         text-decoration: line-through;
         text-decoration-color: var(--edge);
+    }
+
+    /* What is done steps back. */
+    .list input[type="checkbox"]:checked:not([role="switch"]) {
+        border-color: transparent;
+        background: var(--raised);
+        color: var(--muted);
     }
 
     /* A row that fills like a bar: style="--part: 0.6". */
@@ -787,8 +795,8 @@
 
     .corner {
         position: fixed;
-        right: 8px;
-        bottom: 8px;
+        top: 2px;
+        right: 6px;
     }
 
     /* ─── Places: tall at a side, wide at the bottom, very small ─── */
@@ -801,6 +809,10 @@
         justify-content: center;
         gap: var(--gap);
         text-align: center;
+    }
+
+    .split > :has(> pi-chart) {
+        flex: 1;
     }
 
     .grid {
@@ -822,6 +834,10 @@
 
         .split > * {
             flex: 1 1 0;
+        }
+
+        body:has(> .corner) > .split {
+            padding-right: 36px;
         }
     }
 

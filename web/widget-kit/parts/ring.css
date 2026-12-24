@@ -54,12 +54,6 @@
         stroke-dashoffset: 0.75;
     }
 
-    pi-ring .head {
-        fill: var(--bg);
-        transform: rotate(var(--turn, 0turn));
-        opacity: 0.75;
-    }
-
     pi-ring .big {
         font-size: 25cqi;
     }
@@ -69,7 +63,7 @@
     }
 
     /* Wide and low: the ring at one side, what steers it at the other. */
-    @media (max-height: 320px) {
+    @media (max-height: 320px) and (min-aspect-ratio: 3/2) {
         pi-ring {
             width: min(100%, 100vh - 24px);
             margin: 0;
@@ -78,6 +72,13 @@
         .center:has(> pi-ring) {
             flex-direction: row;
             gap: 24px;
+        }
+    }
+
+    /* Very small: the ring is all there is. */
+    @media (max-height: 190px), (max-width: 230px) {
+        pi-ring {
+            width: min(100%, 100vh - 24px);
         }
     }
 }

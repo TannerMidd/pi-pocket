@@ -10,6 +10,12 @@ Status: the kit is a prototype. The part about live app data is a proposal: noth
 
 A native app gives the same: `{ channel: "pocket-html-widget", theme, view, kept }` as JSON in the frame's `name`, then `{ kind: "theme" | "view", value }` on the port. `theme` is `{ mode: "dark" | "light", motion: "full" | "fluid" | "reduced", vars }`, and `vars` has the names in `web/widget-theme.js` without the two dashes.
 
+## The visual parts
+
+- Each part is a file pair in `web/widget-kit/parts/`. The server adds a part when its name stands in the page, so an old or simple widget does not get larger. All parts together stay under 40 kB (`test/widget-kit.test.ts`).
+- All movement goes through `kit.frame`: 1 loop for the page, which ends when nothing moves and rests while the widget is hidden.
+- The accent is for the 1 thing that matters. For this reason sliders and checked rows are grey in the kit.
+
 ## Proposal: live app data
 
 A widget could show the running agents. This is the one part that adds a right, so it needs a decision.

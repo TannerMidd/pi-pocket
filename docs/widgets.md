@@ -54,6 +54,8 @@ Use a single HTML document (up to 2 MiB) with inline CSS and JavaScript. Pi read
 
 `<meta name="pocket-kit" content="1">` in the head gives a widget the app's look: its colors, font, corners, and motion, which change with the theme at once, and plain HTML elements drawn as the app draws its own. Write it before the first `<style>` or `<script>`. A widget without this line gets nothing from the kit, and looks as its author wrote it. Rules of your own always win over the kit's. The `1` is the kit's version, so that a later kit does not change a widget that exists.
 
+The kit also has visual parts that move: `<pi-ring>`, `<pi-number>` (digits that roll), `<pi-line>` (live), `<pi-chart>`, `<pi-heat>` (a calendar), `<pi-meter>`, `<pi-fader>`, `<pi-dial>`, and `kit.cheer(element)`. A page gets only the parts that it names. They rest while nobody sees the widget, and stand still for a person who wants less motion. [mixing-desk.html](examples/widgets/mixing-desk.html) is a full example.
+
 ### The place
 
 - `pi.view.value` and `pi.view.watch(callback)` give `{ place, width, height, visible }`. Stop work that nobody sees.
