@@ -3531,11 +3531,12 @@ export class WorktreeAutoCleanup {
 
                 return undefined;
             });
+            const { envLeft, saved } = app.sessionMeta(convId)?.worktreeReleased ?? {};
             const branch =
                 work === "gone"
                     ? "Its branch went too: no work is only there."
                     : work === "kept"
-                      ? `The branch ${worktree.branch} stays, as no local branch of the person has all of its work. Delete it in the worktree list, or take it with git merge.${app.sessionMeta(convId)?.worktreeReleased?.envLeft === true ? " Its .env files are not on it." : ""}`
+                      ? `The branch ${worktree.branch} stays, as no local branch of the person has all of its work. Delete it in the worktree list, or take it with git merge.${saved === undefined ? "" : ` All of its work is on ${saved.join(", ")}.`}${envLeft === true ? " Its .env files are not on it." : ""}`
                       : `The branch ${worktree.branch} stays for now: Pi Pocket looks at it again within 1 hour.`;
 
             await this.#tell(

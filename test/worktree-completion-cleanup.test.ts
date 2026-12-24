@@ -864,6 +864,22 @@ test("commits of a detached HEAD, files that change during the save, and folders
         commit,
     );
 
+    // With work on its branch too, the saved work stays beside it: the note to the lead names both.
+    const beside = await startFinishedWorker(app, lead.id, "Beside", "rdb-2");
+    const { path: besidePath, branch: besideBranch } = app.sessionMeta(beside.session)!.worktree!;
+
+    gitIn(besidePath, "commit", "-q", "--allow-empty", "-m", "on the branch");
+    gitIn(besidePath, "checkout", "-q", "--detach", "HEAD^");
+    writeFileSync(join(besidePath, "own.ts"), "own\n");
+    await archiveWorker(app, lead.id, beside, "arch-rdb-2");
+    await until(
+        async () =>
+            (await modelTexts(app, lead.id)).some((text) =>
+                text.includes(`All of its work is on ${besideBranch}, refs/pocket/saved/`),
+            ),
+        "the lead hears where the rest is",
+    );
+
     const late = await startFinishedWorker(app, lead.id, "Late", "ri-1");
 
     app.sessionCleanup.autoWorktreeCleanup.setAfterIsolateHookForTest((sessionId, isolated) => {
