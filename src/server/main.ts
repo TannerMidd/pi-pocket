@@ -24,6 +24,7 @@ import {
     SocketPathError,
 } from "./socket-path.ts";
 import { restoreMissingNpmPackage } from "./update-state.ts";
+import { startWatchdog } from "./watchdog.ts";
 
 // A resident process can reach recovery even when a stopped package switch left no live folder.
 restoreMissingNpmPackage(APP_ROOT);
@@ -274,6 +275,7 @@ const [{ PocketApp: App }, { createHandler: makeHandler }] = await Promise.all([
     import("./app.ts"),
     import("./http.ts"),
 ]);
+const watchdog = startWatchdog(options.data, launcher);
 const opened = await App.open({
     dataDir: options.data,
     defaultCwd: options.cwd,
@@ -309,6 +311,8 @@ const token = encodeURIComponent(opened.config.ownerToken);
 await opened.updates.recover().catch((error: unknown) => {
     console.error(`Pi Pocket could not finish its update: ${(error as Error).message}`);
 });
+
+watchdog.ready();
 
 if (launcher) {
     process.send?.({

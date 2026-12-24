@@ -108,6 +108,7 @@ import { agentEnvChanges } from "./agent-env.ts";
 import { describe, HttpError } from "./errors.ts";
 import { FolderWaits } from "./folder-waits.ts";
 import { folders, within } from "./folders.ts";
+import { settleStalls } from "./watchdog.ts";
 import { lookAtPaths } from "./worktrees.ts";
 import { ExtensionCommands } from "./extension-commands.ts";
 import { ExtensionWebs, mayUse } from "./extension-web.ts";
@@ -179,6 +180,7 @@ import {
     ExtensionLoader,
     linkTypes,
     prepareDropInFolder,
+    PROTECTS,
     watchTree,
 } from "./reload.ts";
 import {
@@ -1341,6 +1343,7 @@ export class PocketApp {
             this.#log(`The extension gallery could not check its updates: ${describe(error)}`);
         });
         await this.#themeDefaultStillHere();
+        this.#settleStalls();
         await this.loader.loadAll();
 
         const dbPath = join(this.dataDir, "pocket.sqlite");
@@ -2463,6 +2466,39 @@ export class PocketApp {
         return env;
     }
 
+    /** Why the server had to be started again (`watchdog.ts`), for the owner. */
+    #stallLine: string | undefined;
+
+    /** Turn off an extension that stopped the server twice, before it loads again. */
+    #settleStalls(): void {
+        try {
+            const { line, off } = settleStalls(this.dataDir, {
+                isOn: (file) => this.loader.enabled(file),
+                turnOff: (file) => {
+                    if (PROTECTS.has(file) || !this.loader.enabled(file)) {
+                        return false;
+                    }
+
+                    this.config.setExtensionEnabled(file, false);
+
+                    return true;
+                },
+            });
+
+            this.#stallLine = line;
+
+            for (const [file, why] of off) {
+                this.loader.whyOff(file, why);
+            }
+
+            if (line !== undefined) {
+                this.#log(line);
+            }
+        } catch (error) {
+            this.#log(`stalls.json not read: ${describe(error)}`);
+        }
+    }
+
     // ─── Clients ────────────────────────────────────────────────────────────
 
     notice(
@@ -2610,6 +2646,12 @@ export class PocketApp {
 
         if (client.user.role === "owner" && this.themes.failure !== undefined) {
             client.send("notice", { level: "warning", message: this.themes.failure });
+        }
+
+        if (client.user.role === "owner" && this.#stallLine !== undefined) {
+            client.send("notice", { level: "warning", message: this.#stallLine });
+            // For all of the owner's tabs, which come back together, and not again each time one reconnects.
+            setTimeout(() => (this.#stallLine = undefined), 10_000).unref();
         }
 
         if (arriving) {

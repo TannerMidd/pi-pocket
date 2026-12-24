@@ -534,7 +534,9 @@ export class ConfigStore {
     }
 
     get agentProcesses(): boolean {
-        return this.#config.agentProcesses !== false && process.env.PI_POCKET_AGENT_PROCESS !== "off";
+        return (
+            this.#config.agentProcesses !== false && process.env.PI_POCKET_AGENT_PROCESS !== "off"
+        );
     }
 
     get worktreeCleanupOnComplete(): boolean {
