@@ -262,7 +262,7 @@
     --gap-in: 4px;
     --border: 1px;
     /* The conversation's column, and the message box under it, at their widest; room before the conversation's turns. */
-    --transcript-width: clamp(720px, 72%, 1200px);
+    --transcript-width: var(--scale-column, clamp(720px, 72%, 1200px));
     --composer-width: calc(var(--transcript-width) + 48px);
     --transcript-gutter: 0px;
     /* The timeline in an activity group: where its rule and the centers of its marks are, the marks' size, and the gap
@@ -350,6 +350,45 @@
 @media (min-width: 700px) {
     :root {
         --text-display: 48px;
+    }
+}
+
+/*
+ * The desktop scale, as measured on the native app: what a person reads stays at the conversation's text size, and
+ * everything around it is one step smaller. Each rule that uses one of these names the touch size after it
+ * (`var(--scale-control, 34px)`), so a finger and a phone keep theirs.
+ */
+@media (min-width: 700px) and (pointer: fine) {
+    :root {
+        /* Text: the conversation (15px on 24px), a bar's title, controls and fields, labels, and small facts. */
+        --scale-read: 1em;
+        --scale-leading: 1.6;
+        --scale-title: 13.5px;
+        --scale-name: 17px;
+        --scale-heading: 14px;
+        --scale-ui: 13px;
+        --scale-small: 12px;
+        --scale-label: 11.5px;
+        --scale-meta: 11px;
+        /* Controls: words on a button, a bar's buttons, Send, a segment in its track, and a reply's quiet tools. */
+        --scale-button: 32px;
+        --scale-place: 42px;
+        --scale-tools: 44px;
+        --scale-tree: 18px;
+        --scale-control: 28px;
+        --scale-send: 30px;
+        --scale-segment: 24px;
+        --scale-tool: 24px;
+        --scale-icon: 15px;
+        --scale-small-icon: 14px;
+        --scale-avatar: 20px;
+        --scale-chevron: 12px;
+        --scale-row: 34px;
+        --scale-line: 12px;
+        /* The conversation and the message box, on one column. */
+        --scale-column: 868px;
+        --scale-box: 908px;
+        --scale-home: 760px;
     }
 }
 
@@ -1268,7 +1307,7 @@ kbd {
 :root {
     /* 40px, 38px, and 37px. */
     --bar-h: max(calc(34px + 6px * var(--space-y)), var(--controls-h, 0px));
-    --bar-button: 30px;
+    --bar-button: var(--scale-control, 30px);
     --panel-bar-h: 58px;
 }
 
@@ -1676,7 +1715,7 @@ kbd {
     overflow: hidden;
     text-overflow: ellipsis;
     font-weight: 600;
-    font-size: 14px;
+    font-size: var(--scale-title, 14px);
     color: var(--text);
 }
 
@@ -1685,7 +1724,7 @@ kbd {
     flex: none;
     gap: 10px;
     max-width: min(100%, 420px);
-    font-size: 12.5px;
+    font-size: var(--scale-label, 12.5px);
     color: var(--muted);
 }
 
@@ -1750,7 +1789,7 @@ kbd {
     gap: 6px;
     width: auto;
     padding: 0 6px;
-    font-size: 12px;
+    font-size: var(--scale-label, 12px);
     white-space: nowrap;
 }
 
@@ -2124,7 +2163,7 @@ button.pop-menu-row.on[data-touch-press] {
     gap: 0 8px;
     min-width: 0;
     font-size: 12.5px;
-    line-height: 22px;
+    line-height: var(--scale-avatar, 22px);
 }
 
 /* Yours takes the accent, someone else's their color (`--who`), anyone else a quiet one. */
@@ -2133,8 +2172,8 @@ button.pop-menu-row.on[data-touch-press] {
     flex: none;
     display: grid;
     place-items: center;
-    width: 22px;
-    height: 22px;
+    width: var(--scale-avatar, 22px);
+    height: var(--scale-avatar, 22px);
     border-radius: 50%;
     background: color-mix(in srgb, var(--who) 20%, transparent);
     color: var(--who);
@@ -2145,7 +2184,7 @@ button.pop-menu-row.on[data-touch-press] {
 
 .prompt-author {
     overflow-wrap: anywhere;
-    font-size: 13.5px;
+    font-size: var(--scale-label, 13.5px);
     font-weight: 650;
     color: var(--text);
 }
@@ -2153,7 +2192,7 @@ button.pop-menu-row.on[data-touch-press] {
 .prompt-time,
 .answer-actions > time {
     color: var(--muted);
-    font-size: 12px;
+    font-size: var(--scale-meta, 12px);
     font-variant-numeric: tabular-nums;
 }
 
@@ -2297,7 +2336,7 @@ button.pop-menu-row.on[data-touch-press] {
     gap: 6px;
     min-width: 0;
     color: var(--muted);
-    font-size: 12px;
+    font-size: var(--scale-meta, 12px);
     white-space: nowrap;
 }
 
@@ -2319,7 +2358,7 @@ button.pop-menu-row.on[data-touch-press] {
 .acard-name {
     overflow: hidden;
     color: var(--text);
-    font-size: 13.5px;
+    font-size: var(--scale-ui, 13.5px);
     font-weight: 600;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -3119,8 +3158,8 @@ button.pop-menu-row.on[data-touch-press] {
     flex-wrap: wrap;
     align-items: center;
     gap: 4px 2px;
-    min-height: 26px;
-    font-size: 12px;
+    min-height: var(--scale-tool, 26px);
+    font-size: var(--scale-meta, 12px);
     line-height: 1.6;
 }
 
@@ -3149,7 +3188,7 @@ button.pop-menu-row.on[data-touch-press] {
     display: inline-flex;
     align-items: center;
     gap: 5px;
-    height: 26px;
+    height: var(--scale-tool, 26px);
     padding: 0 10px;
     border: 1px solid var(--hair-2);
     border-radius: var(--r-control);
@@ -3182,8 +3221,8 @@ button.pop-menu-row.on[data-touch-press] {
     gap: 4px;
     flex: none;
     justify-content: center;
-    min-width: 30px;
-    min-height: 26px;
+    min-width: var(--scale-tool, 30px);
+    min-height: var(--scale-tool, 26px);
     max-width: 100%;
     padding: 0 6px;
     border: 0;
@@ -3446,8 +3485,8 @@ button.pop-menu-row.on[data-touch-press] {
     align-items: center;
     gap: 10px;
     width: 100%;
-    /* 40px, 35px, and 30px; a thumb's 34px at least on a touch screen. */
-    min-height: calc(22px + 18px * var(--space-y));
+    /* 40px, 35px, and 30px (30px, 25px, and 20px at the desktop scale); a thumb's 34px at least on a touch screen. */
+    min-height: calc(var(--scale-line, 22px) + 18px * var(--space-y));
     padding: 0 calc(12px * var(--space-x));
     text-align: left;
     font-size: 13px;
@@ -3513,7 +3552,7 @@ button.pop-menu-row.on[data-touch-press] {
     overflow: hidden;
     text-overflow: ellipsis;
     color: var(--text);
-    font: 500 13px var(--mono);
+    font: 500 var(--scale-label, 13px) var(--mono);
 }
 
 .single-edit .timeline {
@@ -3563,7 +3602,7 @@ button.pop-menu-row.on[data-touch-press] {
 
 .activity-time {
     flex: none;
-    font: 11.5px var(--mono);
+    font: var(--scale-meta, 11.5px) var(--mono);
     font-variant-numeric: tabular-nums;
     color: var(--muted);
     transition: color var(--t-fade) var(--ease-out);
@@ -3720,7 +3759,7 @@ button.pop-menu-row.on[data-touch-press] {
 .step-label {
     flex: none;
     max-width: 45%;
-    font: 600 12.5px var(--mono);
+    font: 600 var(--scale-label, 12.5px) var(--mono);
     color: var(--text);
     white-space: nowrap;
     overflow: hidden;
@@ -3730,7 +3769,7 @@ button.pop-menu-row.on[data-touch-press] {
 .step-subject {
     flex: 1;
     min-width: 0;
-    font: 12.5px var(--mono);
+    font: var(--scale-label, 12.5px) var(--mono);
     color: var(--muted);
     white-space: nowrap;
     overflow: hidden;
@@ -3744,7 +3783,7 @@ button.pop-menu-row.on[data-touch-press] {
 .step-meta {
     flex: none;
     max-width: 40%;
-    font: 12px var(--mono);
+    font: var(--scale-meta, 12px) var(--mono);
     color: var(--muted);
     white-space: nowrap;
     overflow: hidden;
@@ -3948,8 +3987,8 @@ pre.diff .del {
     flex: none;
     display: grid;
     place-items: center;
-    width: 32px;
-    height: 32px;
+    width: var(--scale-avatar, 32px);
+    height: var(--scale-avatar, 32px);
     border-radius: var(--r-row);
     background: color-mix(in srgb, var(--o-yellow) 16%, transparent);
     color: var(--warn);
@@ -3966,7 +4005,7 @@ pre.diff .del {
 }
 
 .approval-ask {
-    font-size: 14.5px;
+    font-size: var(--scale-heading, 14.5px);
     font-weight: 600;
     line-height: 1.35;
     color: var(--text);
@@ -4036,7 +4075,7 @@ pre.diff .del {
     background: var(--bg);
     color: var(--text);
     font: inherit;
-    font-size: 15px;
+    font-size: var(--scale-ui, 15px);
 }
 
 .ask-choices {
@@ -4062,7 +4101,7 @@ pre.diff .del {
     display: block;
     margin-bottom: 8px;
     padding: 0;
-    font-size: 14px;
+    font-size: var(--scale-ui, 14px);
     font-weight: 600;
     line-height: 1.4;
     color: var(--text);
@@ -4133,7 +4172,7 @@ pre.diff .del {
 .ask-option-label {
     position: relative;
     padding-left: 24px;
-    font-size: 14px;
+    font-size: var(--scale-ui, 14px);
     font-weight: 500;
     line-height: 1.35;
     overflow-wrap: anywhere;
@@ -4231,7 +4270,7 @@ pre.diff .del {
     background: var(--bg);
     color: var(--text);
     font: inherit;
-    font-size: 14px;
+    font-size: var(--scale-ui, 14px);
 }
 
 /* A finger's box stays 44 px high, as every touch target. */
@@ -4290,7 +4329,7 @@ pre.diff .del {
 .approval-actions .button {
     padding: 6px 16px;
     border-radius: var(--r-control);
-    font-size: 13.5px;
+    font-size: var(--scale-ui, 13.5px);
     line-height: 1.3;
     white-space: normal;
 }
@@ -4301,7 +4340,7 @@ pre.diff .del {
 
 @media not (pointer: coarse) {
     .approval-actions .button {
-        min-height: 36px;
+        min-height: var(--scale-button, 36px);
     }
 }
 
@@ -4437,7 +4476,7 @@ pre.diff .del {
 
 .live-time {
     flex: none;
-    font: 11.5px var(--mono);
+    font: var(--scale-meta, 11.5px) var(--mono);
     font-variant-numeric: tabular-nums;
     color: var(--faint);
 }
@@ -5496,7 +5535,7 @@ pre.diff .del {
     min-height: calc(1lh + var(--box-top) + 2px);
     max-height: calc(var(--compose-height) * 0.4);
     caret-color: var(--focus-ring);
-    font-size: 15px;
+    font-size: var(--scale-ui, 15px);
     line-height: 1.5;
     /* As tall as what is written, to the most above; browsers without this measure it in script (`fitBox`). */
     field-sizing: content;
@@ -5638,8 +5677,8 @@ pre.diff .del {
 }
 
 .composer-row .attach-button {
-    width: 32px;
-    height: 32px;
+    width: var(--scale-control, 32px);
+    height: var(--scale-control, 32px);
     border-radius: var(--r-control);
     color: var(--muted);
 }
@@ -5647,8 +5686,8 @@ pre.diff .del {
 /* ⋯: the buttons the row has no room for, in a sheet (`composer-more.js`). The dot says that one of them is on or has a
  * count; the accent says it too. */
 .composer-row .more-button {
-    width: 32px;
-    height: 32px;
+    width: var(--scale-control, 32px);
+    height: var(--scale-control, 32px);
     border-radius: var(--r-control);
     color: var(--muted);
 }
@@ -5745,11 +5784,11 @@ pre.diff .del {
     align-items: center;
     gap: 6px;
     min-width: 0;
-    height: 30px;
+    height: var(--scale-control, 30px);
     padding: 0 10px 0 11px;
     border-radius: var(--r-control);
     background: var(--hover);
-    font-size: 13px;
+    font-size: var(--scale-label, 13px);
     color: var(--text);
     white-space: nowrap;
     transition: background-color var(--t-hover) var(--ease-out);
@@ -5901,11 +5940,11 @@ pre.diff .del {
 /* Plan mode: an outlined pill, filled softly in the accent while it is on. */
 .composer-row .plan-chip {
     flex: none;
-    height: 30px;
+    height: var(--scale-control, 30px);
     padding: 0 12px;
     border: 1px solid var(--hair-2);
     border-radius: var(--r-control);
-    font-size: 13px;
+    font-size: var(--scale-label, 13px);
     color: var(--muted);
     white-space: nowrap;
     transition:
@@ -5943,10 +5982,10 @@ pre.diff .del {
 
 .mode-switch button {
     position: relative;
-    height: 28px;
+    height: var(--scale-segment, 28px);
     padding: 0 10px;
     border-radius: var(--r-seg);
-    font-size: 12.5px;
+    font-size: var(--scale-label, 12.5px);
     font-weight: 500;
     color: var(--muted);
     transition: color var(--t-hover) var(--ease-out);
@@ -5991,11 +6030,11 @@ pre.diff .del {
     display: inline-flex;
     align-items: center;
     gap: var(--gap-in);
-    height: 30px;
+    height: var(--scale-control, 30px);
     padding: 0 8px 0 12px;
     border-radius: var(--r-control);
     background: var(--hover);
-    font-size: 12.5px;
+    font-size: var(--scale-label, 12.5px);
     font-weight: 500;
     color: var(--text);
     white-space: nowrap;
@@ -6070,8 +6109,8 @@ pre.diff .del {
 .stop-button,
 .send-button {
     flex: none;
-    width: 34px;
-    height: 34px;
+    width: var(--scale-send, 34px);
+    height: var(--scale-send, 34px);
     border-radius: var(--r-control);
     display: grid;
     place-items: center;
@@ -6143,8 +6182,8 @@ pre.diff .del {
 
 /* Dictation (voice.js): a quiet mic beside Send; while it listens, the accent and a ring that breathes. */
 .composer-row .composer-mic {
-    width: 32px;
-    height: 32px;
+    width: var(--scale-control, 32px);
+    height: var(--scale-control, 32px);
     border-radius: var(--r-control);
     color: var(--muted);
 }
@@ -6242,7 +6281,7 @@ pre.diff .del {
     justify-content: center;
     gap: 4px 14px;
     padding-top: calc(3px + 5px * var(--space-y));
-    font-size: 11.5px;
+    font-size: var(--scale-meta, 11.5px);
     line-height: 16px;
     color: var(--muted);
     white-space: nowrap;
@@ -7327,7 +7366,7 @@ pre.diff .del {
 }
 
 .extension-title {
-    font-size: 14px;
+    font-size: var(--scale-ui, 14px);
     color: var(--text);
 }
 
@@ -9988,7 +10027,7 @@ div.group-head {
 }
 
 .splash > * {
-    width: min(1000px, 100%);
+    width: min(var(--scale-home, 1000px), 100%);
     flex: none;
 }
 
@@ -10046,7 +10085,7 @@ div.group-head {
     white-space: nowrap;
     text-overflow: ellipsis;
     margin-bottom: 6px;
-    font: 600 15px var(--mono);
+    font: 600 var(--scale-title, 15px) var(--mono);
     color: var(--text);
 }
 
@@ -10059,7 +10098,7 @@ div.group-head {
     grid-template-columns: 62px minmax(0, 1fr);
     gap: 12px;
     margin: 0;
-    font-size: 13px;
+    font-size: var(--scale-small, 13px);
     line-height: 1.5;
 }
 
@@ -10094,14 +10133,14 @@ div.group-head {
 }
 
 .splash-actions .button {
-    min-height: 44px;
+    min-height: var(--scale-place, 44px);
     padding: 0 14px;
     gap: 8px;
     border: 1px solid var(--hair-2);
     border-radius: var(--r-control);
     background: var(--card);
     color: var(--text);
-    font-size: 14px;
+    font-size: var(--scale-title, 14px);
     font-weight: 500;
 }
 
@@ -10167,7 +10206,7 @@ div.group-head {
     flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
-    min-height: 44px;
+    min-height: var(--scale-button, 44px);
     margin-bottom: 6px;
     padding-bottom: 4px;
     border-bottom: 1px solid var(--hair);
@@ -10175,7 +10214,7 @@ div.group-head {
 
 .splash-heading h2 {
     margin: 0;
-    font-size: 20px;
+    font-size: var(--scale-name, 20px);
     font-weight: 600;
     color: var(--text);
 }
@@ -10188,7 +10227,7 @@ div.group-head {
 .splash-link,
 .splash-row {
     align-items: center;
-    min-height: 44px;
+    min-height: var(--scale-button, 44px);
     padding: 4px 8px;
     border-radius: var(--r-control);
     transition: background-color var(--t-hover) var(--ease-out);
@@ -10197,12 +10236,12 @@ div.group-head {
 .splash-link {
     display: flex;
     gap: 8px;
-    font-size: 14px;
+    font-size: var(--scale-small, 14px);
     font-weight: 500;
 }
 
 .splash-link span {
-    font: 13px var(--mono);
+    font: var(--scale-label, 13px) var(--mono);
 }
 
 .splash-link[data-family-open="home-attention"] {
@@ -10211,7 +10250,7 @@ div.group-head {
 
 .splash-link small {
     color: var(--muted);
-    font-size: 13px;
+    font-size: var(--scale-small, 13px);
     font-weight: 400;
 }
 
@@ -10243,7 +10282,11 @@ div.group-head {
     grid-template-columns: 52px 10px 17% minmax(0, 1fr) 136px;
     align-content: center;
     gap: 2px 12px;
-    min-height: clamp(44px, 6vh, 40px + 12px * var(--space-y));
+    min-height: clamp(
+        var(--scale-place, 44px),
+        6vh,
+        var(--scale-row, 40px) + 12px * var(--space-y)
+    );
     padding-block: 2px;
     text-align: left;
 }
@@ -10265,12 +10308,12 @@ div.group-head {
 }
 
 .splash-key {
-    height: 28px;
+    height: var(--scale-tool, 28px);
     display: grid;
     place-items: center;
     border: 1px solid var(--hair-2);
     border-radius: calc(var(--r-tag) + 1px);
-    font: 12px / 1 var(--mono);
+    font: var(--scale-meta, 12px) / 1 var(--mono);
     color: var(--body);
 }
 
@@ -10290,7 +10333,7 @@ div.group-head {
     -webkit-line-clamp: 2;
     overflow: hidden;
     overflow-wrap: anywhere;
-    font: 500 16px / 1.25 var(--sans);
+    font: 500 var(--scale-heading, 16px) / 1.25 var(--sans);
     color: var(--text);
 }
 
@@ -10319,7 +10362,7 @@ div.group-head {
 }
 
 .splash-status {
-    font: 500 13px var(--sans);
+    font: 500 var(--scale-small, 13px) var(--sans);
     color: var(--body);
 }
 
@@ -10347,7 +10390,7 @@ div.group-head {
         grid-row: 1;
     }
     .splash-title {
-        font-size: 15px;
+        font-size: var(--scale-heading, 15px);
         -webkit-line-clamp: 1;
     }
 }
@@ -10936,7 +10979,7 @@ div.group-head {
 }
 
 .pop-menu-row-name {
-    font-size: 0.86rem;
+    font-size: var(--scale-ui, 0.86rem);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -11147,7 +11190,7 @@ div.group-head {
 .model-menu .pop-menu-head {
     padding: 8px 14px 4px;
     border-bottom: 0;
-    font-size: 14px;
+    font-size: var(--scale-ui, 14px);
     font-weight: 600;
 }
 
@@ -11204,7 +11247,7 @@ div.group-head {
 }
 
 .model-menu .pop-menu-row-name {
-    font-size: 14px;
+    font-size: var(--scale-ui, 14px);
 }
 
 @media (pointer: coarse) {
@@ -11223,7 +11266,7 @@ div.group-head {
 }
 
 .model-menu .pop-menu-row-sub {
-    font: 12px var(--mono);
+    font: var(--scale-meta, 12px) var(--mono);
     color: var(--muted);
 }
 
@@ -11656,7 +11699,7 @@ div.group-head {
 
 .field input,
 .field textarea {
-    font-size: 14.5px;
+    font-size: var(--scale-ui, 14.5px);
     border-radius: calc(var(--r-control) + 1px);
 }
 
@@ -11729,12 +11772,12 @@ div.group-head {
     align-items: center;
     justify-content: center;
     gap: 0.35rem;
-    min-height: 38px;
+    min-height: var(--scale-button, 38px);
     border: 1px solid transparent;
     background: var(--card-2);
     border-radius: var(--r-control);
     padding: 7px 16px;
-    font-size: 13.5px;
+    font-size: var(--scale-ui, 13.5px);
     font-weight: 500;
     text-decoration: none;
     color: var(--text);
@@ -11821,10 +11864,10 @@ div.group-head {
 }
 
 .button.small {
-    min-height: 30px;
+    min-height: var(--scale-control, 30px);
     padding: 4px 11px;
     border-radius: calc(var(--r-row) - 1px);
-    font-size: 12.5px;
+    font-size: var(--scale-label, 12.5px);
 }
 
 .button.wide {
@@ -13250,7 +13293,7 @@ div.group-head {
 }
 
 .auth-inline-head strong {
-    font-size: 14px;
+    font-size: var(--scale-ui, 14px);
     font-weight: 600;
 }
 
@@ -15353,7 +15396,7 @@ textarea.notes {
     flex: 1 1 auto;
     resize: vertical;
     min-height: 140px;
-    font-size: 14px;
+    font-size: var(--scale-ui, 14px);
     line-height: 1.45;
 }
 
@@ -16645,7 +16688,7 @@ textarea.notes {
     gap: 2px 8px;
     min-height: 24px;
     min-width: 0;
-    font-size: 14px;
+    font-size: var(--scale-ui, 14px);
     font-weight: 600;
     color: var(--text);
     text-align: left;
@@ -18512,7 +18555,7 @@ textarea.notes {
     gap: 16px;
     padding: calc(12px * var(--space-y)) calc(14px * var(--space-x));
     background: var(--o-bg);
-    font-size: 14px;
+    font-size: var(--scale-ui, 14px);
 }
 
 .setting-row .segmented {
@@ -18795,7 +18838,7 @@ textarea.notes {
     padding: 6px 0;
     font-weight: 500;
     color: var(--text);
-    font-size: 14px;
+    font-size: var(--scale-ui, 14px);
 }
 
 .font-title,
@@ -20932,7 +20975,7 @@ textarea.notes {
 }
 
 .dr.wide .dr-row {
-    font: 13.5px/1.35 var(--sans);
+    font: var(--scale-small, 13.5px) / 1.35 var(--sans);
     gap: 5px;
 }
 
@@ -20949,7 +20992,7 @@ textarea.notes {
     align-items: center;
     gap: 6px;
     width: 100%;
-    min-height: 28px;
+    min-height: var(--scale-segment, 28px);
     padding: 4px 8px 4px calc(8px + min(30%, var(--depth, 0) * min(3%, 14px)));
     border-radius: var(--r-seg);
     text-align: left;
@@ -21788,11 +21831,11 @@ button.ft-row:active {
     .files-root {
         padding-left: 6px;
         color: var(--muted);
-        font-size: 12px;
+        font-size: var(--scale-label, 12px);
     }
     .files-tabs button {
-        height: 30px;
-        font-size: 14px;
+        height: var(--scale-segment, 30px);
+        font-size: var(--scale-small, 14px);
         font-weight: 550;
     }
     .ft.side .ft-pane {
@@ -21801,29 +21844,29 @@ button.ft-row:active {
     }
     .ft-tools {
         flex: none;
-        height: 60px;
+        height: var(--scale-tools, 60px);
         padding: 0 8px 0 12px;
         border-bottom: 1px solid var(--hair);
     }
     .ft-filter {
         min-width: 0;
-        height: 32px;
+        height: var(--scale-control, 32px);
         font-size: 13px;
         background: var(--field);
     }
     .ft-tools .icon-button,
     .ft-view-head .icon-button {
-        width: 32px;
-        height: 32px;
+        width: var(--scale-control, 32px);
+        height: var(--scale-control, 32px);
     }
     .ft-tree {
         padding: 6px 6px 12px 10px;
     }
     .ft-row {
-        min-height: calc(22px + 6px * var(--space-y));
+        min-height: calc(var(--scale-tree, 22px) + 6px * var(--space-y));
         padding: 3px 8px 3px calc(6px + min(30%, var(--depth, 0) * 12px));
         scroll-margin-block: 6px;
-        font: 13.5px/1.35 var(--sans);
+        font: var(--scale-small, 13.5px) / 1.35 var(--sans);
     }
     .ft-row.dir {
         font-weight: 550;
@@ -26714,7 +26757,7 @@ button.ft-row:active {
     outline: 0;
     background: transparent;
     color: var(--text);
-    font: 15px/1.45 var(--sans);
+    font: var(--scale-ui, 15px) / 1.45 var(--sans);
 }
 
 .pip-composer > .icon-button {
@@ -27066,7 +27109,7 @@ button.ft-row:active {
     padding-inline: 4px;
     border-bottom: 3px solid transparent;
     color: var(--muted);
-    font-size: 14px;
+    font-size: var(--scale-ui, 14px);
     font-weight: 500;
 }
 
@@ -28390,7 +28433,7 @@ button.ft-row:active {
     white-space: nowrap;
 }
 .library-name {
-    font-size: 15px;
+    font-size: var(--scale-title, 15px);
     font-weight: 500;
 }
 .library-line,
@@ -28491,7 +28534,7 @@ button.ft-row:active {
 }
 .ext-inspector-hero p {
     grid-column: 1 / -1;
-    font-size: 15px;
+    font-size: var(--scale-ui, 15px);
 }
 .ext-inspector-hero code {
     padding: 1px 4px;
@@ -28548,7 +28591,7 @@ button.ft-row:active {
 .ext-inspector-section h4 {
     margin: 0 0 4px;
     color: var(--text);
-    font-size: 15px;
+    font-size: var(--scale-ui, 15px);
     font-weight: 500;
 }
 .ext-inspector > .error-box,
@@ -29916,7 +29959,7 @@ pre.gallery-code {
 .overview-session {
     min-width: 0;
     color: var(--text);
-    font-size: 14px;
+    font-size: var(--scale-ui, 14px);
     font-weight: 500;
     white-space: nowrap;
     overflow: hidden;
@@ -30188,7 +30231,7 @@ pre.gallery-code {
     border-radius: var(--r-control);
     background: var(--bg);
     color: var(--text);
-    font-size: 14px;
+    font-size: var(--scale-ui, 14px);
     font-weight: 500;
     line-height: 1.25;
     text-align: center;
@@ -30301,7 +30344,7 @@ pre.gallery-code {
     min-height: 40px;
     padding: 8px 10px;
     background: var(--bg);
-    font-size: 14px;
+    font-size: var(--scale-ui, 14px);
 }
 
 textarea.surf-input {
@@ -30353,7 +30396,7 @@ textarea.surf-input {
     border-radius: var(--r-control);
     background: var(--bg);
     color: var(--text);
-    font-size: 14px;
+    font-size: var(--scale-ui, 14px);
     overflow-wrap: anywhere;
     transition:
         border-color var(--t-hover) var(--ease-out),
@@ -31430,5 +31473,38 @@ button.live-why.open {
     .code-head .copy,
     .code-head .code-fold {
         min-height: 36px;
+    }
+}
+
+/* The desktop scale's icons, and the few places where one size of its own is wrong for a mouse. */
+@media (min-width: 700px) and (pointer: fine) {
+    :is(.topbar, .files-bar) .icon-button .icon,
+    .composer-row :is(.attach-button, .places-button, .more-button, .composer-mic) .icon {
+        width: var(--scale-icon);
+        height: var(--scale-icon);
+    }
+
+    .answer-actions .icon,
+    .activity-symbol {
+        width: var(--scale-small-icon);
+        height: var(--scale-small-icon);
+    }
+
+    .files-bar .icon-button {
+        width: var(--scale-control);
+        height: var(--scale-control);
+    }
+
+    .launcher-input input {
+        font-size: 15px;
+    }
+
+    .approval {
+        gap: 10px;
+        padding: 14px;
+    }
+
+    .approval-head {
+        gap: 8px;
     }
 }
