@@ -22,6 +22,7 @@ import { fileURLToPath } from "node:url";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { ConversationId } from "@earendil-works/pi-durable";
 import type { PocketApp } from "./app.ts";
+import { APP_ROOT } from "./config.ts";
 import type { SessionMeta } from "./docs.ts";
 import { NOTE_ENTRY } from "./entry-format.ts";
 import { describe, HttpError } from "./errors.ts";
@@ -282,7 +283,8 @@ export class WorkerSpace {
 
         return new Promise((resolve, reject) => {
             stop.throwIfAborted();
-            const child = spawn(process.execPath, [HELPER], { windowsHide: true });
+            // Not in the server's own folder, which may be a project that does not answer.
+            const child = spawn(process.execPath, [HELPER], { cwd: APP_ROOT, windowsHide: true });
             const results: T[] = [];
             let out = "";
             let problem = "";
