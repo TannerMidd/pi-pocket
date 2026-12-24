@@ -345,6 +345,13 @@ export function helloRevision() {
 /** Who hears extensions' events: `extension-ui.js`, which imports this module and so cannot be imported here. */
 const extensionListeners = new Set();
 
+/** Who hears the events of open widgets: `widget-live.js`, which imports this module. */
+let widgetListener = null;
+
+export function onWidget(listener) {
+    widgetListener = listener;
+}
+
 /** Who hears the notifications for an embedder: `embedder.js`, which imports this module. */
 const embedderListeners = new Set();
 
@@ -466,6 +473,7 @@ const handlers = {
             users: keptEach(state.users, data.users),
             folderFavorites: kept(state.folderFavorites, data.folderFavorites ?? []),
             workspaces: kept(state.workspaces, data.workspaces ?? null),
+            widgetLayouts: data.widgetLayouts === true,
             models: kept(state.models, data.models),
             guard: kept(state.guard, data.guard),
             server: keptServer(state.server, data.server, asked),
@@ -549,6 +557,8 @@ const handlers = {
             ...(state.view.conversation?.id === data.conversationId ? { view: emptyView() } : {}),
         }));
     },
+    // An event of a widget this tab has open (`widget-live.js`).
+    widget: (data) => widgetListener?.(data),
     // An event an extension module sent its browser module (`extension-ui.js`).
     ext: (data) => {
         for (const listener of extensionListeners) {

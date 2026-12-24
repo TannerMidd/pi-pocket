@@ -44,6 +44,7 @@ import {
     readJson,
 } from "./io.ts";
 import { pushRoutes } from "./push-routes.ts";
+import { isThingId } from "../things.ts";
 import { thingsRoutes } from "./things.ts";
 
 /** How long a symlink's target may take to answer before the folder picker leaves it out. */
@@ -546,6 +547,42 @@ export function createApi(options: HttpOptions, auth: Auth) {
                 body.ids.slice(0, MAX_PEEKS).map((id) => conversationId(String(id))),
                 body.seq as number | undefined,
             );
+
+            return json(response, 200, { ok: true });
+        }
+
+        // The widgets a connection has open: it gets `widget` events of them until it sends another list.
+        if (first === "widgets" && second === "open" && method === "POST") {
+            const body = await readJson<{ connection?: unknown; ids?: unknown; seq?: unknown }>(
+                request,
+            );
+
+            if (!Array.isArray(body.ids) || !body.ids.every(isThingId)) {
+                throw new HttpError(400, "ids must be a list of widget ids");
+            }
+
+            if (!Number.isSafeInteger(body.seq)) {
+                throw new HttpError(400, "seq must be a whole number");
+            }
+
+            app.setWidgets(user, String(body.connection ?? ""), body.ids, body.seq as number);
+
+            return json(response, 200, { ok: true });
+        }
+
+        // Where this person's widgets are, on each of their devices (`widget-layouts.ts`).
+        if (first === "widget-layouts") {
+            if (second === undefined && method === "GET") {
+                return json(response, 200, { devices: await app.widgetLayouts.list(user) });
+            }
+
+            if (second !== undefined && method === "PUT") {
+                await app.widgetLayouts.save(user, second, await readJson(request));
+            } else if (second !== undefined && method === "DELETE") {
+                await app.widgetLayouts.forgetDevice(user, second);
+            } else {
+                throw new HttpError(405, "That route takes GET, PUT, or DELETE");
+            }
 
             return json(response, 200, { ok: true });
         }

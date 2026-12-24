@@ -258,6 +258,26 @@ export const WorkspaceNamesDoc = defineDoc<{ users: Record<string, PersonWorkspa
     initial: () => ({ users: {} }),
 });
 
+/** One device's open widgets and their places. `layout` is what both apps read (docs/plans/widgets-anywhere.md). */
+export type DeviceWidgets = {
+    name: string;
+    app: "web" | "desktop";
+    form: "wide" | "phone";
+    updatedAt: number;
+    layout: JsonValue;
+};
+
+/** Each person's widget layouts, by device (`widget-layouts.ts`). New after 0.37.0; an older Pi Pocket leaves it as it is. */
+export const WidgetLayoutsDoc = defineDoc<{
+    users: Record<string, Record<string, DeviceWidgets>>;
+}>({
+    kind: "pocket.widget-layouts",
+    version: 1,
+    ...rebased,
+    scope: "session",
+    initial: () => ({ users: {} }),
+});
+
 /**
  * The addresses this session knows its linked sessions by, so no session id goes into its transcript. A fork starts with
  * none, so it leaves the team: the addresses in the history it inherited do not resolve there.
