@@ -21,13 +21,12 @@
  *
  * `PI_POCKET_FOLDER_HELPER=0` turns this off: the reads then run in the server, as before 0.37.
  */
-import { type ChildProcess, fork } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
 import { sep } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { fileURLToPath } from "node:url";
-import { APP_ROOT } from "./config.ts";
 import { HttpError } from "./errors.ts";
 import type { reads } from "./folder-reads.ts";
+import { startOwnProcess } from "./own-process.ts";
 
 type Reads = typeof reads;
 export type ReadName = keyof Reads;
@@ -602,13 +601,8 @@ export class Folders {
             return undefined;
         }
 
-        const proc = fork(fileURLToPath(new URL("./folder-helper.ts", import.meta.url)), [], {
-            // Not the server's own folder, which may be the project that does not answer.
-            cwd: APP_ROOT,
-            // Not the server's own, as its memory limit.
-            execArgv: ["--disable-warning=ExperimentalWarning"],
+        const proc = startOwnProcess(new URL("./folder-helper.ts", import.meta.url), [], {
             serialization: "advanced",
-            windowsHide: true,
             stdio: ["ignore", "ignore", "inherit", "ipc"],
         });
         const helper: Helper = { proc, job: undefined, since: 0, timer: undefined };
