@@ -147,6 +147,34 @@
             }
         }
 
+        /* Sixteen strips in little room: each one a fader over its own level. */
+        @media (min-width: 560px) and (max-width: 960px) {
+            .ride {
+                position: relative;
+            }
+            .ride pi-meter {
+                position: absolute;
+                inset-block: 0;
+                left: calc(50% - 5px);
+                width: 10px;
+            }
+            .ride pi-fader {
+                z-index: 1;
+            }
+            .ride pi-fader > i {
+                opacity: 0;
+            }
+            .strip > span {
+                font-size: 10px;
+                letter-spacing: -0.02em;
+            }
+            .keys {
+                gap: 0;
+            }
+            .keys button {
+                width: 17px;
+            }
+        }
         @media (max-width: 559px) {
             main {
                 flex-direction: column;

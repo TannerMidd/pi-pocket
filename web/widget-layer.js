@@ -185,7 +185,10 @@ function dockRectsNow(layout, { main, list, gap, area }) {
         const slot = slotOf(dock);
 
         if (slot) {
-            rects[dock] = { ...rects[dock], x: slot.x };
+            // From its outer edge: while a drag only opens the slot a little, the place still shows its real size.
+            const x = dock === "left" ? slot.x : slot.x + slot.w - rects[dock].w;
+
+            rects[dock] = { ...rects[dock], x };
             ends.push(slot);
         }
 
