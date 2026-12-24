@@ -15,6 +15,7 @@ import {
     writeFileSync,
 } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { folders, FolderSilent } from "./folders.ts";
 import {
     externalWorktreeRootName,
     inspectWorktreeRootRegistry,
@@ -170,6 +171,8 @@ export class ManagedStorage {
     readonly #raw = new Map<string, string>();
     readonly #externalRoots = new Map<string, ExternalRootEntry>();
     readonly #pinnedExternalRoots = new Set<string>();
+    /** External roots whose drive does not answer, as last looked at. */
+    readonly #silentRoots = new Set<string>();
     #registrySeenOnDisk = false;
     #registryUnreadable = false;
 
@@ -599,6 +602,14 @@ export class ManagedStorage {
             };
         }
 
+        if (this.#silentRoots.has(rootPath)) {
+            return {
+                ok: false,
+                state: "unavailable",
+                reason: "The drive of this worktree root does not answer.",
+            };
+        }
+
         const verified = verifyExternalWorktreeRoot(rootPath, this.canonicalDataDir, entry.record);
 
         if (!verified.ok) {
@@ -724,6 +735,22 @@ export class ManagedStorage {
         return check.ok
             ? { path, kind: entry.record.kind, state: "verified" }
             : { path, kind: entry.record.kind, state: check.state, reason: check.reason };
+    }
+
+    /** See which external roots answer, before checks that read them at once: the others count as unavailable. */
+    async lookAtRoots(): Promise<void> {
+        await Promise.all(
+            [...this.#externalRoots.keys()].map(async (root) => {
+                try {
+                    await folders.read(root, "lstat", root);
+                    this.#silentRoots.delete(root);
+                } catch (error) {
+                    if (error instanceof FolderSilent) {
+                        this.#silentRoots.add(root);
+                    }
+                }
+            }),
+        );
     }
 
     worktreeRoots(): ManagedWorktreeRootStatus[] {

@@ -20,6 +20,7 @@ import { FileUnread } from "./folders.ts";
 import * as repo from "./repo-files.ts";
 import type { SecretPlaces } from "./secrets.ts";
 import type { SkillSources, TrustChoice } from "./skills.ts";
+import type { SelectWorktreeRootInput } from "./worktree-storage.ts";
 
 /** What a read of a path finds there; undefined for nothing. */
 export type PathFacts = { kind: "file" | "folder" | "link" | "other"; size: number };
@@ -37,6 +38,43 @@ const factsOf = (stat: ReturnType<typeof statSync>): PathFacts | undefined =>
                       : "other",
               size: Number(stat.size),
           };
+
+/** A small file of git's, trimmed; undefined for none, a link, or one that cannot be read. */
+function gitFile(path: string): string | undefined {
+    try {
+        const stat = lstatSync(path, { throwIfNoEntry: false });
+
+        return stat?.isFile() === true && stat.size <= 4096
+            ? readFileSync(path, "utf8").trim()
+            : undefined;
+    } catch {
+        return undefined;
+    }
+}
+
+const isFolder = (path: string) => lstatSync(path, { throwIfNoEntry: false })?.isDirectory();
+const present = (path: string) => lstatSync(path, { throwIfNoEntry: false }) !== undefined;
+
+/** Why a worktree may not be removed now, by git's own files, or undefined. */
+function gitBarrier(wtAdmin: string, commonDir: string, branch: string | undefined) {
+    if (isFolder(wtAdmin) !== true || isFolder(commonDir) !== true) {
+        return "Worktree Git metadata changed before removal.";
+    }
+
+    const lock =
+        ["locked", "index.lock", "HEAD.lock"].find((name) => present(join(wtAdmin, name))) ??
+        ["index.lock", "packed-refs.lock", "config.lock"].find((name) =>
+            present(join(commonDir, name)),
+        );
+
+    if (lock !== undefined) {
+        return `Git lock appeared (${lock}).`;
+    }
+
+    return branch !== undefined && gitFile(join(wtAdmin, "HEAD")) !== `ref: refs/heads/${branch}`
+        ? "Worktree HEAD is no longer attached to its Pocket branch."
+        : undefined;
+}
 
 /** The project's AGENTS.md files, as Pi finds them. One that is there and cannot be read fails with `FileUnread`. */
 async function contextFiles(
@@ -77,6 +115,7 @@ async function contextFiles(
 const skills = () => import("./skills.ts");
 const design = () => import("./design/tokens.ts");
 const policy = () => import("./file-policy.ts");
+const files = () => import("./files.ts");
 
 export const reads = {
     // ─── What a request's system prompt has of the project ───────────────────
@@ -136,6 +175,7 @@ export const reads = {
 
     headIn: async (cwd: string) => repo.headIn(cwd),
     placeOf: async (path: string) => repo.placeOf(path),
+    placesOf: async (paths: string[]) => paths.map((path) => repo.placeOf(path)),
     projectFolder: async (cwd: string) => {
         const folder = repo.realOr(cwd);
         const shared = repo.sharedGitDir(folder);
@@ -154,8 +194,41 @@ export const reads = {
     repoHead: async (cwd: string, gitDir: string) => repo.repoHead(cwd, gitDir),
     isFastForward: async (gitDir: string, base: string, tip: string) =>
         repo.isFastForward(gitDir, base, tip),
+    gitFile: async (path: string) => gitFile(path),
+    gitBarrier: async (wtAdmin: string, commonDir: string, branch: string | undefined) =>
+        gitBarrier(wtAdmin, commonDir, branch),
+    /** HEAD, the index, and git's locks of a worktree, to see that nothing touched them since. */
+    gitMarks: async (wtAdmin: string) =>
+        JSON.stringify(
+            ["HEAD", "index", "locked", "index.lock", "HEAD.lock"].map((name) => {
+                const info = lstatSync(join(wtAdmin, name), { throwIfNoEntry: false });
+
+                return [
+                    info?.ino,
+                    info?.size,
+                    info?.mtimeMs,
+                    name === "HEAD" ? gitFile(join(wtAdmin, name)) : "",
+                ];
+            }),
+        ),
+    volume: async (path: string) => (await import("./worktree-storage.ts")).readVolumeInfo(path),
+    worktreeRoot: async (input: SelectWorktreeRootInput) =>
+        (await import("./worktree-storage.ts")).selectWorktreeRoot(input),
     gitLocks: async (path: string, commonDir: string | undefined) =>
         (await import("./worktree-inventory.ts")).readGitLocks(path, commonDir),
+    /** Tells a repository's git folder from another one at the same place, also after a restart. */
+    repositoryId: async (gitDir: string) => {
+        const { ino, birthtimeNs, ctimeNs } = lstatSync(gitDir, { bigint: true });
+
+        // Some file systems give no time, or the time of the last change for it.
+        return `${String(ino)}:${birthtimeNs === ctimeNs ? "0" : String(birthtimeNs)}`;
+    },
+    /** Tells a folder from another put at the same path; undefined for nothing there. */
+    folderId: async (path: string) => {
+        const stats = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+
+        return stats === undefined ? undefined : `${String(stats.dev)}:${String(stats.ino)}`;
+    },
     worktreePointsAt: async (folder: string, expected: string) =>
         repo.wtAdminPointsAtPath(folder, expected),
     relinkWorktree: async (folder: string, gitDir: string | undefined) =>
@@ -246,6 +319,16 @@ export const reads = {
             folder: entry.isDirectory(),
             link: entry.isSymbolicLink(),
         })),
+    /** What the viewer shows of a file, or up to `limit` entries of a folder. */
+    view: async (path: string, limit: number) => (await files()).readView(path, limit),
+    fileHead: async (path: string, follow: boolean) => (await files()).readHead(path, follow),
+    filePart: async (...args: Parameters<typeof import("./files.ts").readPart>) =>
+        (await files()).readPart(...args),
+    walkFiles: async (cwd: string, max: number, ms: number) =>
+        (await files()).walkFiles(cwd, max, ms),
+    /** Up to `limit` entries of a folder, or those of `names` that are there. */
+    listed: async (dir: string, limit: number, names?: string[]) =>
+        (await files()).readListed(dir, limit, names),
     repositoryRoot: async (cwd: string) => (await import("./find-file.ts")).repositoryRoot(cwd),
     directPlaces: async (written: string, cwd: string) =>
         (await import("./find-file.ts")).directPlaces(written, cwd),
@@ -284,10 +367,17 @@ const NEEDS: Partial<Record<ReadName, () => Promise<unknown>>> = {
     designFile: () => import("./design/tokens-io.ts"),
     designScanRoot: () => import("./design/scan.ts"),
     designRenderPlan: () => import("./design/scan-render-pages.ts"),
+    view: files,
+    fileHead: files,
+    filePart: files,
+    walkFiles: files,
+    listed: files,
     repositoryRoot: () => import("./find-file.ts"),
     directPlaces: () => import("./find-file.ts"),
     usedPlaces: () => import("./find-file.ts"),
     attachPiEdits: () => import("./changes.ts"),
+    volume: () => import("./worktree-storage.ts"),
+    worktreeRoot: () => import("./worktree-storage.ts"),
     gitLocks: () => import("./worktree-inventory.ts"),
     decideFiles: policy,
     privateWorktreePaths: policy,

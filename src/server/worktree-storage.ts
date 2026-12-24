@@ -1346,6 +1346,35 @@ function checkCandidateRoot(params: {
     return selected(false, parentVolume);
 }
 
+/** `selectWorktreeRoot`, with the project's drive read where it may hang. */
+export function findWorktreeRoot({
+    fsOps,
+    project,
+    ...input
+}: SelectWorktreeRootInput): Promise<RootSelection> {
+    // Only what crosses to another process.
+    const { mainCheckout, sourceTop, commonDir, isLinkedWorktree } = project;
+    const plain = {
+        ...input,
+        project: { mainCheckout, sourceTop, commonDir, isLinkedWorktree },
+    };
+
+    return fsOps === undefined
+        ? folders.read(mainCheckout, "worktreeRoot", plain)
+        : Promise.resolve(selectWorktreeRoot({ ...plain, fsOps }));
+}
+
+/** `readVolumeInfo` of a drive that may not answer. */
+export function findVolumeInfo(
+    path: string,
+    fsOps?: WorktreeStorageFsOps,
+): Promise<VolumeInfo | undefined> {
+    return fsOps === undefined
+        ? folders.read(path, "volume", path)
+        : Promise.resolve(readVolumeInfo(path, fsOps));
+}
+
+/** Where a new worktree of this project goes. It reads the drives: the server calls `findWorktreeRoot`. */
 export function selectWorktreeRoot(input: SelectWorktreeRootInput): RootSelection {
     const ops = resolveFsOps(input.fsOps);
     const { project } = input;
@@ -1773,6 +1802,8 @@ async function streamTrackedCheckoutBytes(params: {
         const child = spawn(
             "git",
             [
+                "-C",
+                sourceTop,
                 "-c",
                 "core.fsmonitor=false",
                 "-c",
@@ -1786,7 +1817,6 @@ async function streamTrackedCheckoutBytes(params: {
                 "HEAD",
             ],
             {
-                cwd: sourceTop,
                 stdio: ["ignore", "pipe", "pipe"],
                 env: {
                     ...process.env,
@@ -2247,7 +2277,7 @@ export async function previewWorktreePlacement(
         };
     }
 
-    const selection = selectWorktreeRoot({
+    const selection = await findWorktreeRoot({
         dataDir: input.dataDir,
         project: resolved.project,
         overrideDir: input.overrideDir,

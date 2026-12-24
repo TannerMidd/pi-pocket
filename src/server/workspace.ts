@@ -4,7 +4,6 @@
  * operations people call directly check who may do them; `conversationPath` and `uploadDirectory` leave seeing the
  * conversation to their callers.
  */
-import { realpath, stat } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import type { ConversationId } from "@earendil-works/pi-durable";
@@ -43,7 +42,7 @@ import {
     type ToolPlaces,
     toolPlaces,
 } from "./find-file.ts";
-import { folders } from "./folders.ts";
+import { folders, FolderSilent } from "./folders.ts";
 import { displayPath, expandHome } from "./paths.ts";
 import { type ClientEntry, sharedEntry } from "./projection.ts";
 
@@ -68,7 +67,10 @@ type SessionPlaces = { last: number; all: ToolPlaces; shared: ToolPlaces };
 async function linkTarget(path: string, cwd: string): Promise<string | undefined> {
     const inside = relative(cwd, path);
     const base = inside.startsWith("..") || isAbsolute(inside) ? dirname(path) : cwd;
-    const [target, top] = await Promise.all([realpath(path), realpath(base)]);
+    const [target, top] = await Promise.all([
+        folders.read(cwd, "realNative", path),
+        folders.read(cwd, "realNative", base),
+    ]);
     // A disk that ignores case, or how an accent is written, gives a name back as it is stored.
     const same = (each: string) => each.normalize("NFC").toLowerCase();
 
@@ -496,10 +498,19 @@ export class Workspace {
             }
 
             try {
-                const info = await stat(typeof file === "string" ? file : file.path);
+                const info = await folders.read(
+                    cwd,
+                    "stat",
+                    typeof file === "string" ? file : file.path,
+                );
 
-                return info.isDirectory() ? "folder" : "file";
-            } catch {
+                return info === undefined ? undefined : info.kind === "folder" ? "folder" : "file";
+            } catch (error) {
+                // Not "not there": nobody could look.
+                if (error instanceof FolderSilent) {
+                    throw error;
+                }
+
                 return undefined;
             }
         };
@@ -526,7 +537,7 @@ export class Workspace {
 
         const look = async (place: string) => {
             if ((await at(place)) !== undefined) {
-                const real = await realpath(place).catch(() => place);
+                const real = await folders.read(cwd, "realOr", place).catch(() => place);
 
                 there.set(real, there.get(real) ?? place);
             }

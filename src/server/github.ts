@@ -18,11 +18,14 @@ const GH_TIMEOUT_MS = 60_000;
 /** The `gh` on this machine, never asking anything: watches run with nobody there to answer. */
 export const runGh: Gh = (args, cwd, timeoutMs = GH_TIMEOUT_MS) =>
     new Promise((resolve, reject) => {
+        // Another process goes to the folder: starting one in a folder that does not answer holds the whole server.
+        const through = cwd !== undefined && process.platform !== "win32";
+
         execFile(
-            "gh",
-            args,
+            through ? "sh" : "gh",
+            through ? ["-c", 'cd -- "$0" && exec gh "$@"', cwd, ...args] : args,
             {
-                ...(cwd === undefined ? {} : { cwd }),
+                ...(cwd === undefined || through ? {} : { cwd }),
                 timeout: timeoutMs,
                 maxBuffer: 64 * 1024 * 1024,
                 env: {
@@ -39,7 +42,7 @@ export const runGh: Gh = (args, cwd, timeoutMs = GH_TIMEOUT_MS) =>
                     return resolve(stdout);
                 }
 
-                if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+                if (["ENOENT", 127].includes(error.code as string | number)) {
                     return reject(
                         new Error(
                             "GitHub's gh command is not installed here. Install it, then sign in with gh auth login.",

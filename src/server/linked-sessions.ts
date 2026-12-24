@@ -1222,16 +1222,26 @@ export class LinkedSessions implements LinkedSessionsApi {
                 : `Its work is on branch ${worktree.branch} in ${worktree.path}.`;
 
         if (worktree !== undefined && end.outcome === "done") {
-            const facts = await worktreeReportFacts(worktree);
+            // What it changed is an extra: its report goes out also when nobody can look at its folder.
+            try {
+                const facts = await worktreeReportFacts(worktree);
 
-            if (facts !== undefined) {
-                for (const file of facts.files) {
-                    await this.#recordChanged(id, join(worktree.path, file));
+                if (facts !== undefined) {
+                    await this.#recordChanged(
+                        id,
+                        facts.files.map((file) => join(worktree.path, file)),
+                    );
+
+                    if (facts.mergeNote !== undefined) {
+                        worktreeNote = `${worktreeNote} ${facts.mergeNote}`;
+                    }
+                }
+            } catch (error) {
+                if (app.isClosingError?.(error)) {
+                    throw error;
                 }
 
-                if (facts.mergeNote !== undefined) {
-                    worktreeNote = `${worktreeNote} ${facts.mergeNote}`;
-                }
+                worktreeNote = `${worktreeNote} Pi Pocket could not look at its files: ${describe(error)}`;
             }
 
             if (
@@ -1763,7 +1773,7 @@ export class LinkedSessions implements LinkedSessionsApi {
     }
 
     /** Record that `source` changed `path` (for committed worktree files, including `bash` edits) without consuming `#noted`. */
-    async #recordChanged(source: ConversationId, path: string): Promise<void> {
+    async #recordChanged(source: ConversationId, paths: string[]): Promise<void> {
         const app = this.#app;
         const meta = app.sessionMeta(source);
         const cwd = app.cwdOf(source);
@@ -1772,11 +1782,20 @@ export class LinkedSessions implements LinkedSessionsApi {
             return;
         }
 
-        const key = `${String(meta.linkedFrom?.id ?? source)}:${await folders.read(cwd, "placeOf", resolve(cwd, path))}`;
+        const places = await folders.read(
+            cwd,
+            "placesOf",
+            paths.map((path) => resolve(cwd, path)),
+        );
         const now = app.now();
 
-        this.#changes.delete(key);
-        this.#changes.set(key, { id: source, at: now });
+        for (const place of places) {
+            const key = `${String(meta.linkedFrom?.id ?? source)}:${place}`;
+
+            this.#changes.delete(key);
+            this.#changes.set(key, { id: source, at: now });
+        }
+
         trim(this.#changes, now);
     }
 

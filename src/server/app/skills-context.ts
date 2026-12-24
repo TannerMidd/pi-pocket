@@ -9,7 +9,8 @@ import type { PocketApp } from "../app.ts";
 import type { User } from "../config.ts";
 import { HttpError } from "../errors.ts";
 import { expandHome } from "../paths.ts";
-import { folders, FolderSilent } from "../folders.ts";
+import { LEFT_OUT } from "../folder-waits.ts";
+import { folders } from "../folders.ts";
 import type { PromptTemplate, SkillCommand } from "../prompts.ts";
 import {
     loadSessionSkills,
@@ -70,14 +71,16 @@ export class SkillsContext {
     }
 
     /** The project's instructions and skills for a session's prompt (`PocketHost.projectPrompt`). */
-    prompt(id: ConversationId, cwd: string, signal: AbortSignal | undefined) {
-        return this.#app.folderWaits.run(
+    async prompt(id: ConversationId, cwd: string, signal: AbortSignal | undefined) {
+        const read = await this.#app.folderWaits.run(
             id,
             cwd,
             "prompt",
             () => folders.read(cwd, "prompt", cwd, this.sources()),
             signal,
         );
+
+        return read === LEFT_OUT ? undefined : read;
     }
 
     /**
@@ -133,21 +136,13 @@ export class SkillsContext {
             return [];
         }
 
-        try {
-            return (await folders.read(cwd, "skills", cwd, this.sources())).map((skill) => ({
-                name: skill.name,
-                description: skill.description,
-                path: skill.filePath,
-                baseDir: skill.baseDir,
-            }));
-        } catch (error) {
-            // An empty list would send `/skill:name` as plain text.
-            if (error instanceof FolderSilent) {
-                throw error;
-            }
-
-            return [];
-        }
+        // A read that fails is no empty list: that would send `/skill:name` as plain text.
+        return (await folders.read(cwd, "skills", cwd, this.sources())).map((skill) => ({
+            name: skill.name,
+            description: skill.description,
+            path: skill.filePath,
+            baseDir: skill.baseDir,
+        }));
     }
 
     /** Pi's prompt templates, as a conversation in its folder offers them. */

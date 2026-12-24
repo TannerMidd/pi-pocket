@@ -4,6 +4,7 @@
  * error when Pi could not answer it. A queued or held message goes back to the message box only as it was written.
  */
 import { extname } from "node:path";
+import { Readable } from "node:stream";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { ImageContent, TextContent } from "@earendil-works/pi-ai";
 import type { ConversationId, UserInput } from "@earendil-works/pi-durable";
@@ -21,7 +22,7 @@ import {
 import { describe, HttpError } from "../errors.ts";
 import { folders } from "../folders.ts";
 import { attribute } from "../fence.ts";
-import { mentionedPaths, viewFile } from "../files.ts";
+import { fileHead, fileParts, mentionedPaths, viewFile } from "../files.ts";
 import { forModel, MAX_INLINE_IMAGE, modelImage } from "../model-images.ts";
 import { snippet } from "../projection.ts";
 import { unwrapSkill } from "../prompts.ts";
@@ -238,7 +239,14 @@ export class MessagePrep {
                     ) {
                         parts.push(
                             (typeof file === "string"
-                                ? await modelImage(file, mime)
+                                ? await modelImage(
+                                      Buffer.concat(
+                                          await Readable.from(
+                                              fileParts(file, await fileHead(file, true), true),
+                                          ).toArray(),
+                                      ),
+                                      mime,
+                                  )
                                 : await withUploadBytes(file, (bytes) => modelImage(bytes, mime))
                             ).image,
                         );

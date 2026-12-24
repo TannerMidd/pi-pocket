@@ -43,6 +43,7 @@ import {
     createWorktree,
     discardWorktree,
     inWorktree,
+    lookAtPaths,
     removeWorktree,
     setWorktreeGitForTest,
     type Worktree,
@@ -1022,7 +1023,7 @@ test("a linked session whose folder was removed while its start waited is refuse
     }
 });
 
-test("a removed worktree reached through a symbolic link still holds the folders inside it", () => {
+test("a removed worktree reached through a symbolic link still holds the folders inside it", async () => {
     const real = join(root, "link-target");
     const link = join(root, "link-to-target");
 
@@ -1030,6 +1031,8 @@ test("a removed worktree reached through a symbolic link still holds the folders
     symlinkSync(real, link, "dir");
     const tree = { path: join(link, "tree"), branch: "pocket/tree", source: repo };
 
+    assert.throws(() => inWorktree(tree, join(real, "tree", "sub")), /did not look at/);
+    await lookAtPaths([tree.path, ...["tree/sub", "other"].map((each) => join(real, each))]);
     assert.equal(inWorktree(tree, join(real, "tree", "sub")), true, "while it is there");
     rmSync(join(real, "tree"), { recursive: true });
     assert.equal(inWorktree(tree, join(real, "tree", "sub")), true, "once it is gone");

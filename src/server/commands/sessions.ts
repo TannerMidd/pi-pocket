@@ -6,7 +6,6 @@
 import { randomBytes } from "node:crypto";
 import {
     existsSync,
-    lstatSync,
     mkdirSync,
     readdirSync,
     readFileSync,
@@ -36,18 +35,17 @@ import type { ManagedFolderProof } from "../managed-storage.ts";
 import { expandHome, homePath } from "../paths.ts";
 import { writePiSession } from "../pi-sessions.ts";
 import { globalModelSettings, projectModelDefault, rememberedLevel } from "../project-model.ts";
-import { canonicalOrResolved } from "../worktree-inventory.ts";
 import {
     estimateWorktreeBytes,
     formatWorktreePreviewForClient,
     pendingWorktreeStem,
     type PlacementBlockCode,
     previewWorktreePlacement,
-    readVolumeInfo,
+    findVolumeInfo,
     requiredHeadroomBytes,
     resolveWorktreeProject,
     safeWorktreeReason,
-    selectWorktreeRoot,
+    findWorktreeRoot,
     WORKTREES_DISABLED_MESSAGE,
     WorktreeEstimateTimeoutError,
     worktreeErrorStatus,
@@ -63,6 +61,7 @@ import {
     discardWorktree,
     halfUndone,
     inWorktree,
+    leadsTo,
     lookAtPaths,
     isolateAndRemoveWorktree,
     LeftoverError,
@@ -528,12 +527,12 @@ export class SessionCommands {
         return this.#formatPreview(raw, isOwner);
     }
 
-    #selectRootForProject(
-        project: Parameters<typeof selectWorktreeRoot>[0]["project"],
+    async #selectRootForProject(
+        project: Parameters<typeof findWorktreeRoot>[0]["project"],
         isOwner: boolean,
     ) {
         const app = this.#app;
-        const selection = selectWorktreeRoot({
+        const selection = await findWorktreeRoot({
             dataDir: app.canonicalDataDir,
             project,
             overrideDir: app.worktreesDir,
@@ -684,7 +683,7 @@ export class SessionCommands {
                 throw this.#placementError(preResolved.code, isOwner, preResolved.reason);
             }
 
-            const preSelection = this.#selectRootForProject(preResolved.project, isOwner);
+            const preSelection = await this.#selectRootForProject(preResolved.project, isOwner);
 
             if (
                 !this.#isSelectedRootPinnedOk(
@@ -760,7 +759,7 @@ export class SessionCommands {
                                 );
                             }
 
-                            const gatePreSelect = this.#selectRootForProject(
+                            const gatePreSelect = await this.#selectRootForProject(
                                 liveResolved.project,
                                 isOwner,
                             );
@@ -781,7 +780,7 @@ export class SessionCommands {
                             // destination volume identity, available space, ledger reservation, and root setup.
                             this.#requireWorktreeCreationAllowed();
 
-                            const finalSelection = this.#selectRootForProject(
+                            const finalSelection = await this.#selectRootForProject(
                                 liveResolved.project,
                                 isOwner,
                             );
@@ -812,7 +811,7 @@ export class SessionCommands {
                             const probePath = finalSelection.exists
                                 ? finalSelection.rootPath
                                 : finalSelection.parentPath;
-                            const liveVolume = readVolumeInfo(probePath, app.worktreeFsOps);
+                            const liveVolume = await findVolumeInfo(probePath, app.worktreeFsOps);
 
                             if (
                                 liveVolume === undefined ||
@@ -844,6 +843,8 @@ export class SessionCommands {
                                     reserved.reservedBytes,
                                 );
                             }
+
+                            await storage.lookAtRoots();
 
                             try {
                                 if (
@@ -1001,10 +1002,10 @@ export class SessionCommands {
         const app = this.#app;
 
         await app.lookAtFolders(worktree.path, worktree.source);
-        const canonicalTarget = canonicalOrResolved(worktree.path);
+        const canonicalTarget = leadsTo(worktree.path);
         const same = (other: Worktree | undefined) =>
             other !== undefined &&
-            (canonicalOrResolved(other.path) === canonicalTarget ||
+            (leadsTo(other.path) === canonicalTarget ||
                 inWorktree(other, worktree.path) ||
                 inWorktree(worktree, other.path));
 
@@ -1086,6 +1087,7 @@ export class SessionCommands {
 
                 const worktree = tree as Worktree;
 
+                await app.lookAtFolders(worktree.path, worktree.source);
                 this.#checkWorktree(worktree);
                 const owner = await this.#ownerOf(worktree);
                 const stays =
@@ -1151,7 +1153,7 @@ export class SessionCommands {
             /** Async revalidation run inside `removeWorktree`'s per-repo lock right before the final sync check and git removal. */
             beforeRemove?: () => Promise<void>;
             /** Sync revalidation run before and inside `removeWorktree`'s per-repo lock right before `git worktree remove`. */
-            check?: () => void;
+            check?: () => void | Promise<void>;
             activityNote?: (worktree: Worktree, cwd: string) => string;
             /** Auto-cleanup already checks live background tasks under its own caps and budget. */
             skipBackgroundCheck?: boolean;
@@ -1268,9 +1270,9 @@ export class SessionCommands {
             await removeWorktree(
                 worktree,
                 force === true,
-                () => {
+                async () => {
+                    await options?.check?.();
                     this.#checkWorktree(worktree);
-                    options?.check?.();
                 },
                 beforeRemove,
             );
@@ -1462,7 +1464,7 @@ export class SessionCommands {
             ) => Promise<SavedWork & { repository: Repository }>;
             /** Throws when a file changed since the save read it. */
             unchanged: (isolatedPath: string) => Promise<void>;
-            check: (isolated?: { path: string; proof: ManagedFolderProof }) => void;
+            check: (isolated?: { path: string; proof: ManagedFolderProof }) => Promise<void>;
         },
     ): Promise<void> {
         const app = this.#app;
@@ -1503,7 +1505,7 @@ export class SessionCommands {
                     prepare: async () => {
                         const folder = await options.beforeRemove();
 
-                        options.check();
+                        await options.check();
                         const proof = app.managedStorage.captureWorktree(worktree.path);
 
                         if (proof.state !== "verified") {
@@ -1600,7 +1602,7 @@ export class SessionCommands {
 
                         return { originalPath: folder, isolatedPath };
                     },
-                    checkBeforeMove: (originalPath, isolatedPath) => {
+                    checkBeforeMove: async (originalPath, isolatedPath) => {
                         this.#checkWorktree(worktree);
 
                         if (
@@ -1613,11 +1615,13 @@ export class SessionCommands {
                             );
                         }
 
-                        if (lstatSync(isolatedPath, { throwIfNoEntry: false }) !== undefined) {
+                        if (
+                            (await folders.read(isolatedPath, "lstat", isolatedPath)) !== undefined
+                        ) {
                             throw new HttpError(409, "Isolation path became occupied before move.");
                         }
 
-                        options.check();
+                        await options.check();
                     },
                     verifyIsolated: async (isolatedPath) => {
                         await this.#saveAndBegin(id, options.handoffToken, true, {
@@ -1627,16 +1631,17 @@ export class SessionCommands {
                             unchanged: () => options.unchanged(isolatedPath),
                         });
                     },
-                    checkBeforeRemove: (isolatedPath) => {
+                    checkBeforeRemove: async (isolatedPath) => {
                         this.#checkWorktree(worktree);
-                        options.check({ path: isolatedPath, proof: recordedProof! });
+                        await options.check({ path: isolatedPath, proof: recordedProof! });
                     },
-                    canRestore: (originalPath, isolatedPath) => {
+                    canRestore: async (originalPath, isolatedPath) => {
                         try {
                             return (
                                 app.managedStorage.verifyWorktreeAt(isolatedPath, recordedProof) ===
                                     isolatedPath &&
-                                lstatSync(originalPath, { throwIfNoEntry: false }) === undefined
+                                (await folders.read(originalPath, "lstat", originalPath)) ===
+                                    undefined
                             );
                         } catch {
                             return false;
@@ -1723,7 +1728,7 @@ export class SessionCommands {
         fresh: boolean,
         steps: {
             save: () => Promise<SavedWork & { repository: Repository }>;
-            check: () => void;
+            check: () => Promise<void>;
             unchanged: () => Promise<void>;
         },
     ): Promise<void> {
@@ -1762,7 +1767,7 @@ export class SessionCommands {
             }
         });
         await steps.unchanged();
-        steps.check();
+        await steps.check();
         // Last: from here on a restart goes on with the removal, and does not put the folder back.
         await record((released) => {
             released.removing = true;
@@ -1780,7 +1785,7 @@ export class SessionCommands {
                 proof: ManagedFolderProof,
             ) => Promise<SavedWork & { repository: Repository }>;
             unchanged: (isolatedPath: string) => Promise<void>;
-            check: (isolated: { path: string; proof: ManagedFolderProof }) => void;
+            check: (isolated: { path: string; proof: ManagedFolderProof }) => Promise<void>;
         },
     ): Promise<void> {
         const { managedStorage } = this.#app;
@@ -1899,7 +1904,7 @@ export class SessionCommands {
                         worktree,
                         isolatedVerified,
                         canonicalOriginal,
-                        () => {
+                        async () => {
                             if (
                                 app.managedStorage.verifyWorktreeAt(
                                     isolatedVerified,
@@ -1913,9 +1918,12 @@ export class SessionCommands {
                             }
 
                             if (
-                                lstatSync(canonicalOriginal, { throwIfNoEntry: false }) !==
-                                    undefined ||
-                                lstatSync(worktree.path, { throwIfNoEntry: false }) !== undefined
+                                (
+                                    await folders.read(canonicalOriginal, "present", [
+                                        canonicalOriginal,
+                                        worktree.path,
+                                    ])
+                                ).includes(true)
                             ) {
                                 throw new HttpError(
                                     409,
@@ -2012,8 +2020,8 @@ export class SessionCommands {
             }
 
             try {
-                this.#checkWorktree(worktree);
                 await app.lookAtFolders();
+                this.#checkWorktree(worktree);
                 const inside = (cwd: string) => inWorktree(worktree, cwd);
                 const back = await sourceFolders(worktree);
                 // A folder that is gone counts as in it, too: one spelled through another link never stays behind.

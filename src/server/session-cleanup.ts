@@ -6,7 +6,7 @@
  * never desynchronize Pi Durable's in-memory caches.
  */
 import { randomUUID } from "node:crypto";
-import { type BigIntStats, lstatSync } from "node:fs";
+import type { BigIntStats } from "node:fs";
 import { lstat, opendir, rmdir, unlink } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
@@ -26,6 +26,7 @@ import {
     SessionsDoc,
 } from "./docs.ts";
 import { describe, HttpError } from "./errors.ts";
+import { folders } from "./folders.ts";
 import { git } from "./git.ts";
 import type { ManagedFolderProof } from "./managed-storage.ts";
 import { sessionKey } from "./memory.ts";
@@ -163,19 +164,16 @@ export type CleanupJob = {
 
 const yieldTurn = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
 
-/** Links not followed; 0 when it is not there. */
 /** Whether anything is at `path`: a folder, a file, or a link, even a broken one. */
-function present(path: string): boolean {
-    try {
-        lstatSync(path);
-
-        return true;
-    } catch (error) {
-        // Only a path that is not there is gone; one that cannot be read may still hold something.
-        return (error as NodeJS.ErrnoException).code !== "ENOENT";
-    }
+async function present(path: string): Promise<boolean> {
+    // Only a path that is not there is gone; one that cannot be read may still hold something.
+    return folders.read(path, "lstat", path).then(
+        (found) => found !== undefined,
+        () => true,
+    );
 }
 
+/** Links not followed; 0 when it is not there. */
 async function sizeOf(path: string): Promise<number> {
     let bytes = 0;
     let counted = 0;
@@ -1488,13 +1486,13 @@ export class SessionCleanup {
                             return;
                         }
 
-                        await removeWorktree(tree, false, () => {
+                        await removeWorktree(tree, false, async () => {
                             if (checkedFolder() === folder) {
                                 return;
                             }
 
                             // Gone, with nothing in its place: another removal (Remove worktree) took it first.
-                            if (!present(tree.path)) {
+                            if (!(await present(tree.path))) {
                                 gone = true;
 
                                 return;

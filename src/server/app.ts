@@ -141,7 +141,7 @@ import { serverBuild } from "./build.ts";
 import { presentedBuild } from "./entry-presentation.ts";
 import { compactionReader, type ReserveModel } from "./compaction.ts";
 import { configureHttp } from "./net.ts";
-import { workspaceScheme } from "./paths.ts";
+import { homePath, workspaceScheme } from "./paths.ts";
 import { PiSessions } from "./pi-sessions.ts";
 import { Hooks } from "./hooks.ts";
 import { Inbox } from "./inbox.ts";
@@ -1937,6 +1937,16 @@ export class PocketApp {
                 if (!busy) {
                     this.surfacePending.free(id);
                     this.spend.runEnded(id);
+
+                    for (const { by, path, left } of this.folderWaits.runEnded(id)) {
+                        void this.collab.activity(
+                            id,
+                            by,
+                            `chose not to wait for ${homePath(path)}. Pi answered without ${left.join(", ")}`,
+                            false,
+                        );
+                    }
+
                     // No request follows the last tool call of a run that ended or was stopped (PiP's runs too).
                     this.cacheKeeper.runEnded(Number(id));
                     this.pipCompaction.runEnded(id);
@@ -1992,6 +2002,16 @@ export class PocketApp {
             if (removed) {
                 this.things.revalidateAll();
             }
+
+            // What removes a worktree asks at once where each session works (`inWorktree`).
+            void lookAtPaths(
+                Object.entries(this.#sessions).flatMap(([key, meta]) =>
+                    meta.cwd === before[key]?.cwd &&
+                    meta.worktree?.path === before[key]?.worktree?.path
+                        ? []
+                        : [meta.cwd, meta.worktree?.path].filter((path) => path !== undefined),
+                ),
+            );
 
             this.#rebuildLinkedChildren();
             sessionsChanged = true;
@@ -5039,7 +5059,12 @@ export class PocketApp {
      * once: before anything that removes a worktree or moves a session.
      */
     async lookAtFolders(...more: string[]): Promise<void> {
-        const paths: (string | undefined)[] = [...more];
+        const removed = (await this.harness.snapshot(DeletedDoc, context))?.items ?? {};
+        const paths: (string | undefined)[] = [
+            ...more,
+            ...this.shell.activeCwds(),
+            ...Object.values(removed).map((each) => each.worktree?.path),
+        ];
 
         for (const meta of Object.values(this.#sessions)) {
             paths.push(meta?.cwd, meta?.worktree?.path);
@@ -5057,7 +5082,10 @@ export class PocketApp {
             paths.push(agent?.cwd);
         }
 
-        await lookAtPaths(paths.filter((path) => path !== undefined));
+        await Promise.all([
+            lookAtPaths(paths.filter((path) => path !== undefined)),
+            this.managedStorage.lookAtRoots(),
+        ]);
     }
 
     /** The folder a conversation works in. */

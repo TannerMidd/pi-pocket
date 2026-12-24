@@ -1,6 +1,5 @@
 /** `/api/c/:id`: one conversation's routes, for people the API has checked may see it. */
 import { createHash, randomUUID } from "node:crypto";
-import type { FileHandle } from "node:fs/promises";
 import { basename, extname } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -10,9 +9,10 @@ import { readState, writeState } from "../artifact-state.ts";
 import { deleteArtifact } from "../artifacts.ts";
 import { outcome } from "../background.ts";
 import { readJobSupervision } from "../job-supervision.ts";
-import { openNoFollow } from "../no-follow.ts";
 import type { Attachment, SubmitRequest } from "../commands.ts";
 import { HttpError } from "../errors.ts";
+import { fileHead, fileParts } from "../files.ts";
+import { FolderSilent } from "../folders.ts";
 import type { CommandRequest } from "../extension-commands.ts";
 import { createUpload } from "../upload-references.ts";
 import { prepareModelImage } from "../model-images.ts";
@@ -457,7 +457,7 @@ export async function conversationRoutes(
         app.requireSteer(user);
         await app.requireDriver(id, user);
 
-        if (!app.folderWaits.skip(id)) {
+        if (!app.folderWaits.skip(id, user)) {
             throw new HttpError(409, "This session does not wait for its folder anymore.");
         }
 
@@ -572,29 +572,13 @@ export async function conversationRoutes(
             });
         }
 
-        let handle: FileHandle;
+        const head = await fileHead(file, false).catch((error: unknown) => {
+            throw error instanceof FolderSilent ? error : new HttpError(404, "File not found");
+        });
 
-        try {
-            handle = await openNoFollow(file);
-        } catch {
-            throw new HttpError(404, "File not found");
-        }
+        response.writeHead(200, headers(head.size));
 
-        try {
-            const stats = await handle.stat();
-
-            if (!stats.isFile()) {
-                throw new HttpError(404, "File not found");
-            }
-
-            response.writeHead(200, headers(stats.size));
-
-            await pipeline(handle.createReadStream({ autoClose: false }), response);
-        } finally {
-            await handle.close();
-        }
-
-        return;
+        return pipeline(Readable.from(fileParts(file, head, false)), response);
     }
 
     if (third === "entry" && fourth !== undefined && method === "GET") {

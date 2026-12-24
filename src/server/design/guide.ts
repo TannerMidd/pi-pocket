@@ -6,6 +6,7 @@ import { APP_ROOT } from "../config.ts";
 import type { PocketHost } from "../host.ts";
 import { defang } from "../fence.ts";
 import { workspaceScheme } from "../paths.ts";
+import { LEFT_OUT } from "../folder-waits.ts";
 import { folders } from "../folders.ts";
 import { MAX_BYTES, SYSTEM_FILE } from "./system.ts";
 import { systemSummary } from "./tokens.ts";
@@ -17,6 +18,9 @@ export const DESIGN_GUIDE = join(APP_ROOT, "src", "server", "guides", "design.md
 const GUIDE = `Designs live in the Design canvas as HTML artifacts, shown beside the chat. Before you make or change a design, read ${DESIGN_GUIDE}: the order of work, the page skeleton, craft, checks, feedback, the hand-off to code, and how to make or use a design system. Check each design with design_preview at mobile and desktop sizes before you reply.`;
 
 const WITHOUT = `${GUIDE}\n\nThe project has no design system yet: the guide says how to make one with design_system.`;
+
+/** When a person chose not to wait for a folder that does not answer. */
+const UNREAD = `${GUIDE}\n\nThe project's design system could not be read: its folder does not answer, and a person chose to go on without it. If the project has one, do not guess its values: make no design that depends on them until it can be read.`;
 
 const USE = `The project has a design system, so a design is on-system or it is wrong: follow the guide's part on it. If the summary reports errors, run design_system validate and tell the person before you build on the system.`;
 
@@ -54,6 +58,10 @@ export async function renderDesignGuide(
     try {
         const system = await wait("designSystem", () => folders.read(cwd, "designSystem", cwd));
 
+        if (system === LEFT_OUT) {
+            return UNREAD;
+        }
+
         if (system !== undefined) {
             const summary = systemSummary(system, SUMMARY_BYTES);
 
@@ -68,7 +76,13 @@ export async function renderDesignGuide(
     let legacy: { text: string; truncated: boolean } | undefined;
 
     try {
-        legacy = await wait("designText", () => folders.read(cwd, "designText", cwd));
+        const text = await wait("designText", () => folders.read(cwd, "designText", cwd));
+
+        if (text === LEFT_OUT) {
+            return UNREAD;
+        }
+
+        legacy = text;
     } catch (error) {
         signal?.throwIfAborted();
         fail(SYSTEM_FILE, error);

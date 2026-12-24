@@ -4,13 +4,17 @@
  * server, every session. So the server never reads such a folder itself. It asks here (`folder-reads.ts` has the
  * reads), and a read that takes too long ends with its process while the server goes on.
  *
- * - One read at a time in each process, and two at most for one folder, so a folder that hangs never holds the others.
- * - A read past its time limit fails with `FolderSilent`. The ones that sessions wait for (`WAITED`) are tried again
- *   until the folder answers; until then the same read fails at once (`back` says when it is worth asking again).
+ * - One read at a time in each process, and two at most for one folder and what is below it. Folders that hang near each
+ *   other hold half of the processes at most, so one that answers always gets its turn.
+ * - A read past its time limit fails with `FolderSilent`, and the same read fails at once after that: the ones a session
+ *   waits for (`WAITED`) until a new try got its answer, which `back` waits for, the others for a while (`restMs`).
+ * - A read whose process ended by itself runs once more in another one. One that writes (`WRITES`) never does, and the
+ *   writes of one folder take turns.
  *
  * `PI_POCKET_FOLDER_HELPER=0` turns this off: the reads then run in the server, as before 0.37.
  */
 import { type ChildProcess, fork } from "node:child_process";
+import { sep } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { APP_ROOT } from "./config.ts";
@@ -39,12 +43,23 @@ export const FOLDER_LIMITS = {
     startMs: 60_000,
     /** A read nobody asked for in this time is not tried again until someone does. */
     forgetMs: 5 * 60_000,
+    /** How long the answer of a new try is there for those who waited for it. */
+    keepMs: 30_000,
+    /** How long a read that nobody waits for is not made again after it took too long. */
+    restMs: 10_000,
+    /** How soon a read that did not get its turn is worth asking again. */
+    againMs: 250,
     /** A helper more than the first ends after this long with nothing to do. */
     idleMs: 60_000,
     helpers: 8,
+    /** Ended helpers that the system still holds in a read. With so many, only one new helper runs at a time. */
+    held: 16,
     /** New tries that may run at once: the rest of the helpers stay free for folders that answer. */
     retries: 3,
+    /** Reads at once in one folder and what is below it. */
     perFolder: 2,
+    /** Reads at once in folders beside each other, as on one disk that went away. */
+    perPlace: 4,
     /** How long the helpers at work must be busy before another one starts: most reads end sooner. */
     spreadMs: 100,
 };
@@ -60,16 +75,16 @@ export class FolderSilent extends HttpError {
 }
 
 /** What could not be read, though its folder answers, where going on without it must be a person's choice. */
-export class FileUnread extends Error {
+export class FileUnread extends HttpError {
     readonly path: string;
 
     constructor(path: string, message: string) {
-        super(message);
+        super(409, message);
         this.path = path;
     }
 }
 
-/** The reads that a session, or a view that looks again and again, waits for. Never one that writes. */
+/** The reads that a session, or a view that looks again and again, waits for. */
 const WAITED: ReadonlySet<ReadName> = new Set<ReadName>([
     "prompt",
     "trustChanged",
@@ -79,14 +94,26 @@ const WAITED: ReadonlySet<ReadName> = new Set<ReadName>([
     "headIn",
 ]);
 
+/** The ones that change something: never twice, nor two at once in a folder. */
+const WRITES: ReadonlySet<ReadName> = new Set<ReadName>([
+    "saveProjectTrust",
+    "writeDesignSystem",
+    "writeDesignText",
+    "relinkWorktree",
+    "makeFolder",
+]);
+
 type Job = {
     id: number;
     folder: string;
-    lane: string;
     name: ReadName;
     args: unknown[];
     limitMs: number;
     retry: boolean;
+    /** Its process ended by itself once already. */
+    again: boolean;
+    queuedAt: number;
+    startedAt: number;
     done: (value: unknown) => void;
     fail: (error: unknown) => void;
 };
@@ -108,15 +135,32 @@ class TimedOut extends FolderSilent {
     }
 }
 
+/** One folder is the other, or below it. */
+const related = (a: string, b: string) => {
+    const under = (path: string, folder: string) =>
+        path.startsWith(folder.endsWith(sep) ? folder : folder + sep);
+
+    return a === b || under(a, b) || under(b, a);
+};
+
+/** The folder that two folders beside each other share. */
+const placeOf = (folder: string) => folder.slice(0, Math.max(1, folder.lastIndexOf(sep)));
+
 export class Folders {
     readonly #helpers = new Set<Helper>();
+    /** Ended helpers whose process is still there, by the folder of their read. */
+    readonly #held = new Map<Helper, string>();
     readonly #queue: Job[] = [];
     /** Reads under way, so that sessions that ask the same at once share one. */
     readonly #shared = new Map<string, Promise<unknown>>();
     /** The reads whose folder does not answer now, by lane, and when each was last asked for. */
     readonly #silent = new Map<string, { asked: number; back: Promise<void> }>();
+    /** What a new try gave, for those who waited: a folder that needs longer than a first try may take. */
+    readonly #late = new Map<string, { until: number; value: unknown }>();
+    /** The last write of each folder. */
+    readonly #writes = new Map<string, Promise<unknown>>();
     #ids = 0;
-    #spread: NodeJS.Timeout | undefined;
+    #wake: NodeJS.Timeout | undefined;
 
     /** Whether reads run in the helper: read on each use, so a test can turn it off. */
     get on(): boolean {
@@ -132,13 +176,50 @@ export class Folders {
         name: Name,
         ...args: ReadArgs<Name>
     ): Promise<ReadResult<Name>> {
+        const work = WRITES.has(name)
+            ? this.#inTurn(folder, () => this.#ask(folder, name, args))
+            : this.#ask(folder, name, args);
+
+        return work as Promise<ReadResult<Name>>;
+    }
+
+    /** Resolves when a read that failed with `FolderSilent` is worth asking again. */
+    back(folder: string, name: ReadName): Promise<void> {
+        const silent = this.#silent.get(laneOf(folder, name));
+
+        if (silent === undefined) {
+            // It did not get its turn behind other reads that hang. Never at once: that would be a loop without an end.
+            return delay(FOLDER_LIMITS.againMs, undefined, { ref: false });
+        }
+
+        silent.asked = Date.now();
+
+        return silent.back;
+    }
+
+    #ask(folder: string, name: ReadName, args: unknown[]): Promise<unknown> {
         if (!this.on) {
             return import("./folder-reads.ts").then(async ({ loadRead }) =>
                 (await loadRead(name))(...args),
-            ) as Promise<ReadResult<Name>>;
+            );
+        }
+
+        if (WRITES.has(name)) {
+            return this.#run(folder, name, args, FOLDER_LIMITS.readMs, false);
         }
 
         const lane = laneOf(folder, name);
+        const key = JSON.stringify([lane, args]);
+        const late = this.#late.get(key);
+
+        if (late !== undefined) {
+            if (Date.now() < late.until) {
+                return Promise.resolve(late.value);
+            }
+
+            this.#late.delete(key);
+        }
+
         const silent = this.#silent.get(lane);
 
         if (silent !== undefined) {
@@ -147,57 +228,73 @@ export class Folders {
             return Promise.reject(new FolderSilent(folder));
         }
 
-        const key = JSON.stringify([lane, args]);
         let shared = this.#shared.get(key);
 
         if (shared === undefined) {
-            shared = this.#once(folder, name, args).finally(() => this.#shared.delete(key));
+            shared = this.#once(folder, name, args, key).finally(() => this.#shared.delete(key));
             this.#shared.set(key, shared);
         }
 
-        return shared as Promise<ReadResult<Name>>;
+        return shared;
     }
 
-    /** Resolves when a read that failed with `FolderSilent` is worth asking again. */
-    back(folder: string, name: ReadName): Promise<void> {
-        const silent = this.#silent.get(laneOf(folder, name));
+    /** One write at a time in a folder, whatever name it is asked by: each reads what the one before it wrote. */
+    async #inTurn<T>(folder: string, write: () => Promise<T>): Promise<T> {
+        const place = (await this.#ask(folder, "real", [folder])) as string;
+        const before = this.#writes.get(place);
+        const mine = (async () => {
+            await before?.catch(async (error: unknown) => {
+                // Its process may still be about to write.
+                if (error instanceof TimedOut) {
+                    await Promise.race([
+                        error.gone,
+                        delay(FOLDER_LIMITS.longestMs, undefined, { ref: false }),
+                    ]);
+                }
+            });
 
-        if (silent === undefined) {
-            return Promise.resolve();
+            return write();
+        })();
+
+        this.#writes.set(place, mine);
+
+        try {
+            return await mine;
+        } finally {
+            if (this.#writes.get(place) === mine) {
+                this.#writes.delete(place);
+            }
         }
-
-        silent.asked = Date.now();
-
-        return silent.back;
     }
 
-    async #once(folder: string, name: ReadName, args: unknown[]): Promise<unknown> {
+    async #once(folder: string, name: ReadName, args: unknown[], key: string): Promise<unknown> {
         try {
             return await this.#run(folder, name, args, FOLDER_LIMITS.readMs, false);
         } catch (error) {
-            if (error instanceof TimedOut && WAITED.has(name)) {
-                const lane = laneOf(folder, name);
+            const lane = laneOf(folder, name);
 
-                // Another read of the lane may have marked it already: one of them tries again.
-                if (!this.#silent.has(lane)) {
-                    const state = { asked: Date.now(), back: Promise.resolve() };
+            // Another read of the lane may have marked it already: one of them tries again.
+            if (error instanceof TimedOut && !this.#silent.has(lane)) {
+                const state = { asked: Date.now(), back: Promise.resolve() };
 
-                    this.#silent.set(lane, state);
-                    state.back = this.#retry(folder, name, args, error.gone, state).finally(() =>
-                        this.#silent.delete(lane),
-                    );
-                }
+                this.#silent.set(lane, state);
+                state.back = (
+                    WAITED.has(name)
+                        ? this.#retry(folder, name, args, key, error.gone, state)
+                        : delay(FOLDER_LIMITS.restMs, undefined, { ref: false })
+                ).finally(() => this.#silent.delete(lane));
             }
 
             throw error;
         }
     }
 
-    /** Read again until the folder answers, or until nobody has asked for a while. */
+    /** Read again until the folder answers, or until nobody has asked for a while. The answer is kept for `#ask`. */
     async #retry(
         folder: string,
         name: ReadName,
         args: unknown[],
+        key: string,
         gone: Promise<void>,
         state: { asked: number },
     ): Promise<void> {
@@ -222,16 +319,22 @@ export class Folders {
             limit = Math.min(limit * 2, FOLDER_LIMITS.longestMs);
 
             try {
-                await this.#run(folder, name, args, limit, true);
+                const value = await this.#run(folder, name, args, limit, true);
+
+                this.#late.set(key, { until: Date.now() + FOLDER_LIMITS.keepMs, value });
+                setTimeout(() => this.#late.delete(key), FOLDER_LIMITS.keepMs).unref();
 
                 return;
             } catch (error) {
-                if (!(error instanceof TimedOut)) {
+                if (!(error instanceof FolderSilent)) {
                     // It answered, if only with an error: the next read says which.
                     return;
                 }
 
-                gone = error.gone;
+                gone =
+                    error instanceof TimedOut
+                        ? error.gone
+                        : delay(limit, undefined, { ref: false });
             }
         }
     }
@@ -247,11 +350,13 @@ export class Folders {
             this.#queue.push({
                 id: ++this.#ids,
                 folder,
-                lane: laneOf(folder, name),
                 name,
                 args,
                 limitMs,
                 retry,
+                again: false,
+                queuedAt: Date.now(),
+                startedAt: 0,
                 done,
                 fail,
             });
@@ -259,20 +364,66 @@ export class Folders {
         });
     }
 
+    /** Whether as many reads as may run at once do so in this folder, or in the ones beside it. */
+    #blocked(job: Job): "folder" | "place" | undefined {
+        const running = [...this.#helpers].flatMap((each) => each.job ?? []);
+        const place = placeOf(job.folder);
+
+        if (
+            running.filter((each) => related(each.folder, job.folder)).length +
+                [...this.#held.values()].filter((folder) => related(folder, job.folder)).length >=
+            FOLDER_LIMITS.perFolder
+        ) {
+            return "folder";
+        }
+
+        return running.filter((each) => placeOf(each.folder) === place).length >=
+            FOLDER_LIMITS.perPlace
+            ? "place"
+            : undefined;
+    }
+
+    /** Whether the system still holds the ended processes of as many reads as may run in this folder. */
+    #stuck(job: Job): boolean {
+        return (
+            [...this.#held].filter(
+                ([helper, folder]) =>
+                    related(folder, job.folder) && helper.since < Date.now() - 5000,
+            ).length >= FOLDER_LIMITS.perFolder
+        );
+    }
+
     /** Give each job that may run now a helper. */
     #next(): void {
+        let soonest = Number.POSITIVE_INFINITY;
+
         for (let at = 0; at < this.#queue.length;) {
             const job = this.#queue[at]!;
-            const running = [...this.#helpers].flatMap((each) => each.job ?? []);
-            const held =
-                running.filter((each) => each.folder === job.folder).length >=
-                    FOLDER_LIMITS.perFolder ||
-                (job.retry && running.filter((each) => each.retry).length >= FOLDER_LIMITS.retries);
-            const helper = held
-                ? undefined
-                : ([...this.#helpers].find((each) => each.job === undefined) ?? this.#start());
+            const blocked = this.#blocked(job);
+            const waited = Date.now() - job.queuedAt;
+
+            // The folder does not answer the reads before it: this one says so too, and does not wait for each of them.
+            if (
+                (blocked === "folder" && (waited >= job.limitMs || this.#stuck(job))) ||
+                (blocked === "place" && waited >= FOLDER_LIMITS.longestMs)
+            ) {
+                this.#queue.splice(at, 1);
+                job.fail(new FolderSilent(job.folder));
+                continue;
+            }
+
+            const retries = [...this.#helpers].filter((each) => each.job?.retry === true).length;
+            const free = [...this.#helpers].find((each) => each.job === undefined);
+            const helper =
+                blocked !== undefined || (job.retry && retries >= FOLDER_LIMITS.retries)
+                    ? undefined
+                    : (free ?? this.#start());
 
             if (helper === undefined) {
+                soonest = Math.min(
+                    soonest,
+                    blocked === "folder" ? job.limitMs - waited : FOLDER_LIMITS.spreadMs,
+                );
                 at++;
                 continue;
             }
@@ -280,23 +431,20 @@ export class Folders {
             this.#queue.splice(at, 1);
             this.#give(helper, job);
         }
+
+        clearTimeout(this.#wake);
+        this.#wake =
+            soonest === Number.POSITIVE_INFINITY
+                ? undefined
+                : setTimeout(() => this.#next(), Math.max(1, soonest));
     }
 
     #start(): Helper | undefined {
-        if (this.#helpers.size >= FOLDER_LIMITS.helpers) {
-            return undefined;
-        }
-
-        // The newest read at work says how long until every helper counts as busy.
+        const most = this.#held.size < FOLDER_LIMITS.held ? FOLDER_LIMITS.helpers : 1;
+        // Most reads end at once: another process starts only when every one has been busy for a moment.
         const newest = Math.max(0, ...[...this.#helpers].map((each) => each.since));
-        const early = newest + FOLDER_LIMITS.spreadMs - Date.now();
 
-        if (early > 0) {
-            this.#spread ??= setTimeout(() => {
-                this.#spread = undefined;
-                this.#next();
-            }, early);
-
+        if (this.#helpers.size >= most || Date.now() < newest + FOLDER_LIMITS.spreadMs) {
             return undefined;
         }
 
@@ -326,9 +474,10 @@ export class Folders {
         clearTimeout(helper.timer);
         helper.job = job;
         helper.since = Date.now();
+        job.startedAt = Date.now();
         helper.proc.channel?.ref();
         helper.timer = setTimeout(() => {
-            this.#end(helper);
+            void this.#end(helper);
             job.fail(
                 new FileUnread(job.folder, "The process that reads folders did not start in time."),
             );
@@ -368,7 +517,7 @@ export class Folders {
 
         helper.timer = setTimeout(() => {
             if (this.#helpers.size > 1) {
-                this.#end(helper);
+                void this.#end(helper);
             }
         }, FOLDER_LIMITS.idleMs);
         helper.timer.unref();
@@ -377,18 +526,30 @@ export class Folders {
 
     /** End a helper. Resolves when its process is gone, which can take as long as the system holds it in a read. */
     #end(helper: Helper): Promise<void> {
-        const { proc } = helper;
+        const { proc, job } = helper;
 
         clearTimeout(helper.timer);
         helper.job = undefined;
         this.#helpers.delete(helper);
 
+        const ended = proc.exitCode !== null || proc.signalCode !== null || proc.pid === undefined;
+
+        if (!ended && job !== undefined) {
+            this.#held.set(helper, job.folder);
+        }
+
         const gone = new Promise<void>((resolve) => {
-            if (proc.exitCode !== null || proc.signalCode !== null) {
+            if (ended) {
                 resolve();
-            } else {
-                proc.once("exit", () => resolve());
+
+                return;
             }
+
+            proc.once("exit", () => {
+                this.#held.delete(helper);
+                resolve();
+                this.#next();
+            });
         });
 
         proc.channel?.unref();
@@ -407,7 +568,20 @@ export class Folders {
         const { job } = helper;
 
         void this.#end(helper);
-        job?.fail(
+
+        if (job === undefined) {
+            return;
+        }
+
+        if (!job.again && !WRITES.has(job.name)) {
+            job.again = true;
+            this.#queue.unshift(job);
+            this.#next();
+
+            return;
+        }
+
+        job.fail(
             new FileUnread(
                 job.folder,
                 `The process that reads folders ended during a read of ${job.folder}.`,

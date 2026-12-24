@@ -5,14 +5,24 @@
  * are: the last commit, uncommitted changes, and new files. Ignored files, such as node_modules, are not copied.
  */
 import { randomUUID } from "node:crypto";
-import { constants, lstatSync, mkdirSync, renameSync, rmdirSync } from "node:fs";
-import { chmod, copyFile, lstat, mkdir, readdir, readFile, rm, symlink } from "node:fs/promises";
+import { constants } from "node:fs";
+import {
+    chmod,
+    copyFile,
+    lstat,
+    mkdir,
+    readdir,
+    readFile,
+    rename,
+    rm,
+    rmdir,
+    symlink,
+} from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { describe, HttpError } from "./errors.ts";
 import { CHECKOUT_TIMEOUT_MS, git as runGit, GitError } from "./git.ts";
 import { folders } from "./folders.ts";
 import { workspaceScheme } from "./paths.ts";
-import { real as realNow } from "./repo-files.ts";
 
 const real = (path: string) => folders.read(path, "real", path);
 const realStrict = (path: string) => folders.read(path, "realStrict", path);
@@ -709,7 +719,7 @@ export async function createWorktree(
         source: cwd,
         base: head,
         gitDir,
-        repoId: repositoryId(gitDir),
+        repoId: await repositoryId(gitDir),
     };
 
     // `worktree add` runs alone in its repository: git writes `.git/worktrees/<id>/commondir` with no lock or
@@ -757,7 +767,7 @@ export async function createWorktree(
 
         if (!prepared) {
             if (guard === undefined) {
-                mkdirSync(folder, { recursive: true });
+                await mkdir(folder, { recursive: true });
             } else {
                 if (guard.prepareAdd === undefined) {
                     guard.root?.();
@@ -768,7 +778,7 @@ export async function createWorktree(
         }
 
         // Before the record: what it names did not exist, so what the next start finds of it is this call's.
-        if (folderId(worktree.path) !== undefined) {
+        if ((await folderId(worktree.path)) !== undefined) {
             throw new HttpError(409, `${worktree.path} is there already. Try again.`);
         }
 
@@ -780,8 +790,8 @@ export async function createWorktree(
         guard?.adding?.(worktree);
         attempt = { branch: false };
         // Git takes an empty folder. Made here, it is this call's for certain: mkdir fails on one that is there.
-        mkdirSync(worktree.path);
-        attempt.folder = folderId(worktree.path);
+        await mkdir(worktree.path);
+        attempt.folder = await folderId(worktree.path);
 
         // The branch on its own, as git refuses one that is there: only one it made here is this call's.
         await git(root, ["branch", "--no-track", worktree.branch, head]);
@@ -891,38 +901,69 @@ export async function createWorktree(
 }
 
 /** Where folders lead, as last looked at (`lookAtPaths`). */
-const known = new Map<string, string>();
+const known = new Map<string, { to: string; at: number }>();
+/** One looked at so shortly ago is not looked at again: a sweep asks for all of them before each worktree. */
+const LOOK_AGAIN_MS = 2000;
+/** How many places `lookAtPaths` reads at once. */
+const LOOKS = 6;
 
 /**
  * Follow the links in these paths, for `inWorktree`, which must answer at once: a removal checks and claims a folder in
- * one step. What works with worktrees calls this first. A folder that does not answer counts as it is written.
+ * one step. What works with worktrees calls this first. Paths beside each other are read together, and one by one when
+ * one of them does not answer: that one counts as it was last seen, else as it is written.
  */
 export async function lookAtPaths(paths: Iterable<string>): Promise<void> {
-    const all = [...new Set(paths)].filter((path) => workspaceScheme(path) === undefined);
+    const places = new Map<string, Set<string>>();
 
-    if (all.length === 0) {
-        return;
+    for (const path of paths) {
+        if (workspaceScheme(path) === undefined) {
+            const at = resolve(path);
+
+            if (Date.now() - (known.get(at)?.at ?? -Infinity) < LOOK_AGAIN_MS) {
+                continue;
+            }
+
+            places.set(dirname(at), (places.get(dirname(at)) ?? new Set()).add(at));
+        }
     }
 
-    const found = await folders.read(all[0]!, "reals", all).catch(() =>
-        // One of them does not answer: the others still do.
-        Promise.all(all.map((path) => real(path).catch(() => resolve(path)))),
-    );
+    const left = [...places.values()].map((each) => [...each]);
 
-    all.forEach((path, index) => known.set(path, found[index]!));
+    const look = async () => {
+        for (let next = left.pop(); next !== undefined; next = left.pop()) {
+            const all = next;
+            const found = await folders
+                .read(all[0]!, "reals", all)
+                .catch(() =>
+                    Promise.all(
+                        all.map((path) => real(path).catch(() => known.get(path)?.to ?? path)),
+                    ),
+                );
+
+            all.forEach((path, index) => known.set(path, { to: found[index]!, at: Date.now() }));
+        }
+    };
+
+    await Promise.all(Array.from({ length: LOOKS }, look));
 }
 
 /** Where a path led when `lookAtPaths` last followed it. */
 export function leadsTo(path: string): string {
-    let found = known.get(path);
-
-    if (found === undefined) {
-        // Nobody looked at it: it is read here, as a guess could delete a folder that a session works in.
-        found = realNow(path);
-        known.set(path, found);
+    if (workspaceScheme(path) !== undefined) {
+        return path;
     }
 
-    return found;
+    const found = known.get(resolve(path));
+
+    if (found === undefined) {
+        // The server does not read it here, where it could hold every session. A guess could delete a folder that a
+        // session works in, so what asks stops, and finds it next time.
+        void lookAtPaths([path]);
+
+        throw new HttpError(409, `Pi Pocket did not look at ${path} yet. Try again.`);
+    }
+
+    return found.to;
 }
 
 /** Whether a folder is the worktree's or one inside it, also when reached through a symbolic link (`lookAtPaths`). */
@@ -1023,10 +1064,10 @@ async function removeWorktreeLocked(
 export async function removeWorktree(
     worktree: Worktree,
     force: boolean,
-    check?: () => void,
+    check?: () => void | Promise<void>,
     beforeRemove?: () => Promise<void>,
 ): Promise<void> {
-    check?.();
+    await check?.();
 
     if (!(await isThere(worktree.path))) {
         return;
@@ -1039,7 +1080,7 @@ export async function removeWorktree(
 
     if (knownKey !== undefined) {
         await withRepoLock(knownKey, async () => {
-            check?.();
+            await check?.();
 
             if (!(await isThere(worktree.path))) {
                 return;
@@ -1056,7 +1097,7 @@ export async function removeWorktree(
                 await beforeRemove();
             }
 
-            check?.();
+            await check?.();
             await removeWorktreeLocked(root, worktree, force);
         });
 
@@ -1069,12 +1110,12 @@ export async function removeWorktree(
         throw new HttpError(409, `${worktree.source} is not in a git repository anymore.`);
     }
 
-    check?.();
+    await check?.();
 
     const lockKey = (await gitCommonDirOf(root)) ?? (await real(root));
 
     await withRepoLock(lockKey, async () => {
-        check?.();
+        await check?.();
 
         if (!(await isThere(worktree.path))) {
             return;
@@ -1082,7 +1123,7 @@ export async function removeWorktree(
 
         if (beforeRemove !== undefined) {
             await beforeRemove();
-            check?.();
+            await check?.();
         }
 
         await removeWorktreeLocked(root, worktree, force);
@@ -1132,7 +1173,7 @@ async function moveWorktreeLocked(root: string, from: string, to: string): Promi
             throw error;
         }
 
-        renameSync(from, to);
+        await rename(from, to);
         await git(root, ["worktree", "repair", to]);
     }
 }
@@ -1168,7 +1209,7 @@ async function removeIsolatedLocked(root: string, isolatedPath: string): Promise
 export async function continueIsolatedRemoval(
     worktree: Worktree,
     isolatedPath: string,
-    options: { verifyIsolated: () => Promise<void>; checkBeforeRemove: () => void },
+    options: { verifyIsolated: () => Promise<void>; checkBeforeRemove: () => void | Promise<void> },
 ): Promise<void> {
     await withWorktreeLock(worktree, isolatedPath, async (rootOverride) => {
         const source = rootOverride ?? (await liveSource(worktree));
@@ -1185,7 +1226,7 @@ export async function continueIsolatedRemoval(
             worktree.gitDir ?? (await gitDirOf(worktree.source)),
         );
         await options.verifyIsolated();
-        options.checkBeforeRemove();
+        await options.checkBeforeRemove();
         await removeIsolatedLocked(root, isolatedPath);
     });
 }
@@ -1201,10 +1242,10 @@ export async function isolateAndRemoveWorktree(
     worktree: Worktree,
     options: {
         prepare: () => Promise<{ originalPath: string; isolatedPath: string }>;
-        checkBeforeMove: (originalPath: string, isolatedPath: string) => void;
+        checkBeforeMove: (originalPath: string, isolatedPath: string) => void | Promise<void>;
         verifyIsolated: (isolatedPath: string) => Promise<void>;
-        checkBeforeRemove: (isolatedPath: string) => void;
-        canRestore: (originalPath: string, isolatedPath: string) => boolean;
+        checkBeforeRemove: (isolatedPath: string) => void | Promise<void>;
+        canRestore: (originalPath: string, isolatedPath: string) => Promise<boolean>;
         onRestored?: (originalPath: string) => void;
     },
 ): Promise<void> {
@@ -1223,12 +1264,12 @@ export async function isolateAndRemoveWorktree(
 
         const { originalPath, isolatedPath } = await options.prepare();
 
-        options.checkBeforeMove(originalPath, isolatedPath);
+        await options.checkBeforeMove(originalPath, isolatedPath);
 
         let began = false;
 
         const restore = async (): Promise<void> => {
-            if (began || !options.canRestore(originalPath, isolatedPath)) {
+            if (began || !(await options.canRestore(originalPath, isolatedPath))) {
                 return;
             }
 
@@ -1240,8 +1281,8 @@ export async function isolateAndRemoveWorktree(
                 // restore only when `gitdir` still points at `originalPath/.git` and `canRestore` still holds.
                 const stillThere = await pointsAt(isolatedPath, originalPath);
 
-                if (stillThere && options.canRestore(originalPath, isolatedPath)) {
-                    renameSync(isolatedPath, originalPath);
+                if (stillThere && (await options.canRestore(originalPath, isolatedPath))) {
+                    await rename(isolatedPath, originalPath);
                     options.onRestored?.(originalPath);
                 }
             }
@@ -1250,7 +1291,7 @@ export async function isolateAndRemoveWorktree(
         try {
             await moveWorktreeLocked(root, originalPath, isolatedPath);
             await options.verifyIsolated(isolatedPath);
-            options.checkBeforeRemove(isolatedPath);
+            await options.checkBeforeRemove(isolatedPath);
             began = true;
             await removeIsolatedLocked(root, isolatedPath);
         } catch (error) {
@@ -1270,16 +1311,16 @@ export async function restoreIsolatedWorktree(
     worktree: Worktree,
     isolatedPath: string,
     originalPath: string,
-    check: () => void,
+    check: () => void | Promise<void>,
 ): Promise<void> {
-    check();
+    await check();
 
     await withWorktreeLock(worktree, isolatedPath, async (rootOverride) => {
-        check();
+        await check();
 
         if (await pointsAt(isolatedPath, originalPath)) {
-            check();
-            renameSync(isolatedPath, originalPath);
+            await check();
+            await rename(isolatedPath, originalPath);
 
             return;
         }
@@ -1296,7 +1337,7 @@ export async function restoreIsolatedWorktree(
             throw new HttpError(409, `${worktree.source} is not in a git repository anymore.`);
         }
 
-        check();
+        await check();
         await moveWorktreeLocked(root, isolatedPath, originalPath);
     });
 }
@@ -1395,12 +1436,7 @@ const OTHER_REPOSITORY =
     "The folder that it was made from is in another Git repository now, so Pi Pocket deletes nothing.";
 
 /** Tells a repository's git folder from another one at the same place, also after a restart. */
-export function repositoryId(gitDir: string): string {
-    const { ino, birthtimeNs, ctimeNs } = lstatSync(gitDir, { bigint: true });
-
-    // Some file systems give no time, or the time of the last change for it.
-    return `${String(ino)}:${birthtimeNs === ctimeNs ? "0" : String(birthtimeNs)}`;
-}
+export const repositoryId = (gitDir: string) => folders.read(gitDir, "repositoryId", gitDir);
 
 function sameRepository(a: string, b: string): boolean {
     const [inoA, bornA] = a.split(":");
@@ -1428,7 +1464,7 @@ export async function requireRepository(
         throw new HttpError(409, OTHER_REPOSITORY);
     }
 
-    const id = repositoryId(found);
+    const id = await repositoryId(found);
 
     if (repoId !== undefined && !sameRepository(repoId, id)) {
         throw new HttpError(409, OTHER_REPOSITORY);
@@ -1468,7 +1504,7 @@ export async function provenRepository({
     const [, made] = /@\{(\d+)\} branch: Created from [^\n]*$/.exec(log.trimEnd()) ?? [];
 
     return made !== undefined && Number(made) * 1000 <= at
-        ? { gitDir, repoId: repositoryId(gitDir) }
+        ? { gitDir, repoId: await repositoryId(gitDir) }
         : undefined;
 }
 
@@ -1549,7 +1585,7 @@ async function forgetRemovedFolder(root: string, branch: string): Promise<void> 
 export async function settleReleasedBranch(
     released: ReleasedBranch,
     saved: readonly string[],
-    check?: () => void,
+    check?: () => void | Promise<void>,
 ): Promise<{ work: "gone" | "kept"; beside: string[] }> {
     const { branch } = released;
     const root = await releasedRoot(released);
@@ -1560,11 +1596,11 @@ export async function settleReleasedBranch(
 
         const change = async (changes: string[]) => {
             await requireRepository(released);
-            check?.();
+            await check?.();
             await updateRefs(root, changes);
         };
 
-        check?.();
+        await check?.();
         await forgetRemovedFolder(root, branch);
 
         const tip = await branchTipIn(root, branch);
@@ -1675,11 +1711,7 @@ export async function deleteReleasedBranch(
 type AddAttempt = { folder?: string; branch: boolean };
 
 /** Tells a folder from another put at the same path. */
-function folderId(path: string): string | undefined {
-    const stats = lstatSync(path, { bigint: true, throwIfNoEntry: false });
-
-    return stats === undefined ? undefined : `${String(stats.dev)}:${String(stats.ino)}`;
-}
+const folderId = (path: string) => folders.read(path, "folderId", path);
 
 /**
  * A worktree start that failed for `cause` and left something in place: `left` says what, where, and why. That names
@@ -1730,8 +1762,8 @@ async function undoAdd(
     const { path, branch } = worktree;
     const left: string[] = [];
 
-    const ours = () => {
-        const now = folderId(path);
+    const ours = async () => {
+        const now = await folderId(path);
 
         return now === undefined || now === made.folder;
     };
@@ -1747,7 +1779,7 @@ async function undoAdd(
             // A checkout that did not complete took no commit. Any other failure of a folder with a `.git` says nothing
             // of what is in it.
             if (
-                folderId(join(path, ".git")) !== undefined &&
+                (await folderId(join(path, ".git"))) !== undefined &&
                 !(await folders.read(path, "unfinished", path, worktree.gitDir))
             ) {
                 throw new HttpError(
@@ -1764,19 +1796,19 @@ async function undoAdd(
         made.branch &&
         ((tip !== undefined && tip !== head) || !/^0*$|^$/.test(at.replace(head, "")))
     ) {
-        return [...(folderId(path) === undefined ? [] : [path]), `branch ${branch}`];
+        return [...((await folderId(path)) === undefined ? [] : [path]), `branch ${branch}`];
     }
 
-    if (made.branch && ours()) {
+    if (made.branch && (await ours())) {
         // Also without the folder: its entry in `.git/worktrees` alone would hold the branch.
         await git(root, ["worktree", "remove", "--force", "--force", path]).catch(() => {});
     }
 
-    if (!ours()) {
+    if (!(await ours())) {
         left.push(path);
     } else if (made.branch) {
         await rm(path, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
-    } else if (!removeEmpty(path)) {
+    } else if (!(await removeEmpty(path))) {
         // Git wrote nothing there: someone else did.
         left.push(path);
     }
@@ -1791,14 +1823,14 @@ async function undoAdd(
 }
 
 /** Remove a folder only when nothing is in it. True when it is gone. */
-function removeEmpty(path: string): boolean {
+async function removeEmpty(path: string): Promise<boolean> {
     try {
-        rmdirSync(path);
+        await rmdir(path);
     } catch {
         // Not empty, or not there.
     }
 
-    return folderId(path) === undefined;
+    return (await folderId(path)) === undefined;
 }
 
 async function branchTipIn(root: string, branch: string): Promise<string | undefined> {
@@ -1844,7 +1876,7 @@ export async function discardHalfMade(
     return withRepoLock(key, async () => {
         check();
         // A stop between the folder and git leaves it empty.
-        const onBranch = (await isThere(worktree.path)) && !removeEmpty(worktree.path);
+        const onBranch = (await isThere(worktree.path)) && !(await removeEmpty(worktree.path));
         const { tip, work } = await newWork(root, worktree);
 
         if (work !== undefined) {

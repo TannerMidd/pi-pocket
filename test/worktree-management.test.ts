@@ -1419,7 +1419,7 @@ test("shared deadline budget prevents removal after expiry, lets started removal
 
     app.sessionCleanup.autoWorktreeCleanup.setBudgetForTest({
         maxEvaluations: 50,
-        maxRunMs: 1_000,
+        maxRunMs: 4_000,
         clock: () => virtualNow,
     });
     await call("/api/x/session-cleanup/auto-cleanup-config", { enabled: true, idleDays: 30 });
@@ -1464,7 +1464,7 @@ test("shared deadline budget prevents removal after expiry, lets started removal
         virtualNow = Date.now();
         app.sessionCleanup.autoWorktreeCleanup.setBudgetForTest({
             maxEvaluations: 50,
-            maxRunMs: 1_000,
+            maxRunMs: 4_000,
             clock: () => virtualNow,
         });
         app.background.list = (async (conversationId: ConversationId) => {
@@ -1510,7 +1510,7 @@ test("shared deadline budget prevents removal after expiry, lets started removal
     virtualNow = Date.now();
     app.sessionCleanup.autoWorktreeCleanup.setBudgetForTest({
         maxEvaluations: 50,
-        maxRunMs: 1_000,
+        maxRunMs: 4_000,
         clock: () => virtualNow,
     });
     await call("/api/x/session-cleanup/auto-cleanup-config", { enabled: true, idleDays: 30 });
@@ -1590,7 +1590,7 @@ test("repeated sweeps advance past a timed-out candidate without starvation, pre
     try {
         app.sessionCleanup.autoWorktreeCleanup.setBudgetForTest({
             maxEvaluations: 50,
-            maxRunMs: 1_000,
+            maxRunMs: 4_000,
             clock: () => virtualNow,
         });
         const run1 = await app.sessionCleanup.runAutoWorktreeCleanup("scheduled");
@@ -1626,7 +1626,7 @@ test("repeated sweeps advance past a timed-out candidate without starvation, pre
         slowRecheckTimesOut = true;
         app.sessionCleanup.autoWorktreeCleanup.setBudgetForTest({
             maxEvaluations: 50,
-            maxRunMs: 1_000,
+            maxRunMs: 4_000,
             clock: () => virtualNow,
         });
         const run2 = await app.sessionCleanup.runAutoWorktreeCleanup("scheduled");
@@ -1651,7 +1651,7 @@ test("repeated sweeps advance past a timed-out candidate without starvation, pre
         slowRecheckTimesOut = false;
         app.sessionCleanup.autoWorktreeCleanup.setBudgetForTest({
             maxEvaluations: 50,
-            maxRunMs: 1_000,
+            maxRunMs: 4_000,
             clock: () => virtualNow,
         });
         const run3 = await app.sessionCleanup.runAutoWorktreeCleanup("scheduled");

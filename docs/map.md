@@ -436,7 +436,7 @@ The maskable icon places the 352 × 352 artwork on a 512 × 512 page with 80-pix
 
 ## Rules that are easy to break
 
-- The server never reads a project's folder, a home folder, or a repository with a synchronous call: one that does not answer (iCloud, a network) would hold every session. Add the read to `folder-reads.ts` and ask `folders.read`.
+- The server never reads a project's folder, a home folder, or a repository with a synchronous call: one that does not answer (iCloud, a network) would hold every session. Add the read to `folder-reads.ts` and ask `folders.read`. Nor does it start a process there (`cwd`). What must answer at once where a path leads (`inWorktree`) uses `lookAtPaths` first.
 - Browsers only see committed state. Nothing is shown before it is stored.
 - Document kinds, scopes, and fork settings are stored data: never change them.
 - Hooks get only `memo` and `snapshot`. Anything a replay must not repeat goes in a memo or behind an idempotent request id.

@@ -478,6 +478,16 @@ export function FolderWaitBar() {
 
     const path = html`<span class="mono">${shortPath(wait.path, server?.home)}</span>`;
 
+    if (wait.left) {
+        return html`<div class="goal-bar" role="status" data-part="folder-wait">
+            <span class="grow">
+                <strong>Left out for this message:</strong> ${wait.left.join(", ")} (${path} ${
+                    wait.reason === "silent" ? "does not answer" : "cannot be read"
+                }).
+            </span>
+        </div>`;
+    }
+
     return html`<div class="goal-bar" role="status" data-part="folder-wait">
         <span class="grow">
             ${

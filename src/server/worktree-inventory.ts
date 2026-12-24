@@ -15,7 +15,7 @@ import { isEnvFile } from "./secrets.ts";
 import { pendingWorktreeStem, WORKTREE_ROOT_MARKER } from "./worktree-storage.ts";
 import type { WorktreeReleaseStatus } from "./worktree-auto-cleanup.ts";
 import { folders } from "./folders.ts";
-import { inWorktree, leadsTo, type Worktree } from "./worktrees.ts";
+import { inWorktree, leadsTo, lookAtPaths, type Worktree } from "./worktrees.ts";
 
 const context = BACKGROUND_CONTEXT;
 
@@ -231,19 +231,12 @@ type RepoSnapshot = {
 
 const yieldTurn = (): Promise<void> => new Promise((resolveTurn) => setImmediate(resolveTurn));
 
-/** Normalize a path for identity comparisons without throwing on missing leaf folders. */
-export function canonicalOrResolved(target: string): string {
-    try {
-        return realpathSync.native(target);
-    } catch {
-        const absolute = resolve(target);
-        const parent = dirname(absolute);
-
-        return parent === absolute
-            ? absolute
-            : join(canonicalOrResolved(parent), basename(absolute));
-    }
-}
+/** The folders a worktree's record names. */
+const placesOf = (tree: Partial<Worktree> | undefined) => [
+    tree?.path,
+    tree?.gitDir,
+    ...(tree?.source === undefined ? [] : [tree.source, dirname(resolve(tree.source))]),
+];
 
 function isPathInside(root: string, candidate: string): boolean {
     const prefix = root.endsWith(sep) ? root : root + sep;
@@ -775,7 +768,7 @@ export async function readPendingWorktreeRecords(
                         : fallbackName;
                 const canonicalPath =
                     sanitized.path !== undefined && isAbsolute(sanitized.path)
-                        ? canonicalOrResolved(sanitized.path)
+                        ? await real(sanitized.path).catch(() => resolve(sanitized.path!))
                         : undefined;
 
                 records.push({
@@ -1063,6 +1056,19 @@ export async function scanWorktreeInventory(
     const sessions = sessionsDoc?.items ?? {};
     const deleted = deletedDoc?.items ?? {};
 
+    // Where every folder leads that a record names.
+    await lookAtPaths(
+        [
+            app.defaultCwd,
+            ...[...Object.values(sessions), ...Object.values(deleted)].flatMap((each) => [
+                each.cwd,
+                ...placesOf(each.worktree),
+                ...placesOf((each as SessionMeta).worktreeReleased),
+            ]),
+            ...pendingRecords.flatMap(({ worktree }) => placesOf(worktree)),
+        ].filter((path): path is string => path !== undefined && path !== ""),
+    );
+
     const sessionsByCanonical = new Map<string, { id: number; meta: SessionMeta }[]>();
     const sessionsByBranch = new Map<string, { id: number; meta: SessionMeta }[]>();
     const releasedByBranch = new Map<string, { id: number; meta: SessionMeta }[]>();
@@ -1116,7 +1122,7 @@ export async function scanWorktreeInventory(
             addCandidate(meta.worktree.source);
             addCandidate(meta.worktree.gitDir);
 
-            const canonical = canonicalOrResolved(meta.worktree.path);
+            const canonical = leadsTo(meta.worktree.path);
             const list = sessionsByCanonical.get(canonical) ?? [];
 
             list.push({ id, meta });
@@ -1155,7 +1161,7 @@ export async function scanWorktreeInventory(
             addCandidate(record.worktree.source);
             addCandidate(record.worktree.gitDir);
 
-            const canonical = canonicalOrResolved(record.worktree.path);
+            const canonical = leadsTo(record.worktree.path);
 
             deletedByCanonical.set(canonical, { id, record });
             const byBranch = deletedByBranch.get(record.worktree.branch) ?? [];
