@@ -612,9 +612,7 @@ function worktreesHint(server) {
         return "on · worker cleanup off";
     }
 
-    return typeof server?.worktreeCleanupDelayHours === "number"
-        ? `on · ${server.worktreeCleanupDelayHours}h`
-        : "on";
+    return "on · worker cleanup on";
 }
 
 function workspaceGroups() {

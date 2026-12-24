@@ -84,6 +84,18 @@ export default function createSessionCleanup(host: PocketHost, web?: ExtensionWe
         };
     });
 
+    web.route("POST", "delete-kept-branch", async (request) => {
+        if (typeof cleanup.deleteKeptBranch !== "function") {
+            throw web.error(501, "Restart the server to delete a branch.");
+        }
+
+        const { sessionId, commit } = request.body;
+
+        await cleanup.deleteKeptBranch(request.user.id, sessionId, commit);
+
+        return {};
+    });
+
     // The app's bar about the old worktrees that an update released (`web/old-worktrees.js`).
     web.route("GET", "old-worktrees", async (request) => ({
         notice:

@@ -4,6 +4,7 @@ import { useEffect, useState } from "preact/hooks";
 import { api } from "./api-client.js";
 import { moduleSheetReady, openModuleSheet } from "./extension-ui.js";
 import { attempt } from "./notices.js";
+import { openSheet, store } from "./store.js";
 import { plural } from "./turns.js";
 import { html, Icon } from "./ui.js";
 
@@ -26,6 +27,7 @@ export function OldWorktreesBar() {
     // The module's sheet loads for the owner alone, and only while the module is on.
     const ready = moduleSheetReady(MODULE, SHEET);
     const [notice, setNotice] = useState(null);
+    const { worktreeCleanupOnComplete, worktreeCleanupDelayHours } = store.state.server ?? {};
 
     useEffect(() => {
         if (!ready) {
@@ -56,7 +58,7 @@ export function OldWorktreesBar() {
             gone = true;
             document.removeEventListener("visibilitychange", look);
         };
-    }, [ready]);
+    }, [ready, worktreeCleanupOnComplete, worktreeCleanupDelayHours]);
     useEffect(() => {
         if (!notice) {
             return;
@@ -84,6 +86,9 @@ export function OldWorktreesBar() {
             ${`${plural(goes, "finished worktree")} will be removed at ${clock(at)}.${
                 stays === 0 ? "" : ` ${stays} ${stays === 1 ? "stays" : "stay"}.`
             }`}
+            <span class="old-worktrees-what">
+                Folders, ignored files, and .env files are deleted for good. Chats and unmerged work stay. To keep the folders, turn this off in the setting.
+            </span>
         </span>
         <span class="trust-actions">
             <button
@@ -94,6 +99,9 @@ export function OldWorktreesBar() {
                 }}
             >
                 Show list
+            </button>
+            <button class="button small" onClick=${() => openSheet({ type: "worktree" })}>
+                Setting
             </button>
             <button class="icon-button" aria-label="Close" title="Close" onClick=${close}>
                 <${Icon} name="close" size=${13} />

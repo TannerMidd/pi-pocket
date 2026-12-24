@@ -1,4 +1,5 @@
 /** Agent Teams lets Pi start linked sessions, each an ordinary session of its own, and send them tasks, questions, and findings. */
+import { afterLabel } from "../config.ts";
 import type { Context } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
 import { bool, num, obj, opt, str, union } from "@earendil-works/pi-schema";
@@ -78,9 +79,9 @@ export type AgentTeams = { strictDelegation(id: number): boolean; leadOnlyCards(
 /** How a session that can start linked sessions hands work to them. */
 /** What an accept or an archive does with the worker's worktree. */
 const goes = (hours = 0) =>
-    `Its worktree folder goes after ${hours === 1 ? "1 hour" : `${String(hours)} hours`}, or once nothing uses it. The branch and transcript stay, uncommitted work is saved first, and new work for it cancels this.`;
+    `Its worktree folder goes ${afterLabel(hours)}, or once nothing uses it, with ignored files and .env files. Its branch goes too, unless it has work that is nowhere else: that stays on the branch. The transcript stays. New work for it cancels this.`;
 
-const GUIDE = `When you hand work off, use team start by default. Use a subagent only for a review, a second opinion, or a small single task. If unsure, start a linked session. Parallel same-file edits need worktree: true (merge after) or turns. No shared history: brief it fully (goal, paths, what is known, limits, the checks to run). End your turn. Reports wake you; do not poll. Before treating silence as a stall or duplicating the work, check team list once; "working" proves neither progress nor failure. Ask the worker for the missing fact only if you still need it. After worktree tasks, use team accept (keeps it visible; releases its clean worktree after inactivity); once released, team read history=true pages history for a successor.`;
+const GUIDE = `When you hand work off, use team start by default. Use a subagent only for a review, a second opinion, or a small single task. If unsure, start a linked session. Parallel same-file edits need worktree: true (merge after) or turns. No shared history: brief it fully (goal, paths, what is known, limits, the checks to run). End your turn. Reports wake you; do not poll. Before treating silence as a stall or duplicating the work, check team list once; "working" proves neither progress nor failure. Ask the worker for the missing fact only if you still need it. After worktree tasks, use team accept (keeps it visible; then its worktree and merged branch go); once released, team read history=true pages history for a successor.`;
 
 /** Shown with an answer that ended at the output limit, so it is not read as complete. */
 const OUTPUT_LIMIT_NOTE = "Output limit reached. This reply may be incomplete.";
@@ -1248,7 +1249,7 @@ export default function createAgentTeams(host: PocketHost, web?: ExtensionWeb) {
                                   ? []
                                   : [
                                         each.worktree.state === "released"
-                                            ? `worktree released (${text.quoted(each.worktree.branch)}) · read-only${each.worktree.history === true ? " · history: team read history=true" : ""}${each.worktree.saved === undefined ? "" : ` · uncommitted work saved: ${each.worktree.saved.join(", ")}`}`
+                                            ? `worktree released (${text.quoted(each.worktree.branch)}) · read-only${each.worktree.history === true ? " · history: team read history=true" : ""}${each.worktree.saved === undefined ? "" : ` · unmerged work is on: ${each.worktree.saved.join(", ")}`}`
                                             : each.worktree.state === "releasing"
                                               ? `worktree releasing (${text.quoted(each.worktree.branch)}) · read-only`
                                               : `worktree${each.worktree.state === "accepted" ? " accepted" : ""} ${each.worktree.state === "accepted" ? `(${text.quoted(each.worktree.branch)})` : text.quoted(each.worktree.branch)}`,

@@ -1,26 +1,22 @@
 /**
  * Saves what a worktree holds and no branch has, before the worktree goes. Changed, untracked, and staged files, and
  * commits of a detached HEAD, go into one commit under `refs/pocket/saved/`, on top of HEAD; no branch, no file, and not
- * the worktree's own index changes. Env files that git does not track never go into git: they are copied to
- * `saved-env/` in the data folder for 30 days. Other files that git ignores are not saved. The same content gives the
- * same answer, so a second save tells whether anything changed since the first.
+ * the worktree's own index changes. `settleReleasedBranch` puts it on the branch once the folder is gone. Files that git
+ * ignores are not saved, and neither are env files that nobody committed: they can hold secrets. The same content gives
+ * the same answer, so a second save tells whether anything changed since the first.
  */
 import { createHash } from "node:crypto";
 import {
-    chmodSync,
     constants,
     copyFileSync,
     type Dirent,
     lstatSync,
-    mkdirSync,
-    readdirSync,
     readFileSync,
     rmSync,
     utimesSync,
-    writeFileSync,
 } from "node:fs";
-import { access, open, readdir } from "node:fs/promises";
-import { basename, dirname, join, resolve } from "node:path";
+import { access, readdir } from "node:fs/promises";
+import { basename, join, resolve } from "node:path";
 import { git, type GitOptions } from "./git.ts";
 import { isEnvFile } from "./secrets.ts";
 
@@ -29,14 +25,12 @@ const SAVE_TIMEOUT_MS = 10 * 60 * 1000;
 const MAX_LIST_BYTES = 512 * 1024 * 1024;
 /** The files in the git folder that name the work that a rebase or merge put aside. */
 const AUTOSTASH = ["rebase-merge/autostash", "rebase-apply/autostash", "MERGE_AUTOSTASH"];
-const ENV_FOLDER = "saved-env";
-const KEEP_ENV_MS = 30 * 24 * 60 * 60 * 1000;
 
 export type SavedWork = {
     /** The refs of what no branch has: the files and commits, and the work that a stopped rebase or merge put aside. */
     refs: string[];
-    /** The folder of the env files, from the data folder. */
-    env?: string;
+    /** Whether env files that nobody committed, and that git does not ignore, are left out. */
+    envLeft?: true;
     /** The files as they were before the save read them (`filesOf`). */
     files: string;
 };
@@ -44,8 +38,8 @@ export type SavedWork = {
 const isThere = (path: string) => lstatSync(path, { throwIfNoEntry: false }) !== undefined;
 const lines = (output: string) => output.split("\0").filter((line) => line !== "");
 
-/** Git gets none of these from here, unless it tracks them already. */
-const isEnv = (name: string) => isEnvFile(name) || /^\.env/i.test(name);
+/** Git gets none of these from here, unless a commit has them already. Templates (`.env.example`) are normal files. */
+const isEnv = (path: string) => isEnvFile(basename(path)) || /^\.env(?!\.|$)/i.test(basename(path));
 
 /** Go through each folder from `start` on, but follow no link. Throws for a folder that cannot be read. */
 async function walk(
@@ -83,17 +77,15 @@ type Survey = {
     /** The repositories inside it, and which of them are bare. */
     repositories: string[];
     bare: Set<string>;
-    envFiles: string[];
     /** The `node_modules` folders, and the repositories in each: those count only when git does not ignore the folder. */
     packages: Map<string, string[]>;
 };
 
 /** Look through the worktree, ignored folders too: git skips those. */
 async function survey(folder: string, signal?: AbortSignal): Promise<Survey> {
-    const found: Survey = { repositories: [], bare: new Set(), envFiles: [], packages: new Map() };
+    const found: Survey = { repositories: [], bare: new Set(), packages: new Map() };
 
     await walk(folder, "", signal, (path, entries) => {
-        const inner = (name: string) => (path === "" ? name : `${path}/${name}`);
         const has = (name: string) => entries.some((entry) => entry.name === name);
         const [packages] = /^(?:.*?\/)?node_modules(?=\/|$)/.exec(path) ?? [];
 
@@ -114,16 +106,9 @@ async function survey(folder: string, signal?: AbortSignal): Promise<Survey> {
             return () => false;
         }
 
-        for (const entry of entries) {
-            if (entry.isFile() && isEnv(entry.name)) {
-                found.envFiles.push(inner(entry.name));
-            }
-        }
-
         return (name) => name !== ".git";
     });
     found.repositories.sort();
-    found.envFiles.sort();
 
     return found;
 }
@@ -217,16 +202,8 @@ export async function requireSavable(folder: string, signal?: AbortSignal): Prom
     return found;
 }
 
-/**
- * The files that a save takes, with their size and times: something wrote to them when this changes. Without `envFiles`
- * it looks through the worktree again, and throws when a repository inside it has work now (`requireSavable`).
- */
-export async function filesOf(
-    folder: string,
-    envFiles: readonly string[] | undefined,
-    signal?: AbortSignal,
-): Promise<string> {
-    const env = envFiles ?? (await requireSavable(folder, signal)).envFiles;
+/** The files that a save takes, with their size and times: something wrote to them when this changes. */
+export async function filesOf(folder: string, signal?: AbortSignal): Promise<string> {
     const listed = await git(
         folder,
         ["ls-files", "-z", "--cached", "--others", "--exclude-standard"],
@@ -234,7 +211,7 @@ export async function filesOf(
     );
     const hash = createHash("sha256");
 
-    for (const path of [...new Set([...lines(listed), ...env])].sort()) {
+    for (const path of [...new Set(lines(listed))].sort()) {
         const info = lstatSync(join(folder, path), { throwIfNoEntry: false });
 
         // The size and time of a folder (a repository) say nothing of what is in it.
@@ -252,89 +229,13 @@ export async function filesOf(
     return hash.digest("hex");
 }
 
-/** A regular file's content, or undefined for anything else. Throws when it cannot be read. */
-async function readRegular(path: string): Promise<Buffer | undefined> {
-    const file = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
-
-    try {
-        return (await file.stat()).isFile() ? await file.readFile() : undefined;
-    } finally {
-        await file.close();
-    }
-}
-
-/** Delete the copies of env files that are older than 30 days. */
-export function pruneSavedEnv(dataDir: string): void {
-    const root = join(dataDir, ENV_FOLDER);
-
-    if (lstatSync(root, { throwIfNoEntry: false })?.isDirectory() !== true) {
-        return;
-    }
-
-    for (const name of readdirSync(root)) {
-        const folder = join(root, name);
-
-        if (Date.now() - lstatSync(folder).mtimeMs > KEEP_ENV_MS) {
-            rmSync(folder, { recursive: true, force: true });
-        }
-    }
-}
-
-/** Copy the env files that the source checkout does not have, or has otherwise. Only the owner of the data can read them. */
-async function saveEnvFiles(
-    folder: string,
-    paths: string[],
-    source: string,
-    target: { dataDir: string; name: string },
-): Promise<string | undefined> {
-    const root = await git(source, ["rev-parse", "--show-toplevel"], { safeReadOnly: true }).then(
-        (output) => output.replace(/\r?\n$/, ""),
-        () => undefined,
-    );
-    const env = join(ENV_FOLDER, target.name);
-    const to = join(target.dataDir, env);
-    let copied = false;
-
-    for (const path of paths) {
-        const content = await readRegular(join(folder, path));
-        const original =
-            root === undefined
-                ? undefined
-                : await readRegular(join(root, path)).catch(() => undefined);
-
-        if (content === undefined || original?.equals(content) === true) {
-            continue;
-        }
-
-        const file = join(to, path);
-
-        mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
-        writeFileSync(file, content, { mode: 0o600 });
-        chmodSync(file, 0o600);
-        copied = true;
-    }
-
-    if (!copied) {
-        return undefined;
-    }
-
-    // The 30 days count from the last save.
-    utimesSync(to, new Date(), new Date());
-
-    return env;
-}
-
 /** Save the worktree at `folder`. Throws when anything cannot be read or saved. */
 export async function saveWorktree(
     folder: string,
     options: {
         branch: string;
         wtAdmin: string;
-        /** The folder the worktree was made from. */
-        source: string;
         at: number;
-        /** Where the env files go. */
-        env: { dataDir: string; name: string };
         /** What an earlier save has, when a removal began after it: files that are gone since are no change. */
         earlier?: readonly string[];
         signal?: AbortSignal;
@@ -462,8 +363,8 @@ export async function saveWorktree(
     };
 
     try {
-        const { repositories, envFiles } = await requireSavable(folder, signal);
-        const files = await filesOf(folder, envFiles, signal);
+        const { repositories } = await requireSavable(folder, signal);
+        const files = await filesOf(folder, signal);
         const saved: SavedWork = { refs: [], files };
 
         const keep = async (commitId: string) => {
@@ -482,6 +383,9 @@ export async function saveWorktree(
             }
         }
 
+        const committed = new Set(lines(await run(["ls-tree", "-r", "-z", "--name-only", "HEAD"])));
+        const isPrivate = (path: string) => isEnv(path) && !committed.has(path);
+
         // What is staged may be on the disk no more. A file in conflict has no staged version of its own.
         const staged = { env: { GIT_INDEX_FILE: stagedIndex } };
 
@@ -489,11 +393,12 @@ export async function saveWorktree(
         await updateIndex(
             "--force-remove",
             [
-                ...new Set(
-                    lines(await run(["ls-files", "-u", "-z"], staged)).map((line) =>
+                ...new Set([
+                    ...lines(await run(["ls-files", "-u", "-z"], staged)).map((line) =>
                         line.slice(line.indexOf("\t") + 1),
                     ),
-                ),
+                    ...lines(await run(["ls-files", "-z"], staged)).filter(isPrivate),
+                ]),
             ],
             staged,
         );
@@ -525,15 +430,13 @@ export async function saveWorktree(
             await run(["update-index", "--cacheinfo", `160000,${at.trim()},${path}`]);
         }
 
-        const tracked = new Set(lines(await run(["ls-files", "-z"])));
+        await updateIndex("--force-remove", [
+            ...new Set(lines(await run(["ls-files", "-z"])).filter(isPrivate)),
+        ]);
+
         const untracked = lines(await run(["ls-files", "--others", "--exclude-standard", "-z"]));
-        const untrackedEnv = untracked.filter(
-            (path) => isEnv(basename(path)) && lstatSync(join(folder, path)).isFile(),
-        );
-        const env = [
-            ...new Set([...envFiles.filter((path) => !tracked.has(path)), ...untrackedEnv]),
-        ].sort();
-        const left = [...submodules, ...untrackedEnv];
+        const env = untracked.filter(isPrivate);
+        const left = [...submodules, ...env];
 
         // Git can add no repository that has no commit. One with files stopped the save already.
         for (const path of untracked.filter((each) => each.endsWith("/"))) {
@@ -552,10 +455,9 @@ export async function saveWorktree(
             env: { GIT_LITERAL_PATHSPECS: "0" },
         });
         await addRawFiles();
-        const envFolder = await saveEnvFiles(folder, env, options.source, options.env);
 
-        if (envFolder !== undefined) {
-            saved.env = envFolder;
+        if (env.length > 0) {
+            saved.envLeft = true;
         }
 
         const tree = (await run(["write-tree"])).trim();

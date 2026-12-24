@@ -239,6 +239,18 @@ async function picture(file: string): Promise<void> {
         writeFileSync(to, Buffer.from((await page.screenshot()).data, "base64"));
 
     await save(file.replace(/(\.\w+)?$/, "-notice$1"));
+    assert.match(
+        await page.evaluate(`return ${bar}.textContent;`),
+        /\.env files are deleted for good.*turn this off in the setting/s,
+    );
+    await page.evaluate(
+        `[...${bar}.querySelectorAll(".button")].find((each) => each.textContent.trim() === "Setting").click();`,
+    );
+    await shows(
+        `return String(document.querySelector('[data-section="worktree-settings"]') !== null);`,
+        "the button opens the setting",
+    );
+    await page.evaluate(`(await import("/store.js")).closeSheet();`);
     await page.evaluate(`${bar}.querySelector(".button").click();`);
     await shows(
         `return String(document.querySelectorAll(".cleanup-inv-release").length > 3);`,

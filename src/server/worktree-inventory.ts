@@ -111,6 +111,8 @@ export type RetainedBranchEntry = {
         | { status: "session"; sessionId: number; title: string; archived: boolean }
         | { status: "removed-session"; sessionId: number; title?: string }
         | { status: "unknown" };
+    /** It is what stayed of a finished worker, for work that is nowhere else. `envLeft`: without its env files. */
+    kept?: { envLeft: boolean };
 };
 
 export type InspectedRepoSummary = {
@@ -1858,6 +1860,14 @@ export async function scanWorktreeInventory(
                     ...(info.lastCommitAt === undefined ? {} : { lastCommitAt: info.lastCommitAt }),
                     ...(info.worktreePath === undefined ? {} : { checkedOutIn: info.worktreePath }),
                     state: branchState,
+                    ...(ownerSession.meta.worktreeReleased?.branchWork === "kept" &&
+                    branchState === "retained"
+                        ? {
+                              kept: {
+                                  envLeft: ownerSession.meta.worktreeReleased.envLeft === true,
+                              },
+                          }
+                        : {}),
                     ownership: {
                         status: "session",
                         sessionId: ownerSession.id,

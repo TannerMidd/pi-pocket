@@ -109,7 +109,14 @@ export const MIN_WORKTREE_AUTO_CLEANUP_DAYS = 7;
 export const MAX_WORKTREE_AUTO_CLEANUP_DAYS = 365;
 
 export const DEFAULT_WORKTREE_CLEANUP_DELAY_HOURS = 2;
-export const WORKTREE_CLEANUP_DELAY_CHOICES = [1, 2, 4, 12, 24] as const;
+/** 0 is at once. The app offers 0, 2, 24, and 168; the others are choices of 0.36.0 that a config may still have. */
+export const WORKTREE_CLEANUP_DELAY_CHOICES = [0, 1, 2, 4, 12, 24, 168] as const;
+
+/** When a finished worker's worktree goes, after a verb: "goes at once", "goes after 1 day". */
+export const afterLabel = (hours: number) =>
+    hours === 0
+        ? "at once"
+        : `after ${hours === 168 ? "1 week" : hours === 24 ? "1 day" : hours === 1 ? "1 hour" : `${String(hours)} hours`}`;
 
 export function isValidWorktreeAutoCleanupDays(value: unknown): value is number {
     return (

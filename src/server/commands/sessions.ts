@@ -29,7 +29,7 @@ import type { PocketApp } from "../app.ts";
 import { liveBackgroundTaskState } from "../background.ts";
 import { ARCHIVED_LINE, RESTORED_LINE } from "../collab.ts";
 import type { User } from "../config.ts";
-import { DeletedDoc, SessionsDoc, type SessionMeta, type WorktreeReleaseRecord } from "../docs.ts";
+import { DeletedDoc, SessionsDoc, type WorktreeReleaseRecord } from "../docs.ts";
 import { describe, HttpError, optionalText } from "../errors.ts";
 import { isPrivateManagedWorktreePath } from "../file-policy.ts";
 import type { ManagedFolderProof } from "../managed-storage.ts";
@@ -85,19 +85,9 @@ export type Place = { cwd: string; worktree?: Worktree; skipped: string[] };
 /** The status of a start that its person cancelled, with nothing left of it: the app shows no error. */
 const START_CANCELLED = 499;
 
-/** The refs of the saved work, and the folder of its env files. */
-export type SavedWorkOf = { refs: string[]; env?: string };
-
-const savedFields = (from: { saved?: string[]; savedEnv?: string } | undefined) => ({
+const savedFields = (from: { saved?: string[]; envLeft?: true } | undefined) => ({
     ...(from?.saved === undefined ? {} : { saved: [...from.saved] }),
-    ...(from?.savedEnv === undefined ? {} : { savedEnv: from.savedEnv }),
-});
-
-const savedWorkOf = (meta: SessionMeta | undefined): SavedWorkOf => ({
-    refs: meta?.worktreeReleased?.saved ?? [],
-    ...(meta?.worktreeReleased?.savedEnv === undefined
-        ? {}
-        : { env: meta.worktreeReleased.savedEnv }),
+    ...(from?.envLeft === undefined ? {} : { envLeft: from.envLeft }),
 });
 
 export class SessionCommands {
@@ -602,6 +592,7 @@ export class SessionCommands {
                     ...(trigger === undefined ? {} : { trigger }),
                     ...(lastEntryId === undefined ? {} : { lastEntryId }),
                     ...saved,
+                    ...(worktree.gitDir === undefined ? {} : { gitDir: worktree.gitDir }),
                 };
             }
         }, context);
@@ -1430,7 +1421,7 @@ export class SessionCommands {
      * Records durable two-phase intent + folder identity proof BEFORE moving the worktree to a private unused sibling
      * on the same verified volume (`git worktree move`), saves what no branch has, and removes it with all that is left
      * in it. On any change, cancellation, or uncertainty before the removal, restores the exact directory and Git
-     * registration back to its original path (never overwriting a reoccupied path). Gives what was saved.
+     * registration back to its original path (never overwriting a reoccupied path).
      */
     async releaseCompletedWorktree(
         id: ConversationId,
@@ -1445,7 +1436,7 @@ export class SessionCommands {
             unchanged: (isolatedPath: string) => Promise<void>;
             check: (isolated?: { path: string; proof: ManagedFolderProof }) => void;
         },
-    ): Promise<SavedWorkOf> {
+    ): Promise<void> {
         const app = this.#app;
 
         return this.whileRemoving(worktree, async () => {
@@ -1662,7 +1653,7 @@ export class SessionCommands {
                     } else if (origState === "absent" && isoState === "absent") {
                         await finalizeReleased();
 
-                        return savedWorkOf(app.sessionMeta(id));
+                        return;
                     } else {
                         app.log(
                             `session ${String(id)}: kept completion release in releasing state after rollback (orig=${origState}, iso=${isoState})`,
@@ -1691,8 +1682,6 @@ export class SessionCommands {
 
             // Keep `cwd` off `worktree.source` so resumed execution fails closed.
             await finalizeReleased();
-
-            return savedWorkOf(app.sessionMeta(id));
         });
     }
 
@@ -1738,8 +1727,8 @@ export class SessionCommands {
                 released.saved = [...new Set([...(released.saved ?? []), ...work.refs])];
             }
 
-            if (work.env !== undefined) {
-                released.savedEnv = work.env;
+            if (work.envLeft !== undefined) {
+                released.envLeft = work.envLeft;
             }
         });
         await steps.unchanged();
@@ -1760,7 +1749,7 @@ export class SessionCommands {
             unchanged: (isolatedPath: string) => Promise<void>;
             check: (isolated: { path: string; proof: ManagedFolderProof }) => void;
         },
-    ): Promise<SavedWorkOf> {
+    ): Promise<void> {
         const { managedStorage } = this.#app;
         const { isolatedPath, proof, handoffToken } = record;
 
@@ -1786,8 +1775,6 @@ export class SessionCommands {
             }
 
             await this.#commitWorktreeReleased(id, worktree, record.at);
-
-            return savedWorkOf(this.#app.sessionMeta(id));
         });
     }
 

@@ -216,7 +216,7 @@ test("with every feature off, no list names a control of one", real, async () =>
     `);
     await see(
         ownerPage,
-        'document.querySelector(".sheet-host").innerText.includes("Release after inactivity")',
+        'document.querySelector(".sheet-host").innerText.includes("The time after the worker is accepted")',
     );
     await reload(ownerPage);
     await open(ownerPage, '{ type: "providers" }');
