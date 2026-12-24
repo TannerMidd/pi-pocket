@@ -349,6 +349,8 @@ export const reads = {
     newFile: async (path: string, data: Uint8Array): Promise<void> =>
         writeFileSync(path, data, { flag: "wx", mode: 0o600 }),
     renameFile: async (from: string, to: string): Promise<void> => renameSync(from, to),
+    restoreFile: async (copy: string, target: string): Promise<void> =>
+        (await import("./replace-file.ts")).restoreFile(copy, target),
     removeFile: async (path: string): Promise<void> => rmSync(path, { force: true }),
     /** A folder's entries, for the folder picker. */
     entries: async (path: string) =>

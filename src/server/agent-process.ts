@@ -13,9 +13,10 @@
  */
 import type { ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { totalmem } from "node:os";
-import { dirname } from "node:path";
+import { dirname, join, resolve as resolvePath, sep } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import type { Context } from "@earendil-works/chord/context";
 import type { Extension, ToolRegistration } from "@earendil-works/pi-durable";
 import {
@@ -46,6 +47,7 @@ import {
 } from "./agent-frames.ts";
 import type { WaitingExecOptions } from "./deadline.ts";
 import { describe } from "./errors.ts";
+import { untilAborted } from "./folder-waits.ts";
 import { folders } from "./folders.ts";
 import { startOwnProcess } from "./own-process.ts";
 import { LinuxTable, run as runProgram, startedAt } from "./processes.ts";
@@ -64,6 +66,8 @@ export const AGENT_LIMITS = {
     lookMs: 5000,
     /** Nobody waits longer for a killed process, also when the system does not end it. Its files stay its own. */
     exitMs: 30_000,
+    /** How often a process that an earlier server left, and that the system does not end, is looked at. */
+    leftMs: 2000,
     /** What a process at work is counted as, and how few and how many there may be. */
     bytesEach: 150 * 1024 * 1024,
     fewest: 4,
@@ -152,6 +156,21 @@ export async function killLeft(pid: number, heardAt: number): Promise<void> {
 }
 
 /** One agent's process. */
+/** In the data folder: a file for each process, `<pid>.json`, with the folders of its sessions. */
+const NOTES = "agent-processes";
+
+type Left = { folders: string[]; gone: Promise<void> };
+/** Resolves with `gone`, or fails when `signal` stops it. */
+export type FolderHold = (
+    id: number | string,
+    folder: string,
+    gone: Promise<void>,
+    signal: AbortSignal,
+) => Promise<void>;
+
+const holdQuietly: FolderHold = (_id, _folder, gone, signal) => untilAborted(gone, signal);
+const withSep = (folder: string) => (folder.endsWith(sep) ? folder : `${folder}${sep}`);
+
 class AgentProcess {
     readonly #child: ChildProcess;
     readonly #all: AgentProcesses;
@@ -162,6 +181,10 @@ class AgentProcess {
     readonly #commands = new Map<number, number>();
     /** Files it writes beside the ones they replace: they go with it. */
     readonly #asides = new Set<string>();
+    /** Files that it writes in place, by the copy from before. */
+    readonly #copies = new Map<string, string>();
+    /** The folders of its sessions, which a file in the data folder names (`FOLDERS`). */
+    readonly #folders = new Set<string>();
     #idle: NodeJS.Timeout | undefined;
     /** It takes no more calls, and ends once those of others are answered. */
     #doomed = false;
@@ -283,6 +306,12 @@ class AgentProcess {
             };
 
             this.#calls.set(ask.id, call);
+
+            if (!this.#folders.has(ask.cwd)) {
+                this.#folders.add(ask.cwd);
+                this.#all.note(this.pid, [...this.#folders]);
+            }
+
             this.#send(ask);
 
             if (signal?.aborted === true) {
@@ -331,6 +360,15 @@ class AgentProcess {
 
             case "aside":
                 this.#asides[said.on ? "add" : "delete"](said.path);
+
+                return;
+
+            case "copy":
+                if (said.on) {
+                    this.#copies.set(said.path, said.target);
+                } else {
+                    this.#copies.delete(said.path);
+                }
 
                 return;
 
@@ -515,9 +553,25 @@ class AgentProcess {
         this.#commands.clear();
         this.#answerAll();
 
-        for (const call of this.#calls.values()) {
-            call.held?.release();
-        }
+        const held = [...this.#calls.values()].flatMap((call) => call.held ?? []);
+
+        // A file that was cut off is put back before anyone else gets it.
+        void Promise.all(
+            [...this.#copies].map(([copy, target]) =>
+                folders
+                    .read(dirname(target), "restoreFile", copy, target)
+                    .then(() =>
+                        this.#all.log(`put ${target} back as it was: its write was cut off`),
+                    )
+                    .catch((error: unknown) =>
+                        this.#all.log(
+                            `${target} may be cut off: a whole copy from before is in ${copy} (${describe(error)})`,
+                        ),
+                    ),
+            ),
+        ).then(() => held.forEach(({ release }) => release()));
+        this.#copies.clear();
+        this.#all.forget(this.pid);
 
         for (const change of this.#changes.values()) {
             change({ kind: "failed", error: new FileError("unknown", UNKNOWN) });
@@ -555,9 +609,146 @@ export class AgentProcesses {
     #looked = 0;
     #closed = false;
 
-    constructor(dataDir: string, log: (line: string) => void) {
+    /** `wait`: how an agent waits for a folder that an old process may still write in, with a line in its session. */
+    constructor(dataDir: string, log: (line: string) => void, wait: FolderHold = holdQuietly) {
         this.#dataDir = dataDir;
         this.log = log;
+        this.#wait = wait;
+    }
+
+    readonly #wait: FolderHold;
+    /** Processes of an earlier server that the system does not end, with the folders of their sessions. */
+    readonly #left = new Set<Left>();
+    readonly #closing = new AbortController();
+
+    #noteOf(pid: number): string {
+        return join(this.#dataDir, NOTES, `${pid}.json`);
+    }
+
+    /** Keep which folders a process works in, for a server that finds it after a crash. */
+    note(pid: number | undefined, folders: string[]): void {
+        if (pid === undefined) {
+            return;
+        }
+
+        try {
+            mkdirSync(join(this.#dataDir, NOTES), { recursive: true, mode: 0o700 });
+            writeFileSync(this.#noteOf(pid), JSON.stringify(folders), { mode: 0o600 });
+        } catch (error) {
+            this.log(`the folders of the process ${pid} could not be kept: ${describe(error)}`);
+        }
+    }
+
+    forget(pid: number | undefined): void {
+        if (pid !== undefined) {
+            rmSync(this.#noteOf(pid), { force: true });
+        }
+    }
+
+    /** Notes of processes that are gone. */
+    #forgetOthers(there: ReadonlySet<number>): void {
+        if (!existsSync(join(this.#dataDir, NOTES))) {
+            return;
+        }
+
+        for (const file of readdirSync(join(this.#dataDir, NOTES), { withFileTypes: true })) {
+            if (!there.has(Number.parseInt(file.name, 10))) {
+                rmSync(join(this.#dataDir, NOTES, file.name), { force: true });
+            }
+        }
+    }
+
+    /** An old process may still write in its folders: hold them until it has ended. */
+    #hold(pid: number, started?: number): void {
+        let folders: string[] = [];
+
+        try {
+            folders = JSON.parse(readFileSync(this.#noteOf(pid), "utf8")) as string[];
+        } catch {
+            // Nobody knows where it worked.
+        }
+
+        this.log(
+            `the system does not end the process ${pid} of an agent, which an earlier server left: work in ${folders.join(", ") || "its folder, which is not known,"} waits for it`,
+        );
+
+        const left: Left = {
+            folders,
+            gone: (async () => {
+                while (!this.#closing.signal.aborted) {
+                    await delay(AGENT_LIMITS.leftMs, undefined, {
+                        ref: false,
+                        signal: this.#closing.signal,
+                    });
+                    // An error says nothing.
+                    const now = await startedAt(pid).catch(() => null);
+
+                    if (now === null) {
+                        continue;
+                    }
+
+                    started ??= now;
+
+                    // Another process can have its number by now.
+                    if (
+                        now === undefined ||
+                        started === undefined ||
+                        Math.abs(now - started) > START_MS
+                    ) {
+                        break;
+                    }
+                }
+            })()
+                .then(() => {
+                    this.log(`the process ${pid} of an earlier server has ended`);
+                    this.#left.delete(left);
+                    this.forget(pid);
+                })
+                .catch(() => {}),
+        };
+
+        this.#left.add(left);
+    }
+
+    /** Wait while an old process may still write where this call writes: a command can write anywhere in its folder. */
+    async #settled(id: AgentId, ask: Work, signal: AbortSignal | undefined): Promise<void> {
+        if (ask.kind === "call" && (READS.has(ask.method) || ask.handle !== undefined)) {
+            return;
+        }
+
+        const named =
+            ask.kind === "exec"
+                ? [ask.options?.cwd]
+                : ask.kind === "tool"
+                  ? [(ask.args as { path?: unknown } | undefined)?.path]
+                  : ask.args.slice(0, 2);
+        const places = [
+            ask.cwd,
+            ...named.flatMap((each) =>
+                typeof each === "string" && !each.includes("\0") ? resolvePath(ask.cwd, each) : [],
+            ),
+        ];
+
+        for (const { folders, gone } of [...this.#left]) {
+            const folder = folders.find((each) =>
+                places.some((place) => place === each || place.startsWith(withSep(each))),
+            );
+
+            if (folder === undefined) {
+                continue;
+            }
+
+            const stop =
+                signal === undefined
+                    ? this.#closing.signal
+                    : AbortSignal.any([signal, this.#closing.signal]);
+
+            await this.#wait(id, folder, gone, stop).catch(() => {});
+
+            if (signal?.aborted === true) {
+                throw new CallStopped();
+            }
+        }
     }
 
     /** The execution environment of an agent in `cwd`, whose calls run in its process. */
@@ -623,6 +814,10 @@ export class AgentProcesses {
         signal: AbortSignal | undefined,
         process?: AgentProcess,
     ): Promise<{ done: Done; process: AgentProcess }> {
+        if (this.#left.size > 0) {
+            await this.#settled(id, ask, signal);
+        }
+
         let at = process ?? (await this.#processOf(id, signal));
 
         // One with nothing to do may have made place meanwhile.
@@ -753,6 +948,7 @@ export class AgentProcesses {
     /** End all of them, as the server stops. */
     async close(): Promise<void> {
         this.#closed = true;
+        this.#closing.abort();
         clearInterval(this.#look);
         this.#look = undefined;
 
@@ -796,18 +992,26 @@ export class AgentProcesses {
                                 .filter((each) => each.parent === pid)
                                 .map((each) => killLeft(each.pid, at)),
                         );
-                        this.log(
-                            (await killProcess(pid, at))
-                                ? `ended the process ${pid} of an agent, which an earlier server left`
-                                : `the system does not end the process ${pid} of an agent, which an earlier server left`,
-                        );
+
+                        const stays = await killProcess(pid, at);
+
+                        if (stays === undefined) {
+                            this.forget(pid);
+                            this.log(
+                                `ended the process ${pid} of an agent, which an earlier server left`,
+                            );
+                        } else {
+                            this.#hold(pid, stays);
+                        }
                     } catch (error) {
                         this.log(
                             `could not end the process ${pid} that an earlier server left: ${describe(error)}`,
                         );
+                        this.#hold(pid);
                     }
                 }),
             );
+            this.#forgetOthers(new Set([...left.map((each) => each.pid), ...this.pids]));
         } catch (error) {
             this.log(
                 `could not look for processes that an earlier server left: ${describe(error)}`,
@@ -854,12 +1058,12 @@ async function commandLines(): Promise<{ pid: number; parent: number; command: s
     });
 }
 
-/** End one process that was there at `seenAt`, and wait until it is gone, for a moment: whether it is. */
-async function killProcess(pid: number, seenAt: number): Promise<boolean> {
+/** End one process that was there at `seenAt`, and wait for that a moment: when it started, if it is still there. */
+async function killProcess(pid: number, seenAt: number): Promise<number | undefined> {
     const started = await startedAt(pid);
 
     if (started === undefined || started > seenAt + START_MS) {
-        return true;
+        return undefined;
     }
 
     if (process.platform === "win32") {
@@ -870,13 +1074,13 @@ async function killProcess(pid: number, seenAt: number): Promise<boolean> {
         try {
             process.kill(pid, tries === 0 ? "SIGKILL" : 0);
         } catch {
-            return true;
+            return undefined;
         }
 
-        await new Promise((resolve) => setTimeout(resolve, 50));
+        await delay(50);
     }
 
-    return false;
+    return started;
 }
 
 /** On the environment of an agent with a process: runs one of its file tools there, whole. */
@@ -919,6 +1123,15 @@ const PLAIN = new Set([
     "listDir",
     "canonicalPath",
     "exists",
+]);
+
+/** What changes nothing: it need not wait for an old process. */
+const READS: ReadonlySet<string> = new Set([
+    ...PLAIN,
+    "openTextLineReader",
+    "openBinaryReader",
+    "openDirReader",
+    "watch",
 ]);
 
 function errorOf(error: SentError): Error {

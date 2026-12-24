@@ -24,17 +24,127 @@ class OtherOwner extends Error {}
 
 export type FileCalls = Pick<
     typeof files,
-    "copyFile" | "lstat" | "realpath" | "rename" | "rm" | "stat" | "writeFile"
+    | "copyFile"
+    | "lstat"
+    | "mkdir"
+    | "readFile"
+    | "realpath"
+    | "rename"
+    | "rm"
+    | "stat"
+    | "writeFile"
 >;
 
+/** What hears of the files that a write makes, so that somebody can clean up when this process is ended. */
+export type Tracks = {
+    /** A file that is of no use when this process ends. */
+    aside: (path: string, on: boolean) => void;
+    /** A whole copy of `target`, which is written now: the copy has to be put back when this process ends. */
+    copy: (path: string, target: string, on: boolean) => void;
+};
+
+/** Put a file back from its copy, in place, and delete the copy. */
+export async function restoreFile(copy: string, target: string, fs: FileCalls = files) {
+    await fs.writeFile(target, await fs.readFile(copy));
+    await fs.rm(copy, { force: true });
+}
+
+/** A whole copy of a file beside it, or in `folder` where its own takes no new file. */
+async function copyOf(target: string, folder: string, tracks: Tracks, fs: FileCalls) {
+    const name = `.${basename(target).slice(0, 100)}.${randomUUID()}.before`;
+    let first: unknown;
+
+    for (const place of [dirname(target), folder]) {
+        const copy = join(place, name);
+
+        tracks.aside(copy, true);
+
+        try {
+            if (place === folder) {
+                await fs.mkdir(folder, { recursive: true, mode: 0o700 });
+            }
+
+            await fs.copyFile(target, copy, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE);
+            tracks.copy(copy, target, true);
+
+            return copy;
+        } catch (error) {
+            first ??= error;
+            await fs.rm(copy, { force: true }).catch(() => {});
+        } finally {
+            tracks.aside(copy, false);
+        }
+    }
+
+    throw first;
+}
+
+/** Write a file in place. A copy of it from before is put back when that fails. */
+async function writeInPlace(
+    target: string,
+    content: string | Uint8Array,
+    folder: string,
+    tracks: Tracks,
+    fs: FileCalls,
+): Promise<void> {
+    const there = await fs.stat(target).catch(() => undefined);
+
+    if (there !== undefined && !there.isFile()) {
+        return fs.writeFile(target, content);
+    }
+
+    if (there === undefined) {
+        // A link to nowhere stays.
+        const link = await fs.lstat(target).catch(() => undefined);
+
+        try {
+            return await fs.writeFile(target, content);
+        } catch (error) {
+            if (link === undefined) {
+                await fs.rm(target, { force: true }).catch(() => {});
+            }
+
+            throw error;
+        }
+    }
+
+    const copy = await copyOf(target, folder, tracks, fs);
+
+    try {
+        await fs.writeFile(target, content);
+    } catch (error) {
+        try {
+            await restoreFile(copy, target, fs);
+        } catch (again) {
+            // The copy is all there is of it.
+            tracks.copy(copy, target, false);
+
+            throw Object.assign(
+                new Error(
+                    `${(error as Error).message}. ${target} may be cut off now, and could not be put back (${(again as Error).message}). A whole copy from before is in ${copy}.`,
+                ),
+                { code: (error as NodeJS.ErrnoException).code },
+            );
+        }
+
+        tracks.copy(copy, target, false);
+
+        throw error;
+    }
+
+    await fs.rm(copy, { force: true }).catch(() => {});
+    tracks.copy(copy, target, false);
+}
+
 /**
- * Replace a file in one step. `aside` hears of the file that is written beside it, and when that one is gone. An error
- * leaves the file as it was, but for one with a second name, or that cannot be replaced: that is written in place.
+ * Replace a file in one step. One with a second name, or that cannot be replaced, is written in place, with a copy to put
+ * back: so an error leaves each file as it was. `folder` is for copies that cannot be beside their file.
  */
 export async function replaceFile(
     path: string,
     content: string | Uint8Array,
-    aside: (path: string, on: boolean) => void,
+    folder: string,
+    tracks: Tracks,
     fs: FileCalls = files,
 ): Promise<void> {
     const target = await fs.realpath(path).catch(() => path);
@@ -42,12 +152,12 @@ export async function replaceFile(
 
     // A file with a second name, or what is no file, keeps its place on disk.
     if (there !== undefined && (!there.isFile() || there.nlink > 1)) {
-        return fs.writeFile(target, content);
+        return writeInPlace(target, content, folder, tracks, fs);
     }
 
     const beside = join(dirname(target), `.${basename(target).slice(0, 100)}.${randomUUID()}.tmp`);
 
-    aside(beside, true);
+    tracks.aside(beside, true);
 
     try {
         if (there !== undefined) {
@@ -72,8 +182,8 @@ export async function replaceFile(
             throw error;
         }
 
-        await fs.writeFile(target, content);
+        await writeInPlace(target, content, folder, tracks, fs);
     } finally {
-        aside(beside, false);
+        tracks.aside(beside, false);
     }
 }

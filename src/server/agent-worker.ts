@@ -139,9 +139,10 @@ function envIn(cwd: string): ExecutionEnv {
 
             try {
                 await mkdir(dirname(target), { recursive: true });
-                await replaceFile(target, content, (beside, on) =>
-                    say({ kind: "aside", path: beside, on }),
-                );
+                await replaceFile(target, content, join(process.argv[2]!, "file-copies"), {
+                    aside: (path, on) => say({ kind: "aside", path, on }),
+                    copy: (path, target, on) => say({ kind: "copy", path, target, on }),
+                });
 
                 return { ok: true, value: undefined };
             } catch (error) {

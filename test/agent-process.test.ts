@@ -41,6 +41,7 @@ import {
     toolRunner,
 } from "../src/server/agent-process.ts";
 import { withQuietLimit } from "../src/server/deadline.ts";
+import { FolderWaits } from "../src/server/folder-waits.ts";
 
 void home;
 const windows = process.platform === "win32";
@@ -435,6 +436,137 @@ test("what an earlier server left is gone before work goes on", async (t) => {
     assert.match(log.join("\n"), /which an earlier server left/);
     assert.equal((await lost).ok, false);
     await old.close();
+});
+
+test("a write in place that is cut off with its process is put back", async (t) => {
+    if (windows) {
+        t.skip("signals");
+
+        return;
+    }
+
+    const dir = join(folder, "cut");
+    const path = join(dir, "a.txt");
+    const old = "the whole text";
+    const more = "x".repeat(80_000_000);
+    const env = processes.env("cut", folder);
+
+    mkdirSync(dir);
+    writeFileSync(path, old);
+    linkSync(path, join(dir, "b.txt"));
+    await env.exec("true", undefined, context);
+    const written = env.writeFile(path, more, context);
+
+    // In the middle of the write: its copy is there, and the file is not whole.
+    await until(
+        () =>
+            readdirSync(dir).some((name) => name.endsWith(".before")) &&
+            statSync(path).size !== old.length,
+        "the write",
+    );
+    await processes.end("cut");
+    await written;
+    await until(() => readdirSync(dir).length === 2, "the copy to go");
+    const { size } = statSync(path);
+
+    // It may have been faster than the end of its process.
+    assert.ok(size === more.length || readFileSync(path, "utf8") === old, `${size} bytes`);
+});
+
+test("work in the folder of an old process that does not end waits for it, and no other", async (t) => {
+    if (windows) {
+        t.skip("signals");
+
+        return;
+    }
+
+    const [data, there, elsewhere] = ["left-data", "left-project", "left-other"].map((name) =>
+        join(realpathSync(root), name),
+    ) as [string, string, string];
+
+    mkdirSync(there);
+    mkdirSync(elsewhere);
+    writeFileSync(join(there, "a.txt"), "old");
+    const old = new AgentProcesses(data, () => {});
+
+    await old.env(1, there).exec("true", undefined, context);
+    const [pid] = old.pids as [number];
+    const kill = process.kill.bind(process);
+    const held: string[] = [];
+    const log: string[] = [];
+    const young = new AgentProcesses(
+        data,
+        (line) => log.push(line),
+        async (id, path, gone) => {
+            held.push(`${id} ${path}`);
+            await gone;
+            held.push("free");
+        },
+    );
+
+    AGENT_LIMITS.leftMs = 200;
+    // As one in a call to a disk that does not answer.
+    kill(pid, "SIGSTOP");
+    process.kill = (each, signal) =>
+        each === pid && signal === "SIGKILL" ? true : kill(each, signal);
+
+    try {
+        await young.sweep();
+        assert.match(log.join("\n"), /does not end the process \d+ .* waits for it/);
+        // Reads, and all other folders, go on.
+        assert.equal((await young.env(2, there).readTextFile("a.txt", context)).ok, true);
+        assert.equal((await young.env(3, elsewhere).exec("true", undefined, context)).ok, true);
+        assert.deepEqual(held, []);
+
+        const { context: call, cancel } = withCancel(context);
+        const stopped = young.env(4, there).exec("true", undefined, call);
+        let done = false;
+        const written = toolRunner(young.env(2, elsewhere))!(
+            "write",
+            { path: join(there, "a.txt"), content: "new" },
+            context,
+        ).then(() => (done = true));
+
+        await delay(700);
+        assert.equal(done, false);
+        assert.equal(readFileSync(join(there, "a.txt"), "utf8"), "old");
+        assert.deepEqual(held.sort(), [`2 ${there}`, `4 ${there}`]);
+        kill(pid, "SIGKILL");
+        await written;
+        assert.equal(readFileSync(join(there, "a.txt"), "utf8"), "new");
+        cancel(new Error("over"));
+        await stopped;
+        assert.deepEqual(readdirSync(join(data, "agent-processes")).length, young.pids.length);
+    } finally {
+        process.kill = kill;
+
+        if (alive(pid)) {
+            kill(pid, "SIGKILL");
+        }
+
+        await young.close();
+        await old.close();
+    }
+});
+
+test("a session says that it waits for an old process, and nobody can skip that", async () => {
+    const waits = new FolderWaits(() => {});
+    const id = 7 as unknown as ConversationId;
+    const { promise: gone, resolve } = Promise.withResolvers<void>();
+    const over = waits.held(id, "/project", gone, new AbortController().signal);
+
+    assert.deepEqual(waits.of(id), { path: "/project", reason: "held" });
+    assert.equal(waits.skip(id, owner(app)), false);
+    resolve();
+    await over;
+    assert.equal(waits.of(id), undefined);
+
+    const stop = new AbortController();
+    const stopped = assert.rejects(waits.held(id, "/project", new Promise(() => {}), stop.signal));
+
+    stop.abort();
+    await stopped;
+    assert.equal(waits.of(id), undefined);
 });
 
 test("with as many processes as may run, the next agent waits, and one with nothing to do makes place", async () => {

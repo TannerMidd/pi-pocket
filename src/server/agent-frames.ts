@@ -59,6 +59,8 @@ export type Say =
     | { kind: "command"; pid: number; on: boolean }
     /** A file is written beside the one it replaces (`on`), and is in its place: it goes when this process has to. */
     | { kind: "aside"; path: string; on: boolean }
+    /** `target` is written in place (`on`): its copy is put back when this process has to go. */
+    | { kind: "copy"; path: string; target: string; on: boolean }
     | { kind: "lock"; id: number; key: string }
     /** The call is over: nothing of it runs anymore. `handle` stands for what it opened. */
     | { kind: "done"; id: number; result: Sent; handle?: number };
