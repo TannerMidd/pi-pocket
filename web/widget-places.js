@@ -100,19 +100,53 @@ export function floatRect(float, area) {
     };
 }
 
-/** A float near an edge goes to 12 px from it. */
-export function snapRect(rect, area) {
+/** A float near an edge of the app, or beside the chat's column (`chat`), goes to 12 px from it. */
+export function snapRect(rect, area, chat = null) {
     const near = (at, line) => Math.abs(at - line) <= SNAP;
-    const left = area.x + EDGE;
-    const right = area.x + area.w - EDGE - rect.w;
+    const lines = [
+        area.x + EDGE,
+        area.x + area.w - EDGE - rect.w,
+        ...(chat ? [chat.x + chat.w + EDGE, chat.x - EDGE - rect.w] : []),
+    ];
     const top = area.y + EDGE;
     const bottom = area.y + area.h - EDGE - rect.h;
 
     return {
         ...rect,
-        x: near(rect.x, left) ? left : near(rect.x, right) ? right : rect.x,
+        x: lines.find((line) => near(rect.x, line)) ?? rect.x,
         y: near(rect.y, top) ? top : near(rect.y, bottom) ? bottom : rect.y,
     };
+}
+
+/**
+ * Where a float opens that the person never placed: beside the chat's column, not over its text. A little narrower when
+ * that makes it fit. null when there is no room beside it.
+ */
+export function besideRect(area, chat) {
+    const right = area.x + area.w - EDGE - (chat.x + chat.w + EDGE);
+    const left = chat.x - EDGE - (area.x + EDGE);
+    const side = right >= FLOAT.leastW ? "right" : left >= FLOAT.leastW ? "left" : null;
+
+    if (side === null) {
+        return null;
+    }
+
+    const w = Math.min(FLOAT.w, side === "right" ? right : left);
+    const h = Math.min(FLOAT.h, area.h - 2 * EDGE);
+
+    return {
+        x: Math.round(side === "right" ? chat.x + chat.w + EDGE : chat.x - EDGE - w),
+        y: Math.round(area.y + area.h - EDGE - h),
+        w: Math.round(w),
+        h,
+    };
+}
+
+/** The phone's sheet: from the bottom of what the keyboard leaves in view. */
+export function sheetRect(screen, view) {
+    const h = Math.round(Math.min(screen.h * 0.6, view.h - 24));
+
+    return { x: 0, y: Math.round(view.y + view.h - h), w: screen.w, h };
 }
 
 /** The new rectangle of a float when its edge (`n`, `se`, …) moves by `dx` and `dy`. */
@@ -165,6 +199,13 @@ export function dockRects(layout, main, list) {
 
     return rects;
 }
+
+/** Whether a drag left the app: letting go there gives the widget its own window. */
+export const outside = (point, area) =>
+    point.x < area.x ||
+    point.y < area.y ||
+    point.x >= area.x + area.w ||
+    point.y >= area.y + area.h;
 
 /** The dock under the pointer while a widget is dragged, or null: it floats there. */
 export function dockAt(point, main, list) {
@@ -247,4 +288,16 @@ export function readShort(value) {
               tone: ["ok", "warn", "accent"].includes(from.tone) ? from.tone : null,
               progress: Number.isFinite(from.progress) ? clamp(from.progress, 0, 1) : null,
           };
+}
+
+/** How many pages run at once: above it, the hidden ones that nobody looked at for longest sleep. */
+export const AWAKE = { wide: 10, phone: 4 };
+
+/** The widgets to put to sleep, of `[{ id, visible, seen }]` that are awake: `seen` is when each one was last in view. */
+export function toSleep(awake, most) {
+    return awake
+        .filter((each) => !each.visible)
+        .sort((a, b) => a.seen - b.seen)
+        .slice(0, Math.max(0, awake.length - most))
+        .map((each) => each.id);
 }

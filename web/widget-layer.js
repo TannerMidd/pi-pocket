@@ -4,13 +4,18 @@
 import { render } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { useBack } from "./back.js";
-import { canSteer, api, openSheet, store } from "./store.js";
+import { canSteer, notify, openSheet, store } from "./store.js";
 import { motionLevel } from "./theme.js";
 import { html, Icon } from "./ui.js";
-import { attachWidget } from "./widget-bridge.js";
+import { alertWidget, allowAlerts, ringAt, stopAlerts } from "./widget-alert.js";
+import { ChangeWidget } from "./widget-card.js";
+import { mountWidget } from "./widget-frame.js";
 import { watchWidget } from "./widget-live.js";
+import { isFavorite, toggleFavorite } from "./widget-open.js";
 import {
     anchor,
+    AWAKE,
+    besideRect,
     dockAt,
     dockRects,
     DOCKS,
@@ -18,17 +23,22 @@ import {
     docksThatFit,
     FLOAT,
     floatRect,
+    outside,
     readShort,
     resizeRect,
+    sheetRect,
     snapRect,
     timeLeft,
+    toSleep,
 } from "./widget-places.js";
 import {
     activeIn,
     changeWidget,
     closeWidget,
+    draftOf,
     foldWidget,
     keepWidgetMemory,
+    PHONE,
     placeWidget,
     raiseWidget,
     sizeDock,
@@ -36,8 +46,8 @@ import {
     widgetOf,
     widgets,
 } from "./widget-target.js";
+import { changing } from "./widget-work.js";
 
-const PHONE = matchMedia("(max-width: 699px), (pointer: coarse) and (max-height: 500px)");
 const NAMES = {
     left: "Left",
     right: "Right",
@@ -68,10 +78,19 @@ const PICTURES = {
 const said = new Map();
 /** The detached windows open now, by widget. */
 const windows = new Map();
-/** The phone's one open sheet. */
-let sheetId = null;
+/** The pages that run now, by widget: what `mountWidget` gave. */
+const pages = new Map();
+/** What the last page of a widget had that nothing saved, for its next one: after a move to a window, or a sleep. */
+const carries = new Map();
+/** The widgets whose page is closed because too many run. */
+const asleep = new Set();
+/** When each widget was last in view. */
+const seen = new Map();
 let dragging = null;
+/** The room that the app makes for a widget held over a dock, before the person lets go. */
+const PEEK = 28;
 
+const openSheetOf = (id) => store.set({ widgetSheet: id });
 const redraw = () => store.set({});
 const still = () => motionLevel() === "reduced";
 
@@ -80,7 +99,7 @@ function say(id, patch) {
     redraw();
 }
 
-const nameOf = (id) => said.get(id)?.title || said.get(id)?.name || "Widget";
+const nameOf = (id) => draftOf(id)?.name || said.get(id)?.title || said.get(id)?.name || "Widget";
 
 // ─── Where things are ────────────────────────────────────────────────────────────
 
@@ -90,7 +109,33 @@ const boxOf = (element) => {
     return box && box.width > 0 ? { x: box.left, y: box.top, w: box.width, h: box.height } : null;
 };
 
-/** The room that docks share: the app right of its sidebar, and the session list. */
+const OTHERS = ".sidebar, .pane, .widget-slot, .mobile-rail";
+
+/** How wide the panels are that stand beside the conversation now (Files, Browser, People, an extension's). */
+function panelsWide(gap) {
+    let wide = 0;
+
+    for (const each of document.querySelectorAll(`.layout > .window:not(${OTHERS})`)) {
+        const style = getComputedStyle(each);
+
+        if (style.position !== "fixed" && style.position !== "absolute" && each.offsetWidth > 0) {
+            wide += each.offsetWidth + gap;
+        }
+    }
+
+    return wide;
+}
+
+/** How far down the window's own buttons reach, where the page runs under them (`window-controls.js`). */
+function controlsHigh() {
+    const { dataset, style } = document.documentElement;
+
+    return ["left", "right"].includes(dataset.windowControls)
+        ? parseFloat(style.getPropertyValue("--controls-h")) || 0
+        : 0;
+}
+
+/** The room that docks share: the app beside its sidebar, on whichever side a theme has it, and the session list. */
 function rooms() {
     const layout = boxOf(document.querySelector(".layout")) ?? {
         x: 0,
@@ -102,33 +147,79 @@ function rooms() {
     const pad = (side) => parseFloat(style[`padding${side}`]) || 0;
     const gap = parseFloat(style.columnGap) || 0;
     const side = boxOf(document.querySelector(".layout > .sidebar"));
-    const x = side ? side.x + side.w + gap : layout.x + pad("Left");
-    const main = {
-        x,
-        y: layout.y + pad("Top"),
-        w: layout.x + layout.w - pad("Right") - x,
-        h: layout.h - pad("Top") - pad("Bottom"),
-    };
-    const folded = document.documentElement.dataset.rail === "on";
-    const list = folded
-        ? null
-        : boxOf(document.querySelector(".sidebar-clip > :is(.sessions, .sheet-host)"));
-    const panel = document.querySelector(".layout:is(.filing, .browsing, .paneling)") ? 320 : 0;
+    let x = layout.x + pad("Left");
+    let end = layout.x + layout.w - pad("Right");
+
+    if (side && side.x + side.w / 2 > layout.x + layout.w / 2) {
+        end = side.x - gap;
+    } else if (side) {
+        x = side.x + side.w + gap;
+    }
+
+    const top = controlsHigh();
+    const list =
+        document.documentElement.dataset.rail === "on"
+            ? null
+            : boxOf(document.querySelector(".sidebar-clip > :is(.sessions, .sheet-host)"));
 
     return {
-        main,
+        main: {
+            x,
+            y: layout.y + pad("Top"),
+            w: end - x,
+            h: layout.h - pad("Top") - pad("Bottom"),
+        },
         // The list's own height changes with the slot under it: use the sidebar's.
         list: list && side ? { ...list, y: side.y, h: side.h } : null,
-        panel,
+        panel: panelsWide(gap),
         gap,
-        area: { x: 0, y: 0, w: innerWidth, h: innerHeight },
+        area: { x: 0, y: top, w: innerWidth, h: innerHeight - top },
     };
+}
+
+const slotOf = (dock) => boxOf(document.querySelector(`.widget-slot[data-dock="${dock}"]`));
+
+/** The rectangles of the docks: the sides stand where their slots are, and the bottom one between them. */
+function dockRectsNow(layout, { main, list, gap, area }) {
+    const rects = dockRects(layout, main, list);
+    const ends = [];
+
+    for (const dock of ["left", "right"]) {
+        const slot = slotOf(dock);
+
+        if (slot) {
+            rects[dock] = { ...rects[dock], x: slot.x };
+            ends.push(slot);
+        }
+
+        // Under the window's own buttons: it starts below them.
+        const down = Math.max(0, area.y - rects[dock].y);
+
+        rects[dock] = { ...rects[dock], y: rects[dock].y + down, h: rects[dock].h - down };
+    }
+
+    const middle = main.x + main.w / 2;
+    const from = Math.max(
+        main.x,
+        ...ends.filter(({ x }) => x < middle).map(({ x, w }) => x + w + gap),
+    );
+    const to = Math.min(
+        main.x + main.w,
+        ...ends.filter(({ x }) => x >= middle).map(({ x }) => x - gap),
+    );
+
+    rects.bottom = { ...rects.bottom, x: from, w: to - from };
+
+    return rects;
 }
 
 /** What shows where: each widget's place now, which is a pill where its dock has no room. */
 function shownNow(layout) {
     if (PHONE.matches) {
-        return { docks: new Set(), place: (each) => (each.id === sheetId ? "sheet" : "pill") };
+        return {
+            docks: new Set(),
+            place: (each) => (each.id === store.state.widgetSheet ? "sheet" : "pill"),
+        };
     }
 
     // The room of a widget that someone drags away goes back to the app at once.
@@ -160,8 +251,14 @@ function shownNow(layout) {
 export function WidgetSlot({ dock }) {
     const layout = widgets();
 
-    return layout.widgets.length > 0 && shownNow(layout).docks.has(dock)
-        ? html`<div class="widget-slot" data-dock=${dock}></div>`
+    if (layout.widgets.length === 0) {
+        return null;
+    }
+
+    const kept = shownNow(layout).docks.has(dock);
+
+    return kept || dragging?.dock === dock
+        ? html`<div class="widget-slot" data-dock=${dock} data-peek=${!kept || undefined}></div>`
         : null;
 }
 
@@ -172,12 +269,30 @@ function publishDocks(layout) {
     const { main, list } = rooms();
     const room = { left: main.w, right: main.w, bottom: main.h, sidebar: list?.h ?? 0 };
 
+    if (dragging?.dock && !docks.has(dragging.dock)) {
+        docks.add(dragging.dock);
+        room[dragging.dock] = null;
+    }
+
     for (const dock of DOCKS) {
-        if (docks.has(dock)) {
+        if (room[dock] === null) {
+            root.style.setProperty(`--dock-${dock}`, `${PEEK}px`);
+        } else if (docks.has(dock)) {
             root.style.setProperty(`--dock-${dock}`, `${dockSize(layout, dock, room[dock])}px`);
         } else {
             root.style.removeProperty(`--dock-${dock}`);
         }
+    }
+
+    const place = layout.widgets.length > 0 ? shownNow(layout).place : null;
+
+    root.toggleAttribute(
+        "data-pills",
+        layout.widgets.some((each) => place(each) === "pill" && each.id !== dragging?.id),
+    );
+
+    if (layout.widgets.length === 0 && root.dataset.focus === "widgets") {
+        root.dataset.focus = "pane";
     }
 
     const shown = [...docks].join(" ");
@@ -226,115 +341,180 @@ function ConfirmSend({ message, online }) {
     </section>`;
 }
 
-/** One widget's page and its connection. It lives as long as the widget is open in this window, wherever it is. */
-function Page({ id, version, view, attempt }) {
-    const box = useRef(null);
-    const bridge = useRef(null);
-    const live = useRef(null);
-    const [state, setState] = useState({ online: false, people: [] });
+/** Before a move that would lose something: ask once. */
+function AskMove({ id }) {
+    const answer = (action) => () => {
+        say(id, { asksMove: false });
+        action?.();
+    };
+
+    return html`<section class="widget-review" role="alertdialog" aria-label="Move this widget?">
+        <p>Part of what you entered cannot move with it.</p>
+        <div class="widget-row">
+            <button class="button grow" onClick=${answer()}>Stay here</button>
+            <button class="button primary" onClick=${answer(() => (windows.has(id) ? putBack(id, true) : detach(id, true)))}>Move anyway</button>
+        </div>
+    </section>`;
+}
+
+/** One widget's page. It lives as long as the widget is awake in this window, wherever it is. */
+function Page({ id, version, live, view, front, attempt }) {
+    const holder = useRef(null);
+    const widget = useRef(null);
+    const later = useRef(0);
+    const newest = useRef(live);
     const [message, setMessage] = useState(null);
     const [error, setError] = useState("");
-    const thing = state.detail?.thing;
-    const shown = version ?? thing?.newestVersion;
-    const ready = Boolean(state.snapshot && shown);
+    const [notice, setNotice] = useState("");
+    const shown = version ?? live.detail?.thing.newestVersion;
+    const ready = Boolean(live.snapshot && shown);
+    const { asksAlert, asksMove } = said.get(id) ?? {};
 
-    useLayoutEffect(
-        () =>
-            watchWidget(id, (next) => {
-                live.current = next;
-                setState(next);
-                say(id, {
-                    name: next.detail?.thing.name,
-                    online: next.online,
-                    detail: next.detail,
-                });
+    const inFront = useRef(front);
 
-                if (next.error === "Widget deleted or access removed.") {
-                    closeWidget(id);
-                }
-            }),
-        [id, attempt],
-    );
+    newest.current = live;
+    inFront.current = front;
 
-    // The frame is made here and not by Preact: nothing that draws again can take it out of the page.
     useLayoutEffect(() => {
         if (!ready) {
             return;
         }
 
-        const request = new AbortController();
-
-        setError("");
-        api(`things/${id}/frame`, { version: shown }, { signal: request.signal })
-            .then((data) => {
-                const url = new URL(data.url, location.origin);
-
-                if (
-                    request.signal.aborted ||
-                    url.origin !== location.origin ||
-                    url.pathname !== `/widget/frame/${id}/${shown}`
-                ) {
-                    return;
+        const mounted = mountWidget(holder.current, {
+            id,
+            name: () => nameOf(id),
+            kept: () => widgetMemory(id),
+            carry: carries.get(id),
+            current: () => widgetOf(id) !== undefined,
+            ready: () => setError(""),
+            failed: setError,
+            report: setNotice,
+            // The session on the screen now, whatever the person does before they answer. A folded widget cannot ask.
+            review(next) {
+                if (next && !inFront.current) {
+                    next.cancel();
+                } else {
+                    setMessage(
+                        next && { ...next, session: canSteer() && store.state.conversationId },
+                    );
                 }
+            },
+            title: (text) => say(id, { title: text }),
+            short: (value) => {
+                say(id, { short: readShort(value) });
+                ringAt(id, value?.until, () => ring(id, String(value.alert ?? "")));
+            },
+            needs: (on) => say(id, { needs: on }),
+            alert: (text) => ring(id, text),
+            memory: (json) => keepWidgetMemory(id, json),
+            key: (name) => (name === "Escape" ? focusBar(id) : nextWidget(id)),
+        });
 
-                const frame = box.current.ownerDocument.createElement("iframe");
-
-                frame.className = "widget-frame";
-                frame.title = nameOf(id);
-                frame.setAttribute("sandbox", "allow-scripts allow-modals");
-                frame.referrerPolicy = "no-referrer";
-                frame.src = url.href;
-                box.current.append(frame);
-                bridge.current = attachWidget(frame, {
-                    id,
-                    version: shown,
-                    url: url.href,
-                    kept: widgetMemory(id),
-                    current: () => widgetOf(id) !== undefined,
-                    report: () => {},
-                    review: (next) =>
-                        setMessage(
-                            next && { ...next, session: canSteer() && store.state.conversationId },
-                        ),
-                    loaded: () => frame.setAttribute("data-ready", ""),
-                    failed: setError,
-                    title: (text) => say(id, { title: text }),
-                    short: (value) => say(id, { short: readShort(value) }),
-                    memory: (json) => keepWidgetMemory(id, json),
-                    key: (name) => (name === "Escape" ? focusBar(id) : nextWidget(id)),
-                });
-                bridge.current.show(view);
-                bridge.current.update(live.current);
-            })
-            .catch((reason) => !request.signal.aborted && setError(reason.message));
-
-        const holder = box.current;
+        carries.delete(id);
+        setError("");
+        widget.current = mounted;
+        pages.set(id, mounted);
 
         return () => {
-            request.abort();
-            bridge.current?.dispose();
-            bridge.current = null;
-            holder.replaceChildren();
+            clearTimeout(later.current);
+            later.current = 0;
+            mounted.dispose();
+            widget.current = null;
+            setMessage(null);
+
+            if (pages.get(id) === mounted) {
+                pages.delete(id);
+            }
         };
-    }, [id, shown, ready, attempt]);
-    useLayoutEffect(() => bridge.current?.update(state), [state]);
+    }, [id, ready, attempt]);
     useLayoutEffect(
-        () => bridge.current?.show(view),
-        [view.place, view.width, view.height, view.visible],
+        () => widget.current?.show(view),
+        [view.place, view.width, view.height, view.visible, ready, attempt],
     );
+    // Folded with a question open: that is a no, and the widget's next message can ask again.
+    useLayoutEffect(() => {
+        if (!front) {
+            message?.cancel();
+        }
+    }, [front]);
+    // A hidden page hears of changes once a second at most.
+    useLayoutEffect(() => {
+        const tell = () => {
+            clearTimeout(later.current);
+            later.current = 0;
+            widget.current?.update(newest.current);
+        };
+
+        if (view.visible) {
+            tell();
+        } else {
+            later.current ||= setTimeout(tell, 1000);
+        }
+    }, [live, view.visible, ready, attempt]);
+    useLayoutEffect(() => void (shown && widget.current?.open(shown)), [shown, ready, attempt]);
+
+    const allow = (yes) => () => {
+        allowAlerts(id, yes);
+        say(id, { asksAlert: false });
+    };
 
     return html`<div class="widget-page">
-        <div class="widget-hold" ref=${box}></div>
+        ${
+            asksAlert &&
+            html`<div class="widget-ask" role="status">
+            <span>Let it alert you?</span>
+            <button class="button small ghost" onClick=${allow(false)}>No</button>
+            <button class="button small" onClick=${allow(true)}>Allow</button>
+        </div>`
+        }
+        ${
+            notice &&
+            html`<div class="widget-ask" role="alert">
+            <span>${notice}</span>
+            <button class="icon-button" aria-label="Dismiss" onClick=${() => setNotice("")}><${Icon} name="close" /></button>
+        </div>`
+        }
+        <div class="widget-stage" ref=${holder}></div>
         ${error && html`<p class="widget-error" role="alert">${error}</p>`}
-        ${message && html`<${ConfirmSend} message=${message} online=${state.online} />`}
+        ${message && html`<${ConfirmSend} message=${message} online=${live.online} />`}
+        ${asksMove && html`<${AskMove} id=${id} />`}
     </div>`;
+}
+
+/** Tell the person: a mark on the widget until they see it, and the sound they allowed. */
+function ring(id, text) {
+    if (!widgetOf(id)) {
+        return;
+    }
+
+    if (text) {
+        alertWidget(id, nameOf(id), text, () => say(id, { asksAlert: true }));
+    }
+
+    say(id, { rang: true });
 }
 
 // ─── The detached window ─────────────────────────────────────────────────────────
 
-/** Copy the look of the app into a window of ours: its style sheets, its colours, and what the theme set on the root. */
+/** Give a window of ours the colours of the app now: what the theme set on the root, and its own style elements. */
+function tint(win) {
+    const page = win.document;
+    const styles = page.head.querySelectorAll("style");
+
+    for (const { name, value } of document.documentElement.attributes) {
+        page.documentElement.setAttribute(name, value);
+    }
+
+    [...document.head.querySelectorAll("style")].forEach((each, at) => {
+        if (styles[at] && styles[at].textContent !== each.textContent) {
+            styles[at].textContent = each.textContent;
+        }
+    });
+}
+
+/** Copy the look of the app into a window of ours: its style sheets and its colours. */
 function dress(win) {
-    const { documentElement: root, head } = document;
+    const { head } = document;
     const page = win.document;
 
     page.head.replaceChildren(
@@ -343,18 +523,37 @@ function dress(win) {
         ),
     );
 
-    for (const { name, value } of root.attributes) {
-        page.documentElement.setAttribute(name, value);
-    }
-
+    tint(win);
     page.body.className = "widget-window";
 }
 
-/** Give a widget a real window. In a click only: browsers refuse it at another time. */
-async function detach(id) {
+/**
+ * Give a widget a real window. In a click only: browsers refuse it at another time. Its page starts again there, with
+ * what the person typed; when a part of that cannot go along, it asks first (`sure`: they said yes).
+ */
+async function detach(id, sure = false) {
+    if (windows.has(id)) {
+        windows.get(id).focus();
+
+        return true;
+    }
+
+    const left = await pages.get(id)?.leave();
     const old = widgetOf(id);
-    const w = Math.round(old.window?.w ?? old.float?.w ?? FLOAT.w);
-    const h = Math.round(old.window?.h ?? old.float?.h ?? FLOAT.h);
+
+    if (!old || old.draft) {
+        return false;
+    }
+
+    if (left?.lost && !sure) {
+        say(id, { asksMove: true });
+
+        return false;
+    }
+
+    const at = old.window ?? {};
+    const w = Math.round(at.w ?? old.float?.w ?? FLOAT.w);
+    const h = Math.round(at.h ?? old.float?.h ?? FLOAT.h);
     const pip = window.documentPictureInPicture;
     let win = null;
 
@@ -363,81 +562,152 @@ async function detach(id) {
         win = await pip.requestWindow({ width: w, height: h }).catch(() => null);
     }
 
-    win ??= window.open("", `pocket-widget-${id}`, `popup,width=${w},height=${h}`);
+    const onTop = win !== null;
+    const where = Number.isFinite(at.x) ? `,left=${at.x},top=${at.y}` : "";
+
+    win ??= window.open("", `pocket-widget-${id}`, `popup,width=${w},height=${h}${where}`);
 
     if (!win) {
-        store.set({});
+        notify("error", "The browser did not allow a window. Allow pop-ups for this address.");
 
-        return;
+        return false;
+    }
+
+    if (left) {
+        carries.set(id, left);
     }
 
     dress(win);
     win.document.title = nameOf(id);
     windows.set(id, win);
     win.addEventListener("pagehide", () => {
-        if (windows.get(id) === win) {
-            windows.delete(id);
+        if (windows.get(id) !== win) {
+            return;
+        }
 
+        const size = {
+            w: win.innerWidth,
+            h: win.innerHeight,
+            ...(!onTop && { x: win.screenX, y: win.screenY }),
+        };
+
+        windows.delete(id);
+
+        // After the window went, and never while the app itself goes: a reload keeps its widgets as they were.
+        setTimeout(() => {
             const now = widgetOf(id);
 
-            if (now?.place === "window") {
-                changeWidget(id, {
-                    place: now.back,
-                    window: { ...now.window, w: win.innerWidth, h: win.innerHeight },
-                });
+            if (!going && now?.place === "window") {
+                changeWidget(id, { place: now.back, window: { ...now.window, ...size } });
             }
-        }
+        });
     });
+    announced = `${nameOf(id)}, ${SAID.window}`;
     changeWidget(id, { place: "window", folded: false });
+
+    return true;
 }
 
-function Detached({ id, version, win, attempt }) {
+/** The window's widget goes back to its place in the app, with what the person typed. */
+async function putBack(id, sure = false) {
+    const left = await pages.get(id)?.leave();
+    const win = windows.get(id);
+
+    if (left?.lost && !sure) {
+        say(id, { asksMove: true });
+    } else if (win) {
+        if (left) {
+            carries.set(id, left);
+        }
+
+        win.close();
+    }
+}
+
+function Detached({ id, version, win, live, attempt }) {
+    const draw = useRef(null);
+
+    draw.current = () =>
+        render(
+            html`<header class="widget-back">
+                <span>${nameOf(id)}</span>
+                <button onClick=${() => putBack(id)}>Put back</button>
+            </header>
+            <${Page}
+                id=${id}
+                version=${version}
+                live=${live}
+                attempt=${attempt}
+                front=${true}
+                view=${{ place: "window", width: win.innerWidth, height: win.innerHeight, visible: !win.document.hidden }}
+            />`,
+            win.document.body,
+        );
+    useLayoutEffect(() => draw.current());
     useLayoutEffect(() => {
-        const host = win.document.body;
+        const again = () => draw.current();
+        const theme = new MutationObserver(() => requestAnimationFrame(() => tint(win)));
+        // A window that closes gives no time to ask its page: keep what the person typed up to a second ago.
+        const timer = setInterval(async () => {
+            const left = await pages.get(id)?.leave();
 
-        const draw = () =>
-            render(
-                html`<${Page}
-                    id=${id}
-                    version=${version}
-                    attempt=${attempt}
-                    view=${{ place: "window", width: win.innerWidth, height: win.innerHeight, visible: !win.document.hidden }}
-                />`,
-                host,
-            );
+            if (left && windows.get(id) === win) {
+                carries.set(id, left);
+            }
+        }, 1000);
 
-        draw();
-        win.addEventListener("resize", draw);
-        win.document.addEventListener("visibilitychange", draw);
+        win.addEventListener("resize", again);
+        win.document.addEventListener("visibilitychange", again);
+        theme.observe(document.documentElement, {
+            attributes: true,
+            attributeFilter: ["data-mode", "data-colors", "data-theme", "data-motion"],
+        });
 
+        // Sign-out, or the widget goes: no window stays.
         return () => {
-            win.removeEventListener("resize", draw);
-            win.document.removeEventListener("visibilitychange", draw);
-        };
-    }, [id, version, win, attempt]);
-    // Sign-out, or the widget goes: no window stays.
-    useLayoutEffect(
-        () => () => {
+            clearInterval(timer);
+            theme.disconnect();
+            win.removeEventListener("resize", again);
+            win.document.removeEventListener("visibilitychange", again);
             render(null, win.document.body);
             windows.delete(id);
             win.close();
-        },
-        [win],
-    );
+        };
+    }, [win]);
 
     return null;
 }
 
-addEventListener("pagehide", () => {
-    for (const win of windows.values()) {
+/** The app's own page goes. */
+let going = false;
+
+function closeWindows() {
+    const open = [...windows.values()];
+
+    windows.clear();
+
+    for (const win of open) {
         win.close();
     }
+}
+
+addEventListener("pagehide", () => {
+    going = true;
+    closeWindows();
+});
+addEventListener("pageshow", () => {
+    going = false;
+});
+// At the click, before the request: with no network it fails, and nothing of this person may stay in a window.
+addEventListener("pocket:signedOut", () => {
+    closeWindows();
+    stopAlerts();
 });
 
 // ─── The bar and its menu ────────────────────────────────────────────────────────
 
 const barOf = (id) =>
-    document.querySelector(`.widget-box[data-id="${id}"] .widget-name[aria-current]`);
+    document.querySelector(`.widget-box[data-id="${id}"] .widget-tab[aria-current]`);
 let cameFrom = null;
 
 function focusBar(id) {
@@ -448,7 +718,7 @@ function focusBar(id) {
 export function nextWidget(from = null) {
     const all = [
         ...document.querySelectorAll(
-            ".widget-box:not([data-place=pill]) .widget-name[aria-current], .widget-pill",
+            ".widget-box:not([data-place=pill]) .widget-tab[aria-current], .widget-pill",
         ),
     ];
     const active = document.activeElement;
@@ -483,7 +753,7 @@ function PlacePicture({ place }) {
     </svg>`;
 }
 
-function Menu({ id, place, close, reload }) {
+function Menu({ id, place, close, reload, change }) {
     const ref = useRef(null);
     const { detail } = said.get(id) ?? {};
     const phone = PHONE.matches;
@@ -491,7 +761,7 @@ function Menu({ id, place, close, reload }) {
     useLayoutEffect(() => {
         const before = document.activeElement;
 
-        ref.current.querySelector("button").focus({ preventScroll: true });
+        ref.current.querySelector("button, select").focus({ preventScroll: true });
 
         const outside = (event) => {
             if (!ref.current?.contains(event.target)) {
@@ -513,11 +783,11 @@ function Menu({ id, place, close, reload }) {
     }, []);
 
     const keys = (event) => {
-        const items = [...ref.current.querySelectorAll("button")];
+        const items = [...ref.current.querySelectorAll("button, select")];
         const at = items.indexOf(document.activeElement);
         const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[event.key];
 
-        if (step) {
+        if (step && !(event.target.matches("select") && event.key.match(/Up|Down/))) {
             event.preventDefault();
             items[(at + step + items.length) % items.length].focus();
         } else if (event.key === "Escape") {
@@ -533,9 +803,19 @@ function Menu({ id, place, close, reload }) {
     };
 
     const thing = detail?.thing;
-    const version = widgetOf(id)?.version ?? thing?.newestVersion;
+    const pinned = widgetOf(id)?.version ?? null;
+    const version = pinned ?? thing?.newestVersion;
+    const can = detail?.access.capabilities ?? {};
+    const item = (label, action) =>
+        html`<button role="menuitem" onClick=${run(action)}>${label}</button>`;
 
-    return html`<div class="widget-menu" role="menu" aria-label=${nameOf(id)} ref=${ref} onKeyDown=${keys}>
+    if (draftOf(id)) {
+        return html`<div class="widget-moves" role="menu" aria-label=${nameOf(id)} ref=${ref} onKeyDown=${keys}>
+            ${item("Close", () => closeWidget(id))}
+        </div>`;
+    }
+
+    return html`<div class="widget-moves" role="menu" aria-label=${nameOf(id)} ref=${ref} onKeyDown=${keys}>
         ${
             !phone &&
             html`<div class="widget-where">
@@ -551,10 +831,30 @@ function Menu({ id, place, close, reload }) {
             )}
         </div>`
         }
-        <button role="menuitem" onClick=${run(reload)}>Reload</button>
-        ${thing && html`<button role="menuitem" onClick=${run(() => openSheet({ type: "widget-edit", thing, version, write: detail.access.capabilities.write }))}>Edit</button>`}
-        ${thing && html`<button role="menuitem" onClick=${run(() => openSheet({ type: "widget-share", thing, version, admin: detail.access.capabilities.admin, pinned: widgetOf(id).version !== null }))}>Share</button>`}
-        <button role="menuitem" onClick=${run(() => closeWidget(id))}>Close</button>
+        ${
+            detail?.versions.length > 1 &&
+            html`<select
+                aria-label="Version"
+                value=${pinned ?? ""}
+                onChange=${(event) => {
+                    changeWidget(id, { version: Number(event.target.value) || null });
+                    close();
+                }}
+            >
+                <option value="">Latest version</option>
+                ${[...detail.versions].reverse().map(
+                    (each) => html`<option key=${each.version} value=${each.version}>
+                        Version ${each.version}, ${new Date(each.createdAt).toLocaleDateString()}
+                    </option>`,
+                )}
+            </select>`
+        }
+        ${thing && can.write && canSteer() && item("Change with Pi", change)}
+        ${thing && item(isFavorite(id) ? "Remove from favorites" : "Add to favorites", () => toggleFavorite(thing))}
+        ${thing && item("Share", () => openSheet({ type: "widget-share", thing, version, admin: can.admin, pinned: pinned !== null }))}
+        ${thing && item(can.write ? "Edit" : "Source", () => openSheet({ type: "widget-edit", thing, version, write: can.write }))}
+        ${item("Reload", reload)}
+        ${item("Close", () => closeWidget(id))}
     </div>`;
 }
 
@@ -588,28 +888,48 @@ function Short({ id }) {
 // ─── Drag and size ───────────────────────────────────────────────────────────────
 
 /** Follow one pointer until it lets go. Escape, or a pointer the system takes, puts things back. */
-function follow(event, { onMove, onDrop, onCancel }) {
+function follow(event, { onMove, onDrop, onCancel, starts = 0 }) {
     const { pointerId: pointer, currentTarget: grip } = event;
     const root = document.documentElement;
+    const from = { x: event.clientX, y: event.clientY };
+    let begun = false;
 
-    grip.setPointerCapture(pointer);
-    // Frames take the pointer from the page: while something is dragged, they do not.
-    root.dataset.widgetDrag = "";
+    // Frames take the pointer from the page: while a button is down, they do not.
+    root.dataset.widgetDrag = "press";
 
     const end = (finish) => (last) => {
         if (last.pointerId !== undefined && last.pointerId !== pointer) {
             return;
         }
 
-        grip.removeEventListener("pointermove", moved);
-        grip.removeEventListener("pointerup", drop);
-        grip.removeEventListener("pointercancel", cancel);
+        removeEventListener("pointermove", moved);
+        removeEventListener("pointerup", drop);
+        removeEventListener("pointercancel", cancel);
         removeEventListener("keydown", escape, true);
         delete root.dataset.widgetDrag;
-        finish(last);
+
+        if (begun) {
+            finish(last);
+        }
     };
 
-    const moved = (next) => next.pointerId === pointer && onMove(next);
+    const moved = (next) => {
+        if (next.pointerId !== pointer) {
+            return;
+        }
+
+        // A press that does not move stays a click: the captured pointer would take it from the button.
+        if (!begun && Math.hypot(next.clientX - from.x, next.clientY - from.y) >= starts) {
+            begun = true;
+            grip.setPointerCapture(pointer);
+            root.dataset.widgetDrag = "";
+        }
+
+        if (begun) {
+            onMove(next);
+        }
+    };
+
     const drop = end(onDrop);
     const cancel = end(onCancel);
 
@@ -621,13 +941,18 @@ function follow(event, { onMove, onDrop, onCancel }) {
         }
     };
 
-    grip.addEventListener("pointermove", moved);
-    grip.addEventListener("pointerup", drop);
-    grip.addEventListener("pointercancel", cancel);
+    addEventListener("pointermove", moved);
+    addEventListener("pointerup", drop);
+    addEventListener("pointercancel", cancel);
     addEventListener("keydown", escape, true);
 }
 
+/** The last press moved something: the click that ends it opens nothing. */
+let dragged = false;
+
 function startDrag(event, id, from) {
+    dragged = false;
+
     if (event.button !== 0 || PHONE.matches || event.target.closest(".widget-do")) {
         return;
     }
@@ -642,52 +967,82 @@ function startDrag(event, id, from) {
     };
     let frame = 0;
 
+    const stop = () => {
+        cancelAnimationFrame(frame);
+        dragging = null;
+    };
+
     follow(event, {
+        starts: 4,
         onMove(next) {
             const point = { x: next.clientX, y: next.clientY };
-
-            if (!dragging && Math.hypot(point.x - start.x, point.y - start.y) < 4) {
-                return;
-            }
-
-            const { main, list, area } = rooms();
+            // Where things were before the app made a little room: a place must not move away from the pointer.
+            const room = dragging?.room ?? rooms();
+            const { main, list, area } = room;
             const rect = { x: point.x - grab.x, y: point.y - grab.y, ...size };
+            const out = outside(point, area);
 
+            dragged = true;
             dragging = {
                 id,
-                main,
-                list,
-                dock: dockAt(point, main, list),
-                rect: next.altKey ? rect : snapRect(rect, area),
+                out,
+                room,
+                dock: out ? null : dockAt(point, main, list),
+                rect: next.altKey || out ? rect : snapRect(rect, area, chatColumn()),
             };
             frame ||= requestAnimationFrame(() => {
                 frame = 0;
                 redraw();
             });
         },
-        onDrop() {
-            const last = dragging;
+        async onDrop(last) {
+            const { dock, out, rect, room } = dragging;
 
-            cancelAnimationFrame(frame);
-            dragging = null;
+            if (dock) {
+                stop();
+                move(id, dock);
 
-            if (last) {
-                if (last.dock) {
-                    move(id, last.dock);
-                } else {
-                    announced = `${nameOf(id)}, ${SAID.float}`;
-                    raiseWidget(id);
-                    changeWidget(id, { place: "float", float: anchor(last.rect, rooms().area) });
+                return;
+            }
+
+            const place = { place: "float", folded: false, float: anchor(rect, room.area) };
+
+            if (out) {
+                const { window: old } = widgetOf(id);
+
+                changeWidget(id, {
+                    window: {
+                        w: size.w,
+                        h: size.h,
+                        ...old,
+                        x: Math.round(last.screenX - grab.x),
+                        y: Math.round(last.screenY - grab.y),
+                    },
+                });
+
+                // A browser that allows no window here, or something that cannot go along: it floats at the edge.
+                if (await detach(id)) {
+                    stop();
+                    redraw();
+
+                    return;
                 }
             }
+
+            stop();
+            announced = `${nameOf(id)}, ${SAID.float}`;
+            raiseWidget(id);
+            changeWidget(id, place);
         },
         onCancel() {
-            cancelAnimationFrame(frame);
-            dragging = null;
+            stop();
             redraw();
         },
     });
 }
+
+/** The column of the messages and the message box: a float can stand right beside it. */
+const chatColumn = () => boxOf(document.querySelector(".pane > .composer-wrap .composer"));
 
 function startResize(event, id, edge, rect) {
     const start = { x: event.clientX, y: event.clientY };
@@ -753,15 +1108,53 @@ function DockEdge({ dock, rect }) {
 
 // ─── One widget ──────────────────────────────────────────────────────────────────
 
-function Box({ entry, place, rect, tabs, depth }) {
+function Box({ entry, place, rect, tabs, depth, swap }) {
     const { id } = entry;
     const [menu, setMenu] = useState(false);
     const [attempt, setAttempt] = useState(0);
+    const [live, setLive] = useState({ online: false, people: [] });
+    const [asking, setAsking] = useState(false);
+    const draft = draftOf(id);
     const last = useRef({ place, rect });
     const [moving, setMoving] = useState(false);
     const held = dragging?.id === id;
     const visible = place !== "pill" && place !== "tab";
     const win = windows.get(id);
+    const inView = visible && !document.hidden;
+
+    useLayoutEffect(() => {
+        if (!entry.draft) {
+            return watchWidget(id, (next) => {
+                setLive(next);
+                say(id, {
+                    name: next.detail?.thing.name ?? said.get(id)?.name,
+                    online: next.online,
+                    detail: next.detail,
+                });
+
+                if (next.gone) {
+                    closeWidget(id);
+                }
+            });
+        }
+    }, [id, attempt]);
+    // Closed: nothing of it stays, and nothing rings.
+    useLayoutEffect(
+        () => () => {
+            ringAt(id);
+
+            for (const each of [said, carries, asleep, seen, kept]) {
+                each.delete(id);
+            }
+        },
+        [id],
+    );
+    // A mark is there until the person sees the widget.
+    useLayoutEffect(() => {
+        if (inView && document.hasFocus() && said.get(id)?.rang) {
+            say(id, { rang: false });
+        }
+    });
 
     // A pill or a hidden tab keeps the size it had, so its page does not lay itself out for nothing.
     const box = visible ? rect : last.current.rect;
@@ -782,7 +1175,7 @@ function Box({ entry, place, rect, tabs, depth }) {
     last.current.rect = box;
 
     if (win && place === "window") {
-        return html`<${Detached} id=${id} version=${entry.version} win=${win} attempt=${attempt} />`;
+        return html`<${Detached} id=${id} version=${entry.version} win=${win} live=${live} attempt=${attempt} />`;
     }
 
     const keys = (event) => {
@@ -831,6 +1224,8 @@ function Box({ entry, place, rect, tabs, depth }) {
         class="widget-box"
         data-id=${id}
         data-place=${place}
+        data-part=${visible ? "widgets" : undefined}
+        data-swap=${swap || undefined}
         data-held=${held || undefined}
         data-moving=${moving || undefined}
         aria-label=${nameOf(id)}
@@ -838,27 +1233,30 @@ function Box({ entry, place, rect, tabs, depth }) {
         style=${`transform:translate(${box.x}px,${box.y}px);width:${box.w}px;height:${box.h}px;z-index:${held ? 90 : place === "float" ? 20 + depth : 1}`}
         onPointerDownCapture=${() => place === "float" && raiseWidget(id)}
     >
-        <header class="widget-bar" onPointerDown=${(event) => (place === "sheet" ? startSwipe(event) : startDrag(event, id, rect))}>
+        <header class="widget-bar" onPointerDown=${(event) => (place === "sheet" ? startSwipe(event, id, tabs) : startDrag(event, event.target.closest(".widget-tab")?.dataset.tab ?? id, rect))}>
             <div class="widget-names" role=${tabs.length > 1 ? "tablist" : undefined}>
                 ${(tabs.length > 1 ? tabs : [entry]).map(
                     (each) => html`<button
                         key=${each.id}
-                        class="widget-name"
+                        class="widget-tab"
+                        data-tab=${each.id}
                         role=${tabs.length > 1 ? "tab" : undefined}
                         aria-selected=${tabs.length > 1 ? each.id === id : undefined}
                         aria-current=${each.id === id ? "true" : undefined}
                         aria-haspopup="menu"
                         onKeyDown=${keys}
-                        onClick=${() => each.id !== id && changeWidget(each.id, {})}
-                    >${said.get(each.id)?.online === false && html`<span class="widget-off" title="Not connected"></span>`}<span>${nameOf(each.id)}</span>${each.id !== id && html`<${Short} id=${each.id} />`}</button>`,
+                        onClick=${() => each.id !== id && !dragged && (place === "sheet" ? openSheetOf(each.id) : changeWidget(each.id, {}))}
+                    >${each.id !== id && wants(each.id) && html`<span class="widget-wants" title="Needs you"></span>`}${!each.draft && said.get(each.id)?.online === false && html`<span class="widget-off" title="Not connected"></span>`}<span>${nameOf(each.id)}</span>${each.id !== id && html`<${Short} id=${each.id} />`}</button>`,
                 )}
             </div>
+            ${changing(id) && html`<span class="widget-busy" role="status">Changing…</span>`}
             <div class="widget-do">
                 <button aria-label="Fold" title="Fold (F)" onClick=${() => fold(id)}>
                     <${Icon} path="M6 12h12" size=${15} />
                 </button>
                 ${
                     place !== "sheet" &&
+                    !draft &&
                     html`<button aria-label="Open in its own window" title="Open in its own window" onClick=${() => detach(id)}>
                     <${Icon} path="M14 5h5v5M19 5l-8 8M11 6H5v13h13v-6" size=${15} />
                 </button>`
@@ -867,14 +1265,22 @@ function Box({ entry, place, rect, tabs, depth }) {
                     <${Icon} name="more" size=${15} />
                 </button>
             </div>
-            ${menu && html`<${Menu} id=${id} place=${entry.place} close=${() => setMenu(false)} reload=${() => setAttempt((n) => n + 1)} />`}
+            ${menu && html`<${Menu} id=${id} place=${entry.place} close=${() => setMenu(false)} change=${() => setAsking(true)} reload=${() => setAttempt((n) => n + 1)} />`}
         </header>
-        <${Page}
-            id=${id}
-            version=${entry.version}
-            attempt=${attempt}
-            view=${{ place: visible ? place : entry.place, width: Math.round(box.w), height: Math.round(box.h - 30), visible }}
-        />
+        ${
+            draft
+                ? draft.render()
+                : !asleep.has(id) &&
+                  html`<${Page}
+                      id=${id}
+                      version=${entry.version}
+                      live=${live}
+                      attempt=${attempt}
+                      front=${visible}
+                      view=${{ place: visible ? place : entry.place, width: Math.round(box.w), height: Math.round(box.h - 30), visible: inView }}
+                  />`
+        }
+        ${asking && html`<${ChangeWidget} id=${id} name=${said.get(id)?.name ?? "Widget"} onDone=${() => setAsking(false)} />`}
         ${
             place === "float" &&
             !held &&
@@ -887,10 +1293,12 @@ function Box({ entry, place, rect, tabs, depth }) {
     </section>`;
 }
 
+/** Something in it waits for the person, who does not see it now. */
+const wants = (id) => Boolean(said.get(id)?.needs || said.get(id)?.rang);
+
 function fold(id) {
     if (PHONE.matches) {
-        sheetId = null;
-        redraw();
+        openSheetOf(null);
     } else {
         foldWidget(id, true);
         requestAnimationFrame(() =>
@@ -899,25 +1307,36 @@ function fold(id) {
     }
 }
 
-/** The phone's sheet follows the finger down, and folds when it goes far enough. */
-function startSwipe(event) {
+/** The phone's sheet follows the finger down, and folds when it goes far enough. Sideways, the next widget comes. */
+function startSwipe(event, id, tabs) {
     const box = event.currentTarget.closest(".widget-box");
-    const from = event.clientY;
+    const from = { x: event.clientX, y: event.clientY };
+
+    dragged = false;
 
     if (event.target.closest(".widget-do")) {
         return;
     }
 
-    const by = (next) => Math.max(0, next.clientY - from);
+    const down = (next) => Math.max(0, next.clientY - from.y);
+    const across = (next) => next.clientX - from.x;
+    const sideways = (next) => tabs.length > 1 && Math.abs(across(next)) > down(next);
 
     follow(event, {
-        onMove: (next) => box.style.setProperty("--pull", `${by(next)}px`),
+        starts: 6,
+        onMove(next) {
+            dragged = true;
+            box.style.setProperty("--pull", sideways(next) ? "0px" : `${down(next)}px`);
+        },
         onDrop(next) {
             box.style.removeProperty("--pull");
 
-            if (by(next) > 80) {
-                sheetId = null;
-                redraw();
+            if (sideways(next) && Math.abs(across(next)) > 40) {
+                const at = tabs.findIndex((each) => each.id === id) + (across(next) < 0 ? 1 : -1);
+
+                openSheetOf(tabs[(at + tabs.length) % tabs.length].id);
+            } else if (down(next) > 80) {
+                openSheetOf(null);
             }
         },
         onCancel: () => box.style.removeProperty("--pull"),
@@ -929,9 +1348,10 @@ function Pill({ entry }) {
     const short = said.get(id)?.short;
 
     const open = () => {
-        if (PHONE.matches) {
-            sheetId = id;
-            redraw();
+        if (dragged) {
+            dragged = false;
+        } else if (PHONE.matches) {
+            openSheetOf(id);
         } else if (entry.folded) {
             changeWidget(id, { folded: false });
         } else {
@@ -944,6 +1364,9 @@ function Pill({ entry }) {
         class="widget-pill"
         data-id=${id}
         data-tone=${short?.tone}
+        data-wants=${wants(id) || undefined}
+        title=${wants(id) ? "Needs you" : undefined}
+        onPointerDown=${(event) => startDrag(event, id, boxOf(event.currentTarget))}
         style=${short?.progress === null || !short ? undefined : `--done:${short.progress}`}
         onClick=${open}
     ><i></i><span>${nameOf(id)}</span><${Short} id=${id} /></button>`;
@@ -951,29 +1374,95 @@ function Pill({ entry }) {
 
 // ─── The layer ───────────────────────────────────────────────────────────────────
 
-/** Where a drag can let go: a soft strip at each place, and the whole place under the pointer. */
+/** Where a drag can let go: the place under the pointer, and only a hint of the others. */
 function Places({ layout }) {
-    const { main, list, dock } = dragging;
-    const rects = dockRects(layout, main, list);
-    const strip = {
-        left: { ...rects.left, w: 56 },
-        right: { ...rects.right, x: rects.right.x + rects.right.w - 56, w: 56 },
-        bottom: { x: main.x + 68, y: main.y + main.h - 56, w: main.w - 136, h: 56 },
-        ...(rects.sidebar && {
-            sidebar: { ...rects.sidebar, y: rects.sidebar.y + rects.sidebar.h - 96, h: 96 },
-        }),
-    };
+    const { room, dock } = dragging;
+    const rects = dockRectsNow(layout, room);
 
-    return Object.keys(strip).map((each) => {
-        const { x, y, w, h } = each === dock ? rects[each] : strip[each];
-
-        return html`<div
+    return Object.entries(rects).map(
+        ([each, { x, y, w, h }]) => html`<div
             key=${each}
             class="widget-place"
+            data-dock=${each}
             data-on=${each === dock || undefined}
             style=${`left:${x}px;top:${y}px;width:${w}px;height:${h}px`}
-        ></div>`;
-    });
+        ></div>`,
+    );
+}
+
+/** This many pills stand in a row on a computer. More become one with their number. */
+const PILLS = 4;
+
+function Pills({ pills, style }) {
+    const [all, setAll] = useState(false);
+    const many = !PHONE.matches && pills.length > PILLS;
+
+    return html`<div class="widget-pills" data-all=${(many && all) || undefined} style=${style}>
+        ${(!many || all) && pills.map((each) => html`<${Pill} key=${each.id} entry=${each} />`)}
+        ${
+            many &&
+            html`<button
+                class="widget-pill"
+                aria-expanded=${all}
+                data-wants=${(!all && pills.some((each) => wants(each.id))) || undefined}
+                onClick=${() => setAll(!all)}
+            ><i></i><span>${all ? "Fewer" : `${pills.length} widgets`}</span></button>`
+        }
+    </div>`;
+}
+
+// ─── Sleep ───────────────────────────────────────────────────────────────────────
+
+const resting = new Set();
+/** Until when a widget is left awake that has something a new page would not: a recording, or a password. */
+const kept = new Map();
+const TRY_AGAIN_MS = 60_000;
+
+/** Close the pages of hidden widgets above the number that may run. What they show folded stays, and counts down. */
+function restPages(places) {
+    const now = Date.now();
+    const awake = [];
+
+    for (const [id, place] of places) {
+        const visible = place !== "pill" && place !== "tab";
+
+        if (visible || !seen.has(id)) {
+            seen.set(id, visible ? now : 0);
+        }
+
+        if (!asleep.has(id)) {
+            awake.push({
+                id,
+                visible: visible || resting.has(id) || kept.get(id) > now,
+                seen: seen.get(id),
+            });
+        }
+    }
+
+    for (const id of toSleep(awake, PHONE.matches ? AWAKE.phone : AWAKE.wide)) {
+        void rest(id);
+    }
+}
+
+async function rest(id) {
+    resting.add(id);
+    const before = seen.get(id);
+    const left = await pages.get(id)?.leave();
+
+    resting.delete(id);
+
+    if (left?.held || left?.lost) {
+        // It has something that a new page would not: another one sleeps.
+        kept.set(id, Date.now() + TRY_AGAIN_MS);
+        redraw();
+    } else if (widgetOf(id) && seen.get(id) === before) {
+        if (left) {
+            carries.set(id, left);
+        }
+
+        asleep.add(id);
+        redraw();
+    }
 }
 
 /** Frames keep their place in the page for life: the order they first opened in, which nothing sorts again. */
@@ -982,6 +1471,8 @@ const pageOrder = [];
 export function WidgetLayer() {
     const layout = widgets();
     const [, tick] = useState(0);
+    const shownPlaces = useRef(new Map());
+    const lastSheet = useRef(null);
     const open = layout.widgets.length > 0;
 
     useLayoutEffect(() => publishDocks(layout));
@@ -994,27 +1485,36 @@ export function WidgetLayer() {
         const again = () => tick((n) => n + 1);
         const observer = new ResizeObserver(again);
 
-        for (const each of document.querySelectorAll(
-            ".layout, .layout > .sidebar, .layout > .pane, .composer-wrap",
-        )) {
+        for (const each of document.querySelectorAll(".layout, .layout > *, .composer-wrap")) {
             observer.observe(each);
         }
 
         addEventListener("resize", again);
+        addEventListener("focus", again);
+        window.visualViewport?.addEventListener("resize", again);
+        window.visualViewport?.addEventListener("scroll", again);
+        document.addEventListener("visibilitychange", again);
         PHONE.addEventListener("change", again);
 
         return () => {
             observer.disconnect();
             removeEventListener("resize", again);
+            removeEventListener("focus", again);
+            window.visualViewport?.removeEventListener("resize", again);
+            window.visualViewport?.removeEventListener("scroll", again);
+            document.removeEventListener("visibilitychange", again);
             PHONE.removeEventListener("change", again);
         };
     }, [open, store.state.conversationId, store.state.board, layout]);
 
+    const sheetId = store.state.widgetSheet;
     const sheet = PHONE.matches && widgetOf(sheetId, layout) !== undefined;
 
-    useBack(sheet, () => {
-        sheetId = null;
-        redraw();
+    useBack(sheet, () => openSheetOf(null));
+    useLayoutEffect(() => {
+        if (open && !dragging) {
+            restPages(shownPlaces.current);
+        }
     });
 
     if (!open) {
@@ -1027,16 +1527,29 @@ export function WidgetLayer() {
         }
     }
 
+    shownPlaces.current.clear();
+
     const { place: placeOf } = shownNow(layout);
-    const { main, list, area } = rooms();
-    const rects = dockRects(layout, main, list);
+    const room = rooms();
+    const { main, area } = room;
+    const rects = dockRectsNow(layout, room);
     const places = new Map(layout.widgets.map((each) => [each.id, placeOf(each)]));
-    const pills = layout.widgets.filter((each) => places.get(each.id) === "pill");
+    const pills = layout.widgets.filter(
+        (each) => places.get(each.id) === "pill" && each.id !== dragging?.id,
+    );
     const pane = boxOf(document.querySelector(".layout > .pane")) ?? main;
-    const composer = boxOf(document.querySelector(".pane > .composer-wrap .composer"));
+    const wrap = boxOf(document.querySelector(".pane > .composer-wrap"));
+    const composer = chatColumn();
+    // In the room that the message box leaves above it (`data-pills`, widgets.css), so no line of the chat is under them.
     const right = innerWidth - (composer ? composer.x + composer.w : pane.x + pane.w - 16);
-    const bottom = innerHeight - (composer ? composer.y - 10 : pane.y + pane.h - 16);
-    const high = Math.round(innerHeight * 0.6);
+    const bottom = innerHeight - (wrap ? wrap.y + 40 : pane.y + pane.h - 10);
+    const swap = sheet && lastSheet.current !== null && lastSheet.current !== sheetId;
+    const screen = { w: innerWidth, h: innerHeight };
+    const eye = window.visualViewport;
+    const view = eye ? { y: eye.offsetTop, h: eye.height } : { y: 0, h: innerHeight };
+    const beside = composer && besideRect(area, composer);
+
+    lastSheet.current = sheet ? sheetId : null;
 
     return html`<div class="widget-layer" data-part="widgets">
         ${sheet && html`<div class="widget-scrim" onClick=${() => fold(sheetId)}></div>`}
@@ -1044,9 +1557,7 @@ export function WidgetLayer() {
         ${
             pills.length > 0 &&
             !sheet &&
-            html`<div class="widget-pills" style=${`right:${right}px;bottom:${bottom}px;max-width:${pane.w - 32}px`}>
-            ${pills.map((each) => html`<${Pill} key=${each.id} entry=${each} />`)}
-        </div>`
+            html`<${Pills} pills=${pills} style=${`right:${right}px;bottom:${bottom}px;max-width:${pane.w - 32}px`} />`
         }
         <div class="widget-boxes">
             ${pageOrder
@@ -1055,7 +1566,7 @@ export function WidgetLayer() {
                 .map((entry) => {
                     const { id } = entry;
                     let place = places.get(id);
-                    const tabs = DOCKS.includes(place)
+                    let tabs = DOCKS.includes(place)
                         ? layout.widgets.filter((each) => places.get(each.id) === place)
                         : [];
                     let rect;
@@ -1064,23 +1575,10 @@ export function WidgetLayer() {
                         rect = dragging.rect;
                         place = "float";
                     } else if (place === "sheet") {
-                        rect = { x: 0, y: innerHeight - high, w: innerWidth, h: high };
+                        rect = sheetRect(screen, view);
+                        tabs = layout.widgets;
                     } else if (DOCKS.includes(place)) {
                         rect = rects[place];
-
-                        // The bottom dock starts after the left one, and ends before the right one.
-                        if (place === "bottom") {
-                            const left = document.querySelector('.widget-slot[data-dock="left"]');
-                            const end = document.querySelector('.widget-slot[data-dock="right"]');
-                            const gap = rooms().gap;
-                            const x = left ? rects.left.x + rects.left.w + gap : main.x;
-
-                            rect = {
-                                ...rect,
-                                x,
-                                w: (end ? rects.right.x - gap : main.x + main.w) - x,
-                            };
-                        }
 
                         const front = tabs.filter((each) => each.id !== dragging?.id);
 
@@ -1088,7 +1586,14 @@ export function WidgetLayer() {
                             place = "tab";
                         }
                     } else {
-                        rect = floatRect(entry.float, area);
+                        rect = !entry.float && beside ? beside : floatRect(entry.float, area);
+                    }
+
+                    shownPlaces.current.set(id, place);
+
+                    // Asked for: its page starts again, with what it had.
+                    if (place !== "pill" && place !== "tab") {
+                        asleep.delete(id);
                     }
 
                     return html`<${Box}
@@ -1097,6 +1602,7 @@ export function WidgetLayer() {
                         place=${place}
                         rect=${rect}
                         tabs=${tabs}
+                        swap=${swap && place === "sheet"}
                         depth=${layout.widgets.indexOf(entry)}
                     />`;
                 })}

@@ -1,44 +1,110 @@
 // The open widgets of this person on this device: which ones, and where (`widget-places.js`). They do not depend on the
-// session on the screen. `widget-layer.js` draws them.
+// session on the screen. Only this module opens, moves, and closes one; `widget-layer.js` draws them.
 import { replaceAddress } from "./back.js";
 import { parseWidgetVersion, validWidget } from "./panel-layout.js";
 import { personStorage } from "./person-storage.js";
 import { navigate, notify, store } from "./store.js";
 import { DOCKS, NO_WIDGETS, readWidgets } from "./widget-places.js";
+import { keptLayout, syncLayout } from "./widget-sync.js";
+
+/** On a phone, not in a narrow window of a computer, a widget is a pill, or the one open sheet (`state.widgetSheet`). */
+export const PHONE = matchMedia(
+    "(pointer: coarse) and (max-width: 699px), (pointer: coarse) and (max-height: 500px)",
+);
 
 /** What the device keeps for a person: the open widgets and their places, and each widget's own memory. */
 const LAYOUT = "widgets";
 const memoryKey = (id) => `widget-memory.${id}`;
 const MEMORY_MAX = 65536;
+const form = () => (PHONE.matches ? "phone" : "wide");
 
 let loadedFor = null;
+/** Signed out, or about to be: no widget shows, also when the request for it fails. */
+let over = false;
+/** The text this tab last read or wrote: another tab of the device can have changed it since. */
+let lastRaw = null;
+
+function read(raw) {
+    lastRaw = raw;
+
+    try {
+        return readWidgets(JSON.parse(raw), validWidget);
+    } catch {
+        return NO_WIDGETS;
+    }
+}
 
 /** This person's layout on this device. Nothing before the server says who it is. */
 export function widgets() {
     const person = store.state.me?.id ?? null;
 
-    if (person === null) {
+    if (person === null || over) {
         return NO_WIDGETS;
     }
 
     if (loadedFor !== person) {
         loadedFor = person;
-        let kept = null;
+        const raw = personStorage.get(LAYOUT);
 
-        try {
-            kept = JSON.parse(personStorage.get(LAYOUT));
-        } catch {
-            // Broken: none.
+        store.state.widgets = read(raw);
+
+        if (raw === null) {
+            void restore(person);
         }
-
-        store.state.widgets = readWidgets(kept, validWidget);
     }
 
     return store.state.widgets;
 }
 
+/** This device keeps nothing: take what the server has, unless the person opened something first. */
+async function restore(person) {
+    const kept = await keptLayout(form()).catch(() => null);
+    const layout = readWidgets(kept, validWidget);
+
+    if (
+        layout.widgets.length > 0 &&
+        store.state.me?.id === person &&
+        store.state.widgets.widgets.length === 0 &&
+        personStorage.get(LAYOUT) === null
+    ) {
+        save(layout);
+    }
+}
+
+addEventListener("pocket:signedOut", () => {
+    over = true;
+    drafts.clear();
+    // Drawn again without them. Nothing is saved: the server keeps the layout for the next sign-in.
+    store.set({ widgets: NO_WIDGETS, widgetSheet: null });
+});
+
+// Two tabs of a browser are one device: the newest change wins.
+addEventListener("focus", () => {
+    const raw = loadedFor === null ? null : personStorage.get(LAYOUT);
+
+    if (raw !== null && raw !== lastRaw) {
+        const drafts = store.state.widgets.widgets.filter((each) => each.draft);
+        const next = read(raw);
+
+        store.set({ widgets: { ...next, widgets: [...next.widgets, ...drafts] } });
+    }
+});
+
 function save(layout) {
-    personStorage.set(LAYOUT, layout.widgets.length === 0 ? null : JSON.stringify(layout));
+    if (over) {
+        return;
+    }
+
+    // A widget that Pi is still writing is nobody's to keep.
+    const kept = { ...layout, widgets: layout.widgets.filter((each) => !each.draft) };
+    const raw = JSON.stringify(kept);
+
+    if (raw !== (lastRaw ?? JSON.stringify(NO_WIDGETS))) {
+        lastRaw = raw;
+        personStorage.set(LAYOUT, raw);
+        syncLayout(form(), kept);
+    }
+
     store.set({ widgets: layout });
 }
 
@@ -100,8 +166,25 @@ export function sizeDock(dock, size) {
     save({ ...layout, docks: withDock(layout, dock, { size: Math.round(size) }) });
 }
 
-/** Open a saved widget, or bring it to the front. It belongs to the person, not to the session on the screen. */
-export function openWidget(id, version = null, { place } = {}) {
+const NO_SHEET = { sheet: null, launcher: false, drawer: false };
+
+/** A new entry at the end, or in the place of the entry `from`. */
+function put(layout, entry, from, front) {
+    return {
+        ...layout,
+        widgets: layout.widgets.some((each) => each.id === from)
+            ? layout.widgets.map((each) => (each.id === from ? entry : each))
+            : [...layout.widgets, entry],
+        docks: front ? withDock(layout, entry.place, { active: entry.id }) : layout.docks,
+    };
+}
+
+/**
+ * Open a saved widget, or bring it to the front. It belongs to the person, not to the session on the screen. With
+ * `focus: false` nobody clicked: it shows in a dock, behind the tab in front there, or as a pill where there is no room.
+ * `from` is the key of the draft whose box it takes.
+ */
+export function openWidget(id, version = null, { place, focus = true, from } = {}) {
     if (!validWidget(id, version)) {
         notify("error", "This widget link is invalid.");
 
@@ -110,32 +193,84 @@ export function openWidget(id, version = null, { place } = {}) {
 
     const layout = widgets();
     const old = widgetOf(id, layout);
+    const draft = from === undefined ? undefined : widgetOf(draftId(from), layout);
+
+    if (old && !focus) {
+        closeDraft(from);
+
+        return;
+    }
+
+    const base = old ?? { id, back: "right", ...draft };
+    const wanted = place ?? base.place ?? "right";
     const entry = {
-        ...(old ?? { id, back: "right" }),
+        ...base,
+        id,
         version,
-        place: place ?? old?.place ?? "right",
-        folded: false,
+        place: focus || DOCKS.includes(wanted) ? wanted : "right",
+        folded: draft?.folded ?? false,
     };
+
+    delete entry.draft;
 
     if (entry.place !== "window") {
         entry.back = entry.place;
     }
 
-    save({
-        ...layout,
-        widgets: old
-            ? layout.widgets.map((each) => (each.id === id ? entry : each))
-            : [...layout.widgets, entry],
-        docks: withDock(layout, entry.place, { active: id }),
-    });
-    store.set({ sheet: null, launcher: false, drawer: false });
+    const front =
+        focus ||
+        activeIn(entry.place, layout) === null ||
+        (draft !== undefined && activeIn(entry.place, layout) === draft.id);
+
+    save(put(layout, entry, (old ?? draft)?.id, front));
+
+    if (focus) {
+        store.set({ ...NO_SHEET, widgetSheet: PHONE.matches ? id : null });
+    }
+
+    if (draft) {
+        drafts.delete(draft.id);
+    }
 }
+
+// ─── Drafts ──────────────────────────────────────────────────────────────────────
+
+const draftId = (key) => `draft:${key}`;
+const drafts = new Map();
+
+/** What a draft shows: `{ name, render }`. */
+export const draftOf = (id) => drafts.get(id);
+
+/** A widget that Pi writes now and that has no id yet. `render()` gives what its box shows. It is not kept. */
+export function openDraft(key, { name, render }) {
+    const id = draftId(key);
+    const layout = widgets();
+    const known = drafts.has(id);
+
+    drafts.set(id, { name, render });
+
+    if (known) {
+        store.set({});
+
+        return;
+    }
+
+    const entry = { id, draft: true, version: null, place: "right", back: "right", folded: false };
+
+    save(put(layout, entry, id, activeIn("right", layout) === null));
+}
+
+export const closeDraft = (key) => key !== undefined && closeWidget(draftId(key));
 
 export function closeWidget(id) {
     const layout = widgets();
 
+    drafts.delete(id);
     personStorage.set(memoryKey(id), null);
-    save({ ...layout, widgets: layout.widgets.filter((each) => each.id !== id) });
+
+    if (widgetOf(id, layout)) {
+        save({ ...layout, widgets: layout.widgets.filter((each) => each.id !== id) });
+    }
 }
 
 /** What a widget's page keeps on this device: it survives a reload and a move to a different window. */
@@ -149,7 +284,7 @@ export function widgetMemory(id) {
 
 export function keepWidgetMemory(id, json) {
     if (typeof json === "string" && json.length <= MEMORY_MAX && widgetOf(id)) {
-        personStorage.set(memoryKey(id), json);
+        personStorage.set(memoryKey(id), json === "null" ? null : json);
     }
 }
 

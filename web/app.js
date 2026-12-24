@@ -24,6 +24,7 @@ import { canGoBack, goBack, replaceAddress, startHistory, useBack } from "./back
 import { BrowserButton, BrowserPanel } from "./browser-panel.js";
 import { nextWidget, WidgetLayer, WidgetSlot } from "./widget-layer.js";
 import { launchWidget } from "./widget-target.js";
+import "./widget-work.js";
 import { browserAvailable, setBrowserOpen, toggleBrowser } from "./browser.js";
 import { PeopleButton, PeoplePanel } from "./chat.js";
 import { Composer, openingByAlt, shortModel, StatusLine } from "./composer.js";
@@ -893,8 +894,7 @@ function App() {
         inConversation && !placed && state.browserOpen && browserAvailable() && !state.missing;
     const filing = !placed && filesShown(state);
     // An extension's panel, in the same place: one panel at a time, so opening one closes the others.
-    const paneling =
-        !placed && !browsing && !filing && extPanelShown(state);
+    const paneling = !placed && !browsing && !filing && extPanelShown(state);
     const people = !placed && !browsing && !filing && !paneling && peopleDocked(state);
     const peeking = !placed && peeksWanted(state);
     const tiles = peeking ? peekTiles(state) : [];
@@ -1074,16 +1074,17 @@ function focusWindow(event) {
         return;
     }
 
-    const win = event.target.closest?.(".window");
+    const win = event.target.closest?.(".window, .widget-box");
 
     if (!win) {
         return;
     }
 
     // By the window's part name, as themes know it: `sidebar`, `peeks`, `people-panel`, `browser-panel`, `files-panel`,
-    // `extension-panel`.
+    // `extension-panel`, `widgets`.
     const name =
         [
+            "widgets",
             "sidebar",
             "peeks",
             "people-panel",

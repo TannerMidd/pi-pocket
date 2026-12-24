@@ -1,38 +1,26 @@
 <!doctype html>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
+<meta name="pocket-kit" content="1" />
 <title>Quiet sounds</title>
 <style>
-    :root {
-        color-scheme: light dark;
-        --line: color-mix(in srgb, currentColor 12%, transparent);
-        --accent: light-dark(#0b7a5c, #6fd3b0);
-        font: 13.5px/1.4 system-ui;
-    }
-    body {
-        margin: 0;
-    }
     main {
         height: 100vh;
         box-sizing: border-box;
         padding: 4px 12px 12px;
         display: grid;
-        grid-template-columns: repeat(auto-fit, minmax(84px, 1fr));
+        grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
         gap: 8px;
     }
-    button {
+    main > button {
         display: grid;
+        height: auto;
         place-content: center;
         justify-items: center;
         gap: 6px;
         min-height: 56px;
-        font: inherit;
-        color: inherit;
-        background: color-mix(in srgb, currentColor 5%, transparent);
-        border: 1px solid transparent;
-        border-radius: 8px;
-        cursor: pointer;
-        transition: 0.2s;
+        color: var(--body);
+        background: var(--card);
     }
     svg {
         width: 22px;
@@ -43,10 +31,9 @@
         stroke-linecap: round;
         opacity: 0.75;
     }
-    button[aria-pressed="true"] {
+    main > button[aria-pressed="true"] {
         color: var(--accent);
-        border-color: color-mix(in srgb, var(--accent) 45%, transparent);
-        background: color-mix(in srgb, var(--accent) 12%, transparent);
+        background: var(--accent-soft);
     }
 </style>
 <main></main>
@@ -121,6 +108,8 @@
         button.onclick = () => {
             playing.has(name) ? stop(name) : start(name);
             button.setAttribute("aria-pressed", playing.has(name));
+            // A new page would stop the sound: the app leaves this one awake, and asks before a move.
+            window.pi?.hold(playing.size > 0);
             const [first] = playing.keys();
             window.pi?.short(
                 playing.size

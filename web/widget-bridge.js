@@ -87,11 +87,11 @@ function validOps(ops) {
 
 const isText = (value, most) => typeof value === "string" && value.length <= most;
 const isPair = (each) => Array.isArray(each) && each.length === 2 && isText(each[0], 2000);
-const NO_ANSWER = Object.freeze({ fields: [], scrolled: [], tabs: [], lost: true });
+const NO_ANSWER = Object.freeze({ fields: [], texts: [], scrolled: [], tabs: [], lost: true });
 
 /** What a page leaves for the one that takes its place, rebuilt from the fields it may have. */
 function carried(raw) {
-    if (!raw || ![raw.fields, raw.scrolled, raw.tabs].every(Array.isArray)) {
+    if (!raw || ![raw.fields, raw.texts, raw.scrolled, raw.tabs].every(Array.isArray)) {
         return NO_ANSWER;
     }
 
@@ -101,6 +101,8 @@ function carried(raw) {
                 (each) => isPair(each) && (typeof each[1] === "boolean" || isText(each[1], 20000)),
             )
             .slice(0, 100),
+        // The page's own markup, back into the same widget in the same sandbox: the app never draws it.
+        texts: raw.texts.filter((each) => isPair(each) && isText(each[1], 200000)).slice(0, 20),
         scrolled: raw.scrolled
             .filter((each) => isPair(each) && Number.isFinite(each[1]))
             .slice(0, 20),

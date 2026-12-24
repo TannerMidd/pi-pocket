@@ -4650,6 +4650,8 @@ const RAIL_KEYS = [
     "sheet",
     "extensionsRev",
     "missing",
+    "widgetFavorites",
+    "widgets",
 ];
 
 /** Drawn again only when what it reads changes (`RAIL_KEYS`): not as an answer streams. */

@@ -604,7 +604,7 @@ export const THING_BRIDGE_SCRIPT = `(() => {
 
     // Another page of the widget takes over from this one: a new version, or the same one in its own window. What the
     // person put in and nothing saved goes along, with the scroll position, the chosen tab, and the focus. A password, a
-    // file, text in a contenteditable, and a part that the widget holds (pi.hold) cannot: then "lost" says so.
+    // file, and a part that the widget holds (pi.hold) cannot: then "lost" says so.
     const fieldsOf = () => Array.from(document.querySelectorAll("input, textarea, select"));
     const marked = (each) => each.type === "checkbox" || each.type === "radio";
     const typed = (each) => each.matches("textarea, input:not([type]), input[type=text], input[type=search], input[type=number], input[type=email], input[type=url], input[type=tel], input[type=date], input[type=time]");
@@ -629,13 +629,15 @@ export const THING_BRIDGE_SCRIPT = `(() => {
         return ":root > " + way.join(" > ");
     };
     let held = false;
-    let wrote = false;
+    const wrote = new Set();
     const hold = (on) => {
         held = on !== false;
     };
 
     addEventListener("input", (event) => {
-        wrote = wrote || Boolean(event.target && event.target.isContentEditable);
+        if (event.target && event.target.isContentEditable) {
+            wrote.add(event.target);
+        }
     }, true);
 
     const leave = () => {
@@ -644,6 +646,8 @@ export const THING_BRIDGE_SCRIPT = `(() => {
         const fields = fieldsOf().filter(edited);
         const secret = (each) => each.type === "password" || each.type === "file";
         const kept = fields.filter((each) => !secret(each) && each.type !== "hidden");
+        const texts = Array.from(wrote).filter((each) => each.isConnected).map((each) => [wayTo(each), each.innerHTML]);
+        const long = kept.length > 100 || kept.some((each) => each.value.length > 20000) || texts.length > 20 || texts.some((each) => each[1].length > 200000);
         let caret = null;
 
         try {
@@ -656,8 +660,9 @@ export const THING_BRIDGE_SCRIPT = `(() => {
                 .slice(0, 20).map((each) => [wayTo(each), each.scrollTop]),
             tabs: Array.from(document.querySelectorAll("pi-tabs")).slice(0, 20).map((each) => each.value),
             focus: focus, caret: caret, x: scrollX, y: scrollY,
-            held: held || wrote || fields.some(secret),
-            lost: held || wrote || fields.some(secret) || kept.length > 100 || kept.some((each) => each.value.length > 20000),
+            texts: texts,
+            held: held || fields.some(secret),
+            lost: held || fields.some(secret) || long,
         };
     };
     const arrive = (from) => {
@@ -696,6 +701,15 @@ export const THING_BRIDGE_SCRIPT = `(() => {
                 if (!typed(field)) {
                     field.dispatchEvent(new Event("change", { bubbles: true }));
                 }
+            }
+        }
+
+        for (const [name, text] of from.texts) {
+            const part = find(name);
+
+            if (part && part.isContentEditable && part.innerHTML !== text) {
+                part.innerHTML = text;
+                part.dispatchEvent(new Event("input", { bubbles: true }));
             }
         }
 

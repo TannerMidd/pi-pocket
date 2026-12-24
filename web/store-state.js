@@ -194,6 +194,8 @@ export const store = {
         extPanel: null,
         /** The open widgets of this person on this device (`widget-target.js`). */
         widgets: { v: 1, widgets: [], docks: {} },
+        /** The widget open as a sheet on a phone. */
+        widgetSheet: null,
         /** Extensions' top bar buttons that have no room there now, by item id: the menu lists them. */
         barLeft: [],
         /** Counts changes to what extensions' browser modules add (`extension-ui.js`), so what shows them draws again. */

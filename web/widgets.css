@@ -61,20 +61,155 @@
 }
 
 .widget-list {
-    margin-top: 14px;
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(150px, 100%), 1fr));
+    gap: 20px 14px;
+    margin: 16px 0 0;
+    padding: 0;
+    list-style: none;
 }
 
-.widget-list .overview-main {
-    display: flex;
-    overflow-wrap: anywhere;
+.widget-tile {
+    position: relative;
+    min-width: 0;
 }
 
-.widget-description {
+.widget-open-tile {
+    display: grid;
+    gap: 8px;
+    width: 100%;
+    padding: 0;
+    border: none;
+    background: none;
+    color: var(--text);
+    font: inherit;
+    text-align: start;
+    cursor: pointer;
+}
+
+.widget-thumb {
+    position: relative;
+    aspect-ratio: 4 / 3;
+    overflow: hidden;
+    border-radius: var(--r-card);
+    background: var(--card);
+}
+
+.widget-inert {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 340px;
+    height: calc(100% / var(--widget-scale, 0.5));
+    border: none;
+    transform: scale(var(--widget-scale, 0.5));
+    transform-origin: 0 0;
+    pointer-events: none;
+}
+
+.widget-inert.behind {
+    visibility: hidden;
+}
+
+.widget-letter {
+    position: absolute;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    color: var(--muted);
+    font-size: 40px;
+    font-weight: 300;
+    text-transform: uppercase;
+}
+
+.widget-open-tile:hover .widget-thumb,
+.widget-open-tile:focus-visible .widget-thumb {
+    outline: 1px solid var(--accent-line);
+}
+
+.widget-name {
     overflow: hidden;
     white-space: nowrap;
     text-overflow: ellipsis;
-    color: var(--body);
     font-size: 13px;
+}
+
+.widget-starred {
+    color: var(--accent);
+}
+
+.widget-more {
+    position: absolute;
+    top: 6px;
+    right: 6px;
+}
+
+.widget-more > .icon-button {
+    background: var(--card);
+    opacity: 0;
+}
+
+.widget-tile:hover .widget-more > .icon-button,
+.widget-more > .icon-button:focus-visible,
+.widget-more > .icon-button[aria-expanded="true"] {
+    opacity: 1;
+}
+
+@media (pointer: coarse) {
+    .widget-more > .icon-button {
+        opacity: 0.85;
+    }
+}
+
+.widget-menu {
+    position: absolute;
+    z-index: 2;
+    top: calc(100% + 4px);
+    right: 0;
+    display: grid;
+    min-width: 150px;
+    padding: 4px;
+    background: var(--card);
+    border: 1px solid var(--hair-2);
+    border-radius: var(--r-card);
+    box-shadow: 0 8px 24px rgb(0 0 0 / 0.3);
+}
+
+.widget-menu button {
+    padding: 8px 10px;
+    min-height: 34px;
+    border: none;
+    border-radius: var(--r-control);
+    background: none;
+    color: inherit;
+    font: inherit;
+    font-size: 13px;
+    text-align: start;
+    cursor: pointer;
+}
+
+.widget-menu button.warn {
+    color: var(--warn);
+}
+
+.widget-menu button:hover,
+.widget-menu button:focus-visible {
+    background: var(--hair);
+}
+
+@media (pointer: coarse) {
+    .widget-menu button {
+        min-height: 44px;
+    }
+}
+
+.widgets-none {
+    display: grid;
+    justify-items: center;
+    gap: 4px;
+    padding: 24px 12px;
+    text-align: center;
+    overflow-wrap: anywhere;
 }
 
 .widget-editor #widget-source {
@@ -84,56 +219,22 @@
     tab-size: 4;
 }
 
-.widget-panel {
-    overflow: auto;
-    padding-bottom: env(safe-area-inset-bottom);
-}
-
-.widget-panel .ext-panel-bar .icon-button,
 .widget-row .icon-button {
     width: 40px;
     height: 40px;
 }
 
-.widget-tools,
-.widget-status,
 .widget-review {
     padding: 6px 14px;
     border-bottom: 1px solid var(--hair);
     flex: none;
 }
 
-.widget-status {
-    overflow-wrap: anywhere;
-    font-size: 13px;
-    max-height: 35dvh;
-    overflow: auto;
-    color: var(--body);
-}
-
-.widget-status summary,
 .widget-form summary {
     cursor: pointer;
     color: var(--text);
     padding: 10px 0;
     min-height: 40px;
-}
-
-.widget-status .widget-form {
-    padding: 4px 0 12px;
-}
-
-.widget-dot {
-    display: inline-block;
-    width: 7px;
-    height: 7px;
-    margin-inline: 4px;
-    border-radius: 50%;
-    background: var(--muted);
-}
-
-.widget-dot[data-live="true"] {
-    background: var(--ok);
 }
 
 /* The page that shows, and for a moment the next version of it, one over the other. */
@@ -198,7 +299,6 @@
         font-size: 16px;
     }
 
-    .widget-panel .ext-panel-bar .icon-button,
     .widget-row .icon-button {
         width: 44px;
         height: 44px;
@@ -206,6 +306,93 @@
 
     .widget-editor #widget-source {
         font-size: 16px;
+    }
+}
+
+.widget-mark {
+    display: grid;
+    place-items: center;
+    width: 20px;
+    height: 20px;
+    border-radius: var(--r-control);
+    background: var(--card);
+    font-size: 10px;
+    font-weight: 600;
+    text-transform: uppercase;
+}
+
+.widget-card {
+    display: grid;
+    gap: 8px;
+    justify-items: start;
+    width: min(260px, 100%);
+    margin-block: 6px;
+    padding: 0;
+    border: none;
+    background: none;
+    color: var(--text);
+    font: inherit;
+    font-size: 13px;
+    text-align: start;
+}
+
+button.widget-card {
+    cursor: pointer;
+}
+
+.widget-card .widget-thumb {
+    width: 100%;
+}
+
+.widget-card-line {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    max-width: 100%;
+}
+
+.widget-draft {
+    position: relative;
+    flex: 1;
+    min-height: 240px;
+}
+
+.widget-draft .widget-inert {
+    width: 100%;
+    height: 100%;
+    transform: none;
+}
+
+.widget-change {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 8px 14px;
+    border-top: 1px solid var(--hair);
+    flex: none;
+}
+
+.widget-change input {
+    flex: 1;
+    min-width: 0;
+    padding: 9px 10px;
+    color: var(--text);
+    background: var(--card);
+    border: 1px solid var(--hair-2);
+    border-radius: var(--r-control);
+    font: inherit;
+}
+
+.widget-change p {
+    width: 100%;
+    margin: 0;
+}
+
+@media (pointer: coarse) {
+    .widget-change input {
+        font-size: 16px;
+        min-height: 44px;
     }
 }
 
@@ -231,6 +418,17 @@
 
 .widget-slot[data-dock="left"] {
     width: var(--dock-left);
+}
+
+/* A widget is held over this side: the app makes a little room before it lands. */
+.widget-slot[data-peek] {
+    animation: widget-peek var(--t-in) var(--ease-out);
+}
+
+@keyframes widget-peek {
+    from {
+        width: 0;
+    }
 }
 
 /* The docks below the conversation and the session list take their room from them. */
@@ -268,7 +466,8 @@
     border-radius: var(--r-float);
     box-shadow:
         0 0 0 1px var(--hair-2),
-        var(--pop);
+        0 2px 8px rgb(0 0 0 / var(--widget-shade, 0.12)),
+        0 24px 72px -8px rgb(0 0 0 / calc(var(--widget-shade, 0.12) * 3));
     animation: widget-in var(--t-in) var(--ease-out);
 }
 
@@ -304,6 +503,25 @@
     box-shadow: inset 0 0 0 var(--border) var(--window-border);
 }
 
+:root[data-tiling="on"][data-focus="widgets"]
+    .widget-box:is([data-place="left"], [data-place="right"], [data-place="bottom"]):is(
+        :hover,
+        :focus-within
+    ) {
+    box-shadow:
+        inset 0 0 0 var(--border) var(--window-border-active),
+        var(--window-ring);
+}
+
+/* Pills stand in a row of their own over the message box, or under a page without one. */
+:root[data-pills] .pane > .composer-wrap {
+    padding-top: 44px;
+}
+
+:root[data-pills] .pane:not(:has(> .composer-wrap)) {
+    padding-bottom: 48px;
+}
+
 /* Folded, or behind another tab: out of sight, and still running. */
 .widget-box:is([data-place="pill"], [data-place="tab"]) {
     visibility: hidden;
@@ -323,7 +541,11 @@
     cursor: grabbing;
 }
 
-:root[data-widget-drag] :is(iframe, .widget-box) {
+:root[data-mode="light"] .widget-layer {
+    --widget-shade: 0.06;
+}
+
+:root[data-widget-drag] iframe {
     pointer-events: none;
     user-select: none;
 }
@@ -347,7 +569,7 @@
     gap: 14px;
 }
 
-.widget-name {
+.widget-tab {
     display: flex;
     align-items: center;
     gap: 6px;
@@ -361,14 +583,14 @@
     transition: color var(--t-hover) var(--ease-out);
 }
 
-.widget-name > span:not(.widget-short, .widget-off) {
+.widget-tab > span:not(.widget-short, .widget-off) {
     overflow: hidden;
     white-space: nowrap;
     text-overflow: ellipsis;
 }
 
-.widget-name[aria-selected="true"],
-.widget-bar:hover .widget-name[aria-current] {
+.widget-tab[aria-selected="true"],
+.widget-bar:hover .widget-tab[aria-current] {
     color: var(--text);
 }
 
@@ -415,7 +637,7 @@
     outline-offset: -2px;
 }
 
-.widget-name:focus-visible {
+.widget-tab:focus-visible {
     outline-offset: -5px;
     border-radius: 9px;
 }
@@ -429,21 +651,37 @@
     overflow: hidden;
 }
 
-.widget-hold {
-    flex: 1;
+.widget-page > .widget-stage {
     min-height: 0;
+}
+
+.widget-ask {
+    flex: none;
     display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 2px 8px 8px 12px;
 }
 
-.widget-hold > .widget-frame {
-    min-height: 0;
-    background: transparent;
-    opacity: 0;
-    transition: opacity var(--t-in) var(--ease-out);
+.widget-ask > span {
+    flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+    color: var(--body);
 }
 
-.widget-hold > .widget-frame[data-ready] {
-    opacity: 1;
+.widget-busy {
+    flex: none;
+    color: var(--muted);
+    font-size: 12px;
+}
+
+.widget-wants {
+    flex: none;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--accent);
 }
 
 .widget-error {
@@ -482,7 +720,7 @@
     font: inherit;
 }
 
-.widget-menu {
+.widget-moves {
     position: absolute;
     top: 28px;
     right: 6px;
@@ -497,13 +735,25 @@
     animation: widget-in var(--t-hover) var(--ease-out);
 }
 
-.widget-menu > button {
+.widget-moves > button {
     height: 30px;
     padding: 0 8px;
     text-align: start;
 }
 
-.widget-menu button {
+.widget-moves > select {
+    height: 30px;
+    max-width: 200px;
+    padding: 0 4px;
+    color: var(--text);
+    background: none;
+    border: 0;
+    border-radius: var(--r-control);
+    font: inherit;
+    cursor: pointer;
+}
+
+.widget-moves button {
     color: var(--text);
     background: none;
     border: 0;
@@ -511,7 +761,7 @@
     cursor: pointer;
 }
 
-.widget-menu button:is(:hover, :focus-visible) {
+.widget-moves button:is(:hover, :focus-visible) {
     background: var(--card-2);
 }
 
@@ -612,20 +862,48 @@
     position: absolute;
     z-index: 80;
     border-radius: var(--r-float);
-    background: color-mix(in srgb, var(--accent) 9%, transparent);
-    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 22%, transparent);
+    border: 1px solid transparent;
     animation: widget-in var(--t-in) var(--ease-out);
     transition:
         left var(--t-hover) var(--ease-out),
         top var(--t-hover) var(--ease-out),
         width var(--t-hover) var(--ease-out),
         height var(--t-hover) var(--ease-out),
+        border-color var(--t-hover) var(--ease-out),
         background-color var(--t-hover) var(--ease-out);
 }
 
+/* The other places: a short mark at the edge that each one starts from, just to be seen. */
+.widget-place:not([data-on])::after {
+    content: "";
+    position: absolute;
+    width: 3px;
+    height: 48px;
+    border-radius: 2px;
+    background: color-mix(in srgb, var(--accent) 40%, transparent);
+}
+
+.widget-place[data-dock="left"]::after {
+    top: calc(50% - 24px);
+    left: 4px;
+}
+
+.widget-place[data-dock="right"]::after {
+    top: calc(50% - 24px);
+    right: 4px;
+}
+
+.widget-place:is([data-dock="bottom"], [data-dock="sidebar"])::after {
+    bottom: 4px;
+    left: calc(50% - 24px);
+    width: 48px !important;
+    height: 3px !important;
+}
+
 .widget-place[data-on] {
-    background: color-mix(in srgb, var(--accent) 20%, transparent);
-    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent);
+    z-index: 81;
+    border-color: color-mix(in srgb, var(--accent) 32%, transparent);
+    background: color-mix(in srgb, var(--accent) 7%, transparent);
 }
 
 .widget-pills {
@@ -652,6 +930,16 @@
     border-radius: var(--r-pill);
     pointer-events: auto;
     cursor: pointer;
+}
+
+.widget-pills[data-all] {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+}
+
+.widget-pill[data-wants] > i {
+    background: var(--accent);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 28%, transparent);
 }
 
 .widget-pill:hover {
@@ -708,6 +996,10 @@
     animation: widget-up var(--t-in) var(--ease-out);
 }
 
+.widget-box[data-place="sheet"][data-swap] {
+    animation: none;
+}
+
 @keyframes widget-up {
     from {
         margin-top: 40dvh;
@@ -752,7 +1044,7 @@
         height: 36px;
     }
 
-    .widget-menu > button {
+    .widget-moves > :is(button, select) {
         height: 44px;
     }
 }
@@ -767,8 +1059,52 @@
     font: 13px/1.4 var(--sans);
 }
 
+/* Its name, and the way back: only under the mouse. */
+.widget-back {
+    position: absolute;
+    inset: 0 0 auto;
+    z-index: 2;
+    display: flex;
+    align-items: center;
+    height: 24px;
+    padding: 0 4px 0 10px;
+    color: var(--muted);
+    background: var(--panel);
+    font-size: 12px;
+    opacity: 0;
+    transition: opacity var(--t-hover) var(--ease-out);
+}
+
+.widget-window:hover .widget-back,
+.widget-back:focus-within {
+    opacity: 1;
+}
+
+.widget-back span {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+
+.widget-back button {
+    height: 20px;
+    padding: 0 6px;
+    color: var(--text);
+    background: none;
+    border: 0;
+    border-radius: var(--r-control);
+    font: inherit;
+    cursor: pointer;
+}
+
+.widget-back button:is(:hover, :focus-visible) {
+    background: var(--card-2);
+}
+
 :root[data-motion="reduced"]
-    :is(.widget-box, .widget-place, .widget-pills, .widget-scrim, .widget-menu) {
+    :is(.widget-box, .widget-place, .widget-pills, .widget-scrim, .widget-moves) {
     animation: none;
     transition: none;
 }

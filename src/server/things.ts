@@ -1992,8 +1992,9 @@ export class Things {
                 }
 
                 const meta = await this.writeVersion(actor, args.thing, { html: args.html }, call);
+                const name = (await this.#snapshot(args.thing))?.name;
 
-                return { thing: args.thing, version: meta.version };
+                return { thing: args.thing, version: meta.version, name };
             }
 
             case "edit": {
@@ -2007,8 +2008,22 @@ export class Things {
                     { edits: args.edits },
                     call,
                 );
+                const name = (await this.#snapshot(args.thing))?.name;
 
-                return { thing: args.thing, version: meta.version };
+                return { thing: args.thing, version: meta.version, name };
+            }
+
+            // Only names the widget: the person's app decides whether to show it, and never with the focus.
+            case "open": {
+                if (!isThingId(args.thing)) {
+                    throw new Error("thing is a widget id (thg_...)");
+                }
+
+                const record = await this.#snapshot(args.thing);
+
+                this.#require(record, this.#app.config.userById(actor.id), "viewer");
+
+                return { thing: args.thing, version: record!.newestVersion, name: record!.name };
             }
 
             case "read": {
@@ -2098,7 +2113,7 @@ export class Things {
 
             default:
                 throw new Error(
-                    "action must be make, write, edit, read, state, change_state, errors, or list",
+                    "action must be make, write, edit, open, read, state, change_state, errors, or list",
                 );
         }
     }

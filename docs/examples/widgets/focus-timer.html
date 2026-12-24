@@ -1,142 +1,140 @@
 <!doctype html>
-<meta charset="utf-8" />
-<meta name="viewport" content="width=device-width,initial-scale=1" />
-<title>Focus</title>
-<style>
-    :root {
-        color-scheme: light dark;
-        --line: color-mix(in srgb, currentColor 12%, transparent);
-        --accent: light-dark(#0b7a5c, #6fd3b0);
-        font: 14px/1.4 system-ui;
-    }
-    body {
-        margin: 0;
-        height: 100vh;
-        display: grid;
-        place-content: center;
-        justify-items: center;
-        gap: clamp(8px, 4vh, 22px);
-    }
-    .dial {
-        position: relative;
-        display: grid;
-        place-items: center;
-        width: min(60vw, 52vh, 210px);
-        aspect-ratio: 1;
-        cursor: pointer;
-        background: none;
-        border: 0;
-        padding: 0;
-        color: inherit;
-    }
-    svg {
-        position: absolute;
-        inset: 0;
-        transform: rotate(-90deg);
-    }
-    circle {
-        fill: none;
-        stroke: var(--line);
-        stroke-width: 3;
-    }
-    #done {
-        stroke: var(--accent);
-        stroke-linecap: round;
-        stroke-dasharray: 1;
-        transition: stroke-dashoffset 0.5s linear;
-    }
-    time {
-        font-size: clamp(24px, 11vmin, 44px);
-        font-weight: 300;
-        letter-spacing: -0.02em;
-        font-variant-numeric: tabular-nums;
-    }
-    nav {
-        display: flex;
-        gap: 4px;
-    }
-    nav button {
-        padding: 5px 11px;
-        font: inherit;
-        font-size: 13px;
-        color: inherit;
-        opacity: 0.6;
-        background: none;
-        border: 0;
-        border-radius: 99px;
-        cursor: pointer;
-    }
-    nav button[aria-pressed="true"] {
-        opacity: 1;
-        background: var(--line);
-    }
-    @media (max-height: 170px) {
-        nav {
-            display: none;
+<html lang="en">
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="pocket-kit" content="1" />
+    <title>Focus</title>
+    <style>
+        main {
+            min-height: 100vh;
+            box-sizing: border-box;
+            display: grid;
+            place-content: center;
+            justify-items: center;
+            gap: clamp(8px, 5vh, 24px);
         }
-    }
-</style>
-<button class="dial" aria-label="Start or pause">
-    <svg viewBox="0 0 100 100">
-        <circle cx="50" cy="50" r="47" />
-        <circle id="done" cx="50" cy="50" r="47" pathLength="1" />
-    </svg>
-    <time>25:00</time>
-</button>
-<nav></nav>
-<script>
-    let timer = { minutes: 25, until: null, left: 25 * 60000 };
-    const face = document.querySelector("time");
-    const ring = document.querySelector("#done");
-    const left = () => (timer.until ? Math.max(0, timer.until - Date.now()) : timer.left);
-    const clock = (ms) => {
-        const s = Math.ceil(ms / 1000);
-        return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
-    };
-
-    function draw() {
-        const ms = left();
-        face.textContent = clock(ms);
-        ring.style.strokeDashoffset = 1 - ms / (timer.minutes * 60000);
-        for (const each of document.querySelectorAll("nav button")) {
-            each.setAttribute("aria-pressed", Number(each.value) === timer.minutes);
+        #dial {
+            position: relative;
+            display: grid;
+            place-items: center;
+            width: min(66vw, 58vh, 232px);
+            height: auto;
+            aspect-ratio: 1;
+            padding: 0;
+            background: none;
+            border-radius: 50%;
+            cursor: pointer;
         }
-    }
-
-    function save(next) {
-        timer = { ...timer, ...next };
+        #dial svg {
+            position: absolute;
+            inset: 0;
+            width: 100%;
+            height: 100%;
+            transform: rotate(-90deg);
+        }
+        circle {
+            fill: none;
+            stroke: var(--line);
+            stroke-width: 1.4;
+        }
+        #done {
+            stroke: var(--accent);
+            stroke-linecap: round;
+        }
+        #dial time {
+            font-size: clamp(22px, 17vmin, 56px);
+            font-weight: 400;
+            letter-spacing: -0.03em;
+            font-variant-numeric: tabular-nums;
+            color: var(--text);
+        }
+        @media (max-height: 190px) {
+            #lengths {
+                display: none;
+            }
+        }
+    </style>
+    <main>
+        <button id="dial" class="quiet" aria-label="Start or pause">
+            <svg viewBox="0 0 100 100" aria-hidden="true">
+                <circle cx="50" cy="50" r="48" />
+                <circle id="done" cx="50" cy="50" r="48" />
+            </svg>
+            <time>25:00</time>
+        </button>
+        <div class="row" id="lengths"></div>
+    </main>
+    <script>
         // The end time, and not the seconds: it is right after a reload, and in a different window.
-        window.pi?.memory.set(timer);
-        window.pi?.short(
-            timer.until
-                ? { until: timer.until, tone: "accent" }
-                : timer.left < timer.minutes * 60000
-                  ? { text: clock(timer.left) }
-                  : null,
-        );
-        draw();
-    }
+        let timer = pi.memory.value ?? { minutes: 25, until: null, left: 25 * 60000 };
+        const face = document.querySelector("time");
+        const ring = document.getElementById("done");
+        const lengths = document.getElementById("lengths");
+        const round = 2 * Math.PI * 48;
+        const left = () => (timer.until ? Math.max(0, timer.until - Date.now()) : timer.left);
 
-    document.querySelector(".dial").onclick = () =>
-        timer.until ? save({ until: null, left: left() }) : save({ until: Date.now() + left() });
+        function clock(ms) {
+            const seconds = Math.ceil(ms / 1000);
 
-    for (const minutes of [5, 25, 50]) {
-        const button = document.createElement("button");
-        button.value = minutes;
-        button.textContent = minutes;
-        button.setAttribute("aria-label", minutes + " minutes");
-        button.onclick = () => save({ minutes, until: null, left: minutes * 60000 });
-        document.querySelector("nav").append(button);
-    }
+            return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+        }
 
-    setInterval(() => {
-        if (timer.until && left() === 0) {
-            save({ until: null, left: timer.minutes * 60000 });
-            window.pi?.short({ text: "Done", tone: "ok" });
-        } else {
+        function draw() {
+            const part = left() / (timer.minutes * 60000);
+
+            face.textContent = clock(left());
+            // In the units of the drawing, so the end of the arc is exact at any size.
+            ring.style.strokeDasharray = `${round * part} ${round}`;
+            ring.style.opacity = part > 0 ? 1 : 0;
+
+            for (const each of lengths.children) {
+                each.setAttribute("aria-pressed", Number(each.value) === timer.minutes);
+            }
+        }
+
+        function tell() {
+            const paused = timer.left < timer.minutes * 60000;
+
+            pi.short(
+                timer.until
+                    ? { until: timer.until, tone: "accent", alert: "Time for a break" }
+                    : paused
+                      ? clock(timer.left)
+                      : null,
+            );
+        }
+
+        function save(next) {
+            timer = { ...timer, ...next };
+            pi.memory.set(timer);
+            tell();
             draw();
         }
-    }, 250);
-    draw();
-    window.pi?.memory.get().then((kept) => kept && save(kept));
-</script>
+
+        document.getElementById("dial").onclick = () =>
+            timer.until
+                ? save({ until: null, left: left() })
+                : save({ until: Date.now() + left() });
+
+        for (const minutes of [5, 25, 50]) {
+            const button = document.createElement("button");
+
+            button.className = "quiet";
+            button.value = minutes;
+            button.textContent = minutes;
+            button.setAttribute("aria-label", minutes + " minutes");
+            button.onclick = () => save({ minutes, until: null, left: minutes * 60000 });
+            lengths.append(button);
+        }
+
+        setInterval(() => {
+            if (timer.until && left() === 0) {
+                save({ until: null, left: timer.minutes * 60000 });
+            } else if (timer.until) {
+                draw();
+            }
+        }, 250);
+        draw();
+        tell();
+    </script>
+</html>

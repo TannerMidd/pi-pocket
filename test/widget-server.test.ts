@@ -132,7 +132,9 @@ test("each person and device keeps its own layout, without the widgets they may 
         [[shared]],
     );
 
-    await assert.rejects(app.widgetLayouts.save(me, "laptop", { app: "web", form: "wide", layout }));
+    await assert.rejects(
+        app.widgetLayouts.save(me, "laptop", { app: "web", form: "wide", layout }),
+    );
     await assert.rejects(
         app.widgetLayouts.save(me, laptop, {
             app: "web",

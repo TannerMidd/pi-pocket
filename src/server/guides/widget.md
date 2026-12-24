@@ -92,10 +92,10 @@ It fills the width, from 220 to 1200 px, and any height. The kit gives:
 - `pi.memory.value`, and `pi.memory.set(value)`: JSON for this person on this device (the unit, a filter, a private timer). It is there when the script starts, and null at first. Keep an end time, not a count of seconds: the page can sleep or start again.
 - `pi.short(value)`: what the folded widget shows, up to 16 characters: `"3 left"`, or `{ text, tone: "ok" | "warn" | "accent", progress: 0.4 }`. For a countdown `{ until: endTime, alert: "Time for a break" }`: the app counts, and alerts 1 time at the end, also when the page sleeps or sets the next value at that moment. `null` removes it. Set it for each widget that has 1 value to know.
 - `pi.alert("Build failed")`: a mark, and a sound or a notification if the person permits it: the app asks. Do not play a sound yourself. `pi.needs(true)`: only a quiet mark.
-- `pi.hold(true)` while something runs that a new page would stop, such as a recording: a new version then waits, and the app asks before it moves the widget to its own window. `pi.hold(false)` after it.
+- `pi.hold(true)` while something runs that a new page would stop, such as a recording or a sound: a new version then waits, the page does not sleep, and the app asks before it moves the widget to its own window. `pi.hold(false)` after it.
 - `pi.presence.watch((people) => …)`: `[{ person, name, me, value }]`, who has it open. The person here is the one with `me: true`, also as `pi.presence.me` (undefined until the first call). `person` is the stable id: use it for a vote (`"vote:" + person`), and `name` to show.
 - `pi.view.watch(({ place, width, height, visible }) => …)`: stop work that nobody sees. `pi.title("Sprint 12")` replaces the name in the bar.
-- `await pi.send(value)`: a message to Pi, which the person confirms. It rejects when they cancel.
+- `await pi.send(value)`: a message to Pi, which the person confirms. It rejects when they cancel, and at once while the widget is folded: call it from a click.
 - A public link has the kit and no `pi`. Write `window.pi?.` only if the widget must work there.
 
 A script that runs a lot (a canvas, a game) can have its own look: leave the kit out, or keep it and write your own rules, which always win. `pi.theme.watch(({ mode, vars }) => …)` gives the colours to a canvas.

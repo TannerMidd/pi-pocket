@@ -101,6 +101,15 @@ export function alertWidget(id, name, text, ask) {
     }
 }
 
+/** Nobody is signed in: nothing rings. */
+export function stopAlerts() {
+    for (const timer of timers.values()) {
+        clearTimeout(timer);
+    }
+
+    timers.clear();
+}
+
 /** Ring for `id` at `until`, in place of an earlier time; without one, never. Call it with each short value. */
 export function ringAt(id, until, ring) {
     clearTimeout(timers.get(id));
