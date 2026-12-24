@@ -92,6 +92,9 @@ export function createPocketHost(
             }
         },
         skills: (cwd) => app.skills(cwd),
+        projectPrompt: (conversationId, cwd, signal) =>
+            app.projectPrompt(conversationId, cwd, signal),
+        folderRead: (...args) => app.folderWaits.run(...args),
         resolveModel: (spec) => resolveModel(app.models, spec, app.signInNeeded),
         subagentModels: () => app.config.subagentModels,
         modelProblem: (ref, fresh) => app.providers.problem(ref, fresh),

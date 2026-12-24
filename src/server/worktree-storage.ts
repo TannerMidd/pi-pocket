@@ -16,6 +16,7 @@ import {
 import { lstat } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { describe } from "./errors.ts";
+import { folders } from "./folders.ts";
 import { git, GitError } from "./git.ts";
 import { openNoFollow, openNoFollowSync } from "./no-follow.ts";
 import { workspaceScheme } from "./paths.ts";
@@ -251,6 +252,10 @@ export type PreviewWorktreeInput = {
     fsOps?: WorktreeStorageFsOps;
     estimateOptions?: EstimateWorktreeOptions;
 };
+
+/** Looks at a project's folder, which may not answer. */
+const realOf = (path: string) => folders.read(path, "realStrict", path);
+const at = (path: string) => folders.read(path, "lstat", path);
 
 const realNative = (target: string): string => realpathSync.native(target);
 
@@ -941,12 +946,9 @@ export async function resolveWorktreeProject(
         return cancelled();
     }
 
-    const sourceCwd = realStrict(cwd, realNative);
+    const sourceCwd = await realOf(cwd);
 
-    if (
-        sourceCwd === undefined ||
-        !lstatSync(sourceCwd, { throwIfNoEntry: false })?.isDirectory()
-    ) {
+    if (sourceCwd === undefined || (await at(sourceCwd))?.kind !== "folder") {
         return {
             ok: false,
             status: "blocked",
@@ -978,10 +980,10 @@ export async function resolveWorktreeProject(
         const lines = out.replace(/\r\n/g, "\n").split("\n");
 
         if (lines.length >= 5 && lines[0]!.trim() !== "" && lines[4]!.trim() !== "") {
-            sourceTop = realStrict(lines[0]!.trim(), realNative);
+            sourceTop = await realOf(lines[0]!.trim());
             within = lines[1]!.trim();
-            gitDir = realStrict(resolve(sourceCwd, lines[2]!.trim()), realNative);
-            commonDir = realStrict(resolve(sourceCwd, lines[3]!.trim()), realNative);
+            gitDir = await realOf(resolve(sourceCwd, lines[2]!.trim()));
+            commonDir = await realOf(resolve(sourceCwd, lines[3]!.trim()));
             head = lines[4]!.trim();
         }
     } catch {
@@ -1047,14 +1049,14 @@ export async function resolveWorktreeProject(
 
     if (isLinkedWorktree) {
         const validateMainCandidate = async (rawPath: string): Promise<string | undefined> => {
-            const candidate = realStrict(rawPath, realNative);
+            const candidate = await realOf(rawPath);
 
             if (
                 candidate === undefined ||
                 candidate === commonDir ||
                 isSameOrInside(commonDir, candidate, process.platform) ||
-                !lstatSync(candidate, { throwIfNoEntry: false })?.isDirectory() ||
-                lstatSync(join(candidate, ".git"), { throwIfNoEntry: false }) === undefined
+                (await at(candidate))?.kind !== "folder" ||
+                (await at(join(candidate, ".git"))) === undefined
             ) {
                 return undefined;
             }
@@ -1069,7 +1071,7 @@ export async function resolveWorktreeProject(
                 ).trim();
 
                 return candidateCommon !== "" &&
-                    realStrict(resolve(candidate, candidateCommon), realNative) === commonDir
+                    (await realOf(resolve(candidate, candidateCommon))) === commonDir
                     ? candidate
                     : undefined;
             } catch {
@@ -2007,7 +2009,7 @@ async function estimateIncludeBytes(
     let realRoot: string;
 
     try {
-        realRoot = realpathSync.native(sourceTop);
+        realRoot = await folders.read(sourceTop, "realNative", sourceTop);
     } catch (error) {
         if (isMissingEntryError(error)) {
             return 0;
@@ -2059,7 +2061,7 @@ async function estimateIncludeBytes(
         let resolvedFrom: string;
 
         try {
-            resolvedFrom = realpathSync.native(from);
+            resolvedFrom = await folders.read(sourceTop, "realNative", from);
         } catch (error) {
             const code = (error as NodeJS.ErrnoException | undefined)?.code;
 

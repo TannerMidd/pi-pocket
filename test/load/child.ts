@@ -3,7 +3,9 @@ import { enableCompileCache } from "node:module";
 
 const level = Number(process.argv[2]);
 
-if (process.env.CHILD_CACHE) enableCompileCache(process.env.CHILD_CACHE);
+if (process.env.CHILD_CACHE) {
+    enableCompileCache(process.env.CHILD_CACHE);
+}
 
 if (level >= 1) {
     const { NodeExecutionEnv } = await import("@earendil-works/pi-durable/env/node");
@@ -12,8 +14,21 @@ if (level >= 1) {
     void [new NodeExecutionEnv({ cwd: "/tmp" }), createCodingTools];
 }
 
-if (level >= 2) await import("../../node_modules/@earendil-works/pi-ai/dist/api/anthropic-messages.js");
-if (level >= 3) await (await import("@earendil-works/pi-coding-agent")).ModelRuntime.create({ refreshOnCreate: false } as never);
+if (level >= 2) {
+    await import("../../node_modules/@earendil-works/pi-ai/dist/api/anthropic-messages.js");
+}
 
-process.on("message", (message: { at?: number; text?: string }) => { if (message === ("spin" as never)) for (;;); process.send!({ got: message.text?.length }); });
+if (level >= 3) {
+    await (
+        await import("@earendil-works/pi-coding-agent")
+    ).ModelRuntime.create({ refreshOnCreate: false } as never);
+}
+
+process.on("message", (message: { at?: number; text?: string }) => {
+    if (message === ("spin" as never)) {
+        for (;;) {}
+    }
+
+    process.send!({ got: message.text?.length });
+});
 process.send!("ready");

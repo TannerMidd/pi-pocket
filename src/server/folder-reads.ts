@@ -1,0 +1,303 @@
+/**
+ * The reads that `folders.ts` runs in a process of its own, by name. Each may hold its process for as long as the
+ * folder does not answer. What they take and give is copied between the processes: plain data only.
+ */
+import {
+    type Dirent,
+    existsSync,
+    lstatSync,
+    mkdirSync,
+    readdirSync,
+    readFileSync,
+    realpathSync,
+    statSync,
+} from "node:fs";
+import { join } from "node:path";
+import { describe, HttpError } from "./errors.ts";
+import type { DesignSystem, SystemChange } from "./design/system-types.ts";
+import type { ReadName } from "./folders.ts";
+import { FileUnread } from "./folders.ts";
+import * as repo from "./repo-files.ts";
+import type { SecretPlaces } from "./secrets.ts";
+import type { SkillSources, TrustChoice } from "./skills.ts";
+
+/** What a read of a path finds there; undefined for nothing. */
+export type PathFacts = { kind: "file" | "folder" | "link" | "other"; size: number };
+
+const factsOf = (stat: ReturnType<typeof statSync>): PathFacts | undefined =>
+    stat === undefined
+        ? undefined
+        : {
+              kind: stat.isFile()
+                  ? "file"
+                  : stat.isDirectory()
+                    ? "folder"
+                    : stat.isSymbolicLink()
+                      ? "link"
+                      : "other",
+              size: Number(stat.size),
+          };
+
+/** The project's AGENTS.md files, as Pi finds them. One that is there and cannot be read fails with `FileUnread`. */
+async function contextFiles(
+    cwd: string,
+    agentDir: string,
+): Promise<{ path: string; content: string }[]> {
+    const { loadProjectContextFiles } = await import("@earendil-works/pi-coding-agent");
+    const warn = console.error;
+    const warnings: string[] = [];
+
+    // Pi's loader leaves out a file it cannot read, and says so only on the console.
+    console.error = (...given: unknown[]) => void warnings.push(given.map(String).join(" "));
+
+    let files;
+
+    try {
+        files = loadProjectContextFiles({ cwd, agentDir });
+    } finally {
+        console.error = warn;
+    }
+
+    for (const warning of warnings) {
+        const path = /Could not read (.+?): /.exec(warning)?.[1];
+
+        // One that went away between two calls is not missing: the next request reads the folder again.
+        if (path !== undefined && existsSync(path)) {
+            try {
+                readFileSync(path);
+            } catch (error) {
+                throw new FileUnread(path, describe(error));
+            }
+        }
+    }
+
+    return files.map(({ path, content }) => ({ path, content }));
+}
+
+const skills = () => import("./skills.ts");
+const design = () => import("./design/tokens.ts");
+const policy = () => import("./file-policy.ts");
+
+export const reads = {
+    // ─── What a request's system prompt has of the project ───────────────────
+
+    /** The project's instructions and Pi's skills there. */
+    prompt: async (cwd: string, sources: SkillSources) => ({
+        files: await contextFiles(cwd, sources.agentDir),
+        skills: (await skills()).loadSessionSkills(cwd, sources),
+    }),
+    skills: async (cwd: string, sources: SkillSources) =>
+        (await skills()).loadSessionSkills(cwd, sources),
+    /** When Pi's trust store last changed; 0 without one. */
+    trustChanged: async (file: string) => statSync(file, { throwIfNoEntry: false })?.mtimeMs ?? 0,
+    projectTrust: async (cwd: string, sources: SkillSources) =>
+        (await skills()).readProjectTrust(cwd, sources),
+    saveProjectTrust: async (cwd: string, agentDir: string, choice: TrustChoice) =>
+        (await skills()).saveProjectTrust(cwd, agentDir, choice),
+    /** Prompt templates; without `sources`, none of the project's own. */
+    promptTemplates: async (
+        cwd: string,
+        agentDir: string,
+        paths: string[],
+        sources?: SkillSources,
+    ) =>
+        (await import("./prompts.ts")).loadPromptTemplates(cwd, agentDir, paths, {
+            project: sources !== undefined && !(await skills()).projectDistrusted(cwd, sources),
+        }),
+    expandSkill: async (
+        text: string,
+        commands: Parameters<typeof import("./prompts.ts").expandSkillCommand>[1],
+    ) => (await import("./prompts.ts")).expandSkillCommand(text, commands),
+    projectSettings: async (cwd: string, trustedByDefault: boolean) =>
+        (await import("./project-model.ts")).readProjectSettings(cwd, trustedByDefault),
+
+    // ─── The design system ───────────────────────────────────────────────────
+
+    designSystem: async (cwd: string) => (await design()).loadDesignSystem(cwd),
+    designSystemWithRaw: async (cwd: string) => (await design()).loadDesignSystemWithRaw(cwd),
+    writeDesignSystem: async (cwd: string, change: SystemChange): Promise<DesignSystem> =>
+        (await design()).writeDesignSystem(cwd, change),
+    designText: async (cwd: string) =>
+        (await import("./design/system.ts")).readDesignSystemText(cwd),
+    writeDesignText: async (cwd: string, content: string) =>
+        (await import("./design/system.ts")).writeDesignSystemText(cwd, content),
+    designFile: async (cwd: string, name: string) =>
+        (await import("./design/tokens-io.ts")).readDesignFile(cwd, name),
+    designScanRoot: async (cwd: string, path: string | undefined) => {
+        const { isOneFigFile, scanRoot } = await import("./design/scan.ts");
+        const root = scanRoot(cwd, path);
+
+        return { root, fig: isOneFigFile(root) };
+    },
+    designRenderPlan: async (root: string) =>
+        (await import("./design/scan-render-pages.ts")).planRender(root),
+
+    // ─── Git's files, and where paths lead ───────────────────────────────────
+
+    headIn: async (cwd: string) => repo.headIn(cwd),
+    placeOf: async (path: string) => repo.placeOf(path),
+    projectFolder: async (cwd: string) => {
+        const folder = repo.realOr(cwd);
+        const shared = repo.sharedGitDir(folder);
+
+        return { folder, ...(shared === undefined ? {} : { gitDir: repo.realOr(shared) }) };
+    },
+    real: async (path: string) => repo.real(path),
+    reals: async (paths: string[]) => paths.map((path) => repo.real(path)),
+    /** The same, or the path as it is when it cannot be read. */
+    realOr: async (path: string) => repo.realOr(path),
+    /** Where a path leads, or undefined when it is not there or cannot be read. */
+    realStrict: async (path: string) => repo.realStrict(path),
+    realNative: async (path: string) => realpathSync.native(path),
+    gitCommonDir: async (cwd: string) => repo.gitCommonDir(cwd),
+    worktreeHead: async (path: string, gitDir: string) => repo.worktreeHead(path, gitDir),
+    repoHead: async (cwd: string, gitDir: string) => repo.repoHead(cwd, gitDir),
+    isFastForward: async (gitDir: string, base: string, tip: string) =>
+        repo.isFastForward(gitDir, base, tip),
+    gitLocks: async (path: string, commonDir: string | undefined) =>
+        (await import("./worktree-inventory.ts")).readGitLocks(path, commonDir),
+    worktreePointsAt: async (folder: string, expected: string) =>
+        repo.wtAdminPointsAtPath(folder, expected),
+    relinkWorktree: async (folder: string, gitDir: string | undefined) =>
+        repo.relinkWorktree(folder, gitDir),
+    unfinished: async (path: string, gitDir: string | undefined) => repo.unfinished(path, gitDir),
+
+    // ─── Files and folders ───────────────────────────────────────────────────
+
+    exists: async (path: string) => existsSync(path),
+    stat: async (path: string) => factsOf(statSync(path, { throwIfNoEntry: false })),
+    lstat: async (path: string) => factsOf(lstatSync(path, { throwIfNoEntry: false })),
+    /** Which of these paths are there. */
+    present: async (paths: string[]) =>
+        paths.map((path) => lstatSync(path, { throwIfNoEntry: false }) !== undefined),
+    /** What shows that a file changed, for a path in a worktree; without a folder's own times. */
+    fileMarks: async (folder: string, paths: string[]) =>
+        paths.map((path) => {
+            const info = lstatSync(join(folder, path), { throwIfNoEntry: false });
+
+            return [
+                path,
+                info?.mode,
+                ...(info?.isDirectory() === true
+                    ? []
+                    : [info?.ino, info?.size, info?.mtimeMs, info?.ctimeMs]),
+            ];
+        }),
+    /** The text of a file, or undefined when it is not there or cannot be read. */
+    text: async (path: string) => {
+        try {
+            return readFileSync(path, "utf8");
+        } catch {
+            return undefined;
+        }
+    },
+    /** Refuse a path that is no folder: a 404 when it is not there, so the folder picker can offer to make it. */
+    checkFolder: async (path: string): Promise<void> => {
+        let found;
+
+        try {
+            found = statSync(path);
+        } catch (error) {
+            const { code } = error as NodeJS.ErrnoException;
+
+            if (code === "ENOTDIR") {
+                throw new HttpError(400, `${path} is inside a file, not a folder.`);
+            }
+
+            if (code === "ELOOP") {
+                throw new HttpError(400, `${path} is a link to nothing.`);
+            }
+
+            if (code !== "ENOENT") {
+                throw new HttpError(400, `Could not open ${path}: ${describe(error)}`);
+            }
+
+            // Not there, unless it is a link to nowhere: that cannot be made a folder either.
+            throw lstatSync(path, { throwIfNoEntry: false }) === undefined
+                ? new HttpError(404, `${path} isn't there.`)
+                : new HttpError(400, `${path} is a link to nothing.`);
+        }
+
+        if (!found.isDirectory()) {
+            throw new HttpError(400, `${path} is a file, not a folder.`);
+        }
+    },
+    makeFolder: async (path: string): Promise<void> => {
+        try {
+            mkdirSync(path, { recursive: true });
+        } catch (error) {
+            const { code } = error as NodeJS.ErrnoException;
+
+            // A file in the way, or a link that leads nowhere (or in a loop): the path cannot be a folder.
+            throw new HttpError(
+                409,
+                code === "EEXIST" || code === "ENOTDIR"
+                    ? `${path} is a file, or inside one.`
+                    : code === "ENOENT" || code === "ELOOP"
+                      ? `${path} is a broken link, or inside one.`
+                      : `Could not make ${path}: ${describe(error)}`,
+            );
+        }
+    },
+    /** A folder's entries, for the folder picker. */
+    entries: async (path: string) =>
+        readdirSync(path, { withFileTypes: true }).map((entry: Dirent) => ({
+            name: entry.name,
+            folder: entry.isDirectory(),
+            link: entry.isSymbolicLink(),
+        })),
+    repositoryRoot: async (cwd: string) => (await import("./find-file.ts")).repositoryRoot(cwd),
+    directPlaces: async (written: string, cwd: string) =>
+        (await import("./find-file.ts")).directPlaces(written, cwd),
+    usedPlaces: async (...args: Parameters<typeof import("./find-file.ts").usedPlaces>) =>
+        (await import("./find-file.ts")).usedPlaces(...args),
+    attachPiEdits: async (...args: Parameters<typeof import("./changes.ts").attachPiEdits>) =>
+        (await import("./changes.ts")).attachPiEdits(...args),
+
+    // ─── Who may read what ───────────────────────────────────────────────────
+
+    decideFiles: async (...args: Parameters<typeof import("./file-policy.ts").decideFiles>) =>
+        (await policy()).decideFiles(...args),
+    privateWorktreePaths: async (
+        ...args: Parameters<typeof import("./file-policy.ts").privateWorktreePaths>
+    ) => (await policy()).privateWorktreePaths(...args),
+    secretInPaths: async (places: SecretPlaces, paths: string[], cwd: string) =>
+        new (await import("./secrets.ts")).SecretLook(places).paths(paths, cwd),
+    secretInCommand: async (places: SecretPlaces, command: string, cwd: string) =>
+        new (await import("./secrets.ts")).SecretLook(places).command(command, cwd),
+};
+
+/** The modules that a read uses, loaded before its time starts: the limit is for the folder. */
+const NEEDS: Partial<Record<ReadName, () => Promise<unknown>>> = {
+    prompt: () => Promise.all([import("@earendil-works/pi-coding-agent"), skills()]),
+    skills,
+    projectTrust: skills,
+    saveProjectTrust: skills,
+    promptTemplates: () => Promise.all([import("./prompts.ts"), skills()]),
+    expandSkill: () => import("./prompts.ts"),
+    projectSettings: () => import("./project-model.ts"),
+    designSystem: design,
+    designSystemWithRaw: design,
+    writeDesignSystem: design,
+    designText: () => import("./design/system.ts"),
+    writeDesignText: () => import("./design/system.ts"),
+    designFile: () => import("./design/tokens-io.ts"),
+    designScanRoot: () => import("./design/scan.ts"),
+    designRenderPlan: () => import("./design/scan-render-pages.ts"),
+    repositoryRoot: () => import("./find-file.ts"),
+    directPlaces: () => import("./find-file.ts"),
+    usedPlaces: () => import("./find-file.ts"),
+    attachPiEdits: () => import("./changes.ts"),
+    gitLocks: () => import("./worktree-inventory.ts"),
+    decideFiles: policy,
+    privateWorktreePaths: policy,
+    secretInPaths: () => import("./secrets.ts"),
+    secretInCommand: () => import("./secrets.ts"),
+};
+
+/** A read by name, with its code loaded. */
+export async function loadRead(name: ReadName): Promise<(...args: unknown[]) => Promise<unknown>> {
+    await NEEDS[name]?.();
+
+    return reads[name] as (...args: unknown[]) => Promise<unknown>;
+}

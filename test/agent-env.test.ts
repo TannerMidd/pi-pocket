@@ -142,3 +142,17 @@ test("shells and background jobs of agents get none of it, but what a command it
     );
     assert.equal(readFileSync(file, "utf8"), "/the/persons/own|||/inbox|");
 });
+
+test("agents get the number of file threads that the person had, not the launcher's", () => {
+    const machine = { platform: "linux" as const, execPath: "/usr/bin/node" };
+    const env = { PI_POCKET_LAUNCHER: "1", UV_THREADPOOL_SIZE: "64" };
+
+    assert.equal(agentEnvChanges(env, machine).UV_THREADPOOL_SIZE, undefined);
+    assert.equal(
+        agentEnvChanges({ ...env, PI_POCKET_USER_UV_THREADPOOL_SIZE: "8" }, machine)
+            .UV_THREADPOOL_SIZE,
+        "8",
+    );
+    // Without the launcher the variable is the person's own.
+    assert.ok(!("UV_THREADPOOL_SIZE" in agentEnvChanges({ UV_THREADPOOL_SIZE: "8" }, machine)));
+});

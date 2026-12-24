@@ -1,7 +1,11 @@
 /** What blocked the main thread: a CPU profile, cut to the moments in which a 5 ms heartbeat came late. */
 import { Session } from "node:inspector/promises";
 
-type Node = { id: number; callFrame: { functionName: string; url: string; lineNumber: number }; children?: number[] };
+type Node = {
+    id: number;
+    callFrame: { functionName: string; url: string; lineNumber: number };
+    children?: number[];
+};
 
 const now = () => Number(process.hrtime.bigint() / 1000n);
 
@@ -50,6 +54,7 @@ export class Blocks {
 
         const name = (node: Node) =>
             `${node.callFrame.functionName || "(anon)"} ${node.callFrame.url.replace(/^.*\/(src\/server|@earendil-works|node_modules)\//, "")}:${node.callFrame.lineNumber + 1}`;
+
         const label = (id: number): { leaf: string; owner: string } => {
             const stack: Node[] = [];
 
@@ -59,16 +64,23 @@ export class Blocks {
 
             const leaf = stack[0]!;
             // The two nearest frames with a file: a native call says nothing without who called it.
-            const named = stack.filter((node) => /\/(src\/server|@earendil-works|node_modules)\//.test(node.callFrame.url));
+            const named = stack.filter((node) =>
+                /\/(src\/server|@earendil-works|node_modules)\//.test(node.callFrame.url),
+            );
 
-            return { leaf: leaf.callFrame.functionName, owner: named.slice(0, 2).map(name).join(" < ") || leaf.callFrame.functionName };
+            return {
+                leaf: leaf.callFrame.functionName,
+                owner: named.slice(0, 2).map(name).join(" < ") || leaf.callFrame.functionName,
+            };
         };
+
         const spans = this.#beats.sort((a, b) => a.from - b.from);
         const owners = new Map<string, { ms: number; worst: number }>();
         // The profiler has a clock of its own on some systems: both start together.
         let at = this.#startedAt;
         let index = 0;
         const inSpan = new Map<string, number>();
+
         const closeSpan = () => {
             for (const [owner, ms] of inSpan) {
                 const total = owners.get(owner) ?? { ms: 0, worst: 0 };
@@ -104,8 +116,20 @@ export class Blocks {
         const lengths = spans.map((span) => (span.to - span.from) / 1000).sort((a, b) => b - a);
 
         return {
-            blocks: { over25: lengths.length, over50: lengths.filter((ms) => ms > 50).length, over100: lengths.filter((ms) => ms > 100).length, sumMs: Math.round(lengths.reduce((a, b) => a + b, 0)), worstMs: lengths.slice(0, 5).map(Math.round) },
-            top: [...owners].sort((a, b) => b[1].ms - a[1].ms).slice(0, 22).map(([owner, { ms, worst }]) => `${Math.round(ms)} ms (worst ${Math.round(worst)}) ${owner}`),
+            blocks: {
+                over25: lengths.length,
+                over50: lengths.filter((ms) => ms > 50).length,
+                over100: lengths.filter((ms) => ms > 100).length,
+                sumMs: Math.round(lengths.reduce((a, b) => a + b, 0)),
+                worstMs: lengths.slice(0, 5).map(Math.round),
+            },
+            top: [...owners]
+                .sort((a, b) => b[1].ms - a[1].ms)
+                .slice(0, 22)
+                .map(
+                    ([owner, { ms, worst }]) =>
+                        `${Math.round(ms)} ms (worst ${Math.round(worst)}) ${owner}`,
+                ),
         };
     }
 }

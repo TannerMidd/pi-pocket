@@ -6,7 +6,7 @@ import { useBack } from "./back.js";
 import { freehandOn, planAvailable } from "./commands.js";
 import { actions, attempt, canSteer, navigateUp, openSheet, store } from "./store.js";
 import { says } from "./turns.js";
-import { html, Icon, usePresence } from "./ui.js";
+import { html, Icon, shortPath, usePresence } from "./ui.js";
 
 /**
  * The explicit route to the parent on every layout, outside the dock and the scrolling conversation. Up, not forward:
@@ -462,6 +462,34 @@ export function GoalBar() {
             canSteer() &&
             html`<button class="link small" onClick=${() => attempt(actions.clearGoal)}>
                 ${goal.status === "working" ? "Drop" : "Dismiss"}
+            </button>`
+        }
+    </div>`;
+}
+
+/** The session's folder does not answer: Pi waits for its instructions, and goes on by itself when they come. */
+export function FolderWaitBar() {
+    const { view, server } = store.state;
+    const wait = view.folderWait;
+
+    if (!wait) {
+        return null;
+    }
+
+    const path = html`<span class="mono">${shortPath(wait.path, server?.home)}</span>`;
+
+    return html`<div class="goal-bar" role="status" data-part="folder-wait">
+        <span class="grow">
+            ${
+                wait.reason === "silent"
+                    ? html`<strong>This folder does not answer:</strong> ${path}. Pi waits for it.`
+                    : html`<strong>This file cannot be read:</strong> ${path}. Pi waits for it.`
+            }
+        </span>
+        ${
+            canSteer() &&
+            html`<button class="link small" onClick=${() => attempt(actions.skipFolder)}>
+                Continue without it
             </button>`
         }
     </div>`;

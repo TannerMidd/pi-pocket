@@ -15,7 +15,7 @@ import {
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { cpus, homedir, loadavg } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import {
     getAgentDir,
@@ -105,6 +105,9 @@ import {
 } from "./docs.ts";
 import { agentEnvChanges } from "./agent-env.ts";
 import { describe, HttpError } from "./errors.ts";
+import { FolderWaits } from "./folder-waits.ts";
+import { folders } from "./folders.ts";
+import { lookAtPaths } from "./worktrees.ts";
 import { ExtensionCommands } from "./extension-commands.ts";
 import { ExtensionWebs, mayUse } from "./extension-web.ts";
 import { FolderFavorites } from "./folder-favorites.ts";
@@ -1168,7 +1171,9 @@ export class PocketApp {
             this.#log(`Push notifications are off: ${describe(error)}`);
         }
 
-        this.settings = SettingsManager.create(this.defaultCwd);
+        // Not with the default folder's own settings: `reloadSettings` adds them, as that folder may not answer.
+        this.settings = SettingsManager.create(this.dataDir);
+        await this.reloadSettings();
 
         try {
             configureHttp(
@@ -5029,10 +5034,66 @@ export class PocketApp {
         return artifactBundle(this, id, artifact, version);
     }
 
+    /**
+     * Follow the links of each folder a session works in, or has as its worktree, so that `inWorktree` can answer at
+     * once: before anything that removes a worktree or moves a session.
+     */
+    async lookAtFolders(...more: string[]): Promise<void> {
+        const paths: (string | undefined)[] = [...more];
+
+        for (const meta of Object.values(this.#sessions)) {
+            paths.push(meta?.cwd, meta?.worktree?.path);
+
+            for (const tree of [meta?.worktree, meta?.worktreeReleased]) {
+                paths.push(tree?.gitDir, tree?.source);
+
+                if (tree?.source !== undefined) {
+                    paths.push(dirname(tree.source));
+                }
+            }
+        }
+
+        for (const agent of this.#agents.values()) {
+            paths.push(agent?.cwd);
+        }
+
+        await lookAtPaths(paths.filter((path) => path !== undefined));
+    }
+
     /** The folder a conversation works in. */
     cwdOf(id: ConversationId): string {
         return this.#agents.get(id)?.cwd ?? this.#sessions[String(id)]?.cwd ?? this.defaultCwd;
     }
+
+    /** Read Pi's settings again: the global ones, and over them those of the default folder, as Pi does there. */
+    async reloadSettings(): Promise<void> {
+        const file = join(this.defaultCwd, ".pi", "settings.json");
+
+        this.#projectSettings = await folders
+            .read(this.defaultCwd, "text", file)
+            // While that folder does not answer, the last ones count.
+            .catch(() => this.#projectSettings);
+        await this.settings.reload();
+
+        if (this.#projectSettings === undefined) {
+            return;
+        }
+
+        try {
+            const own: unknown = JSON.parse(this.#projectSettings);
+
+            if (own !== null && typeof own === "object" && !Array.isArray(own)) {
+                this.settings.applyOverrides(own);
+            }
+        } catch {
+            // As Pi does with a file that is no JSON: the global settings count alone.
+        }
+    }
+
+    #projectSettings: string | undefined;
+
+    /** The sessions that wait for a folder that does not answer (`folder-waits.ts`). */
+    readonly folderWaits = new FolderWaits((id) => this.scheduleRoom(id));
 
     /** Pi's skills, prompt templates, and project trust (`app/skills-context.ts`). */
     readonly #skillsContext = new SkillsContext(this, () => this.#home);
@@ -5041,19 +5102,23 @@ export class PocketApp {
         return this.#skillsContext.skills(cwd);
     }
 
-    projectTrust(id: ConversationId, user: User): ProjectTrust {
+    projectPrompt(id: ConversationId, cwd: string, signal: AbortSignal | undefined) {
+        return this.#skillsContext.prompt(id, cwd, signal);
+    }
+
+    projectTrust(id: ConversationId, user: User): Promise<ProjectTrust> {
         return this.#skillsContext.projectTrust(id, user);
     }
 
-    setProjectTrust(id: ConversationId, user: User, choice: TrustChoice): ProjectTrust {
+    setProjectTrust(id: ConversationId, user: User, choice: TrustChoice): Promise<ProjectTrust> {
         return this.#skillsContext.setProjectTrust(id, user, choice);
     }
 
-    skillCommands(id: ConversationId): SkillCommand[] {
+    skillCommands(id: ConversationId): Promise<SkillCommand[]> {
         return this.#skillsContext.skillCommands(id);
     }
 
-    promptTemplates(id: ConversationId): PromptTemplate[] {
+    promptTemplates(id: ConversationId): Promise<PromptTemplate[]> {
         return this.#skillsContext.promptTemplates(id);
     }
 

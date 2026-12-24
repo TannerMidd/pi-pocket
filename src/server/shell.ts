@@ -5,7 +5,6 @@
  * done part of its work, so its entry says it was cut off. The entry goes in as a write submission, which Pi Durable
  * queues while Pi works and places where a message can go.
  */
-import { realpathSync } from "node:fs";
 import type { Context } from "@earendil-works/chord/context";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { Message } from "@earendil-works/pi-ai";
@@ -26,6 +25,7 @@ import type { User } from "./config.ts";
 import { ShellRequestsDoc } from "./docs.ts";
 import { SHELL_ENTRY, type ShellData } from "./entry-format.ts";
 import { describe, HttpError } from "./errors.ts";
+import { folders } from "./folders.ts";
 import { workspaceScheme } from "./paths.ts";
 import { ownRequest } from "./requests.ts";
 
@@ -80,7 +80,7 @@ const LIVE_SHELL_STATUSES = ["pending", "running", "waiting", "sleeping", "compl
 export type LiveShellTaskState = "none" | "live" | "uncertain" | "interrupted";
 
 /** Capture a local folder's real path alongside the given path so symlink switches cannot hide an active checkout. */
-function trackedCwds(cwd: string): string[] {
+async function trackedCwds(cwd: string): Promise<string[]> {
     if (cwd === "") {
         return [];
     }
@@ -89,13 +89,9 @@ function trackedCwds(cwd: string): string[] {
         return [cwd];
     }
 
-    try {
-        const real = realpathSync.native(cwd);
+    const real = await folders.read(cwd, "realOr", cwd);
 
-        return real === cwd ? [cwd] : [cwd, real];
-    } catch {
-        return [cwd];
-    }
+    return real === cwd ? [cwd] : [cwd, real];
 }
 
 export class Shell {
@@ -133,10 +129,11 @@ export class Shell {
                             return runtime.commit(() => finished, context);
                         }
 
-                        this.#executingCwds.set(
-                            taskId,
-                            trackedCwds(app.cwdOf(runtime.conversationId)),
-                        );
+                        const cwd = app.cwdOf(runtime.conversationId);
+
+                        // At once as given: a removal of the checkout that starts during the look must see it.
+                        this.#executingCwds.set(taskId, [cwd]);
+                        this.#executingCwds.set(taskId, await trackedCwds(cwd).catch(() => [cwd]));
 
                         // Set before the command starts: finding it set means a restart cut the command off.
                         const started = await runtime.memo<number>("started", context);
@@ -153,7 +150,13 @@ export class Shell {
                             );
 
                             if ("found" in env && env.found !== undefined) {
-                                this.#executingCwds.set(taskId, trackedCwds(env.found.cwd));
+                                const { cwd: at } = env.found;
+
+                                this.#executingCwds.set(taskId, [cwd, at]);
+                                this.#executingCwds.set(
+                                    taskId,
+                                    await trackedCwds(at).catch(() => [at]),
+                                );
                             }
 
                             if (!permitted()) {
@@ -335,9 +338,11 @@ export class Shell {
         const startToken = Symbol("shell-start");
 
         this.#starting.set(id, (this.#starting.get(id) ?? 0) + 1);
-        this.#startingCwds.set(startToken, trackedCwds(app.cwdOf(id)));
+        this.#startingCwds.set(startToken, [app.cwdOf(id)]);
 
         try {
+            this.#startingCwds.set(startToken, await trackedCwds(app.cwdOf(id)));
+
             if (user.role !== "owner" && app.guardOn()) {
                 const judged = await app.guard.judge("bash", { command }, app.cwdOf(id));
 

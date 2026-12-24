@@ -11,7 +11,6 @@ import type { Dirent } from "node:fs";
 import { lstat, open, opendir, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, join, posix, resolve, win32 } from "node:path";
-import { setImmediate } from "node:timers/promises";
 import { promisify } from "node:util";
 import { gzip as gzipCallback } from "node:zlib";
 import { git } from "./git.ts";
@@ -128,8 +127,12 @@ export type FileFilter = {
     ordinaryTree?: boolean;
     /** Whether a file can be listed. Both callbacks take absolute paths. */
     allow: (path: string) => boolean | Promise<boolean>;
+    /** The same for many at once, which costs one look at the folder's process. */
+    allowEach?: (paths: string[]) => Promise<boolean[]>;
     /** Empty to prune, known basenames to probe without enumerating, or undefined to enumerate. */
-    children: (dir: string) => readonly string[] | undefined;
+    children: (
+        dir: string,
+    ) => readonly string[] | undefined | Promise<readonly string[] | undefined>;
 };
 
 export type FileList = {
@@ -356,7 +359,7 @@ async function filteredFiles(cwd: string, max: number, filter: FileFilter) {
     const root = resolve(cwd);
     const home = homedir();
 
-    if (filter.children(root)?.length === 0) {
+    if ((await filter.children(root))?.length === 0) {
         return { files, truncated: false };
     }
 
@@ -377,7 +380,7 @@ async function filteredFiles(cwd: string, max: number, filter: FileFilter) {
 
         const prefix = queue[i]!;
         const dir = join(root, prefix);
-        const known = filter.children(dir);
+        const known = await filter.children(dir);
 
         if (known?.length === 0) {
             continue;
@@ -448,7 +451,7 @@ async function filteredFiles(cwd: string, max: number, filter: FileFilter) {
                         continue;
                     }
 
-                    if (filter.children(join(dir, entry.name))?.length === 0) {
+                    if ((await filter.children(join(dir, entry.name)))?.length === 0) {
                         continue;
                     }
                 } else if (!(await filter.allow(join(dir, entry.name)))) {
@@ -492,35 +495,29 @@ async function filteredFiles(cwd: string, max: number, filter: FileFilter) {
 async function fromGit(output: string, root: string, max: number, filter?: FileFilter) {
     const files = new Set<string>();
     const deadline = Date.now() + WALK_MS;
-    let scanned = 0;
-    let start = 0;
+    const listed = output.split("\0").slice(0, -1);
+    // Each batch waits for the check's process, which gives other requests a turn.
+    const batch = filter === undefined ? listed.length : filter.allowEach === undefined ? 1 : 256;
 
-    while (start < output.length) {
-        if (filter !== undefined) {
-            if (++scanned > SCAN_ENTRIES || Date.now() > deadline) {
-                return { files: nearest([...files], max).files, truncated: true };
+    for (let start = 0; start < listed.length; start += batch) {
+        if (filter !== undefined && (start >= SCAN_ENTRIES || Date.now() > deadline)) {
+            return { files: nearest([...files], max).files, truncated: true };
+        }
+
+        const names = listed.slice(start, start + batch);
+        const paths = names.map((name) => join(root, name));
+        const allowed =
+            filter === undefined
+                ? undefined
+                : await (filter.allowEach?.(paths) ??
+                      Promise.all(paths.map((each) => filter.allow(each))));
+
+        for (const [index, name] of names.entries()) {
+            if (allowed === undefined || allowed[index]) {
+                // A conflicted file is listed once per stage.
+                files.add(name);
             }
-
-            // The filesystem boundary check is synchronous. Give other requests a turn between batches.
-            if (scanned % 256 === 0) {
-                await setImmediate();
-            }
         }
-
-        const end = output.indexOf("\0", start);
-
-        if (end === -1) {
-            break;
-        }
-
-        const path = output.slice(start, end);
-
-        if (!filter || (await filter.allow(join(root, path)))) {
-            // A conflicted file is listed once per stage.
-            files.add(path);
-        }
-
-        start = end + 1;
     }
 
     return nearest([...files], max);
@@ -545,7 +542,8 @@ export async function listFiles(
 ): Promise<FileList> {
     const root = resolve(cwd);
     const ordinary =
-        filter === undefined || (filter.ordinaryTree && filter.children(root) === undefined);
+        filter === undefined ||
+        (filter.ordinaryTree && (await filter.children(root)) === undefined);
     const listed = ordinary ? await gitFiles(root, filter && WALK_MS) : undefined;
     const { files, truncated } =
         listed !== undefined

@@ -435,7 +435,7 @@ export async function conversationRoutes(
 
     // Whether Pi trusts the session's project, which its own skills wait for; only the owner answers.
     if (third === "trust" && method === "GET") {
-        return json(response, 200, app.projectTrust(id, user));
+        return json(response, 200, await app.projectTrust(id, user));
     }
 
     if (third === "trust" && method === "POST") {
@@ -449,7 +449,19 @@ export async function conversationRoutes(
             throw new HttpError(400, "choice must be trust, trust-parent, or distrust");
         }
 
-        return json(response, 200, app.setProjectTrust(id, user, body.choice));
+        return json(response, 200, await app.setProjectTrust(id, user, body.choice));
+    }
+
+    // Go on without the AGENTS.md of a folder that does not answer.
+    if (third === "folder-wait" && method === "POST") {
+        app.requireSteer(user);
+        await app.requireDriver(id, user);
+
+        if (!app.folderWaits.skip(id)) {
+            throw new HttpError(409, "This session does not wait for its folder anymore.");
+        }
+
+        return json(response, 200, { ok: true });
     }
 
     if (third === "fork" && method === "POST") {
@@ -524,7 +536,11 @@ export async function conversationRoutes(
             throw new HttpError(400, "path is required");
         }
 
-        return serveImage(request, response, app.workspace.conversationFile(user, id, requested));
+        return serveImage(
+            request,
+            response,
+            await app.workspace.conversationFile(user, id, requested),
+        );
     }
 
     // A file of the session's folder as a download (a design's export): whom the file viewer lets read it, as it is.
@@ -538,7 +554,7 @@ export async function conversationRoutes(
         // As the viewer's own route (`view`): reading a file whole takes the right to steer, not only to see.
         app.requireSteer(user);
 
-        const file = app.workspace.readableFile(user, id, requested);
+        const file = await app.workspace.readableFile(user, id, requested);
         const name = basename(typeof file === "string" ? file : file.path);
         const ascii = name.replace(/[^\x20-\x7e]|["\\]/g, "_");
         const headers = (size: number) => ({
@@ -723,12 +739,16 @@ export async function conversationRoutes(
 
     // Prompt templates and skills, for the message box's slash commands.
     if (third === "prompts" && method === "GET") {
-        const templates = app.promptTemplates(id).map(({ name, description, argumentHint }) => ({
+        const [prompts, commands] = await Promise.all([
+            app.promptTemplates(id),
+            app.skillCommands(id),
+        ]);
+        const templates = prompts.map(({ name, description, argumentHint }) => ({
             name,
             description,
             ...(argumentHint === undefined ? {} : { argumentHint }),
         }));
-        const skills = app.skillCommands(id).map(({ name, description }) => ({
+        const skills = commands.map(({ name, description }) => ({
             name: `skill:${name}`,
             description,
             argumentHint: "[what to do]",

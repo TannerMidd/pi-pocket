@@ -10,7 +10,6 @@ import {
     mkdirSync,
     readdirSync,
     readFileSync,
-    realpathSync,
     renameSync,
     rmSync,
     writeFileSync,
@@ -32,6 +31,7 @@ import type { User } from "../config.ts";
 import { DeletedDoc, SessionsDoc, type WorktreeReleaseRecord } from "../docs.ts";
 import { describe, HttpError, optionalText } from "../errors.ts";
 import { isPrivateManagedWorktreePath } from "../file-policy.ts";
+import { folders } from "../folders.ts";
 import type { ManagedFolderProof } from "../managed-storage.ts";
 import { expandHome, homePath } from "../paths.ts";
 import { writePiSession } from "../pi-sessions.ts";
@@ -63,6 +63,7 @@ import {
     discardWorktree,
     halfUndone,
     inWorktree,
+    lookAtPaths,
     isolateAndRemoveWorktree,
     LeftoverError,
     removeWorktree,
@@ -199,11 +200,11 @@ export class SessionCommands {
             request.worktree === true &&
             !remote &&
             user.role !== "owner" &&
-            isPrivateManagedWorktreePath(resolve(expandHome(requested.trim() || "~")), {
+            (await isPrivateManagedWorktreePath(resolve(expandHome(requested.trim() || "~")), {
                 canonicalDataDir: app.canonicalDataDir,
                 managedStorage: app.managedStorage,
                 worktreesDir: app.worktreesDir,
-            })
+            }))
         ) {
             throw new HttpError(403, "That folder is private to the owner.");
         }
@@ -217,10 +218,8 @@ export class SessionCommands {
             title ?? basename(folder),
             async ({ cwd, worktree }) => {
                 // An internal caller about to apply a person's explicit model keeps its previous starting pair.
-                const initial = this.defaultModel(
-                    undefined,
-                    projectDefaults && model === undefined && !remote ? cwd : undefined,
-                );
+                const own = projectDefaults && model === undefined && !remote ? cwd : undefined;
+                const initial = this.defaultModel(undefined, own, await this.#projectModel(own));
                 const conversation = await app.harness.createConversation(
                     {
                         ownership: { kind: "ownerless" },
@@ -270,7 +269,7 @@ export class SessionCommands {
         let cwd: string;
 
         try {
-            cwd = app.workspace.checkDirectory(session.cwd);
+            cwd = await app.workspace.checkDirectory(session.cwd);
         } catch {
             throw new HttpError(
                 400,
@@ -400,14 +399,17 @@ export class SessionCommands {
 
         if (
             privateCheck !== undefined &&
-            isPrivateManagedWorktreePath(resolve(expandHome(requested)), privateCheck)
+            (await isPrivateManagedWorktreePath(resolve(expandHome(requested)), privateCheck))
         ) {
             throw new HttpError(403, "That folder is private to the owner.");
         }
 
-        const folder = app.workspace.checkDirectory(requested);
+        const folder = await app.workspace.checkDirectory(requested);
 
-        if (privateCheck !== undefined && isPrivateManagedWorktreePath(folder, privateCheck)) {
+        if (
+            privateCheck !== undefined &&
+            (await isPrivateManagedWorktreePath(folder, privateCheck))
+        ) {
             throw new HttpError(403, "That folder is private to the owner.");
         }
 
@@ -619,6 +621,8 @@ export class SessionCommands {
         create: (place: Place) => Promise<T>,
         options: { isOwner?: boolean; signal?: AbortSignal } = {},
     ): Promise<T> {
+        await lookAtPaths([cwd]);
+
         // A session made in a worktree while it is removed would work in a folder that is gone, and a worktree made from
         // one would run git there.
         if (this.#removing.some((tree) => inWorktree(tree, cwd))) {
@@ -629,7 +633,10 @@ export class SessionCommands {
         }
 
         // A folder taken before a wait (a linked start, a fork) may have gone since: a worktree removed meanwhile.
-        if (this.#app.workspaceScheme(cwd) === undefined && !existsSync(cwd)) {
+        if (
+            this.#app.workspaceScheme(cwd) === undefined &&
+            !(await folders.read(cwd, "exists", cwd))
+        ) {
             throw new HttpError(409, `${cwd} is not there anymore. Try again in another folder.`);
         }
 
@@ -736,13 +743,11 @@ export class SessionCommands {
                                 );
                             }
 
-                            let canonicalSnapshotRoot: string | undefined;
-
-                            try {
-                                canonicalSnapshotRoot = realpathSync.native(gate.root);
-                            } catch {
-                                canonicalSnapshotRoot = undefined;
-                            }
+                            const canonicalSnapshotRoot = await folders.read(
+                                cwd,
+                                "realStrict",
+                                gate.root,
+                            );
 
                             if (
                                 canonicalSnapshotRoot !== liveResolved.project.sourceTop ||
@@ -979,6 +984,7 @@ export class SessionCommands {
 
     /** Refuse to clean up a new worktree that a session already has, works in, or goes to. */
     async #checkUnused(worktree: Worktree): Promise<void> {
+        await this.#app.lookAtFolders(worktree.path, worktree.source);
         const owner = await this.#ownerOf(worktree);
 
         if (owner !== undefined) {
@@ -993,6 +999,8 @@ export class SessionCommands {
     /** Why a recorded worktree is someone's: a session has it, a removal holds it, or a session works in it. */
     async #ownerOf(worktree: Worktree): Promise<string | undefined> {
         const app = this.#app;
+
+        await app.lookAtFolders(worktree.path, worktree.source);
         const canonicalTarget = canonicalOrResolved(worktree.path);
         const same = (other: Worktree | undefined) =>
             other !== undefined &&
@@ -1153,6 +1161,7 @@ export class SessionCommands {
 
         app.requireSee(user, id);
         await app.requireDriver(id, user);
+        await app.lookAtFolders();
         const meta = app.sessionMeta(id);
         const worktree = meta?.worktree;
 
@@ -1240,10 +1249,13 @@ export class SessionCommands {
             }
 
             const back = await sourceFolders(worktree);
-            const moves = app
-                .conversationsOf(id)
-                .filter((each) => inside(app.cwdOf(each)))
-                .map((each) => ({ id: each, from: app.cwdOf(each), cwd: back(app.cwdOf(each)) }));
+            const moves = await Promise.all(
+                app
+                    .conversationsOf(id)
+                    .map((each) => ({ id: each, from: app.cwdOf(each) }))
+                    .filter(({ from }) => inside(from))
+                    .map(async (each) => ({ ...each, cwd: await back(each.from) })),
+            );
 
             const beforeRemove =
                 options?.skipBackgroundCheck === true
@@ -1285,6 +1297,8 @@ export class SessionCommands {
         remove: () => Promise<T>,
         options: { again?: boolean } = {},
     ): Promise<T> {
+        await this.#app.lookAtFolders(worktree.path, worktree.source);
+
         const inside = (cwd: string) => inWorktree(worktree, cwd);
 
         // `again`: a removed session's worktree goes even while Remove worktree takes it; git's gate puts them in turn.
@@ -1363,6 +1377,8 @@ export class SessionCommands {
      * that runs refuses the move, and one that starts meanwhile is refused or waits for it (`whileRemoving`).
      */
     async whileMoving<T>(cwd: string, move: () => Promise<T>): Promise<T> {
+        await lookAtPaths([cwd]);
+
         if (this.#removing.some((tree) => inWorktree(tree, cwd))) {
             throw new HttpError(
                 409,
@@ -1521,7 +1537,7 @@ export class SessionCommands {
                                 `.releasing-${resolved.name}-${randomBytes(6).toString("hex")}`,
                             );
 
-                            if (lstatSync(candidate, { throwIfNoEntry: false }) === undefined) {
+                            if ((await folders.read(candidate, "lstat", candidate)) === undefined) {
                                 isolatedPath = candidate;
                                 break;
                             }
@@ -1868,8 +1884,9 @@ export class SessionCommands {
 
                 if (isolatedVerified !== undefined) {
                     if (
-                        lstatSync(canonicalOriginal, { throwIfNoEntry: false }) !== undefined ||
-                        lstatSync(worktree.path, { throwIfNoEntry: false }) !== undefined
+                        (await folders.read(canonicalOriginal, "lstat", canonicalOriginal)) !==
+                            undefined ||
+                        (await folders.read(worktree.path, "lstat", worktree.path)) !== undefined
                     ) {
                         app.log(
                             `session ${String(id)}: cannot restore isolated worktree ${isolatedVerified} because original path ${canonicalOriginal} is occupied; keeping both safely`,
@@ -1990,30 +2007,29 @@ export class SessionCommands {
                 continue;
             }
 
-            if (existsSync(worktree.path)) {
+            if (await folders.read(worktree.path, "exists", worktree.path)) {
                 continue;
             }
 
             try {
                 this.#checkWorktree(worktree);
+                await app.lookAtFolders();
                 const inside = (cwd: string) => inWorktree(worktree, cwd);
                 const back = await sourceFolders(worktree);
                 // A folder that is gone counts as in it, too: one spelled through another link never stays behind.
-                const moves = app
-                    .conversationsOf(id)
-                    .filter((each) => {
-                        const cwd = app.cwdOf(each);
+                const moves: { id: ConversationId; from: string; cwd: string }[] = [];
 
-                        return (
-                            inside(cwd) ||
-                            (app.workspaceScheme(cwd) === undefined && !existsSync(cwd))
-                        );
-                    })
-                    .map((each) => ({
-                        id: each,
-                        from: app.cwdOf(each),
-                        cwd: back(app.cwdOf(each)),
-                    }));
+                for (const each of app.conversationsOf(id)) {
+                    const from = app.cwdOf(each);
+
+                    if (
+                        inside(from) ||
+                        (app.workspaceScheme(from) === undefined &&
+                            !(await folders.read(from, "exists", from)))
+                    ) {
+                        moves.push({ id: each, from, cwd: await back(from) });
+                    }
+                }
 
                 await this.#forget(id, moves);
                 app.log(
@@ -2042,6 +2058,8 @@ export class SessionCommands {
             thinkingLevel: string;
         },
         cwd?: string,
+        /** What `projectModel` read for `cwd`. */
+        project?: Awaited<ReturnType<typeof projectModelDefault>>,
     ): {
         model?: ModelRef;
         thinkingLevel?: ModelThinkingLevel;
@@ -2059,10 +2077,6 @@ export class SessionCommands {
             chosen === undefined ? undefined : models.getModel(chosen.provider, chosen.modelId);
         const defaults =
             chosen === undefined && cwd !== undefined ? globalModelSettings(cwd) : settings;
-        const project =
-            chosen === undefined && cwd !== undefined
-                ? projectModelDefault(cwd, defaults, models)
-                : undefined;
         const lastPicked =
             chosen === undefined && project === undefined
                 ? pick(last?.provider, last?.modelId)
@@ -2103,6 +2117,15 @@ export class SessionCommands {
             model: { provider: model.provider, modelId: model.id },
             thinkingLevel: clampThinkingLevel(model, level),
         };
+    }
+
+    /** The model a trusted project's own settings name, where they count: with no owner's default. */
+    async #projectModel(cwd: string | undefined) {
+        const { models, config } = this.#app;
+
+        return config.defaultModel !== undefined || cwd === undefined
+            ? undefined
+            : projectModelDefault(cwd, globalModelSettings(cwd), models);
     }
 
     async updateSession(

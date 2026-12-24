@@ -2,7 +2,7 @@
  * Finding the file that a path in a message means. Pi writes paths as it thinks of them: from the working folder, with
  * that folder's own name in front, from the top of the repository, or from a folder it moved to. This module only says
  * where to look and which names end the same way. It opens nothing: `Workspace.findFile` checks each place with the
- * person's own rights.
+ * person's own rights. `directPlaces` and `usedPlaces` look for `.git`, so the server calls them through `folders.ts`.
  */
 import { existsSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";

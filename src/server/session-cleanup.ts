@@ -390,6 +390,8 @@ export class SessionCleanup {
         this.#requireOwner(userId);
         await this.#resuming?.catch(() => undefined);
 
+        await this.#app.lookAtFolders();
+
         return scanWorktreeInventory(this.#app, { signal });
     }
 
@@ -424,6 +426,8 @@ export class SessionCleanup {
         signal?: AbortSignal,
     ): Promise<AutoCleanupPreview> {
         await this.#resuming?.catch(() => undefined);
+
+        await this.#app.lookAtFolders();
 
         return this.autoWorktreeCleanup.preview(userId, idleDays, signal);
     }

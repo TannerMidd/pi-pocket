@@ -3,7 +3,13 @@
  * the text, 10 that will be busy with a context of about 2 MB each, and 30 quiet ones.
  */
 import { cleanUp, context, newSession, openApp, scriptedModel } from "../helpers.ts";
-import { AssistantEntry, CompactionEntry, ToolResultEntry, UserEntry, type EntryId } from "@earendil-works/pi-durable";
+import {
+    AssistantEntry,
+    CompactionEntry,
+    ToolResultEntry,
+    UserEntry,
+    type EntryId,
+} from "@earendil-works/pi-durable";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -25,14 +31,17 @@ function text(length: number): string {
 }
 
 const usage = {
-    input: 10, output: 200, cacheRead: 150_000, cacheWrite: 900, totalTokens: 151_110,
+    input: 10,
+    output: 200,
+    cacheRead: 150_000,
+    cacheWrite: 900,
+    totalTokens: 151_110,
     cost: { input: 0.0001, output: 0.003, cacheRead: 0.045, cacheWrite: 0.003, total: 0.0511 },
 };
 
 async function fill(title: string, turns: number, tailTurns: number, every = 230): Promise<number> {
     const id = await newSession(app);
 
-    await app.commands.rename?.(id, app.config.users[0]!, title).catch(() => {});
     let written = 0;
     let sinceHead = 0;
 
@@ -44,36 +53,76 @@ async function fill(title: string, turns: number, tailTurns: number, every = 230
             let first: EntryId | undefined;
 
             if (written === 0) {
-                await tx.appendEntry(UserEntry, id, { model: [{ role: "user", content: `${title}: please do the work`, timestamp: Date.now() }] });
+                await tx.appendEntry(UserEntry, id, {
+                    model: [
+                        {
+                            role: "user",
+                            content: `${title}: please do the work`,
+                            timestamp: Date.now(),
+                        },
+                    ],
+                });
             }
 
             for (let turn = 0; turn < count; turn++) {
                 const callId = `toolu_seed_${id}_${written + turn}`;
                 const assistant = await tx.appendEntry(AssistantEntry, id, {
-                    model: [{
-                        role: "assistant", api: "anthropic-messages", provider: "load", model: "load-1", stopReason: "toolUse",
-                        timestamp: Date.now(), usage,
-                        content: [
-                            { type: "text", text: text(300) },
-                            { type: "toolCall", id: callId, name: "bash", arguments: { command: `sed -n 1,80p src/file-${turn}.ts` } },
-                        ],
-                    } as never],
+                    model: [
+                        {
+                            role: "assistant",
+                            api: "anthropic-messages",
+                            provider: "load",
+                            model: "load-1",
+                            stopReason: "toolUse",
+                            timestamp: Date.now(),
+                            usage,
+                            content: [
+                                { type: "text", text: text(300) },
+                                {
+                                    type: "toolCall",
+                                    id: callId,
+                                    name: "bash",
+                                    arguments: { command: `sed -n 1,80p src/file-${turn}.ts` },
+                                },
+                            ],
+                        } as never,
+                    ],
                 });
 
                 first ??= assistant.id;
                 await tx.appendEntry(ToolResultEntry, id, {
                     data: { diagnostics: [] },
-                    model: [{
-                        role: "toolResult", toolCallId: callId, toolName: "bash", isError: false, timestamp: Date.now(),
-                        content: [{ type: "text", text: text(7600) + ((written + turn) % 5000 === 17 ? " zebra needle" : "") }],
-                    } as never],
+                    model: [
+                        {
+                            role: "toolResult",
+                            toolCallId: callId,
+                            toolName: "bash",
+                            isError: false,
+                            timestamp: Date.now(),
+                            content: [
+                                {
+                                    type: "text",
+                                    text:
+                                        text(7600) +
+                                        ((written + turn) % 5000 === 17 ? " zebra needle" : ""),
+                                },
+                            ],
+                        } as never,
+                    ],
                 });
             }
 
             if (compactNow) {
                 await tx.appendEntry(CompactionEntry, id, {
-                    head: first!, data: { reason: "threshold" },
-                    model: [{ role: "user", content: `<summary>${text(6000)}</summary>`, timestamp: Date.now() }],
+                    head: first!,
+                    data: { reason: "threshold" },
+                    model: [
+                        {
+                            role: "user",
+                            content: `<summary>${text(6000)}</summary>`,
+                            timestamp: Date.now(),
+                        },
+                    ],
                 });
             }
         }, context);

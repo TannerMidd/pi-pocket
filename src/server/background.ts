@@ -52,6 +52,7 @@ import {
     type BackgroundTask,
 } from "./docs.ts";
 import { HttpError } from "./errors.ts";
+import { folders } from "./folders.ts";
 import { defang, quoted } from "./fence.ts";
 import { agentEnv } from "./agent-env.ts";
 import { BACKGROUND_MARKER, type TaskProcesses, type TaskRef, taskProcesses } from "./processes.ts";
@@ -2144,7 +2145,7 @@ export class BackgroundTasks {
             throw new HttpError(501, unsupported);
         }
 
-        if (!existsSync(cwd)) {
+        if (!(await folders.read(cwd, "exists", cwd))) {
             throw new HttpError(400, `The session's folder is not there: ${cwd}`);
         }
 

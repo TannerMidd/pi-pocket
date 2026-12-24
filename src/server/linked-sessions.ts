@@ -3,8 +3,7 @@
  * at the target's next pause, and each one's final answer carried back to the session that started it.
  */
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { basename, dirname, join, relative, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import type { Context } from "@earendil-works/chord/context";
 import type { AssistantMessage, Message, ModelThinkingLevel } from "@earendil-works/pi-ai";
 import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
@@ -61,6 +60,7 @@ import {
 import { defang, INVISIBLE_CLASS, quoted } from "./fence.ts";
 import { LinkedApprovals } from "./linked-approvals.ts";
 import { isPrivateManagedWorktreePath } from "./file-policy.ts";
+import { folders } from "./folders.ts";
 import { isThinkingLevel, levelFor, resolveModel, THINKING_LEVELS } from "./models.ts";
 import { snippet } from "./projection.ts";
 import { requestFor, requestPerson } from "./requests.ts";
@@ -377,68 +377,6 @@ type RunEnd = {
 /** How long a change to a file counts for the same-file note, and how many changes and folders memory keeps. */
 const CHANGED_MS = 60 * 60 * 1000;
 const KEEP_CHANGES = 2000;
-
-/** Each folder's repository, for the same-file note: its main `.git` folder and its top folder, or none. */
-const places = new Map<string, { repo?: string; top: string }>();
-
-/** The main `.git` folder of a repository: `.git` itself, or the one a worktree's `.git` file points into. */
-function repoOf(dotGit: string): string {
-    try {
-        if (statSync(dotGit).isDirectory()) {
-            return dotGit;
-        }
-
-        const target = /^gitdir:\s*(.+)$/m.exec(readFileSync(dotGit, "utf8"))?.[1]?.trim();
-        const dir = target === undefined ? dotGit : resolve(dirname(dotGit), target);
-
-        return basename(dirname(dir)) === "worktrees" ? dirname(dirname(dir)) : dir;
-    } catch {
-        return dotGit;
-    }
-}
-
-/**
- * Where a file is, for the same-file note: its repository and its path from that repository's top, so two worktrees of
- * one repository match; or its own real path when it is in none.
- */
-function placeOf(path: string): string {
-    let file = path;
-
-    // The file itself when it is there (a link counts as its target), else its folder: a file not written yet.
-    try {
-        file = realpathSync.native(path);
-    } catch {
-        try {
-            file = join(realpathSync.native(dirname(path)), basename(path));
-        } catch {
-            // A folder that is not there yet: the path as given.
-        }
-    }
-
-    const folder = dirname(file);
-
-    let place = places.get(folder);
-
-    if (place === undefined) {
-        let at = folder;
-
-        while (!existsSync(join(at, ".git")) && dirname(at) !== at) {
-            at = dirname(at);
-        }
-
-        place = existsSync(join(at, ".git"))
-            ? { repo: repoOf(join(at, ".git")), top: at }
-            : { top: folder };
-
-        if (places.size >= KEEP_CHANGES) {
-            places.clear();
-        }
-
-        places.set(folder, place);
-    }
-
-    return place.repo === undefined ? file : `${place.repo}:${relative(place.top, file)}`;
-}
 
 /** Keep `map` (oldest first) under `KEEP_CHANGES`: what is older than an hour goes first, then the oldest. */
 function trim(map: Map<string, { at: number }>, now: number): void {
@@ -1288,7 +1226,7 @@ export class LinkedSessions implements LinkedSessionsApi {
 
             if (facts !== undefined) {
                 for (const file of facts.files) {
-                    this.#recordChanged(id, join(worktree.path, file));
+                    await this.#recordChanged(id, join(worktree.path, file));
                 }
 
                 if (facts.mergeNote !== undefined) {
@@ -1784,7 +1722,7 @@ export class LinkedSessions implements LinkedSessionsApi {
             return undefined;
         }
 
-        const key = `${String(meta.linkedFrom?.id ?? source)}:${placeOf(resolve(cwd, path))}`;
+        const key = `${String(meta.linkedFrom?.id ?? source)}:${await folders.read(cwd, "placeOf", resolve(cwd, path))}`;
         const now = app.now();
         const last = this.#changes.get(key);
 
@@ -1825,7 +1763,7 @@ export class LinkedSessions implements LinkedSessionsApi {
     }
 
     /** Record that `source` changed `path` (for committed worktree files, including `bash` edits) without consuming `#noted`. */
-    #recordChanged(source: ConversationId, path: string): void {
+    async #recordChanged(source: ConversationId, path: string): Promise<void> {
         const app = this.#app;
         const meta = app.sessionMeta(source);
         const cwd = app.cwdOf(source);
@@ -1834,7 +1772,7 @@ export class LinkedSessions implements LinkedSessionsApi {
             return;
         }
 
-        const key = `${String(meta.linkedFrom?.id ?? source)}:${placeOf(resolve(cwd, path))}`;
+        const key = `${String(meta.linkedFrom?.id ?? source)}:${await folders.read(cwd, "placeOf", resolve(cwd, path))}`;
         const now = app.now();
 
         this.#changes.delete(key);
@@ -2991,11 +2929,11 @@ export class LinkedSessions implements LinkedSessionsApi {
             request.cwd.trim() !== "" &&
             folder !== (agent.cwd ?? app.cwdOf(source)) &&
             app.workspaceScheme(folder) === undefined &&
-            isPrivateManagedWorktreePath(folder, {
+            (await isPrivateManagedWorktreePath(folder, {
                 canonicalDataDir: app.canonicalDataDir,
                 managedStorage: app.managedStorage,
                 worktreesDir: app.worktreesDir,
-            })
+            }))
         ) {
             throw new HttpError(403, "That folder is private to the owner.");
         }

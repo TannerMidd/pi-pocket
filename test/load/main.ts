@@ -16,17 +16,44 @@ const dataDir = process.argv[2]!;
 const only = process.argv[3]?.split(",");
 const agents = Number(process.env.LOAD_AGENTS ?? 10);
 const turns = Number(process.env.LOAD_TURNS ?? 6);
-const { long, busy } = JSON.parse(readFileSync(join(dataDir, "load.json"), "utf8")) as { long: number; busy: number[] };
-const fake = spawn(process.execPath, [join(import.meta.dirname, "fake-model.ts")], { stdio: ["ignore", "pipe", "inherit"] });
-const port = await new Promise<string>((resolve) => fake.stdout.once("data", (data) => resolve(String(data).trim().split(" ")[1]!)));
+const { long, busy } = JSON.parse(readFileSync(join(dataDir, "load.json"), "utf8")) as {
+    long: number;
+    busy: number[];
+};
+const fake = spawn(process.execPath, [join(import.meta.dirname, "fake-model.ts")], {
+    stdio: ["ignore", "pipe", "inherit"],
+});
+const port = await new Promise<string>((resolve) =>
+    fake.stdout.once("data", (data) => resolve(String(data).trim().split(" ")[1]!)),
+);
 
 mkdirSync(join(root, "agent"), { recursive: true });
-writeFileSync(join(root, "agent", "models.json"), JSON.stringify({
-    providers: { load: { api: "anthropic-messages", baseUrl: `http://127.0.0.1:${port}`, apiKey: "none", models: [
-        { id: "load-1", name: "Load", contextWindow: 2_000_000, maxTokens: 16_000, input: ["text"], cost: { input: 1, output: 5, cacheRead: 0.1, cacheWrite: 1.25 } },
-    ] } },
-}));
-writeFileSync(join(work, "sample.txt"), "a line of a sample file with some text in it\n".repeat(900));
+writeFileSync(
+    join(root, "agent", "models.json"),
+    JSON.stringify({
+        providers: {
+            load: {
+                api: "anthropic-messages",
+                baseUrl: `http://127.0.0.1:${port}`,
+                apiKey: "none",
+                models: [
+                    {
+                        id: "load-1",
+                        name: "Load",
+                        contextWindow: 2_000_000,
+                        maxTokens: 16_000,
+                        input: ["text"],
+                        cost: { input: 1, output: 5, cacheRead: 0.1, cacheWrite: 1.25 },
+                    },
+                ],
+            },
+        },
+    }),
+);
+writeFileSync(
+    join(work, "sample.txt"),
+    "a line of a sample file with some text in it\n".repeat(900),
+);
 
 if (process.env.LOAD_STORE === "thread") {
     const { SqliteStorage } = await import("@earendil-works/pi-durable/storage/sqlite");
@@ -37,10 +64,13 @@ if (process.env.LOAD_STORE === "thread") {
 
 const blocks = new Blocks();
 const mb = () => Math.round(process.memoryUsage.rss() / 1e6);
+
 const report = async (phase: string, tookMs: number, probe?: unknown) => {
     const { blocks: found, top } = await blocks.stop();
 
-    console.log(`\n## ${phase}: ${Math.round(tookMs)} ms, server ${mb()} MB\nprobe ${JSON.stringify(probe)}\nblocks ${JSON.stringify(found)}\n${top.join("\n")}`);
+    console.log(
+        `\n## ${phase}: ${Math.round(tookMs)} ms, server ${mb()} MB\nprobe ${JSON.stringify(probe)}\nblocks ${JSON.stringify(found)}\n${top.join("\n")}`,
+    );
 };
 
 await blocks.start();
@@ -49,14 +79,29 @@ const app = await openApp(scriptedModel(), dataDir);
 
 await report("open", performance.now() - started);
 await app.models.getAvailable();
-const server = createServer(createHandler({ app, listen: { host: "127.0.0.1", port: 0 }, restart: () => {} }));
+const server = createServer(
+    createHandler({ app, listen: { host: "127.0.0.1", port: 0 }, restart: () => {} }),
+);
 
 await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
 const address = String((server.address() as { port: number }).port);
 const token = app.config.ownerToken;
 const probe = fork(join(import.meta.dirname, "probe.ts"), [address, token]);
-const take = () => new Promise((resolve) => { probe.once("message", resolve); probe.send("take"); });
-const tab = (id: number) => get({ host: "127.0.0.1", port: address, path: `/api/events?c=${id}&p=6`, headers: { authorization: `Bearer ${token}` } }, (response) => response.resume());
+const take = () =>
+    new Promise((resolve) => {
+        probe.once("message", resolve);
+        probe.send("take");
+    });
+const tab = (id: number) =>
+    get(
+        {
+            host: "127.0.0.1",
+            port: address,
+            path: `/api/events?c=${id}&p=6`,
+            headers: { authorization: `Bearer ${token}` },
+        },
+        (response) => response.resume(),
+    );
 
 const phase = async (name: string, run: () => Promise<unknown>) => {
     if (only !== undefined && !only.includes(name)) {
@@ -75,7 +120,10 @@ const phase = async (name: string, run: () => Promise<unknown>) => {
 };
 
 const send = async (id: ConversationId, text: string) => {
-    const { submissionId } = await app.commands.submit(id, owner(app), { text, requestId: crypto.randomUUID() });
+    const { submissionId } = await app.commands.submit(id, owner(app), {
+        text,
+        requestId: crypto.randomUUID(),
+    });
     const settled = await (await app.harness.submission(submissionId, context))!.wait(context);
 
     if (settled.status !== "done") {
@@ -84,19 +132,52 @@ const send = async (id: ConversationId, text: string) => {
 };
 
 for (const id of [long, ...busy]) {
-    await app.commands.configure(id as never, owner(app), { model: { provider: "load", modelId: "load-1" }, thinkingLevel: "off" });
-    await (await app.conversation(id as never)).configure({ modelTools: { remove: [], add: [{ name: "transcript_search" }] } } as never, context);
+    await app.commands.configure(id as never, owner(app), {
+        model: { provider: "load", modelId: "load-1" },
+        thinkingLevel: "off",
+    });
+    await (
+        await app.conversation(id as never)
+    ).configure(
+        { modelTools: { remove: [], add: [{ name: "transcript_search" }] } } as never,
+        context,
+    );
 }
 
 await phase("quiet", () => new Promise((resolve) => setTimeout(resolve, 5000)));
-await phase("open-long-session", async () => { const one = tab(busy[0]!); await new Promise((resolve) => setTimeout(resolve, 3000)); one.destroy(); });
+await phase("open-long-session", async () => {
+    const one = tab(busy[0]!);
+
+    await new Promise((resolve) => setTimeout(resolve, 3000));
+    one.destroy();
+});
 await phase("one-agent", () => send(busy[0]! as never, `[turns=${turns}] go`));
 
 const tabs = [tab(busy[1]!), tab(busy[2]!)];
 
-await phase("agents", () => Promise.all(busy.slice(0, agents).map((id) => send(id as never, `[turns=${turns}] go`))));
-await phase("search", async () => { await send(long as never, "[turns=5] search"); for (const query of ["zebra needle", "nothing like this"]) { const result = await app.transcriptRecall.search?.(long as never, { query } as never, context as never).catch((error: unknown) => String(error)); console.log(JSON.stringify(result)?.slice(0, 200)); } });
-await phase("compact", async () => { await Promise.all(busy.slice(0, 3).map(async (id) => { const task = await (await app.conversation(id as never)).compact(undefined, context); await app.harness.waitForTask(task, context); })); });
+await phase("agents", () =>
+    Promise.all(busy.slice(0, agents).map((id) => send(id as never, `[turns=${turns}] go`))),
+);
+await phase("search", async () => {
+    await send(long as never, "[turns=5] search");
+
+    for (const query of ["zebra needle", "nothing like this"]) {
+        const result = await app.transcriptRecall
+            .search?.(long as never, { query } as never, context as never)
+            .catch((error: unknown) => String(error));
+
+        console.log(JSON.stringify(result)?.slice(0, 200));
+    }
+});
+await phase("compact", async () => {
+    await Promise.all(
+        busy.slice(0, 3).map(async (id) => {
+            const task = await (await app.conversation(id as never)).compact(undefined, context);
+
+            await app.harness.waitForTask(task, context);
+        }),
+    );
+});
 tabs.forEach((each) => each.destroy());
 await until(() => true, "end");
 probe.kill();

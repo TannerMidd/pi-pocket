@@ -9,6 +9,7 @@ import {
     SettingsManager,
 } from "@earendil-works/pi-coding-agent";
 import { HttpError } from "./errors.ts";
+import { folders } from "./folders.ts";
 import { isThinkingLevel } from "./models.ts";
 
 /** Fresh global defaults and trust policy for this creation only. Never reload or replace the shared app reader. */
@@ -41,20 +42,48 @@ export function piGlobalSettings(cwd: string): SettingsManager {
     return SettingsManager.create(cwd, getAgentDir(), { projectTrusted: false });
 }
 
-/** No project setting, including defaultProjectTrust, can grant trust to itself. Unreadable trust fails closed. */
-export function projectModelTrusted(cwd: string, settings: SettingsManager): boolean {
-    try {
-        const saved = new ProjectTrustStore(getAgentDir()).getEntry(cwd);
+/** What a project's own `.pi/settings.json` says, and what Pi's trust store says of the project. */
+export type ProjectSettings = {
+    /** The saved decision; null for none, and "unreadable" fails closed. */
+    trusted: boolean | null | "unreadable";
+    /** The file's text; null for none, undefined when it cannot be read or was not (no trust). */
+    text?: string | null;
+};
 
-        return saved?.decision ?? settings.getDefaultProjectTrust() === "always";
+/** Read a project's settings, unless it is not trusted. A read of `folders.ts`. */
+export function readProjectSettings(cwd: string, trustedByDefault: boolean): ProjectSettings {
+    let trusted: ProjectSettings["trusted"];
+
+    try {
+        trusted = new ProjectTrustStore(getAgentDir()).getEntry(cwd)?.decision ?? null;
     } catch {
-        return false;
+        return { trusted: "unreadable" };
+    }
+
+    if (!(trusted ?? trustedByDefault)) {
+        return { trusted };
+    }
+
+    try {
+        return { trusted, text: readFileSync(join(cwd, ".pi", "settings.json"), "utf8") };
+    } catch (error) {
+        return (error as NodeJS.ErrnoException).code === "ENOENT"
+            ? { trusted, text: null }
+            : { trusted };
     }
 }
 
 /** Read at creation, without a cache. Errors contain no file contents and never lead to another paid model. */
-export function projectModelDefault(cwd: string, settings: SettingsManager, models: ModelRuntime) {
-    if (!projectModelTrusted(cwd, settings)) {
+export async function projectModelDefault(
+    cwd: string,
+    settings: SettingsManager,
+    models: ModelRuntime,
+) {
+    // No project setting, including defaultProjectTrust, can grant trust to itself.
+    const byDefault = settings.getDefaultProjectTrust() === "always";
+    const { trusted, text } = await folders.read(cwd, "projectSettings", cwd, byDefault);
+
+    if (trusted === "unreadable" || !(trusted ?? byDefault) || text === null) {
         return undefined;
     }
 
@@ -62,15 +91,7 @@ export function projectModelDefault(cwd: string, settings: SettingsManager, mode
         throw new HttpError(400, `Project .pi/settings.json: ${detail} No session was created.`);
     };
 
-    let text: string;
-
-    try {
-        text = readFileSync(join(cwd, ".pi", "settings.json"), "utf8");
-    } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-            return undefined;
-        }
-
+    if (text === undefined) {
         return fail("Cannot read the file.");
     }
 

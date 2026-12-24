@@ -3,7 +3,6 @@
  * it mentions with `@`, the session a passage for PiP came from, who is talking, the session's title from it, and an
  * error when Pi could not answer it. A queued or held message goes back to the message box only as it was written.
  */
-import { statSync } from "node:fs";
 import { extname } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { ImageContent, TextContent } from "@earendil-works/pi-ai";
@@ -20,6 +19,7 @@ import {
     splitAttachments,
 } from "../entry-format.ts";
 import { describe, HttpError } from "../errors.ts";
+import { folders } from "../folders.ts";
 import { attribute } from "../fence.ts";
 import { mentionedPaths, viewFile } from "../files.ts";
 import { forModel, MAX_INLINE_IMAGE, modelImage } from "../model-images.ts";
@@ -199,6 +199,7 @@ export class MessagePrep {
     ): Promise<(TextContent | ImageContent)[]> {
         const app = this.#app;
         const parts: (TextContent | ImageContent)[] = [];
+        const cwd = app.cwdOf(id);
         let total = 0;
 
         for (const mention of mentionedPaths(text).slice(0, MAX_MENTIONED)) {
@@ -206,9 +207,12 @@ export class MessagePrep {
 
             for (const candidate of mention.candidates) {
                 try {
-                    const resolved = app.workspace.readableFile(user, id, candidate);
+                    const resolved = await app.workspace.readableFile(user, id, candidate);
 
-                    if (typeof resolved !== "string" || statSync(resolved).isFile()) {
+                    if (
+                        typeof resolved !== "string" ||
+                        (await folders.read(cwd, "stat", resolved))?.kind === "file"
+                    ) {
                         file = resolved;
                         break;
                     }
@@ -228,8 +232,9 @@ export class MessagePrep {
                 if (mime !== undefined) {
                     if (
                         images &&
-                        (typeof file === "string" ? statSync(file).size : file.content.size) <=
-                            MAX_INLINE_IMAGE
+                        (typeof file === "string"
+                            ? ((await folders.read(cwd, "stat", file))?.size ?? Infinity)
+                            : file.content.size) <= MAX_INLINE_IMAGE
                     ) {
                         parts.push(
                             (typeof file === "string"

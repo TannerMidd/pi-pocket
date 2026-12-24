@@ -10,7 +10,7 @@ import {
     rmSync,
     writeFileSync,
 } from "node:fs";
-import { basename, isAbsolute, join, relative, resolve } from "node:path";
+import { basename, isAbsolute, join, relative } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { type ConversationId, LiveDoc } from "@earendil-works/pi-durable";
@@ -38,6 +38,7 @@ import {
 } from "./docs.ts";
 import { describe, HttpError } from "./errors.ts";
 import { COMMAND_ENTRY, NOTE_ENTRY, SHELL_ENTRY } from "./entry-format.ts";
+import { folders } from "./folders.ts";
 import { git } from "./git.ts";
 import type { ManagedFolderProof } from "./managed-storage.ts";
 import { homePath, workspaceScheme } from "./paths.ts";
@@ -2448,6 +2449,8 @@ export class WorktreeAutoCleanup {
         const convId = id as unknown as ConversationId;
         const worktree = meta.worktree;
 
+        await app.lookAtFolders();
+
         if (meta.pip !== undefined) {
             return { eligible: false, reason: "PiP sessions are excluded." };
         }
@@ -3087,6 +3090,7 @@ export class WorktreeAutoCleanup {
         const inside = (cwd: string) =>
             workspaceScheme(cwd) === undefined && inWorktree(worktree, cwd);
 
+        await app.lookAtFolders();
         this.#requireNotUsed(id, worktree, ownRemoval);
 
         const interrupted = () => signal.aborted;
@@ -3187,19 +3191,12 @@ export class WorktreeAutoCleanup {
         worktree: Worktree,
     ): Promise<{ wtAdmin: string; repository: { gitDir: string; repoId: string } }> {
         const locks = await inspectGitLocks(folder, worktree.gitDir);
-        const gitdir =
-            locks.wtAdmin === undefined
-                ? undefined
-                : readSmallRegularFileSync(join(locks.wtAdmin, "gitdir"));
 
         if (
             !locks.validPointer ||
             locks.wtAdmin === undefined ||
             locks.commonDir === undefined ||
-            gitdir === undefined ||
-            gitdir === "" ||
-            canonicalOrResolved(resolve(locks.wtAdmin, gitdir)) !==
-                canonicalOrResolved(join(folder, ".git"))
+            !(await folders.read(folder, "worktreePointsAt", folder, folder))
         ) {
             throw new WorktreeStaysError("Its .git file does not match its repository.");
         }
@@ -3214,12 +3211,17 @@ export class WorktreeAutoCleanup {
         const list = await git(folder, ["worktree", "list", "--porcelain", "-z"], {
             safeReadOnly: true,
         });
-        const inner = list
+        const listed = list
             .split("\0")
             .filter((line) => line.startsWith("worktree "))
-            .map((line) => line.slice("worktree ".length))
-            .filter((path) => lstatSync(path, { throwIfNoEntry: false }) !== undefined)
-            .map((path) => relative(canonicalOrResolved(folder), canonicalOrResolved(path)))
+            .map((line) => line.slice("worktree ".length));
+        const there = await Promise.all(listed.map((path) => folders.read(path, "lstat", path)));
+        const [top, ...others] = await folders.read(folder, "reals", [
+            folder,
+            ...listed.filter((_, index) => there[index] !== undefined),
+        ]);
+        const inner = others
+            .map((path) => relative(top!, path))
             .find((path) => path !== "" && !path.startsWith("..") && !isAbsolute(path));
 
         if (inner !== undefined) {

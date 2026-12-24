@@ -378,7 +378,7 @@ test("multi-root lifecycle: inventory, duplicate-basename pending/recovery, offl
     }
 });
 
-test("filePolicy hides external root markers, registry, and adjacent checkouts on parent and child inspection", (t) => {
+test("filePolicy hides external root markers, registry, and adjacent checkouts on parent and child inspection", async (t) => {
     const { base: sandbox, dataDir, storage } = makeStorageDir(t, "pp-fp-");
     const parentDir = join(sandbox, "projects");
 
@@ -414,27 +414,27 @@ test("filePolicy hides external root markers, registry, and adjacent checkouts o
             inherited: [],
         });
 
-    const parentPolicy = makePolicy(parentDir, false, "1");
+    const parentPolicy = await makePolicy(parentDir, false, "1");
 
     assert.equal(parentPolicy.ordinaryTree, false);
-    assert.equal(parentPolicy.allow(join(parentDir, "public.txt")), true);
+    assert.equal(await parentPolicy.allow(join(parentDir, "public.txt")), true);
 
     for (const denied of [extRoot, markerPath, linkToMarker, join(wtA, "a.txt"), registryPath]) {
-        assert.equal(parentPolicy.allow(denied), false);
+        assert.equal(await parentPolicy.allow(denied), false);
     }
 
-    const childPolicy = makePolicy(wtA, false, "2");
+    const childPolicy = await makePolicy(wtA, false, "2");
 
-    assert.equal(childPolicy.allow(join(wtA, "a.txt")), true);
+    assert.equal(await childPolicy.allow(join(wtA, "a.txt")), true);
 
     for (const denied of [join(wtB, "b.txt"), markerPath, registryPath]) {
-        assert.equal(childPolicy.allow(denied), false);
+        assert.equal(await childPolicy.allow(denied), false);
     }
 
-    const guestPolicy = makePolicy(wtA, true, "2");
+    const guestPolicy = await makePolicy(wtA, true, "2");
 
-    assert.equal(guestPolicy.allow(markerPath), false);
-    assert.equal(guestPolicy.allow(registryPath), false);
+    assert.equal(await guestPolicy.allow(markerPath), false);
+    assert.equal(await guestPolicy.allow(registryPath), false);
 });
 
 test("ManagedStorage revalidates marker removal live, reconciles returning offline roots with preview, and isolates live per-root I/O errors", async (t) => {

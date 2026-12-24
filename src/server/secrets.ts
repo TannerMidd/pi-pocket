@@ -19,6 +19,7 @@ import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import type { ConfigStore } from "./config.ts";
 import type { SettingField } from "./extension-settings.ts";
+import { folders } from "./folders.ts";
 import { type HiddenValues, MAX_HIDDEN, MIN_HIDDEN } from "./hidden.ts";
 
 /** One secret found: its value, and what shows in its place. */
@@ -439,24 +440,48 @@ export class CoreSecrets {
     /**
      * Why a tool call may not run, when it would read a file that holds secrets, or undefined. Tools with a `path` (read,
      * edit, artifact, and others) are judged by where it leads; bash, PowerShell, and a background task's command by the
-     * files their words name, as far as words can say.
+     * files their words name, as far as words can say. Links in the project are followed for that, so the look is one of
+     * `folders.ts`; it throws when the folder does not answer, and the call may not run then.
      */
-    blocked(tool: string, args: Record<string, unknown>, cwd: string): string | undefined {
+    async blocked(
+        tool: string,
+        args: Record<string, unknown>,
+        cwd: string,
+    ): Promise<string | undefined> {
+        const { dataDir, agentDir } = this.#options;
+        const places = { dataDir, agentDir, home: homedir(), files: this.files() };
+
         if (SHELL_TOOLS.has(tool)) {
-            if (tool === "background" && args.action !== "start") {
-                return undefined;
-            }
-
-            return typeof args.command === "string" ? this.#command(args.command, cwd) : undefined;
+            return (tool === "background" && args.action !== "start") ||
+                typeof args.command !== "string"
+                ? undefined
+                : folders.read(cwd, "secretInCommand", places, args.command, cwd);
         }
 
-        if (WRITE_ONLY.has(tool)) {
-            return undefined;
-        }
+        const named = WRITE_ONLY.has(tool) ? [] : paths(args);
 
+        return named.length === 0
+            ? undefined
+            : folders.read(cwd, "secretInPaths", places, named, cwd);
+    }
+}
+
+/** Where the files that hold secrets are, for a look at what a tool call names. */
+export type SecretPlaces = { dataDir: string; agentDir: string; home: string; files: string[] };
+
+/** The looks behind `CoreSecrets.blocked`. They follow links on the disk: only `folder-reads.ts` makes one. */
+export class SecretLook {
+    readonly #places: SecretPlaces;
+
+    constructor(places: SecretPlaces) {
+        this.#places = places;
+    }
+
+    /** Why a call that reads these paths may not run. */
+    paths(named: readonly string[], cwd: string): string | undefined {
         const roots = this.#roots();
 
-        for (const path of paths(args)) {
+        for (const path of named) {
             const why = this.#path(resolve(cwd, this.#home(path)), roots);
 
             if (why !== undefined) {
@@ -469,7 +494,7 @@ export class CoreSecrets {
 
     /** `~` and `$HOME` as the shell expands them. */
     #home(text: string): string {
-        const home = homedir();
+        const { home } = this.#places;
 
         return text
             .replace(/\$\{HOME\}|\$HOME(?![A-Za-z0-9_])/g, home)
@@ -491,13 +516,13 @@ export class CoreSecrets {
 
     #roots(): Roots {
         const both = (path: string) => [...new Set([resolve(path), real(path)])];
-        const files = this.files().flatMap(both);
-        const data = both(this.#options.dataDir);
+        const files = this.#places.files.flatMap(both);
+        const data = both(this.#places.dataDir);
 
         return {
             files: new Set(files),
             data,
-            agent: both(this.#options.agentDir),
+            agent: both(this.#places.agentDir),
             names: [...new Set([...files.map((file) => basename(file)), "auth.json"])],
             drops: new Set(data.flatMap(drops)),
         };
@@ -529,7 +554,8 @@ export class CoreSecrets {
         return undefined;
     }
 
-    #command(command: string, cwd: string): string | undefined {
+    /** Why this command may not run in `cwd`. */
+    command(command: string, cwd: string): string | undefined {
         const { all, read: words } = commandWords(this.#home(command));
         const roots = this.#roots();
         // A word may be relative to the folder the command runs in, or a folder the command names, and where they lead.

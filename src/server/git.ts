@@ -165,9 +165,9 @@ export function git(cwd: string, args: string[], options: GitOptions = {}): Prom
 
         const child = execFile(
             "git",
-            [...prefix, ...args],
+            // Git changes to the folder itself: starting a process in one that does not answer holds the whole server.
+            ["-C", cwd, ...prefix, ...args],
             {
-                cwd,
                 timeout: windows ? 0 : timeoutMs,
                 maxBuffer,
                 ...(signal === undefined || windows ? {} : { signal }),

@@ -17,8 +17,9 @@ const LAUNCHER = [
 ];
 /** What the start script of an installer setup sets for the app's own npm. */
 const INSTALLER = ["NPM_CONFIG_PREFIX", "NPM_CONFIG_CACHE", "NPM_CONFIG_UPDATE_NOTIFIER"];
-/** Before the name of a variable: what the person had in it before the start script (`packaging/`) set it. */
+/** Before the name of a variable: what the person had in it before the start script (`packaging/`) or the launcher set it. */
 const USER = "PI_POCKET_USER_";
+const THREADS = "UV_THREADPOOL_SIZE";
 
 /** What the person had in the variables that the server sets for itself. */
 const before = new Map<string, string | undefined>();
@@ -63,6 +64,12 @@ export function agentEnvChanges(
 
     for (const name of LAUNCHER) {
         changes[keyOf(name)] = undefined;
+    }
+
+    // The launcher's own number of threads, for the server's reads.
+    if (read("PI_POCKET_LAUNCHER") === "1") {
+        changes[keyOf(THREADS)] = read(USER + THREADS);
+        changes[keyOf(USER + THREADS)] = undefined;
     }
 
     for (const name of INSTALLER) {

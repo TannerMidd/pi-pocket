@@ -5,25 +5,29 @@
  * are: the last commit, uncommitted changes, and new files. Ignored files, such as node_modules, are not copied.
  */
 import { randomUUID } from "node:crypto";
-import {
-    constants,
-    existsSync,
-    lstatSync,
-    mkdirSync,
-    readdirSync,
-    readFileSync,
-    realpathSync,
-    renameSync,
-    rmdirSync,
-    statSync,
-    writeFileSync,
-} from "node:fs";
+import { constants, lstatSync, mkdirSync, renameSync, rmdirSync } from "node:fs";
 import { chmod, copyFile, lstat, mkdir, readdir, readFile, rm, symlink } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { inflateSync } from "node:zlib";
 import { describe, HttpError } from "./errors.ts";
 import { CHECKOUT_TIMEOUT_MS, git as runGit, GitError } from "./git.ts";
+import { folders } from "./folders.ts";
 import { workspaceScheme } from "./paths.ts";
+import { real as realNow } from "./repo-files.ts";
+
+const real = (path: string) => folders.read(path, "real", path);
+const realStrict = (path: string) => folders.read(path, "realStrict", path);
+const exists = (path: string) => folders.read(path, "exists", path);
+const pointsAt = (folder: string, expected: string) =>
+    folders.read(folder, "worktreePointsAt", folder, expected);
+
+/** The common `.git` folder of `dir`, read without git so that initial reads can join the repo gate. */
+async function gitDirOf(dir: string): Promise<string | undefined> {
+    return process.env.GIT_DIR !== undefined ||
+        process.env.GIT_COMMON_DIR !== undefined ||
+        process.env.GIT_WORK_TREE !== undefined
+        ? undefined
+        : folders.read(dir, "gitCommonDir", dir);
+}
 
 let git = runGit;
 
@@ -152,6 +156,8 @@ async function withRepoRead<T>(
     }
 }
 
+const isThere = async (path: string) => (await folders.read(path, "lstat", path)) !== undefined;
+
 async function withRepoLock<T>(
     key: string,
     fn: () => Promise<T>,
@@ -167,6 +173,9 @@ async function withRepoLock<T>(
     }
 
     try {
+        // What follows checks and changes the repository in one turn, on the server's own thread: not one that hangs.
+        await folders.read(key, "lstat", key);
+
         return await fn();
     } finally {
         gate.writer = false;
@@ -241,7 +250,7 @@ async function readSourceSnapshot(
 async function takeSnapshot(cwd: string, signal: AbortSignal): Promise<SourceSnapshot> {
     const read = ({ root, within, gitDir, head }: Awaited<ReturnType<typeof inspectRepo>>) =>
         readSourceSnapshot(root, within, gitDir, head, signal);
-    const preKey = findGitCommonDirSync(cwd);
+    const preKey = await gitDirOf(cwd);
 
     if (preKey === undefined) {
         const inspected = await inspectRepo(cwd);
@@ -319,216 +328,12 @@ async function snapshotSource(cwd: string, signal?: AbortSignal): Promise<Source
 
 const LOCK_RACE = /\b(?:index|packed-refs|config)\.lock\b|Unable to create .*\.lock/i;
 
-/** Find the common `.git` folder of `dir` without spawning git, so initial reads can join the repo gate. */
-function findGitCommonDirSync(dir: string): string | undefined {
-    if (
-        process.env.GIT_DIR !== undefined ||
-        process.env.GIT_COMMON_DIR !== undefined ||
-        process.env.GIT_WORK_TREE !== undefined
-    ) {
-        return undefined;
-    }
-
-    try {
-        let current = real(dir);
-
-        for (let depth = 0; depth < 32; depth++) {
-            const dotGit = join(current, ".git");
-
-            if (existsSync(dotGit)) {
-                const stats = statSync(dotGit);
-
-                if (stats.isDirectory()) {
-                    return real(dotGit);
-                }
-
-                if (stats.isFile()) {
-                    const content = readFileSync(dotGit, "utf8").trim();
-                    const match = /^gitdir:\s*(.+)$/.exec(content);
-
-                    if (match === null) {
-                        return undefined;
-                    }
-
-                    const worktreeGitDir = resolve(current, match[1]!.trim());
-                    const commonFile = join(worktreeGitDir, "commondir");
-
-                    if (existsSync(commonFile)) {
-                        const common = readFileSync(commonFile, "utf8").trim();
-
-                        if (common !== "") {
-                            return real(resolve(worktreeGitDir, common));
-                        }
-                    }
-
-                    return real(worktreeGitDir);
-                }
-
-                return undefined;
-            }
-
-            const parent = dirname(current);
-
-            if (parent === current) {
-                return undefined;
-            }
-
-            current = parent;
-        }
-
-        return undefined;
-    } catch {
-        return undefined;
-    }
-}
-
 /** The common `.git` folder of the repository `cwd` is in, or undefined when it is in none. */
 async function gitCommonDirOf(cwd: string): Promise<string | undefined> {
     return git(cwd, ["rev-parse", "--git-common-dir"]).then(
         (dir) => (dir.trim() === "" ? undefined : real(resolve(cwd, dir.trim()))),
         () => undefined,
     );
-}
-
-/** Resolve a git HEAD file directly without spawning git (returns undefined if packed/unreadable). */
-function resolveHeadFileSync(headPath: string, gitCommonDir: string): string | undefined {
-    try {
-        const head = readFileSync(headPath, "utf8").trim();
-
-        if (head.startsWith("ref:")) {
-            const ref = head.slice(4).trim();
-
-            if (!ref.startsWith("refs/") || ref.includes("..")) {
-                return undefined;
-            }
-
-            const value = readFileSync(join(gitCommonDir, ...ref.split("/")), "utf8").trim();
-
-            return /^[0-9a-f]{40,64}$/i.test(value) ? value : undefined;
-        }
-
-        return /^[0-9a-f]{40,64}$/i.test(head) ? head : undefined;
-    } catch {
-        return undefined;
-    }
-}
-
-/** Resolve the worktree's current HEAD commit from its `.git` file without spawning git (returns undefined if packed/unreadable). */
-function readWorktreeHeadSync(worktreePath: string, gitCommonDir: string): string | undefined {
-    try {
-        const dotGit = readFileSync(join(worktreePath, ".git"), "utf8").trim();
-        const match = /^gitdir:\s*(.+)$/.exec(dotGit);
-
-        if (match === null) {
-            return undefined;
-        }
-
-        const worktreeGitDir = resolve(worktreePath, match[1]!.trim());
-
-        return resolveHeadFileSync(join(worktreeGitDir, "HEAD"), gitCommonDir);
-    } catch {
-        return undefined;
-    }
-}
-
-/**
- * Return true when `base` is provably an ancestor of `tip` by walking up to 8 loose commit objects in `gitCommonDir`.
- * Returns false on packed/unreadable objects, merge commits, or deeper histories so callers fall back to `git merge-tree`.
- */
-function isFastForwardSync(gitCommonDir: string, base: string, tip: string): boolean {
-    let current = tip;
-
-    for (let depth = 0; depth < 8; depth++) {
-        if (current === base) {
-            return true;
-        }
-
-        if (!/^[0-9a-f]{40,64}$/i.test(current)) {
-            return false;
-        }
-
-        try {
-            const compressed = readFileSync(
-                join(gitCommonDir, "objects", current.slice(0, 2), current.slice(2)),
-            );
-            const raw = inflateSync(compressed);
-            const nul = raw.indexOf(0);
-
-            if (nul < 0) {
-                return false;
-            }
-
-            const header = raw.subarray(0, nul).toString("utf8");
-
-            if (!header.startsWith("commit ")) {
-                return false;
-            }
-
-            const body = raw.subarray(nul + 1).toString("utf8");
-            const parents: string[] = [];
-
-            for (const line of body.split("\n")) {
-                if (line === "") {
-                    break;
-                }
-
-                if (line.startsWith("parent ")) {
-                    parents.push(line.slice(7).trim());
-                }
-            }
-
-            if (parents.includes(base)) {
-                return true;
-            }
-
-            if (parents.length !== 1) {
-                return false;
-            }
-
-            current = parents[0]!;
-        } catch {
-            return false;
-        }
-    }
-
-    return false;
-}
-
-/** Resolve HEAD of a repository checkout (main or linked worktree, or a subdirectory of one) without spawning git. */
-function readRepoHeadSync(dir: string, gitCommonDir: string): string | undefined {
-    try {
-        let current = dir;
-
-        for (let depth = 0; depth < 32; depth++) {
-            const dotGit = join(current, ".git");
-
-            if (existsSync(dotGit)) {
-                const stats = statSync(dotGit);
-
-                if (stats.isDirectory()) {
-                    return resolveHeadFileSync(join(dotGit, "HEAD"), gitCommonDir);
-                }
-
-                if (stats.isFile()) {
-                    return readWorktreeHeadSync(current, gitCommonDir);
-                }
-
-                return undefined;
-            }
-
-            const parent = dirname(current);
-
-            if (parent === current) {
-                return undefined;
-            }
-
-            current = parent;
-        }
-
-        return undefined;
-    } catch {
-        return undefined;
-    }
 }
 
 /** The top folder of the repository `cwd` is in, or undefined when it is in none. */
@@ -558,7 +363,7 @@ async function inspectRepo(
             return {
                 root: lines[0]!.trim(),
                 within: lines[1]!.trim(),
-                gitDir: real(resolve(cwd, lines[2]!.trim())),
+                gitDir: await real(resolve(cwd, lines[2]!.trim())),
                 head: lines[3]!.trim(),
             };
         }
@@ -591,14 +396,6 @@ function withinDir(root: string, candidate: string): boolean {
     return candidate.startsWith(prefix);
 }
 
-function realStrict(path: string): string | undefined {
-    try {
-        return realpathSync.native(path);
-    } catch {
-        return undefined;
-    }
-}
-
 async function probeWorktreePath(target: string): Promise<WorktreeDestProbe> {
     try {
         const stats = await lstat(target);
@@ -608,7 +405,7 @@ async function probeWorktreePath(target: string): Promise<WorktreeDestProbe> {
         }
 
         if (stats.isDirectory()) {
-            const realPath = realStrict(target);
+            const realPath = await realStrict(target);
 
             return realPath === undefined ? { kind: "error" } : { kind: "dir", realPath };
         }
@@ -731,8 +528,8 @@ async function applyWorktreeInclude(root: string, into: string): Promise<void> {
     }
 
     const raw = await readFile(manifest, "utf8").catch(() => "");
-    const realRoot = realStrict(root);
-    const realInto = realStrict(into);
+    const realRoot = await realStrict(root);
+    const realInto = await realStrict(into);
 
     if (realRoot === undefined || realInto === undefined) {
         return;
@@ -772,7 +569,7 @@ async function applyWorktreeInclude(root: string, into: string): Promise<void> {
             continue;
         }
 
-        const resolvedFrom = realStrict(from);
+        const resolvedFrom = await realStrict(from);
 
         // Reject symlinks escaping the repository root or paths that fail to resolve.
         if (
@@ -814,7 +611,7 @@ async function copyNewFiles(
         return [];
     }
 
-    const realInto = realStrict(into);
+    const realInto = await realStrict(into);
 
     if (realInto === undefined) {
         return [];
@@ -1093,29 +890,49 @@ export async function createWorktree(
     }
 }
 
-/**
- * A path as the system has it: links resolved, and on Windows the long name of each part with its case on disk, so
- * that `C:\Users\RUNNER~1` and `C:\Users\runneradmin` (or a path git gives with `/`) compare equal. A path that does
- * not exist is resolved from its nearest folder that does.
- */
-function real(path: string): string {
-    try {
-        return realpathSync.native(path);
-    } catch {
-        // Gone (a removed worktree): a path through a symbolic link still compares equal to its real path.
-        const absolute = resolve(path);
-        const parent = dirname(absolute);
+/** Where folders lead, as last looked at (`lookAtPaths`). */
+const known = new Map<string, string>();
 
-        return parent === absolute ? absolute : join(real(parent), basename(absolute));
+/**
+ * Follow the links in these paths, for `inWorktree`, which must answer at once: a removal checks and claims a folder in
+ * one step. What works with worktrees calls this first. A folder that does not answer counts as it is written.
+ */
+export async function lookAtPaths(paths: Iterable<string>): Promise<void> {
+    const all = [...new Set(paths)].filter((path) => workspaceScheme(path) === undefined);
+
+    if (all.length === 0) {
+        return;
     }
+
+    const found = await folders.read(all[0]!, "reals", all).catch(() =>
+        // One of them does not answer: the others still do.
+        Promise.all(all.map((path) => real(path).catch(() => resolve(path)))),
+    );
+
+    all.forEach((path, index) => known.set(path, found[index]!));
 }
 
-/** Whether a folder is the worktree's or one inside it, also when reached through a symbolic link. */
-export function inWorktree(worktree: Worktree, cwd: string): boolean {
-    const base = real(worktree.path);
-    const folder = real(cwd);
+/** Where a path led when `lookAtPaths` last followed it. */
+export function leadsTo(path: string): string {
+    let found = known.get(path);
 
-    return folder === base || folder.startsWith(base + sep);
+    if (found === undefined) {
+        // Nobody looked at it: it is read here, as a guess could delete a folder that a session works in.
+        found = realNow(path);
+        known.set(path, found);
+    }
+
+    return found;
+}
+
+/** Whether a folder is the worktree's or one inside it, also when reached through a symbolic link (`lookAtPaths`). */
+export function inWorktree(worktree: Worktree, cwd: string): boolean {
+    const inside = (folder: string, base: string) =>
+        folder === base || folder.startsWith(base + sep);
+
+    return (
+        inside(resolve(cwd), resolve(worktree.path)) || inside(leadsTo(cwd), leadsTo(worktree.path))
+    );
 }
 
 /**
@@ -1137,39 +954,42 @@ async function liveSource(worktree: Worktree): Promise<string | undefined> {
     }
 
     // The worktree itself, or (once it is gone: a restart before its session moved back) the recorded git directory.
-    const from = existsSync(worktree.path) ? worktree.path : worktree.gitDir;
+    const from = (await exists(worktree.path)) ? worktree.path : worktree.gitDir;
 
-    if (!existsSync(from)) {
+    if (!(await exists(from))) {
         return undefined;
     }
 
     const out = await git(from, ["rev-parse", "--git-common-dir"]).catch(() => undefined);
 
-    if (out === undefined || real(resolve(from, out.trim())) !== real(worktree.gitDir)) {
+    if (
+        out === undefined ||
+        (await real(resolve(from, out.trim()))) !== (await real(worktree.gitDir))
+    ) {
         return undefined;
     }
 
     const list = await git(from, ["worktree", "list", "--porcelain"]).catch(() => "");
     const main = /^worktree (.+)$/m.exec(list)?.[1];
 
-    return main !== undefined && existsSync(main) && (await repositoryOf(main)) !== undefined
+    return main !== undefined && (await exists(main)) && (await repositoryOf(main)) !== undefined
         ? main
         : undefined;
 }
 
-export async function sourceFolders(worktree: Worktree): Promise<(cwd: string) => string> {
+export async function sourceFolders(worktree: Worktree): Promise<(cwd: string) => Promise<string>> {
     const source = (await liveSource(worktree)) ?? worktree.source;
     const root = await repositoryOf(source);
-    const original = existsSync(source) ? real(source) : undefined;
+    const original = (await exists(source)) ? await real(source) : undefined;
 
-    return (cwd) => {
+    return async (cwd) => {
         if (root === undefined) {
             return source;
         }
 
-        const mapped = resolve(root, relative(real(worktree.path), real(cwd)));
+        const mapped = resolve(root, relative(await real(worktree.path), await real(cwd)));
 
-        return !existsSync(mapped) || real(mapped) === original ? source : mapped;
+        return !(await exists(mapped)) || (await real(mapped)) === original ? source : mapped;
     };
 }
 
@@ -1208,20 +1028,20 @@ export async function removeWorktree(
 ): Promise<void> {
     check?.();
 
-    if (!existsSync(worktree.path)) {
+    if (!(await isThere(worktree.path))) {
         return;
     }
 
     const knownKey =
         worktree.gitDir !== undefined
-            ? real(worktree.gitDir)
-            : findGitCommonDirSync(worktree.source);
+            ? await real(worktree.gitDir)
+            : await gitDirOf(worktree.source);
 
     if (knownKey !== undefined) {
         await withRepoLock(knownKey, async () => {
             check?.();
 
-            if (!existsSync(worktree.path)) {
+            if (!(await isThere(worktree.path))) {
                 return;
             }
 
@@ -1251,12 +1071,12 @@ export async function removeWorktree(
 
     check?.();
 
-    const lockKey = (await gitCommonDirOf(root)) ?? real(root);
+    const lockKey = (await gitCommonDirOf(root)) ?? (await real(root));
 
     await withRepoLock(lockKey, async () => {
         check?.();
 
-        if (!existsSync(worktree.path)) {
+        if (!(await isThere(worktree.path))) {
             return;
         }
 
@@ -1269,50 +1089,6 @@ export async function removeWorktree(
     });
 }
 
-function wtAdminPointsAtPath(folder: string, expectedPath: string): boolean {
-    try {
-        const dotGitPath = join(folder, ".git");
-        const dotGitStat = lstatSync(dotGitPath, { throwIfNoEntry: false });
-
-        if (dotGitStat === undefined || dotGitStat.isSymbolicLink() || !dotGitStat.isFile()) {
-            return false;
-        }
-
-        const dotGit = readFileSync(dotGitPath, "utf8").trim();
-        const match = /^gitdir:\s*(.+)$/m.exec(dotGit);
-
-        if (match === null) {
-            return false;
-        }
-
-        const wtAdmin = resolve(folder, match[1]!.trim());
-        const wtAdminStat = lstatSync(wtAdmin, { throwIfNoEntry: false });
-
-        if (
-            wtAdminStat === undefined ||
-            wtAdminStat.isSymbolicLink() ||
-            !wtAdminStat.isDirectory()
-        ) {
-            return false;
-        }
-
-        const gitdirFile = join(wtAdmin, "gitdir");
-        const gitdirStat = lstatSync(gitdirFile, { throwIfNoEntry: false });
-
-        if (gitdirStat === undefined || gitdirStat.isSymbolicLink() || !gitdirStat.isFile()) {
-            return false;
-        }
-
-        const recorded = readFileSync(gitdirFile, "utf8").trim();
-
-        return (
-            recorded !== "" && real(resolve(wtAdmin, recorded)) === real(join(expectedPath, ".git"))
-        );
-    } catch {
-        return false;
-    }
-}
-
 async function withWorktreeLock(
     worktree: Worktree,
     fallbackPath: string | undefined,
@@ -1320,9 +1096,9 @@ async function withWorktreeLock(
 ): Promise<void> {
     const knownKey =
         worktree.gitDir !== undefined
-            ? real(worktree.gitDir)
-            : (findGitCommonDirSync(worktree.source) ??
-              (fallbackPath === undefined ? undefined : findGitCommonDirSync(fallbackPath)));
+            ? await real(worktree.gitDir)
+            : ((await gitDirOf(worktree.source)) ??
+              (fallbackPath === undefined ? undefined : await gitDirOf(fallbackPath)));
 
     if (knownKey !== undefined) {
         await withRepoLock(knownKey, () => runLocked());
@@ -1339,7 +1115,7 @@ async function withWorktreeLock(
         throw new HttpError(409, `${worktree.source} is not in a git repository anymore.`);
     }
 
-    const lockKey = (await gitCommonDirOf(root)) ?? real(root);
+    const lockKey = (await gitCommonDirOf(root)) ?? (await real(root));
 
     await withRepoLock(lockKey, () => runLocked(root));
 }
@@ -1351,7 +1127,7 @@ async function moveWorktreeLocked(root: string, from: string, to: string): Promi
     } catch (error) {
         if (
             !(error instanceof GitError && /submodules/.test(error.message)) ||
-            lstatSync(to, { throwIfNoEntry: false }) !== undefined
+            (await isThere(to))
         ) {
             throw error;
         }
@@ -1373,7 +1149,7 @@ async function removeLeftFolder(folder: string): Promise<void> {
         }
     };
 
-    if (lstatSync(folder, { throwIfNoEntry: false })?.isDirectory() === true) {
+    if ((await folders.read(folder, "lstat", folder))?.kind === "folder") {
         await open(folder);
         await rm(folder, { recursive: true, force: true });
     }
@@ -1386,35 +1162,6 @@ async function removeLeftFolder(folder: string): Promise<void> {
 async function removeIsolatedLocked(root: string, isolatedPath: string): Promise<void> {
     await removeLeftFolder(isolatedPath);
     await git(root, ["worktree", "remove", "--force", isolatedPath]);
-}
-
-/**
- * Write the `.git` file of a worktree again that a removal cut off in the middle took first. Without it, git does not
- * know the folder, and nothing in it can be checked or saved. Only when git still has the worktree at that place.
- */
-function relinkWorktree(worktree: Worktree, folder: string): void {
-    const pointer = join(folder, ".git");
-    const common = worktree.gitDir ?? findGitCommonDirSync(worktree.source);
-
-    if (common === undefined || lstatSync(pointer, { throwIfNoEntry: false }) !== undefined) {
-        return;
-    }
-
-    const admins = readdirSync(join(common, "worktrees"))
-        .map((name) => join(common, "worktrees", name))
-        .filter((admin) => {
-            try {
-                const gitdir = readFileSync(join(admin, "gitdir"), "utf8").trim();
-
-                return real(dirname(resolve(admin, gitdir))) === real(folder);
-            } catch {
-                return false;
-            }
-        });
-
-    if (admins.length === 1) {
-        writeFileSync(pointer, `gitdir: ${admins[0]!}\n`, { flag: "wx" });
-    }
 }
 
 /** Go on with a removal that failed or was cut off in the middle, after the same checks and a new save. */
@@ -1431,7 +1178,12 @@ export async function continueIsolatedRemoval(
             throw new HttpError(409, `${worktree.source} is not in a git repository anymore.`);
         }
 
-        relinkWorktree(worktree, isolatedPath);
+        await folders.read(
+            isolatedPath,
+            "relinkWorktree",
+            isolatedPath,
+            worktree.gitDir ?? (await gitDirOf(worktree.source)),
+        );
         await options.verifyIsolated();
         options.checkBeforeRemove();
         await removeIsolatedLocked(root, isolatedPath);
@@ -1486,10 +1238,9 @@ export async function isolateAndRemoveWorktree(
             } catch {
                 // If `git worktree move` was cut off right after `rename` before updating `gitdir`,
                 // restore only when `gitdir` still points at `originalPath/.git` and `canRestore` still holds.
-                if (
-                    options.canRestore(originalPath, isolatedPath) &&
-                    wtAdminPointsAtPath(isolatedPath, originalPath)
-                ) {
+                const stillThere = await pointsAt(isolatedPath, originalPath);
+
+                if (stillThere && options.canRestore(originalPath, isolatedPath)) {
                     renameSync(isolatedPath, originalPath);
                     options.onRestored?.(originalPath);
                 }
@@ -1526,7 +1277,7 @@ export async function restoreIsolatedWorktree(
     await withWorktreeLock(worktree, isolatedPath, async (rootOverride) => {
         check();
 
-        if (wtAdminPointsAtPath(isolatedPath, originalPath)) {
+        if (await pointsAt(isolatedPath, originalPath)) {
             check();
             renameSync(isolatedPath, originalPath);
 
@@ -1563,10 +1314,10 @@ export async function discardWorktree(
 
     const key =
         worktree.gitDir !== undefined
-            ? real(worktree.gitDir)
-            : (findGitCommonDirSync(worktree.source) ??
+            ? await real(worktree.gitDir)
+            : ((await gitDirOf(worktree.source)) ??
               (await gitCommonDirOf(worktree.source)) ??
-              real(worktree.source));
+              (await real(worktree.source)));
 
     await withRepoLock(key, async () => {
         const root = await repositoryOf(worktree.source);
@@ -1583,7 +1334,7 @@ export async function discardWorktree(
 
         await check?.();
 
-        if (existsSync(worktree.path)) {
+        if (await isThere(worktree.path)) {
             await removeWorktreeLocked(root, worktree, true);
         }
 
@@ -1607,7 +1358,7 @@ async function newWork(
         return { tip, work: `the branch ${branch} has commits` };
     }
 
-    if (existsSync(path)) {
+    if (await isThere(path)) {
         const [ref, head] = await Promise.all([
             git(path, ["symbolic-ref", "-q", "HEAD"], { allowExit: [1] }).catch(() => undefined),
             git(path, ["rev-parse", "--verify", "HEAD"]).catch(() => undefined),
@@ -1670,8 +1421,8 @@ export async function requireRepository(
 
     if (
         found === undefined ||
-        !existsSync(found) ||
-        real(found) !== (gitDir ?? found) ||
+        !(await exists(found)) ||
+        (await real(found)) !== (gitDir ?? found) ||
         (at !== undefined && at !== found)
     ) {
         throw new HttpError(409, OTHER_REPOSITORY);
@@ -1699,7 +1450,8 @@ export async function provenRepository({
     source: string;
     at: number;
 }): Promise<{ gitDir: string; repoId: string } | undefined> {
-    const gitDir = real(source) === resolve(source) ? await gitCommonDirOf(source) : undefined;
+    const gitDir =
+        (await real(source)) === resolve(source) ? await gitCommonDirOf(source) : undefined;
 
     if (gitDir === undefined || !branch.startsWith("pocket/")) {
         return undefined;
@@ -1784,7 +1536,7 @@ async function forgetRemovedFolder(root: string, branch: string): Promise<void> 
     const name = branch.replace(/^pocket\//, "");
     const isOurs = /^\.releasing-(.+)-[0-9a-f]{12}$/.exec(basename(path))?.[1] === name;
 
-    if (isOurs && !existsSync(path) && existsSync(dirname(path))) {
+    if (isOurs && !(await isThere(path)) && (await isThere(dirname(path)))) {
         await git(root, ["worktree", "remove", "--force", path]);
     }
 }
@@ -1991,10 +1743,13 @@ async function undoAdd(
         env: { GIT_CEILING_DIRECTORIES: dirname(path) },
     }).then(
         (out) => out.trim(),
-        (error: unknown) => {
+        async (error: unknown) => {
             // A checkout that did not complete took no commit. Any other failure of a folder with a `.git` says nothing
             // of what is in it.
-            if (folderId(join(path, ".git")) !== undefined && !unfinished(worktree)) {
+            if (
+                folderId(join(path, ".git")) !== undefined &&
+                !(await folders.read(path, "unfinished", path, worktree.gitDir))
+            ) {
                 throw new HttpError(
                     409,
                     `They stay, as git cannot tell if there are commits: ${describe(error)}`,
@@ -2035,43 +1790,6 @@ async function undoAdd(
     return left;
 }
 
-/**
- * Whether git did not finish the checkout of a worktree, or deleted its own records of it as it was stopped, which it
- * does before it deletes the folder: the `.git` there names this worktree's place in the repository, which has neither a
- * HEAD nor an index. Anything else, or anything that cannot be read, says nothing.
- */
-function unfinished({ path, gitDir }: Worktree): boolean {
-    const missing = (file: string): boolean => {
-        try {
-            lstatSync(file);
-
-            return false;
-        } catch (error) {
-            return (error as NodeJS.ErrnoException).code === "ENOENT";
-        }
-    };
-
-    try {
-        const named = /^gitdir: ([^\r\n]+)\r?\n?$/.exec(
-            readFileSync(join(path, ".git"), "utf8"),
-        )?.[1];
-
-        if (named === undefined || gitDir === undefined) {
-            return false;
-        }
-
-        const admin = resolve(path, named);
-
-        return (
-            real(admin) === join(real(gitDir), "worktrees", basename(path)) &&
-            missing(join(admin, "HEAD")) &&
-            missing(join(admin, "index"))
-        );
-    } catch {
-        return false;
-    }
-}
-
 /** Remove a folder only when nothing is in it. True when it is gone. */
 function removeEmpty(path: string): boolean {
     try {
@@ -2093,7 +1811,7 @@ async function branchTipIn(root: string, branch: string): Promise<string | undef
 
 /** Whether anything of a worktree is left: its folder, or its branch. When unsure, it says yes. */
 export async function worktreeLeftovers(worktree: Worktree): Promise<boolean> {
-    if (existsSync(worktree.path)) {
+    if (await isThere(worktree.path)) {
         return true;
     }
 
@@ -2121,12 +1839,12 @@ export async function discardHalfMade(
         return `${worktree.source} is not in a git repository anymore`;
     }
 
-    const key = (await gitCommonDirOf(root)) ?? real(root);
+    const key = (await gitCommonDirOf(root)) ?? (await real(root));
 
     return withRepoLock(key, async () => {
         check();
         // A stop between the folder and git leaves it empty.
-        const onBranch = existsSync(worktree.path) && !removeEmpty(worktree.path);
+        const onBranch = (await isThere(worktree.path)) && !removeEmpty(worktree.path);
         const { tip, work } = await newWork(root, worktree);
 
         if (work !== undefined) {
@@ -2171,13 +1889,13 @@ export async function worktreeReportFacts(
     if (
         worktree.base === undefined ||
         worktree.gitDir === undefined ||
-        !existsSync(worktree.path)
+        !(await isThere(worktree.path))
     ) {
         return undefined;
     }
 
     const tip =
-        readWorktreeHeadSync(worktree.path, worktree.gitDir) ??
+        (await folders.read(worktree.path, "worktreeHead", worktree.path, worktree.gitDir)) ??
         (await git(worktree.path, ["rev-parse", "HEAD"], { timeoutMs: 5_000 })
             .then((out) => out.trim())
             .catch(() => undefined));
@@ -2187,7 +1905,7 @@ export async function worktreeReportFacts(
     }
 
     const sourceHead =
-        readRepoHeadSync(worktree.source, worktree.gitDir) ??
+        (await folders.read(worktree.source, "repoHead", worktree.source, worktree.gitDir)) ??
         (await git(worktree.source, ["rev-parse", "HEAD"], { timeoutMs: 5_000 })
             .then((out) => out.trim())
             .catch(() => ""));
@@ -2197,7 +1915,7 @@ export async function worktreeReportFacts(
     const fastForwardClean =
         sourceHead !== "" &&
         sourceHead === worktree.base &&
-        isFastForwardSync(worktree.gitDir, worktree.base, tip);
+        (await folders.read(worktree.gitDir, "isFastForward", worktree.gitDir, worktree.base, tip));
 
     const [diff, mergeNote] = await Promise.all([
         git(worktree.path, ["diff", "--name-only", "-z", `${worktree.base}..${tip}`], {
