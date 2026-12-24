@@ -176,6 +176,9 @@
             #desk {
                 display: flex;
                 flex-direction: column;
+                min-height: 0;
+                overflow-y: auto; /* a low window scrolls the strips, and the master stays */
+                scrollbar-width: none;
             }
             .strip {
                 flex: 1 0 34px;

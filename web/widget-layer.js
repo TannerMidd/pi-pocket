@@ -346,7 +346,7 @@ function AskMove({ id }) {
     };
 
     return html`<section class="widget-review" role="alertdialog" aria-label="Move this widget?">
-        <p>Part of what you entered cannot move with it.</p>
+        <p>Something in it stops or gets lost if it moves.</p>
         <div class="widget-row">
             <button class="button grow" onClick=${answer()}>Stay here</button>
             <button class="button primary" onClick=${answer(() => (windows.has(id) ? putBack(id, true) : detach(id, true)))}>Move anyway</button>
