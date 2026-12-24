@@ -1,6 +1,6 @@
 # Widgets anywhere: the rules for the web app and the desktop app
 
-Status: draft 1, for the version after 0.37.0. Both apps follow this page. A widget is a small tool that belongs to a person, not to a session.
+Status: draft 2, for the version after 0.37.0. Both apps follow this page. A widget is a small tool that belongs to a person, not to a session.
 
 All sizes are logical pixels (CSS pixels in the web app, points in the native app).
 
@@ -98,21 +98,24 @@ The confirmation always shows. There is no "always allow".
 
 ## 5. Contract 1: open a widget (for the library)
 
-`web/widget-layer.js` is the only module that opens, moves, or closes a widget.
+`web/widget-target.js` is the only module that opens, moves, or closes a widget. `web/widget-layer.js` draws them.
 
 ```js
-openWidget(id, (version = null), ({ place, focus = true } = {})); // version null: always the latest
+openWidget(id, version, { place, focus, from }); // version null: always the latest. focus: true if left out
 placeWidget(id, place); // "right" | "left" | "bottom" | "sidebar" | "float" | "window"
 foldWidget(id, folded);
 closeWidget(id);
-openWidgets(); // [{ id, version, place, folded, name }], for a mark in the library
+widgets().widgets; // [{ id, version, place, folded, … }], for a mark in the library
+openDraft(key, { name, render }); // a widget that Pi makes now and that has no ID yet
+closeDraft(key);
 ```
 
 - `openWidget` without `place` uses the last place on this device, then `right`. It opens a folded widget. It keeps the present signature `openWidget(id, version)`, so old calls work.
 - `place: "window"` works only in a click or a key press, because browsers block other windows.
 - It shows its own error for a bad ID or no access. The caller does nothing more.
 - The address `/?widget=ID&version=N` calls the same function. `&place=float` is new and optional. `&session=N` opens that session first.
-- Pi can offer a place in its reply, but only a click of the person opens a widget.
+- **Draft.** The layer gives a draft a box in the usual place. `render(holder)` fills it, and gives back a function to clean up. A draft is not stored. The next `openWidget(id, null, { focus: false, from: key })` takes the same box, with no jump.
+- **Without a click**, the app can open a widget only in a dock, only for the person whose request runs, and never with focus. With no room, or on a phone, it opens as a pill. A floating or a detached window always needs a click.
 
 The native app has the same 5 operations with the same names and values.
 
@@ -121,7 +124,7 @@ The native app has the same 5 operations with the same names and values.
 The layer calls `attachWidget(frame, options)` and gives the bridge this object at the start and at each change, at most 1 time for each frame of the screen:
 
 ```js
-bridge.view({
+bridge.show({
     place: "right", // a place of section 2, "sheet" included
     width: 340, // the inner size of the widget, without the bar
     height: 720,
@@ -149,6 +152,12 @@ memory(value); // the device memory: JSON, up to 64 KB
 **Device memory.** The layer gives `options.kept` (the last `memory` value on this device, or null) when a page starts. It keeps the value for the person and the device, and removes it when the widget closes or the person signs out. It is the reason that a timer continues after a reload or a detach. It is not `pi.state`, which all people share.
 
 Owner C chooses the public names. Proposal: `pi.view.watch(fn)`, `pi.title(text)`, `pi.short(value)`, `pi.memory.value`, `pi.memory.set(value)`.
+
+Owner C also adds these, and the layer uses them:
+
+- `mountWidget(holder, options)` in `web/widget-frame.js` gives `{ open(version), update(live), show(view), dispose() }`. It makes the frame, and shows a new version only when it is ready.
+- `needs(on)`: a quiet "needs you" mark on the pill, the tab, and the bar. It goes away when the person sees the widget.
+- `alert(text)` and `short({ until, alert })`: the app tells the person at that time, also when the page sleeps.
 
 Keys: the bridge sends Alt+W and Escape (if the page did not use it) to the layer with `key(name)`. No other key leaves the widget.
 
@@ -190,6 +199,8 @@ The bridge must not use the session. `current()`, `session`, and `review` change
 - `PUT /api/widget-layouts/<device>` with `{ "name", "app", "form", "layout" }` saves it, 1 s after the last change.
 - `DELETE /api/widget-layouts/<device>` forgets a device. The server keeps the 20 newest.
 
+2 tabs of 1 browser are 1 device. The newest change wins, and a tab reads the layout again when it gets the focus.
+
 `device` is a random UUID that the app makes 1 time and keeps after sign-out. A browser and the native app on 1 computer are 2 devices. A new device starts with a copy of the newest layout of the same `form`. After that, each device keeps its own. A widget that the person may not see is left out of each answer.
 
 Device memory (section 6) and the short value do not go to the server.
@@ -204,10 +215,11 @@ Device memory (section 6) and the short value do not go to the server.
 
 ## 9. Speed: 10 open widgets
 
-- **1 connection.** At present each open widget holds its own event stream. A browser permits about 6 connections to 1 server without HTTP/2, so 6 open widgets stop the app. The complete feature must have 1 stream for all open widgets of a device: `GET /api/things/stream?ids=…`.
+- **1 connection.** At present each open widget holds its own event stream. A browser permits 6 connections to 1 server without HTTP/2. **Measured: with 5 open widgets, the requests of the app stop.** Thus this is the first thing to build. The complete feature must have 1 stream for all open widgets of a device: `GET /api/things/stream?ids=…`.
 - **Hidden widgets** get `visible: false`. They must stop animations. State and presence still arrive, but at most 1 time each second.
 - **10 live pages** on a computer and 4 on a phone. Above this, the hidden widget that was not used for the longest time goes to sleep: its page closes, and its pill keeps the last short value and the countdown. It starts again with its device memory when it opens.
-- A drag changes only a transform. The app makes the layout again 1 time, when the drag ends.
+- A drag changes only a transform. The app makes the layout again 2 times: when the widget leaves its dock, and when it lands.
+- The layer must not measure the page at each update of a running session. It measures only when a size changes.
 
 ## 10. Who builds what
 
@@ -219,3 +231,11 @@ Device memory (section 6) and the short value do not go to the server.
 | The library, make, edit, share, launcher, the button in a reply        | D, flow    |
 
 `web/widget-panel.js` goes away: its bar moves to the layer, its version list and share move to the menu.
+
+## 11. The prototype
+
+`node test/widgets-demo.ts` starts a throwaway server with invented sessions and the 3 widgets of `docs/examples/widgets/`. It prints the sign-in links.
+
+It does: stay, float, snap, change the size, dock at 4 places, tabs, fold, detach, the phone sheet, keys, the send rule, and the device memory.
+
+It does not do yet: the 1 stream for all widgets, the server copy of the layout, sleep, drafts, the drag out of the app window, the list of versions in the menu, a pill for more than 4, and a drag of a pill. The old panel (`web/widget-panel.js`) and its test (`test/widgets-ui.test.ts`) are still there and must go.
