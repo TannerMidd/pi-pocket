@@ -1206,6 +1206,22 @@ export function createApi(options: HttpOptions, auth: Auth) {
             });
         }
 
+        if (first === "old-worktrees" && second === "seen" && method === "POST") {
+            return json(response, 200, {
+                notice: await app.sessionCleanup.autoWorktreeCleanup.sawOldReleases(user.id),
+            });
+        }
+
+        if (
+            first === "old-worktrees" &&
+            (second === "now" || second === "keep") &&
+            method === "POST"
+        ) {
+            await app.sessionCleanup.autoWorktreeCleanup.answerOldReleases(user.id, second);
+
+            return json(response, 200, {});
+        }
+
         if (first === "old-worktrees" && second === "closed" && method === "POST") {
             app.sessionCleanup.closeOldReleasesNotice(user.id);
 

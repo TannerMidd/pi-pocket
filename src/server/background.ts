@@ -51,7 +51,7 @@ import {
     type BackgroundState,
     type BackgroundTask,
 } from "./docs.ts";
-import { HttpError } from "./errors.ts";
+import { describe, HttpError } from "./errors.ts";
 import { defang, quoted } from "./fence.ts";
 import { agentEnv } from "./agent-env.ts";
 import { BACKGROUND_MARKER, type TaskProcesses, type TaskRef, taskProcesses } from "./processes.ts";
@@ -1521,6 +1521,12 @@ export class BackgroundTasks {
             }, context);
 
             if (sent.length > 0) {
+                // Its folder may have gone while the output waited.
+                await app.commands
+                    .regainWorktree(conversationId)
+                    .catch((error: unknown) =>
+                        app.log(`session ${String(conversationId)}: ${describe(error)}`),
+                    );
                 // A Stop under way would withdraw the message, or leave it behind a run that ends aborted, and the
                 // task would be marked told: it goes in once the Stop has ended the run (`RunQueue.gate`).
                 await afterStops(
@@ -1530,6 +1536,11 @@ export class BackgroundTasks {
                                 app.releasedWorktreeMessage(conversationId) === undefined &&
                                 sent.every((item) => this.#askable(conversationId, item))
                             ) {
+                                // It works again: its worktree does not go at the time set before.
+                                await app.requireWorktreeNotReleasedInTx(tx, conversationId);
+                                app.sessionCleanup.autoWorktreeCleanup.cancelCompletionRelease(
+                                    conversationId,
+                                );
                                 await app.commands.gate(tx, conversationId);
                                 await conversation.admit(tx, {
                                     type: "input",

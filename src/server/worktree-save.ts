@@ -119,11 +119,19 @@ async function survey(folder: string, signal?: AbortSignal): Promise<Survey> {
     return found;
 }
 
+/** The worktree at `from` is gone, and the repository at `to` has its commits: for clones that were made from it. */
+type MovedRemote = { from: string; to: string };
+
 /**
  * What the remotes of a repository have now, as arguments that take it out of a list of commits: its remote-tracking refs
  * can be old. It gets refs of its own for that. A remote that does not answer soon, or asks for a password, has nothing.
  */
-async function fetchNow(folder: string, place: string, signal?: AbortSignal): Promise<string[]> {
+async function fetchNow(
+    folder: string,
+    place: string,
+    signal?: AbortSignal,
+    moved?: MovedRemote,
+): Promise<string[]> {
     const names = await git(folder, [place, "remote"], { safeReadOnly: true, signal });
     const ssh = await git(folder, [place, "config", "core.sshCommand"], {
         safeReadOnly: true,
@@ -153,6 +161,7 @@ async function fetchNow(folder: string, place: string, signal?: AbortSignal): Pr
                 place,
                 "-c",
                 "core.hooksPath=/dev/null",
+                ...(moved === undefined ? [] : ["-c", `url.${moved.to}.insteadOf=${moved.from}`]),
                 "fetch",
                 "--quiet",
                 "--prune",
@@ -181,7 +190,12 @@ async function fetchNow(folder: string, place: string, signal?: AbortSignal): Pr
 }
 
 /** Whether a repository inside the worktree holds only what its own remote has too, whatever its settings hide. */
-async function nestedIsSafe(folder: string, bare: boolean, signal?: AbortSignal): Promise<boolean> {
+async function nestedIsSafe(
+    folder: string,
+    bare: boolean,
+    signal?: AbortSignal,
+    moved?: MovedRemote,
+): Promise<boolean> {
     try {
         const place = bare ? "--git-dir=." : "--work-tree=.";
         // `--work-tree`: a submodule's own setting names the folder where the worktree was before it moved.
@@ -233,7 +247,7 @@ async function nestedIsSafe(folder: string, bare: boolean, signal?: AbortSignal)
                         "rev-list",
                         "--max-count=1",
                         ...tips,
-                        ...(await fetchNow(folder, place, signal)),
+                        ...(await fetchNow(folder, place, signal, moved)),
                     )) === ""))
         );
     } catch {
@@ -242,12 +256,16 @@ async function nestedIsSafe(folder: string, bare: boolean, signal?: AbortSignal)
 }
 
 /** The repositories inside a scratch folder that hold work which their remotes do not have. */
-export async function unsafeRepositories(folder: string, signal?: AbortSignal): Promise<string[]> {
+export async function unsafeRepositories(
+    folder: string,
+    signal?: AbortSignal,
+    moved?: MovedRemote,
+): Promise<string[]> {
     const { repositories, bare, packages } = await survey(folder, signal);
     const unsafe: string[] = [];
 
     for (const path of [...repositories, ...[...packages.values()].flat()]) {
-        if (!(await nestedIsSafe(join(folder, path), bare.has(path), signal))) {
+        if (!(await nestedIsSafe(join(folder, path), bare.has(path), signal, moved))) {
             unsafe.push(path);
         }
     }

@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { ConversationId } from "@earendil-works/pi-durable";
 import type { PocketApp } from "../src/server/app.ts";
 import { scanWorktreeInventory } from "../src/server/worktree-inventory.ts";
@@ -15,15 +16,26 @@ const HOUR = 60 * 60 * 1000;
 const GB = 1024 ** 3;
 const MODEL = { model: { provider: "faux", modelId: "faux-1" } };
 
-async function setup(t: TestContext, worktreeFsOps?: WorktreeStorageFsOps) {
+async function setup(
+    t: TestContext,
+    {
+        worktreeFsOps,
+        before = false,
+    }: { worktreeFsOps?: WorktreeStorageFsOps; before?: boolean } = {},
+) {
     const base = makeTempDir(t, "pp-ws-");
     const repo = initWorktreeRepo(join(base, "repo"), {
         ".gitignore": "ignored/\n",
         "app.ts": "export const v = 1;\n",
     });
     const clock = { ahead: 0 };
+    const dataDir = join(base, "data");
+
+    // The update came after the workers of this test finished, or before.
+    mkdirSync(dataDir);
+    writeFileSync(join(dataDir, "worktree-finished-since"), String(before ? Date.now() + 1e9 : 1));
     const app = await openWorktreeApp(t, {
-        dataDir: join(base, "data"),
+        dataDir,
         defaultCwd: repo,
         provider: scriptedModel().provider,
         now: () => Date.now() + clock.ahead,
@@ -90,7 +102,6 @@ test("a worker's commands get its scratch folder, and those of a person's sessio
     const env = await envOf(app, session, repo);
 
     assert.equal(env?.["PI_POCKET_SCRATCH"], scratch);
-    assert.equal(env?.["CARGO_TARGET_DIR"], join(scratch, "target"));
     assert.ok(existsSync(join(scratch, "t")));
     // A socket below a longer folder could have too long a path.
     assert.equal(
@@ -119,13 +130,20 @@ test("a worker that reported goes by itself after its time, and new work brings 
     const scratch = app.workerSpace.folder(session);
 
     writeFileSync(join(scratch, "big"), "x".repeat(10_000));
+    // Its remote goes with the worktree, but the repository has its commits.
+    gitIn(path, "clone", "-q", ".", join(scratch, "copy"));
+    mkdirSync(join(scratch, "copy", "ignored"));
 
     wait(1);
     await new Promise((resolve) => setTimeout(resolve, 200));
     assert.ok(existsSync(path), "it has 2 hours");
 
     wait(1.1);
-    await until(() => app.sessionMeta(session)?.worktreeReleased?.branchWork !== undefined, "gone");
+    await until(
+        () => app.sessionMeta(session)?.worktreeReleased?.branchWork !== undefined,
+        "gone",
+        30_000,
+    );
     assert.equal(existsSync(path), false);
     assert.equal(existsSync(scratch), false);
     assert.notEqual(app.sessionMeta(session)?.archived, true);
@@ -217,11 +235,13 @@ test("a scratch folder waits for the program that uses it, and keeps a clone wit
 test("the owner and the lead hear once that the disk is almost full, and Clean up now takes finished workers", async (t) => {
     const disk = { free: 100 * GB };
     const { app, lead, worker } = await setup(t, {
-        statfsSync: () => ({
-            bsize: 4096n,
-            bavail: BigInt(Math.floor(disk.free / 4096)),
-            blocks: BigInt((228 * GB) / 4096),
-        }),
+        worktreeFsOps: {
+            statfsSync: () => ({
+                bsize: 4096n,
+                bavail: BigInt(Math.floor(disk.free / 4096)),
+                blocks: BigInt((228 * GB) / 4096),
+            }),
+        },
     });
     const { session } = await worker("big");
     const { path } = app.sessionMeta(session)!.worktree!;
@@ -240,9 +260,8 @@ test("the owner and the lead hear once that the disk is almost full, and Clean u
     const notice = await app.workerSpace.notice(me);
 
     assert.equal(notice?.free, 12 * GB);
-    assert.equal(notice?.largest[0]?.title, "big");
-    assert.ok(notice!.largest[0]!.bytes >= 3_000_000);
     assert.equal(notice?.finished.count, 1);
+    assert.ok(notice!.finished.bytes >= 3_000_000);
     const notes = async () =>
         JSON.stringify(await app.transcripts.history(lead.id, Number.MAX_SAFE_INTEGER)).split(
             "the disk is almost full",
@@ -271,4 +290,179 @@ test("the owner and the lead hear once that the disk is almost full, and Clean u
         [20, 228, 4000].map((size) => lowDiskLimit(size * GB) / GB),
         [5, 22.8, 50],
     );
+});
+
+test("a worker that finished before the update goes only after the owner saw the notice of it", async (t) => {
+    const { app, worker, wait } = await setup(t, { before: true });
+    const cleanup = app.sessionCleanup.autoWorktreeCleanup;
+    const me = owner(app).id;
+    const [seen, second] = [await worker("old one"), await worker("old two")];
+    const paths = [seen, second].map(({ session }) => app.sessionMeta(session)!.worktree!.path);
+
+    await finished(app, seen.session);
+    await finished(app, second.session);
+    wait(48);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    assert.ok(
+        paths.every((path) => existsSync(path)),
+        "its time did not start",
+    );
+    // Clean up now of the disk warning takes only what the owner heard of.
+    await cleanup.releaseNow();
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    assert.ok(paths.every((path) => existsSync(path)));
+
+    const first = await cleanup.oldReleasesNotice(me);
+
+    assert.deepEqual([first?.goes, first?.unseen], [2, true]);
+    assert.ok(first!.bytes > 0);
+    const after = await cleanup.sawOldReleases(me);
+
+    assert.deepEqual([after?.goes, after?.unseen], [2, false]);
+    assert.ok(Math.abs(after!.at - app.now() - 2 * HOUR) < 60_000, "2 hours from now");
+    const { at } = handoffOf(app, seen.session)!;
+
+    await cleanup.sawOldReleases(me);
+    assert.equal(handoffOf(app, seen.session)!.at, at, "only once");
+    wait(2.1);
+    await until(() => paths.every((path) => !existsSync(path)), "both gone");
+
+    const [kept, other] = [await worker("old three"), await worker("old four")];
+
+    await finished(app, kept.session);
+    await finished(app, other.session);
+    await cleanup.answerOldReleases(me, "keep");
+    assert.equal(await cleanup.oldReleasesNotice(me), undefined);
+    assert.equal(handoffOf(app, kept.session), undefined);
+    assert.match(app.sessionMeta(kept.session)!.worktreeKept!, /You chose to keep it/);
+    await cleanup.releaseFinished(kept.session);
+    assert.equal(handoffOf(app, kept.session), undefined, "it stays kept");
+
+    const last = await worker("old five");
+    const path = app.sessionMeta(last.session)!.worktree!.path;
+
+    await finished(app, last.session);
+    await cleanup.answerOldReleases(me, "now");
+    await until(() => !existsSync(path), "gone at once");
+    assert.ok(app.sessionMeta(other.session)?.worktree !== undefined);
+});
+
+test("the clean-up does not go through a link, and takes no folder of a subagent for its worker's", async (t) => {
+    const { app, base, repo, worker, wait } = await setup(t);
+    const { session } = await worker("linked", false);
+    const active = await worker("active", false);
+    const other = join(base, "other");
+    const scratch = app.workerSpace.folder(session);
+
+    await envOf(app, active.session, repo);
+    const used = join(app.workerSpace.folder(active.session), "used");
+    const rootOf = app.rootOf.bind(app);
+
+    writeFileSync(used, "x");
+    app.rootOf = (id) => (Number(id) === 99_999 ? active.session : rootOf(id));
+    mkdirSync(join(app.workerSpace.root, "99999"));
+    mkdirSync(join(app.workerSpace.root, `0${String(active.session)}`));
+    await app.workerSpace.sweep();
+    assert.ok(existsSync(used));
+    assert.ok(existsSync(join(app.workerSpace.root, "99999")));
+
+    mkdirSync(other);
+    gitIn(base, "clone", "-q", repo, join(other, "unpushed"));
+    writeFileSync(join(other, "unpushed", "new.ts"), "only here\n");
+    writeFileSync(join(other, "mine"), "x");
+    mkdirSync(app.workerSpace.root, { recursive: true });
+    symlinkSync(other, scratch, "junction");
+    wait(3);
+    await app.workerSpace.sweep(true);
+    assert.ok(existsSync(join(other, "mine")), "a link in the place of the folder");
+
+    // The helper itself, with a link above what stays.
+    spawnSync(process.execPath, [
+        join(import.meta.dirname, "../src/server/worker-space-helper.js"),
+        JSON.stringify({ do: "remove", path: scratch, keep: [join(scratch, "unpushed")] }),
+    ]);
+    assert.ok(existsSync(join(other, "mine")));
+});
+
+test("a worker that goes on before its saved work is on the branch gets it, or hears where it is", async (t) => {
+    const { app, repo, lead, worker, wait } = await setup(t);
+    const { session, address } = await worker("saved");
+    const { path, branch } = app.sessionMeta(session)!.worktree!;
+    const cleanup = app.sessionCleanup.autoWorktreeCleanup;
+    const settle = cleanup.settleBranch.bind(cleanup);
+
+    const goes = async () => {
+        await finished(app, session);
+        cleanup.settleBranch = () => Promise.reject(new Error("the repository does not answer"));
+        wait(2.1);
+        await until(
+            () => app.sessionMeta(session)?.worktreeReleased?.state === "released",
+            "gone",
+            30_000,
+        );
+        await cleanup.endRelease(session);
+        cleanup.settleBranch = settle;
+    };
+
+    await finished(app, session);
+    writeFileSync(join(path, "left.ts"), "left\n");
+    await goes();
+    assert.equal(app.sessionMeta(session)!.worktreeReleased!.branchWork, undefined);
+    await app.linkedSessions.send(lead.id, { to: address, message: "more" }, "more-1");
+    await idle(app, session);
+    assert.equal(readFileSync(join(path, "left.ts"), "utf8"), "left\n");
+    assert.equal(app.sessionMeta(session)!.worktreeSaved, undefined);
+
+    // Work that cannot go on top of the branch.
+    const tree = gitIn(repo, "rev-parse", "HEAD^{tree}");
+    const apart = gitIn(repo, "commit-tree", tree, "-m", "apart");
+    const ref = `refs/pocket/saved/${branch.replace("pocket/", "")}-${apart.slice(0, 10)}`;
+
+    await goes();
+    gitIn(repo, "update-ref", ref, apart);
+    await app.linkedSessions.send(lead.id, { to: address, message: "more" }, "more-2");
+    await idle(app, session);
+    assert.ok(existsSync(path), "it goes on");
+    assert.ok(app.sessionMeta(session)!.worktreeSaved!.includes(ref));
+    const said = JSON.stringify(await app.transcripts.history(session, Number.MAX_SAFE_INTEGER));
+
+    assert.ok(said.includes(`Not all of the work from before is on it: look at`));
+    await finished(app, session);
+    wait(2.1);
+    await until(
+        () => app.sessionMeta(session)?.worktreeReleased?.branchWork === "kept",
+        "again",
+        30_000,
+    );
+    assert.ok(app.sessionMeta(session)!.worktreeReleased!.saved!.includes(ref));
+    assert.equal(gitIn(repo, "rev-parse", ref), apart);
+});
+
+test("the output of a job, or a subagent, that wakes the worker takes the time away", async (t) => {
+    const { app, worker, wait } = await setup(t);
+    const { session } = await worker("job");
+    const { path } = app.sessionMeta(session)!.worktree!;
+
+    await finished(app, session);
+    const { token } = handoffOf(app, session)!;
+
+    await app.background.start(session, {
+        command: "echo from the job",
+        requestedBy: owner(app).id,
+    });
+    await until(() => handoffOf(app, session)?.token !== token, "the old time is gone", 60_000);
+    await idle(app, session);
+    await until(() => ![undefined, token].includes(handoffOf(app, session)?.token), "a new time");
+
+    // Work that came in on another way.
+    const second = handoffOf(app, session)!.token;
+
+    await app.harness.commit(
+        (tx) => tx.appendEntry(session, { kind: "pocket.test", data: {} }),
+        BACKGROUND_CONTEXT,
+    );
+    wait(2.1);
+    await until(() => handoffOf(app, session)?.token !== second, "looked at again");
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    assert.ok(existsSync(path));
 });

@@ -104,7 +104,7 @@ function userOf(folder) {
     return undefined;
 }
 
-/** Delete `path`, except for the folders in `keep` and the way to them. */
+/** Delete `path`, except for the folders in `keep` and the way to them. It never goes through a link. */
 function remove(path, keep) {
     if (keep.includes(path)) {
         return;
@@ -116,8 +116,12 @@ function remove(path, keep) {
         return;
     }
 
-    for (const entry of list(path)) {
-        remove(join(path, entry.name), keep);
+    for (const { name } of list(path)) {
+        if (!lstatSync(path).isDirectory() || realpathSync.native(path) !== path) {
+            throw new Error(`${path} is a link`);
+        }
+
+        remove(join(path, name), keep);
     }
 }
 

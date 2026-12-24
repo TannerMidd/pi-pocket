@@ -7,7 +7,16 @@
  */
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { lstat, mkdir, readdir, readFile, rename, statfs, writeFile } from "node:fs/promises";
+import {
+    lstat,
+    mkdir,
+    readdir,
+    readFile,
+    realpath,
+    rename,
+    statfs,
+    writeFile,
+} from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
@@ -45,8 +54,6 @@ type DiskState = { low?: true; told?: true; closed?: true };
 
 export type DiskNotice = {
     free: number;
-    /** The workers that hold the most, the largest first. */
-    largest: { id: number; title: string; bytes: number }[];
     /** Those that are finished, and what they hold: **Clean up now** takes them. */
     finished: { count: number; bytes: number };
 };
@@ -114,8 +121,9 @@ export class WorkerSpace {
         return join(this.#app.canonicalDataDir, "scratch");
     }
 
+    /** The scratch folder of a session, not of a subagent: that one works in its session's. */
     folder(id: ConversationId | number): string {
-        return join(this.root, String(this.#app.rootOf(id as ConversationId)));
+        return join(this.root, String(id));
     }
 
     /** What a worker's commands get in their environment. */
@@ -142,9 +150,6 @@ export class WorkerSpace {
             PI_POCKET_SCRATCH: scratch,
             ...(!windows && tmp.length > MAX_TMP_PATH ? {} : { TMPDIR: tmp }),
             ...(windows ? { TEMP: tmp, TMP: tmp } : {}),
-            ...(process.env["CARGO_TARGET_DIR"] === undefined
-                ? { CARGO_TARGET_DIR: join(scratch, "target") }
-                : {}),
         };
     }
 
@@ -266,6 +271,13 @@ export class WorkerSpace {
             return;
         }
 
+        const requireOwn = async () => {
+            if (!(await lstat(folder)).isDirectory() || (await realpath(folder)) !== folder) {
+                throw new Error("It is a link, or not a folder, so Pi Pocket does not touch it.");
+            }
+        };
+
+        await requireOwn();
         await check();
         const [{ user } = {}] = await this.#run<{ user?: string }>(
             { do: "user", path: folder },
@@ -276,9 +288,16 @@ export class WorkerSpace {
             throw new Error(`A program (${user}) still uses its scratch folder.`);
         }
 
-        const keep = await unsafeRepositories(folder, signal);
+        const { path, gitDir } =
+            this.#app.sessionMeta(id as unknown as ConversationId)?.worktreeReleased ?? {};
+        const keep = await unsafeRepositories(
+            folder,
+            signal,
+            path === undefined || gitDir === undefined ? undefined : { from: path, to: gitDir },
+        );
 
         await check();
+        await requireOwn();
 
         if (keep.length > 0) {
             await this.#run(
@@ -325,12 +344,12 @@ export class WorkerSpace {
                 }
 
                 try {
-                    if (name.startsWith(".gone-")) {
+                    if (/^\.gone-\d+-[0-9a-f]{8}$/.test(name)) {
                         const job: Job = { do: "remove", path: join(this.root, name), keep: [] };
 
                         await this.#run(job, REMOVE_MS);
                     } else if (
-                        /^\d+$/.test(name) &&
+                        String(Number(name)) === name &&
                         (now || (this.#stays.get(Number(name))?.again ?? 0) <= Date.now())
                     ) {
                         await this.#app.sessionCleanup.autoWorktreeCleanup.removeScratch(
@@ -380,12 +399,7 @@ export class WorkerSpace {
             return;
         }
 
-        const roots = this.#app.managedStorage.worktreeRoots();
-
-        await this.sizes(
-            roots.filter((root) => root.state === "verified").map((root) => root.path),
-            SIZES_MS,
-        );
+        await this.sizes(this.#worktreeRoots(), SIZES_MS);
 
         if (this.#disk.told === true) {
             return;
@@ -420,6 +434,24 @@ export class WorkerSpace {
         }
     }
 
+    /** What these workers hold together. */
+    async heldBy(ids: number[]): Promise<number> {
+        if (ids.length > 0 && this.#sizes.size === 0) {
+            await this.sizes(this.#worktreeRoots(), READ_MS);
+        }
+
+        return this.#workers()
+            .filter((worker) => ids.includes(worker.id))
+            .reduce((sum, worker) => sum + worker.bytes, 0);
+    }
+
+    #worktreeRoots(): string[] {
+        return this.#app.managedStorage
+            .worktreeRoots()
+            .filter((root) => root.state === "verified")
+            .map((root) => root.path);
+    }
+
     /** What each worker holds, as last measured, the largest first. */
     #workers(): { id: number; title: string; bytes: number; finished: boolean }[] {
         const app = this.#app;
@@ -429,6 +461,7 @@ export class WorkerSpace {
         return app
             .sessions()
             .flatMap(({ id }) => {
+                const { autoWorktreeCleanup } = app.sessionCleanup;
                 const meta: SessionMeta | undefined = app.sessionMeta(
                     id as unknown as ConversationId,
                 );
@@ -440,9 +473,7 @@ export class WorkerSpace {
                               id,
                               title: meta.title ?? "New session",
                               bytes: held(meta.worktree?.path) + held(this.folder(id)),
-                              finished:
-                                  app.sessionCleanup.autoWorktreeCleanup.pendingRelease(meta) !==
-                                  undefined,
+                              finished: autoWorktreeCleanup.goesByItself(meta),
                           },
                       ];
             })
@@ -469,12 +500,10 @@ export class WorkerSpace {
             return undefined;
         }
 
-        const workers = this.#workers().filter((worker) => worker.bytes > 0);
-        const finished = workers.filter((worker) => worker.finished);
+        const finished = this.#workers().filter((worker) => worker.finished && worker.bytes > 0);
 
         return {
             free,
-            largest: workers.slice(0, 3).map(({ id, title, bytes }) => ({ id, title, bytes })),
             finished: {
                 count: finished.length,
                 bytes: finished.reduce((sum, worker) => sum + worker.bytes, 0),

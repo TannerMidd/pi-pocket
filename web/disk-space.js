@@ -1,11 +1,10 @@
-// One quiet line for the owner while the disk is almost full: which workers hold the most, and a button for the finished
-// ones. The server decides when it shows (`worker-space.ts`); closed, it stays away until the disk had room again.
+// One quiet line for the owner while the disk is almost full, with a button that removes the finished workers' folders. The server decides when it shows (`worker-space.ts`); closed, it stays away until the disk had room again.
 import { useEffect, useState } from "preact/hooks";
 import { api } from "./api-client.js";
 import { moduleSheetReady, openModuleSheet } from "./extension-ui.js";
 import { attempt, notify } from "./notices.js";
 import { store } from "./store.js";
-import { formatBytes, html, Icon } from "./ui.js";
+import { shortBytes, html, Icon } from "./ui.js";
 
 const ROUTE = "disk-space";
 const LOOK_MS = 5 * 60 * 1000;
@@ -58,7 +57,7 @@ export function DiskSpaceBar() {
         return null;
     }
 
-    const { free, largest, finished } = notice;
+    const { free, finished } = notice;
 
     const clean = () =>
         attempt(async () => {
@@ -75,13 +74,7 @@ export function DiskSpaceBar() {
 
     return html`<div class="trust-bar old-worktrees-bar disk-space-bar" role="status">
         <span class="grow">
-            ${`The disk is almost full: ${formatBytes(free)} free.${
-                largest.length === 0
-                    ? ""
-                    : ` Largest workers: ${largest
-                          .map((worker) => `${worker.title} (${formatBytes(worker.bytes)})`)
-                          .join(", ")}.`
-            }`}
+            ${`Disk almost full: ${shortBytes(free)} free`}
         </span>
         <span class="trust-actions">
             ${
@@ -92,14 +85,14 @@ export function DiskSpaceBar() {
                     title="Removes the folders of finished workers. Chats, and work that is not merged, stay."
                     onClick=${clean}
                 >
-                    ${cleaning ? "Cleaning up…" : `Clean up now (${formatBytes(finished.bytes)})`}
+                    ${cleaning ? "Cleaning up…" : `Clean up now (${shortBytes(finished.bytes)})`}
                 </button>`
             }
             ${
-                moduleSheetReady("session-cleanup", "cleanup") &&
+                moduleSheetReady("session-cleanup", "workers") &&
                 html`<button
                     class="button small"
-                    onClick=${() => openModuleSheet("session-cleanup", "cleanup", { scanNow: true })}
+                    onClick=${() => openModuleSheet("session-cleanup", "workers")}
                 >
                     Show list
                 </button>`

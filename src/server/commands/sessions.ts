@@ -606,12 +606,10 @@ export class SessionCommands {
                     ...(lastEntryId === undefined ? {} : { lastEntryId }),
                     ...saved,
                     ...repository,
-                    ...(trigger !== "report"
+                    path: worktree.path,
+                    ...(trigger !== "report" || worktree.base === undefined
                         ? {}
-                        : {
-                              path: worktree.path,
-                              ...(worktree.base === undefined ? {} : { base: worktree.base }),
-                          }),
+                        : { base: worktree.base }),
                 };
             }
         }, context);
@@ -1747,7 +1745,15 @@ export class SessionCommands {
             throw new HttpError(409, `The folder of this worker cannot be made again at ${path}.`);
         }
 
+        let beside: string[] | undefined;
+
         try {
+            // Work that was saved but is not on the branch yet, or could not go there.
+            if (released.branchWork !== "gone") {
+                await app.sessionCleanup.autoWorktreeCleanup.settleBranch(id, true);
+                beside = app.sessionMeta(id)?.worktreeReleased?.saved;
+            }
+
             await restoreReleasedWorktree({
                 path,
                 branch,
@@ -1769,6 +1775,12 @@ export class SessionCommands {
 
             if (meta?.worktreeReleased?.state === "released") {
                 delete meta.worktreeReleased;
+                delete meta.worktreeSaved;
+
+                if (beside !== undefined) {
+                    meta.worktreeSaved = beside;
+                }
+
                 meta.worktree = {
                     path,
                     branch,
@@ -1782,7 +1794,11 @@ export class SessionCommands {
         await noteTo(
             app,
             id,
-            `made your worktree again from its branch ${branch}. Uncommitted work from before is a commit on it now. Ignored files (such as node_modules), .env files, and your scratch folder were deleted.`,
+            `made your worktree again from its branch ${branch}. ${
+                beside === undefined
+                    ? "Uncommitted work from before is a commit on it now."
+                    : `Not all of the work from before is on it: look at ${beside.join(", ")} too.`
+            } Ignored files (such as node_modules), .env files, and your scratch folder were deleted.`,
             `pocket-regained-${String(id)}-${String(released.at)}`,
         );
     }

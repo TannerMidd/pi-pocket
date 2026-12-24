@@ -1,15 +1,16 @@
-// The first start of 0.37.0 releases the old worktrees that a lead accepted or archived before. This bar tells the owner
-// what goes and when, until they open the list, close the bar, or the time ends. The server keeps whether it was closed.
+// The first start of 0.37.0 releases the old workers that a lead accepted or archived before, or that finished before.
+// This bar tells the owner what goes and when, until they answer, close it, or the time ends. The time of those that only
+// finished starts once this bar shows. The server keeps all of it.
 import { useEffect, useState } from "preact/hooks";
 import { api } from "./api-client.js";
 import { moduleSheetReady, openModuleSheet } from "./extension-ui.js";
 import { attempt } from "./notices.js";
-import { openSheet, store } from "./store.js";
+import { store } from "./store.js";
 import { plural } from "./turns.js";
-import { html, Icon } from "./ui.js";
+import { html, Icon, shortBytes } from "./ui.js";
 
 const MODULE = "session-cleanup";
-const SHEET = "cleanup";
+const SHEET = "workers";
 const ROUTE = "old-worktrees";
 const LOOK_MS = 10 * 60 * 1000;
 
@@ -46,7 +47,11 @@ export function OldWorktreesBar() {
                 return;
             }
 
-            const answer = await api(ROUTE).catch(() => undefined);
+            let answer = await api(ROUTE).catch(() => undefined);
+
+            if (!gone && answer?.notice?.unseen) {
+                answer = await api(`${ROUTE}/seen`, {}).catch(() => undefined);
+            }
 
             if (!gone && answer !== undefined) {
                 setNotice(answer.notice ?? null);
@@ -83,18 +88,21 @@ export function OldWorktreesBar() {
         return null;
     }
 
-    const close = () =>
+    const answer = (what) =>
         attempt(async () => {
-            await api(`${ROUTE}/closed`, {});
+            await api(`${ROUTE}/${what}`, {});
             setNotice(null);
         });
+    const close = () => answer("closed");
 
-    const { goes, stays, branches, at } = notice;
+    const { goes, stays, branches, bytes, at } = notice;
 
     return html`<div class="trust-bar old-worktrees-bar" role="status">
         <span class="grow">
             ${`${[
-                ...(goes === 0 ? [] : [plural(goes, "finished worktree")]),
+                ...(goes === 0
+                    ? []
+                    : [`${plural(goes, "finished worker")} (${shortBytes(bytes)})`]),
                 ...(branches === 0
                     ? []
                     : [`the merged branches of ${plural(branches, "old worker")}`]),
@@ -102,7 +110,7 @@ export function OldWorktreesBar() {
                 stays === 0 ? "" : ` ${stays} ${stays === 1 ? "stays" : "stay"}.`
             }`}
             <span class="old-worktrees-what">
-                Folders, ignored files, and .env files are deleted for good. Chats, and branches with unmerged work, stay. To keep the folders, turn this off in the setting.
+                Their folders go for good, with ignored files and .env files. Chats and unmerged work stay.
             </span>
         </span>
         <span class="trust-actions">
@@ -111,16 +119,19 @@ export function OldWorktreesBar() {
                 html`<button
                     class="button small"
                     onClick=${() => {
-                        openModuleSheet(MODULE, SHEET, { scanNow: true });
-                        void close();
+                        openModuleSheet(MODULE, SHEET);
                     }}
                 >
                     Show list
                 </button>`
             }
-            <button class="button small" onClick=${() => openSheet({ type: "worktree" })}>
-                Setting
-            </button>
+            ${
+                goes > 0 &&
+                html`<button class="button small" onClick=${() => answer("now")}>
+                        Clean up now
+                    </button>
+                    <button class="button small" onClick=${() => answer("keep")}>Keep</button>`
+            }
             <button class="icon-button" aria-label="Close" title="Close" onClick=${close}>
                 <${Icon} name="close" size=${13} />
             </button>

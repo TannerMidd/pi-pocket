@@ -86,6 +86,8 @@ export type WorktreeFolderEntry = {
     lastActivitySource: "session" | "folder-mtime" | "unknown";
     bytes?: number;
     bytesTruncated?: boolean;
+    /** Of a worker: it works, waits for something, or is not finished yet, so its folder is needed. */
+    inUse?: true;
     /** What of `bytes` is in the scratch folder of the worker. */
     scratchBytes?: number;
     gitState: WorktreeGitState;
@@ -2160,6 +2162,12 @@ async function inspectOwnedSessionFolder(params: {
     const gitState: WorktreeGitState = gitLocked ? "locked" : detached ? "detached" : status.state;
 
     const release = await app.sessionCleanup.autoWorktreeCleanup.releaseStatus(id, meta, signal);
+    const inUse =
+        meta.linkedFrom !== undefined &&
+        meta.archived !== true &&
+        meta.worktreeKept === undefined &&
+        app.config.worktreeCleanupOnComplete &&
+        (busy || release === undefined || "notReleased" in release);
     let protectedReason: string | undefined;
 
     if (deletedByCanonical.has(fullPath)) {
@@ -2223,6 +2231,7 @@ async function inspectOwnedSessionFolder(params: {
         ...(sized.truncated ? { bytesTruncated: true } : {}),
         gitState,
         ...(release === undefined ? {} : { release }),
+        ...(inUse ? { inUse: true as const } : {}),
         eligibleForRemoval: protectedReason === undefined,
         ...(protectedReason === undefined ? {} : { protectedReason }),
         gitRegistered: gitReg !== undefined,
@@ -2260,6 +2269,7 @@ async function addScratch(
         }
 
         const meta = app.sessionMeta(id as unknown as ConversationId);
+        const release = await app.sessionCleanup.autoWorktreeCleanup.scratchStatus(id);
 
         folders.push({
             name: `Scratch folder ${String(id)}`,
@@ -2283,6 +2293,7 @@ async function addScratch(
             bytes,
             ...(truncated ? { bytesTruncated: true } : {}),
             scratchBytes: bytes,
+            ...(release === undefined ? { inUse: true as const } : { release }),
             gitState: "not-checked",
             eligibleForRemoval: false,
             protectedReason:

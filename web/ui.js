@@ -1202,6 +1202,10 @@ export function formatBytes(bytes) {
     return `${(bytes / 1024 ** 3).toFixed(1)} GB`;
 }
 
+/** The same in as few characters as a line of words needs: "12 GB", "3.4 GB". */
+export const shortBytes = (bytes) =>
+    formatBytes(bytes).replace(/^(\d{2,}\.\d)/, (number) => String(Math.round(Number(number))));
+
 // Times as this device writes them, each format made once: making one costs more than using it, and a transcript
 // writes a time for each message.
 const TIME = new Intl.DateTimeFormat([], { hour: "numeric", minute: "2-digit" });

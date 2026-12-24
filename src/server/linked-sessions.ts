@@ -1344,9 +1344,9 @@ export class LinkedSessions implements LinkedSessionsApi {
 
     /**
      * Whether nobody needs `id` any more, as far as Pi Pocket can tell: its newest run ended with an answer, its lead has
-     * that report, and it asks for nothing. Not one that a person wrote to. Undefined, or the newest entry then.
+     * that report, and it asks for nothing. Not one that a person wrote to. Undefined, or the newest entry then, and when it answered.
      */
-    async finished(id: ConversationId): Promise<number | undefined> {
+    async finished(id: ConversationId): Promise<{ latest: number; at: number } | undefined> {
         const app = this.#app;
         const lead = app.sessionMeta(id)?.linkedFrom?.id as ConversationId | undefined;
         const wrote = await app.harness.snapshot(AuthorsDoc, id, context);
@@ -1383,7 +1383,12 @@ export class LinkedSessions implements LinkedSessionsApi {
             const answer = (await tx.entry(end.answer as never))?.model?.[0] as
                 AssistantMessage | undefined;
 
-            return { answer: end.answer, text: textOf(answer), latest: Number(latest) };
+            return {
+                answer: end.answer,
+                text: textOf(answer),
+                latest: Number(latest),
+                at: answer?.timestamp ?? 0,
+            };
         }, context);
 
         if (last === undefined) {
@@ -1392,7 +1397,9 @@ export class LinkedSessions implements LinkedSessionsApi {
 
         const label = await app.classifyRunOutcome(id, last.answer, last.text);
 
-        return label === "Needs input" || label === "Blocked" ? undefined : last.latest;
+        return label === "Needs input" || label === "Blocked"
+            ? undefined
+            : { latest: last.latest, at: last.at };
     }
 
     hasPendingReport(id: ConversationId): boolean {
