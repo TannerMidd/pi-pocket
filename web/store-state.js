@@ -192,7 +192,6 @@ export const store = {
          * `{ module, id }`. Kept for each session, like the browser's.
          */
         extPanel: null,
-        widgetPanel: null,
         /** The open widgets of this person on this device (`widget-target.js`). */
         widgets: { v: 1, widgets: [], docks: {} },
         /** Extensions' top bar buttons that have no room there now, by item id: the menu lists them. */

@@ -8,6 +8,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import type { PocketApp } from "../app.ts";
 import { HttpError } from "../errors.ts";
 import { send } from "./io.ts";
+import { type Kit, kitFor } from "./thing-kit.ts";
 
 /** What a widget's frame may load: inline code and HTTPS resources, never the app's origin, forms, frames or plugins. */
 const FRAME_RESOURCES = [
@@ -40,7 +41,8 @@ export const THING_SHARE_CSP = [
 ].join("; ");
 
 /**
- * The bridge injected before a widget's own scripts: creates `window.pi` (`state`, `presence`, `send`) and one
+ * The bridge injected before a widget's own scripts: creates `window.pi` (`state`, `presence`, `send`, `view`, `theme`, `memory`, `title`, `short`,
+ * `needs`, `alert`, `hold`) and one
  * `MessageChannel`, posts `ready` with the frame ticket and transfers `port2`, and uses only that port afterwards.
  * The parent accepts `ready` only from this iframe's window, with an opaque origin and the ticket it granted, so a
  * second document loaded in the same iframe later receives neither the port nor any state. The script has no network
@@ -505,40 +507,84 @@ export const THING_BRIDGE_SCRIPT = `(() => {
         post({ channel: channelName, kind: "send", id: id, json: json });
     });
 
-    const viewWatchers = new Set();
-    let currentView = null;
-    let keptMemory = null;
-    let heardHello;
-    const hello = new Promise((resolve) => { heardHello = resolve; });
-    const showView = (value) => {
-        currentView = Object.freeze(Object.assign({}, value));
+    // What the app gives at the first paint, in the frame's name: the theme, the place, and the device memory. The name
+    // is emptied at once, so that nothing of it reaches a page that comes after this one.
+    let start = {};
 
-        for (const watcher of Array.from(viewWatchers)) {
+    try {
+        const named = JSON.parse(window.name);
+
+        if (named && named.channel === channelName) {
+            start = named;
+            window.name = "";
+        }
+    } catch {}
+
+    const live = (first) => {
+        const all = new Set();
+        let value = first ? Object.freeze(first) : null;
+        const tell = (watcher) => {
             try {
-                watcher(currentView);
+                watcher(value);
             } catch (error) {
                 console.error(error);
             }
-        }
+        };
+
+        return {
+            get: () => value,
+            set: (next) => {
+                value = Object.freeze(next);
+                Array.from(all).forEach(tell);
+            },
+            watch: (watcher) => {
+                all.add(watcher);
+
+                if (value) {
+                    tell(watcher);
+                }
+
+                return () => {
+                    all.delete(watcher);
+                };
+            },
+        };
     };
+
+    const views = live(start.view);
+    const themes = live(start.theme);
     const view = Object.freeze({
         get value() {
-            return currentView;
+            return views.get();
         },
-        watch: (watcher) => {
-            viewWatchers.add(watcher);
-
-            if (currentView) {
-                watcher(currentView);
-            }
-
-            return () => {
-                viewWatchers.delete(watcher);
-            };
-        },
+        watch: views.watch,
     });
+    let fontsLoaded;
+    const fonts = new Promise((resolve) => { fontsLoaded = resolve; });
+    const theme = Object.freeze({
+        get value() {
+            return themes.get();
+        },
+        watch: themes.watch,
+        fonts: fonts,
+    });
+    const loadFonts = (faces) => {
+        const loading = faces.map(({ family, weight, data }) => {
+            const face = new FontFace(family, data, { weight: weight });
+
+            document.fonts.add(face);
+            return face.load();
+        });
+
+        Promise.allSettled(loading).then(fontsLoaded);
+    };
+
+    let kept = start.kept === undefined ? null : start.kept;
     const memory = Object.freeze({
-        get: () => hello.then(() => clone(keptMemory)),
+        get value() {
+            return clone(kept);
+        },
+        get: () => Promise.resolve(clone(kept)),
         set: (value) => {
             const json = JSON.stringify(value === undefined ? null : value);
 
@@ -546,12 +592,135 @@ export const THING_BRIDGE_SCRIPT = `(() => {
                 throw new Error("pi.memory.set: the value must be JSON of at most 65536 characters");
             }
 
-            keptMemory = JSON.parse(json);
+            kept = JSON.parse(json);
             post({ channel: channelName, kind: "memory", json: json });
         },
     });
-    const title = (text) => post({ channel: channelName, kind: "title", text: String(text).slice(0, 60) });
+    const words = (text, most) => String(text === undefined || text === null ? "" : text).slice(0, most);
+    const title = (text) => post({ channel: channelName, kind: "title", text: words(text, 60) });
     const short = (value) => post({ channel: channelName, kind: "short", value: value === undefined ? null : clone(value) });
+    const needs = (on) => post({ channel: channelName, kind: "needs", on: on !== false });
+    const alertPerson = (text) => post({ channel: channelName, kind: "alert", text: words(text, 120) });
+
+    // Another page of the widget takes over from this one: a new version, or the same one in its own window. What the
+    // person put in and nothing saved goes along, with the scroll position, the chosen tab, and the focus. A password, a
+    // file, text in a contenteditable, and a part that the widget holds (pi.hold) cannot: then "lost" says so.
+    const fieldsOf = () => Array.from(document.querySelectorAll("input, textarea, select"));
+    const marked = (each) => each.type === "checkbox" || each.type === "radio";
+    const typed = (each) => each.matches("textarea, input:not([type]), input[type=text], input[type=search], input[type=number], input[type=email], input[type=url], input[type=tel], input[type=date], input[type=time]");
+    const edited = (each) => each.localName === "select"
+        ? Array.from(each.options).some((option) => option.selected !== option.defaultSelected)
+        : marked(each) ? each.checked !== each.defaultChecked : each.value !== each.defaultValue;
+    // An id or a name when it is the only one, else the way to the element from the top of the page.
+    const wayTo = (element) => {
+        const names = [element.id && "#" + CSS.escape(element.id), element.getAttribute("name") && "[name=" + JSON.stringify(element.getAttribute("name")) + "]"];
+        const own = names.find((name) => name && document.querySelectorAll(name).length === 1);
+
+        if (own) {
+            return own;
+        }
+
+        const way = [];
+
+        for (let each = element; each.parentElement; each = each.parentElement) {
+            way.unshift(each.localName + ":nth-child(" + (Array.from(each.parentElement.children).indexOf(each) + 1) + ")");
+        }
+
+        return ":root > " + way.join(" > ");
+    };
+    let held = false;
+    let wrote = false;
+    const hold = (on) => {
+        held = on !== false;
+    };
+
+    addEventListener("input", (event) => {
+        wrote = wrote || Boolean(event.target && event.target.isContentEditable);
+    }, true);
+
+    const leave = () => {
+        const active = document.activeElement;
+        const focus = active && active !== document.body ? wayTo(active) : null;
+        const fields = fieldsOf().filter(edited);
+        const secret = (each) => each.type === "password" || each.type === "file";
+        const kept = fields.filter((each) => !secret(each) && each.type !== "hidden");
+        let caret = null;
+
+        try {
+            caret = typeof active.selectionStart === "number" ? [active.selectionStart, active.selectionEnd] : null;
+        } catch {}
+
+        return {
+            fields: kept.slice(0, 100).map((each) => [wayTo(each), marked(each) ? each.checked : each.value]),
+            scrolled: Array.from(document.querySelectorAll("*")).filter((each) => each.scrollTop > 0 && each !== document.scrollingElement)
+                .slice(0, 20).map((each) => [wayTo(each), each.scrollTop]),
+            tabs: Array.from(document.querySelectorAll("pi-tabs")).slice(0, 20).map((each) => each.value),
+            focus: focus, caret: caret, x: scrollX, y: scrollY,
+            held: held || wrote || fields.some(secret),
+            lost: held || wrote || fields.some(secret) || kept.length > 100 || kept.some((each) => each.value.length > 20000),
+        };
+    };
+    const arrive = (from) => {
+        const find = (name) => {
+            try {
+                return document.querySelector(name);
+            } catch {
+                return null;
+            }
+        };
+
+        Array.from(document.querySelectorAll("pi-tabs")).forEach((each, index) => {
+            if (from.tabs[index] !== undefined && from.tabs[index] !== each.value) {
+                each.value = from.tabs[index];
+                each.dispatchEvent(new Event("change", { bubbles: true }));
+            }
+        });
+
+        for (const [name, value] of from.fields) {
+            const field = find(name);
+
+            if (!field || !fieldsOf().includes(field) || field.type === "password" || field.type === "file") {
+                continue;
+            }
+
+            // The page has drawn what is saved. What differs from it is a draft: the page hears it, as when it was typed.
+            if (marked(field) ? field.checked !== value : field.value !== value) {
+                if (marked(field)) {
+                    field.checked = value === true;
+                } else {
+                    field.value = String(value);
+                }
+
+                field.dispatchEvent(new Event("input", { bubbles: true }));
+
+                if (!typed(field)) {
+                    field.dispatchEvent(new Event("change", { bubbles: true }));
+                }
+            }
+        }
+
+        for (const [name, top] of from.scrolled) {
+            const part = find(name);
+
+            if (part) {
+                part.scrollTop = top;
+            }
+        }
+
+        scrollTo(from.x, from.y);
+
+        const focused = from.focus && find(from.focus);
+
+        if (focused) {
+            focused.focus({ preventScroll: true });
+
+            if (from.caret) {
+                try {
+                    focused.setSelectionRange(from.caret[0], from.caret[1]);
+                } catch {}
+            }
+        }
+    };
 
     addEventListener("keydown", (event) => {
         if (event.key === "Escape" && !event.defaultPrevented) {
@@ -567,22 +736,27 @@ export const THING_BRIDGE_SCRIPT = `(() => {
             return;
         }
 
-        if (message.kind === "hello") {
-            keptMemory = message.kept === undefined ? null : message.kept;
-            heardHello();
-
-            if (message.view) {
-                showView(message.view);
+        if (message.kind === "view" || message.kind === "theme") {
+            if (isObject(message.value)) {
+                (message.kind === "view" ? views : themes).set(message.value);
             }
 
             return;
         }
 
-        if (message.kind === "view") {
-            if (message.view) {
-                showView(message.view);
-            }
+        if (message.kind === "fonts") {
+            loadFonts(message.faces);
+            return;
+        }
 
+        if (message.kind === "leave") {
+            post({ channel: channelName, kind: "left", carry: leave() });
+            return;
+        }
+
+        if (message.kind === "arrive") {
+            arrive(message.carry);
+            post({ channel: channelName, kind: "arrived" });
             return;
         }
 
@@ -614,6 +788,8 @@ export const THING_BRIDGE_SCRIPT = `(() => {
             while (loadedWaiters.length > 0) {
                 loadedWaiters.shift()(currentShown);
             }
+
+            showDrawn();
 
             return;
         }
@@ -678,18 +854,52 @@ export const THING_BRIDGE_SCRIPT = `(() => {
         }
     };
 
+    // Tell the app once that the page has drawn its first state: a new version takes the old one's place then.
+    let drawn = false;
+    const showDrawn = () => {
+        if (drawn || typeof document !== "object") {
+            return;
+        }
+
+        drawn = true;
+
+        const tell = () => requestAnimationFrame(() => requestAnimationFrame(() => post({ channel: channelName, kind: "drawn" })));
+
+        if (document.readyState === "loading") {
+            addEventListener("DOMContentLoaded", tell);
+        } else {
+            tell();
+        }
+    };
+
     port.onmessage = (event) => receive(event.data);
     port.start();
     Object.defineProperty(globalThis, "pi", {
-        value: Object.freeze({ send: send, state: state, presence: presence, view: view, memory: memory, title: title, short: short }),
+        value: Object.freeze({ send: send, state: state, presence: presence, view: view, theme: theme,
+            memory: memory, title: title, short: short, needs: needs, alert: alertPerson, hold: hold }),
         enumerable: false,
     });
-    postWindow({ channel: channelName, kind: "ready", ticket: ticket, thing: thing, version: version }, [portChannel.port2]);
+    postWindow({ channel: channelName, kind: "ready", ticket: ticket, thing: thing, version: version,
+        kit: typeof document === "object" && document.getElementById("pocket-kit") !== null }, [portChannel.port2]);
 })();`;
 
-/** `html` with the bridge script before all of the widget's own markup, after a leading doctype. */
+/**
+ * `html` with the bridge script before all of the widget's own markup, after a leading doctype, and with the kit
+ * (`thing-kit.ts`) when the page asks for it. A page that does not ask gets no byte of the kit.
+ */
 export function framedThingPage(html: string): string {
-    const script = `<script>${THING_BRIDGE_SCRIPT.replace(/<\/script/gi, "<\\/script")}</script>`;
+    const bridge = `<script>${THING_BRIDGE_SCRIPT.replace(/<\/script/gi, "<\\/script")}</script>`;
+
+    return withHead(html, kitFor(html), bridge);
+}
+
+/** A public link's page: the widget's own, with the kit when it asks for it, and no bridge. */
+export function sharedThingPage(html: string): string {
+    return withHead(html, kitFor(html), "");
+}
+
+function withHead(html: string, kit: Kit | undefined, bridge: string): string {
+    const script = `${kit?.style ?? ""}${bridge}${kit?.script ?? ""}`;
     let start = 0;
 
     while (start < html.length) {
@@ -762,7 +972,7 @@ export async function thingRoute(
             throw new HttpError(404, "No such widget share");
         }
 
-        return send(response, 200, shared.html, "text/html; charset=utf-8", {
+        return send(response, 200, sharedThingPage(shared.html), "text/html; charset=utf-8", {
             "content-security-policy": THING_SHARE_CSP,
             "x-frame-options": "DENY",
             "x-content-type-options": "nosniff",

@@ -87,7 +87,7 @@ async function checkFrameBoundary(page: BrowserPage) {
     const result = await page.evaluate(`return await (async () => {
         const {attachWidget} = await import('/widget-bridge.js');
         const {store} = await import('/store.js');
-        const frame = Object.assign(new EventTarget(), {contentWindow: window, isConnected:true});
+        const frame = Object.assign(new EventTarget(), {contentWindow: window, isConnected:true, ownerDocument: document});
         const channel = 'pocket-html-widget';
         const ready = {channel, kind:'ready', ticket:'fixture', thing:'test', version:1};
         const {port1,port2} = new MessageChannel();

@@ -25,7 +25,7 @@ const LAYOUT_MAX = 200;
 /** A session that shows no panel: what one never seen before shows. */
 export const NO_LAYOUT = Object.freeze({ panel: null, filesTab: "files" });
 
-const PANELS = new Set(["ext", "browser", "files", "people", "widget"]);
+const PANELS = new Set(["ext", "browser", "files", "people"]);
 
 /**
  * A session's layout, as kept: `{ panel, filesTab }`, and `ext` (`{ module, id }`) for an extension's panel. Anything
@@ -44,14 +44,6 @@ export function readLayout(kept) {
 
     if (!PANELS.has(kept.panel)) {
         return null;
-    }
-
-    if (kept.panel === "widget") {
-        const { id, version } = kept.widget ?? {};
-
-        return validWidget(id, version)
-            ? { panel: "widget", widget: { id, version }, filesTab }
-            : null;
     }
 
     if (kept.panel !== "ext") {
@@ -80,10 +72,6 @@ export function layoutOf(state) {
         return { panel: "files", filesTab };
     }
 
-    if (state.widgetPanel) {
-        return { panel: "widget", widget: state.widgetPanel, filesTab };
-    }
-
     if (state.extPanel !== null) {
         return { panel: "ext", ext: { ...state.extPanel }, filesTab };
     }
@@ -92,9 +80,8 @@ export function layoutOf(state) {
 }
 
 /** What the store's state takes to show `layout`. */
-export function layoutPatch({ panel, ext, widget, filesTab }) {
+export function layoutPatch({ panel, ext, filesTab }) {
     return {
-        widgetPanel: panel === "widget" ? widget : null,
         extPanel: panel === "ext" ? { ...ext } : null,
         browserOpen: panel === "browser",
         filesOpen: panel === "files",

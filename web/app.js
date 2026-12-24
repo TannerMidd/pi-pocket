@@ -22,7 +22,6 @@ import {
 import { folderColor } from "./avatar.js";
 import { canGoBack, goBack, replaceAddress, startHistory, useBack } from "./back.js";
 import { BrowserButton, BrowserPanel } from "./browser-panel.js";
-import { WidgetPanel } from "./widget-panel.js";
 import { nextWidget, WidgetLayer, WidgetSlot } from "./widget-layer.js";
 import { launchWidget } from "./widget-target.js";
 import { browserAvailable, setBrowserOpen, toggleBrowser } from "./browser.js";
@@ -740,7 +739,6 @@ const PANELS = {
     files: FilesPanel,
     browser: BrowserPanel,
     extension: ExtensionPanel,
-    widget: WidgetPanel,
 };
 const activePanel = ".layout > :is(.files-tile, .browser, .ext-panel):not(.leaving)";
 
@@ -896,15 +894,14 @@ function App() {
     const filing = !placed && filesShown(state);
     // An extension's panel, in the same place: one panel at a time, so opening one closes the others.
     const paneling =
-        !placed && !browsing && !filing && (Boolean(state.widgetPanel) || extPanelShown(state));
+        !placed && !browsing && !filing && extPanelShown(state);
     const people = !placed && !browsing && !filing && !paneling && peopleDocked(state);
     const peeking = !placed && peeksWanted(state);
     const tiles = peeking ? peekTiles(state) : [];
     // The column takes the place beside the conversation when Browser and People leave it free; otherwise a strip,
     // which only shows when there are tiles.
     const peekColumn = peeking && PEEK_WIDE.matches && !browsing && !filing && !paneling && !people;
-    const sidePanel = state.widgetPanel ? "widget" : "extension";
-    const panel = browsing ? "browser" : filing ? "files" : paneling ? sidePanel : null;
+    const panel = browsing ? "browser" : filing ? "files" : paneling ? "extension" : null;
 
     return html`<div
         class=${`layout ${inConversation || placed ? "" : "home"} ${browsing ? "browsing" : ""} ${filing ? "filing" : ""} ${paneling ? "paneling" : ""} ${mobileRail ? "has-mobile-rail" : ""}`}
@@ -965,7 +962,7 @@ function App() {
                                   key=${state.conversationId}
                                   focusOnOpen=${
                                       !openingAsk &&
-                                      (!(filing || state.widgetPanel) || panelsBeside()) &&
+                                      (!filing || panelsBeside()) &&
                                       state.conversationId !== chatLaunch &&
                                       state.conversationId !== boardOver.current
                                   }
@@ -1396,8 +1393,6 @@ addEventListener("keydown", (event) => {
             setFilesOpen(false);
         } else if (cover.classList.contains("browser")) {
             setBrowserOpen(false);
-        } else if (cover.classList.contains("widget-panel")) {
-            store.set({ widgetPanel: null });
         } else {
             closeExtPanel();
         }

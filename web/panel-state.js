@@ -213,7 +213,6 @@ export function sheetChange(sheet, state) {
         browserOpen: false,
         filesOpen: false,
         extPanel: null,
-        widgetPanel: null,
         peopleAsk: {
             tab: sheet.tab ?? null,
             highlight: sheet.highlight ?? null,

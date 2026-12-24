@@ -173,7 +173,7 @@ const PLACES = [
         available: widgetsAvailable,
         place: () => ({
             icon: "widget",
-            on: Boolean(store.state.widgetPanel),
+            on: store.state.sheet?.type === "widgets",
             run: () => openSheet({ type: "widgets" }),
         }),
     },

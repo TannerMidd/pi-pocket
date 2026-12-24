@@ -136,12 +136,30 @@
     background: var(--ok);
 }
 
-.widget-frame {
-    border: none;
-    width: 100%;
+/* The page that shows, and for a moment the next version of it, one over the other. */
+.widget-stage {
+    position: relative;
     flex: 1;
     min-height: 160px;
+}
+
+.widget-frame {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    border: 0;
     background: Canvas;
+    opacity: 0;
+    transition: opacity var(--t-hover) var(--ease-out);
+}
+
+.widget-frame[data-kit] {
+    background: none;
+}
+
+.widget-frame[data-ready] {
+    opacity: 1;
 }
 
 .widget-review,

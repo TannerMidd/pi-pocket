@@ -1,0 +1,238 @@
+// A widget's page in an element of the app: its signed address, its frame, its line to the app (widget-bridge.js), and
+// the app's look (widget-theme.js). A new version loads behind the page that shows and takes its place once it has drawn,
+// with what the person typed, the scroll position, and the focus. Plain DOM: nothing that draws the app again moves it.
+import { api } from "./store.js";
+import { attachWidget } from "./widget-bridge.js";
+import { watchTheme, widgetFonts, widgetTheme } from "./widget-theme.js";
+
+const FADE_MS = 160;
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * Put the widget `id` in `holder`, an element with `class="widget-stage"`. `kept()` gives its device memory at each
+ * start; `ready()` says that a page shows; `failed(message)` that none could start; `report(message)` a problem of a
+ * page that runs. The other options are those of `attachWidget`; only the page that shows is heard. `carry` is what
+ * `leave()` of an earlier mount gave: a widget that goes to another window starts again there.
+ */
+export function mountWidget(holder, { id, name, kept, carry, ready, failed, ...options }) {
+    const page = holder.ownerDocument;
+    let front = null;
+    let next = null;
+    let live = null;
+    let view = null;
+    let theme = widgetTheme(holder);
+    let gone = false;
+
+    void widgetFonts();
+
+    const drop = (one) => {
+        one.request.abort();
+        one.bridge?.dispose();
+        one.frame?.remove();
+    };
+
+    /** The new page shows: the old one's drafts go to it, and it fades in over the old one. */
+    async function swap(one) {
+        // A change on its way, or a message that the person reviews, ends first.
+        while (front?.bridge.busy() && next === one) {
+            await wait(100);
+        }
+
+        let from = front ? await front.bridge.leave() : carry;
+
+        // Something runs there that a new page would stop, or a password stands in it: the new version waits.
+        while (front && from.held && next === one) {
+            await wait(2000);
+            from = await front.bridge.leave();
+        }
+
+        if (next !== one) {
+            return;
+        }
+
+        if (from) {
+            one.bridge.arrive(from);
+        }
+
+        const old = front;
+
+        carry = null;
+        front = one;
+        next = null;
+        one.said.forEach((tell) => tell());
+        one.frame.dataset.ready = "";
+        one.frame.inert = false;
+        ready?.(one.version);
+
+        if (old) {
+            old.frame.inert = true;
+            await wait(FADE_MS);
+            drop(old);
+        }
+    }
+
+    /** Show `version`. The page that shows stays until this one has drawn, or for good when it does not start. */
+    async function open(version) {
+        if (gone || next?.version === version || (!next && front?.version === version)) {
+            return;
+        }
+
+        if (next) {
+            drop(next);
+        }
+
+        const one = { version, request: new AbortController(), said: new Map() };
+
+        next = one;
+
+        const fail = (message) => {
+            drop(one);
+
+            if (front === one) {
+                front = null;
+                failed(message);
+            } else if (next === one) {
+                next = null;
+
+                if (front) {
+                    options.report?.(`Version ${version} did not start. ${message}`);
+                } else {
+                    failed(message);
+                }
+            }
+        };
+
+        try {
+            const signed = await api(
+                `things/${id}/frame`,
+                { version },
+                { signal: one.request.signal },
+            );
+            const url = new URL(signed.url, location.origin);
+
+            if (
+                url.origin !== location.origin ||
+                url.pathname !== `/widget/frame/${id}/${version}` ||
+                !url.searchParams.get("t")
+            ) {
+                throw new Error("Invalid widget frame address.");
+            }
+
+            if (next !== one) {
+                return;
+            }
+
+            const frame = page.createElement("iframe");
+
+            one.frame = frame;
+            frame.className = "widget-frame";
+            frame.title = `${name?.() ?? "Widget"} · v${version}`;
+            frame.setAttribute("sandbox", "allow-scripts allow-modals");
+            frame.referrerPolicy = "no-referrer";
+            frame.inert = true;
+            // The page's first script reads this and empties it: the look and the memory are there at the first paint.
+            frame.name = JSON.stringify({
+                channel: "pocket-html-widget",
+                theme,
+                view,
+                kept: kept?.() ?? null,
+            });
+            frame.src = url.href;
+
+            // What a page says before it shows counts from then on: the newest of each kind.
+            const heard = (kind) => (value) => {
+                if (front === one) {
+                    options[kind]?.(value);
+                } else {
+                    one.said.set(kind, () => options[kind]?.(value));
+                }
+            };
+
+            holder.append(frame);
+
+            const drawn = () => {
+                if (next === one && !one.drawn) {
+                    one.drawn = true;
+                    void swap(one);
+                }
+            };
+
+            one.bridge = attachWidget(frame, {
+                ...options,
+                id,
+                version,
+                url: url.href,
+                current: () => !gone && (options.current?.() ?? true),
+                title: heard("title"),
+                short: heard("short"),
+                needs: heard("needs"),
+                memory: heard("memory"),
+                alert: (text) => front === one && options.alert?.(text),
+                review: (message) => options.review(message),
+                failed: fail,
+                drawn,
+                loaded({ kit }) {
+                    frame.toggleAttribute("data-kit", kit);
+
+                    if (kit) {
+                        void widgetFonts().then((faces) => one.bridge.fonts(faces));
+                    }
+
+                    // A page in a hidden tab draws nothing: do not wait for it.
+                    setTimeout(drawn, 700);
+                },
+            });
+            one.bridge.update(live);
+        } catch (reason) {
+            if (!one.request.signal.aborted) {
+                fail(reason.message);
+            }
+        }
+    }
+
+    const both = (action) => {
+        for (const one of [front, next]) {
+            if (one?.bridge) {
+                action(one.bridge);
+            }
+        }
+    };
+
+    const unwatch = watchTheme(() => {
+        const now = widgetTheme(holder);
+
+        if (JSON.stringify(now) !== JSON.stringify(theme)) {
+            theme = now;
+            both((bridge) => bridge.theme(theme));
+            void widgetFonts().then(
+                (faces) => front?.frame.hasAttribute("data-kit") && front.bridge.fonts(faces),
+            );
+        }
+    });
+
+    return {
+        open,
+        update(value) {
+            live = value;
+            both((bridge) => bridge.update(live));
+        },
+        show(value) {
+            view = value;
+            both((bridge) => bridge.show(view));
+        },
+        /** `{ lost, … }`: give it as `carry` to the mount that comes after. null while no page shows. */
+        leave: async () => (front ? front.bridge.leave() : null),
+        dispose() {
+            gone = true;
+            unwatch();
+
+            for (const one of [front, next]) {
+                if (one) {
+                    drop(one);
+                }
+            }
+
+            front = next = null;
+        },
+    };
+}
