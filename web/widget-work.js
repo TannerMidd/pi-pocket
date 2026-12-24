@@ -56,11 +56,11 @@ function started(state, block) {
 function grow(state) {
     for (const block of liveCalls(state.view)) {
         const call = calls.get(block.id) ?? started(state, block);
-        const { action, name, html } = block.args;
+        const { action, name, html: page } = block.args;
 
         call.action = action ?? call.action;
 
-        if (action !== "make" || typeof html !== "string") {
+        if (action !== "make" || typeof page !== "string") {
             continue;
         }
 
@@ -73,9 +73,9 @@ function grow(state) {
         }
 
         // Once the answer is stored, the page in it is clipped: keep the longest one seen.
-        if (html.length > (call.html?.length ?? 0)) {
-            call.html = html;
-            store.set({ widgetDraft: { callId: block.id, name, html } });
+        if (page.length > (call.html?.length ?? 0)) {
+            call.html = page;
+            store.set({ widgetDraft: { callId: block.id, name, html: page } });
         }
     }
 }

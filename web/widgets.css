@@ -62,7 +62,8 @@
 
 .widget-list {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(min(150px, 100%), 1fr));
+    /* Two on a phone, four or five on a computer, and the row is full. A single one does not grow past its own size. */
+    grid-template-columns: repeat(auto-fit, minmax(min(clamp(150px, 16vw, 230px), 100%), 1fr));
     gap: 20px 14px;
     margin: 16px 0 0;
     padding: 0;
@@ -72,6 +73,23 @@
 .widget-tile {
     position: relative;
     min-width: 0;
+    max-width: 340px;
+}
+
+.widget-tile-line {
+    display: flex;
+    gap: 8px;
+    font-size: 13px;
+}
+
+.widget-tile-line > .widget-name {
+    flex: 1;
+    min-width: 0;
+}
+
+/* As high as what it holds: a few widgets leave no empty half below them. */
+.sheet.dialog.widget-library[data-size="wide"] {
+    min-height: 0;
 }
 
 .widget-open-tile {
@@ -317,16 +335,20 @@
     }
 }
 
+/* The short value in the place of a favorite's symbol, as high as the symbol. */
 .widget-mark {
     display: grid;
     place-items: center;
-    width: 20px;
-    height: 20px;
-    border-radius: var(--r-control);
-    background: var(--card);
-    font-size: 10px;
+    height: 18px;
+    font-size: 11px;
     font-weight: 600;
-    text-transform: uppercase;
+    letter-spacing: -0.02em;
+}
+
+.widget-mark .widget-short {
+    max-width: 52px;
+    overflow: hidden;
+    text-overflow: ellipsis;
 }
 
 .widget-card {
@@ -663,6 +685,15 @@ button.widget-card {
     min-height: 0;
 }
 
+/* What Pi was writing, until the finished page has drawn over it. */
+.widget-veil {
+    position: absolute;
+    inset: 30px 0 0;
+    display: flex;
+    flex-direction: column;
+    pointer-events: none;
+}
+
 .widget-ask {
     flex: none;
     display: flex;
@@ -741,6 +772,12 @@ button.widget-card {
     border-radius: var(--r-float);
     box-shadow: var(--pop);
     animation: widget-in var(--t-hover) var(--ease-out);
+}
+
+.widget-moves > [role="menuitemcheckbox"] {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
 }
 
 .widget-moves > button {

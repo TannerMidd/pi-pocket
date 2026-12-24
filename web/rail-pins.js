@@ -10,6 +10,7 @@ import { closeSheet, openSheet, store } from "./store.js";
 import { isRailPinned, railPins, toggleRailPin } from "./theme.js";
 import { html, Icon, railState, useScrollMore } from "./ui.js";
 import { favorites, openThisWidget } from "./widget-open.js";
+import { saidOf, Short, symbolOf, wants } from "./widget-said.js";
 
 function countSubagents(sessions) {
     const totals = { working: 0, waiting: 0, failed: 0, dealt: 0 };
@@ -210,14 +211,16 @@ export function resolvedRailPins() {
         }
     }
 
-    // Favorite widgets: one tap from anywhere. Their letters tell them apart, as one icon would not.
+    // Favorite widgets: one tap from anywhere. One that runs shows its short value, as its pill does.
     for (const widget of starred.slice(0, 6)) {
         items.push({
             id: `widget:${widget.id}`,
             label: widget.name,
             title: widget.name,
-            mark: widget.name.slice(0, 2),
+            widget: widget.id,
+            icon: symbolOf(widget.name),
             badge: "",
+            alert: wants(widget.id),
             open: widgetOf(widget.id) !== undefined,
             toggles: false,
             onClick: () => {
@@ -241,8 +244,8 @@ export function PinnedRailShortcuts({ compact = false, onPick = null }) {
 
     const renderButton = (item) => {
         const icon =
-            item.mark !== undefined
-                ? html`<span class="widget-mark" aria-hidden="true">${item.mark}</span>`
+            item.widget !== undefined && saidOf(item.widget).short
+                ? html`<span class="widget-mark"><${Short} id=${item.widget} /></span>`
                 : item.iconPath !== undefined
                   ? html`<${Icon} path=${item.iconPath} size=${compact ? 16 : 18} />`
                   : html`<${Icon} name=${item.icon} size=${compact ? 16 : 18} />`;

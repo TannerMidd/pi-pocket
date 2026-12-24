@@ -13,6 +13,7 @@ import {
     widgetList,
 } from "../widget-open.js";
 import { WidgetThumb } from "../widget-preview.js";
+import { Short } from "../widget-said.js";
 import { closeWidget } from "../widget-target.js";
 import { WidgetShare } from "./widget-share.js";
 
@@ -189,8 +190,11 @@ function Tile({ item }) {
             }}
         >
             <${WidgetThumb} id=${item.id} version=${item.newestVersion} name=${item.name} />
-            <span class="widget-name" title=${item.description || item.name}>
-                ${starred && html`<span class="widget-starred" aria-label="Favorite">★ </span>`}${item.name}
+            <span class="widget-tile-line">
+                <span class="widget-name" title=${item.description || item.name}>
+                    ${starred && html`<span class="widget-starred" aria-label="Favorite">★ </span>`}${item.name}
+                </span>
+                <${Short} id=${item.id} />
             </span>
         </button>
         <span class="widget-more">
@@ -242,7 +246,7 @@ function Library() {
         }
     };
 
-    return html`<${Sheet} title="Widgets" onClose=${closeSheet} size="wide" actions=${create}>
+    return html`<${Sheet} title="Widgets" onClose=${closeSheet} size="wide" className="widget-library" actions=${create}>
         ${!on && html`<${WidgetsOff} saved=${saved} />`}
         ${
             search &&

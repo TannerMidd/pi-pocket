@@ -7,10 +7,11 @@ import { useBack } from "./back.js";
 import { canSteer, notify, openSheet, store } from "./store.js";
 import { motionLevel } from "./theme.js";
 import { html, Icon } from "./ui.js";
-import { alertWidget, allowAlerts, ringAt, stopAlerts } from "./widget-alert.js";
+import { alertWidget, allowAlerts, mayAlert, ringAt, stopAlerts } from "./widget-alert.js";
 import { ChangeWidget } from "./widget-card.js";
 import { mountWidget } from "./widget-frame.js";
 import { watchWidget } from "./widget-live.js";
+import { say, saidOf, Short, unsay, wants } from "./widget-said.js";
 import { isFavorite, toggleFavorite } from "./widget-open.js";
 import {
     anchor,
@@ -28,20 +29,22 @@ import {
     resizeRect,
     sheetRect,
     snapRect,
-    timeLeft,
     toSleep,
 } from "./widget-places.js";
 import {
     activeIn,
+    boxKey,
     changeWidget,
     closeWidget,
     draftOf,
     foldWidget,
     keepWidgetMemory,
+    liftVeil,
     PHONE,
     placeWidget,
     raiseWidget,
     sizeDock,
+    veilOf,
     widgetMemory,
     widgetOf,
     widgets,
@@ -74,8 +77,6 @@ const PICTURES = {
     window: ["M10 6H4v13h13v-6", "M13 4h7v7h-7z"],
 };
 
-/** What each open widget says of itself now (its title, its short value, whether it is connected). Not kept. */
-const said = new Map();
 /** The detached windows open now, by widget. */
 const windows = new Map();
 /** The pages that run now, by widget: what `mountWidget` gave. */
@@ -94,12 +95,8 @@ const openSheetOf = (id) => store.set({ widgetSheet: id });
 const redraw = () => store.set({});
 const still = () => motionLevel() === "reduced";
 
-function say(id, patch) {
-    said.set(id, { ...said.get(id), ...patch });
-    redraw();
-}
-
-const nameOf = (id) => draftOf(id)?.name || said.get(id)?.title || said.get(id)?.name || "Widget";
+const nameOf = (id) =>
+    draftOf(id)?.name || saidOf(id).title || saidOf(id).name || veilOf(id)?.name || "Widget";
 
 // ─── Where things are ────────────────────────────────────────────────────────────
 
@@ -368,7 +365,7 @@ function Page({ id, version, live, view, front, attempt }) {
     const [notice, setNotice] = useState("");
     const shown = version ?? live.detail?.thing.newestVersion;
     const ready = Boolean(live.snapshot && shown);
-    const { asksAlert, asksMove } = said.get(id) ?? {};
+    const { asksAlert, asksMove } = saidOf(id);
 
     const inFront = useRef(front);
 
@@ -386,8 +383,15 @@ function Page({ id, version, live, view, front, attempt }) {
             kept: () => widgetMemory(id),
             carry: carries.get(id),
             current: () => widgetOf(id) !== undefined,
-            ready: () => setError(""),
-            failed: setError,
+            ready() {
+                setError("");
+                // The page fades in under what Pi was writing: the box never goes empty.
+                setTimeout(liftVeil, 200, id);
+            },
+            failed(text) {
+                setError(text);
+                liftVeil(id);
+            },
             report: setNotice,
             // The session on the screen now, whatever the person does before they answer. A folded widget cannot ask.
             review(next) {
@@ -757,7 +761,7 @@ function PlacePicture({ place }) {
 
 function Menu({ id, place, close, reload, change }) {
     const ref = useRef(null);
-    const { detail } = said.get(id) ?? {};
+    const { detail } = saidOf(id);
     const phone = PHONE.matches;
 
     useLayoutEffect(() => {
@@ -855,6 +859,14 @@ function Menu({ id, place, close, reload, change }) {
         ${thing && item(isFavorite(id) ? "Remove favorite" : "Favorite", () => toggleFavorite(thing))}
         ${thing && item("Share…", () => openSheet({ type: "widget-share", thing, version, admin: can.admin, pinned: pinned !== null }))}
         ${thing && item(can.write ? "Edit" : "Source", () => openSheet({ type: "widget-edit", thing, version, write: can.write }))}
+        ${
+            mayAlert(id) !== undefined &&
+            html`<button
+                role="menuitemcheckbox"
+                aria-checked=${mayAlert(id)}
+                onClick=${run(() => allowAlerts(id, !mayAlert(id)))}
+            >Alerts<${Icon} name=${mayAlert(id) ? "check" : "close"} size=${14} /></button>`
+        }
         ${item("Reload", reload)}
         ${item("Close", () => closeWidget(id))}
     </div>`;
@@ -866,25 +878,6 @@ let announced = "";
 function move(id, place) {
     announced = `${nameOf(id)}, ${SAID[place]}`;
     placeWidget(id, place);
-}
-
-/** The short value of a widget. The app counts down itself, so it is right while the page sleeps. */
-function Short({ id }) {
-    const [, tick] = useState(0);
-    const short = said.get(id)?.short;
-    const until = short?.until;
-
-    useEffect(() => {
-        if (until) {
-            const timer = setInterval(() => tick((n) => n + 1), 500);
-
-            return () => clearInterval(timer);
-        }
-    }, [until]);
-
-    return short
-        ? html`<span class="widget-short" data-tone=${short.tone}>${until ? timeLeft(until) : short.text}</span>`
-        : null;
 }
 
 // ─── Drag and size ───────────────────────────────────────────────────────────────
@@ -1117,6 +1110,7 @@ function Box({ entry, place, rect, tabs, depth, swap }) {
     const [live, setLive] = useState({ online: false, people: [] });
     const [asking, setAsking] = useState(false);
     const draft = draftOf(id);
+    const veil = draft ?? veilOf(id);
     const last = useRef({ place, rect });
     const [moving, setMoving] = useState(false);
     const held = dragging?.id === id;
@@ -1129,7 +1123,7 @@ function Box({ entry, place, rect, tabs, depth, swap }) {
             return watchWidget(id, (next) => {
                 setLive(next);
                 say(id, {
-                    name: next.detail?.thing.name ?? said.get(id)?.name,
+                    name: next.detail?.thing.name ?? saidOf(id).name,
                     online: next.online,
                     detail: next.detail,
                 });
@@ -1145,7 +1139,9 @@ function Box({ entry, place, rect, tabs, depth, swap }) {
         () => () => {
             ringAt(id);
 
-            for (const each of [said, carries, asleep, seen, kept]) {
+            unsay(id);
+
+            for (const each of [carries, asleep, seen, kept]) {
                 each.delete(id);
             }
         },
@@ -1153,7 +1149,7 @@ function Box({ entry, place, rect, tabs, depth, swap }) {
     );
     // A mark is there until the person sees the widget.
     useLayoutEffect(() => {
-        if (inView && document.hasFocus() && said.get(id)?.rang) {
+        if (inView && document.hasFocus() && saidOf(id).rang) {
             say(id, { rang: false });
         }
     });
@@ -1248,7 +1244,7 @@ function Box({ entry, place, rect, tabs, depth, swap }) {
                         aria-haspopup="menu"
                         onKeyDown=${keys}
                         onClick=${() => each.id !== id && !dragged && (place === "sheet" ? openSheetOf(each.id) : changeWidget(each.id, {}))}
-                    >${each.id !== id && wants(each.id) && html`<span class="widget-wants" title="Needs you"></span>`}${!each.draft && said.get(each.id)?.online === false && html`<span class="widget-off" title="Not connected"></span>`}<span>${nameOf(each.id)}</span>${each.id !== id && html`<${Short} id=${each.id} />`}</button>`,
+                    >${each.id !== id && wants(each.id) && html`<span class="widget-wants" title="Needs you"></span>`}${!each.draft && saidOf(each.id).online === false && html`<span class="widget-off" title="Not connected"></span>`}<span>${nameOf(each.id)}</span>${each.id !== id && html`<${Short} id=${each.id} />`}</button>`,
                 )}
             </div>
             ${changing(id) && html`<span class="widget-busy" role="status">Changing…</span>`}
@@ -1270,19 +1266,20 @@ function Box({ entry, place, rect, tabs, depth, swap }) {
             ${menu && html`<${Menu} id=${id} place=${entry.place} close=${() => setMenu(false)} change=${() => setAsking(true)} reload=${() => setAttempt((n) => n + 1)} />`}
         </header>
         ${
-            draft
-                ? draft.render()
-                : !asleep.has(id) &&
-                  html`<${Page}
-                      id=${id}
-                      version=${entry.version}
-                      live=${live}
-                      attempt=${attempt}
-                      front=${visible}
-                      view=${{ place: visible ? place : entry.place, width: Math.round(box.w), height: Math.round(box.h - 30), visible: inView }}
-                  />`
+            !draft &&
+            !asleep.has(id) &&
+            html`<${Page}
+                key="page"
+                id=${id}
+                version=${entry.version}
+                live=${live}
+                attempt=${attempt}
+                front=${visible}
+                view=${{ place: visible ? place : entry.place, width: Math.round(box.w), height: Math.round(box.h - 30), visible: inView }}
+            />`
         }
-        ${asking && html`<${ChangeWidget} id=${id} name=${said.get(id)?.name ?? "Widget"} onDone=${() => setAsking(false)} />`}
+        ${veil && html`<div key="veil" class="widget-veil">${veil.render()}</div>`}
+        ${asking && html`<${ChangeWidget} id=${id} name=${saidOf(id).name ?? "Widget"} onDone=${() => setAsking(false)} />`}
         ${
             place === "float" &&
             !held &&
@@ -1294,9 +1291,6 @@ function Box({ entry, place, rect, tabs, depth, swap }) {
         ${DOCKS.includes(place) && !held && html`<${DockEdge} dock=${place} rect=${rect} />`}
     </section>`;
 }
-
-/** Something in it waits for the person, who does not see it now. */
-const wants = (id) => Boolean(said.get(id)?.needs || said.get(id)?.rang);
 
 function fold(id) {
     if (PHONE.matches) {
@@ -1347,7 +1341,7 @@ function startSwipe(event, id, tabs) {
 
 function Pill({ entry }) {
     const { id } = entry;
-    const short = said.get(id)?.short;
+    const short = saidOf(id).short;
 
     const open = () => {
         if (dragged) {
@@ -1524,8 +1518,8 @@ export function WidgetLayer() {
     }
 
     for (const { id } of layout.widgets) {
-        if (!pageOrder.includes(id)) {
-            pageOrder.push(id);
+        if (!pageOrder.includes(boxKey(id))) {
+            pageOrder.push(boxKey(id));
         }
     }
 
@@ -1566,7 +1560,7 @@ export function WidgetLayer() {
         }
         <div class="widget-boxes">
             ${pageOrder
-                .map((id) => widgetOf(id, layout))
+                .map((key) => layout.widgets.find((each) => boxKey(each.id) === key))
                 .filter(Boolean)
                 .map((entry) => {
                     const { id } = entry;
@@ -1604,7 +1598,7 @@ export function WidgetLayer() {
                     }
 
                     return html`<${Box}
-                        key=${id}
+                        key=${boxKey(id)}
                         entry=${entry}
                         place=${place}
                         rect=${rect}

@@ -229,14 +229,16 @@ export function openWidget(id, version = null, { place, focus = true, from } = {
         activeIn(entry.place, layout) === null ||
         (draft !== undefined && activeIn(entry.place, layout) === draft.id);
 
+    if (draft) {
+        boxes.set(id, draft.id);
+        veils.set(id, drafts.get(draft.id));
+        drafts.delete(draft.id);
+    }
+
     save(put(layout, entry, (old ?? draft)?.id, front));
 
     if (focus) {
         store.set({ ...NO_SHEET, widgetSheet: PHONE.matches ? id : null });
-    }
-
-    if (draft) {
-        drafts.delete(draft.id);
     }
 }
 
@@ -247,6 +249,20 @@ const drafts = new Map();
 
 /** What a draft shows: `{ name, render }`. */
 export const draftOf = (id) => drafts.get(id);
+
+/** The widgets that took a draft's box: the box's key, and what covers the page until it has drawn. */
+const boxes = new Map();
+const veils = new Map();
+
+/** What names a widget's box in the page for as long as it is open: a draft and the widget it became share one. */
+export const boxKey = (id) => boxes.get(id) ?? id;
+export const veilOf = (id) => veils.get(id);
+
+export function liftVeil(id) {
+    if (veils.delete(id)) {
+        store.set({});
+    }
+}
 
 /** A widget that Pi writes now and that has no id yet. `render()` gives what its box shows. It is not kept. */
 export function openDraft(key, { name, render }) {
@@ -273,6 +289,8 @@ export function closeWidget(id) {
     const layout = widgets();
 
     drafts.delete(id);
+    boxes.delete(id);
+    veils.delete(id);
     personStorage.set(memoryKey(id), null);
 
     if (widgetOf(id, layout)) {
