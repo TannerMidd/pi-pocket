@@ -5,6 +5,7 @@
  * repository configures, such as clean and smudge filters, still run, as they do for any git command there.
  */
 import { type ChildProcess, execFile } from "node:child_process";
+import { win32 } from "node:path";
 
 /**
  * For a command that writes a whole checkout: on a busy disk that takes many minutes, and stopping it only loses the
@@ -87,6 +88,33 @@ function whenEnded(child: ChildProcess, then: () => void): void {
     child.once("exit", done);
 }
 
+/**
+ * End git and all it started, on Windows. The `git` there can be a small program that starts the real one, and a kill
+ * ends only the first: the rest would go on writing, and keep the folder locked. `giveUp` runs when git's output is
+ * still open a while after that.
+ */
+function endTree(child: ChildProcess, giveUp: () => void): void {
+    if (child.pid === undefined) {
+        return;
+    }
+
+    const taskkill = win32.join(
+        process.env.SystemRoot ?? "C:\\Windows",
+        "System32",
+        "taskkill.exe",
+    );
+
+    execFile(
+        taskkill,
+        ["/PID", String(child.pid), "/T", "/F"],
+        { timeout: 10_000, windowsHide: true },
+        () => {
+            child.kill("SIGKILL");
+            setTimeout(giveUp, STOP_GRACE_MS).unref();
+        },
+    );
+}
+
 /** Run git in `cwd` and return what it printed. */
 export function git(cwd: string, args: string[], options: GitOptions = {}): Promise<string> {
     const {
@@ -111,14 +139,23 @@ export function git(cwd: string, args: string[], options: GitOptions = {}): Prom
         : ["-c", "core.fsmonitor=false"];
 
     return new Promise((resolve, reject) => {
+        // Windows: Node would end only the first process, so the limit and the stop are handled here.
+        const windows = process.platform === "win32";
+        let ended: "stop" | "limit" | undefined;
+        const stopped = () => new GitError("Git was stopped.", undefined);
+        const tookTooLong = () =>
+            new GitError(
+                `Git took longer than ${span(timeoutMs)} ${purpose === undefined ? `for ${nameOf(args)}` : `to ${purpose}`}.`,
+                undefined,
+            );
         const child = execFile(
             "git",
             [...prefix, ...args],
             {
                 cwd,
-                timeout: timeoutMs,
+                timeout: windows ? 0 : timeoutMs,
                 maxBuffer,
-                ...(signal === undefined ? {} : { signal }),
+                ...(signal === undefined || windows ? {} : { signal }),
                 env: {
                     ...process.env,
                     GIT_LITERAL_PATHSPECS: "1",
@@ -130,30 +167,54 @@ export function git(cwd: string, args: string[], options: GitOptions = {}): Prom
             (error, stdout, stderr) => {
                 const code = typeof error?.code === "number" ? error.code : undefined;
 
-                if (error === null || (code !== undefined && allowExit.includes(code))) {
+                clearTimeout(limit);
+                signal?.removeEventListener("abort", onStop);
+
+                if (error !== null && ended !== undefined) {
+                    // The output is closed, so nothing that writes to it is left. The exit code is the kill's.
+                    reject(ended === "stop" ? stopped() : tookTooLong());
+                } else if (error === null || (code !== undefined && allowExit.includes(code))) {
                     resolve(stdout);
                 } else if (signal?.aborted === true) {
                     // Node calls back at the abort, while git still runs.
                     whenEnded(child, () => {
-                        reject(new GitError("Git was stopped.", undefined));
+                        reject(stopped());
                     });
                 } else {
                     // Killed with no code of its own: at the limit (too much output has a code).
                     const late = error.killed === true && error.code == null;
 
                     reject(
-                        new GitError(
-                            late
-                                ? `Git took longer than ${span(timeoutMs)} ${purpose === undefined ? `for ${nameOf(args)}` : `to ${purpose}`}.`
-                                : withoutProgress(stderr) ||
+                        late
+                            ? tookTooLong()
+                            : new GitError(
+                                  withoutProgress(stderr) ||
                                       // Node's own message repeats what git printed after its first line.
                                       error.message.split("\n", 1)[0]!,
-                            code,
-                        ),
+                                  code,
+                              ),
                     );
                 }
             },
         );
+
+        const end = (why: "stop" | "limit") => {
+            if (ended === undefined) {
+                ended = why;
+                endTree(child, () => reject(why === "stop" ? stopped() : tookTooLong()));
+            }
+        };
+
+        const onStop = () => end("stop");
+        // As in Node, 0 is no limit.
+        const limit =
+            windows && timeoutMs > 0 ? setTimeout(() => end("limit"), timeoutMs) : undefined;
+
+        if (windows && signal?.aborted === true) {
+            onStop();
+        } else if (windows) {
+            signal?.addEventListener("abort", onStop, { once: true });
+        }
 
         if (input !== undefined) {
             child.stdin?.on("error", () => {});

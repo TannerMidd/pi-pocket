@@ -2261,6 +2261,7 @@ test("a stop keeps a new worktree where someone committed, or where a session wo
         const stop = new AbortController();
         let path = "";
         let message = "";
+        let failed: unknown;
 
         setWorktreeGitForTest(async (cwd, args, options) => {
             const command = args.slice(0, 2).join(" ");
@@ -2269,7 +2270,12 @@ test("a stop keeps a new worktree where someone committed, or where a session wo
             path = command === "worktree add" ? args[2]! : path;
 
             if (command === step) {
-                await during(path);
+                try {
+                    await during(path);
+                } catch (error) {
+                    failed = error;
+                }
+
                 stop.abort(new Error("stopped"));
 
                 throw new GitError("Git was stopped.", undefined);
@@ -2294,7 +2300,16 @@ test("a stop keeps a new worktree where someone committed, or where a session wo
             setWorktreeGitForTest();
         }
 
+        // What a test does there must have happened: without it, the rest proves nothing.
+        assert.equal(failed, undefined);
+
         return { path, branch: `pocket/${basename(path)}`, message };
+    };
+
+    /** Git hides `.git` on Windows, and a hidden file cannot be written over there: it is made again. */
+    const writePointer = (path: string, text: string) => {
+        rmSync(join(path, ".git"));
+        writeFileSync(join(path, ".git"), text);
     };
 
     for (const step of ["worktree add", "stash apply"]) {
@@ -2369,17 +2384,16 @@ test("a stop keeps a new worktree where someone committed, or where a session wo
             },
         ],
         ["a broken HEAD", false, (admin) => writeFileSync(head(admin), "broken\n")],
-        ["a malformed .git", false, (_admin, path) => writeFileSync(join(path, ".git"), "gone\n")],
+        ["a malformed .git", false, (_admin, path) => writePointer(path, "gone\n")],
         [
             "a .git that names another repository",
             false,
-            (_admin, path) =>
-                writeFileSync(join(path, ".git"), `gitdir: ${join(elsewhere, basename(path))}\n`),
+            (_admin, path) => writePointer(path, `gitdir: ${join(elsewhere, basename(path))}\n`),
         ],
         [
             "a .git that names another worktree",
             false,
-            (admin, path) => writeFileSync(join(path, ".git"), `gitdir: ${admin}-other\n`),
+            (admin, path) => writePointer(path, `gitdir: ${admin}-other\n`),
         ],
     ] as [string, boolean, (admin: string, path: string) => void][]) {
         const partial = await stopped("worktree add", (path) =>

@@ -1955,7 +1955,10 @@ export class LeftoverError extends HttpError {
 export const halfUndone = (worktree: Worktree, error: unknown, cleanup: unknown) =>
     new LeftoverError(
         error,
-        `The worktree ${worktree.path} and its branch ${worktree.branch} were not cleaned up: ${describe(cleanup)}`,
+        process.platform === "win32" &&
+            /^(?:EBUSY|EPERM|ENOTEMPTY)$/.test(String((cleanup as NodeJS.ErrnoException).code))
+            ? `The new worktree ${worktree.path} and its branch ${worktree.branch} are still there, as another program uses the folder. No commit is lost. Pi Pocket looks at them again at its next start. (${describe(cleanup)})`
+            : `The worktree ${worktree.path} and its branch ${worktree.branch} were not cleaned up: ${describe(cleanup)}`,
     );
 
 const stays = (error: unknown, left: string[]) =>
