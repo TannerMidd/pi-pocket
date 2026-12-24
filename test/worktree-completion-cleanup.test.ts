@@ -2042,6 +2042,56 @@ test("after the time only the stored session is left, and a branch that no local
     assert.equal(existsSync(repo), true);
 });
 
+test("an old worktree that something held at the update goes only after a notice, and the whole time from it", async (t) => {
+    const { dataDir, repo, app, lead } = await setupSuite(t, "pp-6-held-", { graceMs: 100_000 });
+    const worker = await startFinishedWorker(app, lead.id, "Held", "held");
+    const { path } = app.sessionMeta(worker.session)!.worktree!;
+    const visitor = await app.commands.createSession(owner(app), { cwd: path, title: "Visitor" });
+
+    await app.linkedSessions.accept(lead.id, { to: worker.address }, "held-accept");
+    await commitSessionMeta(app, context, worker.session, (meta) => {
+        delete meta.worktreeReleaseHandoff!.rule;
+    });
+    await app.close();
+
+    const updated = await openTestApp(t, dataDir, repo, 100_000);
+    const noticeOf = (from: PocketApp) =>
+        from.sessionCleanup.autoWorktreeCleanup.oldReleasesNotice(owner(from).id);
+
+    assert.equal(await noticeOf(updated), undefined, "nothing goes yet");
+    assert.deepEqual((await scanWorktreeInventory(updated)).folders[0]!.release, {
+        stays: 'The session "Visitor" uses it.',
+    });
+    // Its time ends while the other session is still there, and then that one leaves.
+    await commitSessionMeta(updated, context, worker.session, (meta) => {
+        meta.worktreeReleaseHandoff!.at -= 200_000;
+    });
+    await updated.commands.configure(visitor.id, owner(updated), { cwd: repo });
+    await updated.close();
+
+    const freed = Date.now();
+    const free = await openTestApp(t, dataDir, repo, 100_000);
+
+    await until(
+        () =>
+            !existsSync(path) ||
+            (free.sessionMeta(worker.session)?.worktreeReleaseHandoff?.at ?? 0) >= freed,
+        "its time starts again",
+    );
+    assert.equal(existsSync(path), true, "no notice named it before");
+    const notice = await noticeOf(free);
+
+    assert.equal(notice?.goes, 1);
+    assert.ok(notice.at >= freed + 100_000);
+    free.sessionCleanup.autoWorktreeCleanup.closeOldReleasesNotice(owner(free).id);
+    await free.close();
+    await waitReleased(
+        await openTestApp(t, dataDir, repo, 25),
+        worker.session,
+        "released after the notice and its time",
+    );
+});
+
 test("a worktree whose source folder leads to another repository now stays, and says so", async (t) => {
     const { base, repo, app, lead } = await setupSuite(t, "pp-6-moved-");
     const worker = await startFinishedWorker(app, lead.id, "Moved", "moved");
