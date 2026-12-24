@@ -1,6 +1,6 @@
 # A process for each agent
 
-Status: step 1 (`src/server/folders.ts`) and step 2 (`src/server/agent-process.ts`) are built. Step 3 is not. The section "The order now" replaces what the other sections say where they differ. The result to reach: no agent can lock up the server. If 1 agent works hard, hangs, or crashes, the browser, all other agents, and Stop continue to work.
+Status: all 3 steps are built: `src/server/folders.ts`, `src/server/agent-process.ts`, and `src/server/watchdog.ts`. The section "The order now" replaces what the other sections say where they differ. The result to reach: no agent can lock up the server. If 1 agent works hard, hangs, or crashes, the browser, all other agents, and Stop continue to work.
 
 ## What blocks the server today
 
