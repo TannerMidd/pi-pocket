@@ -92,6 +92,11 @@
     min-height: 0;
 }
 
+/* Still there for a screen reader, with no gap of its own. */
+.widget-library [role="status"]:empty {
+    position: absolute;
+}
+
 .widget-open-tile {
     display: grid;
     gap: 8px;
@@ -129,15 +134,12 @@
     visibility: hidden;
 }
 
-.widget-letter {
+.widget-symbol {
     position: absolute;
     inset: 0;
     display: grid;
     place-items: center;
     color: var(--muted);
-    font-size: 40px;
-    font-weight: 300;
-    text-transform: uppercase;
 }
 
 .widget-open-tile:hover .widget-thumb,

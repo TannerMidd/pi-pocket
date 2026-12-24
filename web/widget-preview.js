@@ -2,7 +2,8 @@
 // grows beside the chat while Pi writes a widget. The running widget keeps its own sandbox (`thing-frame.ts`).
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { api, store } from "./store.js";
-import { html } from "./ui.js";
+import { html, Icon } from "./ui.js";
+import { symbolOf } from "./widget-said.js";
 import { watchTheme, widgetTheme } from "./widget-theme.js";
 
 /** Stronger than the running widget's policy: nothing loads and nothing runs. The `sandbox` attribute is empty too. */
@@ -115,6 +116,9 @@ export function InertPage({ source: page, title }) {
     );
 }
 
+/** What only a script draws: a page with one of these is a hole in its middle without it. */
+const DRAWN = "canvas, pi-chart, pi-dial, pi-fader, pi-heat, pi-line, pi-meter, pi-number, pi-ring";
+
 /** Whether a page has something to show before its scripts run. */
 export function drawsSomething(source) {
     const page = new DOMParser().parseFromString(source, "text/html");
@@ -123,9 +127,13 @@ export function drawsSomething(source) {
         node.remove();
     }
 
+    if (page.body?.querySelector(DRAWN)) {
+        return false;
+    }
+
     return Boolean(
         page.body?.textContent.trim().length > 12 ||
-        page.body?.querySelector("svg, canvas, img, table, input, button"),
+        page.body?.querySelector("svg, img, table, input, button"),
     );
 }
 
@@ -184,7 +192,7 @@ export function ScaledPage({ children, onNear }) {
     return html`<div ref=${box} class="widget-thumb">${children}</div>`;
 }
 
-/** The preview of a saved widget: its page, or its first letter when scripts draw all of it. */
+/** The preview of a saved widget: its page, or its symbol when scripts draw what matters of it. */
 export function WidgetThumb({ id, version, name }) {
     const [near, setNear] = useState(false);
     const [source, setSource] = useState(null);
@@ -208,6 +216,6 @@ export function WidgetThumb({ id, version, name }) {
 
     return html`<${ScaledPage} onNear=${() => setNear(true)}>
         ${source && html`<${InertPage} source=${source} title=${name} />`}
-        ${source === "" && html`<span class="widget-letter" aria-hidden="true">${name.slice(0, 1)}</span>`}
+        ${source === "" && html`<span class="widget-symbol"><${Icon} name=${symbolOf(name)} size=${40} /></span>`}
     <//>`;
 }

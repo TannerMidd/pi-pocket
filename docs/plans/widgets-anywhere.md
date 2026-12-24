@@ -102,7 +102,11 @@ The confirmation always shows. There is no "always allow". Only a widget that th
 
 ## 5. Contract 1: open a widget (for the library)
 
-`web/widget-target.js` is the only module that opens, moves, or closes a widget. `web/widget-layer.js` draws them.
+`web/widget-target.js` is the only module that opens, moves, or closes a widget. `web/widget-layer.js` draws them. `web/widget-said.js` keeps what each open widget says of itself (short value, mark), which the bar, the pills, the library, and the sidebar show.
+
+A draft and the widget that it becomes share 1 box (`boxKey`). The draft covers the page until the page has drawn, so nothing jumps or goes empty.
+
+The mixing desk (`docs/examples/widgets/mixing-desk.html`) is the main example. It keeps its page, and its movement, between all places in the app. Its own window needs a new page, so the music stops there: the app asks 1 time before.
 
 ```js
 openWidget(id, version, { place, focus, from }); // version null: always the latest. focus: true if left out
@@ -238,7 +242,7 @@ Device memory (section 6) and the short value do not go to the server.
 
 ## 11. The prototype
 
-`node test/widgets-demo.ts` starts a throwaway server with invented sessions and the 3 widgets of `docs/examples/widgets/`. It prints the sign-in links.
+`node test/widgets-demo.ts` starts a throwaway server with invented sessions and the 4 widgets of `docs/examples/widgets/`. It prints the sign-in links.
 
 `test/widgets-ui.test.ts` tests the layer in a real browser, `test/widget-places.test.ts` the numbers, and `test/widget-server.test.ts` the 1 connection and the stored layouts.
 
