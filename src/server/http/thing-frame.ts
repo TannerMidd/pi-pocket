@@ -665,6 +665,25 @@ export const THING_BRIDGE_SCRIPT = `(() => {
             lost: held || fields.some(secret) || long,
         };
     };
+    // A still copy of the page as it looks now, for the library. The app takes out scripts and what is in fields
+    // (web/widget-picture.js); only the page itself can read what is on a canvas.
+    const picture = () => {
+        const copy = document.documentElement.cloneNode(true);
+        const canvases = Array.from(document.querySelectorAll("canvas"));
+
+        Array.from(copy.querySelectorAll("canvas")).forEach((each, index) => {
+            try {
+                const small = document.createElement("canvas");
+
+                small.width = Math.min(canvases[index].width, 680);
+                small.height = Math.round(canvases[index].height * small.width / canvases[index].width);
+                small.getContext("2d").drawImage(canvases[index], 0, 0, small.width, small.height);
+                each.style.background = "url(" + small.toDataURL("image/webp", 0.7) + ") 0 0 / 100% 100%";
+            } catch {}
+        });
+
+        return copy.outerHTML;
+    };
     const arrive = (from) => {
         const find = (name) => {
             try {
@@ -778,6 +797,11 @@ export const THING_BRIDGE_SCRIPT = `(() => {
 
         if (message.kind === "leave") {
             post({ channel: channelName, kind: "left", carry: leave() });
+            return;
+        }
+
+        if (message.kind === "picture") {
+            post({ channel: channelName, kind: "picture", html: picture() });
             return;
         }
 

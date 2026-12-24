@@ -5,7 +5,7 @@ Use a widget for a tool you want to reopen, such as a shared checklist. Its HTML
 ## Create and reopen one
 
 1. Open **Tools → Widgets**, or use the launcher and search for **Widgets**. Widgets is pinned to the rail until you unpin it, but a browser with saved pins keeps those. When widgets are off, the owner can choose **Turn on widgets** there.
-2. The library shows each widget as a preview, favorites first, then the ones you opened last. Search by name. The previews are drawn without running the widget: no scripts and no network. A tile's **⋯** (or a right click) has **Favorite**, **Share…** and **Delete…**.
+2. The library shows each widget as a preview, favorites first, then the ones you opened last. Search by name. The previews are drawn without running the widget: no scripts and no network. A widget that you opened on this device shows as it looked then: the app keeps a still copy of the page, without scripts and without what is in fields, until you sign out. A tile's **⋯** (or a right click) has **Favorite**, **Share…** and **Delete…**.
 3. To open one from anywhere: type its name in the launcher, type `@` and its name in a message (Pi gets a link with its ID), click a link to it in the chat, or click a favorite in the sidebar. Favorites are kept in this browser.
 4. Choose **New widget** to paste a complete HTML document, or **Try a counter**. Only you and the server owner have access at first.
 

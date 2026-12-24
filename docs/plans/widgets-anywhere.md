@@ -104,6 +104,8 @@ The confirmation always shows. There is no "always allow". Only a widget that th
 
 `web/widget-target.js` is the only module that opens, moves, or closes a widget. `web/widget-layer.js` draws them. `web/widget-said.js` keeps what each open widget says of itself (short value, mark), which the bar, the pills, the library, and the sidebar show.
 
+`web/widget-picture.js` keeps a still copy of each page that was open, for the library: HTML and styles only, for this person on this device. The library draws it with no script and no network, as every preview.
+
 A draft and the widget that it becomes share 1 box (`boxKey`). The draft covers the page until the page has drawn, so nothing jumps or goes empty.
 
 The mixing desk (`docs/examples/widgets/mixing-desk.html`) is the main example. It keeps its page, and its movement, between all places in the app. Its own window needs a new page, so the music stops there: the app asks 1 time before.

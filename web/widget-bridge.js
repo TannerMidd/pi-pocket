@@ -163,6 +163,7 @@ export function attachWidget(
     const queue = [];
     let sending = false;
     let left;
+    let pictured;
     const active = () => !signal.aborted && frame.isConnected && current();
 
     const reply = (message) => {
@@ -236,6 +237,14 @@ export function attachWidget(
             left = resolve;
             reply({ kind: "leave" });
             setTimeout(resolve, 300, NO_ANSWER);
+        });
+
+    /** The page's HTML as it looks now, or null when it does not answer. The page wrote it: trust nothing in it. */
+    const picture = () =>
+        new Promise((resolve) => {
+            pictured = resolve;
+            reply({ kind: "picture" });
+            setTimeout(resolve, 500, null);
         });
 
     const arrive = (carry) => reply({ kind: "arrive", carry });
@@ -401,6 +410,8 @@ export function attachWidget(
             drawn?.();
         } else if (data.kind === "left") {
             left?.(carried(data.carry));
+        } else if (data.kind === "picture") {
+            pictured?.(typeof data.html === "string" ? data.html : null);
         } else if (data.kind === "title") {
             title?.(text.slice(0, 60));
         } else if (data.kind === "short") {
@@ -546,6 +557,7 @@ export function attachWidget(
         theme,
         fonts,
         leave,
+        picture,
         arrive,
         dispose,
         /** A change on its way, or a message that the person reviews: the page must stay for it. */

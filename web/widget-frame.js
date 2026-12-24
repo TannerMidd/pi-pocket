@@ -243,6 +243,14 @@ export function mountWidget(holder, { id, name, kept, carry, ready, failed, ...o
         },
         /** `{ lost, … }`: give it as `carry` to the mount that comes after. null while no page shows. */
         leave: async () => (front ? front.bridge.leave() : null),
+        /** `{ html, width, version }`: the page as it looks now (`widget-picture.js`). null while none shows. */
+        async picture() {
+            const one = front;
+            const width = one?.frame.clientWidth;
+            const html = width > 0 ? await one.bridge.picture() : null;
+
+            return html === null ? null : { html, width, version: one.version };
+        },
         dispose() {
             gone = true;
             unwatch();

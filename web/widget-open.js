@@ -3,6 +3,7 @@
 import { api, navigate, store } from "./store.js";
 import { personStorage } from "./person-storage.js";
 import { parseWidgetVersion, validWidget } from "./panel-layout.js";
+import { keepPictures } from "./widget-picture.js";
 import { openWidget } from "./widget-target.js";
 
 const FAVORITES = "widgets.favorites";
@@ -109,6 +110,7 @@ export function loadWidgets({ fresh = false } = {}) {
 
         // The account can change while the list is on its way.
         if (store.state.me?.id === person) {
+            void keepPictures(items.map((item) => item.id));
             store.set({ widgetIndex: { person, items } });
         }
     })().finally(() => {

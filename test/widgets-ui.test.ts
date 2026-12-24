@@ -249,6 +249,15 @@ test("Web Widgets: two people, pinned history, sends, revocation and reopening",
         await page.setViewport(VIEWPORTS.desktop);
         await page.navigate(`${base}/login?token=${encodeURIComponent(app.config.ownerToken)}`);
         await page.navigate(`${base}/s/${session}`);
+        // The library's copy of a page has what it looks like, and nothing that runs, loads, or was typed.
+        const still = await page.evaluate(`return (await import('/widget-picture.js')).stillOf(
+            '<style>p{color:red}</style><p onclick="go()">Seen</p><scr' + 'ipt>go()</scr' + 'ipt>' +
+            '<input value="typed"><input type="password" value="typed"><textarea>typed</textarea>' +
+            '<div contenteditable>typed</div><img src="https://example.com/a.png"><a href="javascript:go()">Link</a>')`);
+
+        assert.match(still, /p\{color:red\}/);
+        assert.match(still, /Seen/);
+        assert.doesNotMatch(still, /go\(\)|typed|example\.com|<script/);
         await click(".widget-open");
         await visible(".widget-frame");
         const id = await read(`(await import('/store.js')).store.state.widgets.widgets[0].id`);

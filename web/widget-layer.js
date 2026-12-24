@@ -11,6 +11,7 @@ import { alertWidget, allowAlerts, mayAlert, ringAt, stopAlerts } from "./widget
 import { ChangeWidget } from "./widget-card.js";
 import { mountWidget } from "./widget-frame.js";
 import { watchWidget } from "./widget-live.js";
+import { openCamera, takePicture } from "./widget-picture.js";
 import { say, saidOf, Short, unsay, wants } from "./widget-said.js";
 import { isFavorite, toggleFavorite } from "./widget-open.js";
 import {
@@ -424,7 +425,10 @@ function Page({ id, version, live, view, front, attempt }) {
         widget.current = mounted;
         pages.set(id, mounted);
 
+        const closeCamera = openCamera(id, mounted.picture);
+
         return () => {
+            closeCamera();
             clearTimeout(later.current);
             later.current = 0;
             mounted.dispose();
@@ -446,6 +450,23 @@ function Page({ id, version, live, view, front, attempt }) {
             message?.cancel();
         }
     }, [front]);
+    // For the library: how it looks a moment after it opened and after its data changed, and as it is folded.
+    const camera = useRef(0);
+
+    useLayoutEffect(() => {
+        if (ready && view.visible) {
+            camera.current ||= setTimeout(() => {
+                camera.current = 0;
+                void takePicture(id);
+            }, 3000);
+        }
+    }, [live, view.visible, ready, attempt]);
+    useLayoutEffect(() => {
+        if (ready && !front) {
+            void takePicture(id);
+        }
+    }, [front]);
+    useLayoutEffect(() => () => clearTimeout(camera.current), []);
     // A hidden page hears of changes once a second at most.
     useLayoutEffect(() => {
         const tell = () => {

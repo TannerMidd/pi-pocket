@@ -3,6 +3,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { api, store } from "./store.js";
 import { html, Icon } from "./ui.js";
+import { pictureOf } from "./widget-picture.js";
 import { symbolOf } from "./widget-said.js";
 import { watchTheme, widgetTheme } from "./widget-theme.js";
 
@@ -172,14 +173,14 @@ function sourceOf(id, version) {
 /** The size a preview draws at before it is scaled to its box: the default floating window of a widget. */
 const WIDTH = 340;
 
-/** A box that scales a page of `WIDTH` to its own width, once it comes near the screen. */
-export function ScaledPage({ children, onNear }) {
+/** A box that scales a page of `width` to its own width, once it comes near the screen. */
+export function ScaledPage({ children, onNear, width = WIDTH }) {
     const box = useRef(null);
 
     useLayoutEffect(() => {
         const element = box.current;
         const fit = new ResizeObserver(([entry]) =>
-            element.style.setProperty("--widget-scale", entry.contentRect.width / WIDTH),
+            element.style.setProperty("--widget-scale", entry.contentRect.width / width),
         );
         const near = new IntersectionObserver(
             ([entry]) => {
@@ -198,15 +199,21 @@ export function ScaledPage({ children, onNear }) {
             fit.disconnect();
             near.disconnect();
         };
-    }, []);
+    }, [width]);
 
-    return html`<div ref=${box} class="widget-thumb">${children}</div>`;
+    return html`<div ref=${box} class="widget-thumb" style=${`--widget-w:${width}px`}>${children}</div>`;
 }
 
-/** The preview of a saved widget: its page, or its symbol when scripts draw what matters of it. */
+/** The widest page in a preview: its words still show, and a wide widget keeps its wide form. */
+const WIDEST = 680;
+
+/**
+ * The preview of a saved widget: how it looked when it was last open here, else its page without its scripts, else its
+ * symbol. The copy of an old version shows only when the new one has nothing to show yet.
+ */
 export function WidgetThumb({ id, version, name }) {
     const [near, setNear] = useState(false);
-    const [source, setSource] = useState(null);
+    const [shown, setShown] = useState(null);
 
     useEffect(() => {
         if (!near) {
@@ -215,18 +222,31 @@ export function WidgetThumb({ id, version, name }) {
 
         let current = true;
 
-        sourceOf(id, version).then(
-            (page) => current && setSource(drawsSomething(page) ? page : ""),
-            () => current && setSource(""),
-        );
+        void (async () => {
+            const still = await pictureOf(id);
+            let next = still;
+
+            if (still?.version !== version) {
+                const page = await sourceOf(id, version).catch(() => "");
+
+                next = page && drawsSomething(page) ? { html: page, width: WIDTH } : still;
+            }
+
+            if (current) {
+                setShown(next ?? { html: "", width: WIDTH });
+            }
+        })();
 
         return () => {
             current = false;
         };
     }, [id, version, near]);
 
-    return html`<${ScaledPage} onNear=${() => setNear(true)}>
-        ${source && html`<${InertPage} source=${source} title=${name} />`}
-        ${source === "" && html`<span class="widget-symbol"><${Icon} name=${symbolOf(name)} size=${40} /></span>`}
+    return html`<${ScaledPage}
+        onNear=${() => setNear(true)}
+        width=${Math.min(Math.max(shown?.width ?? WIDTH, WIDTH), WIDEST)}
+    >
+        ${shown?.html && html`<${InertPage} source=${shown.html} title=${name} />`}
+        ${shown?.html === "" && html`<span class="widget-symbol"><${Icon} name=${symbolOf(name)} size=${40} /></span>`}
     <//>`;
 }
