@@ -240,7 +240,10 @@ async function nestedIsSafe(
         });
         const trees = (await run("worktree", "list", "--porcelain", "-z")).split("\0");
 
-        if (scratch !== undefined && (await hasOutsideTree(folder, place, scratch, trees))) {
+        if (
+            scratch !== undefined &&
+            (await outsideTree(folder, place, scratch, trees)) !== undefined
+        ) {
             return false;
         }
 
@@ -270,13 +273,13 @@ async function nestedIsSafe(
     }
 }
 
-/** Whether a repository that is itself in `scratch` is the main one of a worktree outside it. */
-async function hasOutsideTree(
+/** The worktree outside `scratch` whose main repository is this one, itself in `scratch`. */
+async function outsideTree(
     folder: string,
     place: string,
     scratch: string,
     trees: string[],
-): Promise<boolean> {
+): Promise<string | undefined> {
     const real = (path: string) => realpath(path).catch(() => path);
     const isInside = (path: string) => path === scratch || path.startsWith(scratch + sep);
     const common = (
@@ -285,29 +288,25 @@ async function hasOutsideTree(
 
     // The data of a worktree of a repository elsewhere stays there.
     if (!isInside(await real(resolve(folder, common)))) {
-        return false;
+        return undefined;
     }
 
     for (const line of trees) {
-        if (
-            line.startsWith("worktree ") &&
-            !isInside(await real(resolve(line.slice("worktree ".length))))
-        ) {
-            return true;
+        const path = line.startsWith("worktree ") ? line.slice("worktree ".length) : undefined;
+
+        if (path !== undefined && !isInside(await real(resolve(path)))) {
+            return path;
         }
     }
 
-    return false;
+    return undefined;
 }
 
-/** The repositories inside a scratch folder that hold work which their remotes do not have. */
-export async function unsafeRepositories(
+async function scratchRepositories(
     folder: string,
     signal?: AbortSignal,
-    moved?: MovedRemote,
-): Promise<string[]> {
+): Promise<{ paths: string[]; bare: Set<string> }> {
     const { repositories, bare, packages } = await survey(folder, signal);
-    const unsafe: string[] = [];
     // The survey is of what is inside a folder: a worker can have made this one a repository too.
     const names = await readdir(folder);
 
@@ -318,7 +317,43 @@ export async function unsafeRepositories(
         bare.add("");
     }
 
-    for (const path of [...repositories, ...[...packages.values()].flat()]) {
+    return { paths: [...repositories, ...[...packages.values()].flat()], bare };
+}
+
+/** A worktree outside the scratch folder that needs a repository in it, and breaks without. */
+export async function neededElsewhere(
+    folder: string,
+    signal?: AbortSignal,
+): Promise<string | undefined> {
+    const { paths, bare } = await scratchRepositories(folder, signal);
+
+    for (const path of paths) {
+        const place = bare.has(path) ? "--git-dir=." : "--work-tree=.";
+        const at = join(folder, path);
+        const list = await git(at, [place, "worktree", "list", "--porcelain", "-z"], {
+            safeReadOnly: true,
+            signal,
+        });
+        const outside = await outsideTree(at, place, folder, list.split("\0"));
+
+        if (outside !== undefined) {
+            return outside;
+        }
+    }
+
+    return undefined;
+}
+
+/** The repositories inside a scratch folder that hold work which their remotes do not have. */
+export async function unsafeRepositories(
+    folder: string,
+    signal?: AbortSignal,
+    moved?: MovedRemote,
+): Promise<string[]> {
+    const { paths, bare } = await scratchRepositories(folder, signal);
+    const unsafe: string[] = [];
+
+    for (const path of paths) {
         if (!(await nestedIsSafe(join(folder, path), bare.has(path), signal, moved, folder))) {
             unsafe.push(path);
         }

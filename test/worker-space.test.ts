@@ -5,6 +5,7 @@ import {
     mkdirSync,
     mkdtempSync,
     readFileSync,
+    realpathSync,
     renameSync,
     rmSync,
     symlinkSync,
@@ -844,6 +845,11 @@ test("a worker that failed goes too, after a day with no new work", async (t) =>
             "it failed",
         );
         await idle(app, id);
+        // The app notes this a moment later.
+        await until(
+            () => app.sessionMeta(id)!.updatedAt > app.sessionMeta(id)!.createdAt,
+            "its last activity",
+        );
     }
 
     await envOf(app, other, repo);
@@ -906,7 +912,35 @@ test("a clean clone that a worktree elsewhere needs stays", async (t) => {
     assert.equal(gitIn(elsewhere, "log", "-1", "--format=%s"), "only here");
     assert.equal(existsSync(join(clone, "ignored")), false);
 
+    assert.match(app.workerSpace.staysBecause(Number(session))!, /Another folder uses this one: /);
+    await assert.rejects(
+        app.workerSpace.deleteKept(owner(app).id, Number(session)),
+        (error: Error) =>
+            error.message === `Another folder uses this one: ${realpathSync.native(elsewhere)}`,
+    );
+    assert.equal(gitIn(elsewhere, "log", "-1", "--format=%s"), "only here");
+
     gitIn(clone, "worktree", "remove", elsewhere);
     await app.workerSpace.sweep(true);
     assert.equal(existsSync(clone), false);
+});
+
+test("an old size is not shown as complete when a new measure was cut off", async (t) => {
+    const { app, worker, wait } = await setup(t);
+    const { session } = await worker("grows");
+    const { path } = app.sessionMeta(session)!.worktree!;
+    const scan = async (maxScanMs?: number) =>
+        (
+            await scanWorktreeInventory(app, maxScanMs === undefined ? {} : { maxScanMs })
+        ).folders.find((folder) => folder.path === path)!;
+
+    const small = (await scan()).bytes!;
+
+    assert.ok(small > 0);
+    assert.equal((await scan(-1)).bytes, small, "measured a moment ago");
+    writeFileSync(join(path, "big"), Buffer.alloc(3_000_000, 1));
+    wait(1);
+    assert.equal((await scan(-1)).bytes, undefined);
+    await until(async () => ((await scan(-1)).bytes ?? 0) > 3_000_000, "the longer one", 30_000);
+    assert.equal((await scan(-1)).bytesTruncated, undefined);
 });

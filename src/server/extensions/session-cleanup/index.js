@@ -561,7 +561,7 @@ export default function setup(pocket) {
         ].filter(Boolean);
         const row = html`<span class="cleanup-title">${title}</span>
             <span class="wf-size">
-                ${isUnmeasured(item) ? "Size not known yet" : formatSize(item.bytes, item.bytesTruncated)}
+                ${isUnmeasured(item) ? "Size not known yet" : `${item.bytesTruncated ? "At least " : ""}${formatSize(item.bytes)}`}
             </span>
             <span class="wf-state muted">${stateOf(item)}</span>`;
 

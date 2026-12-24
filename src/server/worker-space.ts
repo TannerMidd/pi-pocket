@@ -27,7 +27,7 @@ import { NOTE_ENTRY } from "./entry-format.ts";
 import { describe, HttpError } from "./errors.ts";
 import type { CommandRun } from "./hidden.ts";
 import { workspaceScheme } from "./paths.ts";
-import { ignoredIn, isUntracked, unsafeRepositories } from "./worktree-save.ts";
+import { ignoredIn, isUntracked, neededElsewhere, unsafeRepositories } from "./worktree-save.ts";
 
 const HELPER = fileURLToPath(new URL("./worker-space-helper.js", import.meta.url));
 const GB = 1024 ** 3;
@@ -56,6 +56,9 @@ export type Size = { bytes: number; truncated: boolean };
 
 /** `folder` tells it from another at the same place. `worker`: when its session was made, as a number can come again. */
 type OwnFolder = { folder: string; worker: number };
+
+/** `at`: when it was measured. */
+type Measured = Size & { at: number };
 
 type DiskState = { low?: true; told?: true; closed?: true };
 
@@ -119,7 +122,7 @@ export async function noteTo(
 
 export class WorkerSpace {
     readonly #app: PocketApp;
-    #sizes = new Map<string, Size>();
+    #sizes = new Map<string, Measured>();
     #measuring = false;
     readonly #removals = new Map<number, Promise<void>>();
     /** Clones that keep a scratch folder: each look asks their remotes, so not at each sweep. */
@@ -365,13 +368,17 @@ export class WorkerSpace {
         return this.#sizes;
     }
 
-    /** A measure that was cut off says less than the one before it. */
-    #better({ path, bytes, truncated }: Size & { path: string }): Size {
+    /** A measure that was cut off says less than one from a short time before it, but an older one says nothing now. */
+    #better({ path, bytes, truncated }: Size & { path: string }): Measured {
         const before = this.#sizes.get(path);
+        const at = this.#app.now();
 
-        return truncated && before !== undefined && before.bytes >= bytes
+        return truncated &&
+            before !== undefined &&
+            before.bytes >= bytes &&
+            at - before.at < LOOK_MS
             ? before
-            : { bytes, truncated };
+            : { bytes, truncated, at };
     }
 
     /** Why the scratch folder of this worker is still there after its time. */
@@ -416,6 +423,18 @@ export class WorkerSpace {
             this.#app.sessionMeta(id as unknown as ConversationId)?.worktreeReleased ?? {};
         const moved =
             path === undefined || gitDir === undefined ? undefined : { from: path, to: gitDir };
+        const why = (path: string) => `Another folder uses this one: ${path}`;
+
+        // Checked once more below: a person's click must not break another folder.
+        const requireUnneeded = async () => {
+            const path = all ? await neededElsewhere(folder, signal) : undefined;
+
+            if (path !== undefined) {
+                throw new HttpError(409, why(path));
+            }
+        };
+
+        await requireUnneeded();
         const keep = all
             ? []
             : (await unsafeRepositories(folder, signal, moved)).map((each) =>
@@ -443,13 +462,21 @@ export class WorkerSpace {
         try {
             await check();
             await requireOwn();
+            await requireUnneeded();
 
             if (keep.length > 0) {
                 await this.#run({ do: "remove", path: folder, keep, ignored }, REMOVE_MS);
 
-                const why = `The Git repository at ${keep[0]!} has work that is on no remote, or its remote does not answer.`;
+                const path = await neededElsewhere(folder, signal).catch(() => undefined);
 
-                this.#stays.set(id, { why, again: Date.now() + STAYS_MS });
+                this.#sizes.delete(folder);
+                this.#stays.set(id, {
+                    why:
+                        path === undefined
+                            ? `The Git repository at ${keep[0]!} has work that is on no remote, or its remote does not answer.`
+                            : why(path),
+                    again: Date.now() + STAYS_MS,
+                });
 
                 return;
             }
