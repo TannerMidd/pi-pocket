@@ -713,7 +713,9 @@ export default function setup(pocket) {
                 inventory !== null &&
                 html`<div class="cleanup-inv-body">
                     <p class="small">
-                        <strong>${plural(inventory.summary.folderCount, "worktree entry")}</strong>
+                        <strong
+                            >${plural(inventory.summary.folderCount, "worktree entry", "worktree entries")}</strong
+                        >
                         ${` (${formatSize(inventory.summary.totalDiskBytes, inventory.summary.totalDiskBytesTruncated)} on disk) · `}
                         <strong>${`${inventory.summary.eligibleCount} eligible`}</strong>
                         ${inventory.summary.eligibleCount > 0 ? ` (${formatSize(inventory.summary.eligibleBytes, inventory.summary.eligibleBytesTruncated)})` : ""}

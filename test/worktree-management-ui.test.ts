@@ -378,7 +378,8 @@ test(
 
             return JSON.stringify({
                 docOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
-                sheetOverflow: sheet ? sheet.scrollWidth - sheet.clientWidth : 0,
+                // Its button bar reaches the dialog's edges, over the sheet's own padding: what counts is what scrolls.
+                sheetOverflow: sheet ? sheet.closest(".sheet-body").scrollWidth - sheet.closest(".sheet-body").clientWidth : 0,
                 minButtonHeight: buttons.length ? Math.min(...buttons) : 0,
                 branches: {
                     enough: rows.length >= 8,
