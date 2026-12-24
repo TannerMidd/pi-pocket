@@ -90,8 +90,18 @@ const handles = new Map<number, object>();
 
 function end(): never {
     for (const pid of commands) {
+        // Each one's number is its own while this process, which started it, is there.
+        if (process.platform === "win32") {
+            childProcess.spawnSync("taskkill", ["/F", "/T", "/PID", String(pid)], {
+                stdio: "ignore",
+                windowsHide: true,
+                timeout: 5000,
+            });
+            continue;
+        }
+
         try {
-            process.kill(process.platform === "win32" ? pid : -pid, "SIGKILL");
+            process.kill(-pid, "SIGKILL");
         } catch {
             // It ended.
         }
@@ -166,29 +176,38 @@ function envIn(cwd: string): ExecutionEnv {
     return env;
 }
 
-/** `env`, whose first read or write of a file waits for the file's place in the server's queue. */
+/** Where a path leads, also when it is not there yet: the nearest folder above it that is there may be a link's. */
+async function placeOf(env: ExecutionEnv, path: string, context: Context): Promise<string> {
+    const found = await env.canonicalPath(path, context);
+    const parent = dirname(path);
+
+    return found.ok
+        ? found.value
+        : parent === path
+          ? path
+          : join(await placeOf(env, parent, context), basename(path));
+}
+
+/** `env`, whose first look at, read, or write of a file waits for the file's place in the server's queue. */
 function lockingEnv(id: number, env: ExecutionEnv): ExecutionEnv {
     let held: Promise<void> | undefined;
 
     const lock = async (path: string, context: Context) => {
         held ??= (async () => {
-            const found = await env.canonicalPath(path, context);
-            const parent = found.ok ? undefined : await env.canonicalPath(dirname(path), context);
+            const key = await placeOf(env, path, context);
 
             await new Promise<void>((locked, stopped) => {
-                context.abortSignal?.addEventListener(
-                    "abort",
-                    () => stopped(new Error("Operation aborted")),
-                    { once: true },
-                );
+                const stop = () => stopped(new Error("Operation aborted"));
+
+                if (context.abortSignal?.aborted === true) {
+                    stop();
+
+                    return;
+                }
+
+                context.abortSignal?.addEventListener("abort", stop, { once: true });
                 calls.get(id)!.locked = locked;
-                say({
-                    kind: "lock",
-                    id,
-                    key: found.ok
-                        ? found.value
-                        : join(parent?.ok === true ? parent.value : dirname(path), basename(path)),
-                });
+                say({ kind: "lock", id, key });
             });
         })();
         await held;
@@ -204,7 +223,9 @@ function lockingEnv(id: number, env: ExecutionEnv): ExecutionEnv {
 
             const run = (value as (...args: unknown[]) => unknown).bind(target);
 
-            return property === "readTextFile" || property === "writeFile"
+            return property === "fileInfo" ||
+                property === "readTextFile" ||
+                property === "writeFile"
                 ? async (...args: unknown[]) => {
                       await lock(args[0] as string, args.at(-1) as Context);
 
@@ -442,7 +463,7 @@ process.stdin.on(
                     });
             }
         }
-    }),
+    }, end),
 );
 // A Ctrl+C in the server's terminal is for the server, which then ends this process.
 process.on("SIGINT", () => {});

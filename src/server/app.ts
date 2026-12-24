@@ -1468,7 +1468,8 @@ export class PocketApp {
         await this.pip.tuneAll((line) => this.#log(line));
         // A restart must not resume work for a person who no longer has steering access.
         await this.#cancelRevoked(conversations);
-        void this.agentProcesses.sweep();
+        // Before any work goes on: an old process could still write.
+        await this.agentProcesses.sweep();
         await this.#recoverWorktrees();
         this.harness.resume();
         this.#resumed = true;

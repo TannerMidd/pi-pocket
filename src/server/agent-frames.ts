@@ -72,13 +72,21 @@ export function frame(value: Ask | Say): Buffer {
     return Buffer.concat([head, body]);
 }
 
-/** Gives each whole frame of a stream's chunks to `take`. */
-export function frames<T extends Ask | Say>(take: (value: T) => void): (chunk: Buffer) => void {
+/** Gives each whole frame of a stream's chunks to `take`, up to one that is none: then nothing more, but `broken`. */
+export function frames<T extends Ask | Say>(
+    take: (value: T) => void,
+    broken: () => void,
+): (chunk: Buffer) => void {
     let parts: Buffer[] = [];
     let held = 0;
     let needed = 4;
+    let over = false;
 
     return (chunk) => {
+        if (over) {
+            return;
+        }
+
         parts.push(chunk);
         held += chunk.length;
 
@@ -98,7 +106,19 @@ export function frames<T extends Ask | Say>(take: (value: T) => void): (chunk: B
                 break;
             }
 
-            take(deserialize(data.subarray(4, end)) as T);
+            let value: T;
+
+            try {
+                value = deserialize(data.subarray(4, end)) as T;
+            } catch {
+                over = true;
+                parts = [];
+                broken();
+
+                return;
+            }
+
+            take(value);
             data = data.subarray(end);
         }
 

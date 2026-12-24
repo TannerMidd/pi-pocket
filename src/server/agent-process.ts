@@ -11,10 +11,10 @@
  *
  * `agentProcesses: false` in config.json, or `PI_POCKET_AGENT_PROCESS=off`, runs all of it in the server, as before 0.37.
  */
-import { type ChildProcess, spawn } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { totalmem } from "node:os";
 import { dirname } from "node:path";
-import { fileURLToPath } from "node:url";
 import type { Context } from "@earendil-works/chord/context";
 import type { Extension, ToolRegistration } from "@earendil-works/pi-durable";
 import {
@@ -44,10 +44,10 @@ import {
     type SentError,
 } from "./agent-frames.ts";
 import type { WaitingExecOptions } from "./deadline.ts";
-import { APP_ROOT } from "./config.ts";
 import { describe } from "./errors.ts";
 import { folders } from "./folders.ts";
-import { run as runProgram, startedAt } from "./processes.ts";
+import { startOwnProcess } from "./own-process.ts";
+import { LinuxTable, run as runProgram, startedAt } from "./processes.ts";
 
 /** Times and counts; tests make them small. */
 export const AGENT_LIMITS = {
@@ -170,21 +170,17 @@ class AgentProcess {
     constructor(all: AgentProcesses, name: string, dataDir: string) {
         this.#all = all;
         this.name = name;
-        this.#child = spawn(
-            process.execPath,
-            [
-                "--disable-warning=ExperimentalWarning",
-                `--max-old-space-size=${AGENT_LIMITS.heapMb}`,
-                fileURLToPath(new URL("./agent-worker.ts", import.meta.url)),
-                dataDir,
-            ],
-            // Not the server's own folder, which may be a project that does not answer.
-            { cwd: APP_ROOT, stdio: ["pipe", "pipe", "inherit"], windowsHide: true },
-        );
+        this.#child = startOwnProcess(new URL("./agent-worker.ts", import.meta.url), [dataDir], {
+            flags: [`--max-old-space-size=${AGENT_LIMITS.heapMb}`],
+            stdio: ["pipe", "pipe", "inherit"],
+        });
         this.#child.stdin!.on("error", () => {});
         this.#child.stdout!.on(
             "data",
-            frames<Say>((said) => this.#take(said)),
+            frames<Say>(
+                (said) => this.#take(said),
+                () => this.end("what it said cannot be read"),
+            ),
         );
         this.#child.stdout!.on("error", () => {});
 
@@ -715,36 +711,102 @@ export class AgentProcesses {
      * which names this data folder.
      */
     async sweep(): Promise<void> {
-        if (process.platform === "win32") {
-            return;
-        }
-
         try {
-            const rows = (await runProgram("ps", ["-A", "-ww", "-o", "pid=,ppid=,command="]))
-                .split("\n")
-                .flatMap((line) => {
-                    const [, pid, parent, command] = /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(line) ?? [];
-
-                    return command === undefined
-                        ? []
-                        : [{ pid: Number(pid), parent: Number(parent), command }];
-                });
+            const at = Date.now();
+            const rows = await commandLines();
             const mine = new Set(this.pids);
+            const left = rows.filter(
+                ({ pid, command }) =>
+                    // Windows writes a path with a space in quotes.
+                    command.replaceAll('"', "").endsWith(`agent-worker.ts ${this.#dataDir}`) &&
+                    !mine.has(pid),
+            );
 
-            for (const { pid, command } of rows) {
-                if (command.endsWith(`agent-worker.ts ${this.#dataDir}`) && !mine.has(pid)) {
-                    rows.filter((each) => each.parent === pid).forEach(
-                        (each) => void killCommand(each.pid),
-                    );
-                    process.kill(pid, "SIGKILL");
-                    this.log(`ended the process ${pid} of an agent, which an earlier server left`);
-                }
-            }
+            await Promise.all(
+                left.map(async ({ pid }) => {
+                    try {
+                        await Promise.all(
+                            rows
+                                .filter((each) => each.parent === pid)
+                                .map((each) => killLeft(each.pid, at)),
+                        );
+                        await killProcess(pid, at);
+                        this.log(
+                            `ended the process ${pid} of an agent, which an earlier server left`,
+                        );
+                    } catch (error) {
+                        this.log(
+                            `could not end the process ${pid} that an earlier server left: ${describe(error)}`,
+                        );
+                    }
+                }),
+            );
         } catch (error) {
             this.log(
                 `could not look for processes that an earlier server left: ${describe(error)}`,
             );
         }
+    }
+}
+
+/** Every process with its command line. */
+async function commandLines(): Promise<{ pid: number; parent: number; command: string }[]> {
+    if (process.platform === "linux") {
+        // Not `ps`: BusyBox has another one.
+        return new LinuxTable().list(true).flatMap(({ pid, ppid }) => {
+            try {
+                const command = readFileSync(`/proc/${pid}/cmdline`, "utf8")
+                    .replace(/\0$/, "")
+                    .replaceAll("\0", " ");
+
+                return [{ pid, parent: ppid ?? 0, command }];
+            } catch {
+                return [];
+            }
+        });
+    }
+
+    const text =
+        process.platform === "win32"
+            ? await runProgram(
+                  "powershell.exe",
+                  [
+                      "-NoProfile",
+                      "-NonInteractive",
+                      "-Command",
+                      "Get-CimInstance Win32_Process | ForEach-Object { '{0} {1} {2}' -f $_.ProcessId, $_.ParentProcessId, $_.CommandLine }",
+                  ],
+                  30_000,
+              )
+            : await runProgram("ps", ["-A", "-ww", "-o", "pid=,ppid=,command="]);
+
+    return text.split(/\r?\n/).flatMap((line) => {
+        const [, pid, parent, command] = /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(line) ?? [];
+
+        return command === undefined ? [] : [{ pid: Number(pid), parent: Number(parent), command }];
+    });
+}
+
+/** End one process that was there at `seenAt`, and wait until it is gone, for a moment. */
+async function killProcess(pid: number, seenAt: number): Promise<void> {
+    const started = await startedAt(pid);
+
+    if (started === undefined || started > seenAt + START_MS) {
+        return;
+    }
+
+    if (process.platform === "win32") {
+        await killCommand(pid);
+    }
+
+    for (let tries = 0; tries < 40; tries++) {
+        try {
+            process.kill(pid, tries === 0 ? "SIGKILL" : 0);
+        } catch {
+            return;
+        }
+
+        await new Promise((resolve) => setTimeout(resolve, 50));
     }
 }
 

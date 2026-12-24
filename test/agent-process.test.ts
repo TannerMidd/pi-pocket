@@ -304,6 +304,63 @@ test("two agents change one file in turns, also after a Stop, until the first re
     assert.ok(performance.now() - at >= 1400, "the file is free once the process ended");
 });
 
+test("a new file has one place in the queue through a link to a folder above it", async (t) => {
+    if (windows) {
+        t.skip("links");
+
+        return;
+    }
+
+    const real = join(folder, "real");
+    const link = join(folder, "link");
+
+    mkdirSync(real);
+    symlinkSync(real, link);
+    // Someone else changes it now.
+    const release = await processes.lock(join(realpathSync(real), "x", "y", "new.txt"));
+    let done = false;
+    const written = toolRunner(processes.env("a", folder))!(
+        "write",
+        { path: join(link, "x", "y", "new.txt"), content: "text" },
+        context,
+    ).then(() => (done = true));
+
+    await delay(800);
+    assert.equal(done, false);
+    release();
+    await written;
+    assert.equal(readFileSync(join(real, "x", "y", "new.txt"), "utf8"), "text");
+});
+
+test("what an earlier server left is gone before work goes on", async (t) => {
+    if (windows) {
+        t.skip("signals");
+
+        return;
+    }
+
+    const data = join(root, "swept data");
+    const old = new AgentProcesses(data, () => {});
+    let printed = "";
+    const lost = old
+        .env(1, folder)
+        .exec("echo $$ $PPID; sleep 60", { onOutput: (text) => void (printed += text) }, context);
+
+    await until(() => /\d+ \d+/.test(printed), "the command");
+    const [command, worker] = printed.trim().split(" ").map(Number);
+
+    // It hangs, so it does not see its server go.
+    process.kill(worker!, "SIGSTOP");
+    const log: string[] = [];
+
+    await new AgentProcesses(data, (line) => log.push(line)).sweep();
+    assert.equal(alive(worker!), false);
+    await until(() => !alive(command!), "its command to end");
+    assert.match(log.join("\n"), /which an earlier server left/);
+    assert.equal((await lost).ok, false);
+    await old.close();
+});
+
 test("with as many processes as may run, the next agent waits, and one with nothing to do makes place", async () => {
     const own = new AgentProcesses(join(root, "own-3"), () => {});
 
