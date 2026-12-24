@@ -1345,11 +1345,14 @@ export class LinkedSessions implements LinkedSessionsApi {
     }
 
     /**
-     * Whether nobody needs `id` any more, as far as Pi Pocket can tell: its newest run ended with an answer, its lead has
-     * that report, and it asks for nothing. Not one that a person wrote to. Undefined, or the newest entry then, and when it answered.
-     * An answer that is not clearly the end (a question, or no classifier to tell) counts after a day with no new work.
+     * Whether nobody needs `id` any more, as far as Pi Pocket can tell: its newest run ended, its lead has that
+     * report, and it asks for nothing. Not one that a person wrote to. Undefined, or the newest entry then, and when it answered.
+     * An answer that is not clearly the end (a question, or no classifier to tell), and a run that failed or was stopped,
+     * count after a day with no new work. `since`: from when it counts.
      */
-    async finished(id: ConversationId): Promise<{ latest: number; at: number } | undefined> {
+    async finished(
+        id: ConversationId,
+    ): Promise<{ latest: number; at: number; since: number } | undefined> {
         const app = this.#app;
         const lead = app.sessionMeta(id)?.linkedFrom?.id as ConversationId | undefined;
         const wrote = await app.harness.snapshot(AuthorsDoc, id, context);
@@ -1368,18 +1371,22 @@ export class LinkedSessions implements LinkedSessionsApi {
             const live = await tx.doc(LiveDoc, id);
             const latest = await tx.latestEntryId(id);
 
-            if (live.run !== undefined || live.runFailure !== undefined || latest === undefined) {
+            if (live.run !== undefined || latest === undefined) {
                 return undefined;
             }
 
             const run = (await recentRuns(tx, id, 0, 1))[0] ?? {};
             const end = endOf(run, undefined, undefined, undefined, Number(latest), true);
 
-            if (
-                end?.outcome !== "done" ||
-                end.answer === undefined ||
-                !(await this.#sentIn(tx, id, lead, user.id, end))
-            ) {
+            if (run.input === undefined && run.answer === undefined) {
+                return undefined;
+            }
+
+            if (live.runFailure !== undefined || end?.outcome !== "done") {
+                return { latest: Number(latest), at: app.sessionMeta(id)?.updatedAt ?? app.now() };
+            }
+
+            if (end.answer === undefined || !(await this.#sentIn(tx, id, lead, user.id, end))) {
                 return undefined;
             }
 
@@ -1398,10 +1405,12 @@ export class LinkedSessions implements LinkedSessionsApi {
             return undefined;
         }
 
-        return app.now() >= last.at + UNCLEAR_MS ||
-            (await app.classifyRunOutcome(id, last.answer, last.text)) === "Completed"
-            ? { latest: last.latest, at: last.at }
-            : undefined;
+        const isClear =
+            last.answer !== undefined &&
+            (await app.classifyRunOutcome(id, last.answer, last.text)) === "Completed";
+        const since = isClear ? last.at : last.at + UNCLEAR_MS;
+
+        return app.now() < since ? undefined : { latest: last.latest, at: last.at, since };
     }
 
     hasPendingReport(id: ConversationId): boolean {

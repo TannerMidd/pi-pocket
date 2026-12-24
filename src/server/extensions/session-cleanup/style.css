@@ -177,6 +177,7 @@
 .wf-open {
     display: flex;
     flex: 1;
+    flex-wrap: wrap;
     align-items: baseline;
     gap: 12px;
     min-width: 0;
@@ -187,6 +188,11 @@
     color: inherit;
     font: inherit;
     text-align: left;
+}
+
+/* On a phone, a size that is not known yet goes below the name. */
+.wf-open .cleanup-title {
+    flex: 1 1 6em;
 }
 
 button.wf-open {

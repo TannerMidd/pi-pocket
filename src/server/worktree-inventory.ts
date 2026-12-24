@@ -1258,7 +1258,7 @@ export async function scanWorktreeInventory(
     // In a process of its own: a large folder, or a drive that does not answer, does not hold the server.
     const sizes = app.workerSpace.sizes(
         managedRoots.filter((root) => root.state === "verified").map((root) => root.path),
-        INVENTORY_LIMITS.maxSizesMs,
+        Math.min(INVENTORY_LIMITS.maxSizesMs, maxScanMs),
         signal,
     );
 
@@ -1572,6 +1572,56 @@ export async function scanWorktreeInventory(
         }
 
         rootSummaries.push({ ...managedRoot, folderCount: folders.length - beforeCount });
+    }
+
+    // No time to look at these: a row for each all the same.
+    if (limits.truncatedEntries || limits.timedOut) {
+        const measured = await sizes;
+
+        for (const [canonical, [first]] of sessionsByCanonical) {
+            if (first === undefined || seenSessionWorktreePaths.has(canonical)) {
+                continue;
+            }
+
+            const { id, meta } = first;
+            const release = await app.sessionCleanup.autoWorktreeCleanup.releaseStatus(
+                id,
+                meta,
+                signal,
+                true,
+            );
+            const size = measured.get(canonical);
+
+            folders.push({
+                name: basename(canonical),
+                path: canonical,
+                kind: "session",
+                ownership: {
+                    status: "session",
+                    sessionId: id,
+                    title: meta.title ?? "New session",
+                    archived: meta.archived === true,
+                    isOwner: app.config.userById(meta.createdBy ?? "")?.role === "owner",
+                    ...(meta.linkedFrom === undefined ? {} : { linkedFrom: meta.linkedFrom.id }),
+                },
+                branch: meta.worktree!.branch,
+                source: meta.worktree!.source,
+                lastActivityAt: meta.updatedAt,
+                lastActivitySource: "session",
+                ...(size === undefined
+                    ? {}
+                    : {
+                          bytes: size.bytes,
+                          ...(size.truncated ? { bytesTruncated: true as const } : {}),
+                      }),
+                ...(isInUse(app, id, meta, release) ? { inUse: true as const } : {}),
+                ...(release === undefined ? {} : { release }),
+                gitState: "not-checked",
+                eligibleForRemoval: false,
+                protectedReason:
+                    "The look at all of the folders took too long. Open the list again.",
+            });
+        }
     }
 
     // Reconcile session worktrees not seen under verified roots (including sessions on unavailable external roots).
@@ -1947,6 +1997,15 @@ export async function scanWorktreeInventory(
     };
 
     await addScratch(app, await sizes, folders);
+
+    for (const folder of folders) {
+        // Nothing of it was measured yet.
+        if (folder.bytesTruncated === true && folder.bytes === 0) {
+            delete folder.bytes;
+            delete folder.bytesTruncated;
+        }
+    }
+
     folders.sort(
         (a, b) =>
             orderOf(a) - orderOf(b) ||
@@ -2164,12 +2223,7 @@ async function inspectOwnedSessionFolder(params: {
     const gitState: WorktreeGitState = gitLocked ? "locked" : detached ? "detached" : status.state;
 
     const release = await app.sessionCleanup.autoWorktreeCleanup.releaseStatus(id, meta, signal);
-    const inUse =
-        meta.linkedFrom !== undefined &&
-        meta.archived !== true &&
-        meta.worktreeKept === undefined &&
-        app.config.worktreeCleanupOnComplete &&
-        (busy || release === undefined || "notReleased" in release);
+    const inUse = isInUse(app, id, meta, release);
     let protectedReason: string | undefined;
 
     if (deletedByCanonical.has(fullPath)) {
@@ -2239,6 +2293,26 @@ async function inspectOwnedSessionFolder(params: {
         gitRegistered: gitReg !== undefined,
         ...(gitLocked ? { gitLocked: true } : {}),
     };
+}
+
+/** Whether a worker works, waits for something, or is not finished yet. */
+function isInUse(
+    app: PocketApp,
+    id: number,
+    meta: SessionMeta,
+    release: WorktreeReleaseStatus | undefined,
+): boolean {
+    return (
+        meta.linkedFrom !== undefined &&
+        meta.archived !== true &&
+        meta.worktreeKept === undefined &&
+        app.config.worktreeCleanupOnComplete &&
+        (app
+            .conversationsOf(id as unknown as ConversationId)
+            .some((conversation) => app.isBusy(conversation)) ||
+            release === undefined ||
+            "notReleased" in release)
+    );
 }
 
 /** Add what each worker has in its scratch folder: to its worktree, or as a line of its own when it has none. */

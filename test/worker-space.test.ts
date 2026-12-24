@@ -13,14 +13,16 @@ import {
 import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import type { ConversationId } from "@earendil-works/pi-durable";
+import { type ConversationId, LiveDoc } from "@earendil-works/pi-durable";
 import type { PocketApp } from "../src/server/app.ts";
 import { Browsers } from "../src/server/browser.ts";
+import { SessionsDoc } from "../src/server/docs.ts";
 import { scanWorktreeInventory } from "../src/server/worktree-inventory.ts";
 import { lowDiskLimit } from "../src/server/worker-space.ts";
 import { settleReleasedBranch } from "../src/server/worktrees.ts";
 import type { WorktreeStorageFsOps } from "../src/server/worktree-storage.ts";
-import { owner, say, scriptedModel, until } from "./helpers.ts";
+import { fauxAssistantMessage } from "@earendil-works/pi-ai";
+import { echo, lastText, owner, say, scriptedModel, until } from "./helpers.ts";
 import {
     gitIn,
     initWorktreeRepo,
@@ -54,7 +56,13 @@ async function setup(
     const app = await openWorktreeApp(t, {
         dataDir,
         defaultCwd: repo,
-        provider: scriptedModel().provider,
+        provider: scriptedModel((context, ...rest) =>
+            /do fails/.test(lastText(context as never).text)
+                ? fauxAssistantMessage([], { stopReason: "error", errorMessage: "it broke" })
+                : typeof echo === "function"
+                  ? echo(context, ...rest)
+                  : echo,
+        ).provider,
         now: () => Date.now() + clock.ahead,
         finishedGo: true,
         ...(worktreeFsOps === undefined ? {} : { worktreeFsOps }),
@@ -207,6 +215,14 @@ test("a worker whose merged branch went gets it back too", async (t) => {
     );
     assert.equal(gitIn(repo, "rev-parse", branch), released.tip);
     gitIn(repo, "branch", "-D", branch);
+    // A crash before the result was on record, then a repository that cannot be reached for a time.
+    await app.harness.commit(async (tx) => {
+        delete (await tx.doc(SessionsDoc)).items[String(session)]!.worktreeReleased!.branchWork;
+    }, BACKGROUND_CONTEXT);
+    renameSync(repo, `${repo}-away`);
+    await assert.rejects(app.sessionCleanup.autoWorktreeCleanup.settleBranch(session));
+    renameSync(`${repo}-away`, repo);
+    assert.equal(app.sessionMeta(session)!.worktreeReleased!.tip, released.tip);
     await say(app, session, "again");
     assert.equal(gitIn(path, "branch", "--show-current"), branch);
 });
@@ -803,4 +819,94 @@ test("worktrees that somebody removed by hand close with no note, and many that 
     // New work makes it again, as for any other.
     await say(app, byHand.session, "again");
     assert.ok(existsSync(byHand.path));
+});
+
+test("a worker that failed goes too, after a day with no new work", async (t) => {
+    const { app, repo, worker, wait } = await setup(t);
+    const { session } = await worker("fails");
+    const cleanup = app.sessionCleanup.autoWorktreeCleanup;
+
+    const look = async () => {
+        await cleanup.releaseFinished(session);
+
+        return handoffOf(app, session)?.trigger;
+    };
+
+    // Without a worktree, only its scratch folder waits: the day, then the normal time.
+    const { session: other } = await worker("fails too", false);
+    const scratch = app.workerSpace.folder(other);
+
+    for (const id of [session, other]) {
+        await until(
+            async () =>
+                (await app.harness.snapshot(LiveDoc, id, BACKGROUND_CONTEXT))?.runFailure !==
+                undefined,
+            "it failed",
+        );
+        await idle(app, id);
+    }
+
+    await envOf(app, other, repo);
+    wait(23);
+    assert.equal(await look(), undefined);
+    wait(1.1);
+    assert.equal(await look(), "report");
+    await app.workerSpace.sweep();
+    assert.ok(existsSync(scratch), "its normal time starts now");
+    wait(2);
+    await app.workerSpace.sweep();
+    assert.equal(existsSync(scratch), false);
+});
+
+test("a list with no time to look shows each worker, and its size once it is measured", async (t) => {
+    const { app, worker } = await setup(t);
+    const sessions = [(await worker("one")).session, (await worker("two")).session];
+
+    for (const session of sessions) {
+        await finished(app, session);
+    }
+
+    const rows = async () =>
+        (await scanWorktreeInventory(app, { maxScanMs: -1 })).folders.filter(
+            ({ kind }) => kind === "session",
+        );
+    const first = await rows();
+
+    assert.equal(first.length, 2);
+    assert.ok(first.every(({ bytes }) => bytes === undefined));
+    assert.ok(first.every(({ release }) => release !== undefined && "goesAt" in release));
+    await until(async () => (await rows()).every(({ bytes }) => (bytes ?? 0) > 0), "sizes", 30_000);
+});
+
+test("a clean clone that a worktree elsewhere needs stays", async (t) => {
+    const { app, base, repo, worker, wait } = await setup(t);
+    const { session } = await worker("main of another", false);
+    const clone = join(app.workerSpace.folder(session), "copy");
+    const elsewhere = join(base, "elsewhere");
+
+    await envOf(app, session, repo);
+    gitIn(app.workerSpace.root, "clone", "-q", repo, clone);
+    gitIn(clone, "worktree", "add", "-q", "--detach", elsewhere);
+    gitIn(
+        elsewhere,
+        "-c",
+        "user.name=a",
+        "-c",
+        "user.email=a@b",
+        "commit",
+        "-q",
+        "--allow-empty",
+        "-m",
+        "only here",
+    );
+    mkdirSync(join(clone, "ignored"));
+    writeFileSync(join(clone, "ignored", "big"), "x");
+    wait(3);
+    await app.workerSpace.sweep(true);
+    assert.equal(gitIn(elsewhere, "log", "-1", "--format=%s"), "only here");
+    assert.equal(existsSync(join(clone, "ignored")), false);
+
+    gitIn(clone, "worktree", "remove", elsewhere);
+    await app.workerSpace.sweep(true);
+    assert.equal(existsSync(clone), false);
 });

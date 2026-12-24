@@ -520,6 +520,9 @@ export default function setup(pocket) {
         return html`<${RemoveConfirm} plans=${state.plans} close=${close} />`;
     }
 
+    const isUnmeasured = (item) =>
+        item.bytes === undefined && ["session", "scratch"].includes(item.kind);
+
     /** When a worker's folder goes, in a few words. */
     function stateOf(item) {
         if (item.inUse) {
@@ -557,7 +560,9 @@ export default function setup(pocket) {
             ownership?.sessionId === undefined ? undefined : `Session #${ownership.sessionId}`,
         ].filter(Boolean);
         const row = html`<span class="cleanup-title">${title}</span>
-            <span class="wf-size">${formatSize(item.bytes, item.bytesTruncated)}</span>
+            <span class="wf-size">
+                ${isUnmeasured(item) ? "Size not known yet" : formatSize(item.bytes, item.bytesTruncated)}
+            </span>
             <span class="wf-state muted">${stateOf(item)}</span>`;
 
         return html`<li class="wf-item" data-kind=${item.kind}>
@@ -602,6 +607,7 @@ export default function setup(pocket) {
         const [open, setOpen] = useState(null);
         const [working, setWorking] = useState(false);
         const [asking, setAsking] = useState(null);
+        const [looks, setLooks] = useState(0);
 
         const scan = async () => {
             const { inventory: next } = await pocket.api("worktree-inventory", {});
@@ -612,6 +618,21 @@ export default function setup(pocket) {
         useEffect(() => {
             scan().catch((failure) => setError(failure.message));
         }, []);
+
+        // The server measures on: each look has more sizes.
+        useEffect(() => {
+            if (looks >= 30 || working || !inventory?.folders.some(isUnmeasured)) {
+                return;
+            }
+
+            const timer = setTimeout(() => {
+                scan()
+                    .catch(() => {})
+                    .then(() => setLooks((count) => count + 1));
+            }, 5000);
+
+            return () => clearTimeout(timer);
+        }, [inventory, looks, working]);
 
         /** One change, then the list as it is after it. */
         const act = async (change) => {

@@ -15,8 +15,8 @@ import {
     rmSync,
     utimesSync,
 } from "node:fs";
-import { access, readdir } from "node:fs/promises";
-import { basename, join, resolve } from "node:path";
+import { access, readdir, realpath } from "node:fs/promises";
+import { basename, join, resolve, sep } from "node:path";
 import { git, type GitOptions } from "./git.ts";
 
 /** A large file is saved as any other, so it takes its size again in the repository; a save that takes longer fails. */
@@ -189,12 +189,16 @@ async function fetchNow(
     return have.length === 0 ? [] : ["--not", ...have];
 }
 
-/** Whether a repository inside the worktree holds only what its own remote has too, whatever its settings hide. */
+/**
+ * Whether a repository inside the worktree holds only what its own remote has too, whatever its settings hide. With
+ * `scratch`, the folder that goes: and no worktree outside it needs the repository.
+ */
 async function nestedIsSafe(
     folder: string,
     bare: boolean,
     signal?: AbortSignal,
     moved?: MovedRemote,
+    scratch?: string,
 ): Promise<boolean> {
     try {
         const place = bare ? "--git-dir=." : "--work-tree=.";
@@ -234,7 +238,18 @@ async function nestedIsSafe(
             allowExit: [1],
             signal,
         });
-        const tips = [...(heads === "" ? [] : ["--branches"]), ...(head === "" ? [] : ["HEAD"])];
+        const trees = (await run("worktree", "list", "--porcelain", "-z")).split("\0");
+
+        if (scratch !== undefined && (await hasOutsideTree(folder, place, scratch, trees))) {
+            return false;
+        }
+
+        const tips = [
+            ...(heads === "" ? [] : ["--branches"]),
+            ...(head === "" ? [] : ["HEAD"]),
+            // Those of its other worktrees, which can be on no branch.
+            ...trees.flatMap((line) => /^HEAD ([0-9a-f]*[1-9a-f][0-9a-f]*)$/.exec(line)?.[1] ?? []),
+        ];
 
         return (
             (bare ||
@@ -253,6 +268,36 @@ async function nestedIsSafe(
     } catch {
         return false;
     }
+}
+
+/** Whether a repository that is itself in `scratch` is the main one of a worktree outside it. */
+async function hasOutsideTree(
+    folder: string,
+    place: string,
+    scratch: string,
+    trees: string[],
+): Promise<boolean> {
+    const real = (path: string) => realpath(path).catch(() => path);
+    const isInside = (path: string) => path === scratch || path.startsWith(scratch + sep);
+    const common = (
+        await git(folder, [place, "rev-parse", "--git-common-dir"], { safeReadOnly: true })
+    ).trim();
+
+    // The data of a worktree of a repository elsewhere stays there.
+    if (!isInside(await real(resolve(folder, common)))) {
+        return false;
+    }
+
+    for (const line of trees) {
+        if (
+            line.startsWith("worktree ") &&
+            !isInside(await real(resolve(line.slice("worktree ".length))))
+        ) {
+            return true;
+        }
+    }
+
+    return false;
 }
 
 /** The repositories inside a scratch folder that hold work which their remotes do not have. */
@@ -274,7 +319,7 @@ export async function unsafeRepositories(
     }
 
     for (const path of [...repositories, ...[...packages.values()].flat()]) {
-        if (!(await nestedIsSafe(join(folder, path), bare.has(path), signal, moved))) {
+        if (!(await nestedIsSafe(join(folder, path), bare.has(path), signal, moved, folder))) {
             unsafe.push(path);
         }
     }

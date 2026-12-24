@@ -993,7 +993,7 @@ export class WorktreeAutoCleanup {
 
             if (tip !== undefined) {
                 released.tip = tip;
-            } else if (work === "kept") {
+            } else if (work === "kept" && why === undefined) {
                 delete released.tip;
             }
 
@@ -1090,13 +1090,20 @@ export class WorktreeAutoCleanup {
             return { notReleased: "Automatic clean-up of finished workers is off." };
         }
 
-        return meta.archived === true ||
-            (await this.#app.linkedSessions.finished(convId)) !== undefined
-            ? {
-                  goesAt:
-                      meta.updatedAt + this.#delayOf(meta.archived === true ? "archive" : "report"),
-              }
-            : undefined;
+        const goesAt = await this.#scratchGoesAt(convId, meta);
+
+        return goesAt === undefined ? undefined : { goesAt };
+    }
+
+    /** When the time of a scratch folder ends whose worker never had a worktree. Undefined: the worker is not finished. */
+    async #scratchGoesAt(id: ConversationId, meta: SessionMeta): Promise<number | undefined> {
+        if (meta.archived === true) {
+            return meta.updatedAt + this.#delayOf("archive");
+        }
+
+        const end = await this.#app.linkedSessions.finished(id);
+
+        return end && Math.max(meta.updatedAt, end.since) + this.#delayOf("report");
     }
 
     /** Whether its release waits only for its time, and no notice must name it first. */
@@ -1125,12 +1132,14 @@ export class WorktreeAutoCleanup {
 
     /**
      * What the Worktrees screen says about a linked worker's worktree: when it goes, why it stays, or who can release
-     * it. Before its time it looks for what would keep it, so a person knows that first. It changes nothing.
+     * it. Before its time it looks for what would keep it, so a person knows that first, but not when `quick`. It changes
+     * nothing.
      */
     async releaseStatus(
         id: number,
         meta: SessionMeta,
         signal: AbortSignal = new AbortController().signal,
+        quick = false,
     ): Promise<WorktreeReleaseStatus | undefined> {
         if (meta.worktree !== undefined && meta.worktreeReleased !== undefined) {
             const stays = this.staysBecause(id, meta);
@@ -1158,7 +1167,8 @@ export class WorktreeAutoCleanup {
             };
         }
 
-        const stays = handoff.kept ?? (await this.#wouldStay(id, meta.worktree, signal));
+        const stays =
+            handoff.kept ?? (quick ? undefined : await this.#wouldStay(id, meta.worktree, signal));
 
         if (stays !== undefined) {
             return { stays };
@@ -1868,13 +1878,9 @@ export class WorktreeAutoCleanup {
         }
 
         if (meta.worktreeReleased === undefined) {
-            const archived = meta.archived === true;
-            const wait = this.#delayOf(archived ? "archive" : "report");
+            const goesAt = await this.#scratchGoesAt(convId, meta);
 
-            if (
-                (!now && app.now() < meta.updatedAt + wait) ||
-                (!archived && (await app.linkedSessions.finished(convId)) === undefined)
-            ) {
+            if (goesAt === undefined || (!now && app.now() < goesAt)) {
                 return;
             }
         }

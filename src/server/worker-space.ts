@@ -34,6 +34,8 @@ const GB = 1024 ** 3;
 const STAYS_MS = 6 * 60 * 60 * 1000;
 const LOOK_MS = 10 * 60 * 1000;
 const SIZES_MS = 2 * 60 * 1000;
+/** For what the list had no time to measure. */
+const MEASURE_MS = 10 * 60 * 1000;
 const READ_MS = 10_000;
 const USER_MS = 30_000;
 const REMOVE_MS = 30 * 60 * 1000;
@@ -118,6 +120,7 @@ export async function noteTo(
 export class WorkerSpace {
     readonly #app: PocketApp;
     #sizes = new Map<string, Size>();
+    #measuring = false;
     readonly #removals = new Map<number, Promise<void>>();
     /** Clones that keep a scratch folder: each look asks their remotes, so not at each sweep. */
     readonly #stays = new Map<number, { why: string; again: number }>();
@@ -262,7 +265,12 @@ export class WorkerSpace {
     }
 
     /** Give a job to the helper. It has `ms`: then this ends, even when the system cannot end the helper. */
-    #run<T>(job: Job, ms: number, signal?: AbortSignal): Promise<T[]> {
+    #run<T>(
+        job: Job,
+        ms: number,
+        signal?: AbortSignal,
+        onResult?: (result: T) => void,
+    ): Promise<T[]> {
         const stop = AbortSignal.any([
             this.#stop.signal,
             AbortSignal.timeout(ms),
@@ -272,6 +280,7 @@ export class WorkerSpace {
         return new Promise((resolve, reject) => {
             stop.throwIfAborted();
             const child = spawn(process.execPath, [HELPER], { windowsHide: true });
+            const results: T[] = [];
             let out = "";
             let problem = "";
 
@@ -284,7 +293,18 @@ export class WorkerSpace {
             };
 
             stop.addEventListener("abort", end, { once: true });
-            child.stdout.setEncoding("utf8").on("data", (text: string) => (out += text));
+            child.stdout.setEncoding("utf8").on("data", (text: string) => {
+                const lines = (out + text).split("\n");
+
+                out = lines.pop()!;
+
+                for (const line of lines) {
+                    const result = JSON.parse(line) as T;
+
+                    results.push(result);
+                    onResult?.(result);
+                }
+            });
             child.stderr.setEncoding("utf8").on("data", (text: string) => (problem += text));
             child.once("error", reject);
             // It may end before it has read the job: its exit says so.
@@ -293,12 +313,7 @@ export class WorkerSpace {
                 stop.removeEventListener("abort", end);
 
                 if (code === 0) {
-                    resolve(
-                        out
-                            .split("\n")
-                            .filter((line) => line !== "")
-                            .map((line) => JSON.parse(line) as T),
-                    );
+                    resolve(results);
                 } else {
                     reject(new Error(/^\w*Error: .*$/m.exec(problem)?.[0] ?? "the helper failed"));
                 }
@@ -316,7 +331,10 @@ export class WorkerSpace {
         );
     }
 
-    /** The size of each folder in `parents`, and of each scratch folder. One not measured in time is "at least". */
+    /**
+     * The size of each folder in `parents`, and of each scratch folder. One not measured in time is "at least", and is
+     * measured on after this.
+     */
     async sizes(parents: string[], ms: number, signal?: AbortSignal): Promise<Map<string, Size>> {
         const job: Job = { do: "sizes", parents: [this.root, ...parents], ms };
         const found = await this.#run<Size & { path: string }>(job, ms + 5000, signal).catch(
@@ -324,20 +342,36 @@ export class WorkerSpace {
         );
 
         if (found !== undefined) {
-            const before = this.#sizes;
+            this.#sizes = new Map(found.map((size) => [size.path, this.#better(size)]));
+        }
 
-            this.#sizes = new Map(
-                found.map(({ path, bytes, truncated }) => [
-                    path,
-                    {
-                        bytes: truncated ? Math.max(bytes, before.get(path)?.bytes ?? 0) : bytes,
-                        truncated,
-                    },
-                ]),
-            );
+        if (
+            ms < MEASURE_MS &&
+            !this.#measuring &&
+            !this.#stop.signal.aborted &&
+            (found === undefined || [...this.#sizes.values()].some((size) => size.truncated))
+        ) {
+            this.#measuring = true;
+            void this.#run<Size & { path: string }>(
+                { ...job, ms: MEASURE_MS },
+                MEASURE_MS + 5000,
+                undefined,
+                (size) => this.#sizes.set(size.path, this.#better(size)),
+            )
+                .catch(() => {})
+                .finally(() => (this.#measuring = false));
         }
 
         return this.#sizes;
+    }
+
+    /** A measure that was cut off says less than the one before it. */
+    #better({ path, bytes, truncated }: Size & { path: string }): Size {
+        const before = this.#sizes.get(path);
+
+        return truncated && before !== undefined && before.bytes >= bytes
+            ? before
+            : { bytes, truncated };
     }
 
     /** Why the scratch folder of this worker is still there after its time. */
