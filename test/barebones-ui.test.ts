@@ -75,7 +75,12 @@ const pins = (page: BrowserPage) =>
     );
 
 const reload = async (page: BrowserPage) => {
-    await page.navigate(`${base}/s/${id}`);
+    // What the page did just before (a panel that closed) can end a navigation that starts: then it goes again.
+    await until(
+        async () => (await page.navigate(`${base}/s/${id}`)).status === 200,
+        "the page loaded again",
+        30_000,
+    );
     await see(page, 'document.querySelector(".composer textarea")');
 };
 
