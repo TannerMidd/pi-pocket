@@ -1,7 +1,7 @@
 // A widget's page drawn without running it: no scripts, no network, no way out. It is what the library shows, and what
 // grows beside the chat while Pi writes a widget. The running widget keeps its own sandbox (`thing-frame.ts`).
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import { api } from "./store.js";
+import { api, store } from "./store.js";
 import { html } from "./ui.js";
 import { watchTheme, widgetTheme } from "./widget-theme.js";
 
@@ -130,7 +130,8 @@ export function drawsSomething(source) {
 const sources = new Map();
 
 function sourceOf(id, version) {
-    const key = `${id}@${version}`;
+    // By person too: another account in this tab asks the server again, which checks its access.
+    const key = `${store.state.me?.id}:${id}@${version}`;
 
     if (!sources.has(key)) {
         const request = api(`things/${id}/versions/${version}`).then((data) => data.html);
