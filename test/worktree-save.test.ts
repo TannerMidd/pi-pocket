@@ -695,6 +695,33 @@ test("work beside the branch stays in its own ref, and is named", async (t) => {
     assert.equal(gitIn(own.repo, "show", "feature:new.ts"), "n");
 });
 
+test("uncommitted work of a worker that renamed its branch gets that branch again, but never over one that is there", async (t) => {
+    const { repo, path, worktree, write, commit, release, settle, left } = released(t);
+
+    commit("new.ts", "n\n");
+    gitIn(path, "branch", "-m", "feat");
+    write("loose.ts", "loose\n");
+    const refs = await release();
+    const feat = gitIn(repo, "rev-parse", "feat");
+
+    assert.deepEqual(await settle(refs), KEPT);
+    const tip = gitIn(repo, "rev-parse", BRANCH);
+
+    assert.equal(tip, gitIn(repo, "rev-parse", refs[0]!));
+    assert.equal(gitIn(repo, "show", "pocket/one:loose.ts"), "loose");
+    assert.equal(gitIn(repo, "rev-parse", "feat"), feat);
+    await deleteReleasedBranch(worktree, tip);
+    assert.equal(left(), "");
+
+    // Another commit is on a branch of that name by now.
+    gitIn(repo, "update-ref", refs[0]!, tip);
+    gitIn(repo, "branch", "pocket/one", gitIn(repo, "commit-tree", "HEAD^{tree}", "-m", "other"));
+    const other = gitIn(repo, "rev-parse", BRANCH);
+
+    assert.deepEqual(await settle(refs), { work: "kept", beside: refs });
+    assert.equal(gitIn(repo, "rev-parse", BRANCH), other);
+});
+
 test("a removal that stopped after the folder went leaves no record in Git that holds the branch", async (t) => {
     const { base, repo, path, worktree, settle, left } = released(t);
     const place = join(base, ".releasing-one-0123456789ab");

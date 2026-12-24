@@ -1811,6 +1811,13 @@ export async function settleReleasedBranch(
         const refs = await savedRefs(root, branch, saved);
 
         if (tip === undefined) {
+            // The worker renamed or deleted it: the saved work gets it again, for the list and its Delete.
+            if (refs.length === 1) {
+                await change([`create ${own} ${refs[0]![1]}`]);
+
+                return { work: "kept", beside: [] };
+            }
+
             const beside = refs.map(([ref]) => ref);
 
             return { work: beside.length === 0 ? "gone" : "kept", beside };
