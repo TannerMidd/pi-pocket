@@ -27,7 +27,7 @@ An open widget belongs to you and not to a session: it stays, and goes on runnin
 
 ## Run and share safely
 
-HTML runs in the Web app, in a sandboxed frame that cannot read Pi Pocket or its cookies. Scripts can contact HTTPS sites. Open only scripts you trust. Never include secrets in HTML, shared data, presence values, logs or messages. On Pi Pocket Desktop you can manage saved widgets natively. Choose **Run in browser** for the interactive view. Sign in to the same server there if necessary. The native app does not run widget HTML in a WebView or a Design session.
+In the Web app, HTML runs in a sandboxed frame that cannot read Pi Pocket or its cookies. Scripts can contact HTTPS sites. Open only scripts you trust. Never include secrets in HTML, shared data, presence values, logs or messages. The Mac app of Pi Pocket Desktop also runs widgets, from alpha.15 on. In an older version you can manage saved widgets, and **Run in browser** opens the interactive view: sign in to the same server there if necessary.
 
 **Share** gives you a signed-in link. It does not grant access. A link to **Latest** follows future scripts. A link to a numbered version pins that script. The link does not choose a session for sending messages. An admin can also:
 

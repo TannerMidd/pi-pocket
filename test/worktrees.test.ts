@@ -2146,6 +2146,15 @@ test("a worktree add stopped at its limit says so with none of git's progress, a
     });
 });
 
+test("git with a signal that is stopped already fails, also when the command is a fast one", async () => {
+    for (const options of [{}, { allowExit: [1] }, { timeoutMs: 0 }]) {
+        await assert.rejects(
+            runGit(repo, ["rev-parse", "HEAD"], { ...options, signal: AbortSignal.abort() }),
+            (error: Error) => error instanceof GitError && error.message === "Git was stopped.",
+        );
+    }
+});
+
 test("a stop ends a slow add and a wait for the repository, cleans up, and frees it for the next", async () => {
     const slow = slowRepo("stopped-repo");
     const outDir = join(root, "stopped");

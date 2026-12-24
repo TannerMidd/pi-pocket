@@ -91,10 +91,18 @@ function whenEnded(child: ChildProcess, then: () => void): void {
 /**
  * End git and all it started, on Windows. The `git` there can be a small program that starts the real one, and a kill
  * ends only the first: the rest would go on writing, and keep the folder locked. `giveUp` runs when git's output is
- * still open a while after that.
+ * still open a while after that. A git that ended already is not ended by its pid: another program can have that by now.
  */
 function endTree(child: ChildProcess, giveUp: () => void): void {
     if (child.pid === undefined) {
+        return;
+    }
+
+    const wait = () => void setTimeout(giveUp, STOP_GRACE_MS).unref();
+
+    if (child.exitCode !== null || child.signalCode !== null) {
+        wait();
+
         return;
     }
 
@@ -110,7 +118,7 @@ function endTree(child: ChildProcess, giveUp: () => void): void {
         { timeout: 10_000, windowsHide: true },
         () => {
             child.kill("SIGKILL");
-            setTimeout(giveUp, STOP_GRACE_MS).unref();
+            wait();
         },
     );
 }
@@ -148,6 +156,13 @@ export function git(cwd: string, args: string[], options: GitOptions = {}): Prom
                 `Git took longer than ${span(timeoutMs)} ${purpose === undefined ? `for ${nameOf(args)}` : `to ${purpose}`}.`,
                 undefined,
             );
+
+        if (windows && signal?.aborted === true) {
+            reject(stopped());
+
+            return;
+        }
+
         const child = execFile(
             "git",
             [...prefix, ...args],
@@ -210,9 +225,7 @@ export function git(cwd: string, args: string[], options: GitOptions = {}): Prom
         const limit =
             windows && timeoutMs > 0 ? setTimeout(() => end("limit"), timeoutMs) : undefined;
 
-        if (windows && signal?.aborted === true) {
-            onStop();
-        } else if (windows) {
+        if (windows) {
             signal?.addEventListener("abort", onStop, { once: true });
         }
 
