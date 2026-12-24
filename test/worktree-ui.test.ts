@@ -210,22 +210,22 @@ test(
         assert.equal(app.config.worktreeAutoCleanup.enabled, false);
         assert.equal(app.config.worktreeCleanupDelayHours, 2);
         await ownerPage.evaluate(
-            `[...document.querySelectorAll('[data-setting="worktree-cleanup-delay"] button')].find((b) => b.textContent.trim() === "1h").click();`,
+            `[...document.querySelectorAll('[data-setting="worktree-cleanup-delay"] button')].find((b) => b.textContent.trim() === "1 day").click();`,
         );
         await until(
-            () => app.config.worktreeCleanupDelayHours === 1,
-            "worktreeCleanupDelayHours 1h persisted",
+            () => app.config.worktreeCleanupDelayHours === 24,
+            "worktreeCleanupDelayHours 1 day persisted",
         );
         await waitStore(
             guestPage,
-            "store.state.server?.worktreeCleanupDelayHours === 1",
-            "guest 1h",
+            "store.state.server?.worktreeCleanupDelayHours === 24",
+            "guest 1 day",
         );
         await waitInPage(
             ownerPage,
             `const buttons = [...document.querySelectorAll('[data-setting="worktree-cleanup-delay"] button')];
-             const one = buttons.find((b) => b.textContent.trim() === "1h");
-             const two = buttons.find((b) => b.textContent.trim() === "2h");
+             const one = buttons.find((b) => b.textContent.trim() === "1 day");
+             const two = buttons.find((b) => b.textContent.trim() === "2 hours");
              return JSON.stringify(
                  Boolean(one && two) &&
                      !one.disabled &&
@@ -233,10 +233,10 @@ test(
                      !two.disabled &&
                      two.getAttribute("aria-pressed") === "false",
              );`,
-            "owner 1h delay settled",
+            "owner 1 day delay settled",
         );
         await ownerPage.evaluate(
-            `[...document.querySelectorAll('[data-setting="worktree-cleanup-delay"] button')].find((b) => b.textContent.trim() === "2h").click();`,
+            `[...document.querySelectorAll('[data-setting="worktree-cleanup-delay"] button')].find((b) => b.textContent.trim() === "2 hours").click();`,
         );
         await until(
             () => app.config.worktreeCleanupDelayHours === 2,

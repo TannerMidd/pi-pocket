@@ -3,6 +3,12 @@
 # Pi Pocket.app runs it with --desktop, through the user's login shell; Pi Pocket (console).app runs it through a
 # .command file in Terminal. Arguments go to pi-pocket (pi-pocket --help lists them).
 here="$(cd "$(dirname "$0")" && pwd -P)" || exit 1
+# What the person had, for the commands of agents (src/server/agent-env.ts).
+unset PI_POCKET_USER_NPM_CONFIG_PREFIX PI_POCKET_USER_NPM_CONFIG_CACHE PI_POCKET_USER_NPM_CONFIG_UPDATE_NOTIFIER
+[ -z "${NPM_CONFIG_PREFIX+x}" ] || export PI_POCKET_USER_NPM_CONFIG_PREFIX="$NPM_CONFIG_PREFIX"
+[ -z "${NPM_CONFIG_CACHE+x}" ] || export PI_POCKET_USER_NPM_CONFIG_CACHE="$NPM_CONFIG_CACHE"
+[ -z "${NPM_CONFIG_UPDATE_NOTIFIER+x}" ] ||
+    export PI_POCKET_USER_NPM_CONFIG_UPDATE_NOTIFIER="$NPM_CONFIG_UPDATE_NOTIFIER"
 export NPM_CONFIG_PREFIX="$here/app"
 export NPM_CONFIG_CACHE="$here/npm-cache"
 export NPM_CONFIG_UPDATE_NOTIFIER=false

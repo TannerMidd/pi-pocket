@@ -1309,19 +1309,30 @@ export function Composer({ focusOnOpen = true }) {
         }
 
         const ok = await attempt(() =>
-            actions.submit(
-                message,
-                attachments,
-                busy
-                    ? other === true && sendMode !== "interrupt"
-                        ? sendMode === "steer"
-                            ? "followUp"
-                            : "steer"
-                        : sendMode
-                    : "followUp",
-                inlineFiles && mentionsFiles,
-                record.requestId,
-            ),
+            actions
+                .submit(
+                    message,
+                    attachments,
+                    busy
+                        ? other === true && sendMode !== "interrupt"
+                            ? sendMode === "steer"
+                                ? "followUp"
+                                : "steer"
+                            : sendMode
+                        : "followUp",
+                    inlineFiles && mentionsFiles,
+                    record.requestId,
+                )
+                .catch((error) => {
+                    if (error.message !== "Pick a model for this conversation first.") {
+                        throw error;
+                    }
+
+                    // The person must choose: the message opens the list.
+                    const pick = () => openSheet({ type: "model" });
+
+                    notify("error", error.message, pick, "Choose model");
+                }),
         );
 
         const editor = box.current?.closest(".composer-edit");

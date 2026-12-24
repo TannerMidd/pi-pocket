@@ -1199,6 +1199,19 @@ export function createApi(options: HttpOptions, auth: Auth) {
             return json(response, 200, { path: app.workspace.makeFolder(user, body.path) });
         }
 
+        // The bar about old worktrees that go after an update: also with the session-cleanup module off.
+        if (first === "old-worktrees" && second === undefined && method === "GET") {
+            return json(response, 200, {
+                notice: await app.sessionCleanup.oldReleasesNotice(user.id),
+            });
+        }
+
+        if (first === "old-worktrees" && second === "closed" && method === "POST") {
+            app.sessionCleanup.closeOldReleasesNotice(user.id);
+
+            return json(response, 200, {});
+        }
+
         if (first === "settings" && method === "POST") {
             const body = await readJson<{
                 approvalRule?: unknown;

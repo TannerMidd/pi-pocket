@@ -50,10 +50,20 @@ export type WorktreeReleaseHandoff = {
     lastEntryId?: number;
     /** Provenance distinguishing explicit lead acceptance from manual/legacy archive. */
     trigger?: WorktreeReleaseTrigger;
+    /**
+     * 2: made or taken over by a version that deletes all but the session. Absent: of an earlier one, so its time starts
+     * again at the next start, and the owner hears of it first.
+     */
+    rule?: 2;
+    /** Of an earlier version, and something held it: no notice named it yet. Its time starts once one does. */
+    unsaid?: true;
     /** Why the worktree is still there after its time, in words for a person. */
     kept?: string;
-    /** Refs of uncommitted work that a try saved before it failed, and its folder of env files. */
+    /** Refs of uncommitted work that a try saved before it failed. */
     saved?: string[];
+    /** Env files that nobody committed were left out of it. */
+    envLeft?: true;
+    /** Of 0.37.0 betas: a folder of copied env files, from the data folder. They are deleted now. */
     savedEnv?: string;
 };
 
@@ -75,12 +85,27 @@ export type WorktreeReleaseRecord = {
      * with each check and a new save.
      */
     removing?: true;
-    /** Why a removal that began is not finished, in words for a person. */
+    /** Why a removal that began is not finished, or why no look at the branch is possible, in words for a person. */
     kept?: string;
-    /** Refs of the uncommitted work that was saved before the removal. */
+    /**
+     * Refs of the uncommitted work that was saved before the removal. Once `branchWork` is `kept`: the branch and refs that
+     * have all of its work, when not only the branch has it.
+     */
     saved?: string[];
-    /** Where its env files are, from the data folder. */
+    /** Env files that nobody committed were left out of it. */
+    envLeft?: true;
+    /** Of 0.37.0 betas: a folder of copied env files, from the data folder. They are deleted now. */
     savedEnv?: string;
+    /** The repository that has the branch, as in `Worktree`. Without both, the branch stays: another may have its name. */
+    gitDir?: string;
+    repoId?: string;
+    /** Released by a version before 0.37.0, which kept each branch: its time starts here, and the owner hears of it first. */
+    branchFrom?: number;
+    /**
+     * After the removal: whether the branch is gone, or stays as it is not certain that it can go. Absent: not decided yet,
+     * or by a version that kept each branch.
+     */
+    branchWork?: "gone" | "kept";
 };
 
 export type SessionMeta = {

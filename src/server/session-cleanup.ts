@@ -403,6 +403,10 @@ export class SessionCleanup {
         this.autoWorktreeCleanup.closeOldReleasesNotice(userId);
     }
 
+    deleteKeptBranch(userId: string, sessionId: unknown, commit: unknown): Promise<void> {
+        return this.autoWorktreeCleanup.deleteKeptBranch(userId, sessionId, commit);
+    }
+
     autoWorktreeCleanupStatus(userId: string): AutoCleanupStatus {
         return this.autoWorktreeCleanup.status(userId);
     }

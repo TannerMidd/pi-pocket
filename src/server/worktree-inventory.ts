@@ -111,6 +111,8 @@ export type RetainedBranchEntry = {
         | { status: "session"; sessionId: number; title: string; archived: boolean }
         | { status: "removed-session"; sessionId: number; title?: string }
         | { status: "unknown" };
+    /** It is what stayed of a finished worker. `envLeft`: without its env files. `why`: no look was possible. `saved`: where all of its work is. */
+    kept?: { envLeft: boolean; why?: string; saved?: string[] };
 };
 
 export type InspectedRepoSummary = {
@@ -1105,7 +1107,11 @@ export async function scanWorktreeInventory(
             byBranch.push({ id, meta });
             sessionsByBranch.set(meta.worktree.branch, byBranch);
         } else if (meta.worktreeReleased !== undefined) {
-            const { branch, source, state } = meta.worktreeReleased;
+            const { branch, source, state, gitDir } = meta.worktreeReleased;
+
+            if (state === "released") {
+                addCandidate(gitDir);
+            }
 
             if (state === "released" && isAbsolute(source) && !isManagedSource(source)) {
                 addCandidate(source);
@@ -1800,7 +1806,8 @@ export async function scanWorktreeInventory(
         const matches = candidates.filter(
             ({ meta }) =>
                 meta.worktreeReleased !== undefined &&
-                resolveReleasedCommonDir(meta.worktreeReleased.source) === snapshot.commonDir,
+                (meta.worktreeReleased.gitDir ??
+                    resolveReleasedCommonDir(meta.worktreeReleased.source)) === snapshot.commonDir,
         );
 
         return matches.length === 1 && matches[0]?.meta.worktreeReleased?.state === "released"
@@ -1858,6 +1865,20 @@ export async function scanWorktreeInventory(
                     ...(info.lastCommitAt === undefined ? {} : { lastCommitAt: info.lastCommitAt }),
                     ...(info.worktreePath === undefined ? {} : { checkedOutIn: info.worktreePath }),
                     state: branchState,
+                    ...(ownerSession.meta.worktreeReleased?.branchWork === "kept" &&
+                    branchState === "retained"
+                        ? {
+                              kept: {
+                                  envLeft: ownerSession.meta.worktreeReleased.envLeft === true,
+                                  ...(ownerSession.meta.worktreeReleased.kept === undefined
+                                      ? {}
+                                      : { why: ownerSession.meta.worktreeReleased.kept }),
+                                  ...(ownerSession.meta.worktreeReleased.saved === undefined
+                                      ? {}
+                                      : { saved: [...ownerSession.meta.worktreeReleased.saved] }),
+                              },
+                          }
+                        : {}),
                     ownership: {
                         status: "session",
                         sessionId: ownerSession.id,

@@ -210,12 +210,15 @@ addEventListener("popstate", (event) => {
  * in under the finger (a tile of the sheet that just rose, a row of the screen that just pushed in, the scrim that
  * closes it) rather than on anything the person saw, so it is let go, focus and all. Only a finger's or a mouse's:
  * keys and scripts are not held back. What moves on its own (a reply that opens a session, a sheet the server closes,
- * Escape) is not at a tap, and holds nothing back.
+ * Escape) is not at a tap, and holds nothing back. Nor is a press on another session's row, while the tapped row is
+ * still where it was: nothing moved under the finger there, so it is a new choice.
  */
 let movedAt = -Infinity;
 let liftedAt = -Infinity;
 let liftedRail = null;
 let movedRail = null;
+let liftedRow = null;
+let movedRow = null;
 const SETTLING_MS = 280;
 const AT_TAP_MS = 400;
 
@@ -223,16 +226,36 @@ const moved = () => {
     if (performance.now() - liftedAt < AT_TAP_MS) {
         movedAt = performance.now();
         movedRail = liftedRail;
+        movedRow = liftedRow;
     }
 };
 
 const railTarget = (event) => event.target.closest?.(".desktop-rail :is([data-nav], [data-pin])");
+const rowTarget = (event) => event.target.closest?.(".session-row");
+
+/** A press on a row other than the tapped one, which has not moved since (`x`, `y`: where it was). */
+const otherRow = (event, { row, x, y }) => {
+    const pressed = rowTarget(event);
+
+    if (!pressed || pressed === row || !row.isConnected) {
+        return false;
+    }
+
+    const now = row.getBoundingClientRect();
+
+    return Math.hypot(now.x - x, now.y - y) < 4;
+};
 
 addEventListener(
     "pointerup",
     (event) => {
         liftedAt = performance.now();
         liftedRail = railTarget(event) ? { y: event.clientY } : null;
+
+        const row = rowTarget(event);
+        const at = row?.getBoundingClientRect();
+
+        liftedRow = row ? { row, x: at.x, y: at.y } : null;
     },
     { capture: true, passive: true },
 );
@@ -240,6 +263,10 @@ addEventListener(
 /** A finger's or a mouse's press or click, just after something moved under it. */
 const tooSoon = (event) => {
     if (!event.isTrusted || event.detail === 0 || performance.now() - movedAt >= SETTLING_MS) {
+        return false;
+    }
+
+    if (movedRow && otherRow(event, movedRow)) {
         return false;
     }
 

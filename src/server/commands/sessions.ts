@@ -29,7 +29,7 @@ import type { PocketApp } from "../app.ts";
 import { liveBackgroundTaskState } from "../background.ts";
 import { ARCHIVED_LINE, RESTORED_LINE } from "../collab.ts";
 import type { User } from "../config.ts";
-import { DeletedDoc, SessionsDoc, type SessionMeta, type WorktreeReleaseRecord } from "../docs.ts";
+import { DeletedDoc, SessionsDoc, type WorktreeReleaseRecord } from "../docs.ts";
 import { describe, HttpError, optionalText } from "../errors.ts";
 import { isPrivateManagedWorktreePath } from "../file-policy.ts";
 import type { ManagedFolderProof } from "../managed-storage.ts";
@@ -85,19 +85,12 @@ export type Place = { cwd: string; worktree?: Worktree; skipped: string[] };
 /** The status of a start that its person cancelled, with nothing left of it: the app shows no error. */
 const START_CANCELLED = 499;
 
-/** The refs of the saved work, and the folder of its env files. */
-export type SavedWorkOf = { refs: string[]; env?: string };
+/** The repository that has the branch, as the worktree itself showed it. */
+type Repository = { gitDir: string; repoId: string };
 
-const savedFields = (from: { saved?: string[]; savedEnv?: string } | undefined) => ({
+const savedFields = (from: { saved?: string[]; envLeft?: true } | undefined) => ({
     ...(from?.saved === undefined ? {} : { saved: [...from.saved] }),
-    ...(from?.savedEnv === undefined ? {} : { savedEnv: from.savedEnv }),
-});
-
-const savedWorkOf = (meta: SessionMeta | undefined): SavedWorkOf => ({
-    refs: meta?.worktreeReleased?.saved ?? [],
-    ...(meta?.worktreeReleased?.savedEnv === undefined
-        ? {}
-        : { env: meta.worktreeReleased.savedEnv }),
+    ...(from?.envLeft === undefined ? {} : { envLeft: from.envLeft }),
 });
 
 export class SessionCommands {
@@ -591,6 +584,12 @@ export class SessionCommands {
                         : undefined;
 
                 const saved = savedFields(meta.worktreeReleased);
+                const { gitDir, repoId } =
+                    meta.worktreeReleased?.repoId === undefined ? worktree : meta.worktreeReleased;
+                const repository = {
+                    ...(gitDir === undefined ? {} : { gitDir }),
+                    ...(repoId === undefined ? {} : { repoId }),
+                };
 
                 delete meta.worktree;
                 delete meta.worktreeReleaseHandoff;
@@ -602,6 +601,7 @@ export class SessionCommands {
                     ...(trigger === undefined ? {} : { trigger }),
                     ...(lastEntryId === undefined ? {} : { lastEntryId }),
                     ...saved,
+                    ...repository,
                 };
             }
         }, context);
@@ -1430,7 +1430,7 @@ export class SessionCommands {
      * Records durable two-phase intent + folder identity proof BEFORE moving the worktree to a private unused sibling
      * on the same verified volume (`git worktree move`), saves what no branch has, and removes it with all that is left
      * in it. On any change, cancellation, or uncertainty before the removal, restores the exact directory and Git
-     * registration back to its original path (never overwriting a reoccupied path). Gives what was saved.
+     * registration back to its original path (never overwriting a reoccupied path).
      */
     async releaseCompletedWorktree(
         id: ConversationId,
@@ -1440,12 +1440,15 @@ export class SessionCommands {
             /** The last checks at the original place; gives the folder. */
             beforeRemove: () => Promise<string>;
             /** Saves what the isolated folder holds and no branch has. */
-            saveIsolated: (isolatedPath: string, proof: ManagedFolderProof) => Promise<SavedWork>;
+            saveIsolated: (
+                isolatedPath: string,
+                proof: ManagedFolderProof,
+            ) => Promise<SavedWork & { repository: Repository }>;
             /** Throws when a file changed since the save read it. */
             unchanged: (isolatedPath: string) => Promise<void>;
             check: (isolated?: { path: string; proof: ManagedFolderProof }) => void;
         },
-    ): Promise<SavedWorkOf> {
+    ): Promise<void> {
         const app = this.#app;
 
         return this.whileRemoving(worktree, async () => {
@@ -1662,7 +1665,7 @@ export class SessionCommands {
                     } else if (origState === "absent" && isoState === "absent") {
                         await finalizeReleased();
 
-                        return savedWorkOf(app.sessionMeta(id));
+                        return;
                     } else {
                         app.log(
                             `session ${String(id)}: kept completion release in releasing state after rollback (orig=${origState}, iso=${isoState})`,
@@ -1691,8 +1694,6 @@ export class SessionCommands {
 
             // Keep `cwd` off `worktree.source` so resumed execution fails closed.
             await finalizeReleased();
-
-            return savedWorkOf(app.sessionMeta(id));
         });
     }
 
@@ -1705,7 +1706,7 @@ export class SessionCommands {
         token: string,
         fresh: boolean,
         steps: {
-            save: () => Promise<SavedWork>;
+            save: () => Promise<SavedWork & { repository: Repository }>;
             check: () => void;
             unchanged: () => Promise<void>;
         },
@@ -1734,12 +1735,14 @@ export class SessionCommands {
         const work = await steps.save();
 
         await record((released) => {
+            Object.assign(released, work.repository);
+
             if (work.refs.length > 0) {
                 released.saved = [...new Set([...(released.saved ?? []), ...work.refs])];
             }
 
-            if (work.env !== undefined) {
-                released.savedEnv = work.env;
+            if (work.envLeft !== undefined) {
+                released.envLeft = work.envLeft;
             }
         });
         await steps.unchanged();
@@ -1756,11 +1759,14 @@ export class SessionCommands {
         worktree: Worktree,
         record: WorktreeReleaseRecord,
         options: {
-            saveIsolated: (isolatedPath: string, proof: ManagedFolderProof) => Promise<SavedWork>;
+            saveIsolated: (
+                isolatedPath: string,
+                proof: ManagedFolderProof,
+            ) => Promise<SavedWork & { repository: Repository }>;
             unchanged: (isolatedPath: string) => Promise<void>;
             check: (isolated: { path: string; proof: ManagedFolderProof }) => void;
         },
-    ): Promise<SavedWorkOf> {
+    ): Promise<void> {
         const { managedStorage } = this.#app;
         const { isolatedPath, proof, handoffToken } = record;
 
@@ -1786,8 +1792,6 @@ export class SessionCommands {
             }
 
             await this.#commitWorktreeReleased(id, worktree, record.at);
-
-            return savedWorkOf(this.#app.sessionMeta(id));
         });
     }
 
@@ -2024,13 +2028,13 @@ export class SessionCommands {
     }
 
     /**
-     * The model a new session starts with, always one a person chose: `prefer` (with its thinking level) when it is
-     * signed in here, or else the owner's default, even when it is not signed in now: the session then shows that, and
+     * The model a new session starts with. First `prefer` (with its thinking level) when it is signed in here, or
+     * else the owner's default, even when it is not signed in now: the session then shows that, and
      * its first message fails in sight, where another model would spend on what nobody chose for it. Without an owner's
      * default, ordinary sessions consult trusted project defaults in their final cwd, then the last picked model (at
      * its level in Pi's `modelThinkingLevels`, when it has one), then Pi's global default. A no-cwd caller (imports and
-     * PiP itself) keeps the legacy default selection. Never the first model there is: with none chosen, the session
-     * starts without a model, and someone picks one.
+     * PiP itself) keeps the legacy default selection. With no owner's default and none of those, the only model
+     * signed in is used. Never the first of several: the session then starts without a model, and someone picks one.
      */
     defaultModel(
         prefer?: {
@@ -2073,7 +2077,8 @@ export class SessionCommands {
                       cwd === undefined ? settings.getDefaultModel() : global?.defaultModel,
                   )
                 : undefined;
-        const model = preferred ?? owners ?? project?.model ?? lastPicked ?? pis;
+        const only = chosen === undefined && available.length === 1 ? available[0] : undefined;
+        const model = preferred ?? owners ?? project?.model ?? lastPicked ?? pis ?? only;
 
         if (model === undefined) {
             return {};

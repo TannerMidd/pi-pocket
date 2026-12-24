@@ -53,6 +53,7 @@ import {
 } from "./docs.ts";
 import { HttpError } from "./errors.ts";
 import { defang, quoted } from "./fence.ts";
+import { agentEnv } from "./agent-env.ts";
 import { BACKGROUND_MARKER, type TaskProcesses, type TaskRef, taskProcesses } from "./processes.ts";
 import { requestFor } from "./requests.ts";
 import { afterStops } from "./resend.ts";
@@ -2439,7 +2440,7 @@ export class BackgroundTasks {
         this.#dir(conversationId, true);
 
         return {
-            ...process.env,
+            ...agentEnv(),
             ...added,
             [BACKGROUND_MARKER]: this.#marker(conversationId, item.id),
             PI_POCKET_BACKGROUND_COMMAND: item.command,

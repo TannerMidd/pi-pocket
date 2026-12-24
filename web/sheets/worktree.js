@@ -13,18 +13,22 @@ import { html, Sheet, shortPath, Spinner, Switch } from "../ui.js";
 
 const readWorktreeSetting = (server, key) => server?.[key] !== false;
 const CLEANUP_DELAY_CHOICES = [
-    [1, "1h"],
-    [2, "2h"],
-    [4, "4h"],
-    [12, "12h"],
-    [24, "24h"],
+    [0, "At once"],
+    [2, "2 hours"],
+    [24, "1 day"],
+    [168, "1 week"],
 ];
 
-const readCleanupDelayHours = (server) => {
-    const hours = server?.worktreeCleanupDelayHours;
+const readCleanupDelayHours = (server) =>
+    typeof server?.worktreeCleanupDelayHours === "number" ? server.worktreeCleanupDelayHours : 2;
 
-    return CLEANUP_DELAY_CHOICES.some(([value]) => value === hours) ? hours : 2;
-};
+/** The choices, with the time that an earlier version set. */
+const cleanupDelayChoices = (hours) =>
+    CLEANUP_DELAY_CHOICES.some(([value]) => value === hours)
+        ? CLEANUP_DELAY_CHOICES
+        : [...CLEANUP_DELAY_CHOICES, [hours, hours === 1 ? "1 hour" : `${hours} hours`]].sort(
+              ([a], [b]) => a - b,
+          );
 
 function OwnerWorktreeSettings({ grouped }) {
     const { server } = store.state;
@@ -118,7 +122,7 @@ function OwnerWorktreeSettings({ grouped }) {
                     <div class="setting-text">
                         <span>Clean up finished workers' worktrees</span>
                         <span>
-                            A worker's worktree goes after its lead accepts or archives it. Branches and chats stay, and uncommitted work is saved in Git first.
+                            After its lead accepts or archives a worker, only the chat stays. The worktree folder is deleted with its ignored files and .env files, and its branch goes too if one of your local branches has all of its commits. Else the branch stays, with uncommitted work on it, until you delete it.
                         </span>
                     </div>
                     <${Switch}
@@ -130,11 +134,11 @@ function OwnerWorktreeSettings({ grouped }) {
                 </div>
                 <div class="setting-row" data-setting="worktree-cleanup-delay">
                     <div class="setting-text">
-                        <span>Release after inactivity</span>
-                        <span>A worktree in use goes when that ends. New work cancels the timer.</span>
+                        <span>Delete them</span>
+                        <span>The time after the worker is accepted or archived. One in use goes when that ends. New work cancels it.</span>
                     </div>
-                    <div class="segmented" role="group" aria-label="Release after inactivity">
-                        ${CLEANUP_DELAY_CHOICES.map(
+                    <div class="segmented" role="group" aria-label="Delete finished workers' worktrees">
+                        ${cleanupDelayChoices(cleanupDelayHours).map(
                             ([value, label]) => html`<button
                                 type="button"
                                 class=${cleanupDelayHours === value ? "on" : ""}
@@ -257,13 +261,11 @@ export function WorktreeSheet() {
         ${
             released &&
             html`<section class="wt-sheet-section" data-section="released-worktree">
-                <p>
-                    Worktree released. Branch <span class="mono">${released.branch}</span> and this conversation stay in history.
-                </p>
+                <p>This worker is finished, and its worktree folder is deleted. The chat stays.</p>
                 ${
-                    released.saved?.length > 0 &&
+                    released.branchWork !== "gone" &&
                     html`<p class="muted small">
-                        Uncommitted work was saved in Git as <span class="mono">${released.saved.join(", ")}</span>.
+                        Its work is on ${released.saved?.length > 0 ? "" : "the branch "}<span class="mono">${released.saved?.length > 0 ? released.saved.join(", ") : released.branch}</span>.
                     </p>`
                 }
                 <p class="muted small">Start a new session or worker to continue.</p>

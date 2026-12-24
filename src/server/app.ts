@@ -103,6 +103,7 @@ import {
     WorkspaceNamesDoc,
     type WorktreeReleaseRecord,
 } from "./docs.ts";
+import { agentEnvChanges } from "./agent-env.ts";
 import { describe, HttpError } from "./errors.ts";
 import { ExtensionCommands } from "./extension-commands.ts";
 import { ExtensionWebs, mayUse } from "./extension-web.ts";
@@ -495,8 +496,12 @@ export interface OpenOptions {
 }
 
 /** Why a session whose worktree went takes no work, and where its work is. */
-const releasedMessage = ({ branch, saved = [] }: WorktreeReleaseRecord) =>
-    `This session's folder is gone: this worker's worktree was released after completion (branch ${branch} stays in the repository${saved.length === 0 ? "" : `, and uncommitted work is saved as ${saved.join(" and ")}`}). Start a new session or worker to continue.`;
+const releasedMessage = ({ branch, saved = [], branchWork }: WorktreeReleaseRecord) =>
+    `This session's folder is gone: this worker's worktree was released after completion${
+        branchWork === "gone"
+            ? ""
+            : ` (its work is on ${saved.length === 0 ? `the branch ${branch}` : saved.join(" and ")})`
+    }. Start a new session or worker to continue.`;
 
 export class PocketApp {
     readonly config: ConfigStore;
@@ -2423,7 +2428,7 @@ export class PocketApp {
         let env = this.#envs.get(cwd);
 
         if (env === undefined) {
-            env = new NodeExecutionEnv({ cwd });
+            env = new NodeExecutionEnv({ cwd, shellEnv: agentEnvChanges() });
             this.#envs.set(cwd, env);
         }
 
@@ -4627,6 +4632,9 @@ export class PocketApp {
                           branch: meta.worktreeReleased.branch,
                           at: meta.worktreeReleased.at,
                           state: meta.worktreeReleased.state,
+                          ...(meta.worktreeReleased.branchWork === undefined
+                              ? {}
+                              : { branchWork: meta.worktreeReleased.branchWork }),
                           ...(meta.worktreeReleased.saved === undefined
                               ? {}
                               : { saved: [...meta.worktreeReleased.saved] }),
