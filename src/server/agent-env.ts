@@ -21,6 +21,19 @@ const INSTALLER = ["NPM_CONFIG_PREFIX", "NPM_CONFIG_CACHE", "NPM_CONFIG_UPDATE_N
 /** Before the name of a variable: what the person had in it before the start script (`packaging/`) set it. */
 const USER = "PI_POCKET_USER_";
 
+/** What shows a version manager of Node.js. */
+const MANAGERS = ["NVM_DIR", "NVM_HOME", "FNM_DIR", "ASDF_DIR", "ASDF_DATA_DIR", "VOLTA_HOME"];
+const MANAGER_FOLDERS = [
+    ".nvm",
+    ".fnm",
+    ".local/share/fnm",
+    "Library/Application Support/fnm",
+    ".asdf",
+    ".volta",
+    ".nodenv",
+    ".local/share/mise",
+];
+
 /** What the person had in the variables that the server sets for itself. */
 const before = new Map<string, string | undefined>();
 
@@ -111,9 +124,12 @@ export function agentEnvChanges(
     if (
         changes[keyOf("NPM_CONFIG_PREFIX")] === undefined &&
         !own.some((folder) => folder !== "" && existsSync(path.join(folder, npm))) &&
-        !namesPrefix(path.join(home, ".npmrc"))
+        !namesPrefix(path.join(home, ".npmrc")) &&
+        !MANAGERS.some((name) => read(name) !== undefined) &&
+        !MANAGER_FOLDERS.some((folder) => existsSync(path.join(home, folder)))
     ) {
-        // The app's npm would install into the app's own Node.js.
+        // The app's npm would install into the app's own Node.js. Not for who has a version manager that the server's
+        // PATH does not name: nvm refuses to work while a prefix is set, and others would install elsewhere.
         changes[keyOf("NPM_CONFIG_PREFIX")] = windows
             ? path.join(read("APPDATA") ?? path.join(home, "AppData", "Roaming"), "npm")
             : path.join(home, ".local");

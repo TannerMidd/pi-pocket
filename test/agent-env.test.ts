@@ -51,6 +51,17 @@ test("an installer setup keeps its npm folders to itself, and gives back the per
     });
 });
 
+test("nvm works in an agent's shell also when the server's PATH does not name it", () => {
+    const nvmHome = join(root, "nvm-home");
+
+    mkdirSync(join(nvmHome, ".nvm"), { recursive: true });
+    // nvm refuses to work while NPM_CONFIG_PREFIX is set.
+    assert.deepEqual(
+        result({ ...installer, PATH: `${bundled}:/nothing` }, { ...mac, home: nvmHome }),
+        { PATH: `/nothing:${bundled}` },
+    );
+});
+
 test("an installer setup on Windows does the same, with names in any case", () => {
     const env = {
         npm_config_prefix: "C:\\Pi\\app",
