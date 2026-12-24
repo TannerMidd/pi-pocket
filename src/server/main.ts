@@ -131,6 +131,7 @@ chmodSync(options.data, 0o700);
 const STOP_LIMIT_MS = 10_000;
 
 let app: PocketApp | undefined;
+let watchdog: ReturnType<typeof startWatchdog> | undefined;
 
 let stopping = false;
 /** A stop asked for while starting, done once the start finishes. */
@@ -148,6 +149,8 @@ const stop = async (code: number) => {
     }
 
     stopping = true;
+    // From here on the launcher sees to it that this process ends.
+    void watchdog?.stop();
     // Closing also removes the socket file (`--socket`): Node unlinks the path it listened on.
     server.close();
     server.closeAllConnections();
@@ -275,7 +278,8 @@ const [{ PocketApp: App }, { createHandler: makeHandler }] = await Promise.all([
     import("./app.ts"),
     import("./http.ts"),
 ]);
-const watchdog = startWatchdog(options.data, launcher);
+
+watchdog = startWatchdog(options.data, launcher);
 const opened = await App.open({
     dataDir: options.data,
     defaultCwd: options.cwd,

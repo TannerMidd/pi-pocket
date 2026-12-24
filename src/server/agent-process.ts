@@ -12,6 +12,7 @@
  * `agentProcesses: false` in config.json, or `PI_POCKET_AGENT_PROCESS=off`, runs all of it in the server, as before 0.37.
  */
 import type { ChildProcess } from "node:child_process";
+import { EventEmitter } from "node:events";
 import { readFileSync } from "node:fs";
 import { totalmem } from "node:os";
 import { dirname } from "node:path";
@@ -61,7 +62,7 @@ export const AGENT_LIMITS = {
     silentMs: 120_000,
     /** How often that is looked at. */
     lookMs: 5000,
-    /** What a killed process holds is let go after this long, also when the system does not end it. */
+    /** Nobody waits longer for a killed process, also when the system does not end it. Its files stay its own. */
     exitMs: 30_000,
     /** What a process at work is counted as, and how few and how many there may be. */
     bytesEach: 150 * 1024 * 1024,
@@ -80,6 +81,10 @@ export function mostAgents(memory = Math.min(totalmem(), process.constrainedMemo
 
 const UNKNOWN =
     "The process of this agent ended while this ran. It is not known if it finished: check first, before you do it again.";
+
+/** What a call says that needs a file which a process holds that the system does not end. */
+const HELD =
+    "The process of another agent was changing this file and was ended, but the system has not ended it yet, so it may still write. This file was not changed now. Try again later, or tell the person.";
 
 /** The process ended before it could say how a call went. */
 class CallLost extends Error {
@@ -109,8 +114,8 @@ type Call = {
     answer: (give: () => void) => void;
     resolve: (done: Done) => void;
     reject: (error: Error) => void;
-    /** Lets go of the file it changes. */
-    release: (() => void) | undefined;
+    /** The file it changes, and what lets go of it. */
+    held: { key: string; release: () => void } | undefined;
 };
 
 let ids = 0;
@@ -194,7 +199,11 @@ class AgentProcess {
             // Closed: with all that it said.
             this.#child.once("close", over);
             this.#child.once("exit", () => setTimeout(over, 1000).unref());
-            this.#giveUp = () => setTimeout(over, AGENT_LIMITS.exitMs).unref();
+            this.#giveUp = () =>
+                setTimeout(() => {
+                    this.#stay();
+                    resolve();
+                }, AGENT_LIMITS.exitMs).unref();
         });
         this.#send({ kind: "begin", shellEnv: agentEnvChanges() });
     }
@@ -270,7 +279,7 @@ class AgentProcess {
                 },
                 resolve,
                 reject,
-                release: undefined,
+                held: undefined,
             };
 
             this.#calls.set(ask.id, call);
@@ -357,7 +366,7 @@ class AgentProcess {
                 const call = this.#calls.get(said.id);
 
                 this.#calls.delete(said.id);
-                call?.release?.();
+                call?.held?.release();
 
                 if (said.handle !== undefined) {
                     if (call?.answered === false) {
@@ -381,8 +390,31 @@ class AgentProcess {
         this.#changes.set(handle, change);
     }
 
+    /** The system does not end it: it may still write what it had begun, so the files it changes stay held. */
+    #stay(): void {
+        const held = [...this.#calls.values()].flatMap((call) => call.held?.key ?? []);
+
+        if (this.#child.exitCode !== null || this.#child.signalCode !== null) {
+            return;
+        }
+
+        this.#all.log(
+            `the system does not end the process ${String(this.pid)} of agent ${this.name}${held.length === 0 ? "" : `, which holds ${held.join(", ")}`}`,
+        );
+        held.forEach((key) => this.#all.stuck(key));
+    }
+
     async #lock(id: number, key: string): Promise<void> {
-        const release = await this.#all.lock(key);
+        let release: () => void;
+
+        try {
+            release = await this.#all.lock(key);
+        } catch (error) {
+            this.#send({ kind: "locked", id, refused: describe(error) });
+
+            return;
+        }
+
         const call = this.#calls.get(id);
 
         if (this.#ended || call === undefined) {
@@ -391,7 +423,7 @@ class AgentProcess {
             return;
         }
 
-        call.release = release;
+        call.held = { key, release };
         this.#send({ kind: "locked", id });
     }
 
@@ -484,7 +516,7 @@ class AgentProcess {
         this.#answerAll();
 
         for (const call of this.#calls.values()) {
-            call.release?.();
+            call.held?.release();
         }
 
         for (const change of this.#changes.values()) {
@@ -516,6 +548,9 @@ export class AgentProcesses {
     #waiting: (() => void)[] = [];
     /** The last change of each file, by its real path. */
     readonly #locks = new Map<string, Promise<void>>();
+    /** The files that a process holds which the system does not end. */
+    readonly #stuck = new Set<string>();
+    readonly #refused = new EventEmitter().setMaxListeners(0);
     #look: NodeJS.Timeout | undefined;
     #looked = 0;
     #closed = false;
@@ -530,7 +565,16 @@ export class AgentProcesses {
         return new AgentEnv(this, id, cwd);
     }
 
-    /** The place in a file's queue: resolves with what lets go of it. */
+    /** Nobody gets this file until the process that holds it is gone: also not who waits now. */
+    stuck(key: string): void {
+        this.#stuck.add(key);
+        this.#refused.emit(key);
+    }
+
+    /**
+     * The place in a file's queue: resolves with what lets go of it. Fails when the one in front has it for good, as it
+     * seems (`stuck`).
+     */
     async lock(key: string): Promise<() => void> {
         const before = this.#locks.get(key);
 
@@ -543,9 +587,31 @@ export class AgentProcesses {
         void tail.then(() => {
             if (this.#locks.get(key) === tail) {
                 this.#locks.delete(key);
+                this.#stuck.delete(key);
             }
         });
-        await before;
+
+        let refuse = () => {};
+
+        try {
+            await new Promise<void>((resolve, reject) => {
+                refuse = () => reject(new Error(HELD));
+
+                if (this.#stuck.has(key)) {
+                    refuse();
+                }
+
+                this.#refused.once(key, refuse);
+                void (before ?? Promise.resolve()).then(resolve);
+            });
+        } catch (error) {
+            // The place goes to who comes next, once it is free.
+            release();
+
+            throw error;
+        } finally {
+            this.#refused.off(key, refuse);
+        }
 
         return release;
     }
@@ -730,9 +796,10 @@ export class AgentProcesses {
                                 .filter((each) => each.parent === pid)
                                 .map((each) => killLeft(each.pid, at)),
                         );
-                        await killProcess(pid, at);
                         this.log(
-                            `ended the process ${pid} of an agent, which an earlier server left`,
+                            (await killProcess(pid, at))
+                                ? `ended the process ${pid} of an agent, which an earlier server left`
+                                : `the system does not end the process ${pid} of an agent, which an earlier server left`,
                         );
                     } catch (error) {
                         this.log(
@@ -787,12 +854,12 @@ async function commandLines(): Promise<{ pid: number; parent: number; command: s
     });
 }
 
-/** End one process that was there at `seenAt`, and wait until it is gone, for a moment. */
-async function killProcess(pid: number, seenAt: number): Promise<void> {
+/** End one process that was there at `seenAt`, and wait until it is gone, for a moment: whether it is. */
+async function killProcess(pid: number, seenAt: number): Promise<boolean> {
     const started = await startedAt(pid);
 
     if (started === undefined || started > seenAt + START_MS) {
-        return;
+        return true;
     }
 
     if (process.platform === "win32") {
@@ -803,11 +870,13 @@ async function killProcess(pid: number, seenAt: number): Promise<void> {
         try {
             process.kill(pid, tries === 0 ? "SIGKILL" : 0);
         } catch {
-            return;
+            return true;
         }
 
         await new Promise((resolve) => setTimeout(resolve, 50));
     }
+
+    return false;
 }
 
 /** On the environment of an agent with a process: runs one of its file tools there, whole. */

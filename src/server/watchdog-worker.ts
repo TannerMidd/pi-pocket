@@ -64,6 +64,24 @@ async function look(): Promise<Frame[]> {
     }
 }
 
+/** The same, a few times: an extension that calls the server in a loop without an end is often in the server's code. */
+async function lookClosely(): Promise<Frame[]> {
+    let frames = await look();
+
+    for (let more = 0; more < 5 && frames.length > 0; more++) {
+        if (blame(frames, folders) !== undefined) {
+            break;
+        }
+
+        await new Promise((resolve) => setTimeout(resolve, limits.beatMs));
+        const again = await look();
+
+        frames = again.length === 0 ? frames : again;
+    }
+
+    return frames;
+}
+
 /** Where the frames are, in a few words. */
 function placeOf(frames: readonly Frame[]): string {
     const blamed = blame(frames, folders);
@@ -122,7 +140,7 @@ async function tick(): Promise<void> {
         return;
     }
 
-    const frames = await look();
+    const frames = await lookClosely();
     const blamed = blame(frames, folders);
     const stalls = readStalls(dataDir);
 
@@ -145,10 +163,21 @@ async function tick(): Promise<void> {
     try {
         writeStalls(dataDir, [
             ...stalls,
-            { at: new Date().toISOString(), ...blamed, stack: frames.slice(0, 30).map(lineOf) },
+            {
+                at: new Date().toISOString(),
+                ...blamed,
+                ...(ready ? {} : { starting: true as const }),
+                stack: frames.slice(0, 30).map(lineOf),
+            },
         ]);
     } catch (error) {
-        log(`stalls.json could not be written: ${String(error)}`);
+        // Nothing would count the restarts: it could start again and again.
+        gaveUp = true;
+        log(
+            `${waited}. It is not started again, as stalls.json cannot be written: ${String(error)}\n${frames.map(lineOf).join("\n")}`,
+        );
+
+        return;
     }
 
     log(`${waited}: starting it again.\n${frames.map(lineOf).join("\n")}`);

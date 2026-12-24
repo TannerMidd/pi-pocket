@@ -4,9 +4,8 @@
  * server.
  */
 import childProcess, { type ChildProcess } from "node:child_process";
-import { randomUUID } from "node:crypto";
-import { constants, writeSync } from "node:fs";
-import { copyFile, lstat, mkdir, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
+import { writeSync } from "node:fs";
+import { mkdir, stat } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { basename, dirname, join, resolve } from "node:path";
 import { BACKGROUND_CONTEXT, type Context, withCancel } from "@earendil-works/chord/context";
@@ -14,6 +13,7 @@ import {
     ExecutionError,
     type ExecutionEnv,
     FileError,
+    type FileErrorCode,
     type Result,
     type ShellExecOptions,
     type ShellOutputSkip,
@@ -27,6 +27,7 @@ import {
     type Sent,
     type SentError,
 } from "./agent-frames.ts";
+import { replaceFile } from "./replace-file.ts";
 
 /** Live output goes out together, at most this often. */
 const OUTPUT_MS = 25;
@@ -85,7 +86,10 @@ const tools = { edit: createEditTool(), write: createWriteTool() };
 
 let shellEnv: NodeJS.ProcessEnv = {};
 const envs = new Map<string, ExecutionEnv>();
-const calls = new Map<number, { cancel: (reason?: unknown) => void; locked?: () => void }>();
+const calls = new Map<
+    number,
+    { cancel: (reason?: unknown) => void; locked?: (refused?: string) => void }
+>();
 const handles = new Map<number, object>();
 
 function end(): never {
@@ -110,40 +114,14 @@ function end(): never {
     process.exit();
 }
 
-/** Replace a file in one step, so that a process that ends in the middle never leaves half of one. */
-async function replaceFile(path: string, content: string | Uint8Array): Promise<void> {
-    const target = await realpath(path).catch(() => path);
-    const there = await lstat(target).catch(() => undefined);
-    const aside = join(dirname(target), `.${basename(target).slice(0, 100)}.${randomUUID()}.tmp`);
-
-    // A file with a second name, or what is no file, keeps its place on disk.
-    if (there !== undefined && (!there.isFile() || there.nlink > 1)) {
-        return writeFile(target, content);
-    }
-
-    say({ kind: "aside", path: aside, on: true });
-
-    try {
-        if (there !== undefined) {
-            // A copy has the mode, and what else the system keeps with the file.
-            await copyFile(target, aside, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE);
-            const copy = await stat(aside);
-
-            if (copy.uid !== there.uid || copy.gid !== there.gid) {
-                throw new Error("another owner");
-            }
-        }
-
-        await writeFile(aside, content, there === undefined ? { flag: "wx" } : {});
-        await rename(aside, target);
-    } catch {
-        await rm(aside, { force: true }).catch(() => {});
-        // Its folder takes no new file, or the system does not replace one that is open: in place, as before.
-        await writeFile(target, content);
-    } finally {
-        say({ kind: "aside", path: aside, on: false });
-    }
-}
+const FILE_CODES: Record<string, FileErrorCode> = {
+    EACCES: "permission_denied",
+    EINVAL: "invalid",
+    EISDIR: "is_directory",
+    ENOENT: "not_found",
+    ENOTDIR: "not_directory",
+    EPERM: "permission_denied",
+};
 
 function envIn(cwd: string): ExecutionEnv {
     let env = envs.get(cwd);
@@ -161,12 +139,19 @@ function envIn(cwd: string): ExecutionEnv {
 
             try {
                 await mkdir(dirname(target), { recursive: true });
-                await replaceFile(target, content);
+                await replaceFile(target, content, (beside, on) =>
+                    say({ kind: "aside", path: beside, on }),
+                );
 
                 return { ok: true, value: undefined };
-            } catch {
-                // The same once more, for the error as the environment words it.
-                return plain(path, content, context);
+            } catch (error) {
+                const { code = "", message } = error as NodeJS.ErrnoException;
+
+                // Never once more in place: a full disk would cut the file off.
+                return {
+                    ok: false,
+                    error: new FileError(FILE_CODES[code] ?? "unknown", message, target),
+                };
             }
         };
 
@@ -181,11 +166,16 @@ async function placeOf(env: ExecutionEnv, path: string, context: Context): Promi
     const found = await env.canonicalPath(path, context);
     const parent = dirname(path);
 
-    return found.ok
-        ? found.value
-        : parent === path
-          ? path
-          : join(await placeOf(env, parent, context), basename(path));
+    if (!found.ok) {
+        return parent === path ? path : join(await placeOf(env, parent, context), basename(path));
+    }
+
+    const file = await stat(found.value, { bigint: true }).catch(() => undefined);
+
+    // One file with more names than one has one place.
+    return file?.isFile() === true && file.nlink > 1n
+        ? `file ${file.dev}:${file.ino}`
+        : found.value;
 }
 
 /** `env`, whose first look at, read, or write of a file waits for the file's place in the server's queue. */
@@ -206,7 +196,8 @@ function lockingEnv(id: number, env: ExecutionEnv): ExecutionEnv {
                 }
 
                 context.abortSignal?.addEventListener("abort", stop, { once: true });
-                calls.get(id)!.locked = locked;
+                calls.get(id)!.locked = (refused) =>
+                    refused === undefined ? locked() : stopped(new Error(refused));
                 say({ kind: "lock", id, key });
             });
         })();
@@ -446,7 +437,7 @@ process.stdin.on(
                 break;
 
             case "locked":
-                calls.get(ask.id)?.locked?.();
+                calls.get(ask.id)?.locked?.(ask.refused);
                 break;
 
             default: {

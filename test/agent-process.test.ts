@@ -15,7 +15,7 @@ import {
     work,
 } from "./helpers.ts";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { ChildProcess, spawn } from "node:child_process";
 import {
     chmodSync,
     existsSync,
@@ -330,6 +330,82 @@ test("a new file has one place in the queue through a link to a folder above it"
     release();
     await written;
     assert.equal(readFileSync(join(real, "x", "y", "new.txt"), "utf8"), "text");
+});
+
+test("two names of one file have one place in the queue", async () => {
+    const [one, two] = [join(folder, "name-1.txt"), join(folder, "name-2.txt")];
+
+    writeFileSync(one, "a b\n");
+    linkSync(one, two);
+    await Promise.all([
+        toolRunner(processes.env("a", folder))!("edit", edit(one, "a", "1"), context),
+        toolRunner(processes.env("b", folder))!("edit", edit(two, "b", "2"), context),
+    ]);
+    assert.equal(readFileSync(one, "utf8"), "1 2\n");
+
+    const { dev, ino } = statSync(one, { bigint: true });
+    const release = await processes.lock(`file ${dev}:${ino}`);
+    let done = false;
+    const written = toolRunner(processes.env("b", folder))!(
+        "write",
+        { path: two, content: "new" },
+        context,
+    ).then(() => (done = true));
+
+    await delay(500);
+    assert.equal(done, false);
+    release();
+    await written;
+});
+
+test("a file stays held while the system does not end its process, and others read why", async (t) => {
+    if (windows) {
+        t.skip("signals");
+
+        return;
+    }
+
+    const file = join(folder, "held.txt");
+    const text = Array.from({ length: 60_000 }, (_, each) => `line ${each} of a big file`);
+    const changed = text.map((line, each) => (each % 7 === 0 ? `${line}, new` : line)).join("\n");
+    const run = (id: string, args: object) =>
+        toolRunner(processes.env(id, folder))!("edit", args, context);
+
+    writeFileSync(file, text.join("\n"));
+    await processes.env("stays", folder).exec("true", undefined, context);
+    const before = new Set(processes.pids);
+    const { kill } = ChildProcess.prototype;
+
+    AGENT_LIMITS.exitMs = 400;
+    const held = assert.rejects(run("fresh", edit(file, text.join("\n"), changed)), /not known/);
+
+    await until(() => processes.pids.some((pid) => !before.has(pid)), "its process");
+    const pid = processes.pids.find((each) => !before.has(each))!;
+
+    await delay(900);
+
+    try {
+        // As one in a call to a disk that does not answer: it hangs, and the signal does nothing.
+        process.kill(pid, "SIGSTOP");
+        ChildProcess.prototype.kill = () => true;
+        const waits = assert.rejects(run("stays", edit(file, "line 1 ", "x")), /may still write/);
+
+        await delay(300);
+        await processes.end("fresh");
+        await held;
+        await waits;
+        assert.equal(alive(pid), true);
+        await assert.rejects(run("stays", edit(file, "line 1 ", "x")), /may still write/);
+        assert.match(lines.join("\n"), /does not end the process \d+ of agent fresh, which holds/);
+    } finally {
+        ChildProcess.prototype.kill = kill;
+        process.kill(pid, "SIGKILL");
+    }
+
+    await until(() => !alive(pid), "it to end");
+    await delay(1200);
+    await run("stays", edit(file, "line 1 of", "x of"));
+    assert.match(readFileSync(file, "utf8"), /^x of a big file$/m);
 });
 
 test("what an earlier server left is gone before work goes on", async (t) => {

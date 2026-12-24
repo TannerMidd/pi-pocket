@@ -180,7 +180,6 @@ import {
     ExtensionLoader,
     linkTypes,
     prepareDropInFolder,
-    PROTECTS,
     watchTree,
 } from "./reload.ts";
 import {
@@ -2475,15 +2474,7 @@ export class PocketApp {
         try {
             const { line, off } = settleStalls(this.dataDir, {
                 isOn: (file) => this.loader.enabled(file),
-                turnOff: (file) => {
-                    if (PROTECTS.has(file) || !this.loader.enabled(file)) {
-                        return false;
-                    }
-
-                    this.config.setExtensionEnabled(file, false);
-
-                    return true;
-                },
+                turnOff: (file) => this.config.setExtensionEnabled(file, false),
             });
 
             this.#stallLine = line;

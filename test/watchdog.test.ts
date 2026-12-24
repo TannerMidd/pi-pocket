@@ -12,11 +12,12 @@ import {
     mayRestart,
     readStalls,
     settleStalls,
+    stalledAtStart,
     type Stall,
     WATCHDOG_LIMITS,
     writeStalls,
 } from "../src/server/watchdog.ts";
-import { cleanUp, fakeTab, openApp, owner, root, scriptedModel } from "./helpers.ts";
+import { cleanUp, fakeTab, openApp, owner, root, scriptedModel, until } from "./helpers.ts";
 
 after(cleanUp);
 
@@ -115,10 +116,100 @@ test("a long step of the server's own start goes on; one of an extension does no
     assert.equal(own.code, 0, own.text);
     assert.match(own.text, /went on/);
 
+    const since = Date.now();
+
+    assert.equal(stalledAtStart(data, since), undefined);
     const theirs = await watched(data, "hooks.beforeTool(1e9);", { ready: false });
 
     assert.notEqual(theirs.code, 0, theirs.text);
     assert.equal(readStalls(data)[0]!.extension, "loop.ts");
+    assert.equal(stalledAtStart(data, since), "loop.ts");
+    assert.equal(stalledAtStart(data, Date.now() + 1), undefined, "of an earlier start");
+
+    // Once is enough there: it would hang again.
+    const off: string[] = [];
+    const { line } = settleStalls(data, { isOn: () => true, turnOff: (file) => off.push(file) });
+
+    assert.deepEqual(off, ["loop.ts"]);
+    assert.match(line!, /as it started, so it is off now/);
+});
+
+test("without stalls.json nothing counts the restarts, so there is none", async () => {
+    const data = dataWith({ "loop.ts": LOOP });
+
+    mkdirSync(join(data, "stalls.json.tmp"));
+    const ran = await watched(data, "hooks.beforeTool(3500);");
+
+    assert.equal(ran.code, 0, ran.text);
+    assert.match(ran.text, /not started again, as stalls\.json cannot be written/);
+    assert.match(ran.text, /went on/);
+});
+
+test("slow code of the server that an extension called is not the extension's", async () => {
+    const data = dataWith({
+        "loop.ts": LOOP.replace("(ms) {", "(ms) { if (ms.call) return ms();"),
+    });
+    const ran = await watched(data, "hooks.beforeTool(() => { for (;;); });");
+
+    assert.notEqual(ran.code, 0, ran.text);
+    assert.equal(readStalls(data).length, 1);
+    assert.equal(readStalls(data)[0]!.extension, undefined);
+});
+
+test("the launcher starts the server again without an extension that hung as it started", async (t) => {
+    const data = dataWith({});
+    const port = 20_000 + (process.pid % 20_000);
+    const launch = () =>
+        spawn(
+            process.execPath,
+            [
+                fileURLToPath(new URL("../bin/pi-pocket.js", import.meta.url)),
+                ...["--access", "local", "--port", String(port), "--data", data, "--cwd", root],
+            ],
+            {
+                stdio: ["ignore", "pipe", "pipe"],
+                env: { ...process.env, PI_CODING_AGENT_DIR: join(data, "agent") },
+            },
+        );
+
+    const outputOf = (proc: ChildProcess) => {
+        let text = "";
+
+        proc.stdout!.on("data", (chunk) => (text += chunk));
+        proc.stderr!.on("data", (chunk) => (text += chunk));
+
+        return () => text;
+    };
+
+    const app = await openApp(scriptedModel(), data);
+
+    // What the watchdog does after a minute, at once.
+    writeFileSync(
+        join(data, "extensions", "stuck.ts"),
+        `import { writeFileSync } from "node:fs";
+export default () => {
+    writeFileSync(${JSON.stringify(join(data, "stalls.json"))}, JSON.stringify([
+        { at: new Date().toISOString(), extension: "stuck.ts", starting: true, stack: [] },
+    ]));
+    process.kill(process.pid, "SIGKILL");
+};
+`,
+    );
+    app.config.setExtensionEnabled("stuck.ts", true);
+    await app.close();
+
+    const proc = launch();
+    const output = outputOf(proc);
+
+    t.after(() => proc.kill("SIGKILL"));
+    await until(() => /● running/.test(output()) || proc.exitCode !== null, "the start", 60_000);
+    assert.match(output(), /stuck\.ts hung as Pi Pocket started: starting without it/);
+    assert.match(output(), /● running/);
+    const closed = once(proc, "close");
+
+    proc.kill("SIGTERM");
+    await closed;
+    assert.equal(readStalls(data)[0]!.off, true);
 });
 
 test("a call to the system that does not return ends the process too", async () => {
@@ -145,7 +236,7 @@ test("the extension is the innermost one, also in the folder beside its file", (
 
     assert.deepEqual(
         blame(
-            [core, frame("", "a/deep/x.ts"), frame("tool", "a.ts"), frame("hook", "b.ts")],
+            [frame("", "a/deep/x.ts"), frame("tool", "a.ts"), core, frame("hook", "b.ts")],
             [folder],
         ),
         { extension: "a.ts", hook: "tool" },
@@ -158,7 +249,12 @@ test("the extension is the innermost one, also in the folder beside its file", (
             hook: "go",
         },
     );
-    assert.equal(blame([core], [folder]), undefined);
+    // The server's own code, or a database, that an extension called is not the extension's fault.
+    assert.equal(blame([core, frame("tool", "a.ts")], [folder]), undefined);
+    assert.deepEqual(
+        blame([{ name: "wait", url: "node:internal/x", line: 1 }, frame("tool", "a.ts")], [folder]),
+        { extension: "a.ts", hook: "tool" },
+    );
     assert.equal(blame([], [folder]), undefined);
 });
 
@@ -194,6 +290,14 @@ test("the second stop turns the extension off, once; turned on again, it starts 
     writeStalls(data, [...readStalls(data), stall("a.ts")]);
     assert.match(settle().line!, /for a minute/);
     assert.equal(on.has("a.ts"), true);
+
+    // One of the day before no longer counts.
+    writeStalls(data, [
+        { ...stall("b.ts"), at: new Date(Date.now() - 25 * 3_600_000).toISOString() },
+        stall("b.ts"),
+    ]);
+    assert.match(settle().line!, /for a minute/);
+    assert.equal(on.has("b.ts"), true);
 });
 
 test("after three restarts in an hour, one more does not help", () => {

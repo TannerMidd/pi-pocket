@@ -41,6 +41,14 @@ export const MOST_RESTARTS = 3;
 const MOST_STALLS = 2;
 const KEPT_STALLS = 20;
 const HOUR_MS = 3_600_000;
+/** An older stop no longer counts against its extension. */
+const DAY_MS = 24 * HOUR_MS;
+
+/**
+ * Modules that stay on whatever they do, as only a person turns them off: the system prompt, and those that hold work
+ * back (Lancet Guard, plan mode, sandboxes).
+ */
+const PROTECTS: ReadonlySet<string> = new Set(["prompt.ts", "guard.ts", "plan.ts", "gondolin.ts"]);
 
 /** Where the running code is: a function and its place, innermost first. */
 export type Frame = { name: string; url: string; line: number };
@@ -53,6 +61,8 @@ export type Stall = {
     extension?: string;
     hook?: string;
     stack: string[];
+    /** Before the server was ready: the extension cannot get another try. */
+    starting?: true;
     /** It counted: the extension was turned off for it, or the owner was told. */
     told?: true;
     off?: true;
@@ -76,7 +86,10 @@ export type WatchdogData = {
     limits: WatchdogLimits;
 };
 
-/** The extension whose code runs, by the innermost frame in a module of its own, and the function it was entered by. */
+/**
+ * The extension whose code runs, and the function it was entered by. Nobody, when the innermost code is the server's or a
+ * package's of it (a slow database, say), whoever called that.
+ */
 export function blame(frames: readonly Frame[], folders: readonly string[]): Blamed | undefined {
     const moduleOf = ({ url }: Frame): string | undefined => {
         if (!url.startsWith("file:")) {
@@ -99,6 +112,15 @@ export function blame(frames: readonly Frame[], folders: readonly string[]): Bla
 
         return undefined;
     };
+
+    const innermost = frames.find((frame) => frame.url.startsWith("file:"));
+
+    if (
+        innermost === undefined ||
+        !folders.some((folder) => fileURLToPath(innermost.url).startsWith(`${folder}${sep}`))
+    ) {
+        return undefined;
+    }
 
     const extension = frames.map(moduleOf).find((file) => file !== undefined);
     const hook = frames
@@ -137,13 +159,27 @@ export function writeStalls(dataDir: string, stalls: readonly Stall[]): void {
 export const mayRestart = (stalls: readonly Stall[], now = Date.now()): boolean =>
     stalls.filter((each) => now - Date.parse(each.at) < HOUR_MS).length < MOST_RESTARTS;
 
+/** The extension that stopped a server which began at `since` before it was ready, and is off at the next start. */
+export function stalledAtStart(dataDir: string, since: number): string | undefined {
+    const last = readStalls(dataDir).at(-1);
+
+    return last?.starting === true &&
+        last.extension !== undefined &&
+        !PROTECTS.has(last.extension) &&
+        Date.parse(last.at) >= since
+        ? last.extension
+        : undefined;
+}
+
 /**
- * At a start: turn off each extension that stopped the server twice since it was last turned off. Gives the line for the
+ * At a start: turn off each extension that stopped the server twice in a day since it was last turned off, or once while
+ * it started. Gives the line for the
  * owner, when the server stopped since they were last told, and why each extension that is still off is so.
  */
 export function settleStalls(
     dataDir: string,
-    extensions: { isOn: (file: string) => boolean; turnOff: (file: string) => boolean },
+    extensions: { isOn: (file: string) => boolean; turnOff: (file: string) => void },
+    now = Date.now(),
 ): { line?: string; off: Map<string, string> } {
     const stalls = readStalls(dataDir);
     const news = stalls.findLast((each) => each.told !== true);
@@ -153,13 +189,21 @@ export function settleStalls(
     if (news !== undefined) {
         const { extension, hook } = news;
         const mine = stalls.filter(
-            (each) => extension !== undefined && each.extension === extension && each.off !== true,
+            (each) =>
+                extension !== undefined &&
+                each.extension === extension &&
+                each.off !== true &&
+                now - Date.parse(each.at) < DAY_MS,
         );
         const place = extension === undefined ? "" : `${extension}${hook ? ` (${hook})` : ""}`;
         const turnedOff =
-            extension !== undefined && mine.length >= MOST_STALLS && extensions.turnOff(extension);
+            extension !== undefined &&
+            (news.starting === true || mine.length >= MOST_STALLS) &&
+            !PROTECTS.has(extension) &&
+            extensions.isOn(extension);
 
         if (turnedOff) {
+            extensions.turnOff(extension);
             mine.forEach((each) => (each.off = true));
         }
 
@@ -167,15 +211,18 @@ export function settleStalls(
             extension === undefined
                 ? "Pi Pocket did not answer for a minute and started again. The log and stalls.json say where it was."
                 : turnedOff
-                  ? `The extension ${place} stopped Pi Pocket twice, so it is off now.`
+                  ? `The extension ${place} stopped Pi Pocket ${news.starting ? "as it started" : "twice"}, so it is off now.`
                   : `The extension ${place} stopped Pi Pocket for a minute, so Pi Pocket started again.`;
         stalls.forEach((each) => (each.told = true));
         writeStalls(dataDir, stalls);
     }
 
-    for (const { extension, hook, off: was } of stalls) {
+    for (const { extension, hook, off: was, starting } of stalls) {
         if (was === true && extension !== undefined && !extensions.isOn(extension)) {
-            off.set(extension, `It stopped Pi Pocket twice${hook ? ` (${hook})` : ""}.`);
+            off.set(
+                extension,
+                `It stopped Pi Pocket ${starting ? "as it started" : "twice"}${hook ? ` (${hook})` : ""}.`,
+            );
         }
     }
 
@@ -201,12 +248,15 @@ export function startWatchdog(
         Atomics.store(seen, STATE, inspectorUrl() === undefined ? state : DEBUGGED);
     };
 
-    const dropIn = join(dataDir, "extensions");
+    // Now, as a debugger can wait for this thread from the start.
+    beat();
+
+    // A module's address has its real path.
+    const dropIn = join(realpathSync(dataDir), "extensions");
     const worker = new Worker(new URL("./watchdog-worker.ts", import.meta.url), {
         workerData: {
             shared,
             dataDir,
-            // A module's address has its real path.
             folders: [
                 join(APP_ROOT, "src", "server", "extensions"),
                 dropIn,

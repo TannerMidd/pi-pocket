@@ -25,8 +25,8 @@ export type Ask =
       }
     | { kind: "tool"; id: number; cwd: string; tool: FileTool; args: unknown }
     | { kind: "stop"; id: number }
-    /** The place in the queue of the file that a tool asked for is its own now. */
-    | { kind: "locked"; id: number }
+    /** The place in the queue of the file that a tool asked for is its own now, or why it does not get it. */
+    | { kind: "locked"; id: number; refused?: string }
     /** Nobody took what a call opened. */
     | { kind: "drop"; handle: number }
     | { kind: "ping" };
