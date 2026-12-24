@@ -908,7 +908,7 @@ export function framedThingPage(html: string): string {
 
 /** A public link's page: the widget's own, with the kit when it asks for it, and no bridge. */
 export function sharedThingPage(html: string): string {
-    return withHead(html, kitFor(html), "");
+    return withHead(html, kitFor(html, true), "");
 }
 
 function withHead(html: string, kit: Kit | undefined, bridge: string): string {

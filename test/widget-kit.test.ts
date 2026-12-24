@@ -6,8 +6,9 @@ import { after, test } from "node:test";
 import { Browsers } from "../src/server/browser.ts";
 import { findBrowser } from "../src/server/browser/discovery.ts";
 import { createHandler } from "../src/server/http.ts";
+import { kitFor } from "../src/server/http/thing-kit.ts";
 import { framedThingPage, sharedThingPage } from "../src/server/http/thing-frame.ts";
-import { cleanUp, newSession, openApp, root, say, scriptedModel } from "./helpers.ts";
+import { cleanUp, newSession, openApp, owner, root, say, scriptedModel, until } from "./helpers.ts";
 
 const real = { skip: findBrowser() === undefined ? "no Chromium-based browser" : false };
 const META = '<meta name="pocket-kit" content="1">';
@@ -38,6 +39,48 @@ test("only a page that asks in its head gets the kit, and a public link gets no 
     assert.ok(!shared.includes("pocket-html-widget"));
     // Small enough to be in each page.
     assert.ok(framed.length - framedThingPage("<!doctype html>").length < 26_000);
+});
+
+const PARTS = [
+    "pi-tabs",
+    "pi-chart",
+    "pi-ring",
+    "pi-number",
+    "pi-line",
+    "pi-meter",
+    "pi-heat",
+    "pi-fader",
+    "kit.cheer",
+];
+
+test("a page gets only the parts that it names, and all of them stay small", () => {
+    const sizeOf = (names: string[]) => {
+        const { style, script } = kitFor(`${META}<p>${names.join(" ")}</p>`)!;
+
+        // It is put on one line: a comment after code would take the rest of the kit away.
+        assert.ok(!/\/\/|\/\*/.test(script), "no comment is left");
+        assert.doesNotThrow(
+            () => new Function(script.slice("<script>".length, -"</script>".length)),
+        );
+
+        for (const name of PARTS.filter((each) => each.startsWith("pi-"))) {
+            assert.equal(script.includes(`define("${name}"`), names.includes(name), name);
+        }
+
+        return style.length + script.length;
+    };
+
+    const plain = sizeOf([]);
+
+    assert.ok(plain < 15 * 1024, `the kit alone is ${plain}`);
+
+    for (const name of PARTS) {
+        assert.ok(sizeOf([name]) > plain, name);
+    }
+
+    const all = sizeOf(PARTS);
+
+    assert.ok(all < 40 * 1024, `all parts are ${all}`);
 });
 
 const page = (words: string) => `<!doctype html>${META}<title>Kit</title>
@@ -197,3 +240,103 @@ test(
         }
     },
 );
+
+const moving = `<!doctype html>${META}<main><pi-ring id="ring"><pi-number id="count" class="big">0</pi-number></pi-ring>
+<pi-meter id="level"></pi-meter><pi-fader id="fader" label="Bass" rest="0.75" value="0.2"></pi-fader><pi-dial id="pan"></pi-dial>
+<pi-line id="line"></pi-line><pi-heat id="days"></pi-heat></main>
+<script>
+    let frames = 0;
+    const heard = [];
+    const $ = (id) => document.getElementById(id);
+    kit.frame(() => { frames++; });
+    $("fader").oninput = $("fader").onchange = ({ type }) => heard.push(type);
+    $("ring").value = 0.5; $("count").value = 1733; $("line").push(4); $("days").data = { [new Date().toLocaleDateString("en-CA")]: 2 };
+    setInterval(() => { $("level").value = 0.8; }, 50);
+    pi.state.watch(({ fader }) => { if (fader !== undefined) $("fader").value = fader; });
+    setInterval(() => pi.presence.set({ frames, heard, fader: $("fader").value, at: $("fader").style.getPropertyValue("--at"),
+        ring: $("ring").querySelector(".done").style.strokeDashoffset, words: $("count").ariaLabel,
+        level: $("level").style.getPropertyValue("--level"), days: $("days").children.length,
+        box: $("fader").getBoundingClientRect().toJSON() }), 100);
+</script>`;
+
+test("the visual parts move, rest while nobody sees them, and take a hand", real, async () => {
+    const app = await openApp(scriptedModel());
+    const server = createServer(
+        createHandler({ app, listen: { host: "127.0.0.1", port: 0 }, restart: () => {} }),
+    );
+    const browsers = new Browsers({
+        dataDir: mkdtempSync(join(root, "widget-parts-")),
+        load: async () => undefined,
+        save: () => {},
+    });
+
+    try {
+        const session = await newSession(app);
+
+        await say(app, session, "hello");
+        await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+
+        const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+        const tab = await browsers.open(1);
+        const { thing } = (await app.things.create(owner(app), {
+            name: "Moving",
+            html: moving,
+        })) as { thing: { id: string } };
+        const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+        const value = async () =>
+            (await app.things.people(owner(app), thing.id))[0]?.value as Record<string, any>;
+
+        await tab.navigate(`${base}/login?token=${encodeURIComponent(app.config.ownerToken)}`);
+        await tab.navigate(`${base}/s/${session}`);
+        await tab.evaluate(`return await (async () => {
+            const { mountWidget } = await import("/widget-frame.js");
+            const { watchWidget } = await import("/widget-live.js");
+            const holder = document.body.appendChild(document.createElement("div"));
+            holder.className = "widget-stage";
+            holder.style = "position:fixed;inset:0 auto auto 0;width:340px;height:700px;z-index:9999;background:#111";
+            const widget = window.moving = mountWidget(holder, { id: "${thing.id}", failed() {}, review() {} });
+            watchWidget("${thing.id}", (live) => widget.update(live));
+            widget.show({ place: "right", width: 340, height: 700, visible: true });
+            widget.open(1);
+        })()`);
+        await until(async () => (await value())?.ring === "500", "the ring is half full");
+
+        const first = await value();
+
+        assert.equal(first.words, "1,733");
+        assert.ok(first.days > 1);
+        assert.ok(Number(first.level) > 0.7);
+
+        // A value from the shared data: the fader goes there by itself, and says nothing.
+        await app.things.changeState(owner(app), thing.id, { ops: [["s", ["fader"], 0.5]] });
+        await until(async () => (await value()).at === "0.5000", "the fader is there");
+        assert.deepEqual((await value()).heard, []);
+
+        const { box } = await value();
+
+        await tab.click({ x: box.x + box.width / 2, y: box.y + box.height / 2 });
+        await tab.press("ArrowUp");
+        await until(async () => (await value()).heard.includes("input"), "a key moves it");
+        assert.ok(Math.abs((await value()).fader - 0.55) < 0.001);
+
+        const show = (visible: boolean) =>
+            tab.evaluate(
+                `window.moving.show({ place: "right", width: 340, height: 700, visible: ${visible} })`,
+            );
+
+        await show(false);
+        await pause(400);
+
+        const { frames } = await value();
+
+        await pause(500);
+        assert.equal((await value()).frames, frames, "nothing is drawn while nobody sees it");
+        await show(true);
+        await until(async () => (await value()).frames > frames, "it goes on");
+    } finally {
+        await browsers.closeAll({ final: true });
+        server.closeAllConnections();
+        server.close();
+        await app.close();
+    }
+});

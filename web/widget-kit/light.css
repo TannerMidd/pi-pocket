@@ -1,0 +1,24 @@
+/* The light colours of a public link, where no app gives them. */
+@layer pocket {
+    @media (prefers-color-scheme: light) {
+        :root {
+            color-scheme: light;
+            --bg: #fbfbfc;
+            --body: #343a46;
+            --text: #14161b;
+            --field: #fff;
+            --muted: color-mix(in oklab, var(--body) 80%, var(--bg));
+            --accent: #b93f26;
+            --accent-fill: #c9462b;
+            --accent-ink: #fff;
+            --focus: #3a6ea8;
+            --ok: #2c7a4b;
+            --warn: #8a6414;
+            --err: #b32440;
+            --blue: #3a6ea8;
+            --green: #2c7a4b;
+            --violet: #7a4fb5;
+            --yellow: #8a6414;
+        }
+    }
+}

@@ -1,0 +1,20 @@
+@layer pocket {
+    pi-number {
+        display: inline-flex;
+        font-variant-numeric: tabular-nums;
+        white-space: pre;
+    }
+
+    pi-number .digit {
+        height: 1.16em;
+        margin-block: -0.08em;
+        overflow: hidden;
+        line-height: 1.16;
+        mask: linear-gradient(transparent, #000 14% 86%, transparent);
+    }
+
+    pi-number .digit > span {
+        display: block;
+        transition: transform 520ms var(--ease);
+    }
+}
