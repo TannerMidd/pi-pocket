@@ -1,8 +1,10 @@
 import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import { useBack } from "./back.js";
-import { api, navigate, openSheet, panelsBeside, store } from "./store.js";
+import { personStorage } from "./person-storage.js";
+import { navigate, openSheet, panelsBeside, store } from "./store.js";
 import { html, Icon, Loader } from "./ui.js";
-import { attachWidget } from "./widget-bridge.js";
+import { alertWidget, allowAlerts, ringAt } from "./widget-alert.js";
+import { mountWidget } from "./widget-frame.js";
 import { watchWidget } from "./widget-live.js";
 import { closeWidget, openWidget } from "./widget-target.js";
 
@@ -54,73 +56,78 @@ function ConfirmSend({ message, session, online }) {
     </section>`;
 }
 
-function Frame({ live, version, session }) {
-    const { id, name } = live.detail.thing;
-    const [url, setUrl] = useState(null);
-    const [loading, setLoading] = useState(true);
+/** The widget's page, and what the app says about it. The page stays in place while everything around it draws again. */
+function Stage({ live, version, session, say }) {
+    const { id } = live.detail.thing;
+    const name = useRef("");
+    const [shows, setShows] = useState(false);
     const [error, setError] = useState("");
     const [notice, setNotice] = useState("");
     const [message, setMessage] = useState(null);
-    const frame = useRef(null);
-    const bridge = useRef(null);
+    const [asks, setAsks] = useState(false);
+    const holder = useRef(null);
+    const widget = useRef(null);
+
+    name.current = live.detail.thing.name;
 
     useLayoutEffect(() => {
-        const request = new AbortController();
-        const { signal } = request;
+        const key = `widget.${id}`;
 
-        api(`things/${id}/frame`, { version }, { signal })
-            .then((data) => {
-                if (signal.aborted) {
-                    return;
-                }
+        const ring = (text) => alertWidget(id, name.current, text, () => setAsks(true));
 
-                const signed = new URL(data.url, location.origin);
-
-                if (
-                    signed.origin !== location.origin ||
-                    signed.pathname !== `/widget/frame/${id}/${version}` ||
-                    !signed.searchParams.get("t")
-                ) {
-                    setError("Invalid widget frame address.");
-                } else {
-                    setUrl(signed.href);
-                }
-            })
-            .catch((reason) => !signal.aborted && setError(reason.message));
-
-        return () => request.abort();
-    }, [id, version]);
-
-    useLayoutEffect(() => {
-        if (!url || error) {
-            return;
-        }
-
-        bridge.current = attachWidget(frame.current, {
+        widget.current = mountWidget(holder.current, {
             id,
-            version,
-            session,
-            url,
+            name: () => name.current,
             current: () =>
                 store.state.widgetPanel?.id === id && store.state.conversationId === session,
-            report: setNotice,
-            review: setMessage,
-            loaded: () => setLoading(false),
+            kept() {
+                try {
+                    return JSON.parse(personStorage.get(key));
+                } catch {
+                    return null;
+                }
+            },
+            memory: (json) => personStorage.set(key, json === "null" ? null : json),
+            ready: () => setShows(true),
             failed: setError,
+            report: setNotice,
+            review: (next) => setMessage(next && { ...next, confirm: () => next.confirm(session) }),
+            title: (title) => say({ title }),
+            short(value) {
+                say({ short: typeof value === "string" ? value : (value?.text ?? "") });
+                ringAt(id, value?.until, () => ring(String(value.alert)));
+            },
+            alert: ring,
         });
 
-        return () => {
-            bridge.current.dispose();
-            bridge.current = null;
-        };
-    }, [url, error, id, version, session]);
-    useLayoutEffect(() => bridge.current?.update(live), [live, url]);
+        const size = new ResizeObserver(([{ contentRect }]) =>
+            widget.current?.show({
+                place: "right",
+                width: Math.round(contentRect.width),
+                height: Math.round(contentRect.height),
+                visible: contentRect.width > 0,
+            }),
+        );
 
-    if (error) {
-        return html`<p class="widget-status warn" role="alert">${error} Use Reload widget to try again.</p>`;
-    }
+        size.observe(holder.current);
+
+        return () => {
+            size.disconnect();
+            ringAt(id);
+            widget.current.dispose();
+            widget.current = null;
+        };
+    }, [id, session]);
+    useLayoutEffect(() => widget.current.update(live), [live]);
+    useLayoutEffect(() => void widget.current.open(version), [version]);
+
+    const answer = (yes) => {
+        allowAlerts(id, yes);
+        setAsks(false);
+    };
 
     return html`
+        ${error && html`<p class="widget-status warn" role="alert">${error} Use Reload widget to try again.</p>`}
         ${
             notice &&
             html`<div class="widget-row widget-status" role="alert">
@@ -130,19 +137,17 @@ function Frame({ live, version, session }) {
             </button>
         </div>`
         }
-        ${message && html`<${ConfirmSend} message=${message} session=${session} online=${live.online} />`}
-        ${loading && html`<${Loader} label="Starting widget" />`}
         ${
-            url &&
-            html`<iframe
-            ref=${frame}
-            class="widget-frame"
-            title=${`${name} · widget v${version}`}
-            sandbox="allow-scripts allow-modals"
-            referrerpolicy="no-referrer"
-            src=${url}
-        ></iframe>`
-        }`;
+            asks &&
+            html`<div class="widget-row widget-status" role="status">
+            <span class="grow">Let this widget alert you?</span>
+            <button class="button small ghost" onClick=${() => answer(false)}>No</button>
+            <button class="button small" onClick=${() => answer(true)}>Allow</button>
+        </div>`
+        }
+        ${message && html`<${ConfirmSend} message=${message} session=${session} online=${live.online} />`}
+        ${!shows && !error && html`<${Loader} label="Starting widget" />`}
+        <div class="widget-stage" ref=${holder}></div>`;
 }
 
 function Status({ live, session, version }) {
@@ -193,6 +198,7 @@ function Viewer({ target, leaving, beside }) {
     const { id } = target;
     const [live, setLive] = useState({ people: [], online: false });
     const [attempt, setAttempt] = useState(0);
+    const [said, setSaid] = useState({});
     const detail = live.detail;
     const thing = detail?.thing;
     const version = target.version ?? thing?.newestVersion;
@@ -225,7 +231,7 @@ function Viewer({ target, leaving, beside }) {
                 title="All widgets"
                 onClick=${() => openSheet({ type: "widgets" })}
             ><${Icon} name="widget" /></button>
-            <div class="ext-panel-title"><h2 title=${thing?.name}>${thing?.name ?? "Widget"}</h2></div>
+            <div class="ext-panel-title"><h2 title=${thing?.name}>${said.title || (thing?.name ?? "Widget")}</h2></div>
             <button class="icon-button" title="Reload widget" aria-label="Reload widget" onClick=${reload}>
                 <${Icon} name="reload" />
             </button>
@@ -270,11 +276,12 @@ function Viewer({ target, leaving, beside }) {
             ${
                 !leaving &&
                 live.snapshot &&
-                html`<${Frame}
-                key=${`${version}:${session}`}
+                html`<${Stage}
+                key=${`${attempt}:${session}`}
                 live=${live}
                 version=${version}
                 session=${session}
+                say=${(patch) => setSaid((now) => ({ ...now, ...patch }))}
             />`
             }`
         }`;

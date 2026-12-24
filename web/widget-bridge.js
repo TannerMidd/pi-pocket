@@ -85,10 +85,60 @@ function validOps(ops) {
     return json(ops, 0) && ops.every(validOp) && JSON.stringify(ops).length <= 2097152;
 }
 
+const isText = (value, most) => typeof value === "string" && value.length <= most;
+const isPair = (each) => Array.isArray(each) && each.length === 2 && isText(each[0], 2000);
+const NO_ANSWER = Object.freeze({ fields: [], scrolled: [], tabs: [], lost: true });
+
+/** What a page leaves for the one that takes its place, rebuilt from the fields it may have. */
+function carried(raw) {
+    if (!raw || ![raw.fields, raw.scrolled, raw.tabs].every(Array.isArray)) {
+        return NO_ANSWER;
+    }
+
+    return {
+        fields: raw.fields
+            .filter(
+                (each) => isPair(each) && (typeof each[1] === "boolean" || isText(each[1], 20000)),
+            )
+            .slice(0, 100),
+        scrolled: raw.scrolled
+            .filter((each) => isPair(each) && Number.isFinite(each[1]))
+            .slice(0, 20),
+        tabs: raw.tabs.slice(0, 20).map((each) => (isText(each, 200) ? each : undefined)),
+        focus: isText(raw.focus, 2000) ? raw.focus : null,
+        caret:
+            Array.isArray(raw.caret) && raw.caret.length === 2 && raw.caret.every(index)
+                ? raw.caret
+                : null,
+        x: Number(raw.x) || 0,
+        y: Number(raw.y) || 0,
+        held: raw.held === true,
+        lost: raw.lost !== false,
+    };
+}
+
 export function attachWidget(
     frame,
-    { id, version, url, session, current, report, review, failed, loaded },
+    {
+        id,
+        version,
+        url,
+        current,
+        report,
+        review,
+        failed,
+        loaded,
+        drawn,
+        title,
+        short,
+        needs,
+        alert,
+        memory,
+        key,
+    },
 ) {
+    // The page posts to the window it is in: the app's, or a detached one.
+    const host = frame.ownerDocument.defaultView;
     const path = `things/${id}`;
     const ticket = new URL(url, location.origin).searchParams.get("t");
     const request = new AbortController();
@@ -110,6 +160,7 @@ export function attachWidget(
     const batch = [];
     const queue = [];
     let sending = false;
+    let left;
     const active = () => !signal.aborted && frame.isConnected && current();
 
     const reply = (message) => {
@@ -169,11 +220,29 @@ export function attachWidget(
         });
     };
 
-    function update(view) {
-        const reconnect = !live?.online && view.online;
+    /** Where the widget is, how big, and whether anyone can see it. */
+    const show = (value) => reply({ kind: "view", value });
+    const theme = (value) => reply({ kind: "theme", value });
+    const fonts = (faces) => reply({ kind: "fonts", faces });
 
-        live = view;
-        receive(view.snapshot);
+    /**
+     * What the page has that nothing saved, for the page that takes its place. `lost`: a part of it cannot go along, or
+     * the page did not answer. `held`: the page asked to stay (`pi.hold`), or has a password or a file in it.
+     */
+    const leave = () =>
+        new Promise((resolve) => {
+            left = resolve;
+            reply({ kind: "leave" });
+            setTimeout(resolve, 300, NO_ANSWER);
+        });
+
+    const arrive = (carry) => reply({ kind: "arrive", carry });
+
+    function update(now) {
+        const reconnect = !live?.online && now.online;
+
+        live = now;
+        receive(now.snapshot);
 
         if (!port) {
             return;
@@ -181,8 +250,8 @@ export function attachWidget(
 
         flush();
 
-        if (presence !== view.people) {
-            presence = view.people;
+        if (presence !== now.people) {
+            presence = now.people;
             const people = presence.map(({ personId, name, since, value }) => ({
                 person: personId,
                 name,
@@ -264,13 +333,14 @@ export function attachWidget(
     }
 
     function send(message) {
+        // The session is chosen when the person confirms, never by the page.
         const answer = (error) => reply({ kind: "sent", id: message.id, ok: !error, error });
 
-        if (!session || !live.online || store.state.me?.role === "viewer" || sending) {
+        if (!live.online || store.state.me?.role === "viewer" || sending) {
             answer(
                 sending
                     ? "Another message is awaiting review."
-                    : "Open beside a connected session you can steer.",
+                    : "Messages need a connection, and a person who can steer.",
             );
 
             return;
@@ -300,9 +370,9 @@ export function attachWidget(
                 answer("Cancelled.");
                 review(null);
             },
-            async confirm() {
-                if (!active() || !live.online || store.state.conversationId !== session) {
-                    throw new Error("Session no longer available.");
+            async confirm(session) {
+                if (!active() || !live.online || !session) {
+                    throw new Error("Choose a session first.");
                 }
 
                 await post("send", {
@@ -323,7 +393,29 @@ export function attachWidget(
             return;
         }
 
-        if (data.kind === "presence-set") {
+        const text = typeof data.text === "string" ? data.text.replace(/\s+/g, " ").trim() : "";
+
+        if (data.kind === "drawn") {
+            drawn?.();
+        } else if (data.kind === "left") {
+            left?.(carried(data.carry));
+        } else if (data.kind === "title") {
+            title?.(text.slice(0, 60));
+        } else if (data.kind === "short") {
+            short?.(data.value);
+        } else if (data.kind === "needs") {
+            needs?.(data.on === true);
+        } else if (data.kind === "alert") {
+            if (text) {
+                alert?.(text.slice(0, 120));
+            }
+        } else if (data.kind === "memory") {
+            if (typeof data.json === "string" && data.json.length <= 65536) {
+                memory?.(data.json);
+            }
+        } else if (data.kind === "key") {
+            key?.(data.key === "Escape" ? "Escape" : "Alt+W");
+        } else if (data.kind === "presence-set") {
             if (typeof data.json === "string" && data.json.length <= 4096) {
                 try {
                     status = JSON.parse(data.json);
@@ -417,7 +509,7 @@ export function attachWidget(
         port = event.ports[0];
         port.onmessage = onMessage;
         clearTimeout(timeout);
-        loaded();
+        loaded({ kit: data.kit === true });
         update(live);
     }
 
@@ -433,7 +525,7 @@ export function attachWidget(
         }
     };
 
-    addEventListener("message", handshake);
+    host.addEventListener("message", handshake);
     frame.addEventListener("load", navigation);
 
     function dispose() {
@@ -441,10 +533,20 @@ export function attachWidget(
         clearTimeout(timeout);
         clearTimeout(presenceTimer);
         clearTimeout(errorTimer);
-        removeEventListener("message", handshake);
+        host.removeEventListener("message", handshake);
         frame.removeEventListener("load", navigation);
         port?.close();
     }
 
-    return { update, dispose };
+    return {
+        update,
+        show,
+        theme,
+        fonts,
+        leave,
+        arrive,
+        dispose,
+        /** A change on its way, or a message that the person reviews: the page must stay for it. */
+        busy: () => sending || queue.length > 0,
+    };
 }
