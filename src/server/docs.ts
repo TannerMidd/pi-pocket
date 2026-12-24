@@ -40,7 +40,12 @@ const rebasedOnDelete = {
         ),
 };
 
-export type WorktreeReleaseTrigger = "accept" | "archive";
+/** `report`: by itself, as its lead has its final report and gave it no more work. */
+export type WorktreeReleaseTrigger = "accept" | "archive" | "report";
+
+/** Whether a release holds only while the worker is archived. */
+export const needsArchive = (trigger: WorktreeReleaseTrigger | undefined): boolean =>
+    trigger !== "accept" && trigger !== "report";
 
 export type WorktreeReleaseHandoff = {
     token: string;
@@ -50,6 +55,8 @@ export type WorktreeReleaseHandoff = {
     lastEntryId?: number;
     /** Provenance distinguishing explicit lead acceptance from manual/legacy archive. */
     trigger?: WorktreeReleaseTrigger;
+    /** The owner asked for it now: it does not wait for its time. */
+    now?: true;
     /**
      * 2: made or taken over by a version that deletes all but the session. Absent: of an earlier one, so its time starts
      * again at the next start, and the owner hears of it first.
@@ -106,6 +113,10 @@ export type WorktreeReleaseRecord = {
      * or by a version that kept each branch.
      */
     branchWork?: "gone" | "kept";
+    /** Of a `report` release: what makes the folder again when the worker gets new work. `tip`: once the branch is gone. */
+    path?: string;
+    base?: string;
+    tip?: string;
 };
 
 export type SessionMeta = {

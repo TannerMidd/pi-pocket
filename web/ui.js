@@ -1195,7 +1195,11 @@ export function formatBytes(bytes) {
         return `${(bytes / 1024).toFixed(1)} KB`;
     }
 
-    return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+    if (bytes < 1024 ** 3) {
+        return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+    }
+
+    return `${(bytes / 1024 ** 3).toFixed(1)} GB`;
 }
 
 // Times as this device writes them, each format made once: making one costs more than using it, and a transcript

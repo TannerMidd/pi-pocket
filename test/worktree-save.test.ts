@@ -549,7 +549,7 @@ function released(t: TestContext) {
         return refs;
     };
 
-    const settle = (refs: string[] = []) => settleReleasedBranch(worktree, refs);
+    const settle = (refs: string[] = []) => settled(worktree, refs);
     const left = () =>
         gitIn(repo, "for-each-ref", "--format=%(refname)", "refs/heads/pocket", "refs/pocket");
 
@@ -558,6 +558,13 @@ function released(t: TestContext) {
 
 const BRANCH = "refs/heads/pocket/one";
 const GONE = { work: "gone", beside: [] };
+
+const settled = async (...args: Parameters<typeof settleReleasedBranch>) => {
+    const { work, beside } = await settleReleasedBranch(...args);
+
+    return { work, beside };
+};
+
 const KEPT = { work: "kept", beside: [] };
 
 test("a branch goes only when a local branch that Pi Pocket did not make has its commits", async (t) => {
@@ -772,7 +779,7 @@ test("a removal that stopped after the folder went leaves no record in Git that 
     assert.deepEqual(await settle(), GONE);
     assert.equal(left(), "refs/heads/pocket/two");
     assert.match(gitIn(repo, "worktree", "list"), /releasing-two/, "only its own record goes");
-    assert.deepEqual(await settleReleasedBranch({ ...worktree, branch: "pocket/two" }, []), GONE);
+    assert.deepEqual(await settled({ ...worktree, branch: "pocket/two" }, []), GONE);
 });
 
 test("a branch that is checked out, changed, or not of Pi Pocket is never deleted", async (t) => {

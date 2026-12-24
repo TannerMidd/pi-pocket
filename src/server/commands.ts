@@ -243,6 +243,10 @@ export class Commands {
         return this.#sessions.removalsSettled();
     }
 
+    regainWorktree(id: ConversationId): Promise<void> {
+        return this.#sessions.regainWorktree(id);
+    }
+
     recoverWorktrees(): Promise<void> {
         return this.#sessions.recoverWorktrees();
     }
@@ -297,6 +301,7 @@ export class Commands {
         app.requireSteer(user);
         user = this.#queue.requireRequester(id, user.id);
         await app.requireDriver(id, user);
+        await this.regainWorktree(id);
         app.requireWorktreeNotReleased(id);
 
         // PiP turned off takes nothing, from its person either: it would run without its rules, and be compacted without
@@ -683,6 +688,7 @@ export class Commands {
         app.requireSteer(user);
         user = this.#queue.requireRequester(id, user.id);
         await app.requireDriver(id, user);
+        await this.regainWorktree(id);
         app.requireWorktreeNotReleased(id);
 
         if (app.pip.ownerOf(id) !== undefined && !app.pip.available(user)) {
@@ -898,6 +904,7 @@ export class Commands {
         }
 
         if (request.cwd !== undefined) {
+            await this.regainWorktree(id);
             app.requireWorktreeNotReleased(id);
             app.requireWorkspaceOwner(user, request.cwd);
         }

@@ -13,6 +13,7 @@ import { openNoFollow } from "./no-follow.ts";
 import { workspaceScheme } from "./paths.ts";
 import { isEnvFile } from "./secrets.ts";
 import { pendingWorktreeStem, WORKTREE_ROOT_MARKER } from "./worktree-storage.ts";
+import type { Size } from "./worker-space.ts";
 import type { WorktreeReleaseStatus } from "./worktree-auto-cleanup.ts";
 import { inWorktree, type Worktree } from "./worktrees.ts";
 
@@ -25,6 +26,7 @@ export const INVENTORY_LIMITS = {
     maxFilesPerEntry: 50_000,
     maxTotalFiles: 250_000,
     maxScanMs: 15_000,
+    maxSizesMs: 8_000,
     gitTimeoutMs: 5_000,
     maxErrors: 40,
 } as const;
@@ -73,7 +75,9 @@ export type WorktreeFolderOwnership =
 export type WorktreeFolderEntry = {
     name: string;
     path: string;
-    kind: "session" | "incomplete-removal" | "pending-creation" | "orphan" | "ambiguous";
+    /** `scratch`: only the scratch folder of a worker is there, and no worktree. */
+    kind:
+        "session" | "incomplete-removal" | "pending-creation" | "orphan" | "ambiguous" | "scratch";
     ownership: WorktreeFolderOwnership;
     branch?: string;
     source?: string;
@@ -82,6 +86,8 @@ export type WorktreeFolderEntry = {
     lastActivitySource: "session" | "folder-mtime" | "unknown";
     bytes?: number;
     bytesTruncated?: boolean;
+    /** What of `bytes` is in the scratch folder of the worker. */
+    scratchBytes?: number;
     gitState: WorktreeGitState;
     eligibleForRemoval: boolean;
     protectedReason?: string;
@@ -1245,11 +1251,14 @@ export async function scanWorktreeInventory(
         }
     }
 
-    const sizeBudget: SizeBudget = {
-        remainingTotal: INVENTORY_LIMITS.maxTotalFiles,
-        deadline,
+    // In a process of its own: a large folder, or a drive that does not answer, does not hold the server.
+    const sizes = app.workerSpace.sizes(
+        managedRoots.filter((root) => root.state === "verified").map((root) => root.path),
+        INVENTORY_LIMITS.maxSizesMs,
         signal,
-    };
+    );
+
+    const sizeOf = async (path: string) => (await sizes).get(path) ?? { bytes: 0, truncated: true };
 
     const folders: WorktreeFolderEntry[] = [];
     const seenSessionWorktreePaths = new Set<string>();
@@ -1384,7 +1393,7 @@ export async function scanWorktreeInventory(
 
                 if (matchingSessions.length > 1) {
                     seenSessionWorktreePaths.add(realPath);
-                    const sized = await boundedSizeOf(fullPath, sizeBudget);
+                    const sized = await sizeOf(fullPath);
 
                     if (sized.truncated) {
                         limits.truncatedSizes = true;
@@ -1429,7 +1438,8 @@ export async function scanWorktreeInventory(
                         gitReg,
                         busyCwds,
                         liveSessionCwds,
-                        sizeBudget,
+                        sizeOf,
+                        deadline,
                         signal,
                         deletedByCanonical,
                         pendingByCanonical,
@@ -1450,7 +1460,7 @@ export async function scanWorktreeInventory(
                 const pendingMatch =
                     pendingByCanonical.get(realPath) ??
                     (managedRoot.kind === "data-dir" ? legacyPendingByName.get(name) : undefined);
-                const sized = await boundedSizeOf(fullPath, sizeBudget);
+                const sized = await sizeOf(fullPath);
 
                 if (sized.truncated) {
                     limits.truncatedSizes = true;
@@ -1932,6 +1942,7 @@ export async function scanWorktreeInventory(
         return 3;
     };
 
+    await addScratch(app, await sizes, folders);
     folders.sort(
         (a, b) =>
             orderOf(a) - orderOf(b) ||
@@ -2019,7 +2030,8 @@ async function inspectOwnedSessionFolder(params: {
     gitReg: { repoPath: string; commonDir: string; entry: PorcelainWorktree } | undefined;
     busyCwds: readonly string[];
     liveSessionCwds: readonly { id: number; cwd: string }[];
-    sizeBudget: SizeBudget;
+    sizeOf: (path: string) => Promise<Size>;
+    deadline: number;
     signal?: AbortSignal;
     deletedByCanonical: ReadonlyMap<string, { id: number; record: RemovedSession }>;
     pendingByCanonical: ReadonlyMap<string, PendingWorktreeRecord>;
@@ -2038,7 +2050,8 @@ async function inspectOwnedSessionFolder(params: {
         gitReg,
         busyCwds,
         liveSessionCwds,
-        sizeBudget,
+        sizeOf,
+        deadline,
         signal,
         deletedByCanonical,
         pendingByCanonical,
@@ -2066,7 +2079,7 @@ async function inspectOwnedSessionFolder(params: {
         verifiedFolder = undefined;
     }
 
-    const sized = await boundedSizeOf(fullPath, sizeBudget);
+    const sized = await sizeOf(fullPath);
 
     if (verifiedFolder !== fullPath) {
         return {
@@ -2096,7 +2109,7 @@ async function inspectOwnedSessionFolder(params: {
     const backgroundState =
         meta.archived === true && !busy
             ? await liveBackgroundTaskState(app, convId, {
-                  interrupted: () => signal?.aborted === true || Date.now() > sizeBudget.deadline,
+                  interrupted: () => signal?.aborted === true || Date.now() > deadline,
               })
             : "none";
     const sharedWith = liveSessionCwds.find((other) => !treeIds.has(other.id) && inside(other.cwd));
@@ -2215,4 +2228,66 @@ async function inspectOwnedSessionFolder(params: {
         gitRegistered: gitReg !== undefined,
         ...(gitLocked ? { gitLocked: true } : {}),
     };
+}
+
+/** Add what each worker has in its scratch folder: to its worktree, or as a line of its own when it has none. */
+async function addScratch(
+    app: PocketApp,
+    sizes: Map<string, Size>,
+    folders: WorktreeFolderEntry[],
+): Promise<void> {
+    for (const [path, { bytes, truncated }] of sizes) {
+        const id = Number(basename(path));
+
+        if (dirname(path) !== app.workerSpace.root || !Number.isInteger(id)) {
+            continue;
+        }
+
+        const own = folders.find(
+            ({ kind, ownership }) =>
+                kind === "session" && ownership.status === "session" && ownership.sessionId === id,
+        );
+
+        if (own !== undefined) {
+            own.bytes = (own.bytes ?? 0) + bytes;
+            own.scratchBytes = bytes;
+
+            if (truncated) {
+                own.bytesTruncated = true;
+            }
+
+            continue;
+        }
+
+        const meta = app.sessionMeta(id as unknown as ConversationId);
+
+        folders.push({
+            name: `Scratch folder ${String(id)}`,
+            path,
+            kind: "scratch",
+            ownership:
+                meta === undefined
+                    ? { status: "unknown", hint: "Its session was removed" }
+                    : {
+                          status: "session",
+                          sessionId: id,
+                          title: meta.title ?? "New session",
+                          archived: meta.archived === true,
+                          isOwner: app.config.userById(meta.createdBy ?? "")?.role === "owner",
+                          ...(meta.linkedFrom === undefined
+                              ? {}
+                              : { linkedFrom: meta.linkedFrom.id }),
+                      },
+            ...(meta === undefined ? {} : { lastActivityAt: meta.updatedAt }),
+            lastActivitySource: meta === undefined ? "unknown" : "session",
+            bytes,
+            ...(truncated ? { bytesTruncated: true } : {}),
+            scratchBytes: bytes,
+            gitState: "not-checked",
+            eligibleForRemoval: false,
+            protectedReason:
+                app.workerSpace.staysBecause(id) ??
+                "Its scratch folder goes by itself once the worker is finished and nothing uses it.",
+        });
+    }
 }

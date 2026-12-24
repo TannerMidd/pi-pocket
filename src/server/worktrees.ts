@@ -1798,7 +1798,7 @@ export async function settleReleasedBranch(
     released: ReleasedBranch,
     saved: readonly string[],
     check?: () => void,
-): Promise<{ work: "gone" | "kept"; beside: string[] }> {
+): Promise<{ work: "gone" | "kept"; beside: string[]; tip?: string }> {
     const { branch } = released;
     const root = await releasedRoot(released);
     const { gitDir } = await requireRepository(released);
@@ -1877,8 +1877,39 @@ export async function settleReleasedBranch(
         await change([`verify ${holder[0]!} ${holder[1]!}`, `delete ${own} ${tip}`]);
         await forgetBranch(root, branch);
 
-        return { work: "gone", beside: [] };
+        return { work: "gone", beside: [], tip };
     });
+}
+
+/** Make the folder of a released worktree again, at its place, from its branch or, once that is gone, from its last commit. */
+export async function restoreReleasedWorktree(
+    released: ReleasedBranch & { path: string; tip?: string },
+): Promise<void> {
+    const { branch, path, tip } = released;
+    const root = await releasedRoot(released);
+    const { gitDir } = await requireRepository(released);
+
+    await withRepoLock(gitDir, async () => {
+        await forgetRemovedFolder(root, branch);
+
+        if (folderId(path) !== undefined) {
+            throw new HttpError(409, `${path} is there already.`);
+        }
+
+        if ((await branchTipIn(root, branch)) === undefined) {
+            if (tip === undefined) {
+                throw new HttpError(409, `The branch ${branch} was deleted.`);
+            }
+
+            await git(root, ["branch", "--no-track", branch, tip]);
+        }
+
+        await git(root, ["worktree", "add", path, branch], {
+            timeoutMs: CHECKOUT_TIMEOUT_MS,
+            purpose: "make the worktree",
+        });
+    });
+    await applyWorktreeInclude(root, path);
 }
 
 /** Delete the branch of a released worktree, and what was saved for it, for a person who saw the branch at `commit`. */

@@ -1,0 +1,496 @@
+/**
+ * The space that workers (linked sessions) take. Each gets a scratch folder, `scratch/<session id>/` in the data folder,
+ * for its temporary files, test copies, clones, and build output. The folder goes with its worktree
+ * (`worktree-auto-cleanup.ts`). This also measures what workers hold, and warns when the disk is almost full. A process
+ * of its own does the slow work on files (`worker-space-helper.js`), so a drive that does not answer never stops the
+ * server.
+ */
+import { spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { lstat, mkdir, readdir, readFile, rename, statfs, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import type { ConversationId } from "@earendil-works/pi-durable";
+import type { PocketApp } from "./app.ts";
+import type { SessionMeta } from "./docs.ts";
+import { NOTE_ENTRY } from "./entry-format.ts";
+import { describe, HttpError } from "./errors.ts";
+import type { CommandRun } from "./hidden.ts";
+import { workspaceScheme } from "./paths.ts";
+import { unsafeRepositories } from "./worktree-save.ts";
+
+const HELPER = fileURLToPath(new URL("./worker-space-helper.js", import.meta.url));
+const GB = 1024 ** 3;
+const STAYS_MS = 6 * 60 * 60 * 1000;
+const LOOK_MS = 10 * 60 * 1000;
+const SIZES_MS = 2 * 60 * 1000;
+const READ_MS = 10_000;
+const USER_MS = 30_000;
+const REMOVE_MS = 30 * 60 * 1000;
+/** A longer `TMPDIR` leaves too little of the 103 characters that macOS gives the path of a socket. */
+const MAX_TMP_PATH = 60;
+/** What was said of a disk that is almost full, until it has room again. */
+const DISK_FILE = "disk-space.json";
+
+type Job =
+    | { do: "sizes"; parents: string[]; ms: number }
+    | { do: "user"; path: string }
+    | { do: "remove"; path: string; keep: string[] }
+    | { do: "read"; paths: string[] };
+
+export type Size = { bytes: number; truncated: boolean };
+
+type DiskState = { low?: true; told?: true; closed?: true };
+
+export type DiskNotice = {
+    free: number;
+    /** The workers that hold the most, the largest first. */
+    largest: { id: number; title: string; bytes: number }[];
+    /** Those that are finished, and what they hold: **Clean up now** takes them. */
+    finished: { count: number; bytes: number };
+};
+
+/** Below how many free bytes a disk of this size is almost full. */
+export const lowDiskLimit = (size: number): number =>
+    Math.min(Math.max(size / 10, 15 * GB), 50 * GB, size / 4);
+
+const gigabytes = (bytes: number) =>
+    bytes >= 10 * GB
+        ? `${String(Math.round(bytes / GB))} GB`
+        : bytes >= GB / 10
+          ? `${(bytes / GB).toFixed(1)} GB`
+          : `${String(Math.ceil(bytes / 1024 ** 2))} MB`;
+
+/** Put a note of Pi Pocket in a session's transcript, for its agent, without a run. */
+export async function noteTo(
+    app: PocketApp,
+    id: ConversationId,
+    text: string,
+    requestId: string,
+): Promise<void> {
+    try {
+        await (
+            await app.conversation(id)
+        ).submit(
+            {
+                type: "write",
+                entry: {
+                    kind: NOTE_ENTRY,
+                    data: { text, by: "pocket", name: "Pi Pocket" },
+                    model: [
+                        {
+                            role: "user",
+                            content: [{ type: "text", text: `[note] Pi Pocket ${text}` }],
+                            timestamp: Date.now(),
+                        },
+                    ],
+                },
+                requestId,
+            },
+            BACKGROUND_CONTEXT,
+        );
+    } catch (error) {
+        app.log(`session ${String(id)}: note: ${describe(error)}`);
+    }
+}
+
+export class WorkerSpace {
+    readonly #app: PocketApp;
+    #sizes = new Map<string, Size>();
+    readonly #removals = new Map<number, Promise<void>>();
+    /** Clones that keep a scratch folder: each look asks their remotes, so not at each sweep. */
+    readonly #stays = new Map<number, { why: string; again: number }>();
+    readonly #stop = new AbortController();
+    #timer: NodeJS.Timeout | undefined;
+    #sweeping: Promise<void> = Promise.resolve();
+    #disk: DiskState = {};
+
+    constructor(app: PocketApp) {
+        this.#app = app;
+    }
+
+    get root(): string {
+        return join(this.#app.canonicalDataDir, "scratch");
+    }
+
+    folder(id: ConversationId | number): string {
+        return join(this.root, String(this.#app.rootOf(id as ConversationId)));
+    }
+
+    /** What a worker's commands get in their environment. */
+    async env({ conversationId, cwd }: CommandRun): Promise<Record<string, string> | undefined> {
+        const app = this.#app;
+        const root = app.rootOf(conversationId as unknown as ConversationId);
+
+        if (
+            app.sessionMeta(root)?.linkedFrom === undefined ||
+            workspaceScheme(cwd) !== undefined ||
+            app.isIsolatedConversation(root)
+        ) {
+            return undefined;
+        }
+
+        await this.#removals.get(Number(root));
+        const scratch = this.folder(root);
+        const tmp = join(scratch, "t");
+        const windows = process.platform === "win32";
+
+        await mkdir(tmp, { recursive: true, mode: 0o700 });
+
+        return {
+            PI_POCKET_SCRATCH: scratch,
+            ...(!windows && tmp.length > MAX_TMP_PATH ? {} : { TMPDIR: tmp }),
+            ...(windows ? { TEMP: tmp, TMP: tmp } : {}),
+            ...(process.env["CARGO_TARGET_DIR"] === undefined
+                ? { CARGO_TARGET_DIR: join(scratch, "target") }
+                : {}),
+        };
+    }
+
+    start(): void {
+        if (this.#stop.signal.aborted || this.#timer !== undefined) {
+            return;
+        }
+
+        this.#timer = setInterval(() => void this.sweep(), LOOK_MS);
+        this.#timer.unref();
+        void readFile(join(this.#app.dataDir, DISK_FILE), "utf8")
+            .then((text) => {
+                this.#disk = JSON.parse(text) as DiskState;
+            })
+            .catch(() => {})
+            .then(() => this.sweep());
+    }
+
+    async close(): Promise<void> {
+        clearInterval(this.#timer);
+        this.#stop.abort();
+        await this.#sweeping;
+    }
+
+    /** Give a job to the helper. It has `ms`: then this ends, even when the system cannot end the helper. */
+    #run<T>(job: Job, ms: number, signal?: AbortSignal): Promise<T[]> {
+        const stop = AbortSignal.any([
+            this.#stop.signal,
+            AbortSignal.timeout(ms),
+            ...(signal === undefined ? [] : [signal]),
+        ]);
+
+        return new Promise((resolve, reject) => {
+            stop.throwIfAborted();
+            const child = spawn(process.execPath, [HELPER, JSON.stringify(job)], {
+                stdio: ["ignore", "pipe", "pipe"],
+                windowsHide: true,
+            });
+            let out = "";
+            let problem = "";
+
+            const end = () => {
+                child.kill("SIGKILL");
+                child.unref();
+                child.stdout.destroy();
+                child.stderr.destroy();
+                reject(new Error("the disk does not answer in time"));
+            };
+
+            stop.addEventListener("abort", end, { once: true });
+            child.stdout.setEncoding("utf8").on("data", (text: string) => (out += text));
+            child.stderr.setEncoding("utf8").on("data", (text: string) => (problem += text));
+            child.once("error", reject);
+            child.once("close", (code) => {
+                stop.removeEventListener("abort", end);
+
+                if (code === 0) {
+                    resolve(
+                        out
+                            .split("\n")
+                            .filter((line) => line !== "")
+                            .map((line) => JSON.parse(line) as T),
+                    );
+                } else {
+                    reject(new Error(/^\w*Error: .*$/m.exec(problem)?.[0] ?? "the helper failed"));
+                }
+            });
+        });
+    }
+
+    /** Whether these places answer. One that is not there does. */
+    answers(paths: (string | undefined)[], signal?: AbortSignal): Promise<boolean> {
+        const job: Job = { do: "read", paths: paths.filter((path) => path !== undefined) };
+
+        return this.#run(job, READ_MS, signal).then(
+            () => true,
+            () => false,
+        );
+    }
+
+    /** The size of each folder in `parents`, and of each scratch folder. One not measured in time is "at least". */
+    async sizes(parents: string[], ms: number, signal?: AbortSignal): Promise<Map<string, Size>> {
+        const job: Job = { do: "sizes", parents: [this.root, ...parents], ms };
+        const found = await this.#run<Size & { path: string }>(job, ms + 5000, signal).catch(
+            () => undefined,
+        );
+
+        if (found !== undefined) {
+            const before = this.#sizes;
+
+            this.#sizes = new Map(
+                found.map(({ path, bytes, truncated }) => [
+                    path,
+                    {
+                        bytes: truncated ? Math.max(bytes, before.get(path)?.bytes ?? 0) : bytes,
+                        truncated,
+                    },
+                ]),
+            );
+        }
+
+        return this.#sizes;
+    }
+
+    /** Why the scratch folder of this worker is still there after its time. */
+    staysBecause(id: number): string | undefined {
+        return this.#stays.get(id)?.why;
+    }
+
+    /**
+     * Delete the scratch folder of a worker that nothing uses, or throw who uses it. A clone with work that is only
+     * there stays (`staysBecause`).
+     */
+    async remove(id: number, check: () => Promise<void>): Promise<void> {
+        const folder = this.folder(id);
+        const { signal } = this.#stop;
+
+        if ((await lstat(folder).catch(() => undefined)) === undefined) {
+            return;
+        }
+
+        await check();
+        const [{ user } = {}] = await this.#run<{ user?: string }>(
+            { do: "user", path: folder },
+            USER_MS,
+        );
+
+        if (user !== undefined) {
+            throw new Error(`A program (${user}) still uses its scratch folder.`);
+        }
+
+        const keep = await unsafeRepositories(folder, signal);
+
+        await check();
+
+        if (keep.length > 0) {
+            await this.#run(
+                { do: "remove", path: folder, keep: keep.map((path) => join(folder, path)) },
+                REMOVE_MS,
+            );
+
+            const why = `The Git repository at ${join(folder, keep[0]!)} has work that is on no remote, or its remote does not answer.`;
+
+            this.#stays.set(id, { why, again: Date.now() + STAYS_MS });
+
+            return;
+        }
+
+        this.#stays.delete(id);
+
+        const gone = join(this.root, `.gone-${String(id)}-${randomBytes(4).toString("hex")}`);
+        const moved = rename(folder, gone);
+
+        // A command that starts now waits for the move, and gets a new folder.
+        this.#removals.set(
+            id,
+            moved.catch(() => {}),
+        );
+
+        try {
+            await moved;
+        } finally {
+            this.#removals.delete(id);
+        }
+
+        this.#sizes.delete(folder);
+        await this.#run({ do: "remove", path: gone, keep: [] }, REMOVE_MS);
+    }
+
+    /** Delete the scratch folders whose time ended, then look at the disk. `now`: do not wait for their time. */
+    sweep(now = false): Promise<void> {
+        this.#sweeping = this.#sweeping.then(async () => {
+            const names = await readdir(this.root).catch(() => []);
+
+            for (const name of names) {
+                if (this.#stop.signal.aborted) {
+                    return;
+                }
+
+                try {
+                    if (name.startsWith(".gone-")) {
+                        const job: Job = { do: "remove", path: join(this.root, name), keep: [] };
+
+                        await this.#run(job, REMOVE_MS);
+                    } else if (
+                        /^\d+$/.test(name) &&
+                        (now || (this.#stays.get(Number(name))?.again ?? 0) <= Date.now())
+                    ) {
+                        await this.#app.sessionCleanup.autoWorktreeCleanup.removeScratch(
+                            Number(name),
+                            now,
+                        );
+                    }
+                } catch (error) {
+                    this.#app.log(`scratch folder ${name} stays: ${describe(error)}`);
+                }
+            }
+
+            await this.#lookAtDisk().catch((error: unknown) =>
+                this.#app.log(`The free space could not be read: ${describe(error)}`),
+            );
+        });
+
+        return this.#sweeping;
+    }
+
+    async #space(): Promise<{ free: number; size: number }> {
+        const { dataDir, worktreeFsOps } = this.#app;
+        const { bavail, blocks, bsize } =
+            worktreeFsOps?.statfsSync?.(dataDir) ?? (await statfs(dataDir));
+
+        return {
+            free: Number(bavail) * Number(bsize),
+            size: Number(blocks) * Number(bsize),
+        };
+    }
+
+    async #saveDisk(disk: DiskState): Promise<void> {
+        this.#disk = disk;
+        await writeFile(join(this.#app.dataDir, DISK_FILE), JSON.stringify(disk), { mode: 0o600 });
+    }
+
+    async #lookAtDisk(): Promise<void> {
+        const { free, size } = await this.#space();
+        const limit = lowDiskLimit(size);
+
+        if (free >= limit) {
+            // Not at once: a disk at the limit would bring the warning again and again.
+            if (this.#disk.low === true && free > limit * 1.25) {
+                await this.#saveDisk({});
+            }
+
+            return;
+        }
+
+        const roots = this.#app.managedStorage.worktreeRoots();
+
+        await this.sizes(
+            roots.filter((root) => root.state === "verified").map((root) => root.path),
+            SIZES_MS,
+        );
+
+        if (this.#disk.told === true) {
+            return;
+        }
+
+        await this.#saveDisk({ ...this.#disk, low: true, told: true });
+        const leads = new Map<number, string[]>();
+
+        for (const worker of this.#workers().slice(0, 10)) {
+            const lead = this.#app.sessionMeta(worker.id as unknown as ConversationId)?.linkedFrom;
+
+            if (lead !== undefined && worker.bytes > 0) {
+                const line = `"${worker.title}" ${gigabytes(worker.bytes)}`;
+
+                leads.set(lead.id, [...(leads.get(lead.id) ?? []), line]);
+            }
+        }
+
+        for (const [lead, held] of leads) {
+            const id = lead as unknown as ConversationId;
+
+            const meta = this.#app.sessionMeta(id);
+
+            if (meta !== undefined && meta.archived !== true) {
+                await noteTo(
+                    this.#app,
+                    id,
+                    `says: the disk is almost full, with ${gigabytes(free)} free. Your workers hold ${held.join(", ")}. Accept or archive those that you no longer need.`,
+                    `pocket-disk-${String(lead)}-${randomBytes(6).toString("hex")}`,
+                );
+            }
+        }
+    }
+
+    /** What each worker holds, as last measured, the largest first. */
+    #workers(): { id: number; title: string; bytes: number; finished: boolean }[] {
+        const app = this.#app;
+        const held = (path: string | undefined) =>
+            (path === undefined ? undefined : this.#sizes.get(path)?.bytes) ?? 0;
+
+        return app
+            .sessions()
+            .flatMap(({ id }) => {
+                const meta: SessionMeta | undefined = app.sessionMeta(
+                    id as unknown as ConversationId,
+                );
+
+                return meta?.linkedFrom === undefined
+                    ? []
+                    : [
+                          {
+                              id,
+                              title: meta.title ?? "New session",
+                              bytes: held(meta.worktree?.path) + held(this.folder(id)),
+                              finished:
+                                  app.sessionCleanup.autoWorktreeCleanup.pendingRelease(meta) !==
+                                  undefined,
+                          },
+                      ];
+            })
+            .sort((a, b) => b.bytes - a.bytes);
+    }
+
+    #requireOwner(userId: string): void {
+        if (this.#app.config.userById(userId)?.role !== "owner") {
+            throw new HttpError(403, "Only the owner can see the space of all workers.");
+        }
+    }
+
+    /** The warning for the owner while the disk is almost full, until they close it. */
+    async notice(userId: string): Promise<DiskNotice | undefined> {
+        this.#requireOwner(userId);
+
+        if (this.#disk.low !== true || this.#disk.closed === true) {
+            return undefined;
+        }
+
+        const { free, size } = await this.#space();
+
+        if (free >= lowDiskLimit(size)) {
+            return undefined;
+        }
+
+        const workers = this.#workers().filter((worker) => worker.bytes > 0);
+        const finished = workers.filter((worker) => worker.finished);
+
+        return {
+            free,
+            largest: workers.slice(0, 3).map(({ id, title, bytes }) => ({ id, title, bytes })),
+            finished: {
+                count: finished.length,
+                bytes: finished.reduce((sum, worker) => sum + worker.bytes, 0),
+            },
+        };
+    }
+
+    async closeNotice(userId: string): Promise<void> {
+        this.#requireOwner(userId);
+        await this.#saveDisk({ ...this.#disk, closed: true });
+    }
+
+    /** Remove the folders of the finished workers now, with the same checks as at their time. */
+    async cleanNow(userId: string): Promise<void> {
+        this.#requireOwner(userId);
+        await this.#app.sessionCleanup.autoWorktreeCleanup.releaseNow();
+        void this.sweep(true);
+    }
+}

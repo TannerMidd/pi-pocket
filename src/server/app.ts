@@ -191,6 +191,7 @@ import { CoreSecrets } from "./secrets.ts";
 import { SeenLooks } from "./seen.ts";
 import { BackgroundTasks } from "./background.ts";
 import { SessionCleanup } from "./session-cleanup.ts";
+import { WorkerSpace } from "./worker-space.ts";
 import { runStartupPurgeIfScheduled } from "./sqlite-purge.ts";
 import { Shares } from "./share.ts";
 import { ThingHub } from "./thing-hub.ts";
@@ -609,6 +610,8 @@ export class PocketApp {
     readonly thingHub = new ThingHub(this);
     readonly things: Things = new Things(this, this.thingHub);
     readonly sessionCleanup = new SessionCleanup(this);
+    /** The scratch folders of workers, and the space that workers take (`worker-space.ts`). */
+    readonly workerSpace = new WorkerSpace(this);
     /** Extension modules' pages for anyone with the address (`public-links.ts`), which need no sign-in. */
     readonly publicLinks = new PublicLinks(this);
     /** What happens in the app, for extensions (`app-events.ts`, `host.on`). */
@@ -786,6 +789,7 @@ export class PocketApp {
         this.config = new ConfigStore(options.dataDir);
         this.managedStorage = new ManagedStorage(options.dataDir);
         this.canonicalDataDir = this.managedStorage.canonicalDataDir;
+        this.commandEnvs.add((run) => this.workerSpace.env(run));
         this.#lockFile = join(options.dataDir, "harness.lock");
         this.#log = options.log ?? ((line) => console.log(line));
         this.cacheKeeper = new CacheKeeper({
@@ -1483,6 +1487,7 @@ export class PocketApp {
             .finally(() => {
                 if (this.#closing === undefined) {
                     this.sessionCleanup.autoWorktreeCleanup.start();
+                    this.workerSpace.start();
                 }
             });
         // Asset bytes that a deleted artifact left, if a restart cut its sweep off (`artifacts.ts`).
@@ -4625,7 +4630,8 @@ export class PocketApp {
             ...(meta?.worktree === undefined
                 ? {}
                 : { worktree: { branch: meta.worktree.branch, source: meta.worktree.source } }),
-            ...(meta?.worktreeReleased === undefined
+            // One that went by itself comes back with the next message: nothing to tell.
+            ...(meta?.worktreeReleased === undefined || meta.worktreeReleased.trigger === "report"
                 ? {}
                 : {
                       worktreeReleased: {
@@ -5332,7 +5338,11 @@ export class PocketApp {
             let removalsLimit: NodeJS.Timeout | undefined;
 
             await Promise.race([
-                Promise.allSettled([this.sessionCleanup.close(), this.commands.removalsSettled()]),
+                Promise.allSettled([
+                    this.workerSpace.close(),
+                    this.sessionCleanup.close(),
+                    this.commands.removalsSettled(),
+                ]),
                 new Promise<void>((resolve) => {
                     removalsLimit = setTimeout(resolve, CLEANUP_LIMIT_MS);
                 }),

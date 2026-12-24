@@ -1212,6 +1212,22 @@ export function createApi(options: HttpOptions, auth: Auth) {
             return json(response, 200, {});
         }
 
+        if (first === "disk-space" && second === undefined && method === "GET") {
+            return json(response, 200, { notice: await app.workerSpace.notice(user.id) });
+        }
+
+        if (first === "disk-space" && second === "clean" && method === "POST") {
+            await app.workerSpace.cleanNow(user.id);
+
+            return json(response, 200, {});
+        }
+
+        if (first === "disk-space" && second === "closed" && method === "POST") {
+            await app.workerSpace.closeNotice(user.id);
+
+            return json(response, 200, {});
+        }
+
         if (first === "settings" && method === "POST") {
             const body = await readJson<{
                 approvalRule?: unknown;

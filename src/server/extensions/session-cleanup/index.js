@@ -866,7 +866,9 @@ export default function setup(pocket) {
                                                               ? "Unowned"
                                                               : item.kind === "ambiguous"
                                                                 ? "Ambiguous"
-                                                                : "Protected"
+                                                                : item.kind === "scratch"
+                                                                  ? "Scratch"
+                                                                  : "Protected"
                                                   }
                                               </span>
                                           </div>
@@ -876,7 +878,7 @@ export default function setup(pocket) {
                                                   ${`Activity: ${formatAge(item.lastActivityAt)}${activitySuffix ? ` (${activitySuffix})` : ""}`}
                                               </span>
                                               <span>
-                                                  ${`Space: ${formatSize(item.bytes, item.bytesTruncated)}`}
+                                                  ${`Space: ${formatSize(item.bytes, item.bytesTruncated)}${item.scratchBytes > 0 && item.kind !== "scratch" ? ` (${bytes(item.scratchBytes)} scratch)` : ""}`}
                                               </span>
                                               <span>
                                                   ${`Git: ${GIT_STATE_LABELS[item.gitState] ?? item.gitState}`}

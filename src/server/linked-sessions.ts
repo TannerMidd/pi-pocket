@@ -614,6 +614,12 @@ function stoppedWords(stop: RunStop | undefined): string {
     }
 }
 
+const textOf = (answer: AssistantMessage | undefined): string =>
+    (answer?.content ?? [])
+        .flatMap((part) => (part.type === "text" ? [part.text] : []))
+        .join("")
+        .trim();
+
 /** Stable across restarts, short enough that Commands.submit preserves the entire request key. */
 export function callKey(source: ConversationId, key: string): string {
     return createHash("sha256").update(`${source}:${key}`).digest("hex");
@@ -1251,10 +1257,7 @@ export class LinkedSessions implements LinkedSessionsApi {
         // Only once the lead can take the report: a report that waits leaves the queue as it is.
         const stranded = end.outcome === "failed" ? await this.#unstrand(id, lead, end.anchor) : 0;
 
-        const text = (answer?.content ?? [])
-            .flatMap((part) => (part.type === "text" ? [part.text] : []))
-            .join("")
-            .trim();
+        const text = textOf(answer);
         const reportRef = end.answer === undefined ? undefined : `r-${String(end.answer)}`;
         const readHint =
             reportRef === undefined
@@ -1332,10 +1335,64 @@ export class LinkedSessions implements LinkedSessionsApi {
             worktreeNote,
             { skipExistingCheck: true },
         );
+        void app.sessionCleanup.autoWorktreeCleanup.releaseFinished(id);
 
         if (this.#owed.delete(owed)) {
             app.scheduleRoom?.(lead);
         }
+    }
+
+    /**
+     * Whether nobody needs `id` any more, as far as Pi Pocket can tell: its newest run ended with an answer, its lead has
+     * that report, and it asks for nothing. Not one that a person wrote to. Undefined, or the newest entry then.
+     */
+    async finished(id: ConversationId): Promise<number | undefined> {
+        const app = this.#app;
+        const lead = app.sessionMeta(id)?.linkedFrom?.id as ConversationId | undefined;
+        const wrote = await app.harness.snapshot(AuthorsDoc, id, context);
+
+        if (
+            lead === undefined ||
+            app.isBusy(id) ||
+            this.hasPendingReport(id) ||
+            Object.keys(wrote?.entries ?? {}).length > 0
+        ) {
+            return undefined;
+        }
+
+        const user = this.#person(id);
+        const last = await app.harness.commit(async (tx) => {
+            const live = await tx.doc(LiveDoc, id);
+            const latest = await tx.latestEntryId(id);
+
+            if (live.run !== undefined || live.runFailure !== undefined || latest === undefined) {
+                return undefined;
+            }
+
+            const run = (await recentRuns(tx, id, 0, 1))[0] ?? {};
+            const end = endOf(run, undefined, undefined, undefined, Number(latest), true);
+
+            if (
+                end?.outcome !== "done" ||
+                end.answer === undefined ||
+                !(await this.#sentIn(tx, id, lead, user.id, end))
+            ) {
+                return undefined;
+            }
+
+            const answer = (await tx.entry(end.answer as never))?.model?.[0] as
+                AssistantMessage | undefined;
+
+            return { answer: end.answer, text: textOf(answer), latest: Number(latest) };
+        }, context);
+
+        if (last === undefined) {
+            return undefined;
+        }
+
+        const label = await app.classifyRunOutcome(id, last.answer, last.text);
+
+        return label === "Needs input" || label === "Blocked" ? undefined : last.latest;
     }
 
     hasPendingReport(id: ConversationId): boolean {
@@ -3238,6 +3295,7 @@ export class LinkedSessions implements LinkedSessionsApi {
 
         const id = target as unknown as ConversationId;
 
+        await app.commands.regainWorktree(id);
         app.requireWorktreeNotReleased(id);
 
         if (app.isIsolatedConversation(source) && !app.isIsolatedConversation(id)) {
