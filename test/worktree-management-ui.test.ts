@@ -194,7 +194,10 @@ test("a released worktree shows one state and one sentence", real, async () => {
         );
 
         assert.match(branchLine, /UI finished.*Branch only.*pocket\/ui-kept/);
-        assert.match(branchLine, /its work is nowhere else\. Its \.env files are not on it\./);
+        assert.match(
+            branchLine,
+            /it can have work that is nowhere else\. Its \.env files are not on it\./,
+        );
         await click('[data-action="delete-branch"]');
         await waitForSelector('[data-action="confirm-delete-branch"]', "asks first");
         assert.notEqual(gitIn(repo, "branch", "--list", "pocket/ui-kept"), "");

@@ -85,6 +85,9 @@ export type Place = { cwd: string; worktree?: Worktree; skipped: string[] };
 /** The status of a start that its person cancelled, with nothing left of it: the app shows no error. */
 const START_CANCELLED = 499;
 
+/** The repository that has the branch, as the worktree itself showed it. */
+type Repository = { gitDir: string; repoId: string };
+
 const savedFields = (from: { saved?: string[]; envLeft?: true } | undefined) => ({
     ...(from?.saved === undefined ? {} : { saved: [...from.saved] }),
     ...(from?.envLeft === undefined ? {} : { envLeft: from.envLeft }),
@@ -581,6 +584,12 @@ export class SessionCommands {
                         : undefined;
 
                 const saved = savedFields(meta.worktreeReleased);
+                const { gitDir, repoId } =
+                    meta.worktreeReleased?.repoId === undefined ? worktree : meta.worktreeReleased;
+                const repository = {
+                    ...(gitDir === undefined ? {} : { gitDir }),
+                    ...(repoId === undefined ? {} : { repoId }),
+                };
 
                 delete meta.worktree;
                 delete meta.worktreeReleaseHandoff;
@@ -592,7 +601,7 @@ export class SessionCommands {
                     ...(trigger === undefined ? {} : { trigger }),
                     ...(lastEntryId === undefined ? {} : { lastEntryId }),
                     ...saved,
-                    ...(worktree.gitDir === undefined ? {} : { gitDir: worktree.gitDir }),
+                    ...repository,
                 };
             }
         }, context);
@@ -1431,7 +1440,10 @@ export class SessionCommands {
             /** The last checks at the original place; gives the folder. */
             beforeRemove: () => Promise<string>;
             /** Saves what the isolated folder holds and no branch has. */
-            saveIsolated: (isolatedPath: string, proof: ManagedFolderProof) => Promise<SavedWork>;
+            saveIsolated: (
+                isolatedPath: string,
+                proof: ManagedFolderProof,
+            ) => Promise<SavedWork & { repository: Repository }>;
             /** Throws when a file changed since the save read it. */
             unchanged: (isolatedPath: string) => Promise<void>;
             check: (isolated?: { path: string; proof: ManagedFolderProof }) => void;
@@ -1694,7 +1706,7 @@ export class SessionCommands {
         token: string,
         fresh: boolean,
         steps: {
-            save: () => Promise<SavedWork>;
+            save: () => Promise<SavedWork & { repository: Repository }>;
             check: () => void;
             unchanged: () => Promise<void>;
         },
@@ -1723,6 +1735,8 @@ export class SessionCommands {
         const work = await steps.save();
 
         await record((released) => {
+            Object.assign(released, work.repository);
+
             if (work.refs.length > 0) {
                 released.saved = [...new Set([...(released.saved ?? []), ...work.refs])];
             }
@@ -1745,7 +1759,10 @@ export class SessionCommands {
         worktree: Worktree,
         record: WorktreeReleaseRecord,
         options: {
-            saveIsolated: (isolatedPath: string, proof: ManagedFolderProof) => Promise<SavedWork>;
+            saveIsolated: (
+                isolatedPath: string,
+                proof: ManagedFolderProof,
+            ) => Promise<SavedWork & { repository: Repository }>;
             unchanged: (isolatedPath: string) => Promise<void>;
             check: (isolated: { path: string; proof: ManagedFolderProof }) => void;
         },

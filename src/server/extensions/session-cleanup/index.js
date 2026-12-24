@@ -981,7 +981,20 @@ export default function setup(pocket) {
                                         </div>
                                         <div class="muted small mono">${entry.branch}</div>
                                         <div class="muted small">
-                                            ${`The folder is deleted. The branch stays, because its work is nowhere else.${entry.kept.envLeft ? " Its .env files are not on it." : ""}`}
+                                            ${[
+                                                "The folder is deleted.",
+                                                entry.kept.why
+                                                    ? `The branch stays. ${entry.kept.why}`
+                                                    : "The branch stays, as it can have work that is nowhere else.",
+                                                ...(entry.kept.saved
+                                                    ? [
+                                                          `All of its work is on ${entry.kept.saved.join(", ")}.`,
+                                                      ]
+                                                    : []),
+                                                ...(entry.kept.envLeft
+                                                    ? ["Its .env files are not on it."]
+                                                    : []),
+                                            ].join(" ")}
                                         </div>
                                         ${
                                             asking === entry.branch &&

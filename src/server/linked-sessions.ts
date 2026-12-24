@@ -1300,7 +1300,7 @@ export class LinkedSessions implements LinkedSessionsApi {
                 app.config.worktreeCleanupOnComplete &&
                 app.config.userById(app.sessionMeta(id)?.createdBy ?? "")?.role === "owner"
             ) {
-                worktreeNote = `${worktreeNote} Once you have reviewed this work and need no follow-up, call team archive on this worker (or team accept, to keep it in the list). Its worktree folder then goes ${afterLabel(app.config.worktreeCleanupDelayHours)}, with ignored files and .env files. Its branch goes too, unless it has work that is nowhere else. Its transcript stays.`;
+                worktreeNote = `${worktreeNote} Once you have reviewed this work and need no follow-up, call team archive on this worker (or team accept, to keep it in the list). Its worktree folder then goes ${afterLabel(app.config.worktreeCleanupDelayHours)}, with ignored files and .env files. Its branch goes too if a local branch of yours has all of its commits, so merge it first. Its transcript stays.`;
             }
         }
 
@@ -1963,11 +1963,11 @@ export class LinkedSessions implements LinkedSessionsApi {
                 state: meta.worktreeReleased.state,
                 ...(stays === undefined ? {} : { stays }),
                 ...(historyReadable ? { history: true as const } : {}),
-                ...(meta.worktreeReleased.branchWork === "kept"
-                    ? { saved: [meta.worktreeReleased.branch] }
-                    : meta.worktreeReleased.saved === undefined
-                      ? {}
-                      : { saved: [...meta.worktreeReleased.saved] }),
+                ...(meta.worktreeReleased.saved !== undefined
+                    ? { saved: [...meta.worktreeReleased.saved] }
+                    : meta.worktreeReleased.branchWork === "kept"
+                      ? { saved: [meta.worktreeReleased.branch] }
+                      : {}),
             };
         } else if (meta?.worktree !== undefined) {
             const release = app.sessionCleanup.autoWorktreeCleanup.pendingRelease(meta);

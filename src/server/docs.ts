@@ -83,18 +83,24 @@ export type WorktreeReleaseRecord = {
      * with each check and a new save.
      */
     removing?: true;
-    /** Why a removal that began is not finished, in words for a person. */
+    /** Why a removal that began is not finished, or why no look at the branch is possible, in words for a person. */
     kept?: string;
-    /** Refs of the uncommitted work that was saved before the removal. It goes on the branch after it (`branchWork`). */
+    /**
+     * Refs of the uncommitted work that was saved before the removal. Once `branchWork` is `kept`: the branch and refs that
+     * have all of its work, when not only the branch has it.
+     */
     saved?: string[];
     /** Env files that nobody committed were left out of it. */
     envLeft?: true;
     /** Of 0.37.0 betas: a folder of copied env files, from the data folder. They are deleted now. */
     savedEnv?: string;
-    /** The repository's common `.git` folder, for its branch when `source` is gone. */
+    /** The repository that has the branch, as in `Worktree`. Without both, the branch stays: another may have its name. */
     gitDir?: string;
+    repoId?: string;
+    /** Released by a version before 0.37.0, which kept each branch: its time starts here, and the owner hears of it first. */
+    branchFrom?: number;
     /**
-     * After the removal: whether the branch is gone, or stays because its work is nowhere else. Absent: not decided yet,
+     * After the removal: whether the branch is gone, or stays as it is not certain that it can go. Absent: not decided yet,
      * or by a version that kept each branch.
      */
     branchWork?: "gone" | "kept";

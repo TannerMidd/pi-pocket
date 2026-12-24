@@ -42,12 +42,12 @@ export type Worktree = {
     base?: string;
     /** The repository's common `.git` folder (optional, for zero-subprocess ref checks). */
     gitDir?: string;
+    /** What that folder was at the start (`repositoryId`): another repository can take its place. */
+    repoId?: string;
 };
 
 /** How many bytes of new files a new worktree gets, all together; any file that would go past it is left out. */
 export const MAX_COPIED_BYTES = 50 * 1024 * 1024;
-/** The most that git may print for the changed paths of a branch. */
-const MAX_DIFF_BYTES = 256 * 1024 * 1024;
 
 /** Maximum size of a repo-root `.worktreeinclude` manifest. */
 export const MAX_INCLUDE_BYTES = 64 * 1024;
@@ -912,6 +912,7 @@ export async function createWorktree(
         source: cwd,
         base: head,
         gitDir,
+        repoId: repositoryId(gitDir),
     };
 
     // `worktree add` runs alone in its repository: git writes `.git/worktrees/<id>/commondir` with no lock or
@@ -1632,120 +1633,97 @@ async function deleteBranchAt(root: string, branch: string, tip: string): Promis
     await git(root, ["update-ref", "-d", ref, tip]);
 }
 
-/** Whether a merge of `commit` into `target` would change no file there, with git's own merge and no driver of a repository. */
-async function mergesToNothing(root: string, target: string, commit: string): Promise<boolean> {
-    try {
-        const base = (await git(root, ["merge-base", target, commit])).trim();
-        const paths = await git(
-            root,
-            ["diff-tree", "-r", "-z", "--name-only", "--no-renames", base, commit],
-            { maxBuffer: MAX_DIFF_BYTES },
-        );
-
-        // A merge driver can answer that nothing changes, whatever the commit has. Path, attribute, value, again and again.
-        const drivers = (
-            await git(root, ["check-attr", "-z", "--stdin", "merge"], {
-                input: paths,
-                maxBuffer: MAX_DIFF_BYTES,
-            })
-        ).split("\0");
-
-        if (
-            drivers.some(
-                (value, at) => at % 3 === 2 && !["unspecified", "set", "unset"].includes(value),
-            )
-        ) {
-            return false;
-        }
-
-        // It fails on a conflict, and in a git before 2.38.
-        const merged = await git(root, [
-            "-c",
-            "merge.default=text",
-            "-c",
-            "merge.renormalize=false",
-            "merge-tree",
-            "--write-tree",
-            "--no-messages",
-            target,
-            commit,
-        ]);
-
-        return merged.trim() === (await git(root, ["rev-parse", `${target}^{tree}`])).trim();
-    } catch {
-        return false;
-    }
-}
-
-/**
- * Whether the work of a commit is somewhere else than in `branch`: another local or remote branch has the commit, or a
- * merge into the main branch, or into the branch that the worktree came from, would change nothing (a squash merge).
- */
-async function isElsewhere(
-    root: string,
-    source: string,
-    branch: string,
-    commit: string,
-): Promise<boolean> {
-    const own = `refs/heads/${branch}`;
-    const holders = await git(root, [
-        "for-each-ref",
-        "--count=2",
-        "--format=%(refname)",
-        `--contains=${commit}`,
-        "refs/heads",
-        "refs/remotes",
-    ]);
-
-    if (holders.split("\n").some((ref) => ref !== "" && ref !== own)) {
-        return true;
-    }
-
-    const targets = new Set<string>();
-
-    for (const [folder, ref] of [
-        [root, "HEAD"],
-        [source, "HEAD"],
-        [root, "refs/remotes/origin/HEAD"],
-    ] as const) {
-        // A detached HEAD is no branch.
-        targets.add(
-            (
-                await git(folder, ["symbolic-ref", "-q", ref], { allowExit: [1] }).catch(() => "")
-            ).trim(),
-        );
-    }
-
-    for (const name of ["main", "master"]) {
-        targets.add(`refs/heads/${name}`);
-        targets.add(`refs/remotes/origin/${name}`);
-    }
-
-    targets.delete("");
-    targets.delete(own);
-
-    for (const target of targets) {
-        if (await mergesToNothing(root, target, commit)) {
-            return true;
-        }
-    }
-
-    return false;
-}
-
-/** Delete a branch that Pi Pocket made, with git's settings for it. */
-async function dropBranch(root: string, branch: string, tip: string): Promise<void> {
-    await deleteBranchAt(root, branch, tip);
+/** Delete git's settings for a branch that is gone. */
+async function forgetBranch(root: string, branch: string): Promise<void> {
     await git(root, ["config", "--local", "--remove-section", `branch.${branch}`]).catch(() => {});
 }
 
-type ReleasedBranch = Pick<Worktree, "branch" | "source" | "gitDir">;
+type ReleasedBranch = Pick<Worktree, "branch" | "source" | "gitDir" | "repoId">;
 
-/** Run with the main checkout of a released worktree's repository, while nothing else changes its branches here. */
-async function inReleasedRepo<T>(
-    { branch, source, gitDir }: ReleasedBranch,
-    run: (root: string) => Promise<T>,
-): Promise<T> {
+const OTHER_REPOSITORY =
+    "The folder that it was made from is in another Git repository now, so Pi Pocket deletes nothing.";
+
+/** Tells a repository's git folder from another one at the same place, also after a restart. */
+export function repositoryId(gitDir: string): string {
+    const { ino, birthtimeNs, ctimeNs } = lstatSync(gitDir, { bigint: true });
+
+    // Some file systems give no time, or the time of the last change for it.
+    return `${String(ino)}:${birthtimeNs === ctimeNs ? "0" : String(birthtimeNs)}`;
+}
+
+function sameRepository(a: string, b: string): boolean {
+    const [inoA, bornA] = a.split(":");
+    const [inoB, bornB] = b.split(":");
+
+    return inoA === inoB && (bornA === bornB || bornA === "0" || bornB === "0");
+}
+
+/**
+ * The repository that a worktree was made from, while its record and its source folder still lead to that one; throws when
+ * not. `found`: where the worktree itself is registered, for a record that does not say.
+ */
+export async function requireRepository(
+    { source, gitDir, repoId }: Pick<Worktree, "source" | "gitDir" | "repoId">,
+    found = gitDir,
+): Promise<{ gitDir: string; repoId: string }> {
+    const at = await gitCommonDirOf(source);
+
+    if (
+        found === undefined ||
+        !existsSync(found) ||
+        real(found) !== (gitDir ?? found) ||
+        (at !== undefined && at !== found)
+    ) {
+        throw new HttpError(409, OTHER_REPOSITORY);
+    }
+
+    const id = repositoryId(found);
+
+    if (repoId !== undefined && !sameRepository(repoId, id)) {
+        throw new HttpError(409, OTHER_REPOSITORY);
+    }
+
+    return { gitDir: found, repoId: repoId ?? id };
+}
+
+/**
+ * The repository of a branch that a version before 0.37.0 kept, whose record names only `source`. Undefined when that is
+ * not certain: a link can lead somewhere else by now, and only the branch's own log tells that it was made there.
+ */
+export async function provenRepository({
+    branch,
+    source,
+    at,
+}: {
+    branch: string;
+    source: string;
+    at: number;
+}): Promise<{ gitDir: string; repoId: string } | undefined> {
+    const gitDir = real(source) === resolve(source) ? await gitCommonDirOf(source) : undefined;
+
+    if (gitDir === undefined || !branch.startsWith("pocket/")) {
+        return undefined;
+    }
+
+    const log = await git(source, [
+        "log",
+        "--walk-reflogs",
+        "--date=unix",
+        "--format=%gd %gs",
+        `refs/heads/${branch}`,
+        "--",
+    ]).catch(() => "");
+    const [, made] = /@\{(\d+)\} branch: Created from [^\n]*$/.exec(log.trimEnd()) ?? [];
+
+    return made !== undefined && Number(made) * 1000 <= at
+        ? { gitDir, repoId: repositoryId(gitDir) }
+        : undefined;
+}
+
+/** The main checkout of a released worktree's repository. */
+async function releasedRoot(released: ReleasedBranch): Promise<string> {
+    const { branch, source, gitDir } = released;
+
     if (!branch.startsWith("pocket/") || workspaceScheme(source) !== undefined) {
         throw new HttpError(409, `Pi Pocket did not make the branch ${branch}.`);
     }
@@ -1757,126 +1735,173 @@ async function inReleasedRepo<T>(
         throw new HttpError(409, `${source} is not in a git repository anymore.`);
     }
 
-    return withRepoLock((await gitCommonDirOf(root)) ?? real(root), () => run(root));
+    return root;
+}
+
+/** The refs of what was saved for a branch (`saveWorktree`), each with its commit. */
+async function savedRefs(
+    root: string,
+    branch: string,
+    recorded: readonly string[] = [],
+): Promise<[ref: string, commit: string][]> {
+    const name = branch.replace(/^pocket\//, "");
+    const list = await git(root, [
+        "for-each-ref",
+        "--format=%(refname) %(objectname)",
+        `refs/pocket/saved/${name}-??????????`,
+        ...recorded.filter((ref) => ref.startsWith("refs/pocket/saved/")),
+    ]);
+
+    return list
+        .split("\n")
+        .filter((line) => line !== "")
+        .map((line) => line.split(" ") as [string, string]);
+}
+
+const isAncestor = async (root: string, commit: string, of: string) =>
+    (await git(root, ["merge-base", commit, of], { allowExit: [1] })).trim() === commit;
+
+/** All of the changes, each only while its ref has the value that was read, or none. */
+const updateRefs = (root: string, changes: string[]) =>
+    git(root, ["update-ref", "--no-deref", "--stdin"], { input: `${changes.join("\n")}\n` });
+
+/**
+ * Take away Git's own record of a worktree whose removal stopped after its folder went: it would hold the branch for good.
+ * Only that of this branch, at the private place that a removal gives it.
+ */
+async function forgetRemovedFolder(root: string, branch: string): Promise<void> {
+    const path = (
+        await git(root, ["for-each-ref", "--format=%(worktreepath)", `refs/heads/${branch}`])
+    ).trim();
+    const name = branch.replace(/^pocket\//, "");
+    const isOurs = /^\.releasing-(.+)-[0-9a-f]{12}$/.exec(basename(path))?.[1] === name;
+
+    if (isOurs && !existsSync(path) && existsSync(dirname(path))) {
+        await git(root, ["worktree", "remove", "--force", path]);
+    }
 }
 
 /**
- * After the folder of a released worktree went: delete its branch, unless it has work that is nowhere else. Such work in
- * the refs of a save (`saveWorktree`) goes on the branch, and the refs go. Gives the commit of a branch that stays.
+ * After the folder of a released worktree went: delete its branch, but only when a local branch that Pi Pocket did not
+ * make has all of its commits, and nothing was saved for it. Else it stays, for a person to delete. Work in one saved ref
+ * goes on top of it; no saved ref goes. Gives where the work is when that is not only the branch.
  */
 export async function settleReleasedBranch(
     released: ReleasedBranch,
     saved: readonly string[],
-): Promise<string | undefined> {
-    const { branch, source } = released;
+    check?: () => void,
+): Promise<{ work: "gone" | "kept"; beside: string[] }> {
+    const { branch } = released;
+    const root = await releasedRoot(released);
+    const { gitDir } = await requireRepository(released);
 
-    return inReleasedRepo(released, async (root) => {
+    return withRepoLock(gitDir, async () => {
         const own = `refs/heads/${branch}`;
-        const commitOf = async (ref: string) =>
-            (
-                await git(root, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`], {
-                    allowExit: [1],
-                })
-            ).trim();
 
-        // What a merge took in counts too: a save has the staged files there, when the disk had others.
-        const isDone = async (commit: string) => {
-            const [, , ...others] = (await git(root, ["rev-list", "--parents", "-n1", commit]))
-                .trim()
-                .split(" ");
-
-            for (const each of [commit, ...others]) {
-                if (!(await isElsewhere(root, source, branch, each))) {
-                    return false;
-                }
-            }
-
-            return true;
+        const change = async (changes: string[]) => {
+            await requireRepository(released);
+            check?.();
+            await updateRefs(root, changes);
         };
 
-        const tip = await branchTipIn(root, branch);
-        const refs = new Map<string, string>();
+        check?.();
+        await forgetRemovedFolder(root, branch);
 
-        if (
-            tip !== undefined &&
-            (await git(root, ["for-each-ref", "--format=%(worktreepath)", own])).trim() !== ""
-        ) {
+        const tip = await branchTipIn(root, branch);
+        const refs = await savedRefs(root, branch, saved);
+
+        if (tip === undefined) {
+            const beside = refs.map(([ref]) => ref);
+
+            return { work: beside.length === 0 ? "gone" : "kept", beside };
+        }
+
+        if ((await git(root, ["for-each-ref", "--format=%(worktreepath)", own])).trim() !== "") {
             throw new HttpError(409, `The branch ${branch} is checked out.`);
         }
 
-        for (const ref of saved) {
-            const commit = ref.startsWith("refs/pocket/saved/") ? await commitOf(ref) : "";
+        if (refs.length > 0 || saved.length > 0) {
+            const beside: [ref: string, commit: string][] = [];
 
-            if (commit !== "") {
-                refs.set(ref, commit);
+            for (const each of refs) {
+                if (!(await isAncestor(root, each[1], tip))) {
+                    beside.push(each);
+                }
             }
-        }
 
-        const unique: string[] = [];
+            const [first] = beside;
 
-        for (const commit of new Set([...(tip === undefined ? [] : [tip]), ...refs.values()])) {
-            if (!(await isDone(commit))) {
-                unique.push(commit);
+            if (beside.length === 1 && (await isAncestor(root, tip, first![1]))) {
+                await change([`update ${own} ${first![1]} ${tip}`]);
+                beside.pop();
             }
+
+            return { work: "kept", beside: beside.map(([ref]) => ref) };
         }
 
-        // Without those that another one has already.
-        const parents =
-            unique.length < 2
-                ? unique
-                : (await git(root, ["merge-base", "--independent", ...unique])).trim().split("\n");
-        let commit = parents[0];
+        // A symbolic ref is only another name of a branch, maybe of one that Pi Pocket made.
+        const holder = (
+            await git(root, [
+                "for-each-ref",
+                "--format=%(refname) %(objectname) %(symref)",
+                `--contains=${tip}`,
+                "refs/heads",
+            ])
+        )
+            .split("\n")
+            .map((line) => line.split(" "))
+            .find(
+                ([ref = "", , symref = ""]) =>
+                    ref !== "" && symref === "" && !ref.startsWith("refs/heads/pocket/"),
+            );
 
-        if (parents.length > 1) {
-            // One commit that has them all, with the files of the newest state of the folder.
-            const files = parents.find((each) => each === [...refs.values()].at(-1)) ?? commit!;
-
-            commit = (
-                await git(root, [
-                    "-c",
-                    "user.name=Pi Pocket",
-                    "-c",
-                    "user.email=pi-pocket@localhost",
-                    "commit-tree",
-                    `${files}^{tree}`,
-                    ...parents.flatMap((each) => ["-p", each]),
-                    "-m",
-                    `All unmerged work of ${branch}\n\nThe files are those of ${files}. The other parents have the rest.`,
-                ])
-            ).trim();
+        if (holder === undefined) {
+            return { work: "kept", beside: [] };
         }
 
-        if (commit === undefined) {
-            if (tip !== undefined) {
-                await dropBranch(root, branch, tip);
-            }
-        } else if (commit !== tip) {
-            // Only while the branch is still where it was.
-            await git(root, ["update-ref", own, commit, tip ?? "0".repeat(commit.length)]);
-        }
+        await change([`verify ${holder[0]!} ${holder[1]!}`, `delete ${own} ${tip}`]);
+        await forgetBranch(root, branch);
 
-        for (const [ref, at] of refs) {
-            await git(root, ["update-ref", "-d", ref, at]);
-        }
-
-        return commit;
+        return { work: "gone", beside: [] };
     });
 }
 
-/** Delete the branch of a released worktree for a person who saw it at `commit`, whatever it has. */
+/** Delete the branch of a released worktree, and what was saved for it, for a person who saw the branch at `commit`. */
 export async function deleteReleasedBranch(
-    released: ReleasedBranch,
+    released: ReleasedBranch & { saved?: readonly string[] },
     commit: string,
 ): Promise<void> {
-    await inReleasedRepo(released, async (root) => {
-        const tip = await branchTipIn(root, released.branch);
+    const { branch } = released;
+    const root = await releasedRoot(released);
+
+    if (released.gitDir !== undefined) {
+        await requireRepository(released);
+    }
+
+    await withRepoLock((await gitCommonDirOf(root)) ?? real(root), async () => {
+        await forgetRemovedFolder(root, branch);
+
+        const own = `refs/heads/${branch}`;
+        const tip = await branchTipIn(root, branch);
 
         if (tip !== undefined && !tip.startsWith(commit)) {
-            throw new HttpError(409, `The branch ${released.branch} changed. Look at it again.`);
+            throw new HttpError(409, `The branch ${branch} changed. Look at it again.`);
         }
 
-        if (tip !== undefined) {
-            await dropBranch(root, released.branch, tip);
+        if ((await git(root, ["for-each-ref", "--format=%(worktreepath)", own])).trim() !== "") {
+            throw new HttpError(409, `The branch ${branch} is checked out.`);
+        }
+
+        const changes = [
+            ...(tip === undefined ? [] : [`delete ${own} ${tip}`]),
+            ...(await savedRefs(root, branch, released.saved)).map(
+                ([ref, at]) => `delete ${ref} ${at}`,
+            ),
+        ];
+
+        if (changes.length > 0) {
+            await updateRefs(root, changes);
+            await forgetBranch(root, branch);
         }
     });
 }

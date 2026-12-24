@@ -22,6 +22,8 @@ import { isEnvFile } from "./secrets.ts";
 
 /** A large file is saved as any other, so it takes its size again in the repository; a save that takes longer fails. */
 const SAVE_TIMEOUT_MS = 10 * 60 * 1000;
+/** For what a clone inside the worktree gets from its remote. */
+const REMOTE_TIMEOUT_MS = 60_000;
 const MAX_LIST_BYTES = 512 * 1024 * 1024;
 /** The files in the git folder that name the work that a rebase or merge put aside. */
 const AUTOSTASH = ["rebase-merge/autostash", "rebase-apply/autostash", "MERGE_AUTOSTASH"];
@@ -39,7 +41,8 @@ const isThere = (path: string) => lstatSync(path, { throwIfNoEntry: false }) !==
 const lines = (output: string) => output.split("\0").filter((line) => line !== "");
 
 /** Git gets none of these from here, unless a commit has them already. Templates (`.env.example`) are normal files. */
-const isEnv = (path: string) => isEnvFile(basename(path)) || /^\.env(?!\.|$)/i.test(basename(path));
+const isEnv = (path: string) =>
+    isEnvFile(basename(path)) || basename(path).toLowerCase() === ".envrc";
 
 /** Go through each folder from `start` on, but follow no link. Throws for a folder that cannot be read. */
 async function walk(
@@ -113,6 +116,67 @@ async function survey(folder: string, signal?: AbortSignal): Promise<Survey> {
     return found;
 }
 
+/**
+ * What the remotes of a repository have now, as arguments that take it out of a list of commits: its remote-tracking refs
+ * can be old. It gets refs of its own for that. A remote that does not answer soon, or asks for a password, has nothing.
+ */
+async function fetchNow(folder: string, place: string, signal?: AbortSignal): Promise<string[]> {
+    const names = await git(folder, [place, "remote"], { safeReadOnly: true, signal });
+    const ssh = await git(folder, [place, "config", "core.sshCommand"], {
+        safeReadOnly: true,
+        allowExit: [1],
+        signal,
+    });
+    const env: Record<string, string> = {
+        GIT_TERMINAL_PROMPT: "0",
+        GIT_ASKPASS: "true",
+        SSH_ASKPASS_REQUIRE: "never",
+        GCM_INTERACTIVE: "never",
+        ...(ssh === "" && process.env["GIT_SSH_COMMAND"] === undefined
+            ? { GIT_SSH_COMMAND: "ssh -o BatchMode=yes" }
+            : {}),
+    };
+    const have: string[] = [];
+
+    for (const [at, name] of names.split("\n").entries()) {
+        if (name === "") {
+            continue;
+        }
+
+        const refs = `refs/pocket-now/${String(at)}/`;
+        const fetched = await git(
+            folder,
+            [
+                place,
+                "-c",
+                "core.hooksPath=/dev/null",
+                "fetch",
+                "--quiet",
+                "--prune",
+                "--no-tags",
+                "--no-recurse-submodules",
+                "--no-write-fetch-head",
+                "--no-auto-maintenance",
+                "--",
+                name,
+                `+refs/heads/*:${refs}*`,
+            ],
+            { env, timeoutMs: REMOTE_TIMEOUT_MS, signal },
+        ).then(
+            () => true,
+            () => false,
+        );
+
+        if (fetched) {
+            have.push(`--glob=${refs}*`);
+        }
+    }
+
+    signal?.throwIfAborted();
+
+    return have.length === 0 ? [] : ["--not", ...have];
+}
+
 /** Whether a repository inside the worktree holds only what its own remote has too, whatever its settings hide. */
 async function nestedIsSafe(folder: string, bare: boolean, signal?: AbortSignal): Promise<boolean> {
     try {
@@ -161,7 +225,13 @@ async function nestedIsSafe(folder: string, bare: boolean, signal?: AbortSignal)
                     (line) => /^[a-zS] /.test(line) && isThere(join(folder, line.slice(2))),
                 )) &&
             (tips.length === 0 ||
-                (await run("rev-list", "--max-count=1", ...tips, "--not", "--remotes")) === "")
+                ((await run("rev-list", "--max-count=1", ...tips, "--not", "--remotes")) === "" &&
+                    (await run(
+                        "rev-list",
+                        "--max-count=1",
+                        ...tips,
+                        ...(await fetchNow(folder, place, signal)),
+                    )) === ""))
         );
     } catch {
         return false;
@@ -194,7 +264,7 @@ export async function requireSavable(folder: string, signal?: AbortSignal): Prom
     for (const path of found.repositories) {
         if (!(await nestedIsSafe(join(folder, path), found.bare.has(path), signal))) {
             throw new Error(
-                `the Git repository inside it at ${path} has work that is on no remote, and this repository cannot save it`,
+                `the Git repository inside it at ${path} has work that is on no remote, or its remote does not answer, and this repository cannot save it`,
             );
         }
     }
@@ -227,6 +297,42 @@ export async function filesOf(folder: string, signal?: AbortSignal): Promise<str
     }
 
     return hash.digest("hex");
+}
+
+/** The branches that surely keep the commits of the worktree: its own, and the one that it is on, if Pi Pocket did not make it. */
+async function branchesOf(folder: string, branch: string, signal?: AbortSignal): Promise<string[]> {
+    const own = `refs/heads/${branch}`;
+    const on = await git(folder, ["symbolic-ref", "-q", "HEAD"], {
+        safeReadOnly: true,
+        allowExit: [1],
+        signal,
+    });
+
+    return /^refs\/heads\/(?!pocket\/)/.test(on) ? [own, on.trim()] : [own];
+}
+
+/** Throws unless git can read back all that the worktree at `folder` has: its commits on its branch or in `refs`, and `refs`. */
+export async function requireSaved(
+    folder: string,
+    branch: string,
+    refs: readonly string[],
+    signal?: AbortSignal,
+): Promise<void> {
+    const options = { safeReadOnly: true, timeoutMs: SAVE_TIMEOUT_MS, signal };
+    const holders = [...(await branchesOf(folder, branch, signal)), ...refs];
+    const holder = await git(
+        folder,
+        ["for-each-ref", "--count=1", "--contains=HEAD", ...holders],
+        options,
+    );
+
+    if (holder === "") {
+        throw new Error("its commits are on no branch");
+    }
+
+    if (refs.length > 0) {
+        await git(folder, ["rev-list", "--objects", "--quiet", ...refs, "--not", "HEAD"], options);
+    }
 }
 
 /** Save the worktree at `folder`. Throws when anything cannot be read or saved. */
@@ -466,7 +572,7 @@ export async function saveWorktree(
         const parents = [head];
         const isKept = async (...refs: string[]) =>
             (await run(["for-each-ref", "--count=1", `--contains=${head}`, ...refs])) !== "";
-        const branches = ["refs/heads", "refs/tags", "refs/remotes"];
+        const branches = await branchesOf(folder, branch, signal);
 
         for (const ref of earlier) {
             const trees = await run([
@@ -480,7 +586,7 @@ export async function saveWorktree(
                 [...trees.split("\n"), headTree].includes(stagedTree) &&
                 (await run(["diff-tree", "-r", "--name-only", "--diff-filter=d", ref, tree])) ===
                     "" &&
-                (await isKept(...branches, "refs/pocket/saved"))
+                (await isKept(...branches, ...earlier))
             ) {
                 return saved;
             }
