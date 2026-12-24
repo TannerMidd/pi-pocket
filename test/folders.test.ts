@@ -685,6 +685,37 @@ test("a write, and a change of what Pi trusts, drop what was read before it", as
     await own.read(home, "saveProjectTrust", project, agentDir, "trust");
 });
 
+test("a write through a link drops what was read by the real name, and the other way round", async () => {
+    const own = new Folders();
+    const real = join(project, "late");
+    const link = join(project, "late-link");
+    const change = (value: string): SystemChange => ({
+        set: [{ mode: "light", token: "color.late", value, type: "color" }],
+    });
+
+    mkdirSync(real);
+    symlinkSync(real, link, "dir");
+    FOLDER_LIMITS.readMs = 10_000;
+    await own.read(real, "writeDesignSystem", real, change("#aaaaaa"));
+
+    for (const [reader, writer, value] of [
+        [real, link, "#bbbbbb"],
+        [link, real, "#cccccc"],
+    ] as const) {
+        FOLDER_LIMITS.readMs = 300;
+        hang();
+        await assert.rejects(own.read(reader, "designSystem", reader), FolderSilent);
+        answer();
+        await own.back(reader, "designSystem");
+        FOLDER_LIMITS.readMs = 10_000;
+        await own.read(writer, "writeDesignSystem", writer, change(value));
+        assert.match(
+            JSON.stringify(await own.read(reader, "designSystem", reader)),
+            new RegExp(value),
+        );
+    }
+});
+
 test("a worker's report goes out when nobody can look at its files, and they are looked at together", async (t) => {
     const lead = await newSession(app);
 

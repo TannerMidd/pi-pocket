@@ -1613,7 +1613,7 @@ export async function discardHalfMade(
                 return "its folder has changes";
             }
 
-            check();
+            await check();
             await removeWorktreeLocked(root, worktree, false);
         }
 

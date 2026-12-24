@@ -34,6 +34,7 @@ import {
 import { basename, join, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { after, before, test } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import type { FauxResponseStep } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { SubagentsDoc } from "../src/server/docs.ts";
@@ -41,6 +42,7 @@ import { git as runGit, GitError } from "../src/server/git.ts";
 import { checkWorktreeDestination, type WorktreeDestProbe } from "../src/server/worktree-copy.ts";
 import {
     createWorktree,
+    discardHalfMade,
     discardWorktree,
     inWorktree,
     lookAtPaths,
@@ -1880,6 +1882,26 @@ async function halfMade(
 
     return { worktree, dataDir };
 }
+
+test("the removal of a half-made worktree waits for its last check, and stays when that refuses", async () => {
+    const { worktree } = await createWorktree(cleanRepo(), join(root, "last-check"), "last");
+    let checks = 0;
+
+    await assert.rejects(
+        discardHalfMade(worktree, async () => {
+            // Longer than git needs to delete it.
+            await delay(++checks === 3 ? 1500 : 0);
+            assert.equal(existsSync(worktree.path), true, `check ${checks}`);
+
+            if (checks === 3) {
+                throw new Error("a session has it now");
+            }
+        }),
+        /a session has it now/,
+    );
+    assert.equal(checks, 3);
+    assert.equal(existsSync(worktree.path), true);
+});
 
 test("start-up recovery never removes a half-made worktree that holds work or that a session uses", async () => {
     const cases = [

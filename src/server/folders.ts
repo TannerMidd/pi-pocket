@@ -118,6 +118,16 @@ const WRITES: ReadonlySet<ReadName> = new Set<ReadName>([
     "copyToWorktree",
 ]);
 
+/**
+ * The ones after which no older answer counts, whatever its folder is called: what Pi trusts holds in every folder, and
+ * a folder that was read through a link has another name than the one that was written.
+ */
+const ANYWHERE: ReadonlySet<ReadName> = new Set<ReadName>([
+    "saveProjectTrust",
+    "writeDesignSystem",
+    "writeDesignText",
+]);
+
 /** The ones that check what is there now: each looks itself, and never takes the answer of one that began before it. */
 const FRESH: ReadonlySet<ReadName> = new Set<ReadName>(["managedRoot"]);
 
@@ -341,8 +351,16 @@ export class Folders {
 
         line.count++;
         this.#writes.set(place, line);
-        // What Pi trusts counts in every folder.
-        const changed = () => this.changed(name === "saveProjectTrust" ? undefined : folder);
+
+        const changed = () => {
+            if (ANYWHERE.has(name)) {
+                this.changed();
+            } else {
+                this.changed(folder);
+                this.changed(place);
+            }
+        };
+
         let gaveUp = false;
         let timer: NodeJS.Timeout | undefined;
         const mine = line.over.then(async () => {

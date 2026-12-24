@@ -1931,12 +1931,14 @@ export class PocketApp {
                     this.spend.runEnded(id);
 
                     for (const { by, path, left } of this.folderWaits.runEnded(id)) {
-                        void this.collab.activity(
-                            id,
-                            by,
-                            `chose not to wait for ${homePath(path)}. Pi answered without ${left.join(", ")}`,
-                            false,
-                        );
+                        void this.collab
+                            .activity(
+                                id,
+                                by,
+                                `chose not to wait for ${homePath(path)}. Pi answered without ${left.join(", ")}`,
+                                false,
+                            )
+                            .catch(() => {});
                     }
 
                     // No request follows the last tool call of a run that ended or was stopped (PiP's runs too).

@@ -1228,24 +1228,28 @@ export class LinkedSessions implements LinkedSessionsApi {
         if (worktree !== undefined && end.outcome === "done") {
             // What it changed is an extra: its report goes out also when nobody can look at its folder.
             try {
-                const looked = worktreeReportFacts(worktree);
+                const looked = (async () => {
+                    const facts = await worktreeReportFacts(worktree);
+
+                    if (facts !== undefined) {
+                        await this.#recordChanged(
+                            id,
+                            facts.files.map((file) => join(worktree.path, file)),
+                        );
+                    }
+
+                    return facts;
+                })();
 
                 // Git that hangs in the file system does not end at its own limit.
                 if (!(await within(looked, REPORT_LOOK.ms))) {
                     throw new Error("its folder did not answer in time.");
                 }
 
-                const facts = await looked;
+                const mergeNote = (await looked)?.mergeNote;
 
-                if (facts !== undefined) {
-                    await this.#recordChanged(
-                        id,
-                        facts.files.map((file) => join(worktree.path, file)),
-                    );
-
-                    if (facts.mergeNote !== undefined) {
-                        worktreeNote = `${worktreeNote} ${facts.mergeNote}`;
-                    }
+                if (mergeNote !== undefined) {
+                    worktreeNote = `${worktreeNote} ${mergeNote}`;
                 }
             } catch (error) {
                 if (app.isClosingError?.(error)) {
