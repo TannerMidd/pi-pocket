@@ -10,8 +10,7 @@ import type { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 
 after(cleanUp);
 
-const home = join(root, "home");
-const mac = { platform: "darwin", execPath: "/Apps/Pi Pocket/node/bin/node", home } as const;
+const mac = { platform: "darwin", execPath: "/Apps/Pi Pocket/node/bin/node" } as const;
 const installer = {
     NPM_CONFIG_PREFIX: "/Apps/Pi Pocket/app",
     NPM_CONFIG_CACHE: "/Apps/Pi Pocket/npm-cache",
@@ -25,41 +24,16 @@ const result = (env: NodeJS.ProcessEnv, machine: Parameters<typeof agentEnvChang
     return Object.fromEntries(Object.entries(all).filter(([, value]) => value !== undefined));
 };
 
-test("an installer setup keeps its npm folders to itself, and gives back the person's", () => {
-    const bin = join(root, "own-bin");
+test("an installer setup keeps its npm folders to itself, gives back the person's, and leaves PATH", () => {
+    const env = { ...installer, PATH: `${bundled}:/own/bin`, PI_POCKET_LAUNCHER: "1", A: "1" };
+    const kept = { PATH: env.PATH, A: "1" };
 
-    mkdirSync(bin, { recursive: true });
-    writeFileSync(join(bin, "npm"), "");
-
-    const env = {
-        ...installer,
-        PATH: `${bundled}:${bin}:/usr/bin`,
-        PI_POCKET_LAUNCHER: "1",
-        A: "1",
-    };
-
-    assert.deepEqual(result(env), { PATH: `${bin}:/usr/bin:${bundled}`, A: "1" });
+    // No prefix of any kind in its place: nvm refuses to work with one.
+    assert.deepEqual(result(env), kept);
     assert.deepEqual(result({ ...env, PI_POCKET_USER_NPM_CONFIG_PREFIX: "/mine" }), {
-        PATH: `${bin}:/usr/bin:${bundled}`,
-        A: "1",
+        ...kept,
         NPM_CONFIG_PREFIX: "/mine",
     });
-    // Without an npm of the person's own, the app's serves, but does not install into the app.
-    assert.deepEqual(result({ ...installer, PATH: `${bundled}:/nothing` }), {
-        PATH: `/nothing:${bundled}`,
-        NPM_CONFIG_PREFIX: join(home, ".local"),
-    });
-});
-
-test("nvm works in an agent's shell also when the server's PATH does not name it", () => {
-    const nvmHome = join(root, "nvm-home");
-
-    mkdirSync(join(nvmHome, ".nvm"), { recursive: true });
-    // nvm refuses to work while NPM_CONFIG_PREFIX is set.
-    assert.deepEqual(
-        result({ ...installer, PATH: `${bundled}:/nothing` }, { ...mac, home: nvmHome }),
-        { PATH: `/nothing:${bundled}` },
-    );
 });
 
 test("an installer setup on Windows does the same, with names in any case", () => {
@@ -67,21 +41,11 @@ test("an installer setup on Windows does the same, with names in any case", () =
         npm_config_prefix: "C:\\Pi\\app",
         NPM_CONFIG_CACHE: "C:\\Pi\\npm-cache",
         Path: "C:\\Pi\\node;C:\\Pi\\app;C:\\Windows",
-        APPDATA: "C:\\Users\\a\\AppData\\Roaming",
     };
 
-    assert.deepEqual(
-        result(env, {
-            platform: "win32",
-            execPath: "C:\\Pi\\node\\node.exe",
-            home: "C:\\Users\\a",
-        }),
-        {
-            npm_config_prefix: "C:\\Users\\a\\AppData\\Roaming\\npm",
-            Path: "C:\\Windows;C:\\Pi\\node;C:\\Pi\\app",
-            APPDATA: env.APPDATA,
-        },
-    );
+    assert.deepEqual(result(env, { platform: "win32", execPath: "C:\\Pi\\node\\node.exe" }), {
+        Path: env.Path,
+    });
 });
 
 test("the person's own npm folders stay as they are", () => {

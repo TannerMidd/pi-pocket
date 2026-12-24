@@ -1,11 +1,10 @@
 /**
  * The environment of what agents run: their shells, `!` commands, checks, and background jobs. It is the server's own,
  * without what is there for Pi Pocket alone. With that, a second Pi Pocket that an agent starts would open this one's
- * data, and `npm install -g` would write into the app. A feature that needs a variable gives it to its command
+ * data, and `npm install -g` would write into the app's package folder. PATH stays as it is: agents keep the Node.js that
+ * they had. A feature that needs a variable gives it to its command
  * (`host.commandEnv`, the `env` of a background task).
  */
-import { existsSync, readFileSync } from "node:fs";
-import { homedir } from "node:os";
 import { posix, win32 } from "node:path";
 
 /** What the launcher tells the server. */
@@ -21,19 +20,6 @@ const INSTALLER = ["NPM_CONFIG_PREFIX", "NPM_CONFIG_CACHE", "NPM_CONFIG_UPDATE_N
 /** Before the name of a variable: what the person had in it before the start script (`packaging/`) set it. */
 const USER = "PI_POCKET_USER_";
 
-/** What shows a version manager of Node.js. */
-const MANAGERS = ["NVM_DIR", "NVM_HOME", "FNM_DIR", "ASDF_DIR", "ASDF_DATA_DIR", "VOLTA_HOME"];
-const MANAGER_FOLDERS = [
-    ".nvm",
-    ".fnm",
-    ".local/share/fnm",
-    "Library/Application Support/fnm",
-    ".asdf",
-    ".volta",
-    ".nodenv",
-    ".local/share/mise",
-];
-
 /** What the person had in the variables that the server sets for itself. */
 const before = new Map<string, string | undefined>();
 
@@ -46,15 +32,14 @@ export function setServerEnv(name: string, value: string): void {
     process.env[name] = value;
 }
 
-type Machine = { platform: NodeJS.Platform; execPath: string; home: string };
+type Machine = { platform: NodeJS.Platform; execPath: string };
 
 /** What differs from the server's environment: a variable that is undefined goes. */
 export function agentEnvChanges(
     env: NodeJS.ProcessEnv = process.env,
-    { platform, execPath, home }: Machine = {
+    { platform, execPath }: Machine = {
         platform: process.platform,
         execPath: process.execPath,
-        home: homedir(),
     },
 ): NodeJS.ProcessEnv {
     const windows = platform === "win32";
@@ -108,42 +93,12 @@ export function agentEnvChanges(
         if (read(name) === value) {
             const user = read(USER + name);
 
+            // Without one, npm installs beside the Node.js it runs on.
             changes[keyOf(name)] = user === value ? undefined : user;
         }
     }
 
-    // The app's Node.js and npm come after the person's own, and still serve who has none.
-    const ours = [nodeFolder, windows ? prefix : path.join(prefix, "bin")];
-    const all = (read("PATH") ?? "").split(path.delimiter);
-    const own = all.filter((each) => each === "" || !ours.some((folder) => same(each, folder)));
-
-    changes[keyOf("PATH")] = [...own, ...ours].join(path.delimiter);
-
-    const npm = windows ? "npm.cmd" : "npm";
-
-    if (
-        changes[keyOf("NPM_CONFIG_PREFIX")] === undefined &&
-        !own.some((folder) => folder !== "" && existsSync(path.join(folder, npm))) &&
-        !namesPrefix(path.join(home, ".npmrc")) &&
-        !MANAGERS.some((name) => read(name) !== undefined) &&
-        !MANAGER_FOLDERS.some((folder) => existsSync(path.join(home, folder)))
-    ) {
-        // The app's npm would install into the app's own Node.js. Not for who has a version manager that the server's
-        // PATH does not name: nvm refuses to work while a prefix is set, and others would install elsewhere.
-        changes[keyOf("NPM_CONFIG_PREFIX")] = windows
-            ? path.join(read("APPDATA") ?? path.join(home, "AppData", "Roaming"), "npm")
-            : path.join(home, ".local");
-    }
-
     return changes;
-}
-
-function namesPrefix(file: string): boolean {
-    try {
-        return /^\s*prefix\s*=/m.test(readFileSync(file, "utf8"));
-    } catch {
-        return false;
-    }
 }
 
 /** The whole environment, for a process that the server starts itself. */
