@@ -28,6 +28,11 @@ import { gitIn, initWorktreeRepo, makeTempDir } from "./worktree-helpers.ts";
 
 const FILES = { ".gitignore": "*.log\n", "a.ts": "a\n", "sub/b.ts": "b\n" };
 
+/** A clone that can commit: it does not get the name in its remote's settings, and not every machine has one. */
+function cloneIn(cwd: string, ...args: string[]): void {
+    gitIn(cwd, "clone", "-q", "-c", "user.name=T", "-c", "user.email=t@example.com", ...args);
+}
+
 function setup(t: TestContext) {
     const base = makeTempDir(t, "pp-save-");
     const repo = initWorktreeRepo(join(base, "repo"), FILES);
@@ -177,7 +182,7 @@ test("a repository inside it stays safe: ignored ones are found, and no setting 
     const inner = join(path, "deep", "clone.log");
 
     mkdirSync(join(path, "deep"));
-    gitIn(base, "clone", "-q", remote, inner);
+    cloneIn(base, remote, inner);
     assert.equal(await save(), undefined);
 
     gitIn(inner, "tag", "-m", "tag", "v1");
@@ -210,7 +215,7 @@ test("a clone inside it keeps the folder when its remote no longer has the work,
     const inner = join(path, "clone.log");
 
     gitIn(remote, "branch", "feature");
-    gitIn(base, "clone", "-q", "-b", "feature", remote, inner);
+    cloneIn(base, "-b", "feature", remote, inner);
     writeFileSync(join(inner, "own.ts"), "own\n");
     gitIn(inner, "add", ".");
     gitIn(inner, "commit", "-qm", "own");
@@ -231,7 +236,7 @@ test("work that a paused rebase put aside in a repository inside it keeps the fo
     const remote = initWorktreeRepo(join(base, "remote"), { "r.ts": "r\n" });
     const inner = join(path, "clone.log");
 
-    gitIn(base, "clone", "-q", remote, inner);
+    cloneIn(base, remote, inner);
     writeFileSync(join(inner, "r.ts"), "put aside\n");
     gitIn(inner, "-c", "sequence.editor=echo break >", "rebase", "-i", "--autostash", "HEAD");
     assert.equal(gitIn(inner, "status", "--porcelain"), "");
@@ -243,7 +248,7 @@ test("a file written in a clone inside it after the save fails the last look", a
     const { base, path, saveAll } = setup(t);
     const remote = initWorktreeRepo(join(base, "remote"), { "r.ts": "r\n" });
 
-    gitIn(base, "clone", "-q", remote, join(path, "clone.log"));
+    cloneIn(base, remote, join(path, "clone.log"));
     const { files } = await saveAll();
 
     assert.equal(await filesOf(path), files);
