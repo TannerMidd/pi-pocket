@@ -158,6 +158,10 @@
     background: none;
 }
 
+.widget-frame:not([data-ready]) {
+    pointer-events: none;
+}
+
 .widget-frame[data-ready] {
     opacity: 1;
 }

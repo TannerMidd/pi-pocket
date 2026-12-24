@@ -711,7 +711,16 @@ export const THING_BRIDGE_SCRIPT = `(() => {
 
         const focused = from.focus && find(from.focus);
 
-        if (focused) {
+        // The app gives this page the focus only when the old one had it, and that comes a moment later.
+        const take = (tries) => {
+            if (!document.hasFocus()) {
+                if (tries > 0) {
+                    setTimeout(take, 20, tries - 1);
+                }
+
+                return;
+            }
+
             focused.focus({ preventScroll: true });
 
             if (from.caret) {
@@ -719,6 +728,10 @@ export const THING_BRIDGE_SCRIPT = `(() => {
                     focused.setSelectionRange(from.caret[0], from.caret[1]);
                 } catch {}
             }
+        };
+
+        if (focused) {
+            take(25);
         }
     };
 

@@ -66,9 +66,9 @@ The kit shows the page only when the theme, the font, and the first state are th
 ## Elements
 
 - `<button>`, with `class="primary"`, `quiet`, `danger`, or `round` (a large round one). `data-icon="…"` puts an icon before the words, or alone, with an `aria-label`: plus minus close check play pause reset skip trash edit search send copy back next more. A script can change `button.dataset.icon`. `aria-pressed="true"` for a choice that is on.
-- `<form>` or `<div class="row">`: 1 line. The text field of a form grows, and so does `class="grow"`. A form with `.field` labels in it is a column.
+- `<form>` or `<div class="row">`: 1 line. The text field of a form grows, a number field stays small, and so does `class="grow"`. A form with `.field` labels in it is a column.
 - `<label class="field">Cached <output>70%</output><input type="range"></label>`: the label, its value at the right, and the control under them. A number field, a `<select class="short">`, or a switch stands on the line itself: `<label class="field">Sound <input type="checkbox" role="switch"></label>`.
-- `<ul class="list">`: rows with a checkbox label (a radio when only 1 can be on), or `<span class="grow">` and a value. A quiet button at the end of a row shows on hover. Draw the whole list again after a change: the keyboard focus stays.
+- `<ul class="list">`: rows with a checkbox label (a radio when only 1 can be on), or `<span class="grow">` and a value. A quiet button at the end of a row shows on hover. A long name wraps. Draw the whole list again after a change: the keyboard focus stays.
 - `<progress value="3" max="8">`, without `value` while something runs.
 - `<pi-tabs><button value="day">Day</button>…</pi-tabs>`: `tabs.value`, and a `change` event when the person chooses (not when a script sets `value`). An element with `data-tab="day"` shows with that tab.
 - `<pi-chart type="line" label="Spending">`, or `type="bars"`: `chart.data = [{ name: "Mon", value: 12 }, …]` (or numbers), `chart.format = (value) => "$" + value`. `min` and `max` fix the scale. It shows the value under the pointer: write no axis. It is 96 px high, or as high as its place permits.
@@ -80,7 +80,7 @@ The kit shows the page only when the theme, the font, and the first state are th
 It fills the width, from 220 to 1200 px, and any height. The kit gives:
 
 - `<main class="center">` for one thing in the middle.
-- `<main class="split">`: parts one over the other, and side by side in a wide place. Use it when there are 2 parts.
+- `<main class="split">`: parts one over the other, and side by side in a wide place. Give it 2 `<section>`s: the point, and the rest.
 - `class="grid"`: columns that fit. `class="end"`: at the bottom.
 - `class="extra"`: gone in a tiny window (under 190 px high or 230 px wide). Mark all but the point of the widget with it.
 - For more, `@media (min-width: 560px)` is the wide place. Never set a height in px on the page.
@@ -93,7 +93,7 @@ It fills the width, from 220 to 1200 px, and any height. The kit gives:
 - `pi.short(value)`: what the folded widget shows, up to 16 characters: `"3 left"`, or `{ text, tone: "ok" | "warn" | "accent", progress: 0.4 }`. For a countdown `{ until: endTime, alert: "Time for a break" }`: the app counts, and alerts 1 time at the end, also when the page sleeps or sets the next value at that moment. `null` removes it. Set it for each widget that has 1 value to know.
 - `pi.alert("Build failed")`: a mark, and a sound or a notification if the person permits it: the app asks. Do not play a sound yourself. `pi.needs(true)`: only a quiet mark.
 - `pi.hold(true)` while something runs that a new page would stop, such as a recording: a new version then waits, and the app asks before it moves the widget to its own window. `pi.hold(false)` after it.
-- `pi.presence.watch((people) => …)`: `[{ person, name, me, value }]`, who has it open. The person here is the one with `me: true`, also as `pi.presence.me` (undefined until the first call). `person` is the stable id: use it for a vote (`"vote:" + person`), and `name` to show.
+- `pi.presence.watch((people) => …)`: `[{ person, name, me, value }]`, who has it open. The person here is the one with `me: true`, also as `pi.presence.me` (undefined until the first call). `person` is the stable id: use it for a vote (`"vote:" + person`). Show each `name` as a `.tag`.
 - `pi.view.watch(({ place, width, height, visible }) => …)`: stop work that nobody sees. `pi.title("Sprint 12")` replaces the name in the bar.
 - `await pi.send(value)`: a message to Pi, which the person confirms. It rejects when they cancel.
 - A public link has the kit and no `pi`. Write `window.pi?.` only if the widget must work there.

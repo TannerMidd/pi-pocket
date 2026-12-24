@@ -36,7 +36,7 @@
         --ease: cubic-bezier(0.23, 1, 0.32, 1);
         --fast: 140ms;
         --tap: 32px;
-        --pad: 16px;
+        --pad: 12px;
         --gap: 12px;
     }
 
@@ -127,6 +127,11 @@
         animation-duration: 1ms !important;
         animation-iteration-count: 1 !important;
         transition-duration: 1ms !important;
+    }
+
+    html[data-motion="reduced"] progress:indeterminate {
+        animation: none;
+        background-position: 50% 0;
     }
 
     [hidden] {
@@ -654,7 +659,7 @@
     }
 
     .list > li > :last-child:not(button, label) {
-        padding-right: 8px;
+        margin-right: 8px;
     }
 
     .list > li > label {
@@ -697,8 +702,8 @@
             opacity: 1;
         }
 
-        .list > li > :nth-last-child(2):not(label) {
-            padding-right: 8px;
+        .list > li:has(> button.quiet:last-child) > :nth-last-child(2):not(label) {
+            margin-right: 8px;
         }
     }
 
@@ -927,9 +932,25 @@
         }
     }
 
+    /* Wide and low: each part scrolls by itself. The room at its sides is for focus rings and rows. */
+    @media (min-width: 560px) and (max-height: 480px) {
+        body:has(.split) {
+            height: 100%;
+        }
+
+        .split {
+            min-height: 0;
+        }
+
+        .split > * {
+            overflow: auto;
+            margin-inline: -8px;
+            padding-inline: 8px;
+        }
+    }
+
     @media (max-height: 190px), (max-width: 230px) {
         :root {
-            --pad: 12px;
             --gap: 8px;
         }
 
