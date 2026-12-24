@@ -1,6 +1,6 @@
 # Widgets anywhere: the rules for the web app and the desktop app
 
-Status: draft 2, for the version after 0.37.0. Both apps follow this page. A widget is a small tool that belongs to a person, not to a session.
+Status: draft 3, for the version after 0.37.0. The web app follows it. Both apps follow this page. A widget is a small tool that belongs to a person, not to a session.
 
 All sizes are logical pixels (CSS pixels in the web app, points in the native app).
 
@@ -26,20 +26,21 @@ All sizes are logical pixels (CSS pixels in the web app, points in the native ap
 
 - **Folded** is not a place. It is a switch on any place. A folded widget is a pill, and it goes back to its place when it opens.
 - A new widget opens in `right`, or where it was last on this device. On a phone it opens as a sheet.
-- The chat always keeps 420 of width and 320 of height. When a dock does not fit, its widgets show as pills. The stored layout does not change, so they come back when there is room. The same applies to `sidebar` while the sidebar is folded.
+- A `float` that the person never placed opens beside the chat column, not over its text. With no room beside it, it opens at the bottom right.
+- The chat always keeps 420 of width and 320 of height, next to the real width of a panel that is open. When a dock does not fit, its widgets show as pills. The stored layout does not change, so they come back when there is room. The same applies to `sidebar` while the sidebar is folded.
 - A Files, Browser, or extension panel stays between the chat and the `right` dock.
 - Sheets, the launcher, the sign-in screen, and Assistant mode are above widgets. A widget never covers a question for approval.
 
 ### Tabs
 
-2 or more widgets in 1 dock are tabs. There is no split. The tab row is 30 high and shows only with 2 or more. A tab shows the name, and the short value if there is one. Drag a tab out to move that widget. The hidden tabs continue to run.
+2 or more widgets in 1 dock are tabs. There is no split. The tab row is 30 high and shows only with 2 or more. A tab shows the name, and the short value if there is one. Drag a tab out to move that widget. The hidden tabs continue to run, up to the limit of section 9.
 
 ### Drag and snap
 
 1. A press on the bar and a move of 4 starts the drag. The widget becomes a float under the pointer.
-2. The possible places light up softly. A place becomes stronger when the pointer is in it: within 72 of the left, right, or bottom edge of the area right of the sidebar, or on the sidebar.
+2. Only the place under the pointer shows: a soft fill and a thin line, and the app makes 28 of room there. A small mark shows where the others are. The pointer is in a place when it is within 72 of the left, right, or bottom edge of the area right of the sidebar, or on the sidebar.
 3. Let go in a place: the widget docks and the app makes room. Let go in a different position: it floats there.
-4. A float snaps to 12 from an edge when it is within 16 of that line. Hold Alt (Option) for no snap.
+4. A float snaps to 12 from an edge of the app, and to 12 beside the chat column, when it is within 16 of that line. Hold Alt (Option) for no snap.
 5. Escape during the drag puts it back.
 6. A drag out of the app window: let go outside, and the widget detaches there. A browser that does not allow this keeps it as a float at the edge.
 
@@ -52,21 +53,24 @@ The bar is 28 high. At rest it shows only the name, in muted text. On hover, on 
 ### The pill
 
 - Height 32, width up to 220. It shows a 6 dot in the colour of the tone, the name, and 1 short value.
-- Pills stand in 1 row at the bottom right of the chat, 12 above the message box. A new pill comes at the left end. More than 4 pills become 1 pill with a number.
+- Pills stand in 1 row of their own above the message box, at its right end. The app keeps that room free, so a pill never covers a line of the chat. A new pill comes at the left end. More than 4 pills become 1 pill with a number.
 - A click opens the widget in its place. Drag a pill to dock it or to float it.
 
 ### Detach
 
-- 1 click opens a real window with the last window size. The window has no app frame: only the widget.
+- 1 click opens a real window with the last window size. The window has no app frame: only the widget. Under the mouse, a bar of 24 shows the name and "Put back".
 - When the window closes, the widget goes back to its last place in the app. If the main window is closed, that place is stored.
 - **Browser:** Document Picture-in-Picture, which stays on top. The browser permits 1 such window. A second widget, or a browser that cannot do it, uses a normal small window.
 - **Native app:** always a native window. "Stay on top" is in its menu, is on by default, and is stored. Any number can be open.
-- A web page cannot take a live page to a different window: the widget starts again there. It gets its device memory back (section 6), so a timer continues. The native app must move the web view if the system permits it, and uses the same rule if it does not.
+- A web page cannot take a live page to a different window: the widget starts again there. It gets its device memory back (section 6), so a timer continues, and also what the person typed (`contenteditable` too), the scroll position, and the focus. If a password, a file, or something that the widget holds (`pi.hold`) cannot go along, the app asks 1 time before the move. The native app must move the web view if the system permits it, and uses the same rule if it does not.
 
-### Phone (width below 700, or touch with height below 500)
+### Phone (touch, with a width below 700 or a height below 500)
+
+A narrow window on a computer is not a phone: it keeps floats and pills.
 
 - Only pills and 1 sheet. The pill row is above the message box, over any session and Home, and scrolls sideways.
-- A tap opens the sheet. A swipe down on its bar, Back, or a tap outside folds it. The widget continues to run.
+- A tap opens the sheet. Its bar has the names of all open widgets: a tap on a name or 1 swipe sideways changes the widget.
+- With the keyboard open, the sheet stands above it. A swipe down on its bar, Back, or a tap outside folds it. The widget continues to run.
 - Close is in the menu.
 - The phone does not change the places of a different device.
 
@@ -94,7 +98,7 @@ A widget never takes the focus by itself. A screen reader hears each move, for e
 4. The widget does not know the session, and cannot choose it.
 5. The list has only sessions where the person can steer. The server checks this again.
 
-The confirmation always shows. There is no "always allow".
+The confirmation always shows. There is no "always allow". Only a widget that the person can see can ask: for a folded widget or a hidden tab, `pi.send` fails at once, and its next message can ask again.
 
 ## 5. Contract 1: open a widget (for the library)
 
@@ -114,7 +118,7 @@ closeDraft(key);
 - `place: "window"` works only in a click or a key press, because browsers block other windows.
 - It shows its own error for a bad ID or no access. The caller does nothing more.
 - The address `/?widget=ID&version=N` calls the same function. `&place=float` is new and optional. `&session=N` opens that session first.
-- **Draft.** The layer gives a draft a box in the usual place. `render(holder)` fills it, and gives back a function to clean up. A draft is not stored. The next `openWidget(id, null, { focus: false, from: key })` takes the same box, with no jump.
+- **Draft.** The layer gives a draft a box in the usual place. `render()` gives what the box shows, and the app draws it again at each change. A draft is not stored. The next `openWidget(id, null, { focus: false, from: key })` takes the same box, with no jump.
 - **Without a click**, the app can open a widget only in a dock, only for the person whose request runs, and never with focus. With no room, or on a phone, it opens as a pill. A floating or a detached window always needs a click.
 
 The native app has the same 5 operations with the same names and values.
@@ -215,9 +219,9 @@ Device memory (section 6) and the short value do not go to the server.
 
 ## 9. Speed: 10 open widgets
 
-- **1 connection.** At present each open widget holds its own event stream. A browser permits 6 connections to 1 server without HTTP/2. **Measured: with 5 open widgets, the requests of the app stop.** Thus this is the first thing to build. The complete feature must have 1 stream for all open widgets of a device: `GET /api/things/stream?ids=…`.
+- **1 connection: the one the tab has.** A browser permits 6 connections to 1 server without HTTP/2, and with 1 stream for each widget the app stopped at the fifth. Now a tab sends `POST /api/widgets/open` with `{ connection, ids, fresh, seq }`: all the widgets it has open. The server sends `widget` events (`{ thing, event, data }`) on `/api/events`, or in the polls. `event` is `ready`, `state`, `presence`, `version`, `thing`, `errors`, `closed`, or `deleted`. `fresh` lists those that need their state again. The server checks the access when a widget opens, when access changes, and each 15 s. The native app can use the same call, or the old stream for each widget.
 - **Hidden widgets** get `visible: false`. They must stop animations. State and presence still arrive, but at most 1 time each second.
-- **10 live pages** on a computer and 4 on a phone. Above this, the hidden widget that was not used for the longest time goes to sleep: its page closes, and its pill keeps the last short value and the countdown. It starts again with its device memory when it opens.
+- **10 live pages** on a computer and 4 on a phone. Above this, the hidden widget that was not used for the longest time goes to sleep: its page closes, and its pill keeps the last short value and the countdown. It starts again with its device memory and the typed text when it opens. A page that holds something does not sleep; the app looks at it again after 1 minute.
 - A drag changes only a transform. The app makes the layout again 2 times: when the widget leaves its dock, and when it lands.
 - The layer must not measure the page at each update of a running session. It measures only when a size changes.
 
@@ -236,6 +240,28 @@ Device memory (section 6) and the short value do not go to the server.
 
 `node test/widgets-demo.ts` starts a throwaway server with invented sessions and the 3 widgets of `docs/examples/widgets/`. It prints the sign-in links.
 
-It does: stay, float, snap, change the size, dock at 4 places, tabs, fold, detach, the phone sheet, keys, the send rule, and the device memory.
+`test/widgets-ui.test.ts` tests the layer in a real browser, `test/widget-places.test.ts` the numbers, and `test/widget-server.test.ts` the 1 connection and the stored layouts.
 
-It does not do yet: the 1 stream for all widgets, the server copy of the layout, sleep, drafts, the drag out of the app window, the list of versions in the menu, a pill for more than 4, and a drag of a pill. The old panel (`web/widget-panel.js`) and its test (`test/widgets-ui.test.ts`) are still there and must go.
+Not done: a real screen for "stays on top", and touch on a real phone.
+
+## 12. Decisions for the owner
+
+Nothing of this section is built.
+
+### The agents' status in a widget
+
+A widget could show which agents work, wait, or are done, without Pi writing it down.
+
+- **What it gets:** `pi.sessions.watch(fn)` with `[{ title, state, since }]`. `state` is `working`, `asks`, `done`, or `failed`. No messages, no files, no folder names, and no IDs that work somewhere else.
+- **Which sessions:** only those that this person can see at that moment. The server filters them for each person, as it does for the session list. Two people with the same widget see different lists.
+- **Read only.** The widget can start, stop, or answer nothing.
+- **Permission:** each person says yes for each widget 1 time: "Let Agents see the titles and the state of your sessions?" It is off by default, and off again when someone else publishes a new version. The menu of the widget has a switch to take it back, and the data stops at once.
+- **No network for such a widget.** A widget can now load from any HTTPS address, so it could send out what it reads. With this permission, its page gets a content policy with no address at all (`default-src 'none'`, only inline code, `data:` and `blob:`), and `pi.state` and `pi.presence` become read only for it, because other people read them. The page starts again when the permission changes. The other widgets do not change.
+
+**Question:** is a yes for each person and each widget right, or does the owner decide for all?
+
+### Take `allow-modals` away
+
+The sandbox lets a widget open `alert`, `confirm`, and `prompt`. Such a box stops the complete app until someone answers, also from a hidden widget, and it looks as if Pi Pocket asks. No widget of this repository uses it. The saved widgets of the owner were not looked at.
+
+**Proposal:** look for these 3 words in the saved widgets, with the permission of the owner. If none uses them, take `allow-modals` away in the frame, in the 2 content policies of `thing-frame.ts`, and in `artifact` pages if the same is true there. If one uses them, the kit first gives `pi.confirm(text)`, which the app draws in the box of the widget.

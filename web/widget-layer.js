@@ -851,9 +851,9 @@ function Menu({ id, place, close, reload, change }) {
                 )}
             </select>`
         }
-        ${thing && can.write && canSteer() && item("Change with Pi", change)}
-        ${thing && item(isFavorite(id) ? "Remove from favorites" : "Add to favorites", () => toggleFavorite(thing))}
-        ${thing && item("Share", () => openSheet({ type: "widget-share", thing, version, admin: can.admin, pinned: pinned !== null }))}
+        ${thing && can.write && canSteer() && item("Change…", change)}
+        ${thing && item(isFavorite(id) ? "Remove favorite" : "Favorite", () => toggleFavorite(thing))}
+        ${thing && item("Share…", () => openSheet({ type: "widget-share", thing, version, admin: can.admin, pinned: pinned !== null }))}
         ${thing && item(can.write ? "Edit" : "Source", () => openSheet({ type: "widget-edit", thing, version, write: can.write }))}
         ${item("Reload", reload)}
         ${item("Close", () => closeWidget(id))}
@@ -1551,6 +1551,9 @@ export function WidgetLayer() {
     const view = eye ? { y: eye.offsetTop, h: eye.height } : { y: 0, h: innerHeight };
     const beside = composer && besideRect(area, composer);
 
+    // Where a float opens with no room beside the chat: over its text, but not over the message box.
+    const over = wrap ? { ...area, h: Math.max(200, wrap.y - area.y) } : area;
+
     lastSheet.current = sheet ? sheetId : null;
 
     return html`<div class="widget-layer" data-part="widgets">
@@ -1588,7 +1591,9 @@ export function WidgetLayer() {
                             place = "tab";
                         }
                     } else {
-                        rect = !entry.float && beside ? beside : floatRect(entry.float, area);
+                        rect = entry.float
+                            ? floatRect(entry.float, area)
+                            : (beside ?? floatRect({ dy: 12 }, over));
                     }
 
                     shownPlaces.current.set(id, place);

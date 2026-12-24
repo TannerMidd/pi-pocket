@@ -3,16 +3,69 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { api } from "./store.js";
 import { html } from "./ui.js";
+import { watchTheme, widgetTheme } from "./widget-theme.js";
 
 /** Stronger than the running widget's policy: nothing loads and nothing runs. The `sandbox` attribute is empty too. */
 const POLICY =
     '<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; ' +
     "style-src 'unsafe-inline'; img-src data:; font-src data:\">";
 
+/** The mark of a page that is made with the kit, as the server reads it (`thing-kit.ts`). */
+const KIT = /<meta\s+name=["']?pocket-kit["']?\s+content=["']?1["']?\s*\/?>/i;
+let kitStyle = null;
+
+/** The kit's style with the colours of the app now, for a page that asks for it; "" for another one. */
+function useKit(source, at) {
+    const wants = KIT.test(source.slice(0, 4096));
+    const [style, setStyle] = useState("");
+
+    useEffect(() => {
+        if (!wants) {
+            return;
+        }
+
+        let current = true;
+
+        const draw = () => {
+            kitStyle ??= fetch("/widget-kit/kit.css").then((answer) => answer.text());
+            kitStyle.then(
+                (css) => {
+                    const { mode, vars } = widgetTheme(at.current?.parentElement ?? document.body);
+                    const list = Object.entries(vars).map(([name, value]) => `--${name}:${value}`);
+
+                    if (current) {
+                        setStyle(
+                            `<style>${css}@layer pocket{:root{color-scheme:${mode};${list.join(";")}}}</style>`,
+                        );
+                    }
+                },
+                () => {
+                    kitStyle = null;
+                },
+            );
+        };
+
+        const stop = watchTheme(draw);
+
+        draw();
+
+        return () => {
+            current = false;
+            stop();
+        };
+    }, [wants]);
+
+    return wants ? style : null;
+}
+
 /**
  * Two frames that take turns: the next page loads out of sight and then shows, so a growing page does not flash.
  */
-export function InertPage({ source, title }) {
+export function InertPage({ source: page, title }) {
+    const first = useRef(null);
+    const style = useKit(page, first);
+    // Until the kit is here a page made with it shows nothing: it would be black on white for a moment.
+    const source = style === "" ? "" : (style ?? "") + page;
     const [pages, setPages] = useState({ front: 0, docs: [source, ""] });
     const wanted = useRef(source);
     const loading = useRef(null);
@@ -47,6 +100,7 @@ export function InertPage({ source, title }) {
     return pages.docs.map(
         (doc, side) => html`<iframe
             key=${side}
+            ref=${side === 0 ? first : undefined}
             class=${`widget-inert ${side === pages.front ? "" : "behind"}`}
             sandbox=""
             tabindex="-1"

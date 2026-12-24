@@ -236,7 +236,7 @@ test("Web Widgets: two people, pinned history, sends, revocation and reopening",
         };
 
         const share = async () => {
-            await pick("Share");
+            await pick("Share…");
             await click(`${sheet} details:nth-of-type(2) > summary`);
         };
 
@@ -605,7 +605,7 @@ test("Web Widgets: two people, pinned history, sends, revocation and reopening",
         await page.type({ selector: "[role=combobox]" }, "Widgets");
         await page.press("Enter");
         await click(".widget-more > button");
-        await button(".widget-menu", "Delete");
+        await button(".widget-menu", "Delete…");
         await button(sheet, "Delete widget");
         await see(`!document.querySelector('.widget-box')`);
         await see(
@@ -639,6 +639,7 @@ test(
 
         try {
             const me = owner(app);
+
             // The tests of a file share their data: this device starts with no layout of an earlier one.
             await app.widgetLayouts.forget(me.id);
             const [first, second] = [await newSession(app), await newSession(app)];
@@ -656,9 +657,7 @@ test(
             const { read, see, visible, click } = controls(page);
             const [a, b] = ids as [string, string];
             const layer = (code: string) =>
-                page.evaluate(
-                    `const layer = await import('/widget-target.js'); const { store, navigate } = await import('/store.js'); ${code}`,
-                );
+                page.evaluate(`{ const { layer, store, navigate } = window.app; ${code} }`);
             const box = (id: string) => `.widget-box[data-id="${id}"]`;
             const place = (id: string) => `document.querySelector('${box(id)}')?.dataset.place`;
 
@@ -666,6 +665,9 @@ test(
             await page.navigate(`${base}/login?token=${encodeURIComponent(app.config.ownerToken)}`);
             await page.navigate(`${base}/s/${first}`);
             await visible(".composer");
+            await page.evaluate(
+                `window.app = { layer: await import('/widget-target.js'), ...(await import('/store.js')) };`,
+            );
             await layer(
                 `layer.openWidget('${a}'); layer.openWidget('${b}', null, { place: 'float' });`,
             );
