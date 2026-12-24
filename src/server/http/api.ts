@@ -553,19 +553,30 @@ export function createApi(options: HttpOptions, auth: Auth) {
 
         // The widgets a connection has open: it gets `widget` events of them until it sends another list.
         if (first === "widgets" && second === "open" && method === "POST") {
-            const body = await readJson<{ connection?: unknown; ids?: unknown; seq?: unknown }>(
-                request,
-            );
+            const body = await readJson<{
+                connection?: unknown;
+                ids?: unknown;
+                fresh?: unknown;
+                seq?: unknown;
+            }>(request);
+            const isList = (value: unknown): value is string[] =>
+                Array.isArray(value) && value.length <= 200 && value.every(isThingId);
 
-            if (!Array.isArray(body.ids) || !body.ids.every(isThingId)) {
-                throw new HttpError(400, "ids must be a list of widget ids");
+            if (!isList(body.ids) || !isList(body.fresh ?? [])) {
+                throw new HttpError(400, "ids and fresh must be lists of widget ids");
             }
 
             if (!Number.isSafeInteger(body.seq)) {
                 throw new HttpError(400, "seq must be a whole number");
             }
 
-            app.setWidgets(user, String(body.connection ?? ""), body.ids, body.seq as number);
+            app.setWidgets(
+                user,
+                String(body.connection ?? ""),
+                body.ids,
+                body.seq as number,
+                (body.fresh ?? []) as string[],
+            );
 
             return json(response, 200, { ok: true });
         }

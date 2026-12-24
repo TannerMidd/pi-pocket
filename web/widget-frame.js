@@ -168,8 +168,8 @@ export function mountWidget(holder, { id, name, kept, carry, ready, failed, ...o
                 needs: heard("needs"),
                 memory: heard("memory"),
                 alert: (text) => front === one && options.alert?.(text),
-                // Only the page that shows may ask: the answer to another would never come, and hold up its next message.
-                review: (message) => (front === one ? options.review(message) : message?.cancel()),
+                // Only the page that shows can ask: another one's question comes when it shows.
+                review: heard("review"),
                 failed: fail,
                 drawn,
                 loaded({ kit }) {

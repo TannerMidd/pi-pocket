@@ -2806,10 +2806,16 @@ export class PocketApp {
     }
 
     /** The widgets a connection has open: it gets their events until it sends another list (`widget-watch.ts`). */
-    setWidgets(user: User, connection: string, ids: readonly string[], seq: number): void {
+    setWidgets(
+        user: User,
+        connection: string,
+        ids: readonly string[],
+        seq: number,
+        fresh: readonly string[] = [],
+    ): void {
         for (const client of this.#clients) {
             if (client.user.id === user.id && client.connection === connection) {
-                this.widgetWatch.set(client, ids, seq);
+                this.widgetWatch.set(client, ids, seq, fresh);
             }
         }
     }

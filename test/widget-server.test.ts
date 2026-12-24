@@ -72,6 +72,11 @@ test("a tab hears of all its widgets on its own connection, and of none it may n
     assert.equal(app.things.hub.people(secret).length, 0);
     assert.equal(heard(mine, open, "ready").length, 1);
 
+    // One that missed something starts again from its state.
+    app.setWidgets(me, mine.client.connection, [open, other], 4, [open]);
+    await until(() => heard(mine, open, "ready").length === 2, "the state again");
+    assert.equal(heard(mine, other, "ready").length, 1);
+
     // Access that ends, and a widget that is deleted, end there at once.
     await app.things.update(me, open, { scope: "private" });
     assert.equal(heard(theirs, open).at(-1)?.event, "closed");

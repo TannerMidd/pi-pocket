@@ -83,6 +83,18 @@ addEventListener("pocket:signedOut", () => {
 
 /** The layout that this device had, or the newest of one like it. null when the person has none. */
 export async function keptLayout(form) {
+    // The server says with its first event whether there is one: a tab can know the person before that.
+    if (store.state.widgetLayouts === undefined) {
+        await new Promise((resolve) => {
+            const stop = store.subscribe((state) => {
+                if (state.widgetLayouts !== undefined) {
+                    stop();
+                    resolve();
+                }
+            });
+        });
+    }
+
     if (store.state.widgetLayouts !== true) {
         return null;
     }

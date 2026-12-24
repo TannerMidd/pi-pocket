@@ -29,9 +29,9 @@ export class WidgetWatch {
 
     /**
      * The widgets that a connection has open now, whole: those it had and does not name end. One the person may not see
-     * is answered with `closed`. A list numbered `seq` below one already taken arrived late, and is dropped.
+     * is answered with `closed`. Those in `fresh` start again from their state: the tab missed something. A list numbered `seq` below one already taken arrived late, and is dropped.
      */
-    set(client: Client, ids: readonly string[], seq: number): void {
+    set(client: Client, ids: readonly string[], seq: number, fresh: readonly string[] = []): void {
         const tab = this.#tabs.get(client) ?? { seq: -Infinity, watches: new Map() };
 
         if (seq <= tab.seq) {
@@ -43,7 +43,7 @@ export class WidgetWatch {
         const wanted = new Set(ids.slice(0, MAX_WATCHED));
 
         for (const id of [...tab.watches.keys()]) {
-            if (!wanted.has(id)) {
+            if (!wanted.has(id) || fresh.includes(id)) {
                 this.#end(client, id);
             }
         }

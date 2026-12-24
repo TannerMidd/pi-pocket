@@ -7,6 +7,8 @@ const RETRY_MS = [1000, 3000, 10_000];
 
 /** Each open widget: what is known of it, and who draws it. */
 const open = new Map();
+/** Those that need their state again: opened just now, or the connection was away. */
+const fresh = new Set();
 let seq = 0;
 let sent = null;
 let timer = 0;
@@ -24,31 +26,34 @@ function update(id, patch) {
 
 const settle = (delay = 0) => {
     clearTimeout(timer);
-    timer = setTimeout(() => sendOpen(), delay);
+    timer = setTimeout(sendOpen, delay);
 };
 
-function sendOpen(without = null) {
+function sendOpen() {
     const { streamId } = store.state;
 
     if (!streamId || store.state.connection === "closed") {
         return;
     }
 
-    const ids = [...open.keys()].filter((id) => id !== without);
+    const ids = [...open.keys()];
+    const again = ids.filter((id) => fresh.has(id));
     const key = `${streamId}:${ids.join()}`;
 
     // A person with no widget sends nothing.
-    if (key === sent || (ids.length === 0 && !sent?.startsWith(`${streamId}:`))) {
+    if (again.length === 0 && (key === sent || (ids.length === 0 && sent === null))) {
         return;
     }
 
     sent = key;
-    api("widgets/open", { connection: streamId, ids, seq: ++seq }).then(
+    fresh.clear();
+    api("widgets/open", { connection: streamId, ids, fresh: again, seq: ++seq }).then(
         () => {
             failures = 0;
         },
         () => {
             sent = null;
+            again.forEach((id) => fresh.add(id));
             settle(RETRY_MS[Math.min(failures++, RETRY_MS.length - 1)]);
         },
     );
@@ -66,6 +71,7 @@ store.subscribe((state) => {
     sent = null;
 
     for (const id of open.keys()) {
+        fresh.add(id);
         update(id, { online: false, people: [] });
     }
 
@@ -169,12 +175,7 @@ export function watchWidget(id, draw) {
     const one = { view: { people: [], online: false }, draw };
 
     open.set(id, one);
-
-    // Closed and opened again before the server heard of it: it answers with the state only to one it did not have.
-    if (sent?.includes(id)) {
-        sendOpen(id);
-    }
-
+    fresh.add(id);
     settle();
 
     return () => {
