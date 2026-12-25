@@ -3447,15 +3447,20 @@ export class PocketApp {
                 (watched || this.background.alive(id, item)),
         ).length;
 
-        if (running === (this.#background.get(id) ?? 0)) {
+        const before = this.#background.get(id) ?? 0;
+
+        if (running === before) {
             return false;
         }
 
         if (running === 0) {
             this.#background.delete(id);
-            void this.linkedSessions.closeLeft(this.rootOf(id));
         } else {
             this.#background.set(id, running);
+        }
+
+        if (running < before) {
+            void this.linkedSessions.closeLeft(this.rootOf(id));
         }
 
         return true;

@@ -1341,7 +1341,7 @@ export class LinkedSessions implements LinkedSessionsApi {
         );
     }
 
-    /** A subagent or the last background job of a session ended: a worker that is idle can be finished now. */
+    /** A subagent or a background job of a session ended: a worker that is idle can be finished now. */
     async closeLeft(session: ConversationId): Promise<void> {
         if (this.#app.sessionMeta(session)?.linkedFrom !== undefined) {
             await this.#app.workerPrograms.close(session);

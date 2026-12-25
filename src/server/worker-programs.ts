@@ -8,6 +8,7 @@ import { existsSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 import type { ConversationId } from "@earendil-works/pi-durable";
 import type { PocketApp } from "./app.ts";
+import type { BackgroundView } from "./background.ts";
 import { describe } from "./errors.ts";
 import { type Program, programs } from "./processes.ts";
 
@@ -21,6 +22,8 @@ type Started = Pick<Program, "pid" | "parent" | "start">;
 
 const during = ({ start }: Started, { at, ended = Date.now() }: Ran) =>
     start >= at - START_MS && start <= ended + START_MS;
+
+const runs = ({ status }: BackgroundView) => status === "running" || status === "starting";
 
 const isOne = (each: Started, ran: Ran | undefined) =>
     ran?.pid === each.pid && Math.abs(each.start - ran.at) <= START_MS;
@@ -211,9 +214,7 @@ export class WorkerPrograms {
             return undefined;
         }
 
-        const jobs = (await this.#jobs(id)).filter(
-            ({ status }) => status === "running" || status === "starting",
-        );
+        const jobs = (await this.#jobs(id)).filter(runs);
 
         return [...jobs.map(({ command }) => command), ...(this.stuck.get(id) ?? [])];
     }
@@ -226,6 +227,17 @@ export class WorkerPrograms {
         ).flat();
     }
 
+    /** Stop the servers of an idle worker, once nothing else of it runs. */
+    async #closeServers(id: ConversationId): Promise<void> {
+        const app = this.#app;
+        const jobs = (await app.background.list(id)).filter(runs);
+        const busy = app.conversationsOf(id).some((each) => app.isBusy(each));
+
+        if (app.sessionMeta(id)?.linkedFrom && !busy && jobs.every(({ server }) => server)) {
+            await Promise.all(jobs.map((job) => app.background.stop(id, job.id)));
+        }
+    }
+
     /** End what an idle worker left running. Gives whether it is finished. */
     async close(id: ConversationId): Promise<boolean> {
         const app = this.#app;
@@ -235,6 +247,8 @@ export class WorkerPrograms {
         let why = "a program that this worker left does not end";
 
         try {
+            await this.#closeServers(id);
+
             for (let tries = 0; tries < 20; tries++) {
                 if (works()) {
                     return false;

@@ -104,6 +104,35 @@ test("a worker is not finished while a background job of it runs, and what it sa
     assert.equal(app.linkedSessions.hasPendingReport(id), false);
 });
 
+test("a server that a worker started is closed when nothing else of it runs, and one of the lead stays", async (t) => {
+    const { app, lead, worker } = await setup(t);
+    const id = await worker("Worker");
+    const start = (session: ConversationId, server: boolean) =>
+        app.background.start(session, { command: "sleep 600", server, requestedBy: owner(app).id });
+    const server = await start(id, true);
+    const job = await start(id, false);
+    const leads = await start(lead, true);
+    const running = async (session: ConversationId) =>
+        (await app.background.list(session))
+            .filter(({ status }) => status === "running")
+            .map((each) => each.id);
+
+    await say(app, id, "finished now");
+    await say(app, lead, "ready");
+    assert.deepEqual((await running(id)).sort(), [server.id, job.id].sort());
+    assert.equal(await reports(app, lead, "finished now"), 0);
+
+    const before = (await modelTexts(app, id)).length;
+
+    await app.background.stop(id, job.id);
+    await until(async () => (await reports(app, lead, "finished now")) === 1, "the report");
+    assert.deepEqual(await running(id), []);
+    assert.ok(windows || !alive(-server.pid), "nothing of the server runs");
+    assert.deepEqual(await running(lead), [leads.id]);
+    assert.equal((await modelTexts(app, id)).length, before, "it does not wake the worker");
+    await app.background.stop(lead, leads.id);
+});
+
 test("a worker cannot be accepted while something that it started runs, and the answer names it", async (t) => {
     const { base, app, lead, worker } = await setup(t);
     const id = await worker("Worker");

@@ -201,6 +201,8 @@ export type BackgroundStart = {
     notify?: boolean;
     /** It loads the machine (a benchmark, a full test suite): it waits for a turn, `limits.heavy` at once. */
     heavy?: boolean;
+    /** It never ends by itself: it is closed when the linked worker that started it is finished. */
+    server?: boolean;
     /** Whom Pi works for. */
     requestedBy?: string;
     /** The same key starts the same task once: a tool call replayed after a restart finds the one it started. */
@@ -2344,6 +2346,7 @@ export class BackgroundTasks {
                     request.quietMinutes === undefined
                         ? this.limits.taskQuietMs
                         : Math.max(0, request.quietMinutes) * 60_000,
+                ...(request.server === true ? { server: true } : {}),
                 ...(request.requestedBy === undefined ? {} : { requestedBy: request.requestedBy }),
                 taskId,
                 ...(request.key === undefined ? {} : { key: request.key }),

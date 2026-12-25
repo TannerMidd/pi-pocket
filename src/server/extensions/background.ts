@@ -157,6 +157,9 @@ export default function createBackground(host: PocketHost, web: ExtensionWeb) {
                             "start: it loads most cores or the GPU for minutes (a benchmark, a full test suite); it waits for its turn among heavy tasks on this machine",
                     }),
                 ),
+                server: opt(
+                    bool({ description: "start: a server; a linked worker's end closes it" }),
+                ),
                 id: opt(str({ description: "output, stop: a task ID from this session" })),
                 after: opt(
                     str({
@@ -244,6 +247,7 @@ export default function createBackground(host: PocketHost, web: ExtensionWeb) {
                         ? { quietMinutes: args.quietMinutes }
                         : {}),
                     ...(args.heavy === true ? { heavy: true } : {}),
+                    ...(args.server === true ? { server: true } : {}),
                 };
                 const requestedBy = guarded ? undefined : host.requesterOf(api.conversationId);
                 const item = guarded
