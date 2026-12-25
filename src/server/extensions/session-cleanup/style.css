@@ -30,7 +30,7 @@
 }
 
 .cleanup-list,
-.cleanup-stays > ul:not(.wf-list) {
+.cleanup-stays ul {
     display: flex;
     flex-direction: column;
     margin: 0;
@@ -41,7 +41,7 @@
 }
 
 .cleanup-list li,
-.cleanup-stays > ul:not(.wf-list) > li {
+.cleanup-stays li {
     display: flex;
     align-items: baseline;
     flex-shrink: 0;
@@ -51,13 +51,13 @@
     border-bottom: 1px solid var(--line);
 }
 
-.cleanup-stays > ul:not(.wf-list) > li {
+.cleanup-stays li {
     flex-direction: column;
     gap: 2px;
 }
 
 .cleanup-list li:last-child,
-.cleanup-stays > ul:not(.wf-list) > li:last-child {
+.cleanup-stays li:last-child {
     border-bottom: 0;
 }
 
@@ -159,77 +159,80 @@
     color: var(--err);
 }
 
-.wf-list {
+.cleanup-inv-body {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    width: 100%;
+    min-width: 0;
+}
+
+.cleanup-inv-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
     margin: 0;
     padding: 0;
     list-style: none;
+    max-height: clamp(180px, 45vh, 360px);
+    overflow-y: auto;
+    width: 100%;
 }
 
-.wf-item + .wf-item {
-    border-top: 1px solid var(--line);
-}
-
-.wf-row {
-    display: flex;
-    align-items: center;
-}
-
-.wf-open {
-    display: flex;
-    flex: 1;
-    flex-wrap: wrap;
-    align-items: baseline;
-    gap: 12px;
-    min-width: 0;
-    min-height: 44px;
-    padding: 10px 4px;
-    border: 0;
-    background: none;
-    color: inherit;
-    font: inherit;
-    text-align: left;
-}
-
-/* On a phone, a size that is not known yet goes below the name. */
-.wf-open .cleanup-title {
-    flex: 1 1 6em;
-}
-
-button.wf-open {
-    cursor: pointer;
-}
-
-button.wf-open:hover .cleanup-title {
-    text-decoration: underline;
-}
-
-.wf-size {
-    flex: none;
-    font-variant-numeric: tabular-nums;
-}
-
-.wf-state {
-    flex: none;
-    min-width: 8.5em;
-    text-align: right;
-}
-
-.wf-more {
-    flex: none;
-    min-width: 40px;
-    min-height: 40px;
-}
-
-.wf-detail {
+.cleanup-inv-item {
     display: flex;
     flex-direction: column;
-    align-items: flex-start;
     gap: 4px;
-    padding: 0 4px 12px;
+    padding: 8px 10px;
+    border: 1px solid var(--line);
+    border-radius: var(--r-card, 8px);
+    min-width: 0;
+}
+
+.cleanup-inv-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    min-width: 0;
+}
+
+.cleanup-inv-name {
+    font-weight: 600;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.cleanup-inv-meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 10px;
+    min-width: 0;
+}
+
+.cleanup-inv-meta > span,
+.cleanup-stays li > span:not(.cleanup-title) {
+    min-width: 0;
+    overflow-wrap: anywhere;
 }
 
 .cleanup-inv-path {
+    min-width: 0;
     overflow-wrap: anywhere;
+    word-break: break-word;
+}
+
+.cleanup-inv-reason {
+    overflow-wrap: anywhere;
+}
+
+.cleanup-inv-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 4px;
 }
 
 .cleanup-note {
@@ -247,6 +250,10 @@ button.wf-open:hover .cleanup-title {
 .cleanup-err-line {
     color: var(--err);
     overflow-wrap: anywhere;
+}
+
+.cleanup-subnote {
+    margin: 4px 0 6px;
 }
 
 .cleanup-stays {
@@ -286,11 +293,11 @@ button.wf-open:hover .cleanup-title {
     .cleanup-sheet .button {
         min-height: 34px;
     }
-    .cleanup-stays > ul:not(.wf-list) > li {
+    .cleanup-stays li {
         flex-direction: row;
         gap: 10px;
     }
-    .cleanup-stays[data-section="kept-branches"] > ul > li {
+    .cleanup-inv-body .cleanup-stays li {
         flex-direction: column;
         gap: 2px;
     }

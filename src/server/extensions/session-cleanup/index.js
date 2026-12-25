@@ -16,6 +16,16 @@ const AUTO_AGES = [
     { days: 60, label: "60 days" },
     { days: 90, label: "90 days" },
 ];
+const ROOT_KIND_LABELS = {
+    "data-dir": "Data folder",
+    "project-volume": "Project drive",
+    override: "Configured override",
+};
+const ROOT_STATE_LABELS = {
+    verified: "Verified",
+    unavailable: "Unavailable",
+    untrusted: "Untrusted",
+};
 const GIT_STATE_LABELS = {
     clean: "Clean",
     changes: "Uncommitted changes",
@@ -103,6 +113,41 @@ function formatSize(count, truncated = false) {
     }
 
     return `${truncated ? "≥ " : ""}${bytes(count)}`;
+}
+
+function ownershipLabel(ownership) {
+    if (!ownership) {
+        return "Ownership: unknown";
+    }
+
+    if (ownership.status === "session") {
+        const who = ownership.ownerName ? ` · ${ownership.ownerName}` : " · owner unknown";
+        const state = ownership.archived ? "archived" : "active";
+
+        return `Session #${ownership.sessionId} (${state}${who})`;
+    }
+
+    if (ownership.status === "incomplete-removal") {
+        return `Incomplete removal (session #${ownership.sessionId}${ownership.title ? `: ${ownership.title}` : ""})`;
+    }
+
+    if (ownership.status === "pending-creation") {
+        return "Pending creation record";
+    }
+
+    return ownership.hint ? `Ownership: unknown (${ownership.hint})` : "Ownership: unknown";
+}
+
+function branchOwnershipLabel(ownership) {
+    if (!ownership || ownership.status === "unknown") {
+        return "Ownership: unknown";
+    }
+
+    if (ownership.status === "session") {
+        return `Session #${ownership.sessionId}: ${ownership.title} (${ownership.archived ? "archived" : "active"})`;
+    }
+
+    return `Removed session #${ownership.sessionId}${ownership.title ? `: ${ownership.title}` : ""}`;
 }
 
 /** What a removal frees: the clean worktree, the uploads no fork reads, the logs, and its database rows. */
@@ -520,292 +565,536 @@ export default function setup(pocket) {
         return html`<${RemoveConfirm} plans=${state.plans} close=${close} />`;
     }
 
-    const isUnmeasured = (item) =>
-        item.bytes === undefined && ["session", "scratch"].includes(item.kind);
-
-    /** When a worker's folder goes, in a few words. */
-    function stateOf(item) {
-        if (item.inUse) {
-            return "In use";
-        }
-
-        if (item.unsaved !== undefined) {
-            return "Kept: unsaved work";
-        }
-
-        const release = releaseOf(item.release);
-
-        return release?.state === "Goes" ? release.text.replace(/\.$/, "") : "Kept";
-    }
-
-    /** Why it stays, for the detail. */
-    const whyOf = (item) =>
-        item.release?.stays ??
-        item.release?.notReleased ??
-        (item.release?.goesAt === undefined ? item.protectedReason : undefined);
-
-    function FolderRow({ item, open, onOpen, onToggle, children }) {
-        const { ownership } = item;
-        const title = ownership?.title ?? item.name;
-        const facts = [
-            ...(item.kind === "scratch"
-                ? ["Scratch folder"]
-                : [
-                      item.branch,
-                      GIT_STATE_LABELS[item.gitState] ?? item.gitState,
-                      ...(item.scratchBytes > 0
-                          ? [`${bytes(item.scratchBytes)} in its scratch folder`]
-                          : []),
-                  ]),
-            ownership?.sessionId === undefined ? undefined : `Session #${ownership.sessionId}`,
-        ].filter(Boolean);
-        const row = html`<span class="cleanup-title">${title}</span>
-            <span class="wf-size">
-                ${isUnmeasured(item) ? "Size not known yet" : `${item.bytesTruncated ? "At least " : ""}${formatSize(item.bytes)}`}
-            </span>
-            <span class="wf-state muted">${stateOf(item)}</span>`;
-
-        return html`<li class="wf-item" data-kind=${item.kind}>
-            <div class="wf-row">
-                ${
-                    onOpen
-                        ? html`<button
-                              class="wf-open"
-                              data-action="open-session"
-                              title="Open the session"
-                              onClick=${onOpen}
-                          >
-                              ${row}
-                          </button>`
-                        : html`<div class="wf-open">${row}</div>`
-                }
-                <button
-                    class="icon-button wf-more"
-                    data-action="details"
-                    aria-label=${`Details of ${title}`}
-                    aria-expanded=${open}
-                    onClick=${onToggle}
-                >
-                    ${open ? "−" : "+"}
-                </button>
-            </div>
-            ${
-                open &&
-                html`<div class="wf-detail muted small">
-                    ${whyOf(item) && html`<p class="cleanup-inv-release">${whyOf(item)}</p>`}
-                    <p>${facts.join(" · ")}</p>
-                    <p class="mono cleanup-inv-path">${item.path}</p>
-                    ${children}
-                </div>`
-            }
-        </li>`;
-    }
-
-    function WorkerFoldersSheet({ close }) {
+    function WorktreeInventorySection({ onRemoved, close, scanNow }) {
+        const section = useRef(null);
+        const [scanning, setScanning] = useState(false);
+        const [removingId, setRemovingId] = useState(null);
+        const [asking, setAsking] = useState(null);
         const [inventory, setInventory] = useState(null);
         const [error, setError] = useState(null);
-        const [open, setOpen] = useState(null);
-        const [working, setWorking] = useState(false);
-        const [asking, setAsking] = useState(null);
-        const [looks, setLooks] = useState(0);
 
         const scan = async () => {
-            const { inventory: next } = await pocket.api("worktree-inventory", {});
-
-            setInventory(next);
-        };
-
-        useEffect(() => {
-            scan().catch((failure) => setError(failure.message));
-        }, []);
-
-        // The server measures on: each look has more sizes.
-        useEffect(() => {
-            if (looks >= 30 || working || !inventory?.folders.some(isUnmeasured)) {
-                return;
-            }
-
-            const timer = setTimeout(() => {
-                scan()
-                    .catch(() => {})
-                    .then(() => setLooks((count) => count + 1));
-            }, 5000);
-
-            return () => clearTimeout(timer);
-        }, [inventory, looks, working]);
-
-        /** One change, then the list as it is after it. */
-        const act = async (change) => {
-            setWorking(true);
+            setScanning(true);
             setError(null);
 
             try {
-                await change();
+                const { inventory: next } = await pocket.api("worktree-inventory", {});
+
+                setInventory(next);
+            } catch (failure) {
+                setError(failure.message);
+            }
+
+            setScanning(false);
+        };
+
+        useEffect(() => {
+            if (scanNow) {
+                void scan().then(() => section.current?.scrollIntoView({ block: "start" }));
+            }
+        }, []);
+
+        const deleteBranch = async (entry) => {
+            setRemovingId(entry.branch);
+            setError(null);
+
+            try {
+                await pocket.api("delete-kept-branch", {
+                    sessionId: entry.ownership.sessionId,
+                    commit: entry.commit,
+                });
+                pocket.notify("info", `Deleted the branch ${entry.branch}.`);
                 await scan();
             } catch (failure) {
                 setError(failure.message);
             }
 
             setAsking(null);
-            setWorking(false);
+            setRemovingId(null);
         };
 
-        const remove = (id) =>
-            act(async () => {
-                const { outcomes } = await pocket.api("clean-up", { ids: [id] });
-
-                if (!outcomes[0]?.done) {
-                    throw new Error(outcomes[0]?.why ?? "It stays.");
-                }
-            });
-        const deleteBranch = (entry) =>
-            act(() =>
-                pocket.api("delete-kept-branch", {
-                    sessionId: entry.ownership.sessionId,
-                    commit: entry.commit,
-                }),
-            );
-
-        const deleteScratch = (id) => act(() => pocket.api("delete-kept-scratch", { id }));
-
-        const folders = [...(inventory?.folders ?? [])].sort(
-            (a, b) => (b.bytes ?? 0) - (a.bytes ?? 0),
-        );
-        const isWorker = (item) =>
-            item.kind === "scratch" || item.ownership?.linkedFrom !== undefined;
-        const workers = folders.filter(isWorker);
-        const others = folders.filter((item) => !isWorker(item));
-        const branches = inventory?.branches.filter((entry) => entry.kept) ?? [];
-        const offline = (inventory?.roots ?? []).filter((root) => root.state !== "verified");
-        /** Delete, then ask once more. */
-        const deleteButtons = (key, what, onDelete) =>
-            asking === key
-                ? html`<button class="button" disabled=${working} onClick=${() => setAsking(null)}>
-                          Cancel
-                      </button>
-                      <button
-                          class="button danger"
-                          data-action=${`confirm-delete-${what}`}
-                          disabled=${working}
-                          onClick=${onDelete}
-                      >
-                          Delete this work for good
-                      </button>`
-                : html`<button
-                      class="button"
-                      data-action=${`delete-${what}`}
-                      disabled=${working}
-                      onClick=${() => setAsking(key)}
-                  >
-                      Delete
-                  </button>`;
-        const list = (items, label) =>
-            html`<ul class="wf-list" aria-label=${label}>
-                ${items.map((item) => {
-                    const id =
-                        item.ownership?.status === "session" ? item.ownership.sessionId : undefined;
-
-                    return html`<${FolderRow}
-                        key=${item.path}
-                        item=${item}
-                        open=${open === item.path}
-                        onToggle=${() => setOpen(open === item.path ? null : item.path)}
-                        onOpen=${
-                            id !== undefined &&
-                            typeof pocket.openConversation === "function" &&
-                            (() => {
-                                close?.();
-                                pocket.openConversation(id);
-                            })
-                        }
-                    >
-                        ${
-                            item.eligibleForRemoval &&
-                            id !== undefined &&
-                            html`<button
-                                class="button"
-                                data-action="remove-worktree"
-                                data-session-id=${id}
-                                disabled=${working}
-                                onClick=${() => remove(id)}
-                            >
-                                Remove folder
-                            </button>`
-                        }
-                        ${
-                            item.unsaved !== undefined &&
-                            html`<span class="cleanup-buttons">
-                                ${deleteButtons(item.path, "scratch", () => deleteScratch(item.unsaved))}
-                            </span>`
-                        }
-                    <//>`;
-                })}
-            </ul>`;
-
-        return html`<div class="cleanup-sheet" data-section="worker-folders">
-            ${error && html`<div class="error-box">${error}</div>`}
-            ${
-                inventory === null
-                    ? !error && html`<p class="muted">Measuring…</p>`
-                    : workers.length === 0
-                      ? html`<p class="muted">No worker has a folder now.</p>`
-                      : list(workers, "Worker folders")
+        const removeEligible = async (ids, label) => {
+            if (ids.length === 0) {
+                return;
             }
-            ${offline.map(
-                (root) =>
-                    html`<p
-                        key=${root.path}
-                        class="small cleanup-err-line"
-                        data-root-state=${root.state}
-                    >
-                        ${`Cannot read ${root.path}. ${root.reason ?? ""}`}
-                    </p>`,
-            )}
-            ${
-                others.length > 0 &&
-                html`<details class="cleanup-stays" data-section="other-folders">
-                    <summary>${plural(others.length, "other folder")}</summary>
-                    ${list(others, "Other folders")}
-                </details>`
+
+            setRemovingId(label);
+            setError(null);
+
+            try {
+                const { outcomes } = await pocket.api("clean-up", { ids });
+                const done = outcomes.filter((outcome) => outcome.done);
+                const failed = outcomes.filter((outcome) => !outcome.done);
+
+                pocket.notify(
+                    failed.length === 0 ? "info" : "warning",
+                    failed.length === 0
+                        ? `Removed ${plural(done.length, "worktree")}, ${bytes(
+                              done.reduce((total, outcome) => total + (outcome.bytes ?? 0), 0),
+                          )}. Sessions and branches stay.`
+                        : `Removed ${plural(done.length, "worktree")}. ${plural(failed.length, "worktree")} stayed: ${failed[0].why}`,
+                );
+                onRemoved?.();
+                await scan();
+            } catch (failure) {
+                setError(failure.message);
             }
-            ${
-                branches.length > 0 &&
-                html`<details class="cleanup-stays" data-section="kept-branches">
-                    <summary>
-                        ${plural(branches.length, "branch", "branches")} with unmerged work
-                    </summary>
-                    <ul>
-                        ${branches.map(
-                            (entry) =>
-                                html`<li key=${`${entry.repoPath}:${entry.branch}`}>
-                                    <span class="cleanup-title">${entry.ownership.title}</span>
-                                    <span class="muted small mono">${entry.branch}</span>
-                                    <span class="muted small">
-                                        ${[
-                                            "The folder is deleted.",
-                                            ...(entry.kept.why ? [entry.kept.why] : []),
-                                            ...(entry.kept.saved
-                                                ? [
-                                                      `All of its work is on ${entry.kept.saved.join(", ")}.`,
-                                                  ]
-                                                : []),
-                                            ...(entry.kept.envLeft
-                                                ? ["Its .env files are not on the branch."]
-                                                : []),
-                                        ].join(" ")}
-                                    </span>
-                                    <span class="cleanup-buttons">
-                                        ${deleteButtons(entry.branch, "branch", () => deleteBranch(entry))}
-                                    </span>
-                                </li>`,
-                        )}
-                    </ul>
-                </details>`
+
+            setRemovingId(null);
+        };
+
+        const eligibleFolders =
+            inventory?.folders.filter(
+                (item) => item.eligibleForRemoval && item.ownership?.status === "session",
+            ) ?? [];
+        // Those that say Goes or Stays, and not Protected.
+        const releasedCount =
+            inventory?.folders.filter((item) => !item.eligibleForRemoval && releaseOf(item.release))
+                .length ?? 0;
+        const keptBranches = inventory?.branches.filter((entry) => entry.kept) ?? [];
+        const limitNotes = [];
+
+        if (inventory?.limits) {
+            const { limits } = inventory;
+
+            if (limits.timedOut) {
+                limitNotes.push("Scan reached its time budget; some items may be incomplete.");
             }
-            <div class="cleanup-buttons dialog-bar">
-                <button class="button" onClick=${close}>Done</button>
+
+            if (limits.truncatedEntries) {
+                limitNotes.push(
+                    `Listed the first ${limits.maxEntries} entries across managed worktree roots.`,
+                );
+            }
+
+            if (limits.truncatedRepos) {
+                limitNotes.push(`Inspected the first ${limits.maxRepos} known local repositories.`);
+            }
+
+            if (limits.truncatedBranches) {
+                limitNotes.push(
+                    `Listed up to ${limits.maxBranchesPerRepo} Pocket branches per repository.`,
+                );
+            }
+
+            if (limits.truncatedSizes) {
+                limitNotes.push(
+                    "One or more size estimates hit the file-count or time limit (marked with ≥).",
+                );
+            }
+        }
+
+        const roots = Array.isArray(inventory?.roots) ? inventory.roots : [];
+        const unavailableRoots = roots.filter((root) => root.state === "unavailable").length;
+        const untrustedRoots = roots.filter((root) => root.state === "untrusted").length;
+        const busy = scanning || removingId !== null;
+
+        return html`<section
+            ref=${section}
+            class="cleanup-part cleanup-inventory"
+            data-section="worktree-inventory"
+        >
+            <div class="cleanup-section-head">
+                <h3>Worktree inventory</h3>
+                <button
+                    class="button"
+                    data-action="scan-worktree-inventory"
+                    disabled=${busy}
+                    onClick=${scan}
+                >
+                    ${scanning ? "Scanning…" : inventory ? "Refresh inventory" : "Scan worktrees"}
+                </button>
             </div>
-        </div>`;
+            <p class="muted small">
+                ${"Reconciles Pocket's managed worktree roots, session records, stale Git registrations, and retained Pocket branches across known local repositories on demand. Orphans, ambiguous entries, and Git records are read-only and never deleted here. A branch goes only when you delete it."}
+            </p>
+            ${error && html`<div class="error-box small">${error}</div>`}
+            ${
+                inventory !== null &&
+                html`<div class="cleanup-inv-body">
+                    <p class="small">
+                        <strong
+                            >${plural(inventory.summary.folderCount, "worktree entry", "worktree entries")}</strong
+                        >
+                        ${` (${formatSize(inventory.summary.totalDiskBytes, inventory.summary.totalDiskBytesTruncated)} on disk) · `}
+                        <strong>${`${inventory.summary.eligibleCount} eligible`}</strong>
+                        ${inventory.summary.eligibleCount > 0 ? ` (${formatSize(inventory.summary.eligibleBytes, inventory.summary.eligibleBytesTruncated)})` : ""}
+                        ${` · ${inventory.summary.protectedCount - releasedCount} protected`}
+                        ${releasedCount > 0 ? ` · ${releasedCount} released` : ""}
+                        ${
+                            inventory.summary.orphanCount + inventory.summary.ambiguousCount > 0
+                                ? ` · ${inventory.summary.orphanCount + inventory.summary.ambiguousCount} unowned/ambiguous`
+                                : ""
+                        }
+                        ${
+                            unavailableRoots > 0
+                                ? ` · ${plural(unavailableRoots, "unavailable root")}`
+                                : ""
+                        }
+                        ${
+                            untrustedRoots > 0
+                                ? ` · ${plural(untrustedRoots, "untrusted root")}`
+                                : ""
+                        }
+                        ${
+                            inventory.summary.staleRegistrationCount > 0
+                                ? ` · ${plural(inventory.summary.staleRegistrationCount, "stale Git record")}`
+                                : ""
+                        }
+                        ${
+                            inventory.summary.leftoverBranchCount > 0
+                                ? ` · ${plural(inventory.summary.leftoverBranchCount, "leftover branch", "leftover branches")}`
+                                : ""
+                        }
+                    </p>
+                    ${
+                        roots.length > 0 &&
+                        html`<details
+                            class="cleanup-stays"
+                            data-section="worktree-roots"
+                            open=${unavailableRoots > 0 || untrustedRoots > 0 || roots.length > 1}
+                        >
+                            <summary>
+                                ${`Managed worktree roots (${roots.length}${unavailableRoots > 0 ? ` · ${unavailableRoots} unavailable` : ""}${untrustedRoots > 0 ? ` · ${untrustedRoots} untrusted` : ""})`}
+                            </summary>
+                            <ul>
+                                ${roots.map(
+                                    (root) =>
+                                        html`<li
+                                            key=${`${root.kind}:${root.path}`}
+                                            data-root-state=${root.state}
+                                        >
+                                            <div class="cleanup-inv-top">
+                                                <span class="cleanup-inv-name">
+                                                    ${ROOT_KIND_LABELS[root.kind] ?? root.kind}
+                                                </span>
+                                                <span
+                                                    class=${`cleanup-pill${root.state === "verified" ? " on" : root.state === "unavailable" ? " warn" : " err"}`}
+                                                >
+                                                    ${ROOT_STATE_LABELS[root.state] ?? root.state}
+                                                </span>
+                                            </div>
+                                            <span class="cleanup-inv-path muted small mono">
+                                                ${root.path}
+                                            </span>
+                                            <span class="muted small">
+                                                ${
+                                                    root.state === "verified"
+                                                        ? plural(
+                                                              root.folderCount,
+                                                              "entry",
+                                                              "entries",
+                                                          )
+                                                        : (root.reason ??
+                                                          "Drive or folder is currently unavailable.")
+                                                }
+                                            </span>
+                                        </li>`,
+                                )}
+                            </ul>
+                        </details>`
+                    }
+                    ${
+                        (limitNotes.length > 0 || inventory.errors.length > 0) &&
+                        html`<div class="cleanup-note small" role="status">
+                            ${limitNotes.map((note, index) => html`<p key=${`lim-${index}`}>${note}</p>`)}
+                            ${inventory.errors.map(
+                                (item, index) =>
+                                    html`<p key=${`err-${index}`} class="cleanup-err-line">
+                                        ${item}
+                                    </p>`,
+                            )}
+                        </div>`
+                    }
+                    ${
+                        eligibleFolders.length > 1 &&
+                        html`<div class="cleanup-buttons">
+                            <button
+                                class="button"
+                                data-action="remove-all-eligible"
+                                disabled=${busy}
+                                onClick=${() =>
+                                    removeEligible(
+                                        eligibleFolders.map((item) => item.ownership.sessionId),
+                                        "all",
+                                    )}
+                            >
+                                ${
+                                    removingId === "all"
+                                        ? "Removing…"
+                                        : `Remove ${plural(eligibleFolders.length, "eligible worktree")}`
+                                }
+                            </button>
+                        </div>`
+                    }
+                    ${
+                        inventory.folders.length === 0
+                            ? html`<p class="muted small">
+                                  ${"No worktree folders found across available managed worktree roots."}
+                              </p>`
+                            : html`<ul class="cleanup-inv-list" aria-label="Worktree folders">
+                                  ${inventory.folders.map((item) => {
+                                      const isSession = item.ownership?.status === "session";
+                                      const sessionId = isSession ? item.ownership.sessionId : null;
+                                      const activitySuffix =
+                                          item.lastActivitySource === "session"
+                                              ? "session"
+                                              : item.lastActivitySource === "folder-mtime"
+                                                ? "folder"
+                                                : "";
+
+                                      // Of a worktree that goes by itself, or would: one state, and one sentence.
+                                      const release = releaseOf(item.release);
+
+                                      return html`<li
+                                          key=${`${item.kind}:${item.path}`}
+                                          class=${`cleanup-inv-item${item.eligibleForRemoval ? " eligible" : ""}`}
+                                          data-kind=${item.kind}
+                                          data-eligible=${String(item.eligibleForRemoval)}
+                                      >
+                                          <div class="cleanup-inv-top">
+                                              <span class="cleanup-inv-name">
+                                                  ${isSession ? item.ownership.title : item.name}
+                                              </span>
+                                              <span class="cleanup-pill">
+                                                  ${
+                                                      release
+                                                          ? release.state
+                                                          : item.eligibleForRemoval
+                                                            ? "Eligible"
+                                                            : item.kind === "orphan"
+                                                              ? "Unowned"
+                                                              : item.kind === "ambiguous"
+                                                                ? "Ambiguous"
+                                                                : "Protected"
+                                                  }
+                                              </span>
+                                          </div>
+                                          <div class="cleanup-inv-meta muted small">
+                                              <span>${ownershipLabel(item.ownership)}</span>
+                                              <span>
+                                                  ${`Activity: ${formatAge(item.lastActivityAt)}${activitySuffix ? ` (${activitySuffix})` : ""}`}
+                                              </span>
+                                              <span>
+                                                  ${`Space: ${formatSize(item.bytes, item.bytesTruncated)}`}
+                                              </span>
+                                              <span>
+                                                  ${`Git: ${GIT_STATE_LABELS[item.gitState] ?? item.gitState}`}
+                                              </span>
+                                          </div>
+                                          ${
+                                              item.branch &&
+                                              html`<div class="cleanup-inv-path muted small mono">
+                                                  ${item.branch}
+                                              </div>`
+                                          }
+                                          ${
+                                              release
+                                                  ? html`<div
+                                                        class="cleanup-inv-release muted small"
+                                                    >
+                                                        ${release.text}
+                                                    </div>`
+                                                  : html`<div
+                                                        class="cleanup-inv-reason muted small"
+                                                    >
+                                                        ${
+                                                            item.eligibleForRemoval
+                                                                ? "Eligible for safe worktree removal (keeps session, history, and branch)."
+                                                                : (item.protectedReason ??
+                                                                  "Protected — manual review required.")
+                                                        }
+                                                    </div>`
+                                          }
+                                          ${
+                                              item.release?.notReleased &&
+                                              html`<div class="cleanup-inv-release muted small">
+                                                  ${`Not released: ${item.release.notReleased}`}
+                                              </div>`
+                                          }
+                                          ${
+                                              (item.eligibleForRemoval ||
+                                                  (isSession &&
+                                                      typeof pocket.openConversation ===
+                                                          "function")) &&
+                                              html`<div class="cleanup-inv-actions">
+                                                  ${
+                                                      item.eligibleForRemoval &&
+                                                      sessionId !== null &&
+                                                      html`<button
+                                                          class="button"
+                                                          data-action="remove-worktree"
+                                                          data-session-id=${sessionId}
+                                                          disabled=${busy}
+                                                          onClick=${() =>
+                                                              removeEligible(
+                                                                  [sessionId],
+                                                                  String(sessionId),
+                                                              )}
+                                                      >
+                                                          ${
+                                                              removingId === String(sessionId)
+                                                                  ? "Removing…"
+                                                                  : "Remove worktree"
+                                                          }
+                                                      </button>`
+                                                  }
+                                                  ${
+                                                      isSession &&
+                                                      sessionId !== null &&
+                                                      typeof pocket.openConversation ===
+                                                          "function" &&
+                                                      html`<button
+                                                          class="button"
+                                                          data-action="open-session"
+                                                          disabled=${busy}
+                                                          onClick=${() => {
+                                                              close?.();
+                                                              pocket.openConversation(sessionId);
+                                                          }}
+                                                      >
+                                                          Open session
+                                                      </button>`
+                                                  }
+                                              </div>`
+                                          }
+                                      </li>`;
+                                  })}
+                              </ul>`
+                    }
+                    ${
+                        keptBranches.length > 0 &&
+                        html`<ul
+                            class="cleanup-inv-list"
+                            data-section="kept-branches"
+                            aria-label="Branches of finished workers"
+                        >
+                            ${keptBranches.map(
+                                (entry) =>
+                                    html`<li
+                                        key=${`${entry.repoPath}:${entry.branch}`}
+                                        class="cleanup-inv-item"
+                                    >
+                                        <div class="cleanup-inv-top">
+                                            <span class="cleanup-inv-name">
+                                                ${entry.ownership.title}
+                                            </span>
+                                            <span class="cleanup-pill">Branch only</span>
+                                        </div>
+                                        <div class="muted small mono">${entry.branch}</div>
+                                        <div class="muted small">
+                                            ${[
+                                                "The folder is deleted.",
+                                                entry.kept.why
+                                                    ? `The branch stays. ${entry.kept.why}`
+                                                    : "The branch stays, as it can have work that is nowhere else.",
+                                                ...(entry.kept.saved
+                                                    ? [
+                                                          `All of its work is on ${entry.kept.saved.join(", ")}.`,
+                                                      ]
+                                                    : []),
+                                                ...(entry.kept.envLeft
+                                                    ? ["Its .env files are not on it."]
+                                                    : []),
+                                            ].join(" ")}
+                                        </div>
+                                        ${
+                                            asking === entry.branch &&
+                                            html`<div class="small">
+                                                Delete this work for good?
+                                            </div>`
+                                        }
+                                        <div class="cleanup-inv-actions">
+                                            ${
+                                                asking === entry.branch
+                                                    ? html`<button
+                                                              class="button"
+                                                              disabled=${busy}
+                                                              onClick=${() => setAsking(null)}
+                                                          >
+                                                              Cancel
+                                                          </button>
+                                                          <button
+                                                              class="button danger"
+                                                              data-action="confirm-delete-branch"
+                                                              disabled=${busy}
+                                                              onClick=${() => deleteBranch(entry)}
+                                                          >
+                                                              ${
+                                                                  removingId === entry.branch
+                                                                      ? "Deleting…"
+                                                                      : "Delete branch"
+                                                              }
+                                                          </button>`
+                                                    : html`<button
+                                                          class="button"
+                                                          data-action="delete-branch"
+                                                          disabled=${busy}
+                                                          onClick=${() => setAsking(entry.branch)}
+                                                      >
+                                                          Delete
+                                                      </button>`
+                                            }
+                                        </div>
+                                    </li>`,
+                            )}
+                        </ul>`
+                    }
+                    ${
+                        inventory.staleRegistrations.length > 0 &&
+                        html`<details class="cleanup-stays" data-section="stale-registrations">
+                            <summary>
+                                ${`Stale Git registrations (${inventory.staleRegistrations.length})`}
+                            </summary>
+                            <p class="muted small cleanup-subnote">
+                                ${"Read-only Git metadata from known local repositories. Pocket never prunes Git worktree records automatically."}
+                            </p>
+                            <ul>
+                                ${inventory.staleRegistrations.map(
+                                    (entry, index) =>
+                                        html`<li key=${`${entry.repoPath}:${entry.path}:${index}`}>
+                                            <span class="cleanup-inv-path mono">${entry.path}</span>
+                                            <span class="muted small">
+                                                ${`${entry.repoPath}${entry.branch ? ` · ${entry.branch}` : ""} · ${entry.ownership === "unknown" ? "Ownership: unknown" : `Session #${entry.ownership.sessionId}${entry.ownership.title ? ` (${entry.ownership.title})` : ""}`}`}
+                                            </span>
+                                            <span class="muted small">${entry.detail}</span>
+                                        </li>`,
+                                )}
+                            </ul>
+                        </details>`
+                    }
+                    ${
+                        inventory.branches.length > 0 &&
+                        html`<details class="cleanup-stays" data-section="retained-branches">
+                            <summary>
+                                ${`Pocket branches in known repos (${inventory.branches.length} total · ${inventory.summary.leftoverBranchCount} without worktree)`}
+                            </summary>
+                            <p class="muted small cleanup-subnote">
+                                ${"The branch of a finished worker goes when its work is in another branch. Other branches stay: delete them with git."}
+                            </p>
+                            <ul>
+                                ${inventory.branches.map(
+                                    (entry, index) =>
+                                        html`<li
+                                            key=${`${entry.repoPath}:${entry.branch}:${index}`}
+                                        >
+                                            <span class="cleanup-inv-path mono">
+                                                ${entry.branch}
+                                            </span>
+                                            <span class="muted small">
+                                                ${`${entry.repoPath} · ${entry.commit} · Commit: ${formatAge(entry.lastCommitAt)} · ${entry.state === "active-worktree" ? "Checked out" : entry.state === "retained" ? "Retained" : "Checkout status unknown"}`}
+                                            </span>
+                                            <span class="muted small">
+                                                ${branchOwnershipLabel(entry.ownership)}
+                                            </span>
+                                        </li>`,
+                                )}
+                            </ul>
+                        </details>`
+                    }
+                </div>`
+            }
+        </section>`;
     }
 
     function AutoWorktreeCleanupSection({ initialStatus, onUpdated }) {
@@ -881,7 +1170,7 @@ export default function setup(pocket) {
 
         return html`<section class="cleanup-part cleanup-auto" data-section="auto-worktree-cleanup">
             <div class="cleanup-section-head">
-                <h3>Worktrees of your own archived sessions</h3>
+                <h3>Automatic worktree cleanup</h3>
                 <span
                     class=${`cleanup-pill${enabled ? " on" : ""}`}
                     data-auto-state=${enabled ? "on" : "off"}
@@ -890,7 +1179,7 @@ export default function setup(pocket) {
                 </span>
             </div>
             <p class="muted small">
-                ${"Removes the clean worktrees of your archived sessions once they are idle for this long. Sessions and branches stay. Workers are not part of this."}
+                ${"Disabled by default. When enabled, Pocket periodically removes only clean, Pocket-owned worktrees of your archived sessions that have been idle for at least the chosen threshold, with no uncommitted, untracked, or ignored files, no Git locks, no shared sessions, and no live or linked activity. Sessions, transcripts, and Git branches stay. Orphans, other users' work, and Git records are never touched."}
             </p>
             <div class="cleanup-age">
                 <span class="muted small">Idle threshold</span>
@@ -1076,7 +1365,7 @@ export default function setup(pocket) {
         </section>`;
     }
 
-    function CleanupSheet({ close }) {
+    function CleanupSheet({ close, scanNow }) {
         const [days, setDays] = useState(30);
         const [confirming, setConfirming] = useState(false);
         const [round, setRound] = useState(0);
@@ -1256,6 +1545,11 @@ export default function setup(pocket) {
                         </button>
                     </section>`
             }
+            <${WorktreeInventorySection}
+                onRemoved=${() => setRound(round + 1)}
+                close=${close}
+                scanNow=${scanNow}
+            />
             <${AutoWorktreeCleanupSection} initialStatus=${state.autoCleanup} />
             ${
                 storage !== undefined &&
@@ -1382,20 +1676,6 @@ export default function setup(pocket) {
         component: CleanupSheet,
         size: "form",
     });
-    pocket.sheet({
-        id: "workers",
-        title: "Worker folders",
-        component: WorkerFoldersSheet,
-        size: "form",
-    });
-    pocket.launcher({
-        id: "workers",
-        label: "Worker folders",
-        iconPath: ICON_PATH,
-        keywords: ["worktrees", "disk", "space", "scratch", "clean up"],
-        sheet: "workers",
-    });
-    pocket.menu({ id: "workers", label: "Worker folders", sheet: "workers" });
     pocket.sessionAction({ id: "remove", label: "Remove and clean up", sheet: "remove" });
     pocket.launcher({
         id: "cleanup",

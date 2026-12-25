@@ -395,7 +395,6 @@ export class RunQueue {
         }
 
         app.spend.check(user, id);
-        await app.commands.regainWorktree(id);
         app.requireWorktreeNotReleased(id);
         app.sessionCleanup.autoWorktreeCleanup.cancelCompletionRelease(id);
         await this.stopped(id);

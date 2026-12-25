@@ -1195,16 +1195,8 @@ export function formatBytes(bytes) {
         return `${(bytes / 1024).toFixed(1)} KB`;
     }
 
-    if (bytes < 1024 ** 3) {
-        return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
-    }
-
-    return `${(bytes / 1024 ** 3).toFixed(1)} GB`;
+    return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 }
-
-/** The same in as few characters as a line of words needs: "12 GB", "3.4 GB". */
-export const shortBytes = (bytes) =>
-    formatBytes(bytes).replace(/^(\d{2,}\.\d)/, (number) => String(Math.round(Number(number))));
 
 // Times as this device writes them, each format made once: making one costs more than using it, and a transcript
 // writes a time for each message.

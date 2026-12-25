@@ -27,7 +27,7 @@ import type { PocketApp } from "../app.ts";
 import { liveBackgroundTaskState } from "../background.ts";
 import { ARCHIVED_LINE, RESTORED_LINE } from "../collab.ts";
 import type { User } from "../config.ts";
-import { DeletedDoc, needsArchive, SessionsDoc, type WorktreeReleaseRecord } from "../docs.ts";
+import { DeletedDoc, SessionsDoc, type WorktreeReleaseRecord } from "../docs.ts";
 import { describe, HttpError, optionalText } from "../errors.ts";
 import { isPrivateManagedWorktreePath } from "../file-policy.ts";
 import { folders } from "../folders.ts";
@@ -53,7 +53,6 @@ import {
     type WorktreePreviewView,
     type WorktreeRootMode,
 } from "../worktree-storage.ts";
-import { noteTo } from "../worker-space.ts";
 import type { SavedWork } from "../worktree-save.ts";
 import {
     continueIsolatedRemoval,
@@ -62,14 +61,12 @@ import {
     discardWorktree,
     halfUndone,
     inWorktree,
-    isRestored,
     leadsTo,
     lookAtPaths,
     isolateAndRemoveWorktree,
     LeftoverError,
     removeWorktree,
     restoreIsolatedWorktree,
-    restoreReleasedWorktree,
     sourceFolders,
     type Worktree,
     worktreeLeftovers,
@@ -104,8 +101,6 @@ export class SessionCommands {
     readonly #removalEnded: (() => void)[] = [];
     /** The removals in `#removing`, as they run: a stop waits for them (`removalsSettled`). */
     readonly #inFlight = new Set<Promise<unknown>>();
-    /** Workers whose folder is made again now (`regainWorktree`). */
-    readonly #regaining = new Map<ConversationId, Promise<void>>();
     #stopping = false;
     /** Folders that a session without a worktree of its own is being made in now (`inPlace`). */
     readonly #placing: string[] = [];
@@ -584,40 +579,15 @@ export class SessionCommands {
         }
     }
 
-    /** Somebody removed the worktree with git already: only its record is left to close. The branch stays. */
-    closeRemovedWorktree(id: ConversationId, worktree: Worktree, token: string): Promise<void> {
-        return this.#commitWorktreeReleased(id, worktree, this.#app.now(), token);
-    }
-
     async #commitWorktreeReleased(
         id: ConversationId,
         worktree: Worktree,
         at: number,
-        removedByHand?: string,
     ): Promise<void> {
         await this.#app.harness.commit(async (tx) => {
             const meta = (await tx.doc(SessionsDoc)).items[String(id)];
-            const handoff = meta?.worktreeReleaseHandoff;
-
-            if (removedByHand !== undefined && handoff?.token !== removedByHand) {
-                throw new HttpError(409, "Its release changed.");
-            }
 
             if (meta !== undefined) {
-                if (removedByHand !== undefined && handoff !== undefined) {
-                    const { trigger, lastEntryId } = handoff;
-
-                    meta.worktreeReleased = {
-                        branch: worktree.branch,
-                        source: worktree.source,
-                        at,
-                        state: "released",
-                        ...(trigger === undefined ? {} : { trigger }),
-                        ...(lastEntryId === undefined ? {} : { lastEntryId }),
-                        ...savedFields(handoff),
-                    };
-                }
-
                 const trigger = meta.worktreeReleased?.trigger;
                 const lastEntryId =
                     meta.worktreeReleased?.lastEntryId !== undefined &&
@@ -645,11 +615,6 @@ export class SessionCommands {
                     ...(lastEntryId === undefined ? {} : { lastEntryId }),
                     ...saved,
                     ...repository,
-                    path: worktree.path,
-                    ...(trigger !== "report" || worktree.base === undefined
-                        ? {}
-                        : { base: worktree.base }),
-                    ...(removedByHand === undefined ? {} : { branchWork: "kept" as const }),
                 };
             }
         }, context);
@@ -1325,6 +1290,9 @@ export class SessionCommands {
                 },
                 beforeRemove,
             );
+            await app.workerSpace.remove(id, undefined, force === true).catch((error: unknown) => {
+                app.log(`session ${String(id)}: its scratch folder stays: ${describe(error)}`);
+            });
 
             return this.#forget(id, moves);
         });
@@ -1609,7 +1577,7 @@ export class SessionCommands {
 
                             if (
                                 meta === undefined ||
-                                (needsArchive(meta.worktreeReleaseHandoff?.trigger) &&
+                                (meta.worktreeReleaseHandoff?.trigger !== "accept" &&
                                     meta.archived !== true) ||
                                 meta.linkedFrom === undefined ||
                                 meta.worktreeReleased !== undefined ||
@@ -1778,116 +1746,6 @@ export class SessionCommands {
     }
 
     /**
-     * New work for a worker whose worktree went by itself (`report`): make the folder again before the work starts. A
-     * release that runs now ends first. For any other session this does nothing.
-     */
-    regainWorktree(id: ConversationId): Promise<void> {
-        const root = this.#app.rootOf(id);
-
-        if (this.#app.sessionMeta(root)?.worktreeReleased?.trigger !== "report") {
-            return Promise.resolve();
-        }
-
-        let work = this.#regaining.get(root);
-
-        if (work === undefined) {
-            work = this.#regain(root).finally(() => this.#regaining.delete(root));
-            this.#regaining.set(root, work);
-        }
-
-        return work;
-    }
-
-    async #regain(id: ConversationId): Promise<void> {
-        const app = this.#app;
-
-        await app.sessionCleanup.autoWorktreeCleanup.endRelease(id);
-        const released = app.sessionMeta(id)?.worktreeReleased;
-
-        if (released?.state !== "released" || released.path === undefined) {
-            return;
-        }
-
-        const { path, branch, source, base, gitDir, repoId, tip } = released;
-
-        await app.managedStorage.look(path);
-
-        if (
-            app.managedStorage.worktreeRootState(path)?.state !== "verified" ||
-            !(await app.workerSpace.answers([source, gitDir]))
-        ) {
-            throw new HttpError(409, `The folder of this worker cannot be made again at ${path}.`);
-        }
-
-        let beside: string[] | undefined;
-        let notCopied: string | undefined;
-
-        try {
-            // Work that was saved but is not on the branch yet, or could not go there.
-            if (released.branchWork !== "gone") {
-                // An earlier try did that before it made the folder.
-                if (!(await isRestored({ ...released, path }))) {
-                    await app.sessionCleanup.autoWorktreeCleanup.settleBranch(id, true);
-                }
-
-                beside = app.sessionMeta(id)?.worktreeReleased?.saved;
-            }
-
-            notCopied = await restoreReleasedWorktree({
-                path,
-                branch,
-                source,
-                ...(gitDir === undefined ? {} : { gitDir }),
-                ...(repoId === undefined ? {} : { repoId }),
-                ...(tip === undefined ? {} : { tip }),
-            });
-        } catch (error) {
-            throw new HttpError(
-                409,
-                `The folder of this worker could not be made again from its branch ${branch}: ${describe(error)}`,
-            );
-        }
-
-        await app.managedStorage.look(path);
-        app.managedStorage.recordWorktree(path, true);
-        await app.harness.commit(async (tx) => {
-            const meta = (await tx.doc(SessionsDoc)).items[String(id)];
-
-            if (meta?.worktreeReleased?.state === "released") {
-                delete meta.worktreeReleased;
-                delete meta.worktreeSaved;
-
-                if (beside !== undefined) {
-                    meta.worktreeSaved = beside;
-                }
-
-                meta.worktree = {
-                    path,
-                    branch,
-                    source,
-                    ...(base === undefined ? {} : { base }),
-                    ...(gitDir === undefined ? {} : { gitDir }),
-                    ...(repoId === undefined ? {} : { repoId }),
-                };
-            }
-        }, context);
-        await noteTo(
-            app,
-            id,
-            `made your worktree again from its branch ${branch}. ${
-                beside === undefined
-                    ? "Uncommitted work from before is a commit on it now."
-                    : `Not all of the work from before is on it: look at ${beside.join(", ")} too.`
-            } Ignored files (such as node_modules), .env files, and your scratch folder were deleted.${
-                notCopied === undefined
-                    ? ""
-                    : ` The files of .worktreeinclude could not be copied: ${notCopied}`
-            }`,
-            `pocket-regained-${String(id)}-${String(released.at)}`,
-        );
-    }
-
-    /**
      * Save the isolated folder, look once more whether a file changed since, then record that the removal begins.
      * Each commit is only for a release that still holds (`fresh`): one that was cancelled goes no further.
      */
@@ -1915,7 +1773,7 @@ export class SessionCommands {
                         (handoff?.token !== token ||
                             handoff.policyGen !== config.worktreeCleanupOnCompleteGeneration ||
                             !config.worktreeCleanupOnComplete ||
-                            (needsArchive(handoff.trigger) && meta?.archived !== true)))
+                            (handoff.trigger !== "accept" && meta?.archived !== true)))
                 ) {
                     throw new HttpError(409, "Worktree state changed before release.");
                 }

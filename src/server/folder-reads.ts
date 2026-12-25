@@ -200,8 +200,6 @@ export const reads = {
     },
     real: async (path: string) => repo.real(path),
     reals: async (paths: string[]) => paths.map((path) => repo.real(path)),
-    /** The same, but it fails when one of them cannot be followed. */
-    leads: async (paths: string[]) => paths.map((path) => repo.leadsTo(path)),
     /** The same, or the path as it is when it cannot be read. */
     realOr: async (path: string) => repo.realOr(path),
     /** Where a path leads, or undefined when it is not there or cannot be read. */

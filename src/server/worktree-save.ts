@@ -6,9 +6,9 @@
  * the same answer, so a second save tells whether anything changed since the first.
  */
 import { createHash } from "node:crypto";
-import { constants, type Dirent } from "node:fs";
-import { access, copyFile, readdir, readFile, rm, utimes } from "node:fs/promises";
-import { basename, join, resolve, sep } from "node:path";
+import { constants, copyFileSync, type Dirent, rmSync } from "node:fs";
+import { access, copyFile, readdir, readFile, utimes } from "node:fs/promises";
+import { basename, join, resolve } from "node:path";
 import { folders } from "./folders.ts";
 import { git, type GitOptions } from "./git.ts";
 
@@ -118,19 +118,11 @@ async function survey(folder: string, signal?: AbortSignal): Promise<Survey> {
     return found;
 }
 
-/** The worktree at `from` is gone, and the repository at `to` has its commits: for clones that were made from it. */
-type MovedRemote = { from: string; to: string };
-
 /**
  * What the remotes of a repository have now, as arguments that take it out of a list of commits: its remote-tracking refs
  * can be old. It gets refs of its own for that. A remote that does not answer soon, or asks for a password, has nothing.
  */
-async function fetchNow(
-    folder: string,
-    place: string,
-    signal?: AbortSignal,
-    moved?: MovedRemote,
-): Promise<string[]> {
+async function fetchNow(folder: string, place: string, signal?: AbortSignal): Promise<string[]> {
     const names = await git(folder, [place, "remote"], { safeReadOnly: true, signal });
     const ssh = await git(folder, [place, "config", "core.sshCommand"], {
         safeReadOnly: true,
@@ -160,7 +152,6 @@ async function fetchNow(
                 place,
                 "-c",
                 "core.hooksPath=/dev/null",
-                ...(moved === undefined ? [] : ["-c", `url.${moved.to}.insteadOf=${moved.from}`]),
                 "fetch",
                 "--quiet",
                 "--prune",
@@ -188,17 +179,8 @@ async function fetchNow(
     return have.length === 0 ? [] : ["--not", ...have];
 }
 
-/**
- * Whether a repository inside `goes`, the folder that goes, holds only what its own remote has too, whatever its settings
- * hide, and no worktree outside `goes` needs it. `was`: where that folder was before.
- */
-async function nestedIsSafe(
-    folder: string,
-    bare: boolean,
-    goes: string,
-    signal?: AbortSignal,
-    { moved, was }: { moved?: MovedRemote; was?: string } = {},
-): Promise<boolean> {
+/** Whether a repository inside the worktree holds only what its own remote has too, whatever its settings hide. */
+async function nestedIsSafe(folder: string, bare: boolean, signal?: AbortSignal): Promise<boolean> {
     try {
         const place = bare ? "--git-dir=." : "--work-tree=.";
         // `--work-tree`: a submodule's own setting names the folder where the worktree was before it moved.
@@ -242,18 +224,7 @@ async function nestedIsSafe(
             allowExit: [1],
             signal,
         });
-        const trees = (await run("worktree", "list", "--porcelain", "-z")).split("\0");
-
-        if ((await outsideTree(folder, place, goes, trees, was)) !== undefined) {
-            return false;
-        }
-
-        const tips = [
-            ...(heads === "" ? [] : ["--branches"]),
-            ...(head === "" ? [] : ["HEAD"]),
-            // Those of its other worktrees, which can be on no branch.
-            ...trees.flatMap((line) => /^HEAD ([0-9a-f]*[1-9a-f][0-9a-f]*)$/.exec(line)?.[1] ?? []),
-        ];
+        const tips = [...(heads === "" ? [] : ["--branches"]), ...(head === "" ? [] : ["HEAD"])];
 
         return (
             (bare ||
@@ -271,7 +242,7 @@ async function nestedIsSafe(
                         "rev-list",
                         "--max-count=1",
                         ...tips,
-                        ...(await fetchNow(folder, place, signal, moved)),
+                        ...(await fetchNow(folder, place, signal)),
                     )) === ""))
         );
     } catch {
@@ -279,31 +250,22 @@ async function nestedIsSafe(
     }
 }
 
-/** The worktree outside `goes` whose main repository is this one, itself in `goes`. Throws when a path does not answer. */
-async function outsideTree(
-    folder: string,
-    place: string,
-    goes: string,
-    trees: string[],
-    was = goes,
-): Promise<string | undefined> {
-    const real = async (path: string) => (await folders.read(path, "leads", [path]))[0]!;
-    const inside = await Promise.all([goes, was].map(real));
-    const isInside = (path: string) =>
-        inside.some((each) => path === each || path.startsWith(each + sep));
-    const common = (
-        await git(folder, [place, "rev-parse", "--git-common-dir"], { safeReadOnly: true })
-    ).trim();
+/** A repository in a scratch folder, or the folder itself (""), that holds work which its remotes do not have. */
+export async function unsafeRepository(folder: string): Promise<string | undefined> {
+    const { repositories, bare, packages } = await survey(folder);
+    // The survey is of what is inside the folder.
+    const names = await readdir(folder);
 
-    // The data of a worktree of a repository elsewhere stays there.
-    if (!isInside(await real(resolve(folder, common)))) {
-        return undefined;
+    if (names.includes("HEAD") && names.includes("objects")) {
+        bare.add("");
     }
 
-    for (const line of trees) {
-        const path = line.startsWith("worktree ") ? line.slice("worktree ".length) : undefined;
+    if (names.includes(".git") || bare.has("")) {
+        repositories.push("");
+    }
 
-        if (path !== undefined && !isInside(await real(resolve(path)))) {
+    for (const path of [...repositories, ...[...packages.values()].flat()]) {
+        if (!(await nestedIsSafe(join(folder, path), bare.has(path)))) {
             return path;
         }
     }
@@ -311,87 +273,8 @@ async function outsideTree(
     return undefined;
 }
 
-async function scratchRepositories(
-    folder: string,
-    signal?: AbortSignal,
-): Promise<{ paths: string[]; bare: Set<string> }> {
-    const { repositories, bare, packages } = await survey(folder, signal);
-    // The survey is of what is inside a folder: a worker can have made this one a repository too.
-    const names = await readdir(folder);
-
-    if (names.includes(".git")) {
-        repositories.unshift("");
-    } else if (["HEAD", "objects", "refs"].every((name) => names.includes(name))) {
-        repositories.unshift("");
-        bare.add("");
-    }
-
-    return { paths: [...repositories, ...[...packages.values()].flat()], bare };
-}
-
-/** A worktree outside the scratch folder that needs a repository in it, and breaks without. */
-export async function neededElsewhere(
-    folder: string,
-    signal?: AbortSignal,
-): Promise<string | undefined> {
-    const { paths, bare } = await scratchRepositories(folder, signal);
-
-    for (const path of paths) {
-        const place = bare.has(path) ? "--git-dir=." : "--work-tree=.";
-        const at = join(folder, path);
-        const list = await git(at, [place, "worktree", "list", "--porcelain", "-z"], {
-            safeReadOnly: true,
-            signal,
-        });
-        const outside = await outsideTree(at, place, folder, list.split("\0"));
-
-        if (outside !== undefined) {
-            return outside;
-        }
-    }
-
-    return undefined;
-}
-
-/** The repositories inside a scratch folder that hold work which their remotes do not have. */
-export async function unsafeRepositories(
-    folder: string,
-    signal?: AbortSignal,
-    moved?: MovedRemote,
-): Promise<string[]> {
-    const { paths, bare } = await scratchRepositories(folder, signal);
-    const unsafe: string[] = [];
-
-    for (const path of paths) {
-        if (!(await nestedIsSafe(join(folder, path), bare.has(path), folder, signal, { moved }))) {
-            unsafe.push(path);
-        }
-    }
-
-    return unsafe;
-}
-
-/** Whether git has no file of `path` in the repository at `folder`. */
-export const isUntracked = async (folder: string, path: string, signal?: AbortSignal) =>
-    (await git(folder, ["ls-files", "--", path], { safeReadOnly: true, signal })) === "";
-
-/** What git ignores in the repository at `folder`: whole folders where it can. No tracked file is in it. */
-export async function ignoredIn(folder: string, signal?: AbortSignal): Promise<string[]> {
-    return lines(
-        await git(
-            folder,
-            ["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"],
-            { safeReadOnly: true, timeoutMs: SAVE_TIMEOUT_MS, maxBuffer: MAX_LIST_BYTES, signal },
-        ),
-    ).map((path) => join(folder, path.replace(/\/$/, "")));
-}
-
-/** Throws why the worktree at `folder` (before: `was`) cannot be saved, as far as a look tells. Writes nothing. */
-export async function requireSavable(
-    folder: string,
-    signal?: AbortSignal,
-    was?: string,
-): Promise<Survey> {
+/** Throws why the worktree at `folder` cannot be saved, as far as a look tells. Writes nothing. */
+export async function requireSavable(folder: string, signal?: AbortSignal): Promise<Survey> {
     const found = await survey(folder, signal);
 
     for (const [path, repositories] of found.packages) {
@@ -414,11 +297,9 @@ export async function requireSavable(
     }
 
     for (const path of found.repositories) {
-        if (
-            !(await nestedIsSafe(join(folder, path), found.bare.has(path), folder, signal, { was }))
-        ) {
+        if (!(await nestedIsSafe(join(folder, path), found.bare.has(path), signal))) {
             throw new Error(
-                `the Git repository inside it at ${path} has work that is on no remote, or its remote does not answer, or a worktree somewhere else needs it, and this repository cannot save it`,
+                `the Git repository inside it at ${path} has work that is on no remote, or its remote does not answer, and this repository cannot save it`,
             );
         }
     }
@@ -491,14 +372,12 @@ export async function saveWorktree(
         branch: string;
         wtAdmin: string;
         at: number;
-        /** Where the folder was before a removal moved it. */
-        was?: string;
         /** What an earlier save has, when a removal began after it: files that are gone since are no change. */
         earlier?: readonly string[];
         signal?: AbortSignal;
     },
 ): Promise<SavedWork> {
-    const { branch, wtAdmin, at, was, earlier = [], signal } = options;
+    const { branch, wtAdmin, at, earlier = [], signal } = options;
     const index = join(wtAdmin, "pocket-save-index");
     const stagedIndex = join(wtAdmin, "pocket-save-staged");
     const written = join(wtAdmin, "pocket-save-files");
@@ -604,7 +483,7 @@ export async function saveWorktree(
             return;
         }
 
-        await rm(written, { recursive: true, force: true });
+        rmSync(written, { recursive: true, force: true });
         await run(["checkout-index", "-f", "-z", "--stdin", `--prefix=${written}/`], {
             input: `${changed.join("\0")}\0`,
         });
@@ -625,7 +504,7 @@ export async function saveWorktree(
     };
 
     try {
-        const { repositories } = await requireSavable(folder, signal, was);
+        const { repositories } = await requireSavable(folder, signal);
         const files = await filesOf(folder, signal);
         const saved: SavedWork = { refs: [], files };
 
@@ -651,7 +530,7 @@ export async function saveWorktree(
         // What is staged may be on the disk no more. A file in conflict has no staged version of its own.
         const staged = { env: { GIT_INDEX_FILE: stagedIndex } };
 
-        await copyFile(join(wtAdmin, "index"), stagedIndex);
+        copyFileSync(join(wtAdmin, "index"), stagedIndex);
         await updateIndex(
             "--force-remove",
             [
@@ -770,10 +649,10 @@ export async function saveWorktree(
         return saved;
     } finally {
         for (const file of [index, stagedIndex]) {
-            await rm(file, { force: true });
-            await rm(`${file}.lock`, { force: true });
+            rmSync(file, { force: true });
+            rmSync(`${file}.lock`, { force: true });
         }
 
-        await rm(written, { recursive: true, force: true });
+        rmSync(written, { recursive: true, force: true });
     }
 }

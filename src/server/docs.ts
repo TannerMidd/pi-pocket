@@ -40,12 +40,7 @@ const rebasedOnDelete = {
         ),
 };
 
-/** `report`: by itself, as its lead has its final report and gave it no more work. */
-export type WorktreeReleaseTrigger = "accept" | "archive" | "report";
-
-/** Whether a release holds only while the worker is archived. */
-export const needsArchive = (trigger: WorktreeReleaseTrigger | undefined): boolean =>
-    trigger !== "accept" && trigger !== "report";
+export type WorktreeReleaseTrigger = "accept" | "archive";
 
 export type WorktreeReleaseHandoff = {
     token: string;
@@ -55,18 +50,11 @@ export type WorktreeReleaseHandoff = {
     lastEntryId?: number;
     /** Provenance distinguishing explicit lead acceptance from manual/legacy archive. */
     trigger?: WorktreeReleaseTrigger;
-    /** The owner asked for it now: it does not wait for its time. */
-    now?: true;
     /**
-     * 3: made or taken over by a version whose old releases wait until the owner saw the notice of them. 2 (0.37.0 betas)
-     * or absent: of an earlier one, so it is such an old release at the next start.
+     * 2: made or taken over by a version that deletes all but the session. Absent: of an earlier one, so its time starts
+     * again at the next start, and the owner hears of it first.
      */
-    rule?: 2 | 3;
-    /**
-     * Of a worker from before the update that removes such workers. True: its time starts once the owner saw the notice of
-     * it. False: the owner saw it, and it has at least `NOTICE_MIN_MS` from then.
-     */
-    unseen?: boolean;
+    rule?: 2;
     /** Of an earlier version, and something held it: no notice named it yet. Its time starts once one does. */
     unsaid?: true;
     /** Why the worktree is still there after its time, in words for a person. */
@@ -111,20 +99,13 @@ export type WorktreeReleaseRecord = {
     /** The repository that has the branch, as in `Worktree`. Without both, the branch stays: another may have its name. */
     gitDir?: string;
     repoId?: string;
-    /** Released by a version before 0.37.0, which kept each branch: its time starts here, once `branchSeen`. */
+    /** Released by a version before 0.37.0, which kept each branch: its time starts here, and the owner hears of it first. */
     branchFrom?: number;
-    /** The owner saw the notice of it: `branchFrom` is the time of that. The branch stays until then. */
-    branchSeen?: true;
     /**
      * After the removal: whether the branch is gone, or stays as it is not certain that it can go. Absent: not decided yet,
      * or by a version that kept each branch.
      */
     branchWork?: "gone" | "kept";
-    /** Where the worktree was: a clone in the scratch folder can have it as its remote. */
-    path?: string;
-    /** Of a `report` release: what makes the folder again when the worker gets new work. `tip`: once the branch is gone. */
-    base?: string;
-    tip?: string;
 };
 
 export type SessionMeta = {
@@ -156,8 +137,6 @@ export type SessionMeta = {
      * it, while `worktreeCleanupOnComplete` is enabled. Cleared on unarchive (for an archive), new work, or removal.
      */
     worktreeReleaseHandoff?: WorktreeReleaseHandoff;
-    /** Refs with work from before the worktree went by itself and came back, which is not on its branch. */
-    worktreeSaved?: string[];
     /** Why a worktree that a lead accepted or archived before 0.37.0 was not released with the update, for a person. */
     worktreeKept?: string;
     /**
@@ -1239,8 +1218,6 @@ export type RunStop = {
  */
 export const RunFailureDoc = defineDoc<{
     text?: string;
-    /** When it failed, for a failure that this process saw. */
-    at?: number;
     stop?: RunStop;
     suppressed?: number[];
     withdrawn?: Record<string, number>;

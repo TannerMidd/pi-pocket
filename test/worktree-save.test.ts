@@ -256,53 +256,6 @@ test("a file written in a clone inside it after the save fails the last look", a
     await assert.rejects(requireSavable(path), /at clone\.log has work/);
 });
 
-test("a clean clone inside it that a worktree somewhere else needs keeps the folder", async (t) => {
-    const { base, path, save } = await setup(t);
-    const remote = initWorktreeRepo(join(base, "remote"), { "r.ts": "r\n" });
-    const inner = join(path, "clone.log");
-    const elsewhere = join(base, "elsewhere");
-
-    cloneIn(base, remote, inner);
-    gitIn(inner, "worktree", "add", "-q", "--detach", elsewhere);
-    await assert.rejects(save(), /at clone\.log .*a worktree somewhere else needs it/);
-    gitIn(inner, "worktree", "remove", elsewhere);
-    assert.equal(await save(), undefined);
-
-    // One of its own goes with it, also after a removal moved the folder.
-    gitIn(inner, "worktree", "add", "-q", "--detach", join(path, "own.log"));
-    await requireSavable(path);
-    rmSync(join(path, "own.log"), { recursive: true });
-    renameSync(path, `${path}-moved`);
-    await requireSavable(`${path}-moved`, undefined, path);
-    await assert.rejects(requireSavable(`${path}-moved`), /somewhere else/);
-});
-
-test(
-    "a worktree of a clone inside it that nobody can look for keeps the folder",
-    { skip: process.platform === "win32" || process.getuid?.() === 0 },
-    async (t) => {
-        const { base, path, save } = await setup(t);
-        const remote = initWorktreeRepo(join(base, "remote"), { "r.ts": "r\n" });
-        const inner = join(path, "clone.log");
-        const closed = join(base, "closed");
-
-        cloneIn(base, remote, inner);
-        mkdirSync(join(path, "far.log"));
-        mkdirSync(closed);
-        gitIn(inner, "worktree", "add", "-q", "--detach", join(path, "far.log", "tree"));
-        // It is somewhere else now, behind a link that cannot be followed.
-        renameSync(join(path, "far.log"), join(closed, "far"));
-        symlinkSync(join(closed, "far"), join(path, "far.log"));
-        chmodSync(closed, 0o000);
-
-        try {
-            await assert.rejects(save(), /at clone\.log/);
-        } finally {
-            chmodSync(closed, 0o700);
-        }
-    },
-);
-
 test("env files that nobody committed are in no save, staged or not; committed ones and templates are normal files", async (t) => {
     const { repo, path, saveAll } = await setup(t);
     const names = [
@@ -598,7 +551,7 @@ async function released(t: TestContext) {
         return refs;
     };
 
-    const settle = (refs: string[] = []) => settled(worktree, refs);
+    const settle = (refs: string[] = []) => settleReleasedBranch(worktree, refs);
     const left = () =>
         gitIn(repo, "for-each-ref", "--format=%(refname)", "refs/heads/pocket", "refs/pocket");
 
@@ -607,13 +560,6 @@ async function released(t: TestContext) {
 
 const BRANCH = "refs/heads/pocket/one";
 const GONE = { work: "gone", beside: [] };
-
-const settled = async (...args: Parameters<typeof settleReleasedBranch>) => {
-    const { work, beside } = await settleReleasedBranch(...args);
-
-    return { work, beside };
-};
-
 const KEPT = { work: "kept", beside: [] };
 
 test("a branch goes only when a local branch that Pi Pocket did not make has its commits", async (t) => {
@@ -828,7 +774,7 @@ test("a removal that stopped after the folder went leaves no record in Git that 
     assert.deepEqual(await settle(), GONE);
     assert.equal(left(), "refs/heads/pocket/two");
     assert.match(gitIn(repo, "worktree", "list"), /releasing-two/, "only its own record goes");
-    assert.deepEqual(await settled({ ...worktree, branch: "pocket/two" }, []), GONE);
+    assert.deepEqual(await settleReleasedBranch({ ...worktree, branch: "pocket/two" }, []), GONE);
 });
 
 test("a branch that is checked out, changed, or not of Pi Pocket is never deleted", async (t) => {

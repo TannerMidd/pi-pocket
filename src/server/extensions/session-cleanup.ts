@@ -96,16 +96,6 @@ export default function createSessionCleanup(host: PocketHost, web?: ExtensionWe
         return {};
     });
 
-    web.route("POST", "delete-kept-scratch", async (request) => {
-        if (typeof cleanup.deleteKeptScratch !== "function") {
-            throw web.error(501, "Restart the server to delete this folder.");
-        }
-
-        await cleanup.deleteKeptScratch(request.user.id, request.body.id);
-
-        return {};
-    });
-
     web.route("GET", "auto-cleanup", async (request) => {
         if (typeof cleanup.autoWorktreeCleanupStatus !== "function") {
             throw web.error(501, "Restart the server to configure automatic worktree cleanup.");

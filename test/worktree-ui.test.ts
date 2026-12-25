@@ -202,21 +202,13 @@ test(
 
         await click(ownerPage, '[aria-label="Allow new worktrees"]');
         await until(() => app.config.worktreesEnabled === false, "worktreesEnabled persisted");
-        await ownerPage.evaluate(
-            `[...document.querySelectorAll('[data-setting="worktree-cleanup-delay"] button')].find((b) => b.textContent.trim() === "Never").click();`,
-        );
+        await click(ownerPage, '[aria-label="Clean up finished workers\' worktrees"]');
         await until(
             () => app.config.worktreeCleanupOnComplete === false,
             "worktreeCleanupOnComplete persisted",
         );
         assert.equal(app.config.worktreeAutoCleanup.enabled, false);
         assert.equal(app.config.worktreeCleanupDelayHours, 2);
-        await waitInPage(
-            ownerPage,
-            `const never = [...document.querySelectorAll('[data-setting="worktree-cleanup-delay"] button')].find((b) => b.textContent.trim() === "Never");
-             return JSON.stringify(!never.disabled && never.getAttribute("aria-pressed") === "true");`,
-            "owner Never settled",
-        );
         await ownerPage.evaluate(
             `[...document.querySelectorAll('[data-setting="worktree-cleanup-delay"] button')].find((b) => b.textContent.trim() === "1 day").click();`,
         );
@@ -224,7 +216,6 @@ test(
             () => app.config.worktreeCleanupDelayHours === 24,
             "worktreeCleanupDelayHours 1 day persisted",
         );
-        await until(() => app.config.worktreeCleanupOnComplete, "a time turns it on again");
         await waitStore(
             guestPage,
             "store.state.server?.worktreeCleanupDelayHours === 24",

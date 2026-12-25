@@ -237,26 +237,6 @@ export function real(path: string): string {
     }
 }
 
-/** As `real`, but it throws when it cannot follow the path: only for what is not there does the nearest folder count. */
-export function leadsTo(path: string): string {
-    const absolute = resolve(path);
-
-    try {
-        return realpathSync.native(absolute);
-    } catch (error) {
-        const parent = dirname(absolute);
-
-        if (
-            parent === absolute ||
-            !["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "")
-        ) {
-            throw error;
-        }
-
-        return join(leadsTo(parent), basename(absolute));
-    }
-}
-
 export function wtAdminPointsAtPath(folder: string, expectedPath: string): boolean {
     try {
         const dotGitPath = join(folder, ".git");

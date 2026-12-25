@@ -177,11 +177,12 @@ const notice = await lookAtNotice();
 
 assert.deepEqual([notice?.goes, notice?.stays], [22, 9]);
 
-if (process.argv[2] !== undefined) {
+if (process.argv[2] === undefined) {
+    app.sessionCleanup.closeOldReleasesNotice(owner(app).id);
+} else {
     await picture(process.argv[2]);
 }
 
-app.sessionCleanup.closeOldReleasesNotice(owner(app).id);
 assert.equal(await lookAtNotice(), undefined, "once closed, it never comes again");
 
 const started = times();
@@ -229,7 +230,7 @@ async function picture(file: string): Promise<void> {
     await page.navigate(`${base}/login?token=${encodeURIComponent(app.config.ownerToken)}`);
     // The bar of the first start, also after a reload, then the list that it opens.
     const bar = `document.querySelector(".old-worktrees-bar")`;
-    const says = `return String(/22 finished workers \\(.+\\) will be removed at .+\\. 9 stay\\./.test(${bar}?.textContent ?? ""));`;
+    const says = `return String(/22 finished worktrees will be removed at .+\\. 9 stay\\./.test(${bar}?.textContent ?? ""));`;
 
     await shows(says, "bar");
     await page.evaluate("location.reload();");
@@ -240,8 +241,16 @@ async function picture(file: string): Promise<void> {
     await save(file.replace(/(\.\w+)?$/, "-notice$1"));
     assert.match(
         await page.evaluate(`return ${bar}.textContent;`),
-        /go for good, with ignored files and \.env files/,
+        /\.env files are deleted for good.*turn this off in the setting/s,
     );
+    await page.evaluate(
+        `[...${bar}.querySelectorAll(".button")].find((each) => each.textContent.trim() === "Setting").click();`,
+    );
+    await shows(
+        `return String(document.querySelector('[data-section="worktree-settings"]') !== null);`,
+        "the button opens the setting",
+    );
+    await page.evaluate(`(await import("/store.js")).closeSheet();`);
     // The clean-up runs with the list's module off too, so the bar stays.
     const hasList = `/Show list/.test(${bar}?.textContent ?? "Show list")`;
 
@@ -253,8 +262,11 @@ async function picture(file: string): Promise<void> {
     await shows(`return String(${bar} !== null && ${hasList});`, "the list is back");
     await page.evaluate(`${bar}.querySelector(".button").click();`);
     await shows(
-        `return String(document.querySelectorAll('[data-section="worker-folders"] .wf-item').length === 31);`,
-        "list of workers",
+        `return String(document.querySelectorAll(".cleanup-inv-release").length > 3);`,
+        "list of worktrees",
+    );
+    await page.evaluate(
+        `[...document.querySelectorAll(".cleanup-inv-release")].find((each) => /^\\s*Stays: /.test(each.textContent))?.scrollIntoView({ block: "center" });`,
     );
     await new Promise((resolve) => setTimeout(resolve, 1000));
     await save(file);

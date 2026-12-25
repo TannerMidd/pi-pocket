@@ -17,37 +17,34 @@ const CLEANUP_DELAY_CHOICES = [
     [2, "2 hours"],
     [24, "1 day"],
     [168, "1 week"],
-    [null, "Never"],
 ];
 
-/** After how many hours finished workers go; null: never. */
 const readCleanupDelayHours = (server) =>
-    server?.worktreeCleanupOnComplete === false
-        ? null
-        : typeof server?.worktreeCleanupDelayHours === "number"
-          ? server.worktreeCleanupDelayHours
-          : 2;
+    typeof server?.worktreeCleanupDelayHours === "number" ? server.worktreeCleanupDelayHours : 2;
 
 /** The choices, with the time that an earlier version set. */
 const cleanupDelayChoices = (hours) =>
     CLEANUP_DELAY_CHOICES.some(([value]) => value === hours)
         ? CLEANUP_DELAY_CHOICES
         : [...CLEANUP_DELAY_CHOICES, [hours, hours === 1 ? "1 hour" : `${hours} hours`]].sort(
-              ([a], [b]) => (a ?? Infinity) - (b ?? Infinity),
+              ([a], [b]) => a - b,
           );
 
 function OwnerWorktreeSettings({ grouped }) {
     const { server } = store.state;
     const worktreesEnabled = readWorktreeSetting(server, "worktreesEnabled");
+    const cleanupOnComplete = readWorktreeSetting(server, "worktreeCleanupOnComplete");
     const cleanupDelayHours = readCleanupDelayHours(server);
     const [saving, setSaving] = useState({
         worktreesEnabled: false,
+        worktreeCleanupOnComplete: false,
         worktreeCleanupDelayHours: false,
     });
     const [error, setError] = useState(null);
     const alive = useRef(true);
     const savingRef = useRef({
         worktreesEnabled: false,
+        worktreeCleanupOnComplete: false,
         worktreeCleanupDelayHours: false,
     });
 
@@ -74,29 +71,16 @@ function OwnerWorktreeSettings({ grouped }) {
         try {
             if (key === "worktreesEnabled") {
                 await actions.setWorktreesEnabled(next);
-            } else if (next === null) {
-                await actions.setWorktreeCleanupOnComplete(false);
-            } else {
-                // The time first: on again, it must not go by the time of before.
+            } else if (key === "worktreeCleanupDelayHours") {
                 await actions.setWorktreeCleanupDelayHours(next);
-
-                if (cleanupDelayHours === null) {
-                    await actions.setWorktreeCleanupOnComplete(true);
-                }
+            } else {
+                await actions.setWorktreeCleanupOnComplete(next);
             }
 
             // Keep any accepted server hello authoritative; only fall back if none arrived on this stream during save.
             if (helloRevision() === beforeHello && store.state.streamId === streamId) {
                 store.set((state) => ({
-                    server: !state.server
-                        ? state.server
-                        : key === "worktreesEnabled"
-                          ? { ...state.server, worktreesEnabled: next }
-                          : {
-                                ...state.server,
-                                worktreeCleanupOnComplete: next !== null,
-                                ...(next === null ? {} : { worktreeCleanupDelayHours: next }),
-                            },
+                    server: state.server ? { ...state.server, [key]: next } : state.server,
                 }));
             }
         } catch (failure) {
@@ -112,7 +96,10 @@ function OwnerWorktreeSettings({ grouped }) {
         }
     };
 
-    const busy = saving.worktreesEnabled || saving.worktreeCleanupDelayHours;
+    const busy =
+        saving.worktreesEnabled ||
+        saving.worktreeCleanupOnComplete ||
+        saving.worktreeCleanupDelayHours;
 
     return html`<section class="wt-settings" data-section="worktree-settings">
         ${grouped && html`<h3 class="group-title">Worktree settings</h3>`}
@@ -131,14 +118,26 @@ function OwnerWorktreeSettings({ grouped }) {
             </div>
             ${
                 workersAvailable() &&
-                html`<div class="setting-row" data-setting="worktree-cleanup-delay">
+                html`<div class="setting-row">
                     <div class="setting-text">
-                        <span>Delete the folders of finished workers</span>
+                        <span>Clean up finished workers' worktrees</span>
                         <span>
-                            The time after a worker is accepted, archived, or finished with no new work. Ignored files and .env files go too. The chat and unmerged work stay.
+                            After its lead accepts or archives a worker, only the chat stays. The worktree folder is deleted with its ignored files, .env files, and scratch folder, and its branch goes too if one of your local branches has all of its commits. Else the branch stays, with uncommitted work on it, until you delete it.
                         </span>
                     </div>
-                    <div class="segmented" role="group" aria-label="Delete the folders of finished workers">
+                    <${Switch}
+                        on=${cleanupOnComplete}
+                        disabled=${saving.worktreeCleanupOnComplete}
+                        label="Clean up finished workers' worktrees"
+                        onChange=${() => save("worktreeCleanupOnComplete", !cleanupOnComplete)}
+                    />
+                </div>
+                <div class="setting-row" data-setting="worktree-cleanup-delay">
+                    <div class="setting-text">
+                        <span>Delete them</span>
+                        <span>The time after the worker is accepted or archived. One in use goes when that ends. New work cancels it.</span>
+                    </div>
+                    <div class="segmented" role="group" aria-label="Delete finished workers' worktrees">
                         ${cleanupDelayChoices(cleanupDelayHours).map(
                             ([value, label]) => html`<button
                                 type="button"

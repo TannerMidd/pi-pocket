@@ -616,7 +616,7 @@ export class PocketApp {
     readonly thingHub = new ThingHub(this);
     readonly things: Things = new Things(this, this.thingHub);
     readonly sessionCleanup = new SessionCleanup(this);
-    /** The scratch folders of workers, and the space that workers take (`worker-space.ts`). */
+    /** The scratch folders of workers (`worker-space.ts`). */
     readonly workerSpace = new WorkerSpace(this);
     /** Extension modules' pages for anyone with the address (`public-links.ts`), which need no sign-in. */
     readonly publicLinks = new PublicLinks(this);
@@ -1484,7 +1484,6 @@ export class PocketApp {
             .finally(() => {
                 if (this.#closing === undefined) {
                     this.sessionCleanup.autoWorktreeCleanup.start();
-                    this.workerSpace.start();
                 }
             });
         // Asset bytes that a deleted artifact left, if a restart cut its sweep off (`artifacts.ts`).
@@ -1713,7 +1712,7 @@ export class PocketApp {
                     !this.#failed.has(change.value.conversationId)
                 ) {
                     this.#failed.set(change.value.conversationId, text);
-                    this.#storeRunFailure(change.value.conversationId, text, undefined, this.now());
+                    this.#storeRunFailure(change.value.conversationId, text);
                     sessionsChanged = true;
                 }
             }
@@ -4568,14 +4567,9 @@ export class PocketApp {
 
     /**
      * Keep or clear a session's failure line, so the next process still knows. With `startedAt`, a run started then:
-     * also clear a stop cause recorded before it. With `failedAt`, it failed then. A listener may not commit.
+     * also clear a stop cause recorded before it. A listener may not commit.
      */
-    #storeRunFailure(
-        id: ConversationId,
-        text: string | undefined,
-        startedAt?: number,
-        failedAt?: number,
-    ): void {
+    #storeRunFailure(id: ConversationId, text: string | undefined, startedAt?: number): void {
         if (this.#sessions[String(id)] === undefined) {
             return;
         }
@@ -4589,12 +4583,6 @@ export class PocketApp {
                         delete record.text;
                     } else {
                         record.text = text;
-                    }
-
-                    if (failedAt === undefined) {
-                        delete record.at;
-                    } else {
-                        record.at = failedAt;
                     }
 
                     if (
@@ -4660,8 +4648,7 @@ export class PocketApp {
             ...(meta?.worktree === undefined
                 ? {}
                 : { worktree: { branch: meta.worktree.branch, source: meta.worktree.source } }),
-            // One that went by itself comes back with the next message: nothing to tell.
-            ...(meta?.worktreeReleased === undefined || meta.worktreeReleased.trigger === "report"
+            ...(meta?.worktreeReleased === undefined
                 ? {}
                 : {
                       worktreeReleased: {
@@ -5471,11 +5458,7 @@ export class PocketApp {
             let removalsLimit: NodeJS.Timeout | undefined;
 
             await Promise.race([
-                Promise.allSettled([
-                    this.workerSpace.close(),
-                    this.sessionCleanup.close(),
-                    this.commands.removalsSettled(),
-                ]),
+                Promise.allSettled([this.sessionCleanup.close(), this.commands.removalsSettled()]),
                 new Promise<void>((resolve) => {
                     removalsLimit = setTimeout(resolve, CLEANUP_LIMIT_MS);
                 }),

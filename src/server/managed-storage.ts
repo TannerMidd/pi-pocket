@@ -979,17 +979,12 @@ export class ManagedStorage {
         return path;
     }
 
-    /** `again`: Pi Pocket made the folder anew where an earlier one of its own was. */
-    recordWorktree(worktreePathOrName: string, again = false): void {
+    recordWorktree(worktreePathOrName: string): void {
         if (isAbsolute(worktreePathOrName)) {
             const resolved = this.resolveWorktreePath(worktreePathOrName);
 
             if (resolved === undefined) {
                 throw refused();
-            }
-
-            if (again) {
-                this.#ids.delete(join(resolved.rootPath, resolved.name));
             }
 
             if (resolved.external) {

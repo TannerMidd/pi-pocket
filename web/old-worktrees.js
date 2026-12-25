@@ -1,16 +1,15 @@
-// The first start of 0.37.0 releases the old workers that a lead accepted or archived before, or that finished before.
-// This bar tells the owner what goes and when, until they answer, close it, or the time ends. That time starts once this
-// bar is on the screen. The server keeps all of it.
-import { useEffect, useRef, useState } from "preact/hooks";
+// The first start of 0.37.0 releases the old worktrees that a lead accepted or archived before. This bar tells the owner
+// what goes and when, until they open the list, close the bar, or the time ends. The server keeps whether it was closed.
+import { useEffect, useState } from "preact/hooks";
 import { api } from "./api-client.js";
 import { moduleSheetReady, openModuleSheet } from "./extension-ui.js";
 import { attempt } from "./notices.js";
-import { store } from "./store.js";
+import { openSheet, store } from "./store.js";
 import { plural } from "./turns.js";
-import { html, Icon, shortBytes } from "./ui.js";
+import { html, Icon } from "./ui.js";
 
 const MODULE = "session-cleanup";
-const SHEET = "workers";
+const SHEET = "cleanup";
 const ROUTE = "old-worktrees";
 const LOOK_MS = 10 * 60 * 1000;
 
@@ -25,22 +24,11 @@ function clock(at) {
     });
 }
 
-function isOnScreen(element) {
-    if (!element || document.hidden) {
-        return false;
-    }
-
-    const { left, top, width, height } = element.getBoundingClientRect();
-
-    return element.contains(document.elementFromPoint(left + width / 2, top + height / 2));
-}
-
 export function OldWorktreesBar() {
     // The clean-up runs with the module off too: then only its list is missing.
     const ready = store.state.me?.role === "owner";
     const [notice, setNotice] = useState(null);
     const [turn, setTurn] = useState(0);
-    const bar = useRef(null);
     const { worktreeCleanupOnComplete, worktreeCleanupDelayHours } = store.state.server ?? {};
 
     useEffect(() => {
@@ -91,51 +79,22 @@ export function OldWorktreesBar() {
         return () => clearTimeout(timer);
     }, [notice]);
 
-    // Not at once: only a bar that a person can look at counts, and not one under a sheet.
-    useEffect(() => {
-        if (!ready || !notice?.unseen) {
-            return;
-        }
-
-        let sent = false;
-        const timer = setInterval(async () => {
-            if (sent || !isOnScreen(bar.current)) {
-                return;
-            }
-
-            sent = true;
-            const { workers } = notice;
-            const answer = await api(`${ROUTE}/seen`, { workers }).catch(() => undefined);
-
-            sent = answer !== undefined;
-
-            if (sent) {
-                setNotice((now) => (now === notice ? (answer.notice ?? null) : now));
-            }
-        }, 1000);
-
-        return () => clearInterval(timer);
-    }, [ready, notice]);
-
     if (!ready || !notice) {
         return null;
     }
 
-    const answer = (what) =>
+    const close = () =>
         attempt(async () => {
-            await api(`${ROUTE}/${what}`, { workers: notice.workers });
+            await api(`${ROUTE}/closed`, {});
             setNotice(null);
         });
-    const close = () => answer("closed");
 
-    const { goes, stays, branches, bytes, at } = notice;
+    const { goes, stays, branches, at } = notice;
 
-    return html`<div class="trust-bar old-worktrees-bar" role="status" ref=${bar}>
+    return html`<div class="trust-bar old-worktrees-bar" role="status">
         <span class="grow">
             ${`${[
-                ...(goes === 0
-                    ? []
-                    : [`${plural(goes, "finished worker")} (${shortBytes(bytes)})`]),
+                ...(goes === 0 ? [] : [plural(goes, "finished worktree")]),
                 ...(branches === 0
                     ? []
                     : [`the merged branches of ${plural(branches, "old worker")}`]),
@@ -143,7 +102,7 @@ export function OldWorktreesBar() {
                 stays === 0 ? "" : ` ${stays} ${stays === 1 ? "stays" : "stay"}.`
             }`}
             <span class="old-worktrees-what">
-                Their folders go for good, with ignored files and .env files. Chats and unmerged work stay.
+                Folders, ignored files, and .env files are deleted for good. Chats, and branches with unmerged work, stay. To keep the folders, turn this off in the setting.
             </span>
         </span>
         <span class="trust-actions">
@@ -152,19 +111,16 @@ export function OldWorktreesBar() {
                 html`<button
                     class="button small"
                     onClick=${() => {
-                        openModuleSheet(MODULE, SHEET);
+                        openModuleSheet(MODULE, SHEET, { scanNow: true });
+                        void close();
                     }}
                 >
                     Show list
                 </button>`
             }
-            ${
-                goes > 0 &&
-                html`<button class="button small" onClick=${() => answer("now")}>
-                        Clean up now
-                    </button>
-                    <button class="button small" onClick=${() => answer("keep")}>Keep</button>`
-            }
+            <button class="button small" onClick=${() => openSheet({ type: "worktree" })}>
+                Setting
+            </button>
             <button class="icon-button" aria-label="Close" title="Close" onClick=${close}>
                 <${Icon} name="close" size=${13} />
             </button>

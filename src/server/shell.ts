@@ -314,7 +314,6 @@ export class Shell {
 
         app.requireSee(user, id);
         await app.requireDriver(id, user);
-        await app.commands.regainWorktree(id);
         app.requireWorktreeNotReleased(id);
         await app.conversation(id);
         const command = typeof request.command === "string" ? request.command.trim() : "";
