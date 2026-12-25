@@ -9,7 +9,6 @@ import type { PocketApp } from "../app.ts";
 import type { User } from "../config.ts";
 import { HttpError } from "../errors.ts";
 import { expandHome } from "../paths.ts";
-import { LEFT_OUT } from "../folder-waits.ts";
 import { folders } from "../folders.ts";
 import type { PromptTemplate, SkillCommand } from "../prompts.ts";
 import {
@@ -71,16 +70,14 @@ export class SkillsContext {
     }
 
     /** The project's instructions and skills for a session's prompt (`PocketHost.projectPrompt`). */
-    async prompt(id: ConversationId, cwd: string, signal: AbortSignal | undefined) {
-        const read = await this.#app.folderWaits.run(
+    prompt(id: ConversationId, cwd: string, signal: AbortSignal | undefined) {
+        return this.#app.folderWaits.run(
             id,
             cwd,
             "prompt",
             () => folders.read(cwd, "prompt", cwd, this.sources()),
             signal,
         );
-
-        return read === LEFT_OUT ? undefined : read;
     }
 
     /**

@@ -36,7 +36,7 @@ export type Ask = { id: number; name: ReadName; args: unknown[] };
 export type Answer =
     | { id: number; started: true }
     | { id: number; value: unknown }
-    | { id: number; error: { message: string; status?: number; unread?: string; more: object } };
+    | { id: number; error: { message: string; status?: number; more: object } };
 
 /** Times and counts; tests make them small. */
 export const FOLDER_LIMITS = {
@@ -80,16 +80,6 @@ export class FolderSilent extends HttpError {
     constructor(folder: string) {
         super(409, `This folder does not answer: ${folder}. Try again when it does.`);
         this.folder = folder;
-    }
-}
-
-/** What could not be read, though its folder answers, where going on without it must be a person's choice. */
-export class FileUnread extends HttpError {
-    readonly path: string;
-
-    constructor(path: string, message: string) {
-        super(409, message);
-        this.path = path;
     }
 }
 
@@ -623,7 +613,8 @@ export class Folders {
         helper.timer = setTimeout(() => {
             void this.#end(helper);
             job.fail(
-                new FileUnread(job.folder, "The process that reads folders did not start in time."),
+                // No answer yet, as on a machine with too much to do: not an error of the folder.
+                new FolderSilent(job.folder),
             );
         }, FOLDER_LIMITS.startMs);
         helper.proc.send({ id: job.id, name: job.name, args: job.args } satisfies Ask, () => {
@@ -726,8 +717,8 @@ export class Folders {
         }
 
         job.fail(
-            new FileUnread(
-                job.folder,
+            new HttpError(
+                409,
                 `The process that reads folders ended during a read of ${job.folder}.`,
             ),
         );
@@ -742,11 +733,7 @@ export class Folders {
 /** Reads of one kind in one folder: one that hangs says nothing of the others, as a file alone can be the cause. */
 const laneOf = (folder: string, name: ReadName) => `${name}\0${folder}`;
 
-function errorOf({ message, status, unread, more }: Extract<Answer, { error: object }>["error"]) {
-    if (unread !== undefined) {
-        return new FileUnread(unread, message);
-    }
-
+function errorOf({ message, status, more }: Extract<Answer, { error: object }>["error"]) {
     return status === undefined
         ? Object.assign(new Error(message), more)
         : new HttpError(status, message);

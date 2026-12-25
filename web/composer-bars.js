@@ -476,32 +476,11 @@ export function FolderWaitBar() {
         return null;
     }
 
-    const path = html`<span class="mono">${shortPath(wait.path, server?.home)}</span>`;
-
-    if (wait.left) {
-        return html`<div class="goal-bar" role="status" data-part="folder-wait">
-            <span class="grow">
-                <strong>Left out for this message:</strong> ${wait.left.join(", ")} (${path} ${
-                    wait.reason === "silent" ? "does not answer" : "cannot be read"
-                }).
-            </span>
-        </div>`;
-    }
-
     return html`<div class="goal-bar" role="status" data-part="folder-wait">
         <span class="grow">
-            ${
-                wait.reason === "silent"
-                    ? html`<strong>This folder does not answer:</strong> ${path}. Pi waits for it.`
-                    : html`<strong>This file cannot be read:</strong> ${path}. Pi waits for it.`
-            }
+            <strong>This folder does not answer:</strong>${" "}
+            <span class="mono">${shortPath(wait.path, server?.home)}</span>. Pi waits for it.
         </span>
-        ${
-            canSteer() &&
-            html`<button class="link small" onClick=${() => attempt(actions.skipFolder)}>
-                Continue without it
-            </button>`
-        }
     </div>`;
 }
 

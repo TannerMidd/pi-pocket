@@ -17,7 +17,6 @@ import { addActivity } from "./collab.ts";
 import type { User } from "./config.ts";
 import { ChatDoc, type Lesson, MemoryDoc } from "./docs.ts";
 import { HttpError } from "./errors.ts";
-import { LEFT_OUT } from "./folder-waits.ts";
 import { folders } from "./folders.ts";
 import { INVISIBLE_CLASS } from "./fence.ts";
 import { git } from "./git.ts";
@@ -235,14 +234,13 @@ export class Memory {
         cwd: string | undefined,
         signal?: AbortSignal,
     ): Promise<{ project: Project | undefined; lessons: Lesson[] }> {
-        const found = await this.#app.folderWaits.run(
+        const project = await this.#app.folderWaits.run(
             conversationId,
             cwd ?? this.#app.cwdOf(conversationId),
             "projectFolder",
             () => this.project(conversationId, cwd),
             signal,
         );
-        const project = found === LEFT_OUT ? undefined : found;
         const lessons = (await this.applying(project, conversationId)).filter(
             (lesson) => lesson.pending !== true,
         );

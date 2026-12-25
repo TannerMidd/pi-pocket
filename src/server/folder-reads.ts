@@ -20,7 +20,6 @@ import { describe, HttpError } from "./errors.ts";
 import type { DesignSystem, SystemChange } from "./design/system-types.ts";
 import { FOLDER_EXISTS, SYSTEM_EXISTS } from "./design/tokens-base.ts";
 import type { ReadName } from "./folders.ts";
-import { FileUnread } from "./folders.ts";
 import * as repo from "./repo-files.ts";
 import type { SecretPlaces } from "./secrets.ts";
 import type { SkillSources, TrustChoice } from "./skills.ts";
@@ -80,41 +79,16 @@ function gitBarrier(wtAdmin: string, commonDir: string, branch: string | undefin
         : undefined;
 }
 
-/** The project's AGENTS.md files, as Pi finds them. One that is there and cannot be read fails with `FileUnread`. */
-async function contextFiles(
-    cwd: string,
-    agentDir: string,
-): Promise<{ path: string; content: string }[]> {
+/** The project's AGENTS.md files, as Pi finds them: one that cannot be read is left out, with a line in the log. */
+async function contextFiles(cwd: string, agentDir: string) {
     const { loadProjectContextFiles } = await import("@earendil-works/pi-coding-agent");
-    const warn = console.error;
-    const warnings: string[] = [];
 
-    // Pi's loader leaves out a file it cannot read, and says so only on the console.
-    console.error = (...given: unknown[]) => void warnings.push(given.map(String).join(" "));
-
-    let files;
-
-    try {
-        files = loadProjectContextFiles({ cwd, agentDir });
-    } finally {
-        console.error = warn;
-    }
-
-    for (const warning of warnings) {
-        const path = /Could not read (.+?): /.exec(warning)?.[1];
-
-        // One that went away between two calls is not missing: the next request reads the folder again.
-        if (path !== undefined && existsSync(path)) {
-            try {
-                readFileSync(path);
-            } catch (error) {
-                throw new FileUnread(path, describe(error));
-            }
-        }
-    }
-
-    return files.map(({ path, content }) => ({ path, content }));
+    return loadProjectContextFiles({ cwd, agentDir });
 }
+
+/** What `read` gives, or its error in words: one part that fails does not take the others with it. */
+const orError = <T>(read: () => Promise<T>): Promise<T | { error: string }> =>
+    read().catch((error: unknown) => ({ error: String(error) }));
 
 const skills = () => import("./skills.ts");
 const design = () => import("./design/tokens.ts");
@@ -128,8 +102,8 @@ export const reads = {
 
     /** The project's instructions and Pi's skills there. */
     prompt: async (cwd: string, sources: SkillSources) => ({
-        files: await contextFiles(cwd, sources.agentDir),
-        skills: (await skills()).loadSessionSkills(cwd, sources),
+        files: await orError(() => contextFiles(cwd, sources.agentDir)),
+        skills: await orError(async () => (await skills()).loadSessionSkills(cwd, sources)),
     }),
     skills: async (cwd: string, sources: SkillSources) =>
         (await skills()).loadSessionSkills(cwd, sources),

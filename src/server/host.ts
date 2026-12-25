@@ -748,13 +748,16 @@ export interface PocketHost {
     skills(cwd: string): Skill[];
     /**
      * The project's AGENTS.md files and Pi's skills for a session working in `cwd`. While the folder does not answer it
-     * waits, and the session says so (`folder-waits.ts`); undefined when a person chose to go on without them.
+     * waits, and the session says so (`folder-waits.ts`). A part that fails is its error.
      */
     projectPrompt(
         conversationId: ConversationId,
         cwd: string,
         signal: AbortSignal | undefined,
-    ): Promise<{ files: { path: string; content: string }[]; skills: Skill[] } | undefined>;
+    ): Promise<{
+        files: { path: string; content: string }[] | { error: string };
+        skills: Skill[] | { error: string };
+    }>;
     /** Run a read of a session's folder that waits in the same way (`folder-waits.ts`). */
     folderRead: FolderWaits["run"];
     /**

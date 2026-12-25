@@ -160,8 +160,6 @@ export const actions = {
     createSession: (cwd, { worktree = false, start } = {}) =>
         api("sessions", { cwd, ...(worktree ? { worktree, start } : {}) }),
     cancelStart: (start) => api("sessions/cancel", { start }),
-    /** Go on without the instructions of a folder that does not answer. */
-    skipFolder: () => api(`c/${current()}/folder-wait`, {}),
     updateSession: (id, patch) => api(`sessions/${id}`, patch),
     upload: (file) => api(`c/${current()}/upload?name=${encodeURIComponent(file.name)}`, file),
     fullEntry: (entryId) => api(`c/${current()}/entry/${entryId}`),

@@ -140,7 +140,7 @@ import { serverBuild } from "./build.ts";
 import { presentedBuild } from "./entry-presentation.ts";
 import { compactionReader, type ReserveModel } from "./compaction.ts";
 import { configureHttp } from "./net.ts";
-import { homePath, workspaceScheme } from "./paths.ts";
+import { workspaceScheme } from "./paths.ts";
 import { PiSessions } from "./pi-sessions.ts";
 import { Hooks } from "./hooks.ts";
 import { Inbox } from "./inbox.ts";
@@ -1936,17 +1936,6 @@ export class PocketApp {
                 if (!busy) {
                     this.surfacePending.free(id);
                     this.spend.runEnded(id);
-
-                    for (const { by, path, left } of this.folderWaits.runEnded(id)) {
-                        void this.collab
-                            .activity(
-                                id,
-                                by,
-                                `chose not to wait for ${homePath(path)}. Pi answered without ${left.join(", ")}`,
-                                false,
-                            )
-                            .catch(() => {});
-                    }
 
                     // No request follows the last tool call of a run that ended or was stopped (PiP's runs too).
                     this.cacheKeeper.runEnded(Number(id));

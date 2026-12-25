@@ -452,18 +452,6 @@ export async function conversationRoutes(
         return json(response, 200, await app.setProjectTrust(id, user, body.choice));
     }
 
-    // Go on without the AGENTS.md of a folder that does not answer.
-    if (third === "folder-wait" && method === "POST") {
-        app.requireSteer(user);
-        await app.requireDriver(id, user);
-
-        if (!app.folderWaits.skip(id, user)) {
-            throw new HttpError(409, "This session does not wait for its folder anymore.");
-        }
-
-        return json(response, 200, { ok: true });
-    }
-
     if (third === "fork" && method === "POST") {
         return json(response, 200, await app.commands.fork(id, user, await readJson(request)));
     }

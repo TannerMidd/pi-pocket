@@ -36,15 +36,9 @@ import type { ConversationId } from "@earendil-works/pi-durable";
 import { Browsers } from "../src/server/browser.ts";
 import { findBrowser } from "../src/server/browser/discovery.ts";
 import type { SystemChange } from "../src/server/design/system-types.ts";
-import { ChatDoc, SessionsDoc } from "../src/server/docs.ts";
-import { FolderWaits, LEFT_OUT, SKIPPED_READ, UNREAD_AGAIN } from "../src/server/folder-waits.ts";
-import {
-    FileUnread,
-    FOLDER_LIMITS,
-    Folders,
-    folders,
-    FolderSilent,
-} from "../src/server/folders.ts";
+import { SessionsDoc } from "../src/server/docs.ts";
+import { HttpError } from "../src/server/errors.ts";
+import { FOLDER_LIMITS, Folders, folders, FolderSilent } from "../src/server/folders.ts";
 import { throughFolder } from "../src/server/github.ts";
 import { createHandler } from "../src/server/http.ts";
 import { REPORT_LOOK } from "../src/server/linked-sessions.ts";
@@ -116,9 +110,7 @@ const waits = (id: ConversationId) => app.folderWaits.of(id);
 beforeEach(() => {
     answer();
     before = undefined;
-    SKIPPED_READ.ms = 200;
     Object.assign(FOLDER_LIMITS, { readMs: 400, longestMs: 1600, spreadMs: 20, restMs: 100 });
-    UNREAD_AGAIN.ms = 100;
 });
 
 after(async () => {
@@ -171,7 +163,7 @@ test("a session waits for its folder and says so, the others work, and it goes o
     const said = say(app, id, "in the far folder").then(() => (done = true));
 
     await until(() => waits(id) !== undefined, "the session to wait");
-    assert.deepEqual(waits(id), { path: project, reason: "silent" });
+    assert.deepEqual(waits(id), { path: project });
     await until(
         () => (tab.field("folderWait") as { path: string } | null)?.path === project,
         "its line in the browser",
@@ -189,7 +181,7 @@ test("a session waits for its folder and says so, the others work, and it goes o
 });
 
 test(
-    "the browser shows the folder, and a person can go on without its instructions there",
+    "the browser shows the folder that does not answer",
     { skip: findBrowser() === undefined ? "no Chromium-based browser on this machine" : false },
     async () => {
         const server = createServer(
@@ -208,7 +200,7 @@ test(
 
             await app.setProjectTrust(id, owner(app), "trust");
             hang();
-            const said = say(app, id, "go on without it");
+            const said = say(app, id, "wait for it");
 
             await until(() => waits(id) !== undefined, "the session to wait");
             const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
@@ -217,7 +209,7 @@ test(
             await page.setViewport({ width: 390, height: 844, scale: 2, mobile: true });
             await page.navigate(`${base}/login?token=${encodeURIComponent(app.config.ownerToken)}`);
             await page.navigate(`${base}/s/${id}`);
-            const shown = await page.waitFor({ selector: "[data-part=folder-wait] button" });
+            const shown = await page.waitFor({ selector: "[data-part=folder-wait]" });
 
             if (process.env.SHOT !== undefined) {
                 writeFileSync(
@@ -231,14 +223,12 @@ test(
                 await page.evaluate(
                     `return document.querySelector("[data-part=folder-wait]").textContent`,
                 ),
-                /This folder does not answer:.*far-away.*Continue without it/s,
+                /This folder does not answer:.*far-away.*Pi waits for it/s,
             );
 
-            await page.evaluate(
-                `document.querySelector("[data-part=folder-wait] button").click(); return ""`,
-            );
+            answer();
             await said;
-            assert.match(prompt, /could not be read/);
+            assert.match(prompt, /Rule/);
             assert.equal(waits(id), undefined);
         } finally {
             await browsers.closeAll({ final: true });
@@ -265,7 +255,7 @@ test("Stop ends a session that waits for its folder at once", async () => {
     assert.equal(waits(id), undefined);
 });
 
-test("an AGENTS.md that cannot be read is waited for, until a person goes on without it", async (t) => {
+test("an AGENTS.md or a skill that cannot be read is left out, and nobody waits", async (t) => {
     if (process.getuid?.() === 0 || process.platform === "win32") {
         t.skip("needs a file that its owner may not read");
 
@@ -278,19 +268,26 @@ test("an AGENTS.md that cannot be read is waited for, until a person goes on wit
     mkdirSync(strict);
     writeFileSync(file, "Strict rule.\n");
     chmodSync(file, 0);
+
+    for (const name of ["shut", "open"]) {
+        const skill = join(strict, ".pi", "skills", name, "SKILL.md");
+
+        mkdirSync(join(skill, ".."), { recursive: true });
+        writeFileSync(skill, `---\nname: ${name}\ndescription: Reads well.\n---\nText.\n`);
+        chmodSync(skill, name === "shut" ? 0 : 0o600);
+    }
+
     const id = await newSession(app, strict);
-    const said = say(app, id, "go");
 
-    await until(() => waits(id) !== undefined, "the session to wait");
-    assert.equal(waits(id)?.reason, "unread");
-    assert.equal(waits(id)?.path, file);
-    assert.equal(app.folderWaits.skip(id, owner(app)), true);
-    await said;
-    assert.match(prompt, /could not be read/);
+    await app.setProjectTrust(id, owner(app), "trust");
+    await say(app, id, "go");
+    assert.equal(waits(id), undefined);
     assert.doesNotMatch(prompt, /Strict rule/);
+    assert.match(prompt, /Reads well/, "the other skill is there");
 
-    // Readable again: its rules count from the next message on.
+    // Readable again: with the next look at the project.
     chmodSync(file, 0o600);
+    await app.setProjectTrust(id, owner(app), "distrust");
     await say(app, id, "again");
     assert.match(prompt, /Strict rule/);
     assert.ok((await modelTexts(app, id)).length > 0);
@@ -350,9 +347,6 @@ async function callsDuring(work: () => Promise<unknown>): Promise<string[]> {
 
     return [...calls.keys()];
 }
-
-const chatOf = async (id: ConversationId) =>
-    ((await app.harness.snapshot(ChatDoc, id, context))?.messages ?? []).map((each) => each.text);
 
 test("a background job goes to its folder in its own process, not in the server", async () => {
     const id = await farSession();
@@ -557,7 +551,7 @@ test("20 sessions that wait for 10 s keep the server's thread free, and tell the
             }
             // A helper that loads its code is not waited for yet: that can take a while on a busy machine.
             const waiting = () =>
-                Array.from({ length: 20 }, (_, id) => waits.of(id)).filter((each) => each?.reason === "silent").length;
+                Array.from({ length: 20 }, (_, id) => waits.of(id)).filter((each) => each !== undefined).length;
             for (let each = 0; waiting() < 20 && each < 300; each++) {
                 await new Promise((done) => setTimeout(done, 100));
             }
@@ -653,8 +647,14 @@ test("a write, and a change of what Pi trusts, drop what was read before it", as
     const own = new Folders();
     const agentDir = mkdtempSync(join(root, "trust-"));
     const sources = { agentDir, home, settingsPaths: [], defaultProjectTrust: "ask" as const };
-    const names = async () =>
-        (await own.read(project, "prompt", project, sources)).skills.map((each) => each.name);
+
+    const names = async () => {
+        const { skills } = await own.read(project, "prompt", project, sources);
+
+        assert.ok(Array.isArray(skills));
+
+        return skills.map((each) => each.name);
+    };
 
     FOLDER_LIMITS.readMs = 10_000;
     await own.read(project, "saveProjectTrust", project, agentDir, "trust");
@@ -714,7 +714,7 @@ test("a worker's report goes out when nobody can look at its files, and they are
         if (name === "placesOf") {
             looked.push(args[0] as string[]);
 
-            return Promise.reject(new FileUnread(folder, "The process that reads folders ended."));
+            return Promise.reject(new HttpError(409, "The process that reads folders ended."));
         }
 
         return (read as (...all: unknown[]) => Promise<unknown>)(folder, name, ...args);
@@ -798,6 +798,7 @@ test("a folder that needs longer than the first try still gets its answer, and i
 
 test("a read whose process ends runs once more, a write never does", async () => {
     const own = new Folders();
+    const ended = /The process that reads folders ended/;
 
     const end = async () => {
         await until(() => own.pids().length > 0, "a helper");
@@ -817,14 +818,14 @@ test("a read whose process ends runs once more, a write never does", async () =>
     assert.equal(await read, true);
 
     hang();
-    const twice = assert.rejects(own.read(project, "exists", project), FileUnread);
+    const twice = assert.rejects(own.read(project, "exists", project), ended);
 
     await end();
     await end();
     await twice;
 
     const made = join(project, "made-once");
-    const write = assert.rejects(own.read(join(root, "x"), "makeFolder", made), FileUnread);
+    const write = assert.rejects(own.read(join(root, "x"), "makeFolder", made), ended);
 
     await end();
     answer();
@@ -963,56 +964,4 @@ test("on Windows, gh goes to its folder in another process", async () => {
 
         assert.equal(stdout.trim(), `${project} pr --json x`);
     }
-});
-
-test("one choice counts for each read of the folder that does not answer, at once, and says what it left out", async () => {
-    const id = await farSession();
-
-    await app.setProjectTrust(id, owner(app), "trust");
-    FOLDER_LIMITS.readMs = 3000;
-    hang();
-    let shown: unknown;
-
-    before = () => (shown = waits(id));
-    const said = say(app, id, "go on");
-
-    await until(() => waits(id) !== undefined, "the session to wait");
-    const at = performance.now();
-
-    assert.equal(app.folderWaits.skip(id, owner(app)), true);
-    await said;
-    assert.ok(performance.now() - at < 2500, "without the full time of each read");
-    assert.match(JSON.stringify(shown), /"left":\[.*AGENTS\.md and skills/);
-    await until(
-        async () => (await chatOf(id)).some((text) => /answered without .*AGENTS\.md/.test(text)),
-        "the line in the chat",
-    );
-
-    // The next message waits again.
-    const again = say(app, id, "and now").catch(() => {});
-
-    await until(() => waits(id) !== undefined && waits(id)!.left === undefined, "it to wait");
-    answer();
-    await again;
-});
-
-test("the choice for a folder that does not answer leaves out nothing of one that does", async () => {
-    const own = new FolderWaits(() => {});
-    const id = 1 as unknown as ConversationId;
-    const by = owner(app);
-    let fault: Error = new FolderSilent(project);
-    const run = () => own.run(id, project, "prompt", () => Promise.reject(fault));
-    const first = run();
-
-    await until(() => own.of(id) !== undefined, "it to wait");
-    own.skip(id, by);
-    assert.equal(await first, LEFT_OUT);
-
-    fault = new FileUnread(join(project, "AGENTS.md"), "No permission.");
-    const second = run();
-
-    await until(() => own.of(id)?.reason === "unread", "it to ask about the file");
-    own.skip(id, by);
-    assert.equal(await second, LEFT_OUT);
-    assert.equal(own.runEnded(id).length, 2);
 });

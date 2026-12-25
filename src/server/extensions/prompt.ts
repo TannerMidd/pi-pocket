@@ -88,10 +88,6 @@ export function formatSkills(skills: readonly Skill[]): string {
     return `<skills>\nWhen a task matches a skill's description, read its SKILL.md with the read tool and follow it. Resolve a relative path in it against the skill's folder.\n\n${blocks.join("\n\n")}\n</skills>`;
 }
 
-/** In place of the project's instructions, when a person chose to go on without them. */
-const WITHOUT =
-    "The project's AGENTS.md files and skills could not be read: its folder does not answer. A person chose to go on without them, so do not assume what they say.";
-
 const STALE_MS = 30_000;
 
 type Resources = {
@@ -133,19 +129,25 @@ export default function createPrompt(host: PocketHost) {
 
         try {
             // A folder that does not answer holds this request, not the server: a copy past its time is never used.
-            const read = await host.projectPrompt(input.conversationId, cwd, abortSignal);
+            const { files, skills } = await host.projectPrompt(
+                input.conversationId,
+                cwd,
+                abortSignal,
+            );
 
-            if (read === undefined) {
-                return { ...fresh, context: WITHOUT };
-            }
-
-            if (read.files.length > 0) {
-                fresh.context = read.files
+            if (!Array.isArray(files)) {
+                host.notice("warning", `Could not load AGENTS.md files for ${cwd}: ${files.error}`);
+            } else if (files.length > 0) {
+                fresh.context = files
                     .map((file) => `<file path="${file.path}">\n${file.content.trim()}\n</file>`)
                     .join("\n\n");
             }
 
-            fresh.skills = formatSkills(read.skills) || undefined;
+            if (Array.isArray(skills)) {
+                fresh.skills = formatSkills(skills) || undefined;
+            } else {
+                host.notice("warning", `Could not load skills for ${cwd}: ${skills.error}`);
+            }
         } catch (error) {
             if (abortSignal?.aborted) {
                 throw error;
