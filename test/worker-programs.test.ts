@@ -5,11 +5,13 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
+import type { FauxResponseStep } from "@earendil-works/pi-ai";
+import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import type { ConversationId } from "@earendil-works/pi-durable";
 import type { PocketApp } from "../src/server/app.ts";
 import type { Program } from "../src/server/processes.ts";
 import { programsOf } from "../src/server/worker-programs.ts";
-import { modelTexts, owner, say, scriptedModel, until } from "./helpers.ts";
+import { lastText, modelTexts, loadTools, owner, say, scriptedModel, until } from "./helpers.ts";
 import { makeTempDir, openWorktreeApp } from "./worktree-helpers.ts";
 
 const MODEL = { model: { provider: "faux", modelId: "faux-1" } };
@@ -26,12 +28,12 @@ function alive(pid: number): boolean {
     }
 }
 
-async function setup(t: TestContext) {
+async function setup(t: TestContext, route?: FauxResponseStep) {
     const base = makeTempDir(t, "pp-wp-");
     const app = await openWorktreeApp(t, {
         dataDir: join(base, "data"),
         defaultCwd: base,
-        provider: scriptedModel().provider,
+        provider: scriptedModel(route).provider,
     });
     const lead = await app.commands.createSession(owner(app), { cwd: base, title: "Lead" }, MODEL);
 
@@ -52,7 +54,17 @@ async function setup(t: TestContext) {
         return session;
     };
 
-    return { base, app, lead: lead.id, worker };
+    const again = async () => {
+        await app.close();
+
+        return openWorktreeApp(t, {
+            dataDir: join(base, "data"),
+            defaultCwd: base,
+            provider: scriptedModel().provider,
+        });
+    };
+
+    return { base, app, lead: lead.id, worker, again };
 }
 
 /** Run a command as Pi does in `id`, and give the pids that it wrote in `file`. */
@@ -90,6 +102,27 @@ test("a worker is not finished while a background job of it runs, and its answer
     await until(async () => (await reports(app, lead, "the last words")) === 1, "the report");
     assert.ok(windows || !alive(-job.pid), "nothing of the job runs");
     assert.equal(app.linkedSessions.hasPendingReport(id), false);
+});
+
+test("the answer of a worker that is archived while its job runs reaches the lead after a restart", async (t) => {
+    const { app, lead, worker, again } = await setup(t);
+    const id = await worker("Worker");
+    const job = await app.background.start(id, {
+        command: "sleep 600",
+        notify: false,
+        requestedBy: owner(app).id,
+    });
+
+    await say(app, id, "the last words");
+    await app.commands.updateSession(id, owner(app), { archived: true });
+    assert.equal(await reports(app, lead, "the last words"), 0);
+
+    const second = await again();
+
+    await second.linkedSessions.sweep();
+    assert.equal(await reports(second, lead, "the last words"), 0);
+    await second.background.stop(id, job.id);
+    await until(async () => (await reports(second, lead, "the last words")) === 1, "the report");
 });
 
 test("a worker cannot be accepted while something that it started runs, and the answer names it", async (t) => {
@@ -210,6 +243,48 @@ test("a program that a person started, and that lost its parent, stays also when
     await say(app, id, "finished now");
     await app.workerPrograms.close(id);
     assert.deepEqual(pids.map(alive), [true, true]);
+});
+
+test("a worker is not finished while a subagent of it works", async (t) => {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const { app, lead, worker } = await setup(t, async (request) => {
+        const { text } = lastText(request as never);
+
+        if (JSON.stringify(request).includes("You are the subagent")) {
+            await held;
+
+            return fauxAssistantMessage([fauxText("helped")]);
+        }
+
+        return text === "delegate"
+            ? fauxAssistantMessage(
+                  [fauxToolCall("subagent", { action: "spawn", name: "helper", message: "Look." })],
+                  { stopReason: "toolUse" },
+              )
+            : fauxAssistantMessage([fauxText("the worker said this")]);
+    });
+
+    t.after(release);
+    const id = await worker("Worker");
+
+    await loadTools(app, id, "subagent");
+    // The model of the lead says the same words: only what Pi Pocket brought it counts.
+    const brought = async () =>
+        (await modelTexts(app, lead)).filter(
+            (text) => text.includes("finished its run") && text.includes("the worker said this"),
+        ).length;
+    const before = await brought();
+
+    await say(app, id, "delegate");
+    assert.ok(
+        app.conversationsOf(id).some((each) => app.isBusy(each)),
+        "the subagent works",
+    );
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    assert.equal(await brought(), before);
+    release();
+    await until(async () => (await brought()) > before, "the report after the subagent");
 });
 
 test("a headless browser that lost its parent is closed", async (t) => {

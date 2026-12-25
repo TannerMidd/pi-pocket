@@ -163,11 +163,17 @@ export class WorkerPrograms {
         return this.#app.conversationsOf(id).some((each) => this.#app.hasRunningBackground(each));
     }
 
+    /** Whether something that the session started still works: a background job, or a subagent. */
+    helped(id: ConversationId): boolean {
+        return (
+            this.jobRuns(id) ||
+            this.#app.conversationsOf(id).some((each) => each !== id && this.#app.isBusy(each))
+        );
+    }
+
     /** Whether the session or a subagent of it works, or a job of theirs runs. */
     works(id: ConversationId): boolean {
-        return (
-            this.jobRuns(id) || this.#app.conversationsOf(id).some((each) => this.#app.isBusy(each))
-        );
+        return this.#app.isBusy(id) || this.helped(id);
     }
 
     /** What of a worker still runs, by command: its background jobs, else what the system does not end (`close`). */
