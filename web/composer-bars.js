@@ -491,15 +491,12 @@ export function FolderWaitBar() {
     return html`<div class="goal-bar" role="status" data-part="folder-wait">
         <span class="grow">
             ${
-                wait.reason === "held"
-                    ? html`<strong>An old process of Pi Pocket still runs</strong> (node, PID ${wait.pid}) and may write in ${path}. Pi waits until it ends; Stop ends the wait. If it does not end, restart the computer.`
-                    : wait.reason === "silent"
-                      ? html`<strong>This folder does not answer:</strong> ${path}. Pi waits for it.`
-                      : html`<strong>This file cannot be read:</strong> ${path}. Pi waits for it.`
+                wait.reason === "silent"
+                    ? html`<strong>This folder does not answer:</strong> ${path}. Pi waits for it.`
+                    : html`<strong>This file cannot be read:</strong> ${path}. Pi waits for it.`
             }
         </span>
         ${
-            wait.reason !== "held" &&
             canSteer() &&
             html`<button class="link small" onClick=${() => attempt(actions.skipFolder)}>
                 Continue without it

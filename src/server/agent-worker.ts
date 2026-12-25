@@ -5,7 +5,7 @@
  */
 import childProcess, { type ChildProcess } from "node:child_process";
 import { writeSync } from "node:fs";
-import { mkdir, stat } from "node:fs/promises";
+import { stat } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { basename, dirname, join, resolve } from "node:path";
 import { BACKGROUND_CONTEXT, type Context, withCancel } from "@earendil-works/chord/context";
@@ -13,7 +13,6 @@ import {
     ExecutionError,
     type ExecutionEnv,
     FileError,
-    type FileErrorCode,
     type Result,
     type ShellExecOptions,
     type ShellOutputSkip,
@@ -32,7 +31,6 @@ import { replaceFile } from "./replace-file.ts";
 /** Live output goes out together, at most this often. */
 const OUTPUT_MS = 25;
 const OUTPUT_BYTES = 64 * 1024;
-const ALIVE_MS = 10_000;
 
 const pause = new Int32Array(new SharedArrayBuffer(4));
 
@@ -114,47 +112,18 @@ function end(): never {
     process.exit();
 }
 
-const FILE_CODES: Record<string, FileErrorCode> = {
-    EACCES: "permission_denied",
-    EINVAL: "invalid",
-    EISDIR: "is_directory",
-    ENOENT: "not_found",
-    ENOTDIR: "not_directory",
-    EPERM: "permission_denied",
-};
-
 function envIn(cwd: string): ExecutionEnv {
     let env = envs.get(cwd);
 
     if (env === undefined) {
         env = new NodeExecutionEnv({ cwd, shellEnv });
-        const plain = env.writeFile.bind(env);
+        const inPlace = env.writeFile.bind(env);
 
-        env.writeFile = async (path, content, context) => {
-            if (context.abortSignal?.aborted === true) {
-                return plain(path, content, context);
-            }
-
-            const target = resolve(cwd, path);
-
-            try {
-                await mkdir(dirname(target), { recursive: true });
-                await replaceFile(target, content, join(process.argv[2]!, "file-copies"), {
-                    aside: (path, on) => say({ kind: "aside", path, on }),
-                    copy: (path, target, on) => say({ kind: "copy", path, target, on }),
-                });
-
-                return { ok: true, value: undefined };
-            } catch (error) {
-                const { code = "", message } = error as NodeJS.ErrnoException;
-
-                // Never once more in place: a full disk would cut the file off.
-                return {
-                    ok: false,
-                    error: new FileError(FILE_CODES[code] ?? "unknown", message, target),
-                };
-            }
-        };
+        env.writeFile = async (path, content, context) =>
+            context.abortSignal?.aborted !== true &&
+            (await replaceFile(resolve(cwd, path), content, context.abortSignal))
+                ? { ok: true, value: undefined }
+                : inPlace(path, content, context);
 
         envs.set(cwd, env);
     }
@@ -462,5 +431,3 @@ process.on("SIGINT", () => {});
 process.on("SIGTERM", () => {});
 process.stdin.on("end", end);
 process.stdin.on("error", end);
-setInterval(() => say({ kind: "alive" }), ALIVE_MS);
-say({ kind: "alive" });

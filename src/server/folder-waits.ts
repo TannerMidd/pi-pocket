@@ -9,17 +9,12 @@ import { setTimeout as delay } from "node:timers/promises";
 import type { User } from "./config.ts";
 import { FileUnread, folders, FolderSilent, type ReadName } from "./folders.ts";
 
-/**
- * The line a session shows. `path` is the folder, or the file that cannot be read; `left`: what it went on without.
- * `held`: a process from before a restart may still write there (`agent-process.ts`), so nobody can go on without it.
- */
+/** The line a session shows. `path` is the folder, or the file that cannot be read; `left`: what it went on without. */
 export type FolderWait = {
     path: string;
-    reason: "silent" | "unread" | "held";
+    reason: "silent" | "unread";
     detail?: string;
     left?: string[];
-    /** The process of `held`. */
-    pid?: number;
 };
 
 /** How soon a file that cannot be read is tried again: the first time, then twice as long, up to 30 s. */
@@ -101,9 +96,7 @@ export class FolderWaits {
 
     /** Go on without what the session waits for now, as `by` chose. False when it does not wait. */
     skip(id: ConversationId, by: User): boolean {
-        const first = [...(this.#waiting.get(id) ?? [])].find(
-            ({ shown }) => shown.reason !== "held",
-        );
+        const [first] = this.#waiting.get(id) ?? [];
 
         if (first === undefined) {
             return false;
@@ -222,38 +215,6 @@ export class FolderWaits {
         }
     }
 
-    /** Wait until the process `pid` writes in `path` no more, with the line. Fails when `signal` stops it. */
-    async held(
-        id: ConversationId,
-        { path, pid }: { path: string; pid: number },
-        gone: Promise<void>,
-        signal: AbortSignal,
-    ): Promise<void> {
-        const waiting: Waiting = {
-            shown: { path, reason: "held", pid },
-            fault: `held\0${pid}`,
-            chosen: new Promise(() => {}),
-            choose: () => {},
-            over: false,
-        };
-
-        this.#add(id, waiting);
-
-        try {
-            await untilAborted(gone, signal);
-        } finally {
-            this.#over(id, waiting);
-        }
-    }
-
-    #add(id: ConversationId, waiting: Waiting): void {
-        const all = this.#waiting.get(id) ?? new Set();
-
-        all.add(waiting);
-        this.#waiting.set(id, all);
-        this.#changed(id);
-    }
-
     #wait(id: ConversationId, error: FolderSilent | FileUnread, fault: string): Waiting {
         const { promise: chosen, resolve } = Promise.withResolvers<typeof CHOSEN>();
         const waiting: Waiting = {
@@ -269,8 +230,11 @@ export class FolderWaits {
             },
             over: false,
         };
+        const all = this.#waiting.get(id) ?? new Set();
 
-        this.#add(id, waiting);
+        all.add(waiting);
+        this.#waiting.set(id, all);
+        this.#changed(id);
 
         return waiting;
     }

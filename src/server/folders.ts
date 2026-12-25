@@ -115,7 +115,6 @@ const WRITES: ReadonlySet<ReadName> = new Set<ReadName>([
     "copyToWorktree",
     "newFile",
     "renameFile",
-    "restoreFile",
     "removeFile",
     "writeExport",
     "relayFolder",

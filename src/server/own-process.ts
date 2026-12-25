@@ -13,12 +13,12 @@ const HOOK = APP_ROOT.split(sep).includes("node_modules")
 export function startOwnProcess(
     file: URL,
     args: readonly string[],
-    { flags = [], ...options }: SpawnOptions & { flags?: readonly string[] },
+    options: SpawnOptions,
 ): ChildProcess {
     return spawn(
         process.execPath,
         // Not the server's own flags, as its memory limit.
-        ["--disable-warning=ExperimentalWarning", ...HOOK, ...flags, fileURLToPath(file), ...args],
+        ["--disable-warning=ExperimentalWarning", ...HOOK, fileURLToPath(file), ...args],
         {
             // Not the server's own folder, which may be a project that does not answer.
             cwd: APP_ROOT,

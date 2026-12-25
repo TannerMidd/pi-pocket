@@ -24,7 +24,6 @@ import {
     readdirSync,
     readFileSync,
     realpathSync,
-    rmSync,
     statSync,
     symlinkSync,
     writeFileSync,
@@ -37,7 +36,6 @@ import { setTimeout as delay } from "node:timers/promises";
 import { withCancel } from "@earendil-works/chord/context";
 import type { ConversationId } from "@earendil-works/pi-durable";
 import { AGENT_LIMITS, AgentProcesses, killLeft, toolRunner } from "../src/server/agent-process.ts";
-import { FolderWaits, untilAborted } from "../src/server/folder-waits.ts";
 
 void home;
 const failure = (code: string) => Object.assign(new Error(`spawn ${code}`), { code });
@@ -46,6 +44,8 @@ const limits = { ...AGENT_LIMITS };
 const folder = realpathSync(work);
 const lines: string[] = [];
 const processes = new AgentProcesses(join(root, "own"), (line) => lines.push(line));
+
+const size = (path: string) => statSync(path, { throwIfNoEntry: false })?.size ?? 0;
 
 /** What the scripted model answers the newest message with. */
 let next: (asked: string) => ReturnType<typeof fauxAssistantMessage> | undefined = () => undefined;
@@ -207,7 +207,7 @@ test("a command that a killed process left is ended, and never another process t
     await until(() => child.signalCode === "SIGKILL", "it to end");
 });
 
-test("a process that says nothing is ended, and Stop answers at once while one hangs", async (t) => {
+test("Stop answers at once while a process hangs, and ends it answers at once while one hangs", async (t) => {
     if (windows) {
         t.skip("signals");
 
@@ -245,18 +245,6 @@ test("a process that says nothing is ended, and Stop answers at once while one h
     assert.ok(performance.now() - at < 1000, `${performance.now() - at} ms`);
     assert.equal(!result.ok && result.error.code, "aborted");
     await until(() => !alive(stopped), "the frozen process to be ended");
-
-    AGENT_LIMITS.lookMs = 100;
-    const own = new AgentProcesses(join(root, "own-2"), () => {});
-    const silent = own.env(1, folder);
-    const pid = await frozen(silent);
-
-    AGENT_LIMITS.silentMs = 600;
-    const lost = await silent.exec("true", undefined, context);
-
-    assert.match(!lost.ok ? lost.error.message : "", /not known if it finished/);
-    await until(() => !alive(pid), "it to be gone");
-    await own.close();
 });
 
 test("two agents change one file in turns, also after a Stop, until the first really ended", async (t) => {
@@ -435,13 +423,7 @@ test("what an earlier server left is gone before work goes on", async (t) => {
     await old.close();
 });
 
-test("a write in place that is cut off with its process is put back", async (t) => {
-    if (windows) {
-        t.skip("signals");
-
-        return;
-    }
-
+test("a process that is ended in the middle of a write leaves the old file whole", async () => {
     const dir = join(folder, "cut");
     const path = join(dir, "a.txt");
     const old = "the whole text";
@@ -450,192 +432,18 @@ test("a write in place that is cut off with its process is put back", async (t) 
 
     mkdirSync(dir);
     writeFileSync(path, old);
-    linkSync(path, join(dir, "b.txt"));
     await env.exec("true", undefined, context);
     const written = env.writeFile(path, more, context);
 
-    // In the middle of the write: its copy is there, and the file is not whole.
     await until(
-        () =>
-            readdirSync(dir).some((name) => name.endsWith(".before")) &&
-            statSync(path).size !== old.length,
+        () => readdirSync(dir).some((name) => name !== "a.txt" && size(join(dir, name)) > 100),
         "the write",
     );
     await processes.end("cut");
     await written;
-    await until(() => readdirSync(dir).length === 2, "the copy to go");
-    const { size } = statSync(path);
 
     // It may have been faster than the end of its process.
-    assert.ok(size === more.length || readFileSync(path, "utf8") === old, `${size} bytes`);
-});
-
-test("work in the folder of an old process that does not end waits for it, and no other", async (t) => {
-    if (windows) {
-        t.skip("signals");
-
-        return;
-    }
-
-    const [data, there, elsewhere] = ["left-data", "left-project", "left-other"].map((name) =>
-        join(realpathSync(root), name),
-    ) as [string, string, string];
-
-    mkdirSync(there);
-    mkdirSync(elsewhere);
-    writeFileSync(join(there, "a.txt"), "old");
-    const link = join(elsewhere, "link");
-
-    symlinkSync(there, link);
-    const old = new AgentProcesses(data, () => {});
-
-    await old.env(1, there).exec("true", undefined, context);
-    const [pid] = old.pids as [number];
-    const kill = process.kill.bind(process);
-    const held: string[] = [];
-    const log: string[] = [];
-    const young = new AgentProcesses(
-        data,
-        (line) => log.push(line),
-        async (id, { path, pid: of }, gone, signal) => {
-            assert.equal(of, pid);
-            held.push(`${id} ${path}`);
-            await untilAborted(gone, signal);
-        },
-    );
-
-    AGENT_LIMITS.leftMs = 200;
-    // As one in a call to a disk that does not answer.
-    kill(pid, "SIGSTOP");
-    process.kill = (each, signal) =>
-        each === pid && signal === "SIGKILL" ? true : kill(each, signal);
-
-    try {
-        await young.sweep();
-        assert.match(log.join("\n"), /does not end the process \d+ .* waits for it/);
-        // Reads, and all other folders, go on.
-        assert.equal((await young.env(2, there).readTextFile("a.txt", context)).ok, true);
-        assert.equal((await young.env(3, elsewhere).exec("true", undefined, context)).ok, true);
-        assert.deepEqual(held, []);
-
-        const { context: call, cancel } = withCancel(context);
-        // Through a link too.
-        const stopped = young.env(4, link).exec("touch ran", undefined, call);
-        let done = false;
-        const written = toolRunner(young.env(2, elsewhere))!(
-            "write",
-            { path: join(there, "a.txt"), content: "new" },
-            context,
-        ).then(() => (done = true));
-
-        await delay(700);
-        assert.equal(done, false);
-        assert.equal(readFileSync(join(there, "a.txt"), "utf8"), "old");
-        assert.deepEqual(held.sort(), [`2 ${there}`, `4 ${there}`]);
-
-        // Stop ends the wait at once, and nothing ran.
-        const at = performance.now();
-
-        cancel(new Error("stop"));
-        assert.equal((await stopped).ok, false);
-        assert.ok(performance.now() - at < 200);
-        assert.equal(existsSync(join(there, "ran")), false);
-        kill(pid, "SIGKILL");
-        await written;
-        assert.equal(readFileSync(join(there, "a.txt"), "utf8"), "new");
-        assert.deepEqual(readdirSync(join(data, "agent-processes")).length, young.pids.length);
-    } finally {
-        process.kill = kill;
-
-        if (alive(pid)) {
-            kill(pid, "SIGKILL");
-        }
-
-        await young.close();
-        await old.close();
-    }
-});
-
-test("an old process whose folders nobody knows holds all of them", async (t) => {
-    if (windows) {
-        t.skip("signals");
-
-        return;
-    }
-
-    for (const damage of ["missing", "damaged", "silent"]) {
-        const data = join(realpathSync(root), `unknown-${damage}`);
-        const old = new AgentProcesses(data, () => {});
-
-        await old.env(1, folder).exec("true", undefined, context);
-        const [pid] = old.pids as [number];
-        const note = join(data, "agent-processes", `${pid}.json`);
-        const kill = process.kill.bind(process);
-        const young = new AgentProcesses(data, () => {});
-
-        await until(() => readFileSync(note, "utf8").includes("real"), "the real path");
-
-        if (damage === "missing") {
-            rmSync(note);
-        } else if (damage === "damaged") {
-            writeFileSync(note, '[{"pa');
-        } else {
-            // Its folder has no real path that anyone can tell: a loop of links.
-            symlinkSync(join(data, "loop"), join(data, "loop"));
-            writeFileSync(note, JSON.stringify([{ path: join(data, "loop") }]));
-        }
-
-        AGENT_LIMITS.leftMs = 200;
-        kill(pid, "SIGSTOP");
-        process.kill = (each, signal) =>
-            each === pid && signal === "SIGKILL" ? true : kill(each, signal);
-
-        try {
-            await young.sweep();
-            let done = false;
-            const ran = young
-                .env(2, realpathSync(root))
-                .exec("true", undefined, context)
-                .then(({ ok }) => (done = ok));
-
-            await delay(1000);
-            assert.equal(done, false, damage);
-            kill(pid, "SIGKILL");
-            await ran;
-            assert.equal(done, true, damage);
-        } finally {
-            process.kill = kill;
-
-            if (alive(pid)) {
-                kill(pid, "SIGKILL");
-            }
-
-            await young.close();
-            await old.close();
-        }
-    }
-});
-
-test("a session says that it waits for an old process, and nobody can skip that", async () => {
-    const waits = new FolderWaits(() => {});
-    const id = 7 as unknown as ConversationId;
-    const { promise: gone, resolve } = Promise.withResolvers<void>();
-    const over = waits.held(id, { path: "/project", pid: 42 }, gone, new AbortController().signal);
-
-    assert.deepEqual(waits.of(id), { path: "/project", reason: "held", pid: 42 });
-    assert.equal(waits.skip(id, owner(app)), false);
-    resolve();
-    await over;
-    assert.equal(waits.of(id), undefined);
-
-    const stop = new AbortController();
-    const stopped = assert.rejects(
-        waits.held(id, { path: "/project", pid: 42 }, new Promise(() => {}), stop.signal),
-    );
-
-    stop.abort();
-    await stopped;
-    assert.equal(waits.of(id), undefined);
+    assert.ok(size(path) === more.length || readFileSync(path, "utf8") === old);
 });
 
 test("an agent whose process cannot start gets the error, and the others go on", async (t) => {
@@ -717,7 +525,7 @@ test("output without an end costs the server little", async (t) => {
     assert.ok(longest < 500, `${longest} ms`);
 });
 
-test("the tools of a session run in its process, and the setting turns that off", async () => {
+test("the tools of a session run in its process", async () => {
     const id = await newSession(app);
     const call = (asked: string) =>
         asked.includes("do it")

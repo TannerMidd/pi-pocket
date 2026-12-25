@@ -209,7 +209,6 @@ export const reads = {
     realOr: async (path: string) => repo.realOr(path),
     /** Where a path leads, or undefined when it is not there or cannot be read. */
     realStrict: async (path: string) => repo.realStrict(path),
-    realTarget: async (path: string) => repo.realTarget(path),
     realNative: async (path: string) => realpathSync.native(path),
     gitCommonDir: async (cwd: string) => repo.gitCommonDir(cwd),
     worktreeHead: async (path: string, gitDir: string) => repo.worktreeHead(path, gitDir),
@@ -350,8 +349,6 @@ export const reads = {
     newFile: async (path: string, data: Uint8Array): Promise<void> =>
         writeFileSync(path, data, { flag: "wx", mode: 0o600 }),
     renameFile: async (from: string, to: string): Promise<void> => renameSync(from, to),
-    restoreFile: async (copy: string, target: string): Promise<void> =>
-        (await import("./replace-file.ts")).restoreFile(copy, target),
     removeFile: async (path: string): Promise<void> => rmSync(path, { force: true }),
     /** A folder's entries, for the folder picker. */
     entries: async (path: string) =>

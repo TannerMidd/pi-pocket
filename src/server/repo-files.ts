@@ -8,7 +8,6 @@ import {
     lstatSync,
     readdirSync,
     readFileSync,
-    readlinkSync,
     realpathSync,
     statSync,
     writeFileSync,
@@ -235,30 +234,6 @@ export function real(path: string): string {
         const parent = dirname(absolute);
 
         return parent === absolute ? absolute : join(real(parent), basename(absolute));
-    }
-}
-
-/**
- * Where a write to `path` lands: links resolved, also one that leads to nothing yet. Fails when that cannot be told.
- */
-export function realTarget(path: string, links = 40): string {
-    try {
-        return realpathSync.native(path);
-    } catch (error) {
-        const absolute = resolve(path);
-        const parent = dirname(absolute);
-
-        if ((error as NodeJS.ErrnoException).code !== "ENOENT" || links === 0) {
-            throw error;
-        }
-
-        if (parent === absolute) {
-            return absolute;
-        }
-
-        return lstatSync(absolute, { throwIfNoEntry: false })?.isSymbolicLink() === true
-            ? realTarget(resolve(parent, readlinkSync(absolute)), links - 1)
-            : join(realTarget(parent, links), basename(absolute));
     }
 }
 
