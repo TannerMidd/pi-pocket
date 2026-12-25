@@ -435,6 +435,12 @@ test(
             `return JSON.stringify(document.querySelector('[data-part="worktree-preview"]') === null)`,
             "edit preview cleared after toggle off",
         );
+        // The new folder is read in the background: until then the choice is away for a moment.
+        await waitForSelector(
+            guestPage,
+            '.message-worktree [role="switch"]',
+            "worktree choice back once the new folder was read",
+        );
         await click(guestPage, '.message-worktree [role="switch"]');
         await waitForSelector(
             guestPage,
