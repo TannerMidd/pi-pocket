@@ -1713,7 +1713,7 @@ export class PocketApp {
                     !this.#failed.has(change.value.conversationId)
                 ) {
                     this.#failed.set(change.value.conversationId, text);
-                    this.#storeRunFailure(change.value.conversationId, text);
+                    this.#storeRunFailure(change.value.conversationId, text, undefined, this.now());
                     sessionsChanged = true;
                 }
             }
@@ -4568,9 +4568,14 @@ export class PocketApp {
 
     /**
      * Keep or clear a session's failure line, so the next process still knows. With `startedAt`, a run started then:
-     * also clear a stop cause recorded before it. A listener may not commit.
+     * also clear a stop cause recorded before it. With `failedAt`, it failed then. A listener may not commit.
      */
-    #storeRunFailure(id: ConversationId, text: string | undefined, startedAt?: number): void {
+    #storeRunFailure(
+        id: ConversationId,
+        text: string | undefined,
+        startedAt?: number,
+        failedAt?: number,
+    ): void {
         if (this.#sessions[String(id)] === undefined) {
             return;
         }
@@ -4584,6 +4589,12 @@ export class PocketApp {
                         delete record.text;
                     } else {
                         record.text = text;
+                    }
+
+                    if (failedAt === undefined) {
+                        delete record.at;
+                    } else {
+                        record.at = failedAt;
                     }
 
                     if (

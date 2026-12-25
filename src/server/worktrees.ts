@@ -621,8 +621,8 @@ export async function createWorktree(
     }
 }
 
-/** Where folders lead, as last looked at (`lookAtPaths`). */
-const known = new Map<string, { to: string; at: number }>();
+/** Where folders lead, as last looked at (`lookAtPaths`), or `failed`: `to` is then from an earlier look, or as written. */
+const known = new Map<string, { to: string; at: number; failed: boolean }>();
 /** One looked at so shortly ago is not looked at again: a sweep asks for all of them before each worktree. */
 const LOOK_AGAIN_MS = 2000;
 /** How many places `lookAtPaths` reads at once. */
@@ -631,7 +631,7 @@ const LOOKS = 6;
 /**
  * Follow the links in these paths, for `inWorktree`, which must answer at once: a removal checks and claims a folder in
  * one step. What works with worktrees calls this first. Paths beside each other are read together, and one by one when
- * one of them does not answer: that one counts as it was last seen, else as it is written.
+ * one of them does not answer: for that one, `leadsTo` throws until a look at it works.
  */
 export async function lookAtPaths(paths: Iterable<string>): Promise<void> {
     const places = new Map<string, Set<string>>();
@@ -653,23 +653,39 @@ export async function lookAtPaths(paths: Iterable<string>): Promise<void> {
     const look = async () => {
         for (let next = left.pop(); next !== undefined; next = left.pop()) {
             const all = next;
-            const found = await folders
-                .read(all[0]!, "reals", all)
+            const found: (string | undefined)[] = await folders
+                .read(all[0]!, "leads", all)
                 .catch(() =>
                     Promise.all(
-                        all.map((path) => real(path).catch(() => known.get(path)?.to ?? path)),
+                        all.map((path) =>
+                            folders.read(path, "leads", [path]).then(
+                                ([to]) => to,
+                                () => undefined,
+                            ),
+                        ),
                     ),
                 );
 
-            all.forEach((path, index) => known.set(path, { to: found[index]!, at: Date.now() }));
+            all.forEach((path, index) => {
+                const to = found[index];
+
+                known.set(path, {
+                    to: to ?? known.get(path)?.to ?? path,
+                    at: Date.now(),
+                    failed: to === undefined,
+                });
+            });
         }
     };
 
     await Promise.all(Array.from({ length: LOOKS }, look));
 }
 
-/** Where a path led when `lookAtPaths` last followed it. */
-export function leadsTo(path: string): string {
+/**
+ * Where a path led when `lookAtPaths` last followed it. Throws when that look failed, as a folder that a session uses
+ * could be deleted. `guess`: only to show it, so an older look counts, or the path as it is written.
+ */
+export function leadsTo(path: string, guess = false): string {
     if (workspaceScheme(path) !== undefined) {
         return path;
     }
@@ -682,6 +698,13 @@ export function leadsTo(path: string): string {
         void lookAtPaths([path]);
 
         throw new HttpError(409, `Pi Pocket did not look at ${path} yet. Try again.`);
+    }
+
+    if (found.failed && !guess) {
+        throw new HttpError(
+            409,
+            `Pi Pocket cannot tell where ${path} leads, as it does not answer or cannot be read. Try again.`,
+        );
     }
 
     return found.to;
@@ -1398,9 +1421,51 @@ export async function settleReleasedBranch(
     });
 }
 
+/** Whether an earlier try made the folder of a released worktree again: git finished it, and it is on its branch. */
+export async function isRestored(released: ReleasedBranch & { path: string }): Promise<boolean> {
+    const { branch, path } = released;
+
+    if ((await folderId(path)) === undefined) {
+        return false;
+    }
+
+    const list = await git(
+        await releasedRoot(released),
+        ["worktree", "list", "--porcelain", "-z"],
+        { safeReadOnly: true },
+    );
+    const [to] = await folders.read(path, "leads", [path]);
+
+    for (const each of list.split("\0\0")) {
+        const lines = each.split("\0");
+
+        // Git holds a lock on it until the checkout is complete.
+        if (
+            !lines.includes(`branch refs/heads/${branch}`) ||
+            lines.some((line) => /^(?:locked|prunable)\b/.test(line))
+        ) {
+            continue;
+        }
+
+        const at = lines.find((line) => line.startsWith("worktree "))!.slice("worktree ".length);
+
+        if ((await folders.read(at, "leads", [at]))[0] === to) {
+            const status = await git(
+                path,
+                ["status", "--porcelain", "--untracked-files=no", "--no-renames"],
+                { safeReadOnly: true, timeoutMs: CHECKOUT_TIMEOUT_MS },
+            );
+
+            return !/^(?:D| D)/m.test(status);
+        }
+    }
+
+    return false;
+}
+
 /**
  * Make the folder of a released worktree again, at its place, from its branch or, once that is gone, from its last commit.
- * Gives why the files of `.worktreeinclude` are not in it, if so: the folder is there all the same.
+ * One that an earlier try made is taken as it is. Gives why the files of `.worktreeinclude` are not in it, if so: the folder is there all the same.
  */
 export async function restoreReleasedWorktree(
     released: ReleasedBranch & { path: string; tip?: string },
@@ -1413,6 +1478,10 @@ export async function restoreReleasedWorktree(
         await forgetRemovedFolder(root, branch);
 
         if ((await folderId(path)) !== undefined) {
+            if (await isRestored(released)) {
+                return;
+            }
+
             throw new HttpError(409, `${path} is there already.`);
         }
 

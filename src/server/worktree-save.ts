@@ -189,15 +189,15 @@ async function fetchNow(
 }
 
 /**
- * Whether a repository inside the worktree holds only what its own remote has too, whatever its settings hide. With
- * `scratch`, the folder that goes: and no worktree outside it needs the repository.
+ * Whether a repository inside `goes`, the folder that goes, holds only what its own remote has too, whatever its settings
+ * hide, and no worktree outside `goes` needs it. `was`: where that folder was before.
  */
 async function nestedIsSafe(
     folder: string,
     bare: boolean,
+    goes: string,
     signal?: AbortSignal,
-    moved?: MovedRemote,
-    scratch?: string,
+    { moved, was }: { moved?: MovedRemote; was?: string } = {},
 ): Promise<boolean> {
     try {
         const place = bare ? "--git-dir=." : "--work-tree=.";
@@ -244,10 +244,7 @@ async function nestedIsSafe(
         });
         const trees = (await run("worktree", "list", "--porcelain", "-z")).split("\0");
 
-        if (
-            scratch !== undefined &&
-            (await outsideTree(folder, place, scratch, trees)) !== undefined
-        ) {
+        if ((await outsideTree(folder, place, goes, trees, was)) !== undefined) {
             return false;
         }
 
@@ -282,15 +279,18 @@ async function nestedIsSafe(
     }
 }
 
-/** The worktree outside `scratch` whose main repository is this one, itself in `scratch`. */
+/** The worktree outside `goes` whose main repository is this one, itself in `goes`. Throws when a path does not answer. */
 async function outsideTree(
     folder: string,
     place: string,
-    scratch: string,
+    goes: string,
     trees: string[],
+    was = goes,
 ): Promise<string | undefined> {
-    const real = (path: string) => folders.read(path, "realOr", path).catch(() => path);
-    const isInside = (path: string) => path === scratch || path.startsWith(scratch + sep);
+    const real = async (path: string) => (await folders.read(path, "leads", [path]))[0]!;
+    const inside = await Promise.all([goes, was].map(real));
+    const isInside = (path: string) =>
+        inside.some((each) => path === each || path.startsWith(each + sep));
     const common = (
         await git(folder, [place, "rev-parse", "--git-common-dir"], { safeReadOnly: true })
     ).trim();
@@ -363,7 +363,7 @@ export async function unsafeRepositories(
     const unsafe: string[] = [];
 
     for (const path of paths) {
-        if (!(await nestedIsSafe(join(folder, path), bare.has(path), signal, moved, folder))) {
+        if (!(await nestedIsSafe(join(folder, path), bare.has(path), folder, signal, { moved }))) {
             unsafe.push(path);
         }
     }
@@ -386,8 +386,12 @@ export async function ignoredIn(folder: string, signal?: AbortSignal): Promise<s
     ).map((path) => join(folder, path.replace(/\/$/, "")));
 }
 
-/** Throws why the worktree at `folder` cannot be saved, as far as a look tells. Writes nothing. */
-export async function requireSavable(folder: string, signal?: AbortSignal): Promise<Survey> {
+/** Throws why the worktree at `folder` (before: `was`) cannot be saved, as far as a look tells. Writes nothing. */
+export async function requireSavable(
+    folder: string,
+    signal?: AbortSignal,
+    was?: string,
+): Promise<Survey> {
     const found = await survey(folder, signal);
 
     for (const [path, repositories] of found.packages) {
@@ -410,9 +414,11 @@ export async function requireSavable(folder: string, signal?: AbortSignal): Prom
     }
 
     for (const path of found.repositories) {
-        if (!(await nestedIsSafe(join(folder, path), found.bare.has(path), signal))) {
+        if (
+            !(await nestedIsSafe(join(folder, path), found.bare.has(path), folder, signal, { was }))
+        ) {
             throw new Error(
-                `the Git repository inside it at ${path} has work that is on no remote, or its remote does not answer, and this repository cannot save it`,
+                `the Git repository inside it at ${path} has work that is on no remote, or its remote does not answer, or a worktree somewhere else needs it, and this repository cannot save it`,
             );
         }
     }
@@ -485,12 +491,14 @@ export async function saveWorktree(
         branch: string;
         wtAdmin: string;
         at: number;
+        /** Where the folder was before a removal moved it. */
+        was?: string;
         /** What an earlier save has, when a removal began after it: files that are gone since are no change. */
         earlier?: readonly string[];
         signal?: AbortSignal;
     },
 ): Promise<SavedWork> {
-    const { branch, wtAdmin, at, earlier = [], signal } = options;
+    const { branch, wtAdmin, at, was, earlier = [], signal } = options;
     const index = join(wtAdmin, "pocket-save-index");
     const stagedIndex = join(wtAdmin, "pocket-save-staged");
     const written = join(wtAdmin, "pocket-save-files");
@@ -617,7 +625,7 @@ export async function saveWorktree(
     };
 
     try {
-        const { repositories } = await requireSavable(folder, signal);
+        const { repositories } = await requireSavable(folder, signal, was);
         const files = await filesOf(folder, signal);
         const saved: SavedWork = { refs: [], files };
 

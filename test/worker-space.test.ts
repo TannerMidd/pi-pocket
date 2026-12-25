@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import {
+    chmodSync,
     existsSync,
     mkdirSync,
     mkdtempSync,
@@ -17,7 +18,7 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { type ConversationId, LiveDoc } from "@earendil-works/pi-durable";
 import type { PocketApp } from "../src/server/app.ts";
 import { Browsers } from "../src/server/browser.ts";
-import { SessionsDoc } from "../src/server/docs.ts";
+import { RunFailureDoc, SessionsDoc } from "../src/server/docs.ts";
 import { scanWorktreeInventory } from "../src/server/worktree-inventory.ts";
 import { lowDiskLimit } from "../src/server/worker-space.ts";
 import { settleReleasedBranch } from "../src/server/worktrees.ts";
@@ -73,6 +74,16 @@ async function setup(
     };
 
     app.classifyRunOutcome = () => Promise.resolve(outcome.label);
+    // The app looks at a worker once its lead has the report, a moment after the run.
+    const reported = new Set<ConversationId>();
+    const cleanup = app.sessionCleanup.autoWorktreeCleanup;
+    const releaseFinished = cleanup.releaseFinished.bind(cleanup);
+
+    cleanup.releaseFinished = async (id) => {
+        await releaseFinished(id);
+        reported.add(id);
+    };
+
     const lead = await app.commands.createSession(owner(app), { cwd: repo, title: "Lead" }, MODEL);
 
     await say(app, lead.id, "ready");
@@ -84,6 +95,7 @@ async function setup(
             title,
         );
 
+        await until(() => reported.has(started.session), "its lead has the report");
         await idle(app, started.session);
 
         return started;
@@ -664,9 +676,28 @@ test("a repository made in the scratch folder itself keeps its commits, without 
     assert.equal(existsSync(scratch), false);
 });
 
+test("without Run outcomes, a report counts as the end, but not one that asks something", async (t) => {
+    const { app, worker, wait, outcome } = await setup(t);
+
+    app.config.setExtensionEnabled("run-outcomes.ts", false);
+    outcome.label = undefined;
+    const { session: done } = await worker("done `a ? b : c`, see https://x.test/?q=1");
+    const { session: asks } = await worker("asks: which branch?");
+
+    await finished(app, done);
+    wait(23);
+    await app.sessionCleanup.autoWorktreeCleanup.releaseFinished(asks);
+    assert.equal(handoffOf(app, asks), undefined);
+    wait(1.1);
+    await app.sessionCleanup.autoWorktreeCleanup.releaseFinished(asks);
+    assert.equal(handoffOf(app, asks)?.trigger, "report");
+});
+
 test("an answer that is not clearly the end counts after a day with no new work", async (t) => {
     const { app, worker, wait, outcome } = await setup(t);
     const cleanup = app.sessionCleanup.autoWorktreeCleanup;
+
+    app.config.setExtensionEnabled("run-outcomes.ts", true);
 
     outcome.label = "Needs input";
     const { session: asks } = await worker("asks");
@@ -855,6 +886,11 @@ test("a worker that failed goes too, after a day with no new work", async (t) =>
     await envOf(app, other, repo);
     wait(23);
     assert.equal(await look(), undefined);
+    // A new name is no new work.
+    await app.commands.updateSession(session, owner(app), { title: "Renamed" });
+    await app.harness.commit(async (tx) => {
+        (await tx.doc(SessionsDoc)).items[String(session)]!.updatedAt = app.now();
+    }, BACKGROUND_CONTEXT);
     wait(1.1);
     assert.equal(await look(), "report");
     await app.workerSpace.sweep();
@@ -863,6 +899,143 @@ test("a worker that failed goes too, after a day with no new work", async (t) =>
     await app.workerSpace.sweep();
     assert.equal(existsSync(scratch), false);
 });
+
+test("a new name for a worker that failed before the update does not skip the notice", async (t) => {
+    const { app, worker, wait } = await setup(t, { before: true });
+    const { session } = await worker("fails");
+
+    // An earlier version did not write when it failed.
+    await until(
+        async () =>
+            (await app.harness.snapshot(RunFailureDoc, session, BACKGROUND_CONTEXT))?.at !==
+            undefined,
+        "it failed",
+    );
+    await app.harness.commit(async (tx) => {
+        delete (await tx.doc(RunFailureDoc, session)).at;
+        (await tx.doc(SessionsDoc)).items[String(session)]!.updatedAt = Date.now() + 2e9;
+    }, BACKGROUND_CONTEXT);
+    wait(25);
+    await app.sessionCleanup.autoWorktreeCleanup.releaseFinished(session);
+    assert.equal(handoffOf(app, session)?.unseen, true);
+});
+
+test("a folder made again by a try that then failed is taken over by the next one", async (t) => {
+    const { app, lead, worker, wait } = await setup(t);
+    const { session, address } = await worker("half back");
+    const { path, branch } = app.sessionMeta(session)!.worktree!;
+
+    await finished(app, session);
+    writeFileSync(join(path, "left.ts"), "left\n");
+    wait(2.1);
+    await until(
+        () => app.sessionMeta(session)?.worktreeReleased?.branchWork !== undefined,
+        "gone",
+        30_000,
+    );
+    const { managedStorage } = app;
+    const record = managedStorage.recordWorktree.bind(managedStorage);
+    const send = (key: string) =>
+        app.linkedSessions.send(lead.id, { to: address, message: "more" }, key);
+
+    managedStorage.recordWorktree = () => {
+        throw new Error("the check failed");
+    };
+
+    await assert.rejects(send("more-1"), /the check failed/);
+    managedStorage.recordWorktree = record;
+    assert.ok(existsSync(path));
+    assert.ok(app.sessionMeta(session)?.worktreeReleased !== undefined);
+
+    // Not one that is not complete, or on another branch.
+    rmSync(join(path, "app.ts"));
+    await assert.rejects(send("more-2"), /could not be made again/);
+    gitIn(path, "checkout", "-q", "--", "app.ts");
+    gitIn(path, "checkout", "-q", "-b", "other");
+    await assert.rejects(send("more-3"), /could not be made again/);
+    gitIn(path, "checkout", "-q", branch);
+
+    await send("more-4");
+    await idle(app, session);
+    assert.equal(app.sessionMeta(session)?.worktreeReleased, undefined);
+    assert.equal(app.sessionMeta(session)?.worktree?.path, path);
+    assert.equal(readFileSync(join(path, "left.ts"), "utf8"), "left\n");
+});
+
+test(
+    "nothing goes while nobody can tell where another session works",
+    { skip: process.platform === "win32" || process.getuid?.() === 0 },
+    async (t) => {
+        const { app, base, worker, wait } = await setup(t);
+        const { session } = await worker("waits");
+        const { path } = app.sessionMeta(session)!.worktree!;
+        const closed = join(base, "closed");
+
+        await finished(app, session);
+        mkdirSync(join(closed, "project"), { recursive: true });
+        await app.commands.createSession(owner(app), {
+            cwd: join(closed, "project"),
+            title: "Elsewhere",
+        });
+        chmodSync(closed, 0o000);
+
+        try {
+            // Longer than a look counts.
+            await new Promise((resolve) => setTimeout(resolve, 2100));
+            wait(2.1);
+            await until(
+                () => /cannot tell where .*closed/.test(handoffOf(app, session)?.kept ?? ""),
+                "it stays",
+                30_000,
+            );
+            const [line] = (await scanWorktreeInventory(app)).folders;
+
+            assert.equal(line?.eligibleForRemoval, false);
+        } finally {
+            chmodSync(closed, 0o700);
+        }
+
+        await new Promise((resolve) => setTimeout(resolve, 2100));
+        app.sessionCleanup.autoWorktreeCleanup.scheduleCompletionRelease(
+            session,
+            handoffOf(app, session)!.token,
+            { reschedule: true },
+        );
+        await until(() => !existsSync(path), "gone", 30_000);
+    },
+);
+
+test(
+    "a list of programs that is not complete counts as in use",
+    { skip: process.platform === "win32" || process.platform === "linux" },
+    (t) => {
+        const base = makeTempDir(t, "pp-ws-lsof-");
+        const bin = join(base, "lsof");
+
+        const user = (script: string) => {
+            writeFileSync(bin, `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+            const { stdout } = spawnSync(
+                process.execPath,
+                [join(import.meta.dirname, "../src/server/worker-space-helper.js")],
+                {
+                    input: JSON.stringify({ do: "user", path: base }),
+                    env: { ...process.env, PATH: `${base}:/bin:/usr/bin` },
+                    encoding: "utf8",
+                },
+            );
+
+            return (JSON.parse(stdout) as { user?: string }).user;
+        };
+
+        const all = "printf 'p%s\\ncnode\\nfcwd\\nn/\\n' $PPID";
+
+        assert.equal(user(all), undefined);
+        assert.match(user(`${all}; exit 1`)!, /could not be read/);
+        assert.match(user(`${all}; kill -9 $$`)!, /could not be read/);
+        assert.match(user("printf 'p1\\ncinit\\nfcwd\\nn/\\n'")!, /could not be read/);
+        assert.match(user("exit 0")!, /could not be read/);
+    },
+);
 
 test("a list with no time to look shows each worker, and its size once it is measured", async (t) => {
     const { app, worker } = await setup(t);

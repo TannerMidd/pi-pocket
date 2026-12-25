@@ -53,12 +53,21 @@ function sizeOf(path, until) {
     return { path, bytes, truncated: false };
 }
 
+/** For when nobody can tell: the folder counts as in use. */
+const UNKNOWN = "unknown, as the list of programs could not be read";
+
 /** The name of a program that has a file or its working folder in `folder`. */
 function userOf(folder) {
     const isIn = (path) => path === folder || path?.startsWith(folder + sep);
 
     if (process.platform === "linux") {
-        for (const { name: pid } of list("/proc")) {
+        const programs = list("/proc");
+
+        if (!programs.some(({ name }) => name === String(process.pid))) {
+            return UNKNOWN;
+        }
+
+        for (const { name: pid } of programs) {
             if (!/^\d+$/.test(pid) || Number(pid) === process.pid) {
                 continue;
             }
@@ -82,13 +91,23 @@ function userOf(folder) {
         return undefined;
     }
 
-    const { stdout } = spawnSync("lsof", ["-w", "-n", "-P", "-u", process.getuid(), "-Fcn"], {
-        encoding: "utf8",
-        maxBuffer: 256 * 1024 * 1024,
-    });
+    const { stdout, status, error } = spawnSync(
+        "lsof",
+        ["-w", "-n", "-P", "-u", process.getuid(), "-Fcn"],
+        {
+            encoding: "utf8",
+            maxBuffer: 256 * 1024 * 1024,
+        },
+    );
 
-    if (!stdout) {
-        throw new Error("lsof gave no answer");
+    // A complete list has this program too.
+    if (
+        error !== undefined ||
+        status !== 0 ||
+        !stdout.endsWith("\n") ||
+        !stdout.split("\n").includes(`p${process.pid}`)
+    ) {
+        return UNKNOWN;
     }
 
     let program = "";

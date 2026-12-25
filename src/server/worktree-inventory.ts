@@ -242,6 +242,9 @@ type RepoSnapshot = {
 const yieldTurn = (): Promise<void> => new Promise((resolveTurn) => setImmediate(resolveTurn));
 
 /** The folders a worktree's record names. */
+/** Only to show it: a removal looks again, and stops for a folder that does not answer. */
+const placeOf = (path: string) => leadsTo(path, true);
+
 const placesOf = (tree: Partial<Worktree> | undefined) => [
     tree?.path,
     tree?.gitDir,
@@ -1053,8 +1056,8 @@ export async function scanWorktreeInventory(
 
         return (
             isUnderAnyManagedRoot(abs) ||
-            isUnderAnyManagedRoot(leadsTo(dirname(abs))) ||
-            isUnderAnyManagedRoot(leadsTo(abs))
+            isUnderAnyManagedRoot(placeOf(dirname(abs))) ||
+            isUnderAnyManagedRoot(placeOf(abs))
         );
     };
 
@@ -1108,7 +1111,7 @@ export async function scanWorktreeInventory(
             return;
         }
 
-        const resolved = leadsTo(candidate);
+        const resolved = placeOf(candidate);
 
         // Never treat folders inside any managed worktrees root as known source repos to scan.
         if (isUnderAnyManagedRoot(resolved)) {
@@ -1133,7 +1136,7 @@ export async function scanWorktreeInventory(
             addCandidate(meta.worktree.source);
             addCandidate(meta.worktree.gitDir);
 
-            const canonical = leadsTo(meta.worktree.path);
+            const canonical = placeOf(meta.worktree.path);
             const list = sessionsByCanonical.get(canonical) ?? [];
 
             list.push({ id, meta });
@@ -1172,7 +1175,7 @@ export async function scanWorktreeInventory(
             addCandidate(record.worktree.source);
             addCandidate(record.worktree.gitDir);
 
-            const canonical = leadsTo(record.worktree.path);
+            const canonical = placeOf(record.worktree.path);
 
             deletedByCanonical.set(canonical, { id, record });
             const byBranch = deletedByBranch.get(record.worktree.branch) ?? [];
@@ -1814,10 +1817,10 @@ export async function scanWorktreeInventory(
 
     const matchesRepo = (worktree: Worktree, snapshot: RepoSnapshot): boolean => {
         if (worktree.gitDir !== undefined) {
-            return leadsTo(worktree.gitDir) === snapshot.commonDir;
+            return placeOf(worktree.gitDir) === snapshot.commonDir;
         }
 
-        const source = leadsTo(worktree.source);
+        const source = placeOf(worktree.source);
 
         return source === snapshot.repoPath || isPathInside(snapshot.repoPath, source);
     };
@@ -1832,7 +1835,7 @@ export async function scanWorktreeInventory(
                 commonDir = resolvedCandidateCommonDir.get(source) ?? null;
             } else {
                 const abs = resolve(source);
-                const canonical = leadsTo(abs);
+                const canonical = placeOf(abs);
 
                 if (abs === canonical && verifiedManagedCommonDir.has(canonical)) {
                     commonDir = verifiedManagedCommonDir.get(canonical)!;
@@ -1892,7 +1895,7 @@ export async function scanWorktreeInventory(
                 (p) =>
                     p.worktree?.branch === info.branch &&
                     ((p.worktree.gitDir !== undefined &&
-                        leadsTo(p.worktree.gitDir) === snapshot.commonDir) ||
+                        placeOf(p.worktree.gitDir) === snapshot.commonDir) ||
                         (p.worktree.source !== undefined &&
                             resolveReleasedCommonDir(p.worktree.source) === snapshot.commonDir)),
             )
@@ -2202,7 +2205,20 @@ async function inspectOwnedSessionFolder(params: {
 
     const tree = app.conversationsOf(convId);
     const treeIds = new Set(tree.map(Number));
-    const inside = (cwd: string) => inWorktree(worktree, cwd);
+    let unknown = false;
+
+    /** What does not answer may be in this worktree, or not. */
+    const answered = <T>(look: () => T): T | undefined => {
+        try {
+            return look();
+        } catch {
+            unknown = true;
+
+            return undefined;
+        }
+    };
+
+    const inside = (cwd: string) => answered(() => inWorktree(worktree, cwd)) === true;
     const busy = tree.some((each) => app.isBusy(each)) || busyCwds.some(inside);
     const backgroundState =
         meta.archived === true && !busy
@@ -2211,7 +2227,7 @@ async function inspectOwnedSessionFolder(params: {
               })
             : "none";
     const sharedWith = liveSessionCwds.find((other) => !treeIds.has(other.id) && inside(other.cwd));
-    const inFlight = app.commands.isWorktreeInFlight(worktree);
+    const inFlight = answered(() => app.commands.isWorktreeInFlight(worktree));
     const locks = await inspectGitLocks(fullPath, gitReg?.commonDir ?? worktree.gitDir);
 
     if (
@@ -2286,6 +2302,9 @@ async function inspectOwnedSessionFolder(params: {
                   : "A session is being created in this worktree.";
     } else if (sharedWith !== undefined) {
         protectedReason = "Another session works in this worktree.";
+    } else if (unknown) {
+        protectedReason =
+            "The folder of another session does not answer, and may be in this worktree.";
     } else if (!locks.validPointer) {
         protectedReason = "Worktree .git metadata could not be verified safely.";
     } else if (gitLocked) {

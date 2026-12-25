@@ -356,6 +356,10 @@ const running = (job: BackgroundTask) => job.status === "running" || job.status 
 
 /** How long a worker whose answer is not clearly the end keeps its folder with no new work. */
 const UNCLEAR_MS = 24 * 60 * 60 * 1000;
+/** Whether a report has a question. Not one in code, or the `?` of an address. */
+const asksSomething = (report: string) =>
+    /[?？؟]/.test(report.replace(/```[^]*?```|`[^`\n]*`|https?:\/\/\S+/g, " "));
+
 /** How often owed run-end reports are tried again, besides each change of a spend limit. */
 const OWED_RETRY_MS = 30_000;
 /** How far back the sweep at start looks for run ends that did not reach their lead. */
@@ -1310,8 +1314,8 @@ export class LinkedSessions implements LinkedSessionsApi {
     /**
      * Whether nobody needs `id` any more, as far as Pi Pocket can tell: its newest run ended, its lead has that
      * report, and it asks for nothing. Not one that a person wrote to. Undefined, or the newest entry then, and when it answered.
-     * An answer that is not clearly the end (a question, or no classifier to tell), and a run that failed or was stopped,
-     * count after a day with no new work. `since`: from when it counts.
+     * An answer that is not clearly the end (`asksSomething`), and a run that failed or was stopped, count after a day with
+     * no new work. `since`: from when it counts.
      */
     async finished(
         id: ConversationId,
@@ -1346,7 +1350,7 @@ export class LinkedSessions implements LinkedSessionsApi {
             }
 
             if (live.runFailure !== undefined || end?.outcome !== "done") {
-                return { latest: Number(latest), at: app.sessionMeta(id)?.updatedAt ?? app.now() };
+                return { latest: Number(latest), at: await this.#endedAt(tx, id) };
             }
 
             if (end.answer === undefined || !(await this.#sentIn(tx, id, lead, user.id, end))) {
@@ -1359,6 +1363,7 @@ export class LinkedSessions implements LinkedSessionsApi {
             return {
                 answer: end.answer,
                 text: textOf(answer),
+                complete: answer?.stopReason === "stop",
                 latest: Number(latest),
                 at: answer?.timestamp ?? 0,
             };
@@ -1370,10 +1375,28 @@ export class LinkedSessions implements LinkedSessionsApi {
 
         const isClear =
             last.answer !== undefined &&
-            (await app.classifyRunOutcome(id, last.answer, last.text)) === "Completed";
+            // With no classifier to ask, a report counts as the end unless it asks something.
+            (app.config.extensionChoice("run-outcomes.ts") === true
+                ? (await app.classifyRunOutcome(id, last.answer, last.text)) === "Completed"
+                : last.complete && !asksSomething(last.text));
         const since = isClear ? last.at : last.at + UNCLEAR_MS;
 
         return app.now() < since ? undefined : { latest: last.latest, at: last.at, since };
+    }
+
+    /** When the newest run failed or was stopped. For a failure of an earlier version: when the last message came. */
+    async #endedAt(tx: Tx, id: ConversationId): Promise<number> {
+        const { at, stop } = await tx.doc(RunFailureDoc, id);
+        const known = at ?? stop?.at;
+
+        if (known !== undefined) {
+            return known;
+        }
+
+        const { items } = await tx.scanEntries({ conversationId: id, order: "descending" }, 64);
+        const last = items.flatMap((entry) => entry.model ?? []).at(0);
+
+        return last?.timestamp ?? this.#app.sessionMeta(id)?.updatedAt ?? this.#app.now();
     }
 
     hasPendingReport(id: ConversationId): boolean {

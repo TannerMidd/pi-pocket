@@ -58,12 +58,15 @@ export type WorktreeReleaseHandoff = {
     /** The owner asked for it now: it does not wait for its time. */
     now?: true;
     /**
-     * 2: made or taken over by a version that deletes all but the session. Absent: of an earlier one, so its time starts
-     * again at the next start, and the owner hears of it first.
+     * 3: made or taken over by a version whose old releases wait until the owner saw the notice of them. 2 (0.37.0 betas)
+     * or absent: of an earlier one, so it is such an old release at the next start.
      */
-    rule?: 2;
-    /** The worker finished before the update that removes such workers: its time starts once the owner saw the notice of it. */
-    unseen?: true;
+    rule?: 2 | 3;
+    /**
+     * Of a worker from before the update that removes such workers. True: its time starts once the owner saw the notice of
+     * it. False: the owner saw it, and it has at least `NOTICE_MIN_MS` from then.
+     */
+    unseen?: boolean;
     /** Of an earlier version, and something held it: no notice named it yet. Its time starts once one does. */
     unsaid?: true;
     /** Why the worktree is still there after its time, in words for a person. */
@@ -108,8 +111,10 @@ export type WorktreeReleaseRecord = {
     /** The repository that has the branch, as in `Worktree`. Without both, the branch stays: another may have its name. */
     gitDir?: string;
     repoId?: string;
-    /** Released by a version before 0.37.0, which kept each branch: its time starts here, and the owner hears of it first. */
+    /** Released by a version before 0.37.0, which kept each branch: its time starts here, once `branchSeen`. */
     branchFrom?: number;
+    /** The owner saw the notice of it: `branchFrom` is the time of that. The branch stays until then. */
+    branchSeen?: true;
     /**
      * After the removal: whether the branch is gone, or stays as it is not certain that it can go. Absent: not decided yet,
      * or by a version that kept each branch.
@@ -1234,6 +1239,8 @@ export type RunStop = {
  */
 export const RunFailureDoc = defineDoc<{
     text?: string;
+    /** When it failed, for a failure that this process saw. */
+    at?: number;
     stop?: RunStop;
     suppressed?: number[];
     withdrawn?: Record<string, number>;

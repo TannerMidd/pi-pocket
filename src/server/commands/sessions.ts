@@ -62,6 +62,7 @@ import {
     discardWorktree,
     halfUndone,
     inWorktree,
+    isRestored,
     leadsTo,
     lookAtPaths,
     isolateAndRemoveWorktree,
@@ -1824,7 +1825,11 @@ export class SessionCommands {
         try {
             // Work that was saved but is not on the branch yet, or could not go there.
             if (released.branchWork !== "gone") {
-                await app.sessionCleanup.autoWorktreeCleanup.settleBranch(id, true);
+                // An earlier try did that before it made the folder.
+                if (!(await isRestored({ ...released, path }))) {
+                    await app.sessionCleanup.autoWorktreeCleanup.settleBranch(id, true);
+                }
+
                 beside = app.sessionMeta(id)?.worktreeReleased?.saved;
             }
 

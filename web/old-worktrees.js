@@ -1,6 +1,6 @@
 // The first start of 0.37.0 releases the old workers that a lead accepted or archived before, or that finished before.
-// This bar tells the owner what goes and when, until they answer, close it, or the time ends. The time of those that only
-// finished starts once this bar is on the screen. The server keeps all of it.
+// This bar tells the owner what goes and when, until they answer, close it, or the time ends. That time starts once this
+// bar is on the screen. The server keeps all of it.
 import { useEffect, useRef, useState } from "preact/hooks";
 import { api } from "./api-client.js";
 import { moduleSheetReady, openModuleSheet } from "./extension-ui.js";

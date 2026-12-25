@@ -442,8 +442,9 @@ test("one folder that hangs does not hold what `lookAtPaths` says of the others"
     hang();
     await lookAtPaths([join(project, "a"), join(near, "b"), join(project, "c")]);
     assert.equal(leadsTo(join(near, "b")), join(near, "b"));
-    // As it is written: nobody could look.
-    assert.equal(leadsTo(join(project, "a")), join(project, "a"));
+    // Nobody could look, so nothing may count on it.
+    assert.throws(() => leadsTo(join(project, "a")), /cannot tell where .* leads/);
+    assert.equal(leadsTo(join(project, "a"), true), join(project, "a"), "only to show it");
 });
 
 test("a preview, an image, a download, and a mention end when the folder does not answer", async () => {
