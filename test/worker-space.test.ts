@@ -10,7 +10,7 @@ import { gitIn, initWorktreeRepo, makeTempDir, openWorktreeApp } from "./worktre
 const HOUR = 60 * 60 * 1000;
 const MODEL = { model: { provider: "faux", modelId: "faux-1" } };
 
-async function setup(t: TestContext) {
+async function setup(t: TestContext, worktree = true) {
     const base = makeTempDir(t, "pp-ws-");
     const repo = initWorktreeRepo(join(base, "repo"), {
         ".gitignore": "ignored/\n",
@@ -28,7 +28,7 @@ async function setup(t: TestContext) {
     await say(app, lead.id, "ready");
     const { session, address } = await app.linkedSessions.start(
         lead.id,
-        { title: "Worker", message: "do it", worktree: true },
+        { title: "Worker", message: "do it", worktree },
         "start",
     );
     const idle = () =>
@@ -38,7 +38,7 @@ async function setup(t: TestContext) {
         );
 
     await idle();
-    const { path, branch } = app.sessionMeta(session)!.worktree!;
+    const { path, branch } = app.sessionMeta(session)?.worktree ?? { path: repo, branch: "" };
 
     await envOf(app, session, path);
 
@@ -65,7 +65,7 @@ async function setup(t: TestContext) {
 const envOf = (app: PocketApp, id: ConversationId, cwd: string) =>
     app.workerSpace.env({ conversationId: Number(id), command: "", cwd });
 
-test("only a worker with a worktree gets a scratch folder, and without an acceptance both stay", async (t) => {
+test("a worker gets a scratch folder and its lead does not, and without an acceptance its folders stay", async (t) => {
     const { app, lead, session, path, repo, scratch, wait } = await setup(t);
     const env = await envOf(app, session, path);
 
@@ -128,6 +128,30 @@ test("work that is only in a clone, or a folder that Pi Pocket did not make, kee
     mkdirSync(app.workerSpace.folder(other));
     await assert.rejects(app.workerSpace.remove(other), /did not make/);
     assert.ok(existsSync(app.workerSpace.folder(other)));
+});
+
+test("a worker without a worktree: only its scratch folder goes, and only after the acceptance", async (t) => {
+    const { app, session, path, repo, scratch, accept, wait } = await setup(t, false);
+
+    assert.equal(path, repo);
+    writeFileSync(join(scratch, "t", "big"), "x");
+    writeFileSync(join(repo, "new.ts"), "uncommitted\n");
+    await wait(1000);
+    assert.ok(existsSync(scratch), "nobody accepted it");
+
+    await accept("accept");
+    await wait(1.9);
+    assert.ok(existsSync(scratch), "it has 2 hours");
+    await wait(0.2);
+    await until(() => !existsSync(scratch), "gone");
+    await until(() => app.sessionMeta(session)?.worktreeReleaseHandoff === undefined, "done");
+    assert.equal(readFileSync(join(repo, "new.ts"), "utf8"), "uncommitted\n");
+    assert.equal(readFileSync(join(repo, "app.ts"), "utf8"), "export const v = 1;\n");
+
+    // It can go on, with a new folder.
+    await say(app, session, "more");
+    await envOf(app, session, path);
+    assert.ok(existsSync(scratch));
 });
 
 test("Remove worktree takes the scratch folder too", async (t) => {
