@@ -138,7 +138,7 @@ Use the tokens and parts in [the reference](reference/theme-surface.md). The app
 
 - **Set the named tokens.** `--bg`, `--body`, `--text`, and `--accent` move the surfaces, lines, and soft fills made from them. Set the palette's own variables (`--o-*`) only to change the colors themselves; a `colors.toml` is the better place for that.
 - **Light and dark.** The colors decide the mode. `<html data-mode="light">` is set for a light palette, so write `:root[data-mode="light"] { … }` for what differs.
-- **Phones.** Below 700 px wide is the phone layout. The sidebar shows from 960 px, and from 600 px on a large touch screen (a tablet, a phone unfolded: `web/wide.js` has the query).
+- **Phones.** Below 700 px wide is the phone layout. The sidebar shows from 960 px.
 - **States.** Session rows and tool calls say their state in `data-state`, and the open session's row has `aria-current="page"` on its button: `[data-part="session-row"]:has([aria-current="page"])`.
 - **Session rows.** A row out of sight is not drawn (`content-visibility: auto`), so each row clips what it draws to its own box: a shadow or a mark of yours that runs past a row's edge is cut there. Draw inside the row, or give it room with padding. What a search matched in a row is a highlight, `::highlight(session-search)` (color, background, text decoration), not an element.
 - **Text, not words.** Never select on what an element says (`[aria-label="Send"]`, `[title=…]`): the app's words change, and will come in other languages. Put no words in `content:`.

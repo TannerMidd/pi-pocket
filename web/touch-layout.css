@@ -6,14 +6,12 @@
 @media (pointer: coarse) {
     .topbar .family-context {
         flex-wrap: nowrap;
-        min-width: 0;
         margin-right: auto;
         padding: 0;
         border: 0;
     }
 
     .topbar .title:has(~ .family-context) {
-        flex-shrink: 1;
         margin-right: 0;
     }
 
@@ -22,7 +20,6 @@
         min-width: 44px;
         padding: 0 8px;
         font-size: 13px;
-        white-space: nowrap;
     }
 
     .topbar .family-context strong {
@@ -44,22 +41,10 @@
 
         .topbar .family-context :is(.family-attn, .lead-unread) {
             width: 7px;
-            overflow: hidden;
-            color: transparent;
-
-            &::before {
-                content: "";
-                display: block;
-                width: 7px;
-                height: 7px;
-                margin: 0;
-                border-radius: 50%;
-                background: var(--warn);
-            }
-        }
-
-        .topbar .family-context .lead-unread::before {
-            background: var(--accent);
+            height: 7px;
+            border-radius: 50%;
+            background: currentcolor;
+            font-size: 0;
         }
     }
 
@@ -74,28 +59,20 @@
         inset: 100% 0 auto;
         height: 8px;
         background: linear-gradient(var(--bg), transparent);
-        pointer-events: none;
         z-index: 1;
     }
 }
 
 @media (min-width: 600px) and (min-device-width: 600px) and (min-device-height: 600px) and (pointer: coarse) {
-    .desktop-rail .rail-assistant {
-        width: 100%;
-        height: auto;
-        touch-action: manipulation;
-        user-select: none;
-        -webkit-user-select: none;
-        -webkit-touch-callout: none;
+    /* In reach over an open keyboard: the places scroll under it. */
+    .desktop-rail[data-more] {
+        mask: none;
     }
 
-    .desktop-rail .rail-assistant:is(:active, .holding) {
-        color: var(--accent);
-        background: var(--accent-soft);
-    }
-
-    .desktop-rail .rail-pinned .widget-short {
-        font: 600 11px/18px var(--sans);
+    .desktop-rail .rail-account {
+        position: sticky;
+        bottom: 0;
+        background: inherit;
     }
 
     .desktop-rail .widget-short[data-tone="ok"] {
@@ -123,7 +100,6 @@
 
         & .new-button {
             position: absolute;
-            top: var(--row-top);
             right: 8px;
         }
 
@@ -145,9 +121,6 @@
             position: absolute;
             top: calc(var(--row-top) + 96px);
             right: 8px;
-            z-index: 2;
-            background: var(--panel);
-            pointer-events: none;
         }
     }
 
@@ -166,10 +139,6 @@
         padding-bottom: 0;
     }
 
-    :is(.sidebar, .drawer) .session-items > * {
-        flex: none;
-    }
-
     :is(.sidebar, .drawer) .session-items > .index-shortcuts {
         order: 1;
         position: sticky;
@@ -181,23 +150,18 @@
         box-shadow: 0 -10px 12px var(--panel);
     }
 
-    /* One row while nothing is written and no one types. */
+    /* One row while nothing is written and no one types, if the buttons leave room for its words. */
     .composer-edit > .composer.resting {
-        flex-direction: row;
+        flex-flow: row wrap;
         align-items: center;
 
         & > textarea {
-            flex: 1;
-            min-width: 0;
-            white-space: nowrap;
+            flex: 99 0 180px;
         }
 
         & > .composer-row {
-            flex: none;
-        }
-
-        & > .composer-row > .grow {
-            display: none;
+            flex: 1 1 auto;
+            min-width: 0;
         }
     }
 

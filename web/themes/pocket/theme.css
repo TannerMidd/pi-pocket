@@ -2272,38 +2272,19 @@ a.list-item {
         --rail: color-mix(in oklab, var(--bg), black 30%);
     }
 
-    /* A thumb's height for the small ones, past their edges. */
-    .composer-row
-        :is(.places-button, .attach-button, .more-button, .composer-mic, .model-chip, .plan-chip) {
-        position: relative;
-    }
-
-    .composer-row
-        :is(
-            .places-button,
-            .attach-button,
-            .more-button,
-            .composer-mic,
-            .model-chip,
-            .plan-chip
-        )::before {
-        content: "";
-        position: absolute;
-        inset: calc((100% - 44px) / 2) min(0px, (100% - 44px) / 2);
-    }
-
     .widget-pills {
         padding-block: 6px 4px;
         margin-bottom: -4px;
     }
 
+    /* A thumb's height, past its edges. */
     .widget-pill {
         position: relative;
 
         &::after {
             content: "";
             position: absolute;
-            inset: -6px 0 -4px;
+            inset: calc((100% - 44px) / 2) 0;
         }
     }
 }
@@ -2314,13 +2295,13 @@ a.list-item {
         padding-block: 12px 15px;
     }
 
-    .composer-wrap > .status-line :is(.context, .usage-now) {
+    .composer-wrap > .status-line .context {
         position: relative;
 
-        &::before {
+        &::after {
             content: "";
             position: absolute;
-            inset: calc((100% - 44px) / 2) -7px;
+            inset: -2px 0;
         }
     }
 }
@@ -2338,21 +2319,14 @@ a.list-item {
         }
     }
 
-    :is(.sidebar, .drawer) .sessions > .sessions-head {
-        height: 40px;
-    }
-
     :is(.sidebar, .drawer) .sessions > .search {
-        height: 40px;
         min-height: 0;
-        margin-top: 6px;
     }
 
     :is(.sidebar, .drawer) .sessions .new-button {
         height: 40px;
     }
 
-    :is(.sidebar, .drawer) .sessions .new-button::before,
     :is(.sidebar, .drawer) .sessions .search-launcher::after {
         content: "";
         position: absolute;
@@ -2376,7 +2350,6 @@ a.list-item {
 
     :is(.sidebar, .drawer) .session-tabs button {
         height: 40px;
-        min-height: 0;
     }
 
     :is(.sidebar, .drawer) .sessions .session-tabs button::after {

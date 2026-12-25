@@ -161,27 +161,26 @@ test("the stylesheets ask for a large touch screen in wide.js's words", () => {
 
 test("each size has its layout, and the session, its place, and its draft stay", real, async () => {
     const draft = "Do not lose this";
-    // The number that the topmost words of the reader's paragraph belong to.
-    const top = `(() => {
-        const box = document.querySelector(".pane > .scroller").getBoundingClientRect();
-        const { offsetNode } = document.caretPositionFromPoint(box.left + box.width / 2, box.top + 12);
-        return /Line (\\d)/.exec(offsetNode.textContent)?.[1];
+    // How far under the pane's top the reader's paragraph starts.
+    const place = `(() => {
+        const row = [...document.querySelectorAll(".transcript p")].find((each) => /Line 4/.test(each.textContent));
+        return row.getBoundingClientRect().top - document.querySelector(".pane > .scroller").getBoundingClientRect().top;
     })()`;
+    const kept = `Math.abs(${place} + 30) < 4`;
 
     await run(`navigate(${Number(lead)})`);
     await see(shows(".topbar .family-context"), "the linked sessions in the top bar");
     await tap(".composer textarea");
     await send("Input.insertText", { text: draft });
     await run(`(() => {
-        const row = [...document.querySelectorAll(".transcript p")].find((each) => /Line 4/.test(each.textContent));
         const pane = document.querySelector(".pane > .scroller");
         pane.dispatchEvent(new WheelEvent("wheel", { deltaY: -1 }));
         // The app notes the place as the scroll ends.
         const ended = new Promise((resolve) => pane.addEventListener("scrollend", resolve, { once: true }));
-        pane.scrollTop += row.getBoundingClientRect().top - pane.getBoundingClientRect().top + 30;
+        pane.scrollTop += ${place} + 30;
         return ended.then(() => true);
     })()`);
-    await see(`${top} === "4"`, "the reader's place");
+    await see(`${kept}`, "the reader's place");
 
     for (const [at, list, bottom, pills] of [
         [UNFOLDED, true, false, false],
@@ -199,7 +198,7 @@ test("each size has its layout, and the session, its place, and its draft stay",
         );
         assert.equal(await run("store.state.conversationId"), Number(lead));
         assert.equal(await run(`document.querySelector(".composer textarea").value`), draft);
-        await see(`${top} === "4"`, `the place in the text at ${at}`);
+        await see(`${kept}`, `the place in the text at ${at}`);
         assert.equal(await run("document.documentElement.scrollWidth"), at[0]);
     }
 });
@@ -258,6 +257,58 @@ test("the empty message box is one row, and no tap misses as it changes", real, 
     await tap(".model-chip");
     await see(`store.state.sheet?.type === "model"`, "the model sheet from the open box");
     await run(`(await import("/store.js")).closeSheet()`);
+});
+
+test(
+    "a long model name or an extension's button leaves the empty box room for its words",
+    real,
+    async () => {
+        const words = `document.querySelector(".composer.resting textarea").clientWidth`;
+
+        await size(UNFOLDED);
+        await run(`navigate(${Number(await newSession(app))})`);
+        await see(`${words} > 160`, "the empty box");
+        await run(
+            `document.querySelector(".model-name").firstChild.data = "a-model-with-a-long-name-32b"`,
+        );
+        await see(`${words} > 160`, "room beside a long name");
+        await run(`document.querySelector(".model-name").firstChild.data = "m"`);
+        await run(`(() => {
+        const button = document.querySelector(".attach-button");
+        button.after(...Array.from({ length: 8 }, () => button.cloneNode(true)));
+    })()`);
+        await see(`${words} > 160`, "room beside more buttons");
+    },
+);
+
+test("beside the rail, the conversation has none of a phone's swipes", real, async () => {
+    const swipe = async (selector: string, dx: number, dy: number) => {
+        const from = await run<{ x: number; y: number }>(`(() => {
+            const { x, y, width, height } = document.querySelector("${selector}").getBoundingClientRect();
+            return { x: x + width / 3, y: y + height / 2 };
+        })()`);
+
+        await send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [from] });
+
+        for (const part of [0.2, 0.6, 1]) {
+            const touchPoints = [{ x: from.x + dx * part, y: from.y + dy * part }];
+
+            await send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints });
+        }
+
+        await send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+        await new Promise((resolve) => setTimeout(resolve, 400));
+    };
+
+    for (const at of [UNFOLDED, TURNED]) {
+        await size(at);
+        await run(`navigate(${Number(lead)})`);
+        await see(shows(".topbar .family-context"), "the conversation");
+        await swipe(".pane .status-line", 0, -120);
+        assert.equal(await run("store.state.sheet?.type ?? null"), null, "a swipe up");
+        await swipe(".pane > .scroller", 200, 0);
+        assert.equal(await run("store.state.conversationId"), Number(lead), "a swipe right");
+    }
 });
 
 test("a phone on its side and a computer's narrow window keep their layout", real, async () => {
