@@ -3562,8 +3562,8 @@ export class LinkedSessions implements LinkedSessionsApi {
     }
 
     /**
-     * Explicitly accept a direct eligible worktree worker's result without archiving or hiding it.
-     * Records durable acceptance provenance (`trigger: "accept"`) and removes the worktree after the owner's delay, or
+     * Explicitly accept a direct eligible worker's result without archiving or hiding it. Records durable acceptance
+     * provenance (`trigger: "accept"`) and removes its scratch folder, and its worktree if it has one, after the owner's delay, or
      * once nothing uses it. Uncommitted work is saved first. New work for the worker cancels the release.
      */
     async accept(
@@ -3601,13 +3601,6 @@ export class LinkedSessions implements LinkedSessionsApi {
 
         if (initialMeta.worktreeReleased !== undefined) {
             throw new HttpError(409, "That worker's worktree was already released.");
-        }
-
-        if (initialMeta.worktree === undefined) {
-            throw new HttpError(
-                409,
-                "That linked session does not have a Pocket worktree to release.",
-            );
         }
 
         if (app.conversationsOf(id).some((each) => app.isBusy(each))) {
@@ -3655,13 +3648,6 @@ export class LinkedSessions implements LinkedSessionsApi {
                 throw new HttpError(409, "That worker's worktree was already released.");
             }
 
-            if (meta.worktree === undefined) {
-                throw new HttpError(
-                    409,
-                    "That linked session does not have a Pocket worktree to release.",
-                );
-            }
-
             const policyGen = app.config.worktreeCleanupOnCompleteGeneration;
 
             if (!app.config.worktreeCleanupOnComplete || policyGen < 0) {
@@ -3678,8 +3664,9 @@ export class LinkedSessions implements LinkedSessionsApi {
             }
 
             if (
-                !meta.worktree.branch.startsWith("pocket/") ||
-                app.managedStorage.resolveWorktreePath(meta.worktree.path) === undefined
+                meta.worktree !== undefined &&
+                (!meta.worktree.branch.startsWith("pocket/") ||
+                    app.managedStorage.resolveWorktreePath(meta.worktree.path) === undefined)
             ) {
                 throw new HttpError(409, "Pi Pocket did not make that worktree.");
             }
@@ -3721,7 +3708,7 @@ export class LinkedSessions implements LinkedSessionsApi {
             await app.collab.activity(
                 id,
                 user,
-                `accepted the worker's result; its worktree goes ${afterLabel(result.delayHours)}`,
+                `accepted the worker's result; its ${initialMeta.worktree === undefined ? "scratch folder" : "worktree"} goes ${afterLabel(result.delayHours)}`,
                 false,
             );
         }

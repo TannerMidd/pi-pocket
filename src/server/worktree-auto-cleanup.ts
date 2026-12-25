@@ -283,17 +283,15 @@ function sameWorktree(a: Worktree | undefined, b: Worktree): boolean {
     return a !== undefined && a.path === b.path && a.branch === b.branch && a.source === b.source;
 }
 
+/** A linked worker, whose scratch folder goes after an accept or an archive, with its worktree if it has one. */
+const isWorker = (meta: SessionMeta | undefined): meta is SessionMeta =>
+    meta?.linkedFrom !== undefined && meta.pip === undefined && meta.worktreeReleased === undefined;
+
 /** A linked worker with a worktree of its own that is still there. */
 function isReleasable(
     meta: SessionMeta | undefined,
 ): meta is SessionMeta & { worktree: Worktree; linkedFrom: { id: number } } {
-    return (
-        meta !== undefined &&
-        meta.pip === undefined &&
-        meta.linkedFrom !== undefined &&
-        meta.worktree !== undefined &&
-        meta.worktreeReleased === undefined
-    );
+    return isWorker(meta) && meta.worktree !== undefined;
 }
 
 function gitLockSkipReason(locks: GitLockInspection): string | undefined {
@@ -947,7 +945,7 @@ export class WorktreeAutoCleanup {
 
     /** The release of `meta`'s worktree that waits for its time, or for its folder to be free. */
     pendingRelease(meta: SessionMeta | undefined): WorktreeReleaseHandoff | undefined {
-        return isReleasable(meta) ? this.#handoffOf(meta) : undefined;
+        return isWorker(meta) ? this.#handoffOf(meta) : undefined;
     }
 
     #handoffOf(meta: SessionMeta | undefined): WorktreeReleaseHandoff | undefined {
@@ -1281,7 +1279,7 @@ export class WorktreeAutoCleanup {
             actorRole !== "owner" ||
             !worktreeCleanupOnComplete ||
             worktreeCleanupOnCompleteGeneration < 0 ||
-            !isReleasable(meta)
+            !isWorker(meta)
         ) {
             delete meta.worktreeReleaseHandoff;
 
@@ -3013,7 +3011,7 @@ export class WorktreeAutoCleanup {
             if (
                 other.archived !== true &&
                 other.worktreeReleased === undefined &&
-                this.#handoffOf(other) === undefined &&
+                (other.worktree === undefined || this.#handoffOf(other) === undefined) &&
                 app.conversationsOf(otherId).some((each) => inside(app.cwdOf(each)))
             ) {
                 throw new WorktreeStaysError(`The session ${name} uses it.`);
@@ -3246,11 +3244,15 @@ export class WorktreeAutoCleanup {
         }, context);
 
         if (changed && !soon) {
-            const branch = app.sessionMeta(convId)?.worktree?.branch ?? "";
+            const branch = app.sessionMeta(convId)?.worktree?.branch;
+            const what =
+                branch === undefined
+                    ? "scratch folder of a finished worker"
+                    : `released worktree of branch ${branch}`;
 
             await this.#tell(
                 id,
-                `kept the released worktree of branch ${branch}: ${reason} Pi Pocket tries again by itself.`,
+                `kept the ${what}: ${reason} Pi Pocket tries again by itself.`,
                 `${token}-kept-${createHash("sha256").update(reason).digest("hex").slice(0, 16)}`,
             );
         }
@@ -3338,8 +3340,9 @@ export class WorktreeAutoCleanup {
             if (
                 cancelled() ||
                 handoff?.token !== token ||
-                worktree === undefined ||
-                !sameWorktree(meta?.worktree, worktree)
+                (worktree === undefined
+                    ? meta?.worktree !== undefined
+                    : !sameWorktree(meta?.worktree, worktree))
             ) {
                 throw new ReleaseEndedError();
             }
@@ -3369,6 +3372,18 @@ export class WorktreeAutoCleanup {
             requireActive();
 
             if (worktree === undefined) {
+                // Only its scratch folder is its own. The folder where it works stays.
+                const path = app.workerSpace.folder(convId);
+                const scratch = { path, branch: "", source: path };
+
+                await app.lookAtFolders(path);
+                await this.#requireFree(convId, scratch, false, signal);
+                await app.workerSpace.remove(convId, () => {
+                    requireActive();
+                    this.#requireNotUsed(convId, scratch, false);
+                });
+                await this.#consumeCompletionHandoff(id, token);
+
                 return undefined;
             }
 

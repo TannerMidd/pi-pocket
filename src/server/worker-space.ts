@@ -1,6 +1,6 @@
 /**
- * The scratch folder of a linked worker that has a worktree, `scratch/<session id>/` in the data folder: for its
- * temporary files, test copies, clones, and build output. It goes with the worktree.
+ * The scratch folder of a linked worker, `scratch/<session id>/` in the data folder: for its temporary files, test
+ * copies, clones, and build output. It goes after an accept or an archive, with the worktree if there is one.
  */
 import { lstat, mkdir, realpath, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -35,7 +35,7 @@ export class WorkerSpace {
 
         if (
             meta?.linkedFrom === undefined ||
-            meta.worktree === undefined ||
+            meta.worktreeReleased !== undefined ||
             workspaceScheme(cwd) !== undefined ||
             app.isIsolatedConversation(id)
         ) {

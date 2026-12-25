@@ -1610,9 +1610,11 @@ test("accept enforces direct-lead/owner/eligibility/activity guards and follow-u
         expectHttpStatus(403, /Only the session that started/),
     );
 
-    await assert.rejects(
-        app.linkedSessions.accept(lead.id, { to: shared.address }, "b2-shared-acc"),
-        expectHttpStatus(409, /does not have a Pocket worktree/i),
+    // One without a worktree has a scratch folder to release.
+    assert.equal(
+        (await app.linkedSessions.accept(lead.id, { to: shared.address }, "b2-shared-acc"))
+            .accepted,
+        true,
     );
     await assert.rejects(
         app.linkedSessions.archive(sibling.session, { to: siblingAddrForWorker }, "b2-sib-arc"),
