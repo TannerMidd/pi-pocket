@@ -1290,7 +1290,7 @@ export class SessionCommands {
                 },
                 beforeRemove,
             );
-            await app.workerSpace.remove(id).catch((error: unknown) => {
+            await app.workerSpace.remove(id, undefined, force !== true).catch((error: unknown) => {
                 app.log(`session ${String(id)}: its scratch folder stays: ${describe(error)}`);
             });
 

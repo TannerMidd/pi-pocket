@@ -6,14 +6,17 @@
  * the same answer, so a second save tells whether anything changed since the first.
  */
 import { createHash } from "node:crypto";
-import { constants, copyFileSync, rmSync } from "node:fs";
+import { constants, copyFileSync, type Dirent, rmSync } from "node:fs";
 import { access, copyFile, readdir, readFile, utimes } from "node:fs/promises";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve, sep } from "node:path";
+import { describe } from "./errors.ts";
 import { folders } from "./folders.ts";
 import { git, type GitOptions } from "./git.ts";
 
 /** A large file is saved as any other, so it takes its size again in the repository; a save that takes longer fails. */
 const SAVE_TIMEOUT_MS = 10 * 60 * 1000;
+/** For what a clone inside the worktree gets from its remote. */
+const REMOTE_TIMEOUT_MS = 60_000;
 const MAX_LIST_BYTES = 512 * 1024 * 1024;
 /** The files in the git folder that name the work that a rebase or merge put aside. */
 const AUTOSTASH = ["rebase-merge/autostash", "rebase-apply/autostash", "MERGE_AUTOSTASH"];
@@ -44,14 +47,15 @@ const ENV_NAME =
     /^(?:\.env(?:rc|(?:\.(?:local|development|production|test|staging))?(?:\.local)?)|\.plane\.env|prod\.env)$/;
 const isEnv = (path: string) => ENV_NAME.test(basename(path));
 
-/**
- * Throws why the worktree at `folder` cannot be saved, as far as a look tells: a folder in it, ignored or not, that cannot
- * be read. Follows no link and writes nothing. A repository inside it holds nothing back. Gives the folders in it with a
- * `.git` file, the deepest last.
- */
-export async function requireSavable(folder: string, signal?: AbortSignal): Promise<string[]> {
-    const waiting = [""];
-    const pointers: string[] = [];
+/** Go through each folder from `start` on, but follow no link. Throws for a folder that cannot be read. */
+async function walk(
+    folder: string,
+    start: string,
+    signal: AbortSignal | undefined,
+    /** Gives whether to go into this folder of `path`. */
+    visit: (path: string, entries: Dirent[]) => (name: string) => boolean,
+): Promise<void> {
+    const waiting = [start];
 
     for (let path = waiting.pop(); path !== undefined; path = waiting.pop()) {
         signal?.throwIfAborted();
@@ -65,14 +69,226 @@ export async function requireSavable(folder: string, signal?: AbortSignal): Prom
             throw new Error(`the folder ${path === "" ? "itself" : path} cannot be read`);
         }
 
+        const enter = visit(path, entries);
+
         for (const entry of entries) {
-            if (entry.isDirectory() && entry.name !== ".git") {
+            if (entry.isDirectory() && enter(entry.name)) {
                 waiting.push(path === "" ? entry.name : `${path}/${entry.name}`);
-            } else if (path !== "" && entry.isFile() && entry.name === ".git") {
-                pointers.push(path);
             }
         }
     }
+}
+
+type Survey = {
+    /** The repositories inside it, and which of them are bare. */
+    repositories: string[];
+    bare: Set<string>;
+    /** The `node_modules` folders, and the repositories in each: those count only when git does not ignore the folder. */
+    packages: Map<string, string[]>;
+};
+
+/** Look through the worktree, ignored folders too: git skips those. */
+async function survey(folder: string, signal?: AbortSignal): Promise<Survey> {
+    const found: Survey = { repositories: [], bare: new Set(), packages: new Map() };
+
+    await walk(folder, "", signal, (path, entries) => {
+        const has = (name: string) => entries.some((entry) => entry.name === name);
+        const [packages] = /^(?:.*?\/)?node_modules(?=\/|$)/.exec(path) ?? [];
+
+        if (packages !== undefined) {
+            const inside = found.packages.get(packages) ?? [];
+
+            found.packages.set(packages, inside);
+
+            if (has(".git")) {
+                inside.push(path);
+            }
+        } else if (path !== "" && has(".git")) {
+            found.repositories.push(path);
+        } else if (path !== "" && has("HEAD") && has("objects") && has("refs")) {
+            found.repositories.push(path);
+            found.bare.add(path);
+
+            return () => false;
+        }
+
+        return (name) => name !== ".git";
+    });
+    found.repositories.sort();
+
+    return found;
+}
+
+/**
+ * What the remotes of a repository have now, as arguments that take it out of a list of commits: its remote-tracking refs
+ * can be old. It gets refs of its own for that. A remote that does not answer soon, or asks for a password, has nothing.
+ */
+async function fetchNow(folder: string, place: string, signal?: AbortSignal): Promise<string[]> {
+    const names = await git(folder, [place, "remote"], { safeReadOnly: true, signal });
+    const ssh = await git(folder, [place, "config", "core.sshCommand"], {
+        safeReadOnly: true,
+        allowExit: [1],
+        signal,
+    });
+    const env: Record<string, string> = {
+        GIT_TERMINAL_PROMPT: "0",
+        GIT_ASKPASS: "true",
+        SSH_ASKPASS_REQUIRE: "never",
+        GCM_INTERACTIVE: "never",
+        ...(ssh === "" && process.env["GIT_SSH_COMMAND"] === undefined
+            ? { GIT_SSH_COMMAND: "ssh -o BatchMode=yes" }
+            : {}),
+    };
+    const have: string[] = [];
+
+    for (const [at, name] of names.split("\n").entries()) {
+        if (name === "") {
+            continue;
+        }
+
+        const refs = `refs/pocket-now/${String(at)}/`;
+        const fetched = await git(
+            folder,
+            [
+                place,
+                "-c",
+                "core.hooksPath=/dev/null",
+                "fetch",
+                "--quiet",
+                "--prune",
+                "--no-tags",
+                "--no-recurse-submodules",
+                "--no-write-fetch-head",
+                "--no-auto-maintenance",
+                "--",
+                name,
+                `+refs/heads/*:${refs}*`,
+            ],
+            { env, timeoutMs: REMOTE_TIMEOUT_MS, signal },
+        ).then(
+            () => true,
+            () => false,
+        );
+
+        if (fetched) {
+            have.push(`--glob=${refs}*`);
+        }
+    }
+
+    signal?.throwIfAborted();
+
+    return have.length === 0 ? [] : ["--not", ...have];
+}
+
+/** Whether a repository inside the worktree holds only what its own remote has too, whatever its settings hide. */
+async function nestedIsSafe(folder: string, bare: boolean, signal?: AbortSignal): Promise<boolean> {
+    try {
+        const place = bare ? "--git-dir=." : "--work-tree=.";
+        // `--work-tree`: a submodule's own setting names the folder where the worktree was before it moved.
+        const run = (...args: string[]) =>
+            git(folder, [place, "-c", "core.untrackedCache=false", ...args], {
+                safeReadOnly: true,
+                signal,
+                timeoutMs: SAVE_TIMEOUT_MS,
+                maxBuffer: MAX_LIST_BYTES,
+            });
+        const status = [
+            "status",
+            "--porcelain",
+            "--untracked-files=all",
+            "--ignore-submodules=none",
+        ];
+
+        if (
+            (!bare && (await run(...status)) !== "") ||
+            (await run("for-each-ref", "refs/stash")) !== ""
+        ) {
+            return false;
+        }
+
+        // A rebase or merge that stopped has the changes from before it here.
+        const aside = await run("rev-parse", ...AUTOSTASH.flatMap((name) => ["--git-path", name]));
+
+        const stopped = aside
+            .split("\n")
+            .filter((path) => path !== "")
+            .map((path) => resolve(folder, path));
+
+        if ((await present(folder, stopped)).length > 0) {
+            return false;
+        }
+
+        // Only branches and HEAD are work: a tag alone is none. A new repository has no HEAD commit yet.
+        const heads = await run("for-each-ref", "--count=1", "--format=%(refname)", "refs/heads");
+        const head = await git(folder, [place, "rev-parse", "-q", "--verify", "HEAD"], {
+            safeReadOnly: true,
+            allowExit: [1],
+            signal,
+        });
+        const tips = [...(heads === "" ? [] : ["--branches"]), ...(head === "" ? [] : ["HEAD"])];
+
+        return (
+            (bare ||
+                (
+                    await present(
+                        folder,
+                        lines(await run("ls-files", "-v", "-z"))
+                            .filter((line) => /^[a-zS] /.test(line))
+                            .map((line) => join(folder, line.slice(2))),
+                    )
+                ).length === 0) &&
+            (tips.length === 0 ||
+                ((await run("rev-list", "--max-count=1", ...tips, "--not", "--remotes")) === "" &&
+                    (await run(
+                        "rev-list",
+                        "--max-count=1",
+                        ...tips,
+                        ...(await fetchNow(folder, place, signal)),
+                    )) === ""))
+        );
+    } catch {
+        return false;
+    }
+}
+
+/** A repository in a scratch folder, or the folder itself (""), that holds work which its remotes do not have. */
+export async function unsafeRepository(folder: string): Promise<string | undefined> {
+    const { repositories, bare, packages } = await survey(folder);
+    // The survey is of what is inside the folder.
+    const names = await readdir(folder);
+
+    if (names.includes("HEAD") && names.includes("objects")) {
+        bare.add("");
+    }
+
+    if (names.includes(".git") || bare.has("")) {
+        repositories.push("");
+    }
+
+    for (const path of [...repositories, ...[...packages.values()].flat()]) {
+        if (!(await nestedIsSafe(join(folder, path), bare.has(path)))) {
+            return path;
+        }
+    }
+
+    return undefined;
+}
+
+/**
+ * Throws why the worktree at `folder` cannot be saved, as far as a look tells: a folder in it, ignored or not, that cannot
+ * be read. Follows no link and writes nothing. A repository inside it holds nothing back. Gives the folders in it with a
+ * `.git` file, the deepest last.
+ */
+export async function requireSavable(folder: string, signal?: AbortSignal): Promise<string[]> {
+    const pointers: string[] = [];
+
+    await walk(folder, "", signal, (path, entries) => {
+        if (path !== "" && entries.some((entry) => entry.isFile() && entry.name === ".git")) {
+            pointers.push(path);
+        }
+
+        return (name) => name !== ".git";
+    });
 
     return pointers;
 }
@@ -463,8 +679,8 @@ export async function saveInnerWorktrees(
             )
         ).split("\n");
 
-        // A submodule, or a repository that is gone.
-        if (wtAdmin === gitDir) {
+        // A submodule, a repository that is gone, or one that goes too.
+        if (wtAdmin === gitDir || gitDir.startsWith(top! + sep)) {
             continue;
         }
 
@@ -502,4 +718,16 @@ export async function saveInnerWorktrees(
     }
 
     return found;
+}
+
+/** Let git forget the worktrees whose folders are gone: else their branches count as checked out there. */
+export async function forgetInnerWorktrees(
+    inner: readonly InnerWorktree[],
+    log: (line: string) => void,
+): Promise<void> {
+    for (const { path, gitDir } of inner) {
+        await git(gitDir, ["worktree", "remove", "-f", "-f", path]).catch((error: unknown) =>
+            log(`${path}: ${describe(error)}`),
+        );
+    }
 }

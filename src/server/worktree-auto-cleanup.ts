@@ -55,6 +55,7 @@ import {
 } from "./worktree-inventory.ts";
 import {
     filesOf,
+    forgetInnerWorktrees,
     type InnerWorktree,
     requireSavable,
     requireSaved,
@@ -3510,12 +3511,7 @@ export class WorktreeAutoCleanup {
                 await app.commands.continueWorktreeRelease(convId, worktree, unfinished, steps);
             }
 
-            for (const { path, gitDir } of inner) {
-                // Else its branch counts as checked out there.
-                await git(gitDir, ["worktree", "remove", "-f", "-f", path]).catch((error) =>
-                    app.log(`session ${String(id)}: ${path}: ${describe(error)}`),
-                );
-            }
+            await forgetInnerWorktrees(inner, (line) => app.log(`session ${String(id)}: ${line}`));
 
             await this.#deleteLogs(convId);
             const work = await this.#settleBranch(convId).catch((error: unknown) => {
