@@ -6,9 +6,6 @@
 import { deserialize, serialize } from "node:v8";
 import type { ShellExecOptions, ShellOutputSkip } from "@earendil-works/pi-durable/env";
 
-/** In the environment of a command that a person typed: what it starts is the person's, never the agent's. */
-export const PERSON_MARKER = "PI_POCKET_PERSON";
-
 /** The tools that run whole in the process, with their diffs. */
 export type FileTool = "edit" | "write";
 
@@ -58,8 +55,8 @@ export type Say =
     /** The command of this call starts now. */
     | { kind: "began"; id: number }
     | { kind: "change"; id: number; change: unknown }
-    /** A command started (`on`) or ended: its process group goes when this process has to be ended. `person`: who typed it. */
-    | { kind: "command"; pid: number; on: boolean; person?: boolean }
+    /** A command started (`on`) or ended: its process group goes when this process has to be ended. */
+    | { kind: "command"; pid: number; on: boolean }
     | { kind: "lock"; id: number; key: string }
     /** The call is over: nothing of it runs anymore. `handle` stands for what it opened. */
     | { kind: "done"; id: number; result: Sent; handle?: number };

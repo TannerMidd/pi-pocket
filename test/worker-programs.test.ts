@@ -145,7 +145,7 @@ test("a worker cannot be accepted while something that it started runs, and the 
     assert.equal((await app.linkedSessions.accept(lead, { to }, "later")).accepted, true);
 });
 
-test("what a worker left running is closed when it finishes, and programs of others stay", async (t) => {
+test("what was left running in a worker's session is closed when it finishes, also by a person, and programs of others stay", async (t) => {
     if (windows) {
         t.skip("shell jobs");
 
@@ -181,7 +181,9 @@ test("what a worker left running is closed when it finishes, and programs of oth
     });
     await until(() => existsSync(file("person")), "the person's command");
     const person = readFileSync(file("person"), "utf8").trim().split(/\s+/).map(Number);
-    const stay = [...theirs, ...leads, ...person];
+    const stay = [...theirs, ...leads];
+
+    mine.push(...person);
 
     t.after(() => {
         for (const pid of [...mine, ...stay]) {
@@ -190,7 +192,7 @@ test("what a worker left running is closed when it finishes, and programs of oth
             }
         }
     });
-    assert.equal(mine.length, 3);
+    assert.equal(mine.length, 6);
     assert.ok([...mine, ...stay].every(alive));
 
     await say(app, id, "finished now");
@@ -200,49 +202,6 @@ test("what a worker left running is closed when it finishes, and programs of oth
         stay.map(alive),
         stay.map(() => true),
     );
-});
-
-test("a program that a person started, and that lost its parent, stays also when a command of the worker ran", async (t) => {
-    if (process.platform !== "darwin") {
-        t.skip("macOS hides the environment of `tail`");
-
-        return;
-    }
-
-    const { base, app, worker } = await setup(t);
-    const id = await worker("Worker");
-    const script = join(base, "leave.mjs");
-    const file = join(base, "pids");
-    const log = join(app.workerSpace.folder(id), "log");
-
-    writeFileSync(
-        script,
-        `import { spawn } from "node:child_process";
-        import { writeFileSync } from "node:fs";
-        const options = { detached: true, stdio: "ignore" };
-        const hidden = spawn("/usr/bin/tail", ["-f", ${JSON.stringify(log)}], options);
-        const shown = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)", ${JSON.stringify(log)}], options);
-        hidden.unref();
-        shown.unref();
-        writeFileSync(${JSON.stringify(file)}, hidden.pid + " " + shown.pid);`,
-    );
-    const env = app.envFor(id);
-    const command = env.exec(`touch ${log}; sleep 4`, undefined, context);
-
-    await until(() => existsSync(log), "the worker's command");
-    await app.shell.start(id, owner(app), { command: `node ${script}`, requestId: "person-2" });
-    await until(() => existsSync(file), "the person's programs");
-    const pids = readFileSync(file, "utf8").split(" ").map(Number);
-
-    t.after(() => {
-        for (const pid of pids.filter(alive)) {
-            process.kill(pid, "SIGKILL");
-        }
-    });
-    await command;
-    await say(app, id, "finished now");
-    await app.workerPrograms.close(id);
-    assert.deepEqual(pids.map(alive), [true, true]);
 });
 
 test("a worker is not finished while a subagent of it works", async (t) => {
@@ -350,7 +309,6 @@ test("only a program that is surely the worker's counts", () => {
                 one(15, { command: arg, parent: 2 }),
                 one(16, { env: ` A=1 PI_POCKET_SCRATCH=${folder} B=2`, parent: 2 }),
                 one(17, { env: ` PI_POCKET_SCRATCH=${folder}08`, parent: 2 }),
-                one(18, { env: ` PI_POCKET_SCRATCH=${folder} PI_POCKET_PERSON=1`, parent: 2 }),
                 one(90, { env: ` PI_POCKET_SCRATCH=${folder}` }),
             ],
             "darwin",

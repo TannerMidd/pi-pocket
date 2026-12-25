@@ -307,7 +307,7 @@ class AgentProcess {
                     this.#commands.delete(said.pid);
                 }
 
-                this.#all.onCommand?.(this.name, said.pid, said.on, said.person === true);
+                this.#all.onCommand?.(this.name, said.pid, said.on);
 
                 return;
 
@@ -466,7 +466,7 @@ class AgentProcess {
     /** Its commands ended, as far as it can say. */
     #forget(): void {
         for (const pid of this.#commands.keys()) {
-            this.#all.onCommand?.(this.name, pid, false, false);
+            this.#all.onCommand?.(this.name, pid, false);
         }
 
         this.#commands.clear();
@@ -521,8 +521,8 @@ type AgentId = number | string;
 export class AgentProcesses {
     readonly #dataDir: string;
     readonly log: (line: string) => void;
-    /** Hears of each command of an agent that starts or ends, but not of those that a person typed. */
-    onCommand: ((agent: string, pid: number, on: boolean, person: boolean) => void) | undefined;
+    /** Hears of each command of an agent that starts or ends. */
+    onCommand: ((agent: string, pid: number, on: boolean) => void) | undefined;
     /** The process of each agent that has one that takes calls. */
     readonly #open = new Map<AgentId, AgentProcess>();
     /** All that are not gone yet. */
