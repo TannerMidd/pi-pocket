@@ -67,7 +67,10 @@ if (folder && isMainThread) {
                 if (flag !== undefined && existsSync(flag)) {
                     const ms = Number(readFileSync(flag, "utf8"));
 
-                    for (let waited = 0; existsSync(flag) && (!ms || waited < ms); waited += 20) {
+                    const end = performance.now() + (ms || Infinity);
+
+                    // By the clock: a machine with too much to do sleeps longer than it is asked to.
+                    while (existsSync(flag) && performance.now() < end) {
                         pause(20);
                     }
                 }

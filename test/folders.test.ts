@@ -27,7 +27,7 @@ import {
     writeFileSync,
 } from "node:fs";
 import { createServer } from "node:http";
-import { join } from "node:path";
+import { join, resolve, sep } from "node:path";
 import { after, beforeEach, test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
@@ -42,6 +42,7 @@ import { FOLDER_LIMITS, Folders, folders, FolderSilent } from "../src/server/fol
 import { throughFolder } from "../src/server/github.ts";
 import { createHandler } from "../src/server/http.ts";
 import { REPORT_LOOK } from "../src/server/linked-sessions.ts";
+import { startOwnProcess } from "../src/server/own-process.ts";
 import { externalWorktreeRootName } from "../src/server/worktree-storage.ts";
 import { leadsTo, lookAtPaths } from "../src/server/worktrees.ts";
 
@@ -948,6 +949,19 @@ test("the server starts while its default folder and a disk with worktrees do no
     await again.managedStorage.look(tree);
     assert.equal(again.managedStorage.worktreeFolder(tree), tree);
     rmSync(disk, { recursive: true });
+});
+
+test("the server's own processes do not work in the app's folder: Windows could not update it", async () => {
+    const file = join(root, "where.mjs");
+
+    writeFileSync(file, "process.stdout.write(process.cwd());");
+    const child = startOwnProcess(pathToFileURL(file), [], {
+        stdio: ["ignore", "pipe", "inherit"],
+    });
+    const said = (await child.stdout!.toArray()).join("");
+    const app = resolve(import.meta.dirname, "..");
+
+    assert.ok(said !== "" && said !== app && !said.startsWith(app + sep), said);
 });
 
 test("on Windows, gh goes to its folder in another process", async () => {

@@ -6,9 +6,9 @@
  * would let them hand Pi work.
  */
 import { execFile } from "node:child_process";
-import { APP_ROOT } from "./config.ts";
 import { describe, HttpError } from "./errors.ts";
 import { git } from "./git.ts";
+import { WORK_FOLDER } from "./own-process.ts";
 import { snippet } from "./projection.ts";
 
 /** Runs `gh` with arguments, in a folder; resolves to what it printed, or rejects with what it said went wrong. */
@@ -48,7 +48,7 @@ export const runGh: Gh = (args, cwd, timeoutMs = GH_TIMEOUT_MS) =>
             command,
             [...before, ...args],
             {
-                cwd: APP_ROOT,
+                cwd: WORK_FOLDER,
                 windowsHide: true,
                 timeout: timeoutMs,
                 maxBuffer: 64 * 1024 * 1024,

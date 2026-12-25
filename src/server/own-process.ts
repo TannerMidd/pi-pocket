@@ -1,6 +1,6 @@
 /** Starts Pi Pocket's own code in another process: the helpers that read folders, and the processes of agents. */
 import { type ChildProcess, spawn, type SpawnOptions } from "node:child_process";
-import { join, sep } from "node:path";
+import { dirname, join, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { APP_ROOT } from "./config.ts";
 
@@ -8,6 +8,12 @@ import { APP_ROOT } from "./config.ts";
 const HOOK = APP_ROOT.split(sep).includes("node_modules")
     ? ["--import", pathToFileURL(join(APP_ROOT, "bin", "strip-types.js")).href]
     : [];
+
+/**
+ * Where the server's own processes work. Not in the server's folder, which may be a project that does not answer, nor in
+ * the app's: Windows does not rename a folder that a process works in, and an update renames the app's.
+ */
+export const WORK_FOLDER = dirname(process.execPath);
 
 /** Run a file of Pi Pocket's, `new URL("./helper.ts", import.meta.url)`, with the Node that runs the server. */
 export function startOwnProcess(
@@ -20,8 +26,7 @@ export function startOwnProcess(
         // Not the server's own flags, as its memory limit.
         ["--disable-warning=ExperimentalWarning", ...HOOK, fileURLToPath(file), ...args],
         {
-            // Not the server's own folder, which may be a project that does not answer.
-            cwd: APP_ROOT,
+            cwd: WORK_FOLDER,
             windowsHide: true,
             ...options,
         },
