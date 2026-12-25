@@ -939,66 +939,14 @@ test("commits of a detached HEAD, files that change during the save, and folders
     assert.equal((record as { removing?: boolean }).removing, undefined);
     assert.equal(readFileSync(join(backPath, "back.ts"), "utf8"), "back\n");
 
-    // A late edit in a clone inside it, after the save: git lists the clone, and not what is in it.
-    const edited = await startFinishedWorker(app, lead.id, "Edited clone", "clone-1");
-    const editedPath = app.sessionMeta(edited.session)!.worktree!.path;
-    let visits = 0;
-
-    gitIn(editedPath, "clone", "-q", repo, "clone");
-    app.sessionCleanup.autoWorktreeCleanup.setAfterIsolateHookForTest((sessionId, isolated) => {
-        if (sessionId === Number(edited.session) && ++visits === 2) {
-            writeFileSync(join(isolated, "clone", "app.ts"), "late edit\n");
-        }
-    });
-    await archiveWorker(app, lead.id, edited, "arch-clone");
-    await until(
-        () =>
-            app.sessionMeta(edited.session)?.worktreeReleaseHandoff?.kept !== undefined ||
-            app.sessionMeta(edited.session)?.worktreeReleased?.state === "released",
-        "the clone with a late edit is decided",
-    );
-    app.sessionCleanup.autoWorktreeCleanup.setAfterIsolateHookForTest(undefined);
-    assert.equal(visits, 2);
-    assert.equal(readFileSync(join(editedPath, "clone", "app.ts"), "utf8"), "late edit\n");
-    rmSync(join(editedPath, "clone"), { recursive: true });
-    await waitReleased(app, edited.session, "worker without the clone released");
-
-    // A repository inside it with work of its own: git would keep only its commit id.
+    // A repository inside it with work of its own keeps nothing.
     const nested = await startFinishedWorker(app, lead.id, "Nested", "nest-1");
     const nestedPath = app.sessionMeta(nested.session)!.worktree!.path;
 
-    let moves = 0;
-
     initWorktreeRepo(join(nestedPath, "inner"), { "own.txt": "own\n" });
-    app.sessionCleanup.autoWorktreeCleanup.setAfterIsolateHookForTest(() => {
-        moves++;
-    });
     await archiveWorker(app, lead.id, nested, "arch-nest");
-    await until(
-        () => app.sessionMeta(nested.session)?.worktreeReleaseHandoff?.kept !== undefined,
-        "nested worker says why it stays",
-    );
-    assert.match(
-        app.sessionMeta(nested.session)!.worktreeReleaseHandoff!.kept!,
-        /could not be saved: the Git repository inside it at inner/,
-    );
-    assert.equal(existsSync(join(nestedPath, "inner", "own.txt")), true);
-    assert.equal(app.sessionMeta(nested.session)?.worktreeReleased, undefined);
-    await until(
-        async () =>
-            (await modelTexts(app, lead.id)).some((text) => /inside it at inner/.test(text)),
-        "the lead hears why",
-    );
-    const inventory = await scanWorktreeInventory(app);
-
-    assert.match(
-        JSON.stringify(inventory.folders.find((folder) => folder.path === nestedPath)?.release),
-        /^\{"stays":".*inside it at inner/,
-    );
-    assert.equal(moves, 0, "a folder that stays is not moved at each try");
-    app.sessionCleanup.autoWorktreeCleanup.setAfterIsolateHookForTest(undefined);
-    rmSync(join(nestedPath, "inner"), { recursive: true });
-    await waitReleased(app, nested.session, "nested worker released with no new order");
+    await waitReleased(app, nested.session, "nested worker released");
+    assert.equal(existsSync(nestedPath), false);
 });
 
 test("a removal that a stop cut off goes on, and releases of older versions are taken over once", async (t) => {

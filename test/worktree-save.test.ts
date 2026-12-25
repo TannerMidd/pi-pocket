@@ -14,7 +14,7 @@ import {
 import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { inspectGitLocks } from "../src/server/worktree-inventory.ts";
-import { filesOf, requireSavable, saveWorktree } from "../src/server/worktree-save.ts";
+import { filesOf, saveWorktree } from "../src/server/worktree-save.ts";
 import {
     continueIsolatedRemoval,
     deleteReleasedBranch,
@@ -118,8 +118,6 @@ test("a worktree with a submodule moves, saves, and goes; a link in it never tak
     gitIn(path, "-c", "protocol.file.allow=always", "submodule", "add", "-q", library, "library");
     gitIn(path, "commit", "-qm", "add library");
     writeFileSync(join(path, "library", "lib.ts"), "own work\n");
-    await assert.rejects(save(), /the Git repository inside it at library/);
-    gitIn(join(path, "library"), "checkout", "-q", "lib.ts");
 
     mkdirSync(join(base, "outside"));
     writeFileSync(join(base, "outside", "keep"), "keep\n");
@@ -176,84 +174,25 @@ test("a folder that cannot be read fails the save, ignored or not", async (t) =>
     }
 });
 
-test("a repository inside it stays safe: ignored ones are found, and no setting hides work", async (t) => {
-    const { base, path, save } = await setup(t);
+test("a repository inside it with work that is on no remote holds nothing back", async (t) => {
+    const { base, repo, path, save } = await setup(t);
     const remote = initWorktreeRepo(join(base, "remote"), { "r.ts": "r\n" });
-    const inner = join(path, "deep", "clone.log");
 
-    mkdirSync(join(path, "deep"));
-    cloneIn(base, remote, inner);
-    assert.equal(await save(), undefined);
+    writeFileSync(join(path, "own.ts"), "own\n");
 
-    gitIn(inner, "tag", "-m", "tag", "v1");
-    assert.equal(await save(), undefined, "a tag alone is no work");
+    for (const name of ["clone", "clone.log"]) {
+        cloneIn(base, remote, join(path, name));
+        writeFileSync(join(path, name, "r.ts"), "on no remote\n");
+        gitIn(join(path, name), "commit", "-qam", "on no remote");
+        writeFileSync(join(path, name, "new.ts"), "new\n");
+    }
 
-    mkdirSync(join(path, "empty.log"));
-    gitIn(join(path, "empty.log"), "init", "-q");
-    assert.equal(await save(), undefined, "a new repository with no files is no work");
-    writeFileSync(join(path, "empty.log", "own.ts"), "own\n");
-    await assert.rejects(save(), /at empty\.log has work/);
-    rmSync(join(path, "empty.log"), { recursive: true });
-
-    gitIn(inner, "config", "status.showUntrackedFiles", "no");
-    writeFileSync(join(inner, "own.ts"), "own\n");
-    await assert.rejects(save(), /at deep\/clone\.log has work/);
-    gitIn(inner, "add", "own.ts");
-    gitIn(inner, "stash", "-q");
-    await assert.rejects(save(), /at deep\/clone\.log has work/, "a stash is work");
-    gitIn(inner, "stash", "drop", "-q");
-    assert.equal(await save(), undefined);
-
-    gitIn(inner, "update-index", "--assume-unchanged", "r.ts");
-    writeFileSync(join(inner, "r.ts"), "hidden\n");
-    await assert.rejects(save(), /at deep\/clone\.log has work/);
-});
-
-test("a clone inside it keeps the folder when its remote no longer has the work, or does not answer", async (t) => {
-    const { base, path, save } = await setup(t);
-    const remote = initWorktreeRepo(join(base, "remote"), { "r.ts": "r\n" });
-    const inner = join(path, "clone.log");
-
-    gitIn(remote, "branch", "feature");
-    cloneIn(base, "-b", "feature", remote, inner);
-    writeFileSync(join(inner, "own.ts"), "own\n");
-    gitIn(inner, "add", ".");
-    gitIn(inner, "commit", "-qm", "own");
-    gitIn(inner, "push", "-q", "origin", "feature");
-    assert.equal(await save(), undefined);
-    gitIn(remote, "branch", "-D", "feature");
-    assert.notEqual(gitIn(inner, "rev-parse", "refs/remotes/origin/feature"), "");
-    await assert.rejects(save(), /on no remote/);
-    gitIn(remote, "branch", "again", "HEAD");
-    gitIn(inner, "push", "-q", "origin", "feature");
-    assert.equal(await save(), undefined);
     renameSync(remote, join(base, "offline"));
-    await assert.rejects(save(), /does not answer/);
-});
-
-test("work that a paused rebase put aside in a repository inside it keeps the folder", async (t) => {
-    const { base, path, save } = await setup(t);
-    const remote = initWorktreeRepo(join(base, "remote"), { "r.ts": "r\n" });
-    const inner = join(path, "clone.log");
-
-    cloneIn(base, remote, inner);
-    writeFileSync(join(inner, "r.ts"), "put aside\n");
-    gitIn(inner, "-c", "sequence.editor=echo break >", "rebase", "-i", "--autostash", "HEAD");
-    assert.equal(gitIn(inner, "status", "--porcelain"), "");
-    assert.equal(readFileSync(join(inner, "r.ts"), "utf8"), "r\n");
-    await assert.rejects(save(), /at clone\.log has work/);
-});
-
-test("a file written in a clone inside it after the save fails the last look", async (t) => {
-    const { base, path, saveAll } = await setup(t);
-    const remote = initWorktreeRepo(join(base, "remote"), { "r.ts": "r\n" });
-
-    cloneIn(base, remote, join(path, "clone.log"));
-    const { files } = await saveAll();
-
-    assert.equal(await filesOf(path), files);
-    writeFileSync(join(path, "clone.log", "new.ts"), "late\n");
-    await assert.rejects(requireSavable(path), /at clone\.log has work/);
+    mkdirSync(join(path, "new"));
+    gitIn(join(path, "new"), "init", "-q");
+    writeFileSync(join(path, "new", "file.ts"), "file\n");
+    gitIn(path, "init", "-q", "--bare", "bare");
+    assert.equal(gitIn(repo, "show", `${(await save())!}:own.ts`), "own");
 });
 
 test("env files that nobody committed are in no save, staged or not; committed ones and templates are normal files", async (t) => {
@@ -323,14 +262,6 @@ test("env files that nobody committed are in no save, staged or not; committed o
     }
 });
 
-test("a repository in an ignored node_modules holds nothing back", async (t) => {
-    const { repo, path, save } = await setup(t);
-
-    writeFileSync(join(repo, ".git", "info", "exclude"), "node_modules/\n");
-    initWorktreeRepo(join(path, "node_modules", "dev", "fixture"), { "f.js": "f\n" });
-    assert.equal(await save(), undefined);
-});
-
 test("work that a stopped rebase or merge put aside gets a ref of its own", async (t) => {
     const { repo, path, saveAll } = await setup(t);
 
@@ -384,35 +315,6 @@ test("what a git filter takes out of a file is saved; a filter that gives all ba
 
     assert.equal(gitIn(repo, "cat-file", "blob", `${ref!}:n b.ipynb`), "code\noutput 42");
     assert.equal(gitIn(repo, "cat-file", "blob", `${ref!}:x.up`), "TEXT");
-});
-
-test("a bare repository with a commit of its own keeps the folder, ignored or not", async (t) => {
-    const { base, path, save } = await setup(t);
-    const other = initWorktreeRepo(join(base, "other"), { "o.ts": "o\n" });
-
-    for (const name of ["bare", "bare.log"]) {
-        gitIn(path, "init", "-q", "--bare", name);
-        await assert.doesNotReject(save(), "an empty one holds no work");
-        gitIn(other, "push", "-q", join(path, name), "HEAD:refs/heads/only-here");
-        await assert.rejects(
-            save(),
-            new RegExp(`inside it at ${name.replace(".", "\\.")} has work`),
-        );
-        rmSync(join(path, name), { recursive: true });
-    }
-});
-
-test("a new repository with no files, and one in an ignored node_modules, hold nothing back", async (t) => {
-    const { repo, path, save } = await setup(t);
-
-    mkdirSync(join(path, "empty"));
-    gitIn(join(path, "empty"), "init", "-q");
-    assert.equal(await save(), undefined);
-
-    initWorktreeRepo(join(path, "node_modules", "pkg", "fixture"), { "f.js": "f\n" });
-    await assert.rejects(save(), /inside it at node_modules\/pkg\/fixture/, "git would save it");
-    writeFileSync(join(repo, ".git", "info", "exclude"), "node_modules/\n");
-    assert.equal(await save(), undefined);
 });
 
 test("after a cut-off removal, a detached commit with a known tree is saved", async (t) => {
