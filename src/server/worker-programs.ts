@@ -28,8 +28,26 @@ const runs = ({ status }: BackgroundView) => status === "running" || status === 
 const isOne = (each: Started, ran: Ran | undefined) =>
     ran?.pid === each.pid && Math.abs(each.start - ran.at) <= START_MS;
 
+/** Note which of `ran` ended: before another program got its number, so that neither that one nor its children count. */
+function noteEnded(all: readonly Started[], ran: readonly Ran[]): void {
+    const there = new Map(all.map((each) => [each.pid, each]));
+
+    for (const one of ran) {
+        const each = there.get(one.pid);
+
+        if (one.seen === true && (each === undefined || !isOne(each, one))) {
+            one.ended = Math.min(
+                one.ended ?? Date.now(),
+                each === undefined ? Infinity : each.start - START_MS - 1,
+            );
+        }
+    }
+}
+
 /** Add to `ran` what its programs started, while the parent of each is still there to tell. */
 export function follow(all: readonly Started[], ran: Ran[]): void {
+    noteEnded(all, ran);
+
     const byPid = new Map(ran.map((one) => [one.pid, one]));
 
     for (let before = -1; before !== ran.length;) {
@@ -44,16 +62,6 @@ export function follow(all: readonly Started[], ran: Ran[]): void {
                 ran.push(one);
                 byPid.set(one.pid, one);
             }
-        }
-    }
-
-    const there = new Map(all.map((each) => [each.pid, each]));
-
-    for (const one of ran) {
-        const each = there.get(one.pid);
-
-        if (one.seen === true && (each === undefined || !isOne(each, one))) {
-            one.ended ??= Date.now();
         }
     }
 }
@@ -72,6 +80,9 @@ export function programsOf(
     platform: NodeJS.Platform = process.platform,
 ): Program[] {
     const { folder, ran } = worker;
+
+    noteEnded(all, ran);
+
     const byPid = new Map(all.map((each) => [each.pid, each]));
     const kept = new Set(keep);
 
@@ -230,8 +241,12 @@ export class WorkerPrograms {
     /** Stop the servers of an idle worker, once nothing else of it runs. */
     async #closeServers(id: ConversationId): Promise<void> {
         const app = this.#app;
-        const jobs = (await app.background.list(id)).filter(runs);
-        const busy = app.conversationsOf(id).some((each) => app.isBusy(each));
+        const all = await app.background.list(id);
+        const jobs = all.filter(runs);
+        // A job that ended and is still to be told wakes the worker.
+        const busy =
+            app.conversationsOf(id).some((each) => app.isBusy(each)) ||
+            all.some(({ untold }) => untold);
 
         if (app.sessionMeta(id)?.linkedFrom && !busy && jobs.every(({ server }) => server)) {
             await Promise.all(jobs.map((job) => app.background.stop(id, job.id)));

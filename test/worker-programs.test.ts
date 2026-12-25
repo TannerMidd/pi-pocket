@@ -133,6 +133,35 @@ test("a server that a worker started is closed when nothing else of it runs, and
     await app.background.stop(lead, leads.id);
 });
 
+test("a server stays while a job that ended is still to wake its worker, and is closed after that", async (t) => {
+    let server = 0;
+    let woken: boolean | undefined;
+    const { base, app, lead, worker } = await setup(t, (request) => {
+        const job = lastText(request as never).text.includes("the-job");
+
+        if (job) {
+            woken = alive(server);
+        }
+
+        return fauxAssistantMessage([fauxText(job ? "used it" : "ready")]);
+    });
+    const id = await worker("Worker");
+    const go = join(base, "go");
+    const requestedBy = owner(app).id;
+
+    server = (await app.background.start(id, { command: "sleep 600", server: true, requestedBy }))
+        .pid;
+    await app.background.start(id, {
+        command: `until [ -e '${go}' ]; do sleep 0.1; done; echo the-job`,
+        notify: true,
+        requestedBy,
+    });
+    writeFileSync(go, "");
+    await until(async () => (await reports(app, lead, "used it")) === 1, "the report");
+    assert.equal(woken, true, "the server runs when the job wakes the worker");
+    assert.ok(!alive(server), "nothing of the server runs");
+});
+
 test("a worker cannot be accepted while something that it started runs, and the answer names it", async (t) => {
     const { base, app, lead, worker } = await setup(t);
     const id = await worker("Worker");
@@ -465,4 +494,48 @@ test("what a command starts is known by its parent, also when that ended before 
     assert.deepEqual(found("darwin"), [9]);
     assert.deepEqual(found("linux"), [9]);
     assert.deepEqual(found("win32"), [9, 10]);
+});
+
+test("a program that got the number of one that ended is not the worker's, nor what it starts", () => {
+    const now = Date.now();
+    const program = (pid: number, parent: number, start: number): Program => ({
+        pid,
+        parent,
+        start,
+        group: pid,
+        leads: true,
+        command: "x",
+        env: "",
+    });
+    const saw = (): Ran[] => [
+        { pid: 7, at: now - 90_000, ended: now - 80_000 },
+        { pid: 8, at: now - 85_000, seen: true },
+    ];
+    // Between two commands, 8 ended, and another program got its number.
+    const all = [
+        program(8, 1, now - 50_000),
+        { ...program(9, 8, now - 40_000), group: 8 },
+        program(10, 8, now - 30_000),
+    ];
+    const ran = saw();
+
+    follow(all, ran);
+    assert.deepEqual(
+        ran.map(({ pid }) => pid),
+        [7, 8],
+    );
+
+    for (const platform of ["darwin", "linux", "win32"] as const) {
+        for (const known of [ran, saw()]) {
+            const worker = { folder: "/data/scratch/40", ran: known };
+
+            assert.deepEqual(programsOf(all, worker, [], platform), [], platform);
+        }
+    }
+
+    // No look saw 8 for a moment, and then its number was used again at once.
+    const quick: Ran[] = [{ pid: 8, at: now - 85_000, ended: now - 50_500, seen: true }];
+
+    follow(all, quick);
+    assert.equal(quick.length, 1);
 });
