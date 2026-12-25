@@ -264,9 +264,9 @@ test("a worker is not finished while a subagent of it works", async (t) => {
     await until(async () => (await brought()) > before, "the report after the subagent");
 });
 
-test("a headless browser that lost its parent is closed", async (t) => {
+test("a program that hides its environment and lost its parent is closed", async (t) => {
     if (process.platform !== "darwin" || !existsSync(CHROME)) {
-        t.skip("Google Chrome on macOS hides its environment");
+        t.skip("needs macOS and an app that hides its environment");
 
         return;
     }

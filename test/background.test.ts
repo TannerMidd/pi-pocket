@@ -2207,6 +2207,8 @@ test(
 
         // The watch's quiet stop hangs in its first signal, and the stop's abort comes late: the row stays running, with
         // the limit's reason, until the person's stop marks it stopped itself, past its grace.
+        const { signal } = procs;
+
         let release = () => {};
 
         const hung = new Promise<void>((resolve) => (release = resolve));
@@ -2214,7 +2216,13 @@ test(
         const abortTask = app.harness.abortTask.bind(app.harness);
         let late: Promise<unknown> = Promise.resolve();
 
-        t.mock.method(procs, "signal", () => (signals++ === 0 ? hung : Promise.resolve()));
+        t.mock.method(
+            procs,
+            "signal",
+            function (this: TaskProcesses, ...args: Parameters<typeof signal>) {
+                return signals++ === 0 ? hung : signal.apply(this, args);
+            },
+        );
         t.mock.method(app.harness, "abortTask", (...args: Parameters<typeof abortTask>) => {
             late = new Promise((resolve) => setTimeout(resolve, 8_000)).then(() =>
                 abortTask(...args).catch(() => undefined),
@@ -2233,7 +2241,7 @@ test(
         await app.background.stop(id, item.id, "person");
         t.mock.restoreAll();
         assert.equal((await one(id)).status, "stopped");
-        process.kill(-item.pid, "SIGKILL");
+        assert.throws(() => process.kill(-item.pid, 0), { code: "ESRCH" });
         release();
         await until(
             async () => (await userTexts(id)).some((text) => text.includes(`Task ${item.id} `)),
