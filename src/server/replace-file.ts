@@ -43,6 +43,16 @@ export type Tracks = {
     copy: (path: string, target: string, on: boolean) => void;
 };
 
+/** What `look` finds; undefined only when nothing is there. An error says nothing of the file, so it goes on. */
+const found = <T>(look: Promise<T>): Promise<T | undefined> =>
+    look.catch((error: unknown) => {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+            return undefined;
+        }
+
+        throw error;
+    });
+
 /** Put a file back from its copy, in place, and delete the copy. */
 export async function restoreFile(copy: string, target: string, fs: FileCalls = files) {
     await fs.writeFile(target, await fs.readFile(copy));
@@ -87,7 +97,7 @@ async function writeInPlace(
     tracks: Tracks,
     fs: FileCalls,
 ): Promise<void> {
-    const there = await fs.stat(target).catch(() => undefined);
+    const there = await found(fs.stat(target));
 
     if (there !== undefined && !there.isFile()) {
         return fs.writeFile(target, content);
@@ -95,12 +105,15 @@ async function writeInPlace(
 
     if (there === undefined) {
         // A link to nowhere stays.
-        const link = await fs.lstat(target).catch(() => undefined);
+        if ((await found(fs.lstat(target))) !== undefined) {
+            return fs.writeFile(target, content);
+        }
 
         try {
-            return await fs.writeFile(target, content);
+            return await fs.writeFile(target, content, { flag: "wx" });
         } catch (error) {
-            if (link === undefined) {
+            // Somebody else's, made meanwhile.
+            if ((error as NodeJS.ErrnoException).code !== "EEXIST") {
                 await fs.rm(target, { force: true }).catch(() => {});
             }
 
@@ -147,8 +160,8 @@ export async function replaceFile(
     tracks: Tracks,
     fs: FileCalls = files,
 ): Promise<void> {
-    const target = await fs.realpath(path).catch(() => path);
-    const there = await fs.lstat(target).catch(() => undefined);
+    const target = (await found(fs.realpath(path))) ?? path;
+    const there = await found(fs.lstat(target));
 
     // A file with a second name, or what is no file, keeps its place on disk.
     if (there !== undefined && (!there.isFile() || there.nlink > 1)) {

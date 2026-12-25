@@ -198,3 +198,24 @@ test("where the folder takes no new file, the copy goes to the data folder", asy
     assert.equal(readFileSync(path, "utf8"), OLD);
     assert.deepEqual(readdirSync(spare), []);
 });
+
+test("only a file that is not there counts as new: another error writes and deletes nothing", async () => {
+    for (const look of ["stat", "lstat", "realpath"] as const) {
+        for (const code of ["EACCES", "EIO", "ETIMEDOUT"]) {
+            const { folder, path, replace } = file();
+            const changes: string[] = [];
+
+            linkSync(path, join(folder, "b.txt"));
+            await assert.rejects(
+                replace({
+                    [look]: () => Promise.reject(failure(code)),
+                    writeFile: async () => void changes.push("write"),
+                    rm: async () => void changes.push("rm"),
+                }),
+                { code },
+            );
+            assert.deepEqual(changes, [], `${look} ${code}`);
+            assert.equal(readFileSync(path, "utf8"), OLD);
+        }
+    }
+});

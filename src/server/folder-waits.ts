@@ -18,6 +18,8 @@ export type FolderWait = {
     reason: "silent" | "unread" | "held";
     detail?: string;
     left?: string[];
+    /** The process of `held`. */
+    pid?: number;
 };
 
 /** How soon a file that cannot be read is tried again: the first time, then twice as long, up to 30 s. */
@@ -220,16 +222,16 @@ export class FolderWaits {
         }
     }
 
-    /** Wait until nobody else writes in `folder` anymore, with the line. Fails when `signal` stops it. */
+    /** Wait until the process `pid` writes in `path` no more, with the line. Fails when `signal` stops it. */
     async held(
         id: ConversationId,
-        folder: string,
+        { path, pid }: { path: string; pid: number },
         gone: Promise<void>,
         signal: AbortSignal,
     ): Promise<void> {
         const waiting: Waiting = {
-            shown: { path: folder, reason: "held" },
-            fault: `held\0${folder}`,
+            shown: { path, reason: "held", pid },
+            fault: `held\0${pid}`,
             chosen: new Promise(() => {}),
             choose: () => {},
             over: false,

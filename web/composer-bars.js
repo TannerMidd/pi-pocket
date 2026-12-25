@@ -492,7 +492,7 @@ export function FolderWaitBar() {
         <span class="grow">
             ${
                 wait.reason === "held"
-                    ? html`<strong>An old process still works in this folder:</strong> ${path}. Pi waits until it ends. If it never does, restart the computer.`
+                    ? html`<strong>An old process of Pi Pocket still runs</strong> (node, PID ${wait.pid}) and may write in ${path}. Pi waits until it ends; Stop ends the wait. If it does not end, restart the computer.`
                     : wait.reason === "silent"
                       ? html`<strong>This folder does not answer:</strong> ${path}. Pi waits for it.`
                       : html`<strong>This file cannot be read:</strong> ${path}. Pi waits for it.`

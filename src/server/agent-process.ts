@@ -159,17 +159,21 @@ export async function killLeft(pid: number, heardAt: number): Promise<void> {
 /** In the data folder: a file for each process, `<pid>.json`, with the folders of its sessions. */
 const NOTES = "agent-processes";
 
-type Left = { folders: string[]; gone: Promise<void> };
+/** A folder as its session names it, and its real path, when that is known. */
+type Folder = { path: string; real?: string };
+/** Without `folders`, it may work in each one. */
+type Left = { pid: number; folders: Folder[] | undefined; gone: Promise<void> };
 /** Resolves with `gone`, or fails when `signal` stops it. */
 export type FolderHold = (
     id: number | string,
-    folder: string,
+    held: { path: string; pid: number },
     gone: Promise<void>,
     signal: AbortSignal,
 ) => Promise<void>;
 
-const holdQuietly: FolderHold = (_id, _folder, gone, signal) => untilAborted(gone, signal);
-const withSep = (folder: string) => (folder.endsWith(sep) ? folder : `${folder}${sep}`);
+const holdQuietly: FolderHold = (_id, _held, gone, signal) => untilAborted(gone, signal);
+const isWithin = (path: string, folder: string) =>
+    path === folder || path.startsWith(folder.endsWith(sep) ? folder : `${folder}${sep}`);
 
 class AgentProcess {
     readonly #child: ChildProcess;
@@ -184,7 +188,8 @@ class AgentProcess {
     /** Files that it writes in place, by the copy from before. */
     readonly #copies = new Map<string, string>();
     /** The folders of its sessions, which a file in the data folder names (`FOLDERS`). */
-    readonly #folders = new Set<string>();
+    readonly #folders = new Map<string, Folder>();
+    #isOver = false;
     #idle: NodeJS.Timeout | undefined;
     /** It takes no more calls, and ends once those of others are answered. */
     #doomed = false;
@@ -308,8 +313,7 @@ class AgentProcess {
             this.#calls.set(ask.id, call);
 
             if (!this.#folders.has(ask.cwd)) {
-                this.#folders.add(ask.cwd);
-                this.#all.note(this.pid, [...this.#folders]);
+                this.#works(ask.cwd);
             }
 
             this.#send(ask);
@@ -334,6 +338,25 @@ class AgentProcess {
         } else {
             this.end("a stopped call did not end");
         }
+    }
+
+    /** Note a folder that it works in, and its real path while the folder still answers. */
+    #works(path: string): void {
+        const folder: Folder = { path };
+        const note = () => this.#all.note(this.pid, [...this.#folders.values()]);
+
+        this.#folders.set(path, folder);
+        note();
+        folders
+            .read(path, "realTarget", path)
+            .then((real) => {
+                folder.real = real;
+
+                if (!this.#isOver) {
+                    note();
+                }
+            })
+            .catch(() => {});
     }
 
     #send(ask: Ask): void {
@@ -571,6 +594,7 @@ class AgentProcess {
             ),
         ).then(() => held.forEach(({ release }) => release()));
         this.#copies.clear();
+        this.#isOver = true;
         this.#all.forget(this.pid);
 
         for (const change of this.#changes.values()) {
@@ -626,7 +650,7 @@ export class AgentProcesses {
     }
 
     /** Keep which folders a process works in, for a server that finds it after a crash. */
-    note(pid: number | undefined, folders: string[]): void {
+    note(pid: number | undefined, folders: Folder[]): void {
         if (pid === undefined) {
             return;
         }
@@ -658,21 +682,31 @@ export class AgentProcesses {
         }
     }
 
+    /** The folders of an old process; undefined when nobody knows them. */
+    #noted(pid: number): Folder[] | undefined {
+        try {
+            const read = JSON.parse(readFileSync(this.#noteOf(pid), "utf8")) as unknown;
+
+            return Array.isArray(read) &&
+                read.length > 0 &&
+                read.every((each) => typeof (each as Folder | null)?.path === "string")
+                ? (read as Folder[])
+                : undefined;
+        } catch {
+            return undefined;
+        }
+    }
+
     /** An old process may still write in its folders: hold them until it has ended. */
     #hold(pid: number, started?: number): void {
-        let folders: string[] = [];
-
-        try {
-            folders = JSON.parse(readFileSync(this.#noteOf(pid), "utf8")) as string[];
-        } catch {
-            // Nobody knows where it worked.
-        }
+        const folders = this.#noted(pid);
 
         this.log(
-            `the system does not end the process ${pid} of an agent, which an earlier server left: work in ${folders.join(", ") || "its folder, which is not known,"} waits for it`,
+            `the system does not end the process ${pid} of an agent, which an earlier server left: work in ${folders?.map(({ path }) => path).join(", ") ?? "all folders, as its own is not known,"} waits for it`,
         );
 
         const left: Left = {
+            pid,
             folders,
             gone: (async () => {
                 while (!this.#closing.signal.aborted) {
@@ -710,6 +744,35 @@ export class AgentProcesses {
         this.#left.add(left);
     }
 
+    /** Which of the folders has one of the places in it. One that does not answer may be the same. */
+    async #sharedWith(
+        shared: Folder[],
+        places: string[],
+        signal: AbortSignal | undefined,
+    ): Promise<string | undefined> {
+        const named = shared.find(({ path }) => places.some((place) => isWithin(place, path)));
+
+        if (named !== undefined) {
+            return named.path;
+        }
+
+        const real = (path: string) =>
+            untilAborted(folders.read(path, "realTarget", path), signal).catch(() => undefined);
+        const [realPlaces, realShared] = await Promise.all([
+            Promise.all(places.map(real)),
+            Promise.all(shared.map((each) => each.real ?? real(each.path))),
+        ]);
+
+        return shared.find((_, at) =>
+            realPlaces.some(
+                (place) =>
+                    place === undefined ||
+                    realShared[at] === undefined ||
+                    isWithin(place, realShared[at]),
+            ),
+        )?.path;
+    }
+
     /** Wait while an old process may still write where this call writes: a command can write anywhere in its folder. */
     async #settled(id: AgentId, ask: Work, signal: AbortSignal | undefined): Promise<void> {
         if (ask.kind === "call" && (READS.has(ask.method) || ask.handle !== undefined)) {
@@ -729,12 +792,11 @@ export class AgentProcesses {
             ),
         ];
 
-        for (const { folders, gone } of [...this.#left]) {
-            const folder = folders.find((each) =>
-                places.some((place) => place === each || place.startsWith(withSep(each))),
-            );
+        for (const { pid, folders, gone } of [...this.#left]) {
+            const path =
+                folders === undefined ? ask.cwd : await this.#sharedWith(folders, places, signal);
 
-            if (folder === undefined) {
+            if (path === undefined) {
                 continue;
             }
 
@@ -743,7 +805,7 @@ export class AgentProcesses {
                     ? this.#closing.signal
                     : AbortSignal.any([signal, this.#closing.signal]);
 
-            await this.#wait(id, folder, gone, stop).catch(() => {});
+            await this.#wait(id, { path, pid }, gone, stop).catch(() => {});
 
             if (signal?.aborted === true) {
                 throw new CallStopped();

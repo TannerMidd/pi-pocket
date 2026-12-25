@@ -799,13 +799,8 @@ export class PocketApp {
         this.agentProcesses = new AgentProcesses(
             this.canonicalDataDir,
             (line) => this.#log(line),
-            (id, folder, gone, signal) =>
-                this.folderWaits.held(
-                    Number(id) as unknown as ConversationId,
-                    folder,
-                    gone,
-                    signal,
-                ),
+            (id, held, gone, signal) =>
+                this.folderWaits.held(Number(id) as unknown as ConversationId, held, gone, signal),
         );
         this.#lockFile = join(options.dataDir, "harness.lock");
         this.#log = options.log ?? ((line) => console.log(line));

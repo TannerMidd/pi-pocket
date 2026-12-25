@@ -209,6 +209,7 @@ export const reads = {
     realOr: async (path: string) => repo.realOr(path),
     /** Where a path leads, or undefined when it is not there or cannot be read. */
     realStrict: async (path: string) => repo.realStrict(path),
+    realTarget: async (path: string) => repo.realTarget(path),
     realNative: async (path: string) => realpathSync.native(path),
     gitCommonDir: async (cwd: string) => repo.gitCommonDir(cwd),
     worktreeHead: async (path: string, gitDir: string) => repo.worktreeHead(path, gitDir),
