@@ -152,8 +152,8 @@ export class WorkerPrograms {
         this.#app = app;
     }
 
-    /** A command of the agent `name` started or ended (`agent-process.ts`). */
-    heard(name: string, pid: number, on: boolean): void {
+    /** A command of the agent `name` started or ended (`agent-process.ts`), or a background job of a session. */
+    heard(name: string, pid: number, on: boolean, at = Date.now()): void {
         const id = this.#app.rootOf(Number(name) as unknown as ConversationId);
 
         if (this.#app.sessionMeta(id)?.linkedFrom === undefined) {
@@ -165,7 +165,7 @@ export class WorkerPrograms {
         this.#ran.set(id, ran);
 
         if (on) {
-            const one: Ran = { pid, at: Date.now() };
+            const one: Ran = { pid, at };
 
             ran.push(one);
             void this.#follow(one, ran);
@@ -176,7 +176,7 @@ export class WorkerPrograms {
         }
     }
 
-    /** While a command runs, see what it starts: later, a program without a parent or an environment tells nothing. */
+    /** While a command or a job runs, see what it starts: later, a program without a parent or an environment tells nothing. */
     async #follow(one: Ran, ran: Ran[]): Promise<void> {
         while (one.ended === undefined) {
             await delay(Math.min(Math.max(Date.now() - one.at, 100), 1000), undefined, {

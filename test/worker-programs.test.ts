@@ -319,16 +319,24 @@ test("a program with no parent, a session of its own, and no environment is clos
     const slashes = (path: string) => `"${path.replaceAll("\\", "/")}"`;
     const [pid] = await runIn(app, id, `node ${slashes(script)} ${slashes(file)}; true`, file);
 
+    assert.ok(alive(pid!));
+    // The same from a background job, whose end finishes the worker.
+    await app.background.start(id, {
+        command: `node ${slashes(script)} ${slashes(`${file}-job`)}; true`,
+        notify: false,
+        requestedBy: owner(app).id,
+    });
+    await until(() => existsSync(`${file}-job`) && !app.hasRunningBackground(id), "the job ended");
+    const ofJob = Number(readFileSync(`${file}-job`, "utf8"));
+
     t.after(() => {
-        for (const each of [pid!, other]) {
+        for (const each of [pid!, ofJob, other]) {
             if (alive(each)) {
                 process.kill(each, "SIGKILL");
             }
         }
     });
-    assert.ok(alive(pid!));
-    await say(app, id, "finished now");
-    await until(() => !alive(pid!), "the program closed");
+    await until(() => !alive(pid!) && !alive(ofJob), "the programs closed");
     assert.ok(alive(other));
 });
 

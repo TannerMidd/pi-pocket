@@ -1108,6 +1108,15 @@ export class BackgroundTasks {
 
         const watched = item;
 
+        const heard = (on: boolean) => {
+            const { pid, startedAt } = watched;
+
+            this.#app.workerPrograms.heard(String(conversationId), pid, on, startedAt);
+        };
+
+        heard(true);
+        aborted?.addEventListener("abort", () => heard(false), { once: true });
+
         // Its log is kept short at each tick, apart from the looks at its processes: a command that writes faster than
         // the log can be kept (more than `runaway` bytes in a tick) is stopped, before it fills the disk.
         const tick = Math.min(TICK_MS, this.timing.look);
@@ -1286,6 +1295,7 @@ export class BackgroundTasks {
             await wait(tick, aborted);
         }
 
+        heard(false);
         stop();
         this.#trimLog(conversationId, watched.id);
 
