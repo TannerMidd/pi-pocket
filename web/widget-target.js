@@ -7,10 +7,11 @@ import { personStorage } from "./person-storage.js";
 import { navigate, notify, store } from "./store.js";
 import { DOCKS, NO_WIDGETS, readWidgets } from "./widget-places.js";
 import { keptLayout, syncLayout } from "./widget-sync.js";
+import { TOUCH_WIDE_QUERY } from "./wide.js";
 
 /** On a phone, not in a narrow window of a computer, a widget is a pill, or the one open sheet (`state.widgetSheet`). */
 export const PHONE = matchMedia(
-    "(pointer: coarse) and (max-width: 699px), (pointer: coarse) and (max-height: 500px)",
+    `(pointer: coarse) and ((max-width: 699px) or (max-height: 500px)) and (not (${TOUCH_WIDE_QUERY}))`,
 );
 
 /** What the device keeps for a person: the open widgets and their places, and each widget's own memory. */

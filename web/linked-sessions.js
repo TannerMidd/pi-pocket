@@ -30,6 +30,7 @@ function Relationships() {
             html`<button
                 class="lead-route"
                 data-family-open="lead"
+                aria-label=${`Lead: ${lead.title ?? "New session"}${fresh ? ", unread" : ""}`}
                 onClick=${() => navigate(lead.id)}
             >
                 <${Icon} name="fork" size=${14} />
@@ -62,7 +63,7 @@ function Relationships() {
             >
                 <${Icon} name="fork" size=${14} />
                 <strong>
-                    ${kids === 0 ? "Archived links" : kids.toLocaleString() + " linked"}
+                    ${kids === 0 ? "Archived" : kids.toLocaleString()}<span class="linked-word">${kids === 0 ? " links" : " linked"}</span>
                 </strong>
                 ${
                     info?.waiting > 0 &&

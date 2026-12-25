@@ -62,7 +62,16 @@ import {
 import { dismiss as dismissSubagent } from "./subagents.js";
 import { openApproval } from "./transcript-approvals.js";
 import { finishedUnseen, fromServer, markSeen, restoreSeen, seenSnapshot } from "./seen.js";
-import { isPinned, isRailPinned, motionLevel, prefs, setPrefs, togglePin } from "./theme.js";
+import {
+    isPinned,
+    isRailPinned,
+    motionLevel,
+    prefs,
+    setPrefs,
+    toggleList,
+    togglePin,
+} from "./theme.js";
+import { LIST_OVER, TOUCH_WIDE, WIDE } from "./wide.js";
 import {
     APPLE,
     dragWidth,
@@ -3742,7 +3751,7 @@ function AllSessions({ compact = false, explorer = null, canFind = false, inert 
     </button>`;
 
     return html`<div
-        class=${`sessions ${explorer ? "family-explorer" : ""} ${compact ? "compact" : ""} ${tapping ? "tap-selecting" : ""}`}
+        class=${`sessions ${explorer ? "family-explorer" : ""} ${compact ? "compact" : ""} ${explorer || grouped ? "" : "one-row"} ${tapping ? "tap-selecting" : ""}`}
         data-part="session-list"
         inert=${inert}
     >
@@ -4451,7 +4460,12 @@ function Rail({ folded = false, mobile = false }) {
     );
     const root = useRef(null);
     const assistantHold = useTouchHoldToTalk({ onBeforeStart: closeSheet });
-    const showAssistant = mobile && assistantEnabled();
+    const showAssistant = (mobile || TOUCH_WIDE.matches) && assistantEnabled();
+    // The rail of a phone unfolded has the bottom bar's places, and gives the rest of its height to the widgets.
+    const slim = !mobile && innerWidth < 960;
+    const home = store.state.conversationId === null;
+    // Where the list opens over the conversation, the home screen is the list.
+    const listShown = LIST_OVER.matches ? store.state.drawer || home : !folded;
 
     if (
         !sheet ||
@@ -4492,9 +4506,12 @@ function Rail({ folded = false, mobile = false }) {
                 toSessions();
             } else if (sheet || board || page) {
                 store.set({ board: false, boardAgents: null, page: null });
-                setPrefs({ sidebar: "open" });
-            } else {
-                setPrefs({ sidebar: folded ? "open" : "rail" });
+
+                if (!listShown) {
+                    toggleList();
+                }
+            } else if (!LIST_OVER.matches || !home) {
+                toggleList();
             }
         } else {
             toggleNavigation({ type: id });
@@ -4507,14 +4524,14 @@ function Rail({ folded = false, mobile = false }) {
             id === "sessions"
                 ? mobile
                     ? undefined
-                    : !folded
+                    : listShown
                 : Boolean(sheet && root.current === id);
 
         return html`<button
             class=${`rail-button rail-place rail-${id} ${current ? "on" : ""}`}
             data-nav=${id}
             data-part="rail-button"
-            data-state=${railState(id === "sessions" ? (mobile ? current : !folded) : current, id !== "sessions" && Boolean(count || news))}
+            data-state=${railState(id === "sessions" ? (mobile ? current : listShown) : current, id !== "sessions" && Boolean(count || news))}
             aria-current=${current ? "page" : undefined}
             aria-expanded=${expanded}
             aria-label=${description ?? label}
@@ -4547,6 +4564,7 @@ function Rail({ folded = false, mobile = false }) {
         />
         ${
             !mobile &&
+            !slim &&
             html`<button
                 class="rail-brand"
                 data-part="brand-mark"
@@ -4566,6 +4584,7 @@ function Rail({ folded = false, mobile = false }) {
         })}
         ${
             folded &&
+            !slim &&
             canStart &&
             html`<button
                 class="rail-button rail-new"
@@ -4577,7 +4596,7 @@ function Rail({ folded = false, mobile = false }) {
                 <${Icon} name="plus" size=${19} />
             </button>`
         }
-        ${folded && html`<${RailTiles} />`}
+        ${folded && !slim && html`<${RailTiles} />`}
         ${place("activity", "Activity", html`<${Icon} name="pulse" size=${19} />`, {
             count: work.working + work.waiting,
             alert: failing(agents) > 0 || agents.waiting > 0,
@@ -4641,6 +4660,7 @@ const RAIL_KEYS = [
     "chatReads",
     "appearance",
     "board",
+    "drawer",
     "pip",
     "pipOpen",
     "pipSeen",
@@ -4717,8 +4737,15 @@ export function Drawer() {
     const close = () => store.set({ drawer: false });
     // A theme may slide it in from the right: it is dragged back that way.
     const side = useSide(ref);
+    const beside = TOUCH_WIDE.matches && !LIST_OVER.matches;
 
     useBack(store.state.drawer === true, close);
+    // Unfolded or turned, the screen has the list beside the conversation.
+    useEffect(() => {
+        if (beside && store.state.drawer) {
+            close();
+        }
+    }, [beside]);
     // Not under a row's actions, which a long press opens over it: the finger that opened them may still move.
     useDragToClose(ref, {
         dir: side,
@@ -4765,7 +4792,7 @@ export function Drawer() {
                 data-state=${leaving ? "closing" : undefined}
                 ref=${ref}
             >
-                <${PinnedRailShortcuts} compact=${true} onPick=${close} />
+                ${!WIDE.matches && html`<${PinnedRailShortcuts} compact=${true} onPick=${close} />`}
                 <${SessionList} compact=${true} />
             </aside>
         </div>

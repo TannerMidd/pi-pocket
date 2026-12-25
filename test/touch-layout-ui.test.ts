@@ -1,0 +1,276 @@
+import {
+    type App,
+    cleanUp,
+    newSession,
+    openApp,
+    owner,
+    root,
+    say,
+    scriptedModel,
+    until,
+} from "./helpers.ts";
+import assert from "node:assert/strict";
+import { readdirSync, readFileSync } from "node:fs";
+import { createServer, type Server } from "node:http";
+import { join } from "node:path";
+import { after, before, test } from "node:test";
+import type { ConversationId } from "@earendil-works/pi-durable";
+import { Chromium } from "../src/server/browser/cdp.ts";
+import { findBrowser } from "../src/server/browser/discovery.ts";
+import { createHandler } from "../src/server/http.ts";
+
+const WEB = join(import.meta.dirname, "..", "web");
+const browser = findBrowser();
+const real = { skip: browser === undefined ? "no Chromium-based browser on this machine" : false };
+
+/** A phone that unfolds: opened, opened and turned, and folded. */
+const UNFOLDED = [932, 704] as const;
+const TURNED = [704, 932] as const;
+const FOLDED = [370, 850] as const;
+const KEYBOARD = 320;
+
+let app: App;
+let server: Server;
+let chrome: Chromium;
+let send: (method: string, params?: Record<string, unknown>) => Promise<any>;
+let lead: ConversationId;
+
+async function run<T>(expression: string): Promise<T> {
+    const { result, exceptionDetails } = await send("Runtime.evaluate", {
+        expression: `(async () => { const { store, navigate } = await import("/store.js"); return ${expression}; })()`,
+        returnByValue: true,
+        awaitPromise: true,
+    });
+
+    assert.equal(exceptionDetails, undefined, JSON.stringify(exceptionDetails));
+
+    return result.value;
+}
+
+const see = (expression: string, what = expression) =>
+    until(() => run<boolean>(`Boolean(${expression})`).catch(() => false), what, 20_000);
+const shows = (selector: string) =>
+    `[...document.querySelectorAll(${JSON.stringify(selector)})].some((each) => each.checkVisibility())`;
+
+/** The window's size. The screen keeps its own while a keyboard takes room from the window. */
+async function size([width, height]: readonly [number, number], touch = true, keyboard = 0) {
+    await send("Emulation.setTouchEmulationEnabled", { enabled: touch, maxTouchPoints: 5 });
+    await send("Emulation.setDeviceMetricsOverride", {
+        width,
+        height: height - keyboard,
+        screenWidth: width,
+        screenHeight: height,
+        deviceScaleFactor: 1,
+        mobile: touch,
+    });
+}
+
+async function tap(selector: string) {
+    // As a person: the app ignores a quick second tap (back.js).
+    await new Promise((resolve) => setTimeout(resolve, 450));
+    await see(shows(selector), selector);
+    const point = await run(`(() => {
+        const { x, y, width, height } = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect();
+        return { x: x + width / 2, y: y + height / 2 };
+    })()`);
+
+    await send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [point] });
+    await send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+}
+
+before(async () => {
+    if (browser === undefined) {
+        return;
+    }
+
+    app = await openApp(scriptedModel());
+    lead = await newSession(app);
+    await app.commands.updateSession(lead, owner(app), { title: "Receipts" });
+
+    for (let index = 0; index < 8; index++) {
+        await say(app, lead, `Line ${index}. ${"Some words about receipts. ".repeat(20)}`);
+    }
+
+    await app.linkedSessions.start(lead, { title: "Search", message: "Go" }, crypto.randomUUID());
+    const { thing } = (await app.things.create(owner(app), {
+        name: "Focus timer",
+        html: "<p>Timer</p>",
+    })) as unknown as { thing: { id: string } };
+
+    server = createServer(
+        createHandler({ app, listen: { host: "127.0.0.1", port: 0 }, restart: () => {} }),
+    );
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+
+    const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+
+    chrome = await Chromium.launch(browser, join(root, "touch-layout"), []);
+    const cdp = chrome.connection;
+    const { targetId } = await cdp.send("Target.createTarget", { url: "about:blank" });
+    const { sessionId } = await cdp.send("Target.attachToTarget", { targetId, flatten: true });
+
+    send = (method, params = {}) => cdp.send(method, params, sessionId);
+    await size(UNFOLDED);
+    await send("Page.navigate", {
+        url: `${base}/login?token=${encodeURIComponent(app.config.ownerToken)}`,
+    });
+    await until(
+        async () =>
+            (
+                await send("Runtime.evaluate", {
+                    expression: "location.origin + document.readyState",
+                })
+            ).result?.value === `${base}complete`,
+        "the page",
+        20_000,
+    );
+    await see("store.state.me && document.querySelector('.rail')", "the app");
+    await run(
+        `(await import("/widget-target.js")).openWidget(${JSON.stringify(thing.id)}, null, { place: "float", folded: true })`,
+    );
+});
+
+after(async () => {
+    chrome?.kill();
+    server?.closeAllConnections();
+    server?.close();
+    await app?.close();
+    cleanUp();
+});
+
+test("the stylesheets ask for a large touch screen in wide.js's words", () => {
+    const flat = (text: string) => text.replace(/\s+/g, " ");
+    const query = /TOUCH_WIDE_QUERY =\s*"([^"]+)"/.exec(
+        readFileSync(join(WEB, "wide.js"), "utf8"),
+    )![1]!;
+    const files = [
+        ...readdirSync(WEB).filter((name) => name.endsWith(".css")),
+        "themes/pocket/theme.css",
+    ];
+
+    for (const name of files) {
+        const css = flat(readFileSync(join(WEB, name), "utf8"));
+
+        assert.equal(
+            css.split("min-device-width").length,
+            css.split(query).length,
+            `${name} has another query`,
+        );
+    }
+});
+
+test("each size has its layout, and the session, its place, and its draft stay", real, async () => {
+    const draft = "Do not lose this";
+    // The number that the topmost words of the reader's paragraph belong to.
+    const top = `(() => {
+        const box = document.querySelector(".pane > .scroller").getBoundingClientRect();
+        const { offsetNode } = document.caretPositionFromPoint(box.left + box.width / 2, box.top + 12);
+        return /Line (\\d)/.exec(offsetNode.textContent)?.[1];
+    })()`;
+
+    await run(`navigate(${Number(lead)})`);
+    await see(shows(".topbar .family-context"), "the linked sessions in the top bar");
+    await tap(".composer textarea");
+    await send("Input.insertText", { text: draft });
+    await run(`(() => {
+        const row = [...document.querySelectorAll(".transcript p")].find((each) => /Line 4/.test(each.textContent));
+        const pane = document.querySelector(".pane > .scroller");
+        pane.dispatchEvent(new WheelEvent("wheel", { deltaY: -1 }));
+        // The app notes the place as the scroll ends.
+        const ended = new Promise((resolve) => pane.addEventListener("scrollend", resolve, { once: true }));
+        pane.scrollTop += row.getBoundingClientRect().top - pane.getBoundingClientRect().top + 30;
+        return ended.then(() => true);
+    })()`);
+    await see(`${top} === "4"`, "the reader's place");
+
+    for (const [at, list, bottom, pills] of [
+        [UNFOLDED, true, false, false],
+        [FOLDED, false, true, true],
+        [TURNED, false, false, false],
+        [UNFOLDED, true, false, false],
+    ] as const) {
+        await size(at);
+        await see(`${shows(".sidebar .session-row")} === ${list}`, `the list at ${at}`);
+        await see(`${shows(".mobile-rail")} === ${bottom}`, `the bottom bar at ${at}`);
+        await see(`${shows(".widget-pill")} === ${pills}`, `the pills at ${at}`);
+        await see(
+            `${shows('.desktop-rail [data-pin^="widget:"]')} === ${!pills}`,
+            `the widget in the rail at ${at}`,
+        );
+        assert.equal(await run("store.state.conversationId"), Number(lead));
+        assert.equal(await run(`document.querySelector(".composer textarea").value`), draft);
+        await see(`${top} === "4"`, `the place in the text at ${at}`);
+        assert.equal(await run("document.documentElement.scrollWidth"), at[0]);
+    }
+});
+
+test("Sessions hides the list, and shows it over the conversation when turned", real, async () => {
+    await size(UNFOLDED);
+    await tap(".rail-sessions");
+    await see(`!${shows(".sidebar .session-row")}`, "the list hidden");
+    await tap(".rail-sessions");
+    await see(shows(".sidebar .session-row"), "the list again");
+    await size(TURNED);
+    await tap(".rail-sessions");
+    await see(shows(".drawer .session-row"), "the list over the conversation");
+    await tap(".rail-sessions");
+    await see(`!document.querySelector(".drawer")`, "the list gone");
+    await tap(".rail-sessions");
+    await see(shows(".drawer .session-row"), "the list over the conversation again");
+    await size(UNFOLDED);
+    await see(`!document.querySelector(".drawer")`, "one list only");
+});
+
+test(
+    "the list without its title still says that the connection is lost, and changes workspace",
+    real,
+    async () => {
+        const summary = ".sidebar .sessions-summary";
+
+        await size(UNFOLDED);
+        await see(shows(".sidebar .new-button"), "New");
+        assert.equal(await run(shows(".sidebar .sessions-name")), false);
+        await run(`store.set({ connection: "closed" })`);
+        await see(shows(`${summary} .offline`), "Offline in the list");
+        await run(`store.set({ connection: "open" })`);
+        await run(`(await import("/theme.js")).setPrefs({ sessionsBy: "workspace" })`);
+        await see(shows(".sidebar .workspace-title"), "the way to another workspace");
+        await run(`(await import("/theme.js")).setPrefs({ sessionsBy: "folder" })`);
+    },
+);
+
+test("the empty message box is one row, and no tap misses as it changes", real, async () => {
+    const height = `document.querySelector(".composer").offsetHeight`;
+
+    await size(UNFOLDED);
+    await run(`navigate(${Number(await newSession(app))})`);
+    await see(`${height} < 60`, "one row");
+    await tap(".model-chip");
+    await see(`store.state.sheet?.type === "model"`, "the model sheet");
+    await run(`(await import("/store.js")).closeSheet()`);
+    await tap(".composer textarea");
+    await see(`${height} > 80`, "two rows");
+    await size(UNFOLDED, true, KEYBOARD);
+    await see(
+        `document.querySelector(".composer").getBoundingClientRect().bottom < innerHeight && ${shows(".sidebar .session-row")}`,
+        "the same layout over the keyboard",
+    );
+    await tap(".model-chip");
+    await see(`store.state.sheet?.type === "model"`, "the model sheet from the open box");
+    await run(`(await import("/store.js")).closeSheet()`);
+});
+
+test("a phone on its side and a computer's narrow window keep their layout", real, async () => {
+    await run(`navigate(${Number(lead)})`);
+
+    for (const [at, touch] of [
+        [[850, 385], true],
+        [UNFOLDED, false],
+    ] as const) {
+        await size(at, touch);
+        await see(shows(".mobile-rail"), "the bottom bar");
+        await see(shows(".topbar-back"), "the way back");
+        assert.equal(await run(shows(".sidebar .session-row")), false);
+        assert.equal(await run(`${shows(".topbar .family-context")}`), touch);
+    }
+});

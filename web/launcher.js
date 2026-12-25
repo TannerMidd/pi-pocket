@@ -61,6 +61,7 @@ import {
     chooseLook,
     folderPaletteIds,
     isPinned,
+    listFolded,
     lookIds,
     paletteOf,
     prefs,
@@ -70,9 +71,11 @@ import {
     themeVars,
     thinkingName,
     togglePin,
+    toggleList,
     toggleThinking,
     varsStyle,
 } from "./theme.js";
+import { WIDE } from "./wide.js";
 import { trustAvailable } from "./trust.js";
 import { moduleDictationAvailable } from "./voice.js";
 import { isFavorite, loadWidgets, openThisWidget, widgetList } from "./widget-open.js";
@@ -169,7 +172,6 @@ function actionItems() {
     const released = Boolean(releasedWorktree);
     // As the folder picker names them: folders of one name get their parent's too.
     const favoriteNames = recentLabels(folderFavorites, server?.home);
-    const wide = matchMedia("(min-width: 960px)").matches;
     const list = [
         canStart && {
             label: "New session",
@@ -203,11 +205,11 @@ function actionItems() {
             icon: "home",
             run: () => navigate(null),
         },
-        wide && {
-            label: prefs().sidebar === "rail" ? "Unfold the sidebar" : "Fold the sidebar",
+        WIDE.matches && {
+            label: listFolded() ? "Unfold the sidebar" : "Fold the sidebar",
             icon: "sidebar",
             keys: "Mod B",
-            run: () => setPrefs({ sidebar: prefs().sidebar === "rail" ? "open" : "rail" }),
+            run: toggleList,
         },
         {
             label: "Appearance",
@@ -216,7 +218,7 @@ function actionItems() {
             icon: "palette",
             run: () => openSheet({ type: "appearance" }),
         },
-        wide && {
+        WIDE.matches && {
             label: prefs().tiling ? "Turn tiling off" : "Turn tiling on",
             detail: "gaps and window borders",
             icon: "swatch",

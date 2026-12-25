@@ -271,7 +271,7 @@ On `<html>`:
 | `data-motion`  | `full`, `reduced`, or `fluid` (since 0.20.0): Appearance's Motion. Auto gives `full` or `reduced`; `fluid` is chosen only. With `fluid`, `--ease-out` is `--ease-glide`, and a theme that wants motion for both writes `:root:not([data-motion="reduced"])`                                                                      |
 | `data-focus`   | The window in focus: `pane` (the conversation's, at first), `sidebar`, `peeks`, `people-panel`, `browser-panel`, `files-panel`, or `extension-panel` (since 0.19.0): the window's part name. The app draws the focus only on wide screens with tiling on: `:root[data-tiling="on"][data-focus="sidebar"] [data-part~="sidebar"]` |
 
-Widths: below 700 px is the phone layout (sheets from the bottom, one screen at a time); the sidebar shows from 960 px; from 1100 px the Files tile and the Browser panel sit beside the conversation.
+Widths: below 700 px is the phone layout (sheets from the bottom, one screen at a time); the sidebar shows from 960 px, and from 600 px on a large touch screen (`web/wide.js` has the query); from 1100 px the Files tile and the Browser panel sit beside the conversation.
 
 ## Pseudo-elements the app uses
 

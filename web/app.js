@@ -104,7 +104,17 @@ import {
     workspaceOrder,
     worktreeReleasedOf,
 } from "./store.js";
-import { motionLevel, prefs, setPrefs, startTheme, thinkingName, toggleThinking } from "./theme.js";
+import {
+    listFolded,
+    motionLevel,
+    prefs,
+    setPrefs,
+    startTheme,
+    thinkingName,
+    toggleList,
+    toggleThinking,
+} from "./theme.js";
+import { LIST_OVER, TOUCH, TOUCH_WIDE, WIDE } from "./wide.js";
 import { Transcript } from "./transcript.js";
 import { useOpeningAsk } from "./transcript-approvals.js";
 import {
@@ -118,7 +128,6 @@ import {
     shortPath,
     useEdge,
     usePresence,
-    WIDE,
 } from "./ui.js";
 import { useBarFit } from "./top-bar-fit.js";
 import { toggleDictation } from "./voice.js";
@@ -418,6 +427,7 @@ function Topbar({ jumpSlot }) {
                 }
             </span>
         </div>
+        ${TOUCH.matches && html`<${LinkedSessions} />`}
         ${jump}
         ${slotItems("topbar").map(({ node }) => node)}
     </header>`;
@@ -879,8 +889,8 @@ function App() {
     }
 
     const inConversation = state.conversationId !== null;
-    const rail = prefs().sidebar === "rail";
-    // The sidebar and the splash show only on wide screens (style.css): narrower, they are not drawn at all. A phone
+    const rail = listFolded();
+    // The sidebar and the splash show only on wide screens (wide.js): narrower, they are not drawn at all. A phone
     // drew the sidebar's session list beside its own, hidden, on each change and each Back.
     const sidebar = WIDE.matches;
     const mobileRail = !sidebar;
@@ -944,7 +954,7 @@ function App() {
                     <${Topbar} jumpSlot=${jumpSlot} />
                     <${Notices} />
                     <${OldWorktreesBar} />
-                    <${LinkedSessions} />
+                    ${!TOUCH.matches && html`<${LinkedSessions} />`}
                     ${
                         peeking &&
                         tiles.length > 0 &&
@@ -970,10 +980,10 @@ function App() {
                     }`
                             : STRAY.test(location.pathname)
                               ? html`<${NotFound} />`
-                              : sidebar
+                              : sidebar && !LIST_OVER.matches
                                 ? html`<${Splash} />`
                                 : html`<div class="home-list" data-part="home-list">
-                                    <${PinnedRailShortcuts} compact=${true} />
+                                    ${!sidebar && html`<${PinnedRailShortcuts} compact=${true} />`}
                                     <${SessionList} />
                                 </div>`
             }
@@ -1114,7 +1124,6 @@ let otherOptionDigits = false;
 const typingIn = (target) =>
     target instanceof HTMLElement &&
     (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName));
-const wide = () => WIDE.matches;
 
 /** Go to the session `by` places away in workspace order, wrapping around. */
 function step(by) {
@@ -1226,12 +1235,7 @@ addEventListener("keydown", (event) => {
 
     if (mod && !event.altKey && !event.shiftKey && key === "b") {
         event.preventDefault();
-
-        if (wide()) {
-            setPrefs({ sidebar: prefs().sidebar === "rail" ? "open" : "rail" });
-        } else {
-            store.set({ drawer: !store.state.drawer });
-        }
+        toggleList();
 
         return;
     }
@@ -1465,7 +1469,7 @@ addEventListener("blur", () => {
 startTheme();
 // Where the session list is not beside the conversation, a conversation opened straight away gets it under it, so back
 // goes to the list rather than out of the app.
-startHistory({ home: !wide() });
+startHistory({ home: !WIDE.matches || TOUCH_WIDE.matches });
 startEdgeBack();
 // One hand on a phone: on the conversation, swipe right to go back and left for the Files tile; swipe up from the
 // message box for the places.

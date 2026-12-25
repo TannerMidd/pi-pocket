@@ -7,6 +7,7 @@ import { THEMES } from "./themes.js";
 import { onSafeModeEnd, safeMode } from "./safe-mode.js";
 import { api, store } from "./store.js";
 import { knownFromPage } from "./view-cache.js";
+import { LIST_OVER, WIDE } from "./wide.js";
 
 const KEY = "pocket.appearance";
 const CACHE = "pocket.themeCache";
@@ -441,6 +442,18 @@ export function movePin(id, last) {
 
     localStorage.setItem(PINNED, JSON.stringify(pinned));
     store.set({ pinned });
+}
+
+/** Whether the rail stands alone: the person folded the list, or there is no room for it beside the conversation. */
+export const listFolded = () => LIST_OVER.matches || prefs().sidebar === "rail";
+
+/** Show or hide the session list: beside the conversation, or over it where there is no room (the drawer). */
+export function toggleList() {
+    if (WIDE.matches && !LIST_OVER.matches) {
+        setPrefs({ sidebar: prefs().sidebar === "rail" ? "open" : "rail" });
+    } else {
+        store.set({ drawer: !store.state.drawer });
+    }
 }
 
 // ─── Pinned rail shortcuts (this browser) ────────────────────────────────────────
@@ -958,7 +971,7 @@ export function apply() {
         colors: palette?.id ?? cached.attrs?.colors ?? p.theme,
         tiling: p.tiling ? "on" : "off",
         motion: motionLevel(),
-        rail: p.sidebar === "rail" ? "on" : "off",
+        rail: p.sidebar === "rail" || LIST_OVER.matches ? "on" : "off",
         density: p.density,
         width: WIDTHS[p.width] ? p.width : "comfortable",
     };
@@ -1151,6 +1164,7 @@ export function startTheme() {
     started = true;
     reduceQuery.addEventListener?.("change", apply);
     lightQuery.addEventListener?.("change", apply);
+    LIST_OVER.addEventListener("change", apply);
     onSafeModeEnd(apply);
     // The server's list of theme folders came or changed (a theme's new version, or one that went), or the owner's
     // default did; or the server said who this is, and so how their windows start.

@@ -14,6 +14,7 @@
 // entry. Going back (the person's own) closes the layers above the entry it lands on.
 
 import { useEffect, useLayoutEffect, useRef } from "preact/hooks";
+import { LIST_OVER, TOUCH_WIDE } from "./wide.js";
 
 /** The open layers, oldest first: `{ close, gone, shown }`. */
 const layers = [];
@@ -473,7 +474,10 @@ function heading(way) {
     landed();
     routeWindow = document.querySelector(".pane");
 
-    if (routeWindow === null) {
+    // Beside the list that was tapped, the conversation only changes.
+    if (routeWindow === null || (TOUCH_WIDE.matches && !LIST_OVER.matches)) {
+        routeWindow = null;
+
         return;
     }
 

@@ -244,7 +244,8 @@
 
 /* ───────────────────────────── The rail and the session list ───────────────────────────── */
 
-@media (min-width: 960px) {
+@media (min-width: 960px),
+    (min-width: 600px) and (min-device-width: 600px) and (min-device-height: 600px) and (pointer: coarse) {
     :root[data-tiling="on"] .layout {
         --gap-out: 8px;
         --window-border: color-mix(in srgb, var(--body) 6%, transparent);
@@ -2260,4 +2261,167 @@ a.list-item {
 :root[data-mode="light"] :is(.avatar, .prompt-avatar) {
     background: color-mix(in srgb, var(--who, var(--accent)) 4%, transparent);
     color: color-mix(in oklab, var(--who, var(--accent)) 10%, var(--text));
+}
+
+/* ───────────────────────────── Touch screens (touch-layout.css) ───────────────────────────── */
+
+@media (pointer: coarse) {
+    /* The rail and the list step back from the conversation, so they need no line beside it. */
+    :root[data-colors="pocket-neutral"] {
+        --step-list: 14%;
+        --rail: color-mix(in oklab, var(--bg), black 30%);
+    }
+
+    /* A thumb's height for the small ones, past their edges. */
+    .composer-row
+        :is(.places-button, .attach-button, .more-button, .composer-mic, .model-chip, .plan-chip) {
+        position: relative;
+    }
+
+    .composer-row
+        :is(
+            .places-button,
+            .attach-button,
+            .more-button,
+            .composer-mic,
+            .model-chip,
+            .plan-chip
+        )::before {
+        content: "";
+        position: absolute;
+        inset: calc((100% - 44px) / 2) min(0px, (100% - 44px) / 2);
+    }
+
+    .widget-pills {
+        padding-block: 6px 4px;
+        margin-bottom: -4px;
+    }
+
+    .widget-pill {
+        position: relative;
+
+        &::after {
+            content: "";
+            position: absolute;
+            inset: -6px 0 -4px;
+        }
+    }
+}
+
+/* With an open keyboard, the short screen's own sizes hold (style.css). */
+@media (pointer: coarse) and (min-height: 501px) {
+    .composer-wrap > .status-line {
+        padding-block: 12px 15px;
+    }
+
+    .composer-wrap > .status-line :is(.context, .usage-now) {
+        position: relative;
+
+        &::before {
+            content: "";
+            position: absolute;
+            inset: calc((100% - 44px) / 2) -7px;
+        }
+    }
+}
+
+@media (min-width: 600px) and (min-device-width: 600px) and (min-device-height: 600px) and (pointer: coarse) {
+    .layout > .sidebar {
+        border-right: 0;
+    }
+
+    :is(.sidebar, .drawer) .sessions.one-row {
+        padding-top: var(--row-top);
+
+        & > .search {
+            margin-top: 0;
+        }
+    }
+
+    :is(.sidebar, .drawer) .sessions > .sessions-head {
+        height: 40px;
+    }
+
+    :is(.sidebar, .drawer) .sessions > .search {
+        height: 40px;
+        min-height: 0;
+        margin-top: 6px;
+    }
+
+    :is(.sidebar, .drawer) .sessions .new-button {
+        height: 40px;
+    }
+
+    :is(.sidebar, .drawer) .sessions .new-button::before,
+    :is(.sidebar, .drawer) .sessions .search-launcher::after {
+        content: "";
+        position: absolute;
+        inset: -3px 0;
+    }
+
+    :is(.sidebar, .drawer) .sessions .search input {
+        text-overflow: ellipsis;
+    }
+
+    :is(.sidebar, .drawer) .sessions .search-launcher {
+        width: 44px;
+    }
+
+    :is(.sidebar, .drawer) .sessions .session-tabs {
+        grid-template-columns: 1.2fr 1fr 1fr 44px;
+        margin-top: 6px;
+        padding: 0;
+        background: none;
+    }
+
+    :is(.sidebar, .drawer) .session-tabs button {
+        height: 40px;
+        min-height: 0;
+    }
+
+    :is(.sidebar, .drawer) .sessions .session-tabs button::after {
+        inset: -2px 0;
+    }
+
+    :is(.sidebar, .drawer) .session-row::before {
+        display: none;
+    }
+
+    :is(.sidebar, .drawer) .session-items > .index-shortcuts {
+        margin-top: auto;
+    }
+
+    :is(.sidebar, .drawer) .index-shortcuts .family-index-link:not([data-family-open="attention"]) {
+        color: var(--muted);
+    }
+
+    .composer-edit > .composer.resting {
+        & > textarea {
+            padding-block: 12px;
+        }
+
+        & > .composer-row {
+            padding: 4px;
+            background: none;
+            box-shadow: none;
+        }
+    }
+}
+
+/* Folded, or any phone: the bar at the bottom runs edge to edge, as the rail does at the side. */
+@media (max-width: 599px) and (pointer: coarse),
+    (max-width: 959px) and (min-height: 501px) and (pointer: coarse) {
+    .places-rail.mobile-rail {
+        width: 100%;
+        margin: 0;
+        padding: 2px calc(6px + var(--inset-r)) max(2px, env(safe-area-inset-bottom))
+            calc(6px + var(--inset-l));
+        border-radius: 0;
+        box-shadow: none;
+        background: var(--rail);
+    }
+
+    .mobile-rail .rail-edge {
+        display: none;
+    }
 }
