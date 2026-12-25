@@ -4284,7 +4284,8 @@ export class PocketApp {
                     ...(chat === undefined ? {} : { chatAt: chat.at, chatBy: chat.userId }),
                     ...(counts === undefined ? {} : { subagents: counts }),
                     ...(background === undefined ? {} : { background }),
-                    ...(this.workerPrograms.stuck.has(Number(id) as unknown as ConversationId)
+                    ...(this.workerPrograms.stuck.has(Number(id) as unknown as ConversationId) ||
+                    subagents.get(id)?.some((each) => each.busy)
                         ? { stillRuns: true }
                         : {}),
                     ...(backgroundQueued > 0 ? { backgroundQueued } : {}),

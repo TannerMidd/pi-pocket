@@ -259,6 +259,7 @@ test("a worker is not finished while a subagent of it works", async (t) => {
     );
     await new Promise((resolve) => setTimeout(resolve, 500));
     assert.equal(await brought(), before);
+    assert.equal(app.sessions().find((each) => each.id === Number(id))?.stillRuns, true);
     release();
     await until(async () => (await brought()) > before, "the report after the subagent");
 });
