@@ -8,7 +8,8 @@
 import { createHash } from "node:crypto";
 import { constants, copyFileSync, type Dirent, rmSync } from "node:fs";
 import { access, copyFile, readdir, readFile, utimes } from "node:fs/promises";
-import { basename, join, resolve } from "node:path";
+import { basename, dirname, join, resolve, sep } from "node:path";
+import { describe } from "./errors.ts";
 import { folders } from "./folders.ts";
 import { git, type GitOptions } from "./git.ts";
 
@@ -273,38 +274,23 @@ export async function unsafeRepository(folder: string): Promise<string | undefin
     return undefined;
 }
 
-/** Throws why the worktree at `folder` cannot be saved, as far as a look tells. Writes nothing. */
-export async function requireSavable(folder: string, signal?: AbortSignal): Promise<Survey> {
-    const found = await survey(folder, signal);
+/**
+ * Throws why the worktree at `folder` cannot be saved, as far as a look tells: a folder in it, ignored or not, that cannot
+ * be read. Follows no link and writes nothing. A repository inside it holds nothing back. Gives the folders in it with a
+ * `.git` file, the deepest last.
+ */
+export async function requireSavable(folder: string, signal?: AbortSignal): Promise<string[]> {
+    const pointers: string[] = [];
 
-    for (const [path, repositories] of found.packages) {
-        if (repositories.length === 0) {
-            continue;
+    await walk(folder, "", signal, (path, entries) => {
+        if (path !== "" && entries.some((entry) => entry.isFile() && entry.name === ".git")) {
+            pointers.push(path);
         }
 
-        const ignored = await git(folder, ["check-ignore", `./${path}`], {
-            safeReadOnly: true,
-            // It refuses the setting that `git` gives.
-            env: { GIT_LITERAL_PATHSPECS: "0" },
-            allowExit: [1],
-            signal,
-        }).catch(() => "");
+        return (name) => name !== ".git";
+    });
 
-        // Git would take no work of a repository in it.
-        if (ignored === "") {
-            found.repositories.push(...repositories);
-        }
-    }
-
-    for (const path of found.repositories) {
-        if (!(await nestedIsSafe(join(folder, path), found.bare.has(path), signal))) {
-            throw new Error(
-                `the Git repository inside it at ${path} has work that is on no remote, or its remote does not answer, and this repository cannot save it`,
-            );
-        }
-    }
-
-    return found;
+    return pointers;
 }
 
 /** The files that a save takes, with their size and times: something wrote to them when this changes. */
@@ -504,7 +490,7 @@ export async function saveWorktree(
     };
 
     try {
-        const { repositories } = await requireSavable(folder, signal);
+        await requireSavable(folder, signal);
         const files = await filesOf(folder, signal);
         const saved: SavedWork = { refs: [], files };
 
@@ -563,17 +549,26 @@ export async function saveWorktree(
         await updateIndex("--no-assume-unchanged", flagged);
         await updateIndex("--no-skip-worktree", flagged);
 
-        const submodules = lines(await run(["ls-files", "-s", "-z"]))
+        const links = lines(await run(["ls-files", "-s", "-z"]))
             .filter((line) => line.startsWith("160000 "))
-            .map((line) => line.slice(line.indexOf("\t") + 1))
-            .filter((path) => repositories.includes(path));
+            .map((line) => line.slice(line.indexOf("\t") + 1));
+        const cloned = await folders.read(
+            folder,
+            "present",
+            links.map((path) => join(folder, path, ".git")),
+        );
+        const submodules = links.filter((_, at) => cloned[at]);
 
         for (const path of submodules) {
-            const at = await git(join(folder, path), ["--work-tree=.", "rev-parse", "HEAD"], {
-                safeReadOnly: true,
-            });
+            const at = await git(
+                join(folder, path),
+                ["--work-tree=.", "rev-parse", "-q", "--verify", "HEAD"],
+                { safeReadOnly: true, allowExit: [1, 128] },
+            );
 
-            await run(["update-index", "--cacheinfo", `160000,${at.trim()},${path}`]);
+            if (at !== "") {
+                await run(["update-index", "--cacheinfo", `160000,${at.trim()},${path}`]);
+            }
         }
 
         await updateIndex("--force-remove", [
@@ -584,7 +579,7 @@ export async function saveWorktree(
         const env = untracked.filter(isPrivate);
         const left = [...submodules, ...env];
 
-        // Git can add no repository that has no commit. One with files stopped the save already.
+        // Git can add no repository that has no commit.
         for (const path of untracked.filter((each) => each.endsWith("/"))) {
             const inner = await git(join(folder, path), ["rev-parse", "-q", "--verify", "HEAD"], {
                 safeReadOnly: true,
@@ -654,5 +649,85 @@ export async function saveWorktree(
         }
 
         rmSync(written, { recursive: true, force: true });
+    }
+}
+
+/** A Git worktree inside another one: the path that its repository knows it by, and the git folder of that repository. */
+export type InnerWorktree = { path: string; gitDir: string };
+
+/**
+ * Save each other Git worktree inside the one at `folder`, made as `name` beside it, as that one is saved, and put what
+ * was saved on its branch. `again`: a removal began, so files may be gone.
+ */
+export async function saveInnerWorktrees(
+    folder: string,
+    options: { name: string; at: number; again: boolean; signal?: AbortSignal },
+): Promise<InnerWorktree[]> {
+    const { name, at, again, signal } = options;
+    const [top] = await folders.read(folder, "reals", [folder]);
+    const found: InnerWorktree[] = [];
+
+    // The deepest first: the one around it then has its last commit.
+    for (const inside of (await requireSavable(folder, signal)).reverse()) {
+        const path = join(folder, inside);
+        const look = { safeReadOnly: true, signal };
+        const [wtAdmin = "", gitDir = ""] = (
+            await git(
+                path,
+                ["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"],
+                { ...look, allowExit: [128] },
+            )
+        ).split("\n");
+
+        // A submodule, a repository that is gone, or one that goes too.
+        if (wtAdmin === gitDir || gitDir.startsWith(top! + sep)) {
+            continue;
+        }
+
+        const known = dirname(
+            resolve(wtAdmin, (await readFile(join(wtAdmin, "gitdir"), "utf8")).trim()),
+        );
+
+        // A copy of a worktree's folder names the git folder of that one, and is none itself.
+        if (known !== join(dirname(top!), name, inside)) {
+            continue;
+        }
+
+        const on = (
+            await git(path, ["symbolic-ref", "-q", "HEAD"], { ...look, allowExit: [1] })
+        ).trim();
+        const { refs } = await saveWorktree(path, {
+            branch: on === "" ? basename(wtAdmin) : on.replace(/^refs\/heads\//, ""),
+            wtAdmin,
+            at,
+            earlier: again && on !== "" ? [on] : [],
+            signal,
+        });
+        const saved = refs.at(-1);
+
+        if (on !== "" && saved !== undefined) {
+            const head = (await git(path, ["rev-parse", "HEAD"], look)).trim();
+
+            if ((await git(path, ["merge-base", head, saved], look)).trim() === head) {
+                await git(path, ["update-ref", on, saved, head], { signal });
+                await git(path, ["read-tree", saved], { signal });
+            }
+        }
+
+        found.push({ path: known, gitDir });
+    }
+
+    return found;
+}
+
+/** Let git forget the worktrees whose folders are gone: else their branches count as checked out there. */
+export async function forgetInnerWorktrees(
+    inner: readonly InnerWorktree[],
+    log: (line: string) => void,
+): Promise<void> {
+    for (const { path, gitDir } of inner) {
+        await git(gitDir, ["worktree", "remove", "-f", "-f", path]).catch((error: unknown) =>
+            log(`${path}: ${describe(error)}`),
+        );
     }
 }

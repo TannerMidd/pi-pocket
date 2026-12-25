@@ -3,12 +3,12 @@
  * copies, clones, and build output. It goes after an accept or an archive, with the worktree if there is one.
  */
 import { lstat, mkdir, realpath, rm, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import type { ConversationId } from "@earendil-works/pi-durable";
 import type { PocketApp } from "./app.ts";
 import type { CommandRun } from "./hidden.ts";
 import { workspaceScheme } from "./paths.ts";
-import { unsafeRepository } from "./worktree-save.ts";
+import { forgetInnerWorktrees, saveInnerWorktrees, unsafeRepository } from "./worktree-save.ts";
 
 /** A longer `TMPDIR` leaves too little of the 103 characters that macOS gives the path of a socket. */
 const MAX_TMP_PATH = 60;
@@ -66,11 +66,12 @@ export class WorkerSpace {
     }
 
     /**
-     * Delete a worker's scratch folder, or throw why it stays: a repository in it has work that is on no remote. `check`
-     * throws when the worker works again. `force`: a person deletes that work too.
+     * Delete a worker's scratch folder, with all that is in it. The work of another Git worktree in it is saved on its
+     * branch first. `check` throws when the worker works again. `careful`: throws while a repository in it has work that
+     * is on no remote, for a person who did not force the removal.
      */
-    remove(id: ConversationId, check: () => void = () => {}, force = false): Promise<void> {
-        const work = this.#remove(this.folder(id), check, force).finally(() =>
+    remove(id: ConversationId, check: () => void = () => {}, careful = false): Promise<void> {
+        const work = this.#remove(this.folder(id), check, careful).finally(() =>
             this.#removals.delete(id),
         );
 
@@ -80,7 +81,7 @@ export class WorkerSpace {
         return work;
     }
 
-    async #remove(folder: string, check: () => void, force: boolean): Promise<void> {
+    async #remove(folder: string, check: () => void, careful: boolean): Promise<void> {
         const isThere = (path: string) =>
             lstat(path).then(
                 () => true,
@@ -101,7 +102,7 @@ export class WorkerSpace {
             throw new Error(`Pi Pocket did not make its scratch folder ${folder}.`);
         }
 
-        const unsafe = force ? undefined : await unsafeRepository(folder);
+        const unsafe = careful ? await unsafeRepository(folder) : undefined;
 
         if (unsafe !== undefined) {
             throw new Error(
@@ -109,7 +110,14 @@ export class WorkerSpace {
             );
         }
 
+        const inner = await saveInnerWorktrees(folder, {
+            name: basename(folder),
+            at: this.#app.now(),
+            again: false,
+        });
+
         check();
         await rm(folder, { recursive: true, force: true, maxRetries: 3 });
+        await forgetInnerWorktrees(inner, (line) => this.#app.log(line));
     }
 }

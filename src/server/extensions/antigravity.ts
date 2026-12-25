@@ -2850,7 +2850,9 @@ export default function createAntigravity(host: PocketHost, web: ExtensionWeb) {
                 return reply(
                     stopped?.status === "stopped"
                         ? `Stopped Antigravity run ${item.id}.`
-                        : `Antigravity run ${item.id} had already ended: ${stopped === undefined ? outcome(item) : outcome(stopped)}.`,
+                        : stopped?.status === "running"
+                          ? `Antigravity run ${item.id} is not stopped yet: a program of it still runs. Pi Pocket goes on to stop it.`
+                          : `Antigravity run ${item.id} had already ended: ${stopped === undefined ? outcome(item) : outcome(stopped)}.`,
                 );
             }
 

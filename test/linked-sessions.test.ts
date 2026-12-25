@@ -1304,7 +1304,7 @@ test("why a run stops holds for that run alone: one that ends by itself keeps no
     }
 });
 
-test("a person's Stop and an Interrupt each tell the lead, with the jobs that still run; the cause outlives a restart", async () => {
+test("a person's Stop and an Interrupt each tell the lead, once no job runs; the cause outlives a restart", async () => {
     const dataDir = join(root, "stop-causes-data");
     const model = scriptedModel((request) =>
         lastText(request as never).text.includes("STREAM_A_WHILE")
@@ -1359,15 +1359,13 @@ test("a person's Stop and an Interrupt each tell the lead, with the jobs that st
         await first.commands.abort(session, person);
         const stopped = new RegExp(`was stopped by “${person.name}”\\.`);
 
+        await until(() => first.linkedSessions.hasPendingReport(session), "the report to wait");
+        assert.equal((await texts(first, origin, stopped)).length, 0);
+        await first.background.stop(session, job.id);
         await until(
             async () => (await texts(first, origin, stopped)).length === 1,
             "the stop report",
         );
-        assert.match(
-            (await texts(first, origin, stopped))[0]!,
-            new RegExp(`1 background job still runs there: ${job.id} \`exec tail -f /dev/null\``),
-        );
-        await first.background.stop(session, job.id);
     } finally {
         await first.close();
     }
@@ -2823,6 +2821,7 @@ test("watch decides at the run's end, with nothing in flight: a lead with its an
         sessions: () => [],
         now: () => 0,
         endedBy: () => undefined,
+        workerPrograms: { close: async () => {} },
     };
 
     new LinkedSessions(fake as never).watch();

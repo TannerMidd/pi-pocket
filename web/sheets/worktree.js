@@ -122,7 +122,7 @@ function OwnerWorktreeSettings({ grouped }) {
                     <div class="setting-text">
                         <span>Clean up finished workers' worktrees</span>
                         <span>
-                            After its lead accepts or archives a worker, only the chat stays. The worktree folder is deleted with its ignored files, .env files, and scratch folder, and its branch goes too if one of your local branches has all of its commits. Else the branch stays, with uncommitted work on it, until you delete it.
+                            After its lead accepts a worker, the rest is automatic: at the time below, the worker is archived and only the chat stays. The worktree folder is deleted with its ignored files, .env files, and scratch folder, and its branch goes too if one of your local branches has all of its commits. Else the branch stays, with uncommitted work on it, until you delete it.
                         </span>
                     </div>
                     <${Switch}
@@ -135,7 +135,7 @@ function OwnerWorktreeSettings({ grouped }) {
                 <div class="setting-row" data-setting="worktree-cleanup-delay">
                     <div class="setting-text">
                         <span>Delete them</span>
-                        <span>The time after the worker is accepted or archived. One in use goes when that ends. New work cancels it.</span>
+                        <span>The time after the worker is accepted, or archived by hand. One in use goes when that ends. New work cancels it.</span>
                     </div>
                     <div class="segmented" role="group" aria-label="Delete finished workers' worktrees">
                         ${cleanupDelayChoices(cleanupDelayHours).map(

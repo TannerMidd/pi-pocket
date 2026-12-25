@@ -298,7 +298,7 @@ function tooLong(message: string): void {
     }
 }
 
-type StoppedJob = { id: string; command: string };
+type StoppedJob = { id: string; command: string; running?: true };
 type CallOutcome =
     | { busy: boolean; stopping?: boolean; withdrawn?: number; jobs?: StoppedJob[] }
     | { archived: boolean; repeating: number; delayHours?: number }
@@ -564,7 +564,10 @@ export function callKey(source: ConversationId, key: string): string {
 export class LinkedSessions implements LinkedSessionsApi {
     readonly ownerApprovals: LinkedApprovals;
     readonly #app: PocketApp;
-    /** Run-end reports a lead could not take yet, by worker and report key: tried again (`watch`). */
+    /**
+     * Run-end reports that wait, by worker and report key: the lead could not take them yet, or something that was
+     * started in the worker still runs. Tried again (`watch`, `closeLeft`).
+     */
     readonly #owed = new Map<string, { id: ConversationId; lead: ConversationId; end: RunEnd }>();
     #retrying = false;
     #again = false;
@@ -861,7 +864,17 @@ export class LinkedSessions implements LinkedSessionsApi {
         const app = this.#app;
         const offEnded = app.events.on("run.ended", (run) => {
             const id = run.conversationId as unknown as ConversationId;
-            const lead = run.conversationId === run.session ? this.#reportsTo(id) : undefined;
+            const lead = this.#reportsTo(id);
+
+            // What the worker says can wait for the last subagent.
+            if (run.conversationId !== run.session) {
+                void this.closeLeft(run.session as unknown as ConversationId);
+
+                return;
+            }
+
+            // The end of a run closes what the worker left running, before its lead hears of the end.
+            const closed = app.workerPrograms.close(id);
 
             // The lead's own stop gets no report: its result said it all.
             if (lead === undefined || run.stop?.by === "lead") {
@@ -874,10 +887,10 @@ export class LinkedSessions implements LinkedSessionsApi {
 
             return this.#ended(id, lead, run.outcome, run.failure, run.stop, settled)
                 .then(async (found) => {
+                    await closed;
+
                     if (found !== undefined) {
-                        await this.#report(id, lead, found.end, found).catch((error: unknown) =>
-                            this.#refused(id, lead, run.outcome, error, found.end),
-                        );
+                        await this.#reportOnceDone(id, lead, found.end, found);
                     }
                 })
                 .catch((error: unknown) => this.#refused(id, lead, run.outcome, error));
@@ -1218,7 +1231,7 @@ export class LinkedSessions implements LinkedSessionsApi {
                       : clipped
                 : end.outcome === "failed"
                   ? (end.failure ?? "its run failed")
-                  : `its run was stopped${await this.#jobsLine(id)}`;
+                  : "its run was stopped";
         const worktree = app.sessionMeta(id)?.worktree;
         let worktreeNote =
             worktree === undefined
@@ -1263,7 +1276,7 @@ export class LinkedSessions implements LinkedSessionsApi {
                 app.config.worktreeCleanupOnComplete &&
                 app.config.userById(app.sessionMeta(id)?.createdBy ?? "")?.role === "owner"
             ) {
-                worktreeNote = `${worktreeNote} Once you have reviewed this work and need no follow-up, call team archive on this worker (or team accept, to keep it in the list). Its worktree folder then goes ${afterLabel(app.config.worktreeCleanupDelayHours)}, with ignored files and .env files. Its branch goes too if a local branch of yours has all of its commits, so merge it first. Its transcript stays.`;
+                worktreeNote = `${worktreeNote} Once you have reviewed this work, its finished files are outside this folder, and you need no follow-up, call team accept on this worker. The rest is automatic: ${afterLabel(app.config.worktreeCleanupDelayHours)}, its worktree folder goes, with ignored files and .env files, and it is archived. Its branch goes too if a local branch of yours has all of its commits, so merge it first. Its transcript stays.`;
             }
         }
 
@@ -1298,6 +1311,41 @@ export class LinkedSessions implements LinkedSessionsApi {
 
         if (this.#owed.delete(owed)) {
             app.scheduleRoom?.(lead);
+        }
+    }
+
+    /**
+     * The report of `id`'s run to `lead`, once the worker is finished (`worker-programs.ts`). Those that wait go out in
+     * their order.
+     */
+    async #reportOnceDone(
+        id: ConversationId,
+        lead: ConversationId,
+        end: RunEnd,
+        loaded?: { sent: boolean; answer: AssistantMessage | undefined },
+    ): Promise<void> {
+        if (
+            loaded?.sent !== true &&
+            (this.#app.workerPrograms.unfinished(id) || this.hasPendingReport(id))
+        ) {
+            const token = callKey(id, `run-end:${end.outcome}:${String(end.anchor)}`);
+
+            this.#owed.set(`${String(id)}:${token}`, { id, lead, end });
+            await this.#retryOwed();
+
+            return;
+        }
+
+        await this.#report(id, lead, end, loaded).catch((error: unknown) =>
+            this.#refused(id, lead, end.outcome, error, end),
+        );
+    }
+
+    /** A subagent or the last background job of a session ended: a worker that is idle can be finished now. */
+    async closeLeft(session: ConversationId): Promise<void> {
+        if (this.#app.sessionMeta(session)?.linkedFrom !== undefined) {
+            await this.#app.workerPrograms.close(session);
+            await this.#retryOwed();
         }
     }
 
@@ -1391,12 +1439,23 @@ export class LinkedSessions implements LinkedSessionsApi {
                         continue;
                     }
 
+                    if (!(await this.#app.workerPrograms.close(id))) {
+                        continue;
+                    }
+
                     await this.#report(id, lead, end).catch((error: unknown) => {
                         if ((error as { status?: unknown } | null)?.status !== 409) {
                             this.#owed.delete(key);
                             this.#refused(id, lead, end.outcome, error);
                         }
                     });
+                }
+
+                // One with no report that waits is tried again too.
+                for (const id of this.#app.workerPrograms.stuck.keys()) {
+                    if (!this.hasPendingReport(id)) {
+                        await this.#app.workerPrograms.close(id);
+                    }
                 }
 
                 // In the loop: a limit raised while it wakes the sessions goes round again.
@@ -1512,9 +1571,8 @@ export class LinkedSessions implements LinkedSessionsApi {
             const missing = await this.#swept(id, lead, failure, stop).catch(() => []);
 
             for (const end of missing) {
-                await this.#report(id, lead, end).catch((error: unknown) =>
-                    this.#refused(id, lead, end.outcome, error, end),
-                );
+                await app.workerPrograms.close(id);
+                await this.#reportOnceDone(id, lead, end);
             }
         }
 
@@ -1547,23 +1605,6 @@ export class LinkedSessions implements LinkedSessionsApi {
 
             return start(lead, this.#app.harness, context);
         });
-    }
-
-    /** The background jobs that still run in `id`, for a report: each wakes it when it ends. Empty when none. */
-    async #jobsLine(id: ConversationId): Promise<string> {
-        const now = this.#app.now();
-        const jobs = (await this.#app.background.list(id)).filter(running);
-
-        if (jobs.length === 0) {
-            return "";
-        }
-
-        const each = jobs.map(
-            (job) =>
-                `${job.id} \`${snippet(job.command, 120)}\` (${String(Math.max(0, Math.round((now - job.startedAt) / 60_000)))} min)`,
-        );
-
-        return `. ${jobs.length === 1 ? "1 background job still runs" : `${String(jobs.length)} background jobs still run`} there: ${each.join(", ")}. ${jobs.length === 1 ? "It wakes it when it ends" : "They wake it when they end"}`;
     }
 
     /** The source's addresses for `targets`, made for those that have none yet: in one commit, only when one is new. */
@@ -1921,6 +1962,8 @@ export class LinkedSessions implements LinkedSessionsApi {
         const live = each.busy === true ? await app.harness.snapshot(LiveDoc, id, context) : null;
         const since = each.busy === true ? app.runAt(id) : undefined;
         const meta = app.sessionMeta(id);
+        const left =
+            meta?.linkedFrom?.id === Number(source) ? await app.workerPrograms.left(id) : undefined;
         const stays =
             meta === undefined
                 ? undefined
@@ -1956,6 +1999,7 @@ export class LinkedSessions implements LinkedSessionsApi {
             ...(each.waiting === true ? { waiting: true as const } : {}),
             ...(queued === 0 ? {} : { queued }),
             ...((each.jobs ?? 0) === 0 ? {} : { jobs: each.jobs }),
+            ...(left === undefined ? {} : { left: left.map((command) => snippet(command, 120)) }),
             ...(typeof since === "number" ? { since } : {}),
             ...(live == null ||
             (observer.role !== "owner" &&
@@ -2771,7 +2815,7 @@ export class LinkedSessions implements LinkedSessionsApi {
             undefined,
             worktree === undefined
                 ? undefined
-                : `You work in a git worktree of your own, on branch ${worktree.branch}. Ignored files (node_modules, build output) are not there. Commit your work on this branch before you answer.`,
+                : `You work in a git worktree of your own, on branch ${worktree.branch}. The lead's project folder is ${worktree.source}. Ignored files (node_modules, build output) are not in the worktree. Commit your code on this branch before you answer.`,
             created.fresh ? { skipExistingCheck: true, replyTo: created.replyTo } : undefined,
         );
         actor?.current();
@@ -3521,8 +3565,13 @@ export class LinkedSessions implements LinkedSessionsApi {
 
         if (request.keepJobs !== true) {
             for (const job of (await app.background.list(id)).filter(running)) {
-                await app.background.stop(id, job.id, "pi");
-                jobs.push({ id: job.id, command: snippet(job.command, 120) });
+                const stopped = await app.background.stop(id, job.id, "pi");
+
+                jobs.push({
+                    id: job.id,
+                    command: snippet(job.command, 120),
+                    ...(stopped !== undefined && running(stopped) ? { running: true } : {}),
+                });
             }
         }
 
@@ -3562,7 +3611,7 @@ export class LinkedSessions implements LinkedSessionsApi {
     }
 
     /**
-     * Explicitly accept a direct eligible worker's result without archiving or hiding it. Records durable acceptance
+     * Explicitly accept a direct eligible worker's result. It is archived when its folders go. Records durable acceptance
      * provenance (`trigger: "accept"`) and removes its scratch folder, and its worktree if it has one, after the owner's delay, or
      * once nothing uses it. Uncommitted work is saved first. New work for the worker cancels the release.
      */
@@ -3603,10 +3652,20 @@ export class LinkedSessions implements LinkedSessionsApi {
             throw new HttpError(409, "That worker's worktree was already released.");
         }
 
-        if (app.conversationsOf(id).some((each) => app.isBusy(each))) {
+        await app.workerPrograms.close(id);
+        const left = await app.workerPrograms.left(id);
+
+        if (app.conversationsOf(id).some((each) => app.isBusy(each)) || left?.length === 0) {
             throw new HttpError(
                 409,
                 "That worker is still running: accept it after its report, or stop it first.",
+            );
+        }
+
+        if (left !== undefined) {
+            throw new HttpError(
+                409,
+                `That worker is not finished. This still runs: ${left.map((each) => `\`${snippet(each, 120)}\``).join(", ")}. Accept the worker once it has ended or was stopped.`,
             );
         }
 

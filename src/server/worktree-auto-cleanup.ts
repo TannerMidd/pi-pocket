@@ -10,7 +10,7 @@ import {
     rmSync,
     writeFileSync,
 } from "node:fs";
-import { basename, isAbsolute, join, relative } from "node:path";
+import { basename, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { type ConversationId, LiveDoc } from "@earendil-works/pi-durable";
@@ -53,7 +53,15 @@ import {
     readPendingWorktreeRecords,
     type SizeBudget,
 } from "./worktree-inventory.ts";
-import { filesOf, requireSavable, requireSaved, saveWorktree } from "./worktree-save.ts";
+import {
+    filesOf,
+    forgetInnerWorktrees,
+    type InnerWorktree,
+    requireSavable,
+    requireSaved,
+    saveInnerWorktrees,
+    saveWorktree,
+} from "./worktree-save.ts";
 import {
     deleteReleasedBranch,
     inWorktree,
@@ -996,7 +1004,7 @@ export class WorktreeAutoCleanup {
                     this.staysBecause(id, meta) ??
                     (meta.archived === true
                         ? "A person archived it, and not its lead, before 0.37.0, or a guest did. Restore it and archive it again to release it."
-                        : "The lead of this worker can accept or archive it."),
+                        : "The lead of this worker can accept it."),
             };
         }
 
@@ -1230,7 +1238,7 @@ export class WorktreeAutoCleanup {
         }
 
         return meta.worktree !== undefined && meta.worktreeReleaseHandoff !== undefined
-            ? "The clean-up was turned off after its release. Accept or archive it again."
+            ? "The clean-up was turned off after its release. Accept it again."
             : meta.worktreeKept;
     }
 
@@ -1745,7 +1753,7 @@ export class WorktreeAutoCleanup {
         if (await this.#usedAfter(id, last.at)) {
             return {
                 newestId,
-                release: `The worker was used, or may have been, after its lead ${trigger === "accept" ? "accepted" : "archived"} it. Accept or archive it again.`,
+                release: `The worker was used, or may have been, after its lead ${trigger === "accept" ? "accepted" : "archived"} it. Accept it again.`,
             };
         }
 
@@ -1764,12 +1772,21 @@ export class WorktreeAutoCleanup {
         };
     }
 
-    async #consumeCompletionHandoff(id: number, expectedToken: string): Promise<void> {
+    async #consumeCompletionHandoff(
+        id: number,
+        expectedToken: string,
+        done = false,
+    ): Promise<void> {
         await this.#app.harness
             .commit(async (tx) => {
                 const meta = (await tx.doc(SessionsDoc)).items[String(id)];
 
                 if (meta?.worktreeReleaseHandoff?.token === expectedToken) {
+                    // An accepted worker is archived by itself, with the removal.
+                    if (done && meta.worktreeReleaseHandoff.trigger === "accept") {
+                        meta.archived = true;
+                    }
+
                     delete meta.worktreeReleaseHandoff;
                 }
             }, context)
@@ -3173,27 +3190,6 @@ export class WorktreeAutoCleanup {
             throw new WorktreeStaysError(locked, !locks.locked);
         }
 
-        // Another worktree in an ignored folder, such as `.claude/worktrees/x`, has work of its own.
-        const list = await git(folder, ["worktree", "list", "--porcelain", "-z"], {
-            safeReadOnly: true,
-        });
-        const listed = list
-            .split("\0")
-            .filter((line) => line.startsWith("worktree "))
-            .map((line) => line.slice("worktree ".length));
-        const there = await Promise.all(listed.map((path) => folders.read(path, "lstat", path)));
-        const [top, ...others] = await folders.read(folder, "reals", [
-            folder,
-            ...listed.filter((_, index) => there[index] !== undefined),
-        ]);
-        const inner = others
-            .map((path) => relative(top!, path))
-            .find((path) => path !== "" && !path.startsWith("..") && !isAbsolute(path));
-
-        if (inner !== undefined) {
-            throw new WorktreeStaysError(`Another Git worktree is inside it, at ${inner}.`);
-        }
-
         return {
             wtAdmin: locks.wtAdmin,
             repository: await requireRepository(worktree, locks.commonDir),
@@ -3361,6 +3357,18 @@ export class WorktreeAutoCleanup {
         // HEAD and the index as the last save read them, and git's locks.
         let savedFiles: string | undefined;
         let gitState: { wtAdmin: string; read: string } | undefined;
+        // The other worktrees inside it, which go with it.
+        let inner: InnerWorktree[] = [];
+
+        const saveInner = async (folder: string, at: number) => {
+            inner = await saveInnerWorktrees(folder, {
+                name: basename(worktree!.path),
+                at,
+                again: unfinished !== undefined,
+                signal,
+            }).catch(rethrowUnsaved);
+        };
+
         const readGitState = (wtAdmin: string) => folders.read(wtAdmin, "gitMarks", wtAdmin);
         // Tests shorten it with their short time. The owner's "at once" does not make each retry come at once.
         const soonMs = Math.min(
@@ -3382,7 +3390,7 @@ export class WorktreeAutoCleanup {
                     requireActive();
                     this.#requireNotUsed(convId, scratch, false);
                 });
-                await this.#consumeCompletionHandoff(id, token);
+                await this.#consumeCompletionHandoff(id, token, true);
 
                 return undefined;
             }
@@ -3445,6 +3453,7 @@ export class WorktreeAutoCleanup {
                         worktree,
                     );
 
+                    await saveInner(isolatedPath, handoff.at);
                     gitState = { wtAdmin, read: await readGitState(wtAdmin) };
 
                     const work = await saveWorktree(isolatedPath, {
@@ -3465,7 +3474,8 @@ export class WorktreeAutoCleanup {
                 unchanged: async (isolatedPath) => {
                     await this.#afterIsolateForTest?.(id, isolatedPath);
 
-                    await requireSavable(isolatedPath, signal).catch(rethrowUnsaved);
+                    // Also what was written since.
+                    await saveInner(isolatedPath, requireActive().at);
 
                     if ((await filesOf(isolatedPath, signal)) !== savedFiles) {
                         throw new WorktreeStaysError("Its files still change.", true);
@@ -3509,6 +3519,8 @@ export class WorktreeAutoCleanup {
             } else {
                 await app.commands.continueWorktreeRelease(convId, worktree, unfinished, steps);
             }
+
+            await forgetInnerWorktrees(inner, (line) => app.log(`session ${String(id)}: ${line}`));
 
             await this.#deleteLogs(convId);
             const work = await this.#settleBranch(convId).catch((error: unknown) => {

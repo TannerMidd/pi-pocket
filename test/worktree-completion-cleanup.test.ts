@@ -540,7 +540,7 @@ test("ignored files go, uncommitted work is saved in git first, and a worktree i
     app.background.list = list;
     await waitReleased(app, helped.session, "worker released once its helper is archived");
 
-    // A worktree that someone made inside it, in a folder that git ignores.
+    // A worktree that someone made inside it, in a folder that git ignores: it goes too, once its work is saved.
     const outer = await startFinishedWorker(app, lead.id, "Outer", "outer-1");
     const outerPath = app.sessionMeta(outer.session)!.worktree!.path;
     const innerPath = join(outerPath, "dist", "inner");
@@ -548,15 +548,13 @@ test("ignored files go, uncommitted work is saved in git first, and a worktree i
     gitIn(repo, "worktree", "add", "-q", "-b", "inner", innerPath);
     writeFileSync(join(innerPath, "own.ts"), "own\n");
     await archiveWorker(app, lead.id, outer, "arch-outer");
+    await waitReleased(app, outer.session, "worktree with another one inside");
+    assert.equal(existsSync(outerPath), false);
+    assert.equal(gitIn(repo, "show", "inner:own.ts"), "own", "its work is on its branch");
     await until(
-        () => app.sessionMeta(outer.session)?.worktreeReleaseHandoff?.kept !== undefined,
-        "worktree with another one inside stays",
+        () => !gitIn(repo, "worktree", "list").includes("inner"),
+        "Git to forget the inner worktree",
     );
-    assert.match(
-        app.sessionMeta(outer.session)!.worktreeReleaseHandoff!.kept!,
-        /Another Git worktree is inside it, at dist\/inner/,
-    );
-    assert.equal(existsSync(join(innerPath, "own.ts")), true);
 
     const runBarrierRace = async (
         title: string,
@@ -939,66 +937,14 @@ test("commits of a detached HEAD, files that change during the save, and folders
     assert.equal((record as { removing?: boolean }).removing, undefined);
     assert.equal(readFileSync(join(backPath, "back.ts"), "utf8"), "back\n");
 
-    // A late edit in a clone inside it, after the save: git lists the clone, and not what is in it.
-    const edited = await startFinishedWorker(app, lead.id, "Edited clone", "clone-1");
-    const editedPath = app.sessionMeta(edited.session)!.worktree!.path;
-    let visits = 0;
-
-    gitIn(editedPath, "clone", "-q", repo, "clone");
-    app.sessionCleanup.autoWorktreeCleanup.setAfterIsolateHookForTest((sessionId, isolated) => {
-        if (sessionId === Number(edited.session) && ++visits === 2) {
-            writeFileSync(join(isolated, "clone", "app.ts"), "late edit\n");
-        }
-    });
-    await archiveWorker(app, lead.id, edited, "arch-clone");
-    await until(
-        () =>
-            app.sessionMeta(edited.session)?.worktreeReleaseHandoff?.kept !== undefined ||
-            app.sessionMeta(edited.session)?.worktreeReleased?.state === "released",
-        "the clone with a late edit is decided",
-    );
-    app.sessionCleanup.autoWorktreeCleanup.setAfterIsolateHookForTest(undefined);
-    assert.equal(visits, 2);
-    assert.equal(readFileSync(join(editedPath, "clone", "app.ts"), "utf8"), "late edit\n");
-    rmSync(join(editedPath, "clone"), { recursive: true });
-    await waitReleased(app, edited.session, "worker without the clone released");
-
-    // A repository inside it with work of its own: git would keep only its commit id.
+    // A repository inside it with work of its own keeps nothing.
     const nested = await startFinishedWorker(app, lead.id, "Nested", "nest-1");
     const nestedPath = app.sessionMeta(nested.session)!.worktree!.path;
 
-    let moves = 0;
-
     initWorktreeRepo(join(nestedPath, "inner"), { "own.txt": "own\n" });
-    app.sessionCleanup.autoWorktreeCleanup.setAfterIsolateHookForTest(() => {
-        moves++;
-    });
     await archiveWorker(app, lead.id, nested, "arch-nest");
-    await until(
-        () => app.sessionMeta(nested.session)?.worktreeReleaseHandoff?.kept !== undefined,
-        "nested worker says why it stays",
-    );
-    assert.match(
-        app.sessionMeta(nested.session)!.worktreeReleaseHandoff!.kept!,
-        /could not be saved: the Git repository inside it at inner/,
-    );
-    assert.equal(existsSync(join(nestedPath, "inner", "own.txt")), true);
-    assert.equal(app.sessionMeta(nested.session)?.worktreeReleased, undefined);
-    await until(
-        async () =>
-            (await modelTexts(app, lead.id)).some((text) => /inside it at inner/.test(text)),
-        "the lead hears why",
-    );
-    const inventory = await scanWorktreeInventory(app);
-
-    assert.match(
-        JSON.stringify(inventory.folders.find((folder) => folder.path === nestedPath)?.release),
-        /^\{"stays":".*inside it at inner/,
-    );
-    assert.equal(moves, 0, "a folder that stays is not moved at each try");
-    app.sessionCleanup.autoWorktreeCleanup.setAfterIsolateHookForTest(undefined);
-    rmSync(join(nestedPath, "inner"), { recursive: true });
-    await waitReleased(app, nested.session, "nested worker released with no new order");
+    await waitReleased(app, nested.session, "nested worker released");
+    assert.equal(existsSync(nestedPath), false);
 });
 
 test("a removal that a stop cut off goes on, and releases of older versions are taken over once", async (t) => {
@@ -1496,7 +1442,7 @@ test("startup recovery releases the earliest deadline first", async (t) => {
     );
 });
 
-test("explicit lead accept releases eligible worktree worker without archiving, preserves provenance, stays independent of manual archive, and surfaces status to parent tools", async (t) => {
+test("explicit lead accept releases eligible worktree worker and archives it then, preserves provenance, stays independent of manual archive, and surfaces status to parent tools", async (t) => {
     const { repo, app, lead } = await setupSuite(t, "pp-b2-accept-", { graceMs: 60 });
     const worker = await startFinishedWorker(app, lead.id, "Accept Worker", "b2-w-1");
     const workerTree = app.sessionMeta(worker.session)!.worktree!;
@@ -1552,10 +1498,10 @@ test("explicit lead accept releases eligible worktree worker without archiving, 
     assert.equal(app.sessionMeta(manualWorker.session)?.worktreeReleaseHandoff, undefined);
     await setArchived(app, manualWorker.session, true);
 
-    await waitReleased(app, worker.session, "accepted unarchived worker released");
+    await waitReleased(app, worker.session, "accepted worker released");
     await waitReleased(app, manualWorker.session, "manually archived worker released");
 
-    assert.equal(app.sessionMeta(worker.session)?.archived, false);
+    assert.equal(app.sessionMeta(worker.session)?.archived, true);
     assert.equal(app.sessionMeta(worker.session)?.worktree, undefined);
     assert.equal(app.sessionMeta(worker.session)?.worktreeReleased?.state, "released");
     assert.equal(app.sessionMeta(worker.session)?.worktreeReleased?.trigger, "accept");
@@ -1644,14 +1590,12 @@ test("accept enforces direct-lead/owner/eligibility/activity guards and follow-u
         requestedBy: owner(app).id,
     });
 
-    await app.linkedSessions.accept(lead.id, { to: worker.address }, "b2-bg-acc");
-    await until(
-        () =>
-            app.sessionMeta(worker.session)?.worktreeReleaseHandoff?.kept ===
-            "A background job still runs in it.",
-        "an accepted worker with a job stays",
+    await assert.rejects(
+        app.linkedSessions.accept(lead.id, { to: worker.address }, "b2-bg-acc"),
+        expectHttpStatus(409, /still runs: .*setTimeout/),
     );
-    assert.equal(app.sessionMeta(worker.session)?.worktreeReleased, undefined);
+    assert.equal(app.sessionMeta(worker.session)?.worktreeReleaseHandoff, undefined);
+    await app.background.stop(worker.session, bgJob.id);
 
     const workerTree = app.sessionMeta(worker.session)!.worktree!;
 
@@ -1663,7 +1607,6 @@ test("accept enforces direct-lead/owner/eligibility/activity guards and follow-u
         { to: worker.address, message: "one more tweak" },
         "b2-fu-send",
     );
-    await app.background.stop(worker.session, bgJob.id, "person");
     assert.equal(app.sessionMeta(worker.session)?.worktreeReleaseHandoff, undefined);
     await waitWorkerIdle(app, worker.session, "follow-up completed");
 
@@ -1887,6 +1830,50 @@ test("at once means at once, and 1 week means 1 week", async (t) => {
     await waitReleased(app, now.session, "gone at once");
     assert.equal(existsSync(app.sessionMeta(nobody.session)!.worktree!.path), true);
     assert.equal(app.sessionMeta(nobody.session)?.worktreeReleased, undefined);
+});
+
+test("an accepted worker is in the list until the set time, and is then archived with the removal of its folder, with a worktree or without", async (t) => {
+    const base = makeTempDir(t, "pp-6-archived-");
+    const repo = initWorktreeRepo(join(base, "repo"), REPO_FILES);
+    let offsetMs = 0;
+    const app = await openWorktreeApp(t, {
+        dataDir: join(base, "data"),
+        defaultCwd: repo,
+        provider: scriptedModel().provider,
+        now: () => Date.now() + offsetMs,
+        clockCheckMs: 30,
+    });
+    const lead = await app.commands.createSession(owner(app), { cwd: repo }, MODEL_OPT);
+
+    await say(app, lead.id, "ready");
+    const tree = await startFinishedWorker(app, lead.id, "Tree", "t-arch-1");
+    const plain = await startFinishedWorker(app, lead.id, "Plain", "t-arch-2", false);
+    const workers = [
+        { ...tree, folder: app.sessionMeta(tree.session)!.worktree!.path },
+        { ...plain, folder: app.workerSpace.folder(plain.session) },
+    ];
+
+    // As its first command makes it.
+    await app.workerSpace.env({ conversationId: Number(plain.session), command: "", cwd: repo });
+
+    for (const { address } of workers) {
+        await app.linkedSessions.accept(lead.id, { to: address }, `${address}-accept`);
+    }
+
+    offsetMs += 2 * 60 * 60 * 1000 - 5_000;
+    await sleep(150);
+
+    for (const { session, folder } of workers) {
+        assert.equal(existsSync(folder), true);
+        assert.notEqual(app.sessionMeta(session)?.archived, true);
+    }
+
+    offsetMs += 5_000;
+
+    for (const { session, folder } of workers) {
+        await until(() => app.sessionMeta(session)?.archived === true, "archived at the time");
+        assert.equal(existsSync(folder), false);
+    }
 });
 
 test("after the time only the stored session is left, and a branch that no local branch has, until it is merged or deleted", async (t) => {
@@ -2138,7 +2125,7 @@ test("a worktree whose source folder leads to another repository now stays, and 
     }
 });
 
-test("Agent Teams tool accepts a worktree worker without archiving, reports status in team list, refuses send when released, and omits accept from worker schema", async (t) => {
+test("Agent Teams tool accepts a worktree worker, reports status in team list, refuses send when released, and omits accept from worker schema", async (t) => {
     const base = makeTempDir(t, "pp-b2-teamtool-");
     const dataDir = join(base, "data");
     const repo = initWorktreeRepo(join(base, "repo"), REPO_FILES);
@@ -2205,7 +2192,7 @@ test("Agent Teams tool accepts a worktree worker without archiving, reports stat
 
     const acceptOut = await callTeam({ action: "accept", to: worker.address });
 
-    assert.match(acceptOut, /it stays in the list/);
+    assert.match(acceptOut, /it stays in the list until its folder goes, and is archived then/);
     assert.match(acceptOut, /goes after 2 hours/);
 
     const listWhileAccepted = await callTeam({ action: "list" });
@@ -2213,7 +2200,7 @@ test("Agent Teams tool accepts a worktree worker without archiving, reports stat
     assert.match(listWhileAccepted, new RegExp(`worktree accepted \\(.*${branch}`));
 
     await waitReleased(app, worker.session, "tool-accepted worker released");
-    assert.equal(app.sessionMeta(worker.session)?.archived, undefined);
+    assert.equal(app.sessionMeta(worker.session)?.archived, true);
     assert.equal(app.sessionMeta(worker.session)?.worktreeReleased?.trigger, "accept");
 
     const listAfterRelease = await callTeam({ action: "list" });

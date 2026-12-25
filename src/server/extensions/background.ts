@@ -335,7 +335,9 @@ export default function createBackground(host: PocketHost, web: ExtensionWeb) {
                 return reply(
                     item.status === "stopped"
                         ? `Stopped ${item.id}.`
-                        : `${item.id} had already ended: ${outcome(item)}. Anything it left running is stopped.`,
+                        : item.status === "running" || item.status === "starting"
+                          ? `${item.id} is not stopped yet: a program of it still runs. Pi Pocket goes on to stop it.`
+                          : `${item.id} had already ended: ${outcome(item)}. Anything it left running is stopped.`,
                 );
             }
 

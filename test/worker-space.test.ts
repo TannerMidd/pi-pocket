@@ -111,23 +111,47 @@ test("new work after the acceptance keeps the folders until the next one", async
     assert.equal(existsSync(scratch), false);
 });
 
-test("work that is only in a clone, or a folder that Pi Pocket did not make, keeps both folders", async (t) => {
+test("a clone with work that is on no remote goes too, and a folder that Pi Pocket did not make stays", async (t) => {
     const { app, repo, session, path, scratch, accept, wait } = await setup(t);
-    const kept = () => app.sessionMeta(session)?.worktreeReleaseHandoff?.kept ?? "";
 
     gitIn(scratch, "clone", "-q", repo, "clone");
     writeFileSync(join(scratch, "clone", "new.ts"), "only here\n");
     await accept("accept");
     await wait(2.1);
-    await until(() => /clone has work that is on no remote/.test(kept()), "it stays");
-    assert.ok(existsSync(path));
-    assert.equal(readFileSync(join(scratch, "clone", "new.ts"), "utf8"), "only here\n");
+    await until(() => app.sessionMeta(session)?.worktreeReleased?.state === "released", "gone");
+    assert.equal(existsSync(path), false);
+    assert.equal(existsSync(scratch), false);
 
     const other = 987_654 as unknown as ConversationId;
 
     mkdirSync(app.workerSpace.folder(other));
     await assert.rejects(app.workerSpace.remove(other), /did not make/);
     assert.ok(existsSync(app.workerSpace.folder(other)));
+});
+
+test("the work of another Git worktree in the scratch folder is saved on its branch first", async (t) => {
+    const { app, repo, session, scratch, accept, wait } = await setup(t);
+
+    gitIn(repo, "worktree", "add", "-q", "-b", "inner", join(scratch, "inner"));
+    writeFileSync(join(scratch, "inner", "new.ts"), "only here\n");
+    await accept("accept");
+    await wait(2.1);
+    await until(() => app.sessionMeta(session)?.worktreeReleased?.state === "released", "gone");
+    assert.equal(existsSync(scratch), false);
+    assert.equal(gitIn(repo, "show", "inner:new.ts"), "only here");
+    assert.ok(!gitIn(repo, "worktree", "list").includes("inner"));
+});
+
+test("Remove worktree keeps a clone with work that is on no remote, unless it is forced", async (t) => {
+    for (const force of [false, true]) {
+        const { app, repo, session, path, scratch } = await setup(t);
+
+        gitIn(scratch, "clone", "-q", repo, "clone");
+        writeFileSync(join(scratch, "clone", "new.ts"), "only here\n");
+        await app.commands.removeWorktree(session, owner(app), force);
+        assert.equal(existsSync(path), false);
+        assert.equal(existsSync(join(scratch, "clone", "new.ts")), !force);
+    }
 });
 
 test("a worker without a worktree: only its scratch folder goes, and only after the acceptance", async (t) => {

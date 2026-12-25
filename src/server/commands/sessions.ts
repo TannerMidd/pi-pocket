@@ -606,6 +606,12 @@ export class SessionCommands {
 
                 delete meta.worktree;
                 delete meta.worktreeReleaseHandoff;
+
+                // An accepted worker is archived by itself, with the removal.
+                if (trigger === "accept") {
+                    meta.archived = true;
+                }
+
                 meta.worktreeReleased = {
                     branch: meta.worktreeReleased?.branch ?? worktree.branch,
                     source: meta.worktreeReleased?.source ?? worktree.source,
@@ -1290,7 +1296,7 @@ export class SessionCommands {
                 },
                 beforeRemove,
             );
-            await app.workerSpace.remove(id, undefined, force === true).catch((error: unknown) => {
+            await app.workerSpace.remove(id, undefined, force !== true).catch((error: unknown) => {
                 app.log(`session ${String(id)}: its scratch folder stays: ${describe(error)}`);
             });
 

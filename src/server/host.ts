@@ -71,6 +71,8 @@ export interface LinkedSession {
     queued?: number;
     /** How many background jobs run there now. */
     jobs?: number;
+    /** For its lead: the commands of what still runs there, so that it is not finished. Since 0.37.0. */
+    left?: string[];
     /** While it works: when its run started. */
     since?: number;
     /** While it works: what it waits on now, in words ("its bash call", "its model"). */
@@ -195,7 +197,11 @@ export interface LinkedSessionsApi {
         source: ConversationId,
         request: { to: string; reason?: string; keepJobs?: boolean },
         key: string,
-    ): Promise<{ busy: boolean; withdrawn?: number; jobs?: { id: string; command: string }[] }>;
+    ): Promise<{
+        busy: boolean;
+        withdrawn?: number;
+        jobs?: { id: string; command: string; running?: true }[];
+    }>;
     /**
      * Archive the linked session at address `to`, or bring it back when `archived` is false. Returns whether it is
      * archived now, and how many of its repeating schedules keep running. Since 0.33.0, only the session that started it
@@ -207,8 +213,8 @@ export interface LinkedSessionsApi {
         key: string,
     ): Promise<{ archived: boolean; repeating: number; delayHours?: number }>;
     /**
-     * Explicitly accept an eligible direct worktree worker's result without archiving or hiding it, and remove its
-     * worktree after the owner's delay, or once nothing uses it. New work cancels the release.
+     * Explicitly accept an eligible direct worktree worker's result, and remove its worktree and archive it after the
+     * owner's delay, or once nothing uses it. New work cancels the release.
      * Since 0.36.0.
      */
     accept?(

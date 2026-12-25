@@ -1270,8 +1270,8 @@ export interface LinkedSessions {
         key: string,
     ): Promise<{ archived: boolean; repeating: number; delayHours?: number }>;
     /**
-     * Explicitly accepts an eligible direct worktree worker's result without archiving or hiding it, and removes
-     * its worktree after the owner's delay, or once nothing uses it. Uncommitted work is saved under
+     * Explicitly accepts an eligible direct worktree worker's result, and removes its worktree and archives it after
+     * the owner's delay, or once nothing uses it. Uncommitted work is saved under
      * `refs/pocket/saved/` first. Only the session that started it may call it, and new work cancels the release.
      * @since 0.36.0
      * @experimental
