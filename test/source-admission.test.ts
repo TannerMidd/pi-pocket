@@ -127,6 +127,8 @@ function delivery(kind: Delivery) {
             },
         }),
     } as unknown as PocketApp;
+
+    Object.assign(app, { workerPrograms: { close: async () => [], helped: () => false } });
     const linked = new LinkedSessions(app);
     const notes = new TurnNotes(app);
     const commands = new Commands(app);
