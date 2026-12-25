@@ -2,10 +2,12 @@
 
 Pi Pocket ships a stable release every Friday. Between two Fridays, the next release comes out as betas that people can choose to run.
 
-**Latest beta: [0.37.0-beta.7](https://github.com/TannerMidd/pi-pocket/releases/tag/v0.37.0-beta.7) · Finished workers clean up by themselves.** The report of a linked worker reaches its lead once nothing that was started in its session still runs. Programs that a worker leaves running are closed. After its lead accepts a worker, the rest is automatic: at the set time its folders go, and it is archived. When you stop a background job, it shows as stopped only once its programs have ended.
+**Latest beta: [0.37.0-beta.8](https://github.com/TannerMidd/pi-pocket/releases/tag/v0.37.0-beta.8) · A layout for tablets and unfolded phones.** On a large touch screen, a slim bar at the left has your places and widgets, and the session list is beside the chat. It was not tested on a real phone yet. If Pi Pocket freezes for a minute, it now starts again by itself. A server that a worker starts for its work is closed when the worker is finished. When the disk is full, a file that Pi edits keeps its old text in most cases.
 
 > [!WARNING]
 > **0.37.0 deletes old worktree folders** of linked workers that their lead accepted or archived, 2 hours after its first start, with ignored files, uncommitted `.env` files, and the worker's scratch folder. **Clones and other repositories in those folders go too, also with work that is on no remote.** Conversations stay, and other uncommitted work of the worktree is saved on the worker's branch first. That branch is deleted only when its last commit is on a local branch of yours and nothing was saved on it. To keep the folders, turn off **Clean up finished workers' worktrees** in **Menu → App settings → Worktrees** before you update.
+
+**[0.37.0-beta.7](https://github.com/TannerMidd/pi-pocket/releases/tag/v0.37.0-beta.7).** The report of a linked worker reaches its lead once nothing that was started in its session still runs. Programs that a worker leaves running are closed. After its lead accepts a worker, the rest is automatic: at the set time its folders go, and it is archived. When you stop a background job, it shows as stopped only once its programs have ended.
 
 **[0.37.0-beta.6](https://github.com/TannerMidd/pi-pocket/releases/tag/v0.37.0-beta.6).** Commands and file work of each agent run in a process of its own, so one that hangs or crashes holds up only itself. Each linked worker gets a scratch folder for its temporary files, which goes after its work is accepted. A project folder that does not answer (iCloud, a network) no longer freezes the app: only the sessions in it wait.
 
