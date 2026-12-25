@@ -800,8 +800,7 @@ export class PocketApp {
         this.managedStorage = new ManagedStorage(options.dataDir);
         this.canonicalDataDir = this.managedStorage.canonicalDataDir;
         this.agentProcesses = new AgentProcesses(this.canonicalDataDir, (line) => this.#log(line));
-        this.agentProcesses.onCommand = (agent, pid, on) =>
-            this.workerPrograms.heard(agent, pid, on);
+        this.agentProcesses.onCommand = (...said) => this.workerPrograms.heard(...said);
         this.commandEnvs.add((run) => this.workerSpace.env(run));
         this.#lockFile = join(options.dataDir, "harness.lock");
         this.#log = options.log ?? ((line) => console.log(line));

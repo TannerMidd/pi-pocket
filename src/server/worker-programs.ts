@@ -36,14 +36,17 @@ function holds(text: string, value: string, before: string, after: string): bool
     return false;
 }
 
-/** Those of `all` that belong to the worker with this scratch `folder`. Never one of `keep`, or what those come from. */
+/**
+ * Those of `all` that belong to the worker with this scratch `folder`. Never one of `keep`, or what those come from.
+ * `from`: since when the commands of a person in its chat are known, and `person`: when the first of them ran.
+ */
 export function programsOf(
     all: readonly Program[],
-    worker: { folder: string; ran: readonly Ran[] },
+    worker: { folder: string; ran: readonly Ran[]; from?: number; person?: number | undefined },
     keep: readonly number[],
     platform: NodeJS.Platform = process.platform,
 ): Program[] {
-    const { folder, ran } = worker;
+    const { folder, ran, from = 0, person = Infinity } = worker;
     const byPid = new Map(all.map((each) => [each.pid, each]));
     const kept = new Set(keep);
 
@@ -74,7 +77,7 @@ export function programsOf(
     /**
      * macOS hides the environment of some programs (Google Chrome), and Windows that of all. One that lost its parent then
      * shows by the worker's folder in its command line. An editor that a person opened on a file there has its parent
-     * (Windows), or leads no session (macOS).
+     * (Windows), or leads no session (macOS). One from after a command of a person can be that person's, so it stays.
      */
     const orphaned = (each: Program) => {
         const parent = byPid.get(each.parent);
@@ -83,6 +86,8 @@ export function programsOf(
             (platform === "win32"
                 ? parent === undefined || parent.start > each.start
                 : platform === "darwin" && each.parent === 1 && each.leads) &&
+            each.start > from - START_MS &&
+            each.start < person - START_MS &&
             holds(each.command, folder, " \"'=", " \"'/\\") &&
             ran.some((one) => during(each, one))
         );
@@ -116,16 +121,25 @@ export class WorkerPrograms {
     readonly #app: PocketApp;
     /** The commands of each worker since it was last finished. */
     readonly #ran = new Map<ConversationId, Ran[]>();
+    /** When a person first ran a command in the chat of each worker, since this start of Pi Pocket. */
+    readonly #person = new Map<ConversationId, number>();
+    readonly #from = Date.now();
 
     constructor(app: PocketApp) {
         this.#app = app;
     }
 
     /** A command of the agent `name` started or ended (`agent-process.ts`). */
-    heard(name: string, pid: number, on: boolean): void {
+    heard(name: string, pid: number, on: boolean, person: boolean): void {
         const id = this.#app.rootOf(Number(name) as unknown as ConversationId);
 
         if (this.#app.sessionMeta(id)?.linkedFrom === undefined) {
+            return;
+        }
+
+        if (person) {
+            this.#person.set(id, this.#person.get(id) ?? Date.now());
+
             return;
         }
 
@@ -209,6 +223,8 @@ export class WorkerPrograms {
                         // Pi Pocket itself can have this environment, when a command of the worker started it.
                         folder: process.env["PI_POCKET_SCRATCH"] === folder ? "\0" : folder,
                         ran: [...(this.#ran.get(id) ?? []), ...jobs],
+                        from: this.#from,
+                        person: this.#person.get(id),
                     },
                     app.agentProcesses.pids,
                 );
