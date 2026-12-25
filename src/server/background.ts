@@ -3150,6 +3150,11 @@ export class BackgroundTasks {
         return !item.neverSpawned && this.#procs.aliveSync(this.#ref(conversationId, item));
     }
 
+    /** Every process of this machine. */
+    allProcesses(): ReturnType<TaskProcesses["all"]> {
+        return this.#procs.all();
+    }
+
     /** From a fresh look. */
     aliveNow(conversationId: ConversationId, item: BackgroundTask): Promise<boolean | undefined> {
         return this.#alive(conversationId, item, true);

@@ -1,6 +1,7 @@
 // A worker is finished once none of its background jobs runs, and Pi Pocket closes all else that it left running, but
 // never a program of someone else.
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -10,7 +11,7 @@ import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi
 import type { ConversationId } from "@earendil-works/pi-durable";
 import type { PocketApp } from "../src/server/app.ts";
 import type { Program } from "../src/server/processes.ts";
-import { programsOf } from "../src/server/worker-programs.ts";
+import { follow, programsOf, type Ran } from "../src/server/worker-programs.ts";
 import { lastText, modelTexts, loadTools, owner, say, scriptedModel, until } from "./helpers.ts";
 import { makeTempDir, openWorktreeApp } from "./worktree-helpers.ts";
 
@@ -264,6 +265,44 @@ test("a worker is not finished while a subagent of it works", async (t) => {
     await until(async () => (await brought()) > before, "the report after the subagent");
 });
 
+test("a program with no parent, a session of its own, and no environment is closed, and another one like it stays", async (t) => {
+    const { base, app, worker } = await setup(t);
+    const id = await worker("Worker");
+    const script = join(base, "launch.mjs");
+    const file = join(base, "launched");
+    const { SystemRoot } = process.env;
+    const options = {
+        detached: true,
+        stdio: "ignore",
+        env: { ...(windows ? { SystemRoot } : {}) },
+    };
+    const code = ["-e", "setInterval(() => {}, 1000)"];
+
+    writeFileSync(
+        script,
+        `import { spawn } from "node:child_process";
+        import { writeFileSync } from "node:fs";
+        const child = spawn(process.execPath, ${JSON.stringify(code)}, ${JSON.stringify(options)});
+        child.unref();
+        setTimeout(() => { writeFileSync(process.argv[2], String(child.pid)); process.exit(); }, 3000);`,
+    );
+    const other = spawn(process.execPath, code, options as never).pid!;
+    const slashes = (path: string) => `"${path.replaceAll("\\", "/")}"`;
+    const [pid] = await runIn(app, id, `node ${slashes(script)} ${slashes(file)}; true`, file);
+
+    t.after(() => {
+        for (const each of [pid!, other]) {
+            if (alive(each)) {
+                process.kill(each, "SIGKILL");
+            }
+        }
+    });
+    assert.ok(alive(pid!));
+    await say(app, id, "finished now");
+    await until(() => !alive(pid!), "the program closed");
+    assert.ok(alive(other));
+});
+
 test("a program that hides its environment and lost its parent is closed", async (t) => {
     if (process.platform !== "darwin" || !existsSync(CHROME)) {
         t.skip("needs macOS and an app that hides its environment");
@@ -350,4 +389,43 @@ test("only a program that is surely the worker's counts", () => {
         ),
         [30, 32],
     );
+});
+
+test("what a command starts is known by its parent, also when that ended before the next look", () => {
+    const now = Date.now();
+    const row = (pid: number, parent: number, start: number) => ({ pid, parent, start });
+    const ran: Ran[] = [{ pid: 7, at: now - 5000 }];
+    const [script, child, other] = [row(8, 7, now - 4000), row(9, 8, now - 3000), row(20, 2, now)];
+
+    // Its number was another's before, whose child is no part of it.
+    follow([row(7, 1, now - 5000), script, child, other, row(21, 7, now - 60_000)], ran);
+    assert.deepEqual(
+        ran.map(({ pid }) => pid),
+        [7, 8, 9],
+    );
+    follow([row(7, 1, now - 5000), child, other], ran);
+    assert.deepEqual(
+        ran.map(({ ended }) => ended !== undefined),
+        [false, true, false],
+    );
+
+    const program = (pid: number, parent: number, start: number): Program => ({
+        ...row(pid, parent, start),
+        group: pid,
+        leads: true,
+        command: "x",
+        env: "",
+    });
+    const found = (platform: NodeJS.Platform) =>
+        programsOf(
+            // 10 came after the last look at its parent 8.
+            [program(9, 1, now - 3000), program(10, 8, now - 2000), program(20, 1, now)],
+            { folder: "/data/scratch/40", ran },
+            [],
+            platform,
+        ).map(({ pid }) => pid);
+
+    assert.deepEqual(found("darwin"), [9]);
+    assert.deepEqual(found("linux"), [9]);
+    assert.deepEqual(found("win32"), [9, 10]);
 });

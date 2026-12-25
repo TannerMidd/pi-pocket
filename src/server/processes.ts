@@ -58,6 +58,8 @@ export interface TaskProcesses {
      * reads it).
      */
     cpu?(task: TaskRef): Promise<number | undefined>;
+    /** Every process of this machine, for a look that is made often: `programs` costs more. */
+    all(): Promise<Pick<Program, "pid" | "parent" | "start">[]>;
     close(): void;
 }
 
@@ -1286,6 +1288,22 @@ export class PosixProcesses implements TaskProcesses {
         await this.signal(task, "SIGKILL");
     }
 
+    all() {
+        const { ticks = 1 } = this.#table;
+        const boot = this.#table.coarse ? 0 : Date.now() - uptime() * 1000;
+
+        return this.#look(() =>
+            this.#table
+                .list(true)
+                .filter((each) => !gone(each))
+                .map(({ pid, ppid = 0, start }) => ({
+                    pid,
+                    parent: ppid,
+                    start: boot + (start / ticks) * 1000,
+                })),
+        );
+    }
+
     async find(task: TaskRef): Promise<{ pid: number; start?: number } | null> {
         return this.#look(() => {
             const found = markedProcesses(this.#table, task.marker);
@@ -1985,6 +2003,15 @@ export class WindowsProcesses implements TaskProcesses {
 
     #key(task: TaskRef): string {
         return createHash("sha256").update(task.marker).digest("hex").slice(0, 32);
+    }
+
+    async all() {
+        // From 1601 on, as Windows counts.
+        return [...(await this.#list(true)).values()].map(({ pid, ppid, start }) => ({
+            pid,
+            parent: ppid,
+            start: start - 11_644_473_600_000,
+        }));
     }
 
     async #list(fresh: boolean): Promise<Map<number, WinProc>> {

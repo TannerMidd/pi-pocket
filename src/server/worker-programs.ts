@@ -11,14 +11,49 @@ import type { PocketApp } from "./app.ts";
 import { describe } from "./errors.ts";
 import { type Program, programs } from "./processes.ts";
 
-/** A command or a background job of the worker, and when it ran. */
-export type Ran = { pid: number; at: number; ended?: number };
+/** A command or a background job of the worker, or what one of them started (`seen`), and when it ran. */
+export type Ran = { pid: number; at: number; ended?: number; seen?: true };
 
 /** `ps` gives the start of a process in whole seconds. */
 const START_MS = 1000;
 
-const during = ({ start }: Program, { at, ended = Date.now() }: Ran) =>
+type Started = Pick<Program, "pid" | "parent" | "start">;
+
+const during = ({ start }: Started, { at, ended = Date.now() }: Ran) =>
     start >= at - START_MS && start <= ended + START_MS;
+
+const isOne = (each: Started, ran: Ran | undefined) =>
+    ran?.pid === each.pid && Math.abs(each.start - ran.at) <= START_MS;
+
+/** Add to `ran` what its programs started, while the parent of each is still there to tell. */
+export function follow(all: readonly Started[], ran: Ran[]): void {
+    const byPid = new Map(ran.map((one) => [one.pid, one]));
+
+    for (let before = -1; before !== ran.length;) {
+        before = ran.length;
+
+        for (const each of all) {
+            const parent = byPid.get(each.parent);
+
+            if (parent !== undefined && during(each, parent) && !isOne(each, byPid.get(each.pid))) {
+                const one: Ran = { pid: each.pid, at: each.start, seen: true };
+
+                ran.push(one);
+                byPid.set(one.pid, one);
+            }
+        }
+    }
+
+    const there = new Map(all.map((each) => [each.pid, each]));
+
+    for (const one of ran) {
+        const each = there.get(one.pid);
+
+        if (one.seen === true && (each === undefined || !isOne(each, one))) {
+            one.ended ??= Date.now();
+        }
+    }
+}
 
 /** Whether `text` has `value` with one of `before` (or nothing) in front of it, and one of `after` behind it. */
 const holds = (text: string, value: string, before: string, after: string) =>
@@ -50,6 +85,10 @@ export function programsOf(
     );
 
     const started = (each: Program) => {
+        if (ran.some((one) => isOne(each, one))) {
+            return true;
+        }
+
         if (platform === "win32") {
             return ran.some((one) => one.pid === each.parent && during(each, one));
         }
@@ -123,10 +162,31 @@ export class WorkerPrograms {
         this.#ran.set(id, ran);
 
         if (on) {
-            ran.push({ pid, at: Date.now() });
+            const one: Ran = { pid, at: Date.now() };
+
+            ran.push(one);
+            void this.#follow(one, ran);
         } else {
             for (const each of ran.filter((one) => one.pid === pid)) {
                 each.ended ??= Date.now();
+            }
+        }
+    }
+
+    /** While a command runs, see what it starts: later, a program without a parent or an environment tells nothing. */
+    async #follow(one: Ran, ran: Ran[]): Promise<void> {
+        while (one.ended === undefined) {
+            await delay(Math.min(Math.max(Date.now() - one.at, 100), 1000), undefined, {
+                ref: false,
+            });
+
+            const all =
+                one.ended === undefined
+                    ? await this.#app.background.allProcesses().catch(() => undefined)
+                    : undefined;
+
+            if (all !== undefined) {
+                follow(all, ran);
             }
         }
     }
