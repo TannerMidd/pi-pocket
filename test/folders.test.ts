@@ -343,19 +343,6 @@ test("an error of a read comes back as it was", async () => {
     });
 });
 
-test("PI_POCKET_FOLDER_HELPER=0 reads in the server, as before", async () => {
-    const own = new Folders();
-
-    process.env.PI_POCKET_FOLDER_HELPER = "0";
-
-    try {
-        assert.equal(await own.read(home, "exists", home), true);
-        assert.deepEqual(own.pids(), []);
-    } finally {
-        delete process.env.PI_POCKET_FOLDER_HELPER;
-    }
-});
-
 /** Every synchronous call of the server for the folder, and each process it starts there, while `work` runs. */
 async function callsDuring(work: () => Promise<unknown>): Promise<string[]> {
     calls.clear();

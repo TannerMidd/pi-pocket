@@ -18,8 +18,6 @@
  * - A write, and a change of what Pi trusts, drops every answer that was read before it.
  * - A read whose process ended by itself runs once more in another one. One that writes (`WRITES`) never does, and the
  *   writes of one folder take turns.
- *
- * `PI_POCKET_FOLDER_HELPER=0` turns this off: the reads then run in the server, as before 0.37.
  */
 import type { ChildProcess } from "node:child_process";
 import { sep } from "node:path";
@@ -228,11 +226,6 @@ export class Folders {
     #ids = 0;
     #wake: NodeJS.Timeout | undefined;
 
-    /** Whether reads run in the helper: read on each use, so a test can turn it off. */
-    get on(): boolean {
-        return process.env.PI_POCKET_FOLDER_HELPER !== "0";
-    }
-
     /**
      * Run one of `reads` for `folder`. Fails with `FolderSilent` when the folder does not answer in time, and at once
      * while the same read of it is known not to.
@@ -289,12 +282,6 @@ export class Folders {
     }
 
     #ask(folder: string, name: ReadName, args: unknown[]): Promise<unknown> {
-        if (!this.on) {
-            return import("./folder-reads.ts").then(async ({ loadRead }) =>
-                (await loadRead(name))(...args),
-            );
-        }
-
         const limit = LONG.has(name) ? FOLDER_LIMITS.longestMs : FOLDER_LIMITS.readMs;
 
         if (WRITES.has(name)) {
