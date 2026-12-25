@@ -3,10 +3,24 @@ import { constants } from "node:fs";
 import { copyFile, lstat, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 
+/** A file that cannot be replaced: its folder takes no new file, it is mounted by itself, or another program has it. */
+const IN_PLACE: ReadonlySet<string | undefined> = new Set([
+    "EACCES",
+    "EBUSY",
+    "ENAMETOOLONG",
+    "ENOSYS",
+    "ENOTSUP",
+    "EOPNOTSUPP",
+    "EPERM",
+    "EROFS",
+    "EXDEV",
+]);
+
 /**
  * Replace a file in one step: Stop can end the process of an agent in the middle of a write, and the old file is whole
  * then. False when this file cannot be replaced, and has to be written in place: it is not there, has a second name or
- * another owner, or its folder takes no new file.
+ * another owner, or its folder takes no new file. Any other failure, such as a full disk, is thrown: a write in place
+ * would leave half of the file.
  */
 export async function replaceFile(
     path: string,
@@ -33,11 +47,13 @@ export async function replaceFile(
 
             return true;
         }
-    } catch {
-        // In place, then.
+    } catch (error) {
+        if (!IN_PLACE.has((error as NodeJS.ErrnoException).code) && signal?.aborted !== true) {
+            throw error;
+        }
+    } finally {
+        await rm(beside, { force: true }).catch(() => {});
     }
-
-    await rm(beside, { force: true }).catch(() => {});
 
     return false;
 }
