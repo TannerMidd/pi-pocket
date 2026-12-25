@@ -70,8 +70,12 @@ async function runIn(app: PocketApp, id: ConversationId, command: string, file: 
 const reports = async (app: PocketApp, lead: ConversationId, answer: string) =>
     (await modelTexts(app, lead)).filter((text) => text.includes(answer)).length;
 
-test("a worker is not finished while a background job of it runs, and its answer comes after that", async (t) => {
-    const { app, lead, worker } = await setup(t);
+test("a worker is not finished while a background job of it runs, and what it says, or its failure, comes after that", async (t) => {
+    const { app, lead, worker } = await setup(t, (request) =>
+        lastText(request as never).text === "break"
+            ? fauxAssistantMessage([], { stopReason: "error", errorMessage: "it broke" })
+            : fauxAssistantMessage([fauxText("the last words")]),
+    );
     const id = await worker("Worker");
     const job = await app.background.start(id, {
         command: "sleep 600",
@@ -79,23 +83,28 @@ test("a worker is not finished while a background job of it runs, and its answer
         requestedBy: owner(app).id,
     });
 
-    await say(app, id, "the last words");
+    const before = await reports(app, lead, "finished its run");
+
+    await say(app, id, "talk");
+    await say(app, id, "break");
     await new Promise((resolve) => setTimeout(resolve, 500));
     assert.equal(app.linkedSessions.hasPendingReport(id), true);
-    assert.equal(await reports(app, lead, "the last words"), 0);
+    assert.equal(await reports(app, lead, "finished its run"), before);
+    assert.equal(await reports(app, lead, "it broke"), 0);
 
     const [shown] = await app.linkedSessions.list(lead);
 
-    assert.deepEqual([shown?.busy, shown?.jobNames], [false, ["sleep 600"]]);
+    assert.deepEqual([shown?.busy, shown?.left], [false, ["sleep 600"]]);
 
     await app.background.stop(id, job.id);
-    await until(async () => (await reports(app, lead, "the last words")) === 1, "the report");
+    await until(async () => (await reports(app, lead, "it broke")) === 1, "the failure");
+    assert.equal(await reports(app, lead, "finished its run"), before + 1);
     assert.ok(windows || !alive(-job.pid), "nothing of the job runs");
     assert.equal(app.linkedSessions.hasPendingReport(id), false);
 });
 
 test("a worker cannot be accepted while something that it started runs, and the answer names it", async (t) => {
-    const { app, lead, worker } = await setup(t);
+    const { base, app, lead, worker } = await setup(t);
     const id = await worker("Worker");
     const [{ address: to }] = (await app.linkedSessions.list(lead)) as [{ address: string }];
     const job = await app.background.start(id, {
@@ -111,6 +120,45 @@ test("a worker cannot be accepted while something that it started runs, and the 
     assert.equal(app.sessionMeta(id)?.worktreeReleaseHandoff, undefined);
 
     await app.background.stop(id, job.id);
+
+    if (!windows) {
+        // What no signal ends, and then a list of programs that cannot be read.
+        const [pid] = await runIn(
+            app,
+            id,
+            `sleep 600 >/dev/null 2>&1 & echo $! > ${join(base, "left")}`,
+            join(base, "left"),
+        );
+        const kill = process.kill.bind(process);
+        const deaf = t.mock.method(process, "kill", (to: number, signal?: number) =>
+            signal === 0 ? kill(to, 0) : true,
+        );
+        const state = async () => (await app.linkedSessions.list(lead))[0]?.left;
+
+        await say(app, id, "finished now");
+        await until(() => app.workerPrograms.stuck.has(id), "it stays");
+        assert.deepEqual(await state(), ["sleep 600"]);
+        assert.equal(await reports(app, lead, "finished now"), 0);
+        await assert.rejects(
+            app.linkedSessions.accept(lead, { to }, "left"),
+            /This still runs: `sleep 600`/,
+        );
+        deaf.mock.restore();
+
+        const unread = t.mock.getter(app.agentProcesses, "pids", () => {
+            throw new Error("not read");
+        });
+
+        await app.linkedSessions.closeLeft(id);
+        assert.deepEqual(await state(), []);
+        await assert.rejects(app.linkedSessions.accept(lead, { to }, "unread"), /still running/);
+        assert.equal(await reports(app, lead, "finished now"), 0);
+        unread.mock.restore();
+        await app.linkedSessions.closeLeft(id);
+        await until(async () => (await reports(app, lead, "finished now")) === 1, "the report");
+        assert.equal(alive(pid!), false);
+    }
+
     assert.equal((await app.linkedSessions.accept(lead, { to }, "later")).accepted, true);
 });
 

@@ -914,24 +914,6 @@ export class DarwinTable implements ProcTable {
     }
 }
 
-/** How long after its row a task's first process may start, where its start was not recorded. */
-const LAUNCH_SECONDS = 10;
-
-/**
- * macOS: a program that hides its environment shows no marker. Its number and its start tell instead: no number comes
- * back within a second, nor within `LAUNCH_SECONDS`.
- */
-function hiddenLeader(table: ProcTable, item: TaskRef, leader: Proc): boolean {
-    const after = leader.start - Math.floor(item.startedAt / 1000);
-
-    return (
-        table.hides?.(leader.pid) === true &&
-        (item.startTicks === undefined
-            ? after >= 0 && after <= LAUNCH_SECONDS
-            : leader.start === item.startTicks)
-    );
-}
-
 function ownsLeader(
     table: ProcTable,
     item: TaskRef,
@@ -943,9 +925,11 @@ function ownsLeader(
         !gone(leader) &&
         leader.pid === item.pid &&
         leader.pgid === item.pid &&
-        ((leader.start === item.startTicks &&
-            (!table.coarse || table.marked(leader.pid, item.marker, guess))) ||
-            hiddenLeader(table, item, leader))
+        leader.start === item.startTicks &&
+        // macOS: one that hides its environment shows no marker, but no number comes back within a second.
+        (!table.coarse ||
+            table.marked(leader.pid, item.marker, guess) ||
+            table.hides?.(leader.pid) === true)
     );
 }
 
@@ -1279,25 +1263,20 @@ export class PosixProcesses implements TaskProcesses {
         }, true);
 
         // Before their parents end: what they started is known by them.
-        this.#seen.set(task.marker, new Map(own.map((each) => [each.pid, each.start])));
+        if (own.length > 0) {
+            this.#seen.set(task.marker, new Map(own.map((each) => [each.pid, each.start])));
+        } else {
+            this.#seen.delete(task.marker);
+        }
 
         if (group) {
             authorize?.();
             kill(-task.pid, name);
         }
 
-        const marked = await this.#look(
-            () => [...markedProcesses(this.#table, task.marker), ...this.#stillSeen(task)],
-            true,
-        );
-
-        for (const each of new Map(marked.map((one) => [one.pid, one])).values()) {
+        for (const each of own.filter((one) => !group || one.pgid !== task.pid)) {
             authorize?.();
             kill(each.pid === each.pgid && each.pid !== task.pid ? -each.pid : each.pid, name);
-        }
-
-        if (marked.length === 0) {
-            this.#seen.delete(task.marker);
         }
 
         this.#table.forget();

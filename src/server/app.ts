@@ -16,7 +16,6 @@ import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { cpus, homedir, loadavg } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { isDeepStrictEqual } from "node:util";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import {
     getAgentDir,
@@ -674,8 +673,8 @@ export class PocketApp {
     readonly #stopping = new Map<ConversationId, RunStop>();
     /** Why each session's last run was stopped, when Pi Pocket knows: until its next run. */
     readonly #stopped = new Map<ConversationId, RunStop>();
-    /** The commands each session runs in the background now (`background.ts`): the list and status line show them. */
-    readonly #background = new Map<ConversationId, string[]>();
+    /** How many commands each session runs in the background now (`background.ts`): the list and status line show it. */
+    readonly #background = new Map<ConversationId, number>();
     /** When each busy conversation's run started: its first entry's time, so a restart keeps it. The Team bar shows it. */
     readonly #runAt = new Map<ConversationId, number>();
     /** The first entry of each busy conversation's run whose time `#runAt` holds, or is being read. */
@@ -3434,29 +3433,27 @@ export class PocketApp {
     }
 
     /**
-     * Keep the commands a session runs in the background, starting ones too. While their extension is off no watch
-     * settles a task whose process died, so only a task with a live process counts. True when they changed.
+     * Count the commands a session runs in the background, starting ones too. While their extension is off no watch
+     * settles a task whose process died, so only a task with a live process counts. True when the count changed.
      */
     #noteBackground(
         id: ConversationId,
         doc: { items: Record<string, BackgroundTask> } | null | undefined,
     ): boolean {
         const watched = this.background.running;
-        const running = Object.values(doc?.items ?? {})
-            .filter(
-                (item) =>
-                    (item.status === "running" || item.status === "starting") &&
-                    (watched || this.background.alive(id, item)),
-            )
-            .map((item) => snippet(item.command, 120));
+        const running = Object.values(doc?.items ?? {}).filter(
+            (item) =>
+                (item.status === "running" || item.status === "starting") &&
+                (watched || this.background.alive(id, item)),
+        ).length;
 
-        if (isDeepStrictEqual(running, this.#background.get(id) ?? [])) {
+        if (running === (this.#background.get(id) ?? 0)) {
             return false;
         }
 
-        if (running.length === 0) {
+        if (running === 0) {
             this.#background.delete(id);
-            void this.linkedSessions.jobsEnded(id);
+            void this.linkedSessions.closeLeft(this.rootOf(id));
         } else {
             this.#background.set(id, running);
         }
@@ -3573,7 +3570,7 @@ export class PocketApp {
     }
 
     backgroundCount(id: ConversationId): number {
-        return this.#background.get(id)?.length ?? 0;
+        return this.#background.get(id) ?? 0;
     }
 
     /** Whether a session (or any of its subagents) currently waits on a tool approval or an open waiting card. */
@@ -4159,7 +4156,7 @@ export class PocketApp {
 
     /** Whether `id` currently has any live background task tracked in memory. */
     hasRunningBackground(id: ConversationId): boolean {
-        return this.#background.has(id);
+        return (this.#background.get(id) ?? 0) > 0;
     }
 
     /** Set or clear a session's volatile `team step` status in memory without writing `SessionsDoc`. */
@@ -4233,7 +4230,7 @@ export class PocketApp {
                 const counts = countSubagents(subagents.get(id) ?? []);
                 const background = this.#background.get(Number(id) as unknown as ConversationId);
                 const backgroundQueued =
-                    background !== undefined
+                    background !== undefined && background > 0
                         ? this.background.queuedCount(Number(id) as unknown as ConversationId)
                         : 0;
                 const spent = spentBySession.get(Number(id) as unknown as ConversationId) ?? 0;
@@ -4286,9 +4283,10 @@ export class PocketApp {
                     ...(here.length === 0 ? {} : { people: here }),
                     ...(chat === undefined ? {} : { chatAt: chat.at, chatBy: chat.userId }),
                     ...(counts === undefined ? {} : { subagents: counts }),
-                    ...(background === undefined
-                        ? {}
-                        : { background: background.length, backgroundNames: background }),
+                    ...(background === undefined ? {} : { background }),
+                    ...(this.workerPrograms.stuck.has(Number(id) as unknown as ConversationId)
+                        ? { stillRuns: true }
+                        : {}),
                     ...(backgroundQueued > 0 ? { backgroundQueued } : {}),
                     ...(spent >= 0.01 ? { spend: Math.round(spent * 100) / 100 } : {}),
                 };

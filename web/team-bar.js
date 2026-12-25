@@ -89,12 +89,12 @@ function workerState(session, jobs) {
         return "failed";
     }
 
-    if (session.stopped) {
-        return "stopped";
+    // Not finished while a job of it, or what it left, runs.
+    if (!session.stopped && (session.background > 0 || session.stillRuns)) {
+        return "working";
     }
 
-    // Not finished while a job of it runs.
-    return (session.background ?? 0) > 0 ? "working" : "done";
+    return session.stopped ? "stopped" : "done";
 }
 
 const LIVE = new Set(["waiting", "working", "queued"]);
@@ -218,9 +218,7 @@ function stopWords(stop) {
 }
 
 const doing = (session) =>
-    session.busy || !session.backgroundNames
-        ? nowDoing(session, store.state.peeks?.[session.id])
-        : session.backgroundNames.join(", ");
+    session.busy ? nowDoing(session, store.state.peeks?.[session.id]) : "still running";
 
 function waitWords(session) {
     if (session.approval) {
@@ -458,10 +456,6 @@ function WhenOf({ item }) {
     const { state, session, agent } = item;
 
     if (state === "working") {
-        if (session && !session.busy) {
-            return "still running";
-        }
-
         return item.started === undefined
             ? "works"
             : html`<${Elapsed} since=${item.started} prefix="works " />`;

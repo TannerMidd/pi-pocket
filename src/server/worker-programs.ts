@@ -9,7 +9,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import type { ConversationId } from "@earendil-works/pi-durable";
 import type { PocketApp } from "./app.ts";
 import { describe } from "./errors.ts";
-import { type Program, programs, run } from "./processes.ts";
+import { type Program, programs } from "./processes.ts";
 
 /** A command or a background job of the worker, and when it ran. */
 export type Ran = { pid: number; at: number; ended?: number };
@@ -21,20 +21,10 @@ const during = ({ start }: Program, { at, ended = Date.now() }: Ran) =>
     start >= at - START_MS && start <= ended + START_MS;
 
 /** Whether `text` has `value` with one of `before` (or nothing) in front of it, and one of `after` behind it. */
-function holds(text: string, value: string, before: string, after: string): boolean {
-    for (let at = text.indexOf(value); at >= 0; at = text.indexOf(value, at + 1)) {
-        const end = at + value.length;
-
-        if (
-            (at === 0 || before.includes(text[at - 1]!)) &&
-            (end === text.length || after.includes(text[end]!))
-        ) {
-            return true;
-        }
-    }
-
-    return false;
-}
+const holds = (text: string, value: string, before: string, after: string) =>
+    new RegExp(`(^|[${before}])${value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}($|[${after}])`).test(
+        text,
+    );
 
 /** Those of `all` that belong to the worker with this scratch `folder`. Never one of `keep`, or what those come from. */
 export function programsOf(
@@ -81,15 +71,14 @@ export function programsOf(
             (platform === "win32"
                 ? parent === undefined || parent.start > each.start
                 : platform === "darwin" && each.parent === 1 && each.leads) &&
-            holds(each.command, folder, " \"'=", " \"'/\\") &&
+            holds(each.command, folder, " \"'=", " \"'/\\\\") &&
             ran.some((one) => during(each, one))
         );
     };
 
     const found = new Map<number, Program>();
 
-    // Parents come before what they started.
-    for (const each of [...all].sort((a, b) => a.start - b.start || a.pid - b.pid)) {
+    for (const each of all) {
         if (!kept.has(each.pid) && (started(each) || orphaned(each))) {
             found.set(each.pid, each);
         }
@@ -114,6 +103,8 @@ export class WorkerPrograms {
     readonly #app: PocketApp;
     /** The commands of each worker since it was last finished. */
     readonly #ran = new Map<ConversationId, Ran[]>();
+    /** The commands of what a worker left and what did not end; empty when the system did not say what runs. */
+    readonly stuck = new Map<ConversationId, string[]>();
 
     constructor(app: PocketApp) {
         this.#app = app;
@@ -134,41 +125,37 @@ export class WorkerPrograms {
         if (on) {
             ran.push({ pid, at: Date.now() });
         } else {
-            const last = ran.findLast((each) => each.pid === pid && each.ended === undefined);
-
-            if (last !== undefined) {
-                last.ended = Date.now();
+            for (const each of ran.filter((one) => one.pid === pid)) {
+                each.ended ??= Date.now();
             }
         }
     }
 
-    /** Whether a background job of this session or of its subagents runs. */
-    jobRuns(id: ConversationId): boolean {
-        return this.#app.conversationsOf(id).some((each) => this.#app.hasRunningBackground(each));
+    /** Whether a background job of the session or of a subagent runs, or a subagent works. */
+    #helped(id: ConversationId): boolean {
+        const app = this.#app;
+
+        return app
+            .conversationsOf(id)
+            .some((each) => app.hasRunningBackground(each) || (each !== id && app.isBusy(each)));
     }
 
-    /** Whether something that the session started still works: a background job, or a subagent. */
-    helped(id: ConversationId): boolean {
-        return (
-            this.jobRuns(id) ||
-            this.#app.conversationsOf(id).some((each) => each !== id && this.#app.isBusy(each))
-        );
+    /** Whether something that was started in the session still runs. */
+    unfinished(id: ConversationId): boolean {
+        return this.stuck.has(id) || this.#helped(id);
     }
 
-    /** Whether the session or a subagent of it works, or a job of theirs runs. */
-    works(id: ConversationId): boolean {
-        return this.#app.isBusy(id) || this.helped(id);
-    }
-
-    /** What of a worker still runs, by command: its background jobs, else what the system does not end (`close`). */
-    async left(id: ConversationId): Promise<string[]> {
-        if (!this.jobRuns(id)) {
-            return this.close(id);
+    /** The commands of what still runs there, as far as they are known; none when the session is finished. */
+    async left(id: ConversationId): Promise<string[] | undefined> {
+        if (!this.unfinished(id)) {
+            return undefined;
         }
 
-        return (await this.#jobs(id))
-            .filter(({ status }) => status === "running" || status === "starting")
-            .map(({ command }) => command);
+        const jobs = (await this.#jobs(id)).filter(
+            ({ status }) => status === "running" || status === "starting",
+        );
+
+        return [...jobs.map(({ command }) => command), ...(this.stuck.get(id) ?? [])];
     }
 
     async #jobs(id: ConversationId) {
@@ -179,75 +166,80 @@ export class WorkerPrograms {
         ).flat();
     }
 
-    /** End what a worker left running, unless it works. Gives the commands of what the system does not end. */
-    async close(id: ConversationId): Promise<string[]> {
+    /** End what an idle worker left running. Gives whether it is finished. */
+    async close(id: ConversationId): Promise<boolean> {
         const app = this.#app;
         const folder = app.workerSpace.folder(id);
-
-        // Its first command makes the folder.
-        if (app.sessionMeta(id)?.linkedFrom === undefined || !existsSync(folder)) {
-            return [];
-        }
-
-        let left: Program[] = [];
+        const works = () => app.isBusy(id) || this.#helped(id);
+        let left: string[] = [];
+        let why = "a program that this worker left does not end";
 
         try {
             for (let tries = 0; tries < 20; tries++) {
-                if (this.works(id)) {
-                    return [];
+                if (works()) {
+                    return false;
                 }
 
-                // The stop of a job does not end each one: macOS hides the environment of its own programs.
-                const jobs = (await this.#jobs(id))
-                    .filter(({ pid }) => pid > 0)
-                    .map(({ pid, startedAt, endedAt }) => ({ pid, at: startedAt, ended: endedAt }));
-                const all = await programs();
+                // Its first command makes the folder.
+                const found =
+                    app.sessionMeta(id)?.linkedFrom === undefined || !existsSync(folder)
+                        ? []
+                        : await this.#find(id, folder);
 
-                if (this.works(id)) {
-                    return [];
+                if (works()) {
+                    return false;
                 }
 
-                left = programsOf(
-                    all,
-                    {
-                        // Pi Pocket itself can have this environment, when a command of the worker started it.
-                        folder: process.env["PI_POCKET_SCRATCH"] === folder ? "\0" : folder,
-                        ran: [...(this.#ran.get(id) ?? []), ...jobs],
-                    },
-                    app.agentProcesses.pids,
-                );
-
-                if (left.length === 0) {
+                if (found.length === 0) {
                     this.#ran.delete(id);
 
-                    return [];
+                    if (this.stuck.delete(id)) {
+                        app.scheduleSessions();
+                    }
+
+                    return true;
                 }
 
-                if (process.platform === "win32") {
-                    await run("taskkill", [
-                        "/F",
-                        ...left.flatMap(({ pid }) => ["/PID", String(pid)]),
-                    ]).catch(() => {});
-                } else {
-                    for (const { pid } of left) {
-                        try {
-                            process.kill(pid, "SIGKILL");
-                        } catch {
-                            // It ended.
-                        }
+                left = found.map(({ command }) => command);
+
+                for (const { pid } of found) {
+                    try {
+                        process.kill(pid, "SIGKILL");
+                    } catch {
+                        // It ended.
                     }
                 }
 
                 await delay(50);
             }
-
-            app.log(`session ${String(id)}: a program that this worker left does not end`);
         } catch (error) {
-            app.log(
-                `session ${String(id)}: could not end what this worker left: ${describe(error)}`,
-            );
+            why = `could not end what this worker left: ${describe(error)}`;
         }
 
-        return left.map(({ command }) => command);
+        if (!this.stuck.has(id)) {
+            app.log(`session ${String(id)}: ${why}`);
+        }
+
+        this.stuck.set(id, left);
+        app.scheduleSessions();
+
+        return false;
+    }
+
+    async #find(id: ConversationId, folder: string): Promise<Program[]> {
+        // The stop of a job does not end each one: macOS hides the environment of its own programs.
+        const jobs = (await this.#jobs(id))
+            .filter(({ pid }) => pid > 0)
+            .map(({ pid, startedAt, endedAt }) => ({ pid, at: startedAt, ended: endedAt }));
+
+        return programsOf(
+            await programs(),
+            {
+                // Pi Pocket itself can have this environment, when a command of the worker started it.
+                folder: process.env["PI_POCKET_SCRATCH"] === folder ? "\0" : folder,
+                ran: [...(this.#ran.get(id) ?? []), ...jobs],
+            },
+            this.#app.agentProcesses.pids,
+        );
     }
 }

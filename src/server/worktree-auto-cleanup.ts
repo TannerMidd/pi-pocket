@@ -1238,7 +1238,7 @@ export class WorktreeAutoCleanup {
         }
 
         return meta.worktree !== undefined && meta.worktreeReleaseHandoff !== undefined
-            ? "The clean-up was turned off after its release. Accept or archive it again."
+            ? "The clean-up was turned off after its release. Accept it again."
             : meta.worktreeKept;
     }
 
@@ -1753,7 +1753,7 @@ export class WorktreeAutoCleanup {
         if (await this.#usedAfter(id, last.at)) {
             return {
                 newestId,
-                release: `The worker was used, or may have been, after its lead ${trigger === "accept" ? "accepted" : "archived"} it. Accept or archive it again.`,
+                release: `The worker was used, or may have been, after its lead ${trigger === "accept" ? "accepted" : "archived"} it. Accept it again.`,
             };
         }
 

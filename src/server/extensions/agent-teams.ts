@@ -167,9 +167,11 @@ function stateOf(each: LinkedSession, now: number, quote: (text: string) => stri
         return "idle, waits for a person to answer";
     }
 
-    return each.jobNames === undefined
-        ? "idle"
-        : `still running: its answer is there, and the report comes when ${each.jobNames.map(quote).join(", ")} ends or is stopped`;
+    if (!each.left?.length) {
+        return each.left === undefined ? "idle" : "still running";
+    }
+
+    return `still running: its answer is there, and the report comes when ${each.left.map(quote).join(", ")} ends or is stopped`;
 }
 
 /**
@@ -1477,6 +1479,7 @@ export default function createAgentTeams(host: PocketHost, web?: ExtensionWeb) {
                     { to: args.to, reason: args.reason, keepJobs: args.keepJobs },
                     key,
                 );
+                const ended = jobs.filter((job) => job.running !== true);
 
                 return reply(
                     [
@@ -1486,11 +1489,17 @@ export default function createAgentTeams(host: PocketHost, web?: ExtensionWeb) {
                             : [
                                   `Withdrew ${plural(withdrawn, "queued message", "queued messages")} that agents sent.`,
                               ]),
-                        ...(jobs.length === 0
+                        ...(ended.length === 0
                             ? []
                             : [
-                                  `Stopped ${plural(jobs.length, "background job", "background jobs")} (${jobs.map((job) => job.id).join(", ")}).`,
+                                  `Stopped ${plural(ended.length, "background job", "background jobs")} (${ended.map((job) => job.id).join(", ")}).`,
                               ]),
+                        ...jobs
+                            .filter((job) => job.running)
+                            .map(
+                                (job) =>
+                                    `${job.id} is not stopped yet: a program of it still runs. Pi Pocket goes on to stop it.`,
+                            ),
                         ...(args.keepJobs === true ? ["Its background jobs keep running."] : []),
                         "No report comes for this stop.",
                     ].join(" "),

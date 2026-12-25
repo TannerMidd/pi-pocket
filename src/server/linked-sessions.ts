@@ -298,7 +298,7 @@ function tooLong(message: string): void {
     }
 }
 
-type StoppedJob = { id: string; command: string };
+type StoppedJob = { id: string; command: string; running?: true };
 type CallOutcome =
     | { busy: boolean; stopping?: boolean; withdrawn?: number; jobs?: StoppedJob[] }
     | { archived: boolean; repeating: number; delayHours?: number }
@@ -565,8 +565,8 @@ export class LinkedSessions implements LinkedSessionsApi {
     readonly ownerApprovals: LinkedApprovals;
     readonly #app: PocketApp;
     /**
-     * Run-end reports that wait, by worker and report key: the lead could not take them yet, or a background job or a
-     * subagent of the worker works. Tried again (`watch`, `jobsEnded`).
+     * Run-end reports that wait, by worker and report key: the lead could not take them yet, or something that was
+     * started in the worker still runs. Tried again (`watch`, `closeLeft`).
      */
     readonly #owed = new Map<string, { id: ConversationId; lead: ConversationId; end: RunEnd }>();
     #retrying = false;
@@ -864,17 +864,17 @@ export class LinkedSessions implements LinkedSessionsApi {
         const app = this.#app;
         const offEnded = app.events.on("run.ended", (run) => {
             const id = run.conversationId as unknown as ConversationId;
-            const lead = run.conversationId === run.session ? this.#reportsTo(id) : undefined;
+            const lead = this.#reportsTo(id);
 
-            // The end of a run closes what the worker left running, before its lead hears of the end.
-            const closed = app.workerPrograms.close(run.session as unknown as ConversationId);
-
-            // The last subagent of a worker ended: an answer of the worker can wait for that.
+            // What the worker says can wait for the last subagent.
             if (run.conversationId !== run.session) {
-                void closed.then(retry);
+                void this.closeLeft(run.session as unknown as ConversationId);
 
                 return;
             }
+
+            // The end of a run closes what the worker left running, before its lead hears of the end.
+            const closed = app.workerPrograms.close(id);
 
             // The lead's own stop gets no report: its result said it all.
             if (lead === undefined || run.stop?.by === "lead") {
@@ -999,7 +999,6 @@ export class LinkedSessions implements LinkedSessionsApi {
         lead: ConversationId,
         failure: string | undefined,
         stop: RunStop | undefined,
-        from: number,
     ): Promise<RunEnd[]> {
         const app = this.#app;
         const user = this.#person(id);
@@ -1014,7 +1013,7 @@ export class LinkedSessions implements LinkedSessionsApi {
             const live = await tx.doc(LiveDoc, id);
             const suppressed = new Set((await tx.doc(RunFailureDoc, id)).suppressed ?? []);
             const activeFirst = live.run === undefined ? undefined : Number(live.run.first ?? 0);
-            const runs = await recentRuns(tx, id, from, MAX_SWEPT);
+            const runs = await recentRuns(tx, id, app.now() - SWEEP_MS, MAX_SWEPT);
             const ends = runs.flatMap((run, at) => {
                 // Skip the in-flight run (its own `run.ended` will report it), but still check earlier completed runs.
                 if (live.run !== undefined) {
@@ -1232,7 +1231,7 @@ export class LinkedSessions implements LinkedSessionsApi {
                       : clipped
                 : end.outcome === "failed"
                   ? (end.failure ?? "its run failed")
-                  : `its run was stopped${await this.#jobsLine(id)}`;
+                  : "its run was stopped";
         const worktree = app.sessionMeta(id)?.worktree;
         let worktreeNote =
             worktree === undefined
@@ -1316,8 +1315,8 @@ export class LinkedSessions implements LinkedSessionsApi {
     }
 
     /**
-     * The report of `id`'s run to `lead`, once the worker is finished: a final answer waits while a background job or
-     * a subagent of it works. The answers that wait go out in their order.
+     * The report of `id`'s run to `lead`, once the worker is finished (`worker-programs.ts`). Those that wait go out in
+     * their order.
      */
     async #reportOnceDone(
         id: ConversationId,
@@ -1326,9 +1325,8 @@ export class LinkedSessions implements LinkedSessionsApi {
         loaded?: { sent: boolean; answer: AssistantMessage | undefined },
     ): Promise<void> {
         if (
-            end.outcome === "done" &&
             loaded?.sent !== true &&
-            (this.#app.workerPrograms.helped(id) || this.hasPendingReport(id))
+            (this.#app.workerPrograms.unfinished(id) || this.hasPendingReport(id))
         ) {
             const token = callKey(id, `run-end:${end.outcome}:${String(end.anchor)}`);
 
@@ -1343,10 +1341,8 @@ export class LinkedSessions implements LinkedSessionsApi {
         );
     }
 
-    /** The last background job of `id` ended: a worker that is idle is finished now. */
-    async jobsEnded(id: ConversationId): Promise<void> {
-        const session = this.#app.rootOf(id);
-
+    /** A subagent or the last background job of a session ended: a worker that is idle can be finished now. */
+    async closeLeft(session: ConversationId): Promise<void> {
         if (this.#app.sessionMeta(session)?.linkedFrom !== undefined) {
             await this.#app.workerPrograms.close(session);
             await this.#retryOwed();
@@ -1443,18 +1439,23 @@ export class LinkedSessions implements LinkedSessionsApi {
                         continue;
                     }
 
-                    // Not finished: it works, or a background job or a subagent of it does.
-                    if (end.outcome === "done" && this.#app.workerPrograms.works(id)) {
+                    if (!(await this.#app.workerPrograms.close(id))) {
                         continue;
                     }
 
-                    await this.#app.workerPrograms.close(id);
                     await this.#report(id, lead, end).catch((error: unknown) => {
                         if ((error as { status?: unknown } | null)?.status !== 409) {
                             this.#owed.delete(key);
                             this.#refused(id, lead, end.outcome, error);
                         }
                     });
+                }
+
+                // One with no report that waits is tried again too.
+                for (const id of this.#app.workerPrograms.stuck.keys()) {
+                    if (!this.hasPendingReport(id)) {
+                        await this.#app.workerPrograms.close(id);
+                    }
                 }
 
                 // In the loop: a limit raised while it wakes the sessions goes round again.
@@ -1559,10 +1560,7 @@ export class LinkedSessions implements LinkedSessionsApi {
             const id = session.id as unknown as ConversationId;
             const lead = session.linkedFrom === undefined ? undefined : this.#reportsTo(id);
 
-            // An answer waits for as long as a background job or a subagent works.
-            const from = app.workerPrograms.helped(id) ? 0 : since;
-
-            if (lead === undefined || session.archived === true || !(session.updatedAt >= from)) {
+            if (lead === undefined || session.archived === true || !(session.updatedAt >= since)) {
                 continue;
             }
 
@@ -1570,9 +1568,10 @@ export class LinkedSessions implements LinkedSessionsApi {
             const stop = failure === undefined ? app.runStop(id) : undefined;
 
             // Undelivered runs in the bounded sweep window, oldest first, even if a newer run already delivered.
-            const missing = await this.#swept(id, lead, failure, stop, from).catch(() => []);
+            const missing = await this.#swept(id, lead, failure, stop).catch(() => []);
 
             for (const end of missing) {
+                await app.workerPrograms.close(id);
                 await this.#reportOnceDone(id, lead, end);
             }
         }
@@ -1606,23 +1605,6 @@ export class LinkedSessions implements LinkedSessionsApi {
 
             return start(lead, this.#app.harness, context);
         });
-    }
-
-    /** The background jobs that still run in `id`, for a report: each wakes it when it ends. Empty when none. */
-    async #jobsLine(id: ConversationId): Promise<string> {
-        const now = this.#app.now();
-        const jobs = (await this.#app.background.list(id)).filter(running);
-
-        if (jobs.length === 0) {
-            return "";
-        }
-
-        const each = jobs.map(
-            (job) =>
-                `${job.id} \`${snippet(job.command, 120)}\` (${String(Math.max(0, Math.round((now - job.startedAt) / 60_000)))} min)`,
-        );
-
-        return `. ${jobs.length === 1 ? "1 background job still runs" : `${String(jobs.length)} background jobs still run`} there: ${each.join(", ")}. ${jobs.length === 1 ? "It wakes it when it ends" : "They wake it when they end"}`;
     }
 
     /** The source's addresses for `targets`, made for those that have none yet: in one commit, only when one is new. */
@@ -1980,6 +1962,8 @@ export class LinkedSessions implements LinkedSessionsApi {
         const live = each.busy === true ? await app.harness.snapshot(LiveDoc, id, context) : null;
         const since = each.busy === true ? app.runAt(id) : undefined;
         const meta = app.sessionMeta(id);
+        const left =
+            meta?.linkedFrom?.id === Number(source) ? await app.workerPrograms.left(id) : undefined;
         const stays =
             meta === undefined
                 ? undefined
@@ -2014,14 +1998,8 @@ export class LinkedSessions implements LinkedSessionsApi {
             ...(stopped === undefined ? {} : { stopped }),
             ...(each.waiting === true ? { waiting: true as const } : {}),
             ...(queued === 0 ? {} : { queued }),
-            ...((each.jobs ?? 0) === 0
-                ? {}
-                : {
-                      jobs: each.jobs,
-                      jobNames: (await app.background.list(id))
-                          .filter(running)
-                          .map((job) => snippet(job.command, 120)),
-                  }),
+            ...((each.jobs ?? 0) === 0 ? {} : { jobs: each.jobs }),
+            ...(left === undefined ? {} : { left: left.map((command) => snippet(command, 120)) }),
             ...(typeof since === "number" ? { since } : {}),
             ...(live == null ||
             (observer.role !== "owner" &&
@@ -3589,9 +3567,11 @@ export class LinkedSessions implements LinkedSessionsApi {
             for (const job of (await app.background.list(id)).filter(running)) {
                 const stopped = await app.background.stop(id, job.id, "pi");
 
-                if (stopped === undefined || !running(stopped)) {
-                    jobs.push({ id: job.id, command: snippet(job.command, 120) });
-                }
+                jobs.push({
+                    id: job.id,
+                    command: snippet(job.command, 120),
+                    ...(stopped !== undefined && running(stopped) ? { running: true } : {}),
+                });
             }
         }
 
@@ -3672,16 +3652,17 @@ export class LinkedSessions implements LinkedSessionsApi {
             throw new HttpError(409, "That worker's worktree was already released.");
         }
 
-        if (app.conversationsOf(id).some((each) => app.isBusy(each))) {
+        await app.workerPrograms.close(id);
+        const left = await app.workerPrograms.left(id);
+
+        if (app.conversationsOf(id).some((each) => app.isBusy(each)) || left?.length === 0) {
             throw new HttpError(
                 409,
                 "That worker is still running: accept it after its report, or stop it first.",
             );
         }
 
-        const left = await app.workerPrograms.left(id);
-
-        if (left.length > 0) {
+        if (left !== undefined) {
             throw new HttpError(
                 409,
                 `That worker is not finished. This still runs: ${left.map((each) => `\`${snippet(each, 120)}\``).join(", ")}. Accept the worker once it has ended or was stopped.`,
