@@ -1547,7 +1547,7 @@ export class LinkedSessions implements LinkedSessionsApi {
     }
 
     /**
-     * At start: the linked sessions idle and used in the last day, archived or not, each send the reports of their newest
+     * At start: the linked sessions idle, not archived, and used in the last day each send the reports of their newest
      * runs that their lead does not have (a crash came between a run's end and its report, or a restart while it was
      * owed). The keys find those sent.
      */
@@ -1562,7 +1562,7 @@ export class LinkedSessions implements LinkedSessionsApi {
             // An answer waits for as long as a background job or a subagent works.
             const from = app.workerPrograms.helped(id) ? 0 : since;
 
-            if (lead === undefined || !(session.updatedAt >= from)) {
+            if (lead === undefined || session.archived === true || !(session.updatedAt >= from)) {
                 continue;
             }
 
