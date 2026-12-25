@@ -10,6 +10,7 @@ import {
 } from "./helpers.ts";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { uptime } from "node:os";
 import { dirname, join } from "node:path";
 import { after, test, type TestContext } from "node:test";
 import { BackgroundDoc } from "../src/server/docs.ts";
@@ -108,6 +109,25 @@ test("a positive group probe distinguishes zombies, executable members, and miss
     member(222, "S", 222, 222);
     write("223/other", "");
     assert.equal(await members(), undefined, "an unreadable stat is not absence");
+});
+
+test("a child without the marker counts by the session of its job", async (t) => {
+    const { member, task, backend, next } = fixture(t);
+    const boot = Date.now() - uptime() * 1000;
+    const exited = { ...task, exitedAt: boot + 120 };
+
+    // As `env -i sleep 600 &` leaves it.
+    member(103, "S");
+    member(104, "S", 104);
+    member(105, "S", 105, 105);
+    next();
+    assert.deepEqual(await backend.members(exited, true), [103]);
+    assert.deepEqual(await backend.left(exited), [104]);
+    assert.equal(await backend.members(task, true), undefined, "nothing says when its job ended");
+    member(103, "S", 101, 101, 5000);
+    member(104, "S", 104, 101, 5000);
+    next();
+    assert.equal(await backend.members(exited, true), undefined, "from after its job");
 });
 
 test("a failed census delays another scan; absence is never cached", (t) => {

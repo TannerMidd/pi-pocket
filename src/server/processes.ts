@@ -110,6 +110,8 @@ type Proc = {
     start: number;
     cpu?: number;
     ppid?: number;
+    /** Its session (Linux). */
+    sid?: number;
 };
 
 const gone = (info: Proc) => info.state === "Z" || info.state === "X";
@@ -130,8 +132,10 @@ interface ProcTable {
     marked(pid: number, marker: string, guess?: boolean): boolean;
     /** Whether the system shows no environment of it: macOS, for its own programs (`bash`, `sleep`, `tail`). */
     hides?(pid: number): boolean;
-    /** The processes of a session, from the newest table (macOS). */
+    /** The processes of a session, from the newest table. */
     inSession?(id: number): Proc[];
+    /** A time in ms since 1970, as `Proc.start` counts. */
+    startAt?(ms: number): number;
     /** Optional fast path when a `Proc` record (with `ppid` and `start`) is already known from `list()`. */
     markedProc?(proc: Proc, marker: string): boolean;
     /** False when the reads since `begin` missed nothing. */
@@ -275,6 +279,14 @@ export class LinuxTable implements ProcTable {
         }
 
         return all;
+    }
+
+    inSession(id: number): Proc[] {
+        return this.list(true).filter((each) => each.sid === id);
+    }
+
+    startAt(ms: number): number {
+        return ((ms - (Date.now() - uptime() * 1000)) / 1000) * this.ticks;
     }
 
     zombiesOnly(task: TaskRef): boolean {
@@ -764,6 +776,10 @@ export class DarwinTable implements ProcTable {
         });
     }
 
+    startAt(ms: number): number {
+        return Math.floor(ms / 1000);
+    }
+
     /** With the system's own Perl, as Node cannot ask for it (310: `getsid`). Without Perl, no session is known. */
     async #readSessions(): Promise<void> {
         const all = this.#scan?.all ?? [];
@@ -936,24 +952,28 @@ function ownsLeader(
 const zombieCandidate = Symbol("zombie group");
 
 /**
- * macOS: the processes of the session that a task's first process opened, in whatever group. No new session gets its
- * number while one of them runs, so with that process gone, one from its time proves the rest.
+ * The processes of the session that a task's first process opened, in whatever group and with whatever environment. No
+ * new session gets its number while one of them runs, so with that process gone, one from its time proves the rest.
  */
 function sessionOf(table: ProcTable, item: TaskRef): Proc[] {
     if (item.pid <= 0 || (item.boot !== undefined && item.boot !== table.boot)) {
         return [];
     }
 
-    const all = table.inSession?.(item.pid) ?? [];
+    const all = (table.inSession?.(item.pid) ?? []).filter((each) => !gone(each));
     const leader = table.stat(item.pid, true);
-    const ours =
-        leader === undefined
-            ? all.some(
-                  (each) =>
-                      each.start >= Math.floor(item.startedAt / 1000) &&
-                      each.start * 1000 <= (item.exitedAt ?? 0),
-              )
-            : ownsLeader(table, item, leader);
+    const { exitedAt } = item;
+    let ours: boolean;
+
+    if (leader === undefined) {
+        const from = item.startTicks ?? table.startAt?.(item.startedAt) ?? Infinity;
+        // The clocks do not agree to the millisecond, and no number comes back within a second.
+        const to = exitedAt === undefined ? -1 : (table.startAt?.(exitedAt + 1000) ?? -1);
+
+        ours = all.some((each) => each.start >= from && each.start <= to);
+    } else {
+        ours = gone(leader) ? leader.start === item.startTicks : ownsLeader(table, item, leader);
+    }
 
     return ours ? all : [];
 }
@@ -1005,8 +1025,9 @@ function groupMembers(
     const marked = (each: Proc) => table.marked(each.pid, item.marker, guess);
 
     if (reused(first) || reused(leader)) {
-        // A marked process in a reused group can be stopped individually, but never signal this group.
-        return undefined;
+        // Another program leads it now. No program gets the number of a group that has a member, so the task's ended. A
+        // marked process in it can be stopped individually, but never signal this group.
+        return leader !== undefined && !gone(leader) && !group.some(marked) ? [] : undefined;
     }
 
     const live = group.filter((each) => !gone(each));

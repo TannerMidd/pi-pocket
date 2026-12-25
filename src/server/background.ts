@@ -1012,7 +1012,7 @@ export class BackgroundTasks {
         return this.#procs.signal(this.#ref(conversationId, item), name, authorize);
     }
 
-    /** Whether every process of a task ended, waiting up to `ms` for it. */
+    /** Whether every process of a task surely ended, waiting up to `ms` for it. With no pid, no command of it ran. */
     async #allEnded(
         conversationId: ConversationId,
         item: BackgroundTask,
@@ -1020,10 +1020,16 @@ export class BackgroundTasks {
     ): Promise<boolean> {
         const until = Date.now() + ms;
 
-        while (
-            (await this.#alive(conversationId, item, true)) ||
-            (await this.#left(conversationId, item)).length > 0
-        ) {
+        const ended = async () => {
+            const alive = await this.#alive(conversationId, item, true);
+
+            return (
+                (alive === false || (alive === undefined && item.pid <= 0)) &&
+                (await this.#left(conversationId, item)).length === 0
+            );
+        };
+
+        while (!(await ended())) {
             if (Date.now() >= until) {
                 return false;
             }
@@ -2559,7 +2565,10 @@ export class BackgroundTasks {
             }
 
             if (stored?.status === "starting") {
-                stored.status = cancelled && observation.processAlive !== true ? "stopped" : "lost";
+                stored.status =
+                    cancelled && (observation.processAlive ?? item.pid > 0) === false
+                        ? "stopped"
+                        : "lost";
                 stored.endedAt = this.#app.now();
                 stored.notify = false;
 

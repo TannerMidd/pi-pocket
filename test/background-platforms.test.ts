@@ -475,6 +475,34 @@ test(
     },
 );
 
+test(
+    "a job with a program that nobody can tell from others does not show as stopped",
+    { skip: process.platform === "win32" || (psDenied && "the Nix sandbox denies /bin/ps") },
+    async () => {
+        const id = await newSession(app);
+        // Its first process is killed, so nothing says when it ended.
+        const item = await app.background.start(id, {
+            requestedBy: owner(app).id,
+            command: "env -i sleep 600 >/dev/null 2>&1 & echo $! > unknown; wait",
+            notify: false,
+        });
+        const left = await pidIn(item, "unknown");
+
+        process.kill(item.pid, "SIGKILL");
+        await wait(500);
+
+        const stopped = await app.background.stop(id, item.id);
+
+        assert.equal(stopped?.status === "stopped" && running(left), false);
+
+        if (running(left)) {
+            process.kill(left, "SIGKILL");
+        }
+
+        await until(async () => (await one(id)).status !== "running", "the end", 15_000);
+    },
+);
+
 processTest("a task whose shell exits runs while its child runs", async () => {
     const id = await newSession(app);
     const item = await app.background.start(id, {
