@@ -8,8 +8,6 @@
  * - Stop answers at once. What a stopped call still holds (the place in a file's queue) stays held until it has ended.
  * - A process that says nothing for `silentMs` is ended, its commands first.
  * - Nothing runs twice: a call whose process ended says that nobody knows how far it came. Only plain reads run again.
- *
- * `agentProcesses: false` in config.json, or `PI_POCKET_AGENT_PROCESS=off`, runs all of it in the server, as before 0.37.
  */
 import type { ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";

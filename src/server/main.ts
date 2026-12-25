@@ -24,7 +24,6 @@ import {
     SocketPathError,
 } from "./socket-path.ts";
 import { restoreMissingNpmPackage } from "./update-state.ts";
-import { startWatchdog } from "./watchdog.ts";
 
 // A resident process can reach recovery even when a stopped package switch left no live folder.
 restoreMissingNpmPackage(APP_ROOT);
@@ -131,7 +130,6 @@ chmodSync(options.data, 0o700);
 const STOP_LIMIT_MS = 10_000;
 
 let app: PocketApp | undefined;
-let watchdog: ReturnType<typeof startWatchdog> | undefined;
 
 let stopping = false;
 /** A stop asked for while starting, done once the start finishes. */
@@ -149,8 +147,6 @@ const stop = async (code: number) => {
     }
 
     stopping = true;
-    // From here on the launcher sees to it that this process ends.
-    void watchdog?.stop();
     // Closing also removes the socket file (`--socket`): Node unlinks the path it listened on.
     server.close();
     server.closeAllConnections();
@@ -278,8 +274,6 @@ const [{ PocketApp: App }, { createHandler: makeHandler }] = await Promise.all([
     import("./app.ts"),
     import("./http.ts"),
 ]);
-
-watchdog = startWatchdog(options.data, launcher);
 const opened = await App.open({
     dataDir: options.data,
     defaultCwd: options.cwd,
@@ -315,8 +309,6 @@ const token = encodeURIComponent(opened.config.ownerToken);
 await opened.updates.recover().catch((error: unknown) => {
     console.error(`Pi Pocket could not finish its update: ${(error as Error).message}`);
 });
-
-watchdog.ready();
 
 if (launcher) {
     process.send?.({

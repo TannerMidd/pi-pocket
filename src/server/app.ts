@@ -53,7 +53,6 @@ import {
     type UsageState,
 } from "@earendil-works/pi-durable";
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
-import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { SqliteStorage } from "@earendil-works/pi-durable/storage/sqlite";
 import {
     type NodeSqliteDatabase,
@@ -104,11 +103,9 @@ import {
     type WorktreeReleaseRecord,
 } from "./docs.ts";
 import { AgentProcesses, inAgentProcess } from "./agent-process.ts";
-import { agentEnvChanges } from "./agent-env.ts";
 import { describe, HttpError } from "./errors.ts";
 import { FolderWaits } from "./folder-waits.ts";
 import { folders, within } from "./folders.ts";
-import { settleStalls } from "./watchdog.ts";
 import { lookAtPaths } from "./worktrees.ts";
 import { ExtensionCommands } from "./extension-commands.ts";
 import { ExtensionWebs, mayUse } from "./extension-web.ts";
@@ -647,7 +644,6 @@ export class PocketApp {
     #websAll = false;
     readonly #clients = new Set<Client>();
     readonly #rooms = new Map<ConversationId, Promise<Room>>();
-    readonly #envs = new Map<string, ExecutionEnv>();
     /** The process of each agent at work (`agent-process.ts`). */
     readonly agentProcesses: AgentProcesses;
     readonly #workspaceProviders = new Map<
@@ -1347,7 +1343,6 @@ export class PocketApp {
             this.#log(`The extension gallery could not check its updates: ${describe(error)}`);
         });
         await this.#themeDefaultStillHere();
-        this.#settleStalls();
         await this.loader.loadAll();
 
         const dbPath = join(this.dataDir, "pocket.sqlite");
@@ -2457,43 +2452,7 @@ export class PocketApp {
             return provider.env(cwd);
         }
 
-        if (this.config.agentProcesses) {
-            return this.agentProcesses.env(Number(id), cwd);
-        }
-
-        let env = this.#envs.get(cwd);
-
-        if (env === undefined) {
-            env = new NodeExecutionEnv({ cwd, shellEnv: agentEnvChanges() });
-            this.#envs.set(cwd, env);
-        }
-
-        return env;
-    }
-
-    /** Why the server had to be started again (`watchdog.ts`), for the owner. */
-    #stallLine: string | undefined;
-
-    /** Turn off an extension that stopped the server twice, before it loads again. */
-    #settleStalls(): void {
-        try {
-            const { line, off } = settleStalls(this.dataDir, {
-                isOn: (file) => this.loader.enabled(file),
-                turnOff: (file) => this.config.setExtensionEnabled(file, false),
-            });
-
-            this.#stallLine = line;
-
-            for (const [file, why] of off) {
-                this.loader.whyOff(file, why);
-            }
-
-            if (line !== undefined) {
-                this.#log(line);
-            }
-        } catch (error) {
-            this.#log(`stalls.json not read: ${describe(error)}`);
-        }
+        return this.agentProcesses.env(Number(id), cwd);
     }
 
     // ─── Clients ────────────────────────────────────────────────────────────
@@ -2643,12 +2602,6 @@ export class PocketApp {
 
         if (client.user.role === "owner" && this.themes.failure !== undefined) {
             client.send("notice", { level: "warning", message: this.themes.failure });
-        }
-
-        if (client.user.role === "owner" && this.#stallLine !== undefined) {
-            client.send("notice", { level: "warning", message: this.#stallLine });
-            // For all of the owner's tabs, which come back together, and not again each time one reconnects.
-            setTimeout(() => (this.#stallLine = undefined), 10_000).unref();
         }
 
         if (arriving) {
@@ -5591,10 +5544,6 @@ export class PocketApp {
                 storageClosed = true;
 
                 await this.agentProcesses.close();
-
-                for (const env of this.#envs.values()) {
-                    await env.cleanup(context);
-                }
             } finally {
                 // After the harness: a browser call cut off by the stop resumes as interrupted, not as failed.
                 await this.browsers.closeAll({ final: true }).catch(() => {});

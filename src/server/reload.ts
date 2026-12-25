@@ -87,7 +87,6 @@ export const BUILT_IN_MODULES: ReadonlySet<string> = new Set(
 );
 /** Modules the app cannot work without: always on. */
 const REQUIRED = new Set(["prompt.ts"]);
-
 /**
  * The built-in modules that are off in a profile older than 0.37.0 with no saved choice. In a newer profile every module
  * is off until the owner turns it on (`cleanSlate` in `config.ts`). Drop-ins are off in both.
@@ -517,11 +516,6 @@ export class ExtensionLoader {
         const module = this.#module(file);
 
         return module !== undefined && this.#isOn(module);
-    }
-
-    /** Say in the list why a module is off, until it is turned on. */
-    whyOff(file: string, why: string): void {
-        this.#errors.set(file, why);
     }
 
     files(): string[] {

@@ -20,9 +20,7 @@ Lancet Guard may not load on Android. If it is on but fails, start with `PI_POCK
 
 Pi Pocket reads project folders in helper processes, so that a folder that does not answer (iCloud, a network) stops only the sessions in it. If those processes cannot run on a system, start with `PI_POCKET_FOLDER_HELPER=0`: the server then reads the folders itself, as before.
 
-Each agent at work has a process of its own for its commands and its file tools, so that one that hangs or works hard holds only itself. If that makes trouble on a system, put `"agentProcesses": false` in `config.json` and restart, or start with `PI_POCKET_AGENT_PROCESS=off`: the server then runs them itself, as before.
-
-If the server itself stops answering for a minute, most often because of an extension, it starts again and running work goes on. An extension that does this twice is turned off, and you see one line about it. The log and `stalls.json` in the data folder say where the server was. Start with `PI_POCKET_WATCHDOG=off` to turn this off.
+Each agent at work has a process of its own for its commands and its file tools, so that one that hangs or works hard holds only itself.
 
 ## Remote access
 

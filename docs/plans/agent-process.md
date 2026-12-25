@@ -1,6 +1,6 @@
 # A process for each agent
 
-Status: all 3 steps are built: `src/server/folders.ts`, `src/server/agent-process.ts`, and `src/server/watchdog.ts`. The section "The order now" replaces what the other sections say where they differ. The result to reach: no agent can lock up the server. If 1 agent works hard, hangs, or crashes, the browser, all other agents, and Stop continue to work.
+Status: step 1 (`src/server/folders.ts`) and step 2 (`src/server/agent-process.ts`) are built. Step 3 is on the branch `feat/agent-process-watchdog`, not merged. The section "The order now" replaces what the other sections say where they differ. The result to reach: no agent can lock up the server. If 1 agent works hard, hangs, or crashes, the browser, all other agents, and Stop continue to work.
 
 ## What blocks the server today
 
@@ -86,14 +86,12 @@ The result, on the owner's Mac (macOS, load average 3 to 4, a database of 1.3 GB
 
 **Systems.** `fork`, its channel, and `SIGKILL` work on macOS, Linux, and Windows. On Windows, the commands of a killed process end through the job objects of `processes.ts`. Measured on macOS only; CI must show the other two.
 
-**The setting.** `agentProcesses` in `config.json`, on by default, with a switch in App settings and `PI_POCKET_AGENT_PROCESS=off` for a server that does not start. Off is the code of today. `PI_POCKET_STORAGE_THREAD=off` does the same for the thread. An old version ignores the field, and the database does not change.
-
 ## Steps, each alone and with tests
 
 1. **Folders (can go out first).** The folder helper, and all synchronous reads of the 30 places plus `worktrees.ts`, `linked-sessions.ts`, and `project-model.ts` through it. A session waits for its first read and then uses the last copy while a new one loads. Its person sees "This folder does not answer". `host.skills(cwd)` is synchronous and public, so it answers from the last copy. The launcher also sets `UV_THREADPOOL_SIZE=64`: with it, 7 hung reads did no harm. That is a stopgap until step 3.
    Test: `test/load/slow-fs.mjs` makes each call in 1 folder hang and records who made it. The test fails on any call from the main thread. A named pipe at `AGENTS.md` does not work as a test: `resource-loader.js:135` skips what is not a file.
 2. **The database thread**, and a watch in it: when the main thread is silent for 1 s, it logs how long, and which module, tool, or hook had started. Today nobody could say what blocked.
-3. **The process of an agent:** model requests, file tools, and commands. Then Stop, crashes, and the setting.
+3. **The process of an agent:** model requests, file tools, and commands. Then Stop and crashes.
 4. **Tools of extensions** in the process, for a module that says so (`export const agentProcess = true`), and the final proof: 10 busy agents, 1 that blocks its thread without an end, 1 that is killed. The server answers in less than 100 ms the complete time, and all others finish.
 
 ## What this does not solve

@@ -720,7 +720,6 @@ test("output without an end costs the server little", async (t) => {
 
 test("the tools of a session run in its process, and the setting turns that off", async () => {
     const id = await newSession(app);
-    const other = await newSession(app);
     const call = (asked: string) =>
         asked.includes("do it")
             ? fauxAssistantMessage(
@@ -745,17 +744,6 @@ test("the tools of a session run in its process, and the setting turns that off"
     if (!windows) {
         assert.doesNotMatch(texts, new RegExp(`parent ${process.pid}`));
         assert.equal(app.agentProcesses.pids.length, 1);
-    }
-
-    process.env.PI_POCKET_AGENT_PROCESS = "off";
-
-    try {
-        await say(app, other, "do it");
-        await say(app, other, "change it");
-        assert.equal(readFileSync(join(work, "tool.txt"), "utf8"), "alpha\ngamma\n");
-        assert.equal(app.agentProcesses.pids.length, windows ? 1 : 1, "no new one");
-    } finally {
-        delete process.env.PI_POCKET_AGENT_PROCESS;
     }
 });
 

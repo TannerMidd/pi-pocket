@@ -43,7 +43,6 @@ import {
     rollBackUpdate,
     stopMeansRollBack,
 } from "../server/update-state.ts";
-import { stalledAtStart } from "../server/watchdog.ts";
 import {
     accent,
     bold,
@@ -641,7 +640,6 @@ function startServer(first: boolean): void {
             PI_POCKET_WORKTREES_DIR: undefined,
         },
     });
-    const startedAt = Date.now();
     /** This start said it was ready: a stop after that is not a new version that cannot start. */
     let ready = false;
     // A new version that hangs before it is ready never exits: stop it, so the exit goes back to the version before.
@@ -724,21 +722,6 @@ function startServer(first: boolean): void {
         state.serverReady = false;
 
         if (quitting) {
-            return;
-        }
-
-        // An extension hung before the server was ready (`watchdog.ts`), and is off at the next start: neither this
-        // version's fault, nor a reason to give up.
-        const stalled = ready ? undefined : stalledAtStart(options.data, startedAt);
-
-        if (stalled !== undefined) {
-            log(
-                yellow(
-                    `  The extension ${stalled} hung as Pi Pocket started: starting without it.`,
-                ),
-            );
-            startServer(false);
-
             return;
         }
 

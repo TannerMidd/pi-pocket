@@ -98,7 +98,6 @@ test("the processes that the server starts run from an installed package", (t) =
         `const { folders } = await import(${module("src/server/folders.ts")});
 const project = ${JSON.stringify(project)};
 const { AgentProcesses, toolRunner } = await import(${module("src/server/agent-process.ts")});
-const { startWatchdog, WATCHDOG_LIMITS } = await import(${module("src/server/watchdog.ts")});
 const { BACKGROUND_CONTEXT: context } = await import(${module("node_modules/@earendil-works/chord/dist/context/index.js")});
 const out = { read: await folders.read(project, "text", project + "/notes.txt") };
 const agents = new AgentProcesses(${JSON.stringify(join(temp, "data"))}, (line) => console.error(line));
@@ -109,11 +108,6 @@ out.command = [ran.ok, printed.trim()];
 await toolRunner(env)("edit", { path: "notes.txt", edits: [{ oldText: "one", newText: "two" }] }, context);
 out.edited = await folders.read(project, "text", project + "/notes.txt");
 await agents.close();
-const dog = startWatchdog(${JSON.stringify(temp)}, false, { ...WATCHDOG_LIMITS, beatMs: 50, noteMs: 300 });
-dog.ready();
-await new Promise((resolve) => setTimeout(resolve, 2000));
-for (const end = Date.now() + 1500; Date.now() < end; );
-await new Promise((resolve) => setTimeout(resolve, 200));
 console.log(JSON.stringify(out));
 process.exit();
 `,
@@ -131,8 +125,6 @@ process.exit();
         command: [true, "from a command"],
         edited: "two\n",
     });
-    // The watchdog's thread runs there too.
-    assert.match(run.stderr, /Pi Pocket does not answer: in /);
 });
 
 test("modulesWith finds packages that npm put in a node_modules folder above Pi Pocket", (t) => {
