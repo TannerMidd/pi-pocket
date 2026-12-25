@@ -1022,6 +1022,49 @@ test(
     },
 );
 
+test(
+    "a session opened while a closed sheet's history entry comes off stays open",
+    real,
+    async () => {
+        const second = await newSession(app);
+
+        await fresh();
+        await tap(row(first));
+        await reach({ path: `/s/${first}` }, "the session");
+        await tap('.topbar [aria-label="Menu"]');
+        await reach({ sheet: "menu", layers: 1 }, "the menu");
+
+        // The next session is chosen after the step back is asked for, and before its popstate arrives.
+        const shown = await inPage<{ path: string; id: number; view: number | null }>(`
+            const { closeSheet, navigate, store } = await import("/store.js");
+
+            await new Promise((resolve) => {
+                history.go = (delta) => {
+                    delete history.go;
+                    history.go(delta);
+                    navigate(${Number(second)});
+                    resolve();
+                };
+                closeSheet();
+            });
+
+            while (location.pathname !== "/s/${second}") {
+                await new Promise((resolve) => setTimeout(resolve, 20));
+            }
+
+            await new Promise((resolve) => setTimeout(resolve, 1500));
+
+            return JSON.stringify({
+                path: location.pathname,
+                id: store.state.conversationId,
+                view: store.state.view.conversation?.id ?? null,
+            });
+        `);
+
+        assert.deepEqual(shown, { path: `/s/${second}`, id: Number(second), view: Number(second) });
+    },
+);
+
 test("a swipe reversed at lift leaves Files open", real, async () => {
     await fresh();
     await tap(row(first));
