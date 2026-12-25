@@ -10,7 +10,7 @@
 import { chmodSync, mkdirSync } from "node:fs";
 import { createServer } from "node:http";
 import { networkInterfaces } from "node:os";
-import { resolve } from "node:path";
+import { join, resolve } from "node:path";
 // Only types from the app here: its modules load below, after the signal handlers (loading takes a moment).
 import { setServerEnv } from "./agent-env.ts";
 import type { AccessInfo, PocketApp } from "./app.ts";
@@ -24,6 +24,7 @@ import {
     SocketPathError,
 } from "./socket-path.ts";
 import { restoreMissingNpmPackage } from "./update-state.ts";
+import { startWatchdog } from "./watchdog.ts";
 
 // A resident process can reach recovery even when a stopped package switch left no live folder.
 restoreMissingNpmPackage(APP_ROOT);
@@ -130,6 +131,7 @@ chmodSync(options.data, 0o700);
 const STOP_LIMIT_MS = 10_000;
 
 let app: PocketApp | undefined;
+let endWatch: (() => void) | undefined;
 
 let stopping = false;
 /** A stop asked for while starting, done once the start finishes. */
@@ -147,6 +149,7 @@ const stop = async (code: number) => {
     }
 
     stopping = true;
+    endWatch?.();
     // Closing also removes the socket file (`--socket`): Node unlinks the path it listened on.
     server.close();
     server.closeAllConnections();
@@ -311,6 +314,7 @@ await opened.updates.recover().catch((error: unknown) => {
 });
 
 if (launcher) {
+    endWatch = startWatchdog(join(options.data, "restarts.json"));
     process.send?.({
         type: "ready",
         ...(options.socket === undefined
