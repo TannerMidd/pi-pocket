@@ -1522,6 +1522,8 @@ export class SessionCleanup {
             });
         }
 
+        await step("its scratch folder", () => app.workerSpace.remove(id));
+
         const retention = await this.#retention(new Set());
         const kept: number[] = [];
 

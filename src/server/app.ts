@@ -193,6 +193,7 @@ import { CoreSecrets } from "./secrets.ts";
 import { SeenLooks } from "./seen.ts";
 import { BackgroundTasks } from "./background.ts";
 import { SessionCleanup } from "./session-cleanup.ts";
+import { WorkerSpace } from "./worker-space.ts";
 import { runStartupPurgeIfScheduled } from "./sqlite-purge.ts";
 import { Shares } from "./share.ts";
 import { ThingHub } from "./thing-hub.ts";
@@ -614,6 +615,8 @@ export class PocketApp {
     readonly thingHub = new ThingHub(this);
     readonly things: Things = new Things(this, this.thingHub);
     readonly sessionCleanup = new SessionCleanup(this);
+    /** The scratch folders of workers (`worker-space.ts`). */
+    readonly workerSpace = new WorkerSpace(this);
     /** Extension modules' pages for anyone with the address (`public-links.ts`), which need no sign-in. */
     readonly publicLinks = new PublicLinks(this);
     /** What happens in the app, for extensions (`app-events.ts`, `host.on`). */
@@ -798,6 +801,7 @@ export class PocketApp {
             (id, held, gone, signal) =>
                 this.folderWaits.held(Number(id) as unknown as ConversationId, held, gone, signal),
         );
+        this.commandEnvs.add((run) => this.workerSpace.env(run));
         this.#lockFile = join(options.dataDir, "harness.lock");
         this.#log = options.log ?? ((line) => console.log(line));
         this.cacheKeeper = new CacheKeeper({

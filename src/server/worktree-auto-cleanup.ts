@@ -3407,6 +3407,11 @@ export class WorktreeAutoCleanup {
                         throw new WorktreeStaysError("The owner hears of it first.", true);
                     }
 
+                    await app.workerSpace.remove(convId, () => {
+                        requireActive();
+                        this.#requireNotUsed(convId, worktree, true);
+                    });
+
                     return folder;
                 },
                 saveIsolated: async (isolatedPath, proof) => {
