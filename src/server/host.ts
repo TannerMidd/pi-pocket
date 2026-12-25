@@ -209,8 +209,8 @@ export interface LinkedSessionsApi {
         key: string,
     ): Promise<{ archived: boolean; repeating: number; delayHours?: number }>;
     /**
-     * Explicitly accept an eligible direct worktree worker's result without archiving or hiding it, and remove its
-     * worktree after the owner's delay, or once nothing uses it. New work cancels the release.
+     * Explicitly accept an eligible direct worker's result. After the owner's delay, or once nothing uses them, its
+     * scratch folder and its worktree are removed, and it is archived. New work cancels this.
      * Since 0.36.0.
      */
     accept?(

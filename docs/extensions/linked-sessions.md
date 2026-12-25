@@ -16,7 +16,7 @@ A linked session is an ordinary session. The session list shows it under the ses
 
 `start(source, { title?, message, model?, thinking?, cwd?, worktree? }, key)` makes the session, and sends `message` to it as its first message. It returns `{ session, address }`: the id of the new session, and the source's address for it.
 
-- Since 0.33.0, `worktree: true` makes the session in a git worktree of its own, as a person's worktree session is made (`SessionCommands.inPlace`), and stores it in its session entry. The result then has `worktree: { path, branch }`. The first message gets one line that names the branch, says that ignored files (such as `node_modules`) are not there, and asks it to commit there before it answers. Its run-end reports say where its work is. A folder that is not in a git repository, a remote workspace, or a sandbox is refused (400). A start that fails before its session is made removes the worktree; once the session is made, the worktree is its own, and a repeat of the start delivers the first message again. Since 0.36.0, `worktree: true` also respects the owner's **Allow new worktrees** setting (403 when off), drive-aware placement, and space checks (409 on low space). While **Clean up finished workers' worktrees** is on, an `accept` or an `archive` by the lead releases the worktree: see [Release of a worktree](#release-of-a-worktree). The branch and frozen read-only transcript stay visible (not auto-archived), and resumed execution (`send`, `submit`, shell) in a released worker is refused (`409`) so continuation starts a new session or worker instead of falling back to a shared folder.
+- Since 0.33.0, `worktree: true` makes the session in a git worktree of its own, as a person's worktree session is made (`SessionCommands.inPlace`), and stores it in its session entry. The result then has `worktree: { path, branch }`. The first message gets one line that names the branch, says that ignored files (such as `node_modules`) are not there, and asks it to commit there before it answers. Its run-end reports say where its work is. A folder that is not in a git repository, a remote workspace, or a sandbox is refused (400). A start that fails before its session is made removes the worktree; once the session is made, the worktree is its own, and a repeat of the start delivers the first message again. Since 0.36.0, `worktree: true` also respects the owner's **Allow new worktrees** setting (403 when off), drive-aware placement, and space checks (409 on low space). While **Clean up finished workers' worktrees** is on, an `accept` or an `archive` by the lead releases the worktree: see [Release of a worktree](#release-of-a-worktree). The branch and the frozen read-only transcript stay, an accepted worker is archived, and resumed execution (`send`, `submit`, shell) in a released worker is refused (`409`) so continuation starts a new session or worker instead of falling back to a shared folder.
 
 - `cwd` selects an existing working folder using the same path rules as the folder picker (including `~`). Prefer an absolute path. A blank `cwd` counts as no `cwd`. A relative `cwd` resolves against the folder of the server process, not the folder of the source. The child loads that folder's project context and tools; the source stays in its own folder. A missing path or a file is rejected before a session is created. Since 0.19.0: an older Pi Pocket ignores `cwd` and uses the source's folder, so a gallery entry that needs it sets `minPocket` to `0.19.0`.
 - Without `title`, the title is the first line of the message.
@@ -92,19 +92,19 @@ A lead can turn this off with `host.linkedSessions.reports(lead, { take: false }
 - It needs the same access as `send`, and since 0.33.0 only the session that started it may archive it.
 - Since 0.28.0.
 
-## Accept a finished worktree worker
+## Accept a finished worker
 
-`accept(source, { to }, key)` explicitly accepts an eligible direct worktree worker's result without archiving or hiding it.
+`accept(source, { to }, key)` explicitly accepts an eligible direct worker's result. The rest is automatic: when the timer ends, its scratch folder and its worktree go, and since 0.37.0 it is archived in the same step. Until then it stays in the list. A lead does not archive it.
 
 - Only the session that started it may call it, with owner authority and the same access as `archive`.
-- It refuses a session with no worktree of its own, one that Pi works in now, and a worktree that Pi Pocket did not make. Since 0.37.0 it also refuses one while something that it started still runs, and names it.
+- It refuses a session that Pi works in now, and a worktree that Pi Pocket did not make. Since 0.37.0 it also refuses one while something that it started still runs, and names it.
 - When **Clean up finished workers' worktrees** is on, it returns `{ accepted: true, scheduled: true, delayHours }`. When it is off, it returns `{ accepted: false, scheduled: false }`, and the worktree stays.
 - Once released after acceptance, the direct lead can page bounded visible text history (`team read` with `history: true`) through the durable accepted entry ceiling without waking the worker, enforcing current reset, edit, hidden-value, audience, and recipient-provider controls (siblings, legacy/archive-only releases, and active or idle workers are refused).
 - Since 0.36.0.
 
 ## Release of a worktree
 
-Since 0.37.0, `accept` and `archive` by the lead start the same timer (Menu → App settings → **Worktrees** → **Delete them**: at once, 2 hours, 1 day, or 1 week; 2 hours by default). When it ends, only the stored session stays. It still opens and reads as before.
+Since 0.37.0, `accept` and `archive` by the lead start the same timer (Menu → App settings → **Worktrees** → **Delete them**: at once, 2 hours, 1 day, or 1 week; 2 hours by default). When it ends, only the stored session stays, in the archive. It still opens and reads as before.
 
 - The complete worktree folder goes, and Git's own record of it. Files that Git ignores and `.env` files are deleted with the folder, and there is no copy of them.
 - The branch goes only when a local branch that Pi Pocket did not make has all of its commits (you merged it, or it has none of its own), and nothing was saved for it. Each hour Pi Pocket looks again.

@@ -1277,7 +1277,7 @@ export class LinkedSessions implements LinkedSessionsApi {
                 app.config.worktreeCleanupOnComplete &&
                 app.config.userById(app.sessionMeta(id)?.createdBy ?? "")?.role === "owner"
             ) {
-                worktreeNote = `${worktreeNote} Once you have reviewed this work, its finished files are outside this folder, and you need no follow-up, call team archive on this worker (or team accept, to keep it in the list). Its worktree folder then goes ${afterLabel(app.config.worktreeCleanupDelayHours)}, with ignored files and .env files. Its branch goes too if a local branch of yours has all of its commits, so merge it first. Its transcript stays.`;
+                worktreeNote = `${worktreeNote} Once you have reviewed this work, its finished files are outside this folder, and you need no follow-up, call team accept on this worker. The rest is automatic: ${afterLabel(app.config.worktreeCleanupDelayHours)}, its worktree folder goes, with ignored files and .env files, and it is archived. Its branch goes too if a local branch of yours has all of its commits, so merge it first. Its transcript stays.`;
             }
         }
 
@@ -3631,7 +3631,7 @@ export class LinkedSessions implements LinkedSessionsApi {
     }
 
     /**
-     * Explicitly accept a direct eligible worker's result without archiving or hiding it. Records durable acceptance
+     * Explicitly accept a direct eligible worker's result. It is archived when its folders go. Records durable acceptance
      * provenance (`trigger: "accept"`) and removes its scratch folder, and its worktree if it has one, after the owner's delay, or
      * once nothing uses it. Uncommitted work is saved first. New work for the worker cancels the release.
      */

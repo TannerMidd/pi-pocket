@@ -748,7 +748,7 @@ accept?(
 
 Since 0.36.0 · Experimental
 
-Explicitly accepts an eligible direct worktree worker's result without archiving or hiding it, and removes its worktree after the owner's delay (`delayHours`, default 2), or once nothing uses it. Its branch goes too when a local branch that Pi Pocket did not make has all of its commits ([Release of a worktree](../linked-sessions.md#release-of-a-worktree)). Only the session that started it may call it, and it requires the owner's authority plus the same access as `archive`. Returns `{ accepted: false, scheduled: false }` when the owner disabled finished-worker worktree cleanup. New work for the worker cancels the release. An older Pi Pocket has no `accept`: check for it.
+Explicitly accepts an eligible direct worker's result. After the owner's delay (`delayHours`, default 2), or once nothing uses them, its scratch folder and its worktree are removed, and it is archived. Its branch goes too when a local branch that Pi Pocket did not make has all of its commits ([Release of a worktree](../linked-sessions.md#release-of-a-worktree)). Only the session that started it may call it, and it requires the owner's authority plus the same access as `archive`. Returns `{ accepted: false, scheduled: false }` when the owner disabled finished-worker worktree cleanup. New work for the worker cancels the release. An older Pi Pocket has no `accept`: check for it.
 
 #### `linkedSessions.reports`
 

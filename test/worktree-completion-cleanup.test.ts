@@ -1442,7 +1442,7 @@ test("startup recovery releases the earliest deadline first", async (t) => {
     );
 });
 
-test("explicit lead accept releases eligible worktree worker without archiving, preserves provenance, stays independent of manual archive, and surfaces status to parent tools", async (t) => {
+test("explicit lead accept releases eligible worktree worker and archives it then, preserves provenance, stays independent of manual archive, and surfaces status to parent tools", async (t) => {
     const { repo, app, lead } = await setupSuite(t, "pp-b2-accept-", { graceMs: 60 });
     const worker = await startFinishedWorker(app, lead.id, "Accept Worker", "b2-w-1");
     const workerTree = app.sessionMeta(worker.session)!.worktree!;
@@ -1498,10 +1498,10 @@ test("explicit lead accept releases eligible worktree worker without archiving, 
     assert.equal(app.sessionMeta(manualWorker.session)?.worktreeReleaseHandoff, undefined);
     await setArchived(app, manualWorker.session, true);
 
-    await waitReleased(app, worker.session, "accepted unarchived worker released");
+    await waitReleased(app, worker.session, "accepted worker released");
     await waitReleased(app, manualWorker.session, "manually archived worker released");
 
-    assert.equal(app.sessionMeta(worker.session)?.archived, false);
+    assert.equal(app.sessionMeta(worker.session)?.archived, true);
     assert.equal(app.sessionMeta(worker.session)?.worktree, undefined);
     assert.equal(app.sessionMeta(worker.session)?.worktreeReleased?.state, "released");
     assert.equal(app.sessionMeta(worker.session)?.worktreeReleased?.trigger, "accept");
@@ -1832,6 +1832,50 @@ test("at once means at once, and 1 week means 1 week", async (t) => {
     assert.equal(app.sessionMeta(nobody.session)?.worktreeReleased, undefined);
 });
 
+test("an accepted worker is in the list until the set time, and is then archived with the removal of its folder, with a worktree or without", async (t) => {
+    const base = makeTempDir(t, "pp-6-archived-");
+    const repo = initWorktreeRepo(join(base, "repo"), REPO_FILES);
+    let offsetMs = 0;
+    const app = await openWorktreeApp(t, {
+        dataDir: join(base, "data"),
+        defaultCwd: repo,
+        provider: scriptedModel().provider,
+        now: () => Date.now() + offsetMs,
+        clockCheckMs: 30,
+    });
+    const lead = await app.commands.createSession(owner(app), { cwd: repo }, MODEL_OPT);
+
+    await say(app, lead.id, "ready");
+    const tree = await startFinishedWorker(app, lead.id, "Tree", "t-arch-1");
+    const plain = await startFinishedWorker(app, lead.id, "Plain", "t-arch-2", false);
+    const workers = [
+        { ...tree, folder: app.sessionMeta(tree.session)!.worktree!.path },
+        { ...plain, folder: app.workerSpace.folder(plain.session) },
+    ];
+
+    // As its first command makes it.
+    await app.workerSpace.env({ conversationId: Number(plain.session), command: "", cwd: repo });
+
+    for (const { address } of workers) {
+        await app.linkedSessions.accept(lead.id, { to: address }, `${address}-accept`);
+    }
+
+    offsetMs += 2 * 60 * 60 * 1000 - 5_000;
+    await sleep(150);
+
+    for (const { session, folder } of workers) {
+        assert.equal(existsSync(folder), true);
+        assert.notEqual(app.sessionMeta(session)?.archived, true);
+    }
+
+    offsetMs += 5_000;
+
+    for (const { session, folder } of workers) {
+        await until(() => app.sessionMeta(session)?.archived === true, "archived at the time");
+        assert.equal(existsSync(folder), false);
+    }
+});
+
 test("after the time only the stored session is left, and a branch that no local branch has, until it is merged or deleted", async (t) => {
     const { base, dataDir, repo, app, lead } = await setupSuite(t, "pp-6-all-");
     const clean = await startFinishedWorker(app, lead.id, "Clean", "all-clean");
@@ -2081,7 +2125,7 @@ test("a worktree whose source folder leads to another repository now stays, and 
     }
 });
 
-test("Agent Teams tool accepts a worktree worker without archiving, reports status in team list, refuses send when released, and omits accept from worker schema", async (t) => {
+test("Agent Teams tool accepts a worktree worker, reports status in team list, refuses send when released, and omits accept from worker schema", async (t) => {
     const base = makeTempDir(t, "pp-b2-teamtool-");
     const dataDir = join(base, "data");
     const repo = initWorktreeRepo(join(base, "repo"), REPO_FILES);
@@ -2148,7 +2192,7 @@ test("Agent Teams tool accepts a worktree worker without archiving, reports stat
 
     const acceptOut = await callTeam({ action: "accept", to: worker.address });
 
-    assert.match(acceptOut, /it stays in the list/);
+    assert.match(acceptOut, /it stays in the list until its folder goes, and is archived then/);
     assert.match(acceptOut, /goes after 2 hours/);
 
     const listWhileAccepted = await callTeam({ action: "list" });
@@ -2156,7 +2200,7 @@ test("Agent Teams tool accepts a worktree worker without archiving, reports stat
     assert.match(listWhileAccepted, new RegExp(`worktree accepted \\(.*${branch}`));
 
     await waitReleased(app, worker.session, "tool-accepted worker released");
-    assert.equal(app.sessionMeta(worker.session)?.archived, undefined);
+    assert.equal(app.sessionMeta(worker.session)?.archived, true);
     assert.equal(app.sessionMeta(worker.session)?.worktreeReleased?.trigger, "accept");
 
     const listAfterRelease = await callTeam({ action: "list" });

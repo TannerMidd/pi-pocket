@@ -606,6 +606,12 @@ export class SessionCommands {
 
                 delete meta.worktree;
                 delete meta.worktreeReleaseHandoff;
+
+                // An accepted worker is archived by itself, with the removal.
+                if (trigger === "accept") {
+                    meta.archived = true;
+                }
+
                 meta.worktreeReleased = {
                     branch: meta.worktreeReleased?.branch ?? worktree.branch,
                     source: meta.worktreeReleased?.source ?? worktree.source,

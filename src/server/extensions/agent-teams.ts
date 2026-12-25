@@ -83,9 +83,9 @@ const goes = (hours = 0) =>
 
 /** Before the worker's folders go. */
 const CHECK_FILES =
-    "Before you accept or archive a worker, check that each finished file you asked for is there, outside the worker's scratch folder and worktree: all that is left in those is deleted.";
+    "Before you accept a worker, check that each finished file you asked for is there, outside the worker's scratch folder and worktree: all that is left in those is deleted.";
 
-const GUIDE = `When you hand work off, use team start by default. Use a subagent only for a review, a second opinion, or a small single task. If unsure, start a linked session. Parallel same-file edits need worktree: true (merge after) or turns. No shared history: brief it fully (goal, paths, what is known, limits, the checks to run). End your turn. Reports wake you; do not poll. Before treating silence as a stall or duplicating the work, check team list once; "working" proves neither progress nor failure. Ask the worker for the missing fact only if you still need it. ${CHECK_FILES} When a worker's work is final, use team accept (keeps it visible; then its scratch folder, worktree and merged branch go); once released, team read history=true pages history for a successor.`;
+const GUIDE = `When you hand work off, use team start by default. Use a subagent only for a review, a second opinion, or a small single task. If unsure, start a linked session. Parallel same-file edits need worktree: true (merge after) or turns. No shared history: brief it fully (goal, paths, what is known, limits, the checks to run). End your turn. Reports wake you; do not poll. Before treating silence as a stall or duplicating the work, check team list once; "working" proves neither progress nor failure. Ask the worker for the missing fact only if you still need it. ${CHECK_FILES} When a worker's work is final, use team accept. The rest is automatic: after the set time its scratch folder, worktree and merged branch go, and it is archived. Do not archive it yourself; once released, team read history=true pages history for a successor.`;
 
 /** Shown with an answer that ended at the output limit, so it is not read as complete. */
 const OUTPUT_LIMIT_NOTE = "Output limit reached. This reply may be incomplete.";
@@ -1109,7 +1109,7 @@ export default function createAgentTeams(host: PocketHost, web?: ExtensionWeb) {
         description:
             "Linked sessions (default for delegated work). start: title+message; list: addresses; " +
             "send: message (answers auto-return); read: answer or released history (history:true); " +
-            "accept: finish worker; stop: end run/jobs; archive: finish+hide/restore; step: status.",
+            "accept: finish worker, the rest is automatic; stop: end run/jobs; archive: hide/restore; step: status.",
         parameters: obj(
             {
                 action: union([
@@ -1451,7 +1451,7 @@ export default function createAgentTeams(host: PocketHost, web?: ExtensionWeb) {
 
                 return reply(
                     result.scheduled
-                        ? `Accepted ${args.to}; it stays in the list. ${goes(result.delayHours)}`
+                        ? `Accepted ${args.to}. The rest is automatic: it stays in the list until its folder goes, and is archived then. ${goes(result.delayHours)}`
                         : `Worktree cleanup for finished workers is off in settings; ${args.to} stays visible with its worktree.`,
                     {
                         accepted: result.accepted,

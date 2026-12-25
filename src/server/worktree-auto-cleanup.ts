@@ -1004,7 +1004,7 @@ export class WorktreeAutoCleanup {
                     this.staysBecause(id, meta) ??
                     (meta.archived === true
                         ? "A person archived it, and not its lead, before 0.37.0, or a guest did. Restore it and archive it again to release it."
-                        : "The lead of this worker can accept or archive it."),
+                        : "The lead of this worker can accept it."),
             };
         }
 
@@ -1772,12 +1772,21 @@ export class WorktreeAutoCleanup {
         };
     }
 
-    async #consumeCompletionHandoff(id: number, expectedToken: string): Promise<void> {
+    async #consumeCompletionHandoff(
+        id: number,
+        expectedToken: string,
+        done = false,
+    ): Promise<void> {
         await this.#app.harness
             .commit(async (tx) => {
                 const meta = (await tx.doc(SessionsDoc)).items[String(id)];
 
                 if (meta?.worktreeReleaseHandoff?.token === expectedToken) {
+                    // An accepted worker is archived by itself, with the removal.
+                    if (done && meta.worktreeReleaseHandoff.trigger === "accept") {
+                        meta.archived = true;
+                    }
+
                     delete meta.worktreeReleaseHandoff;
                 }
             }, context)
@@ -3381,7 +3390,7 @@ export class WorktreeAutoCleanup {
                     requireActive();
                     this.#requireNotUsed(convId, scratch, false);
                 });
-                await this.#consumeCompletionHandoff(id, token);
+                await this.#consumeCompletionHandoff(id, token, true);
 
                 return undefined;
             }
