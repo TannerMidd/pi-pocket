@@ -33,7 +33,7 @@ function cloneIn(cwd: string, ...args: string[]): void {
     gitIn(cwd, "clone", "-q", "-c", "user.name=T", "-c", "user.email=t@example.com", ...args);
 }
 
-function setup(t: TestContext) {
+async function setup(t: TestContext) {
     const base = makeTempDir(t, "pp-save-");
     const repo = initWorktreeRepo(join(base, "repo"), FILES);
     const path = join(base, "tree");
@@ -45,7 +45,7 @@ function setup(t: TestContext) {
         branch: "pocket/one",
         source: repo,
         gitDir: join(repo, ".git"),
-        repoId: repositoryId(join(repo, ".git")),
+        repoId: await repositoryId(join(repo, ".git")),
     };
     const saveAll = async (folder = path, earlier: string[] = []) =>
         saveWorktree(folder, {
@@ -60,7 +60,7 @@ function setup(t: TestContext) {
 }
 
 test("a save holds each file that no branch has, and changes nothing in the worktree", async (t) => {
-    const { base, repo, path, save } = setup(t);
+    const { base, repo, path, save } = await setup(t);
 
     assert.equal(await save(), undefined);
     writeFileSync(join(path, "x.log"), "ignored\n");
@@ -95,7 +95,7 @@ test("a save holds each file that no branch has, and changes nothing in the work
 });
 
 test("a file that cannot be read fails the save", async (t) => {
-    const { path, save } = setup(t);
+    const { path, save } = await setup(t);
 
     writeFileSync(join(path, "closed.txt"), "x\n");
     chmodSync(join(path, "closed.txt"), 0o000);
@@ -104,7 +104,7 @@ test("a file that cannot be read fails the save", async (t) => {
 });
 
 test("a sparse checkout is no change", async (t) => {
-    const { path, save } = setup(t);
+    const { path, save } = await setup(t);
 
     gitIn(path, "sparse-checkout", "set", "--no-cone", "/a.ts", "/.gitignore");
     assert.equal(existsSync(join(path, "sub", "b.ts")), false);
@@ -112,7 +112,7 @@ test("a sparse checkout is no change", async (t) => {
 });
 
 test("a worktree with a submodule moves, saves, and goes; a link in it never takes its target", async (t) => {
-    const { base, repo, path, worktree, save } = setup(t);
+    const { base, repo, path, worktree, save } = await setup(t);
     const library = initWorktreeRepo(join(base, "library"), { "lib.ts": "lib\n" });
 
     gitIn(path, "-c", "protocol.file.allow=always", "submodule", "add", "-q", library, "library");
@@ -136,7 +136,7 @@ test("a worktree with a submodule moves, saves, and goes; a link in it never tak
             checked = true;
         },
         checkBeforeRemove: () => {},
-        canRestore: () => true,
+        canRestore: async () => true,
     });
     assert.equal(checked, true);
     assert.equal(existsSync(isolated), false);
@@ -146,7 +146,7 @@ test("a worktree with a submodule moves, saves, and goes; a link in it never tak
 });
 
 test("staged work that the disk has no more, or has otherwise, is saved too", async (t) => {
-    const { repo, path, save } = setup(t);
+    const { repo, path, save } = await setup(t);
 
     writeFileSync(join(path, "gone.ts"), "only staged\n");
     writeFileSync(join(path, "a.ts"), "staged\n");
@@ -162,7 +162,7 @@ test("staged work that the disk has no more, or has otherwise, is saved too", as
 });
 
 test("a folder that cannot be read fails the save, ignored or not", async (t) => {
-    const { path, save } = setup(t);
+    const { path, save } = await setup(t);
 
     for (const name of ["closed", "closed.log"]) {
         const folder = join(path, name);
@@ -177,7 +177,7 @@ test("a folder that cannot be read fails the save, ignored or not", async (t) =>
 });
 
 test("a repository inside it stays safe: ignored ones are found, and no setting hides work", async (t) => {
-    const { base, path, save } = setup(t);
+    const { base, path, save } = await setup(t);
     const remote = initWorktreeRepo(join(base, "remote"), { "r.ts": "r\n" });
     const inner = join(path, "deep", "clone.log");
 
@@ -210,7 +210,7 @@ test("a repository inside it stays safe: ignored ones are found, and no setting 
 });
 
 test("a clone inside it keeps the folder when its remote no longer has the work, or does not answer", async (t) => {
-    const { base, path, save } = setup(t);
+    const { base, path, save } = await setup(t);
     const remote = initWorktreeRepo(join(base, "remote"), { "r.ts": "r\n" });
     const inner = join(path, "clone.log");
 
@@ -232,7 +232,7 @@ test("a clone inside it keeps the folder when its remote no longer has the work,
 });
 
 test("work that a paused rebase put aside in a repository inside it keeps the folder", async (t) => {
-    const { base, path, save } = setup(t);
+    const { base, path, save } = await setup(t);
     const remote = initWorktreeRepo(join(base, "remote"), { "r.ts": "r\n" });
     const inner = join(path, "clone.log");
 
@@ -245,7 +245,7 @@ test("work that a paused rebase put aside in a repository inside it keeps the fo
 });
 
 test("a file written in a clone inside it after the save fails the last look", async (t) => {
-    const { base, path, saveAll } = setup(t);
+    const { base, path, saveAll } = await setup(t);
     const remote = initWorktreeRepo(join(base, "remote"), { "r.ts": "r\n" });
 
     cloneIn(base, remote, join(path, "clone.log"));
@@ -257,7 +257,7 @@ test("a file written in a clone inside it after the save fails the last look", a
 });
 
 test("env files that nobody committed are in no save, staged or not; committed ones and templates are normal files", async (t) => {
-    const { repo, path, saveAll } = setup(t);
+    const { repo, path, saveAll } = await setup(t);
     const names = [
         "node_modules/dev/.env",
         ".envrc",
@@ -324,7 +324,7 @@ test("env files that nobody committed are in no save, staged or not; committed o
 });
 
 test("a repository in an ignored node_modules holds nothing back", async (t) => {
-    const { repo, path, save } = setup(t);
+    const { repo, path, save } = await setup(t);
 
     writeFileSync(join(repo, ".git", "info", "exclude"), "node_modules/\n");
     initWorktreeRepo(join(path, "node_modules", "dev", "fixture"), { "f.js": "f\n" });
@@ -332,7 +332,7 @@ test("a repository in an ignored node_modules holds nothing back", async (t) => 
 });
 
 test("work that a stopped rebase or merge put aside gets a ref of its own", async (t) => {
-    const { repo, path, saveAll } = setup(t);
+    const { repo, path, saveAll } = await setup(t);
 
     writeFileSync(join(path, "a.ts"), "branch\n");
     gitIn(path, "commit", "-qam", "branch");
@@ -365,7 +365,7 @@ test("work that a stopped rebase or merge put aside gets a ref of its own", asyn
 });
 
 test("what a git filter takes out of a file is saved; a filter that gives all back changes nothing", async (t) => {
-    const { repo, path, save } = setup(t);
+    const { repo, path, save } = await setup(t);
 
     gitIn(repo, "config", "filter.strip.clean", "sed /output/d");
     gitIn(repo, "config", "filter.strip.smudge", "cat");
@@ -387,7 +387,7 @@ test("what a git filter takes out of a file is saved; a filter that gives all ba
 });
 
 test("a bare repository with a commit of its own keeps the folder, ignored or not", async (t) => {
-    const { base, path, save } = setup(t);
+    const { base, path, save } = await setup(t);
     const other = initWorktreeRepo(join(base, "other"), { "o.ts": "o\n" });
 
     for (const name of ["bare", "bare.log"]) {
@@ -403,7 +403,7 @@ test("a bare repository with a commit of its own keeps the folder, ignored or no
 });
 
 test("a new repository with no files, and one in an ignored node_modules, hold nothing back", async (t) => {
-    const { repo, path, save } = setup(t);
+    const { repo, path, save } = await setup(t);
 
     mkdirSync(join(path, "empty"));
     gitIn(join(path, "empty"), "init", "-q");
@@ -416,7 +416,7 @@ test("a new repository with no files, and one in an ignored node_modules, hold n
 });
 
 test("after a cut-off removal, a detached commit with a known tree is saved", async (t) => {
-    const { repo, path, saveAll } = setup(t);
+    const { repo, path, saveAll } = await setup(t);
 
     writeFileSync(join(path, "a.ts"), "work\n");
     const [first] = (await saveAll()).refs;
@@ -434,7 +434,7 @@ test("after a cut-off removal, a detached commit with a known tree is saved", as
 });
 
 test("a write during the save shows in the list of files", async (t) => {
-    const { repo, path, saveAll } = setup(t);
+    const { repo, path, saveAll } = await setup(t);
 
     writeFileSync(join(path, ".env"), "A=1\n");
     const { files } = await saveAll();
@@ -466,7 +466,7 @@ test("a write during the save shows in the list of files", async (t) => {
 });
 
 test("a normal push sends no saved work", async (t) => {
-    const { base, repo, path, save } = setup(t);
+    const { base, repo, path, save } = await setup(t);
     const remote = join(base, "remote.git");
 
     gitIn(base, "init", "-q", "--bare", remote);
@@ -482,7 +482,7 @@ test(
     "a removal that fails in the middle never puts the folder back, and can go on",
     { skip: process.platform === "darwin" ? false : "needs chflags" },
     async (t) => {
-        const { base, repo, path, worktree } = setup(t);
+        const { base, repo, path, worktree } = await setup(t);
         const isolated = join(base, ".releasing-tree");
         const locked = join(isolated, "sub", "b.ts");
         let restored = false;
@@ -493,8 +493,10 @@ test(
                 prepare: async () => ({ originalPath: path, isolatedPath: isolated }),
                 checkBeforeMove: () => {},
                 verifyIsolated: async () => {},
-                checkBeforeRemove: () => execFileSync("chflags", ["uchg", locked]),
-                canRestore: () => true,
+                checkBeforeRemove: () => {
+                    execFileSync("chflags", ["uchg", locked]);
+                },
+                canRestore: async () => true,
                 onRestored: () => {
                     restored = true;
                 },
@@ -525,8 +527,8 @@ test(
 );
 
 /** A worktree with commits and files, as `release` leaves it: saved, and without its folder. */
-function released(t: TestContext) {
-    const all = setup(t);
+async function released(t: TestContext) {
+    const all = await setup(t);
     const { repo, path, worktree, saveAll } = all;
 
     const write = (name: string, text: string, folder = path) => {
@@ -561,7 +563,7 @@ const GONE = { work: "gone", beside: [] };
 const KEPT = { work: "kept", beside: [] };
 
 test("a branch goes only when a local branch that Pi Pocket did not make has its commits", async (t) => {
-    const empty = released(t);
+    const empty = await released(t);
 
     await empty.release();
     gitIn(empty.repo, "config", "branch.pocket/one.description", "x");
@@ -570,7 +572,7 @@ test("a branch goes only when a local branch that Pi Pocket did not make has its
     assert.doesNotMatch(readFileSync(join(empty.repo, ".git", "config"), "utf8"), /pocket\/one/);
     assert.deepEqual(await empty.settle(), GONE, "a branch that is gone stays gone");
 
-    const { base, repo, commit, release, settle, left } = released(t);
+    const { base, repo, commit, release, settle, left } = await released(t);
     const url = join(base, "remote.git");
 
     gitIn(base, "init", "-q", "--bare", url);
@@ -599,7 +601,7 @@ test("a branch goes only when a local branch that Pi Pocket did not make has its
 });
 
 test("two workers with the same commit, and one that takes it back, keep their branches", async (t) => {
-    const { base, repo, worktree, commit, release, settle, left } = released(t);
+    const { base, repo, worktree, commit, release, settle, left } = await released(t);
     const second = join(base, "second");
 
     commit("new.ts", "n\n");
@@ -620,7 +622,7 @@ test("two workers with the same commit, and one that takes it back, keep their b
 });
 
 test("a source folder that leads to another repository, or a repository in the place of the first, deletes nothing", async (t) => {
-    const { base, repo, worktree, release } = released(t);
+    const { base, repo, worktree, release } = await released(t);
     const link = join(base, "link");
     const other = initWorktreeRepo(join(base, "other"), FILES);
     const linked = { ...worktree, source: link };
@@ -655,7 +657,7 @@ test("a source folder that leads to another repository, or a repository in the p
 });
 
 test("only a branch whose own log tells of its start proves the repository of an old release", async (t) => {
-    const { base, repo } = setup(t);
+    const { base, repo } = await setup(t);
     const at = Date.now() + 1000;
     const old = { branch: "pocket/one", source: repo, at };
 
@@ -668,7 +670,7 @@ test("only a branch whose own log tells of its start proves the repository of an
 });
 
 test("saved work goes on the branch, which then stays until a person deletes both", async (t) => {
-    const { repo, path, worktree, write, commit, release, settle, left } = released(t);
+    const { repo, path, worktree, write, commit, release, settle, left } = await released(t);
 
     commit("done.ts", "done\n");
     write("a.ts", "staged\n");
@@ -695,7 +697,7 @@ test("saved work goes on the branch, which then stays until a person deletes bot
 });
 
 test("work beside the branch stays in its own ref, and is named", async (t) => {
-    const { repo, path, write, commit, release, settle, left } = released(t);
+    const { repo, path, write, commit, release, settle, left } = await released(t);
     const tip = commit("tip.ts", "tip\n");
 
     gitIn(path, "checkout", "-q", "--detach", "HEAD^");
@@ -712,7 +714,7 @@ test("work beside the branch stays in its own ref, and is named", async (t) => {
     gitIn(repo, "merge-base", "--is-ancestor", detached, refs[0]!);
 
     // Commits of a detached HEAD that only another worker's branch or an old remote ref has are no safer.
-    const other = released(t);
+    const other = await released(t);
 
     gitIn(other.path, "checkout", "-q", "--detach");
     const only = other.commit("detached.ts", "detached\n");
@@ -723,7 +725,7 @@ test("work beside the branch stays in its own ref, and is named", async (t) => {
     assert.equal(gitIn(other.repo, "rev-parse", BRANCH), only);
 
     // A branch of its own that the worker made and is on keeps them.
-    const own = released(t);
+    const own = await released(t);
 
     gitIn(own.path, "checkout", "-q", "-b", "feature");
     own.commit("new.ts", "n\n");
@@ -733,7 +735,7 @@ test("work beside the branch stays in its own ref, and is named", async (t) => {
 });
 
 test("uncommitted work of a worker that renamed its branch gets that branch again, but never over one that is there", async (t) => {
-    const { repo, path, worktree, write, commit, release, settle, left } = released(t);
+    const { repo, path, worktree, write, commit, release, settle, left } = await released(t);
 
     commit("new.ts", "n\n");
     gitIn(path, "branch", "-m", "feat");
@@ -760,7 +762,7 @@ test("uncommitted work of a worker that renamed its branch gets that branch agai
 });
 
 test("a removal that stopped after the folder went leaves no record in Git that holds the branch", async (t) => {
-    const { base, repo, path, worktree, settle, left } = released(t);
+    const { base, repo, path, worktree, settle, left } = await released(t);
     const place = join(base, ".releasing-one-0123456789ab");
     const other = join(base, ".releasing-two-0123456789ab");
 
@@ -776,7 +778,7 @@ test("a removal that stopped after the folder went leaves no record in Git that 
 });
 
 test("a branch that is checked out, changed, or not of Pi Pocket is never deleted", async (t) => {
-    const { base, repo, worktree, commit, release, settle, left } = released(t);
+    const { base, repo, worktree, commit, release, settle, left } = await released(t);
 
     await release();
     gitIn(repo, "worktree", "add", "-q", join(base, "again"), "pocket/one");

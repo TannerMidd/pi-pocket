@@ -1,6 +1,5 @@
 /** `/api/c/:id`: one conversation's routes, for people the API has checked may see it. */
 import { createHash, randomUUID } from "node:crypto";
-import type { FileHandle } from "node:fs/promises";
 import { basename, extname } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -10,9 +9,10 @@ import { readState, writeState } from "../artifact-state.ts";
 import { deleteArtifact } from "../artifacts.ts";
 import { outcome } from "../background.ts";
 import { readJobSupervision } from "../job-supervision.ts";
-import { openNoFollow } from "../no-follow.ts";
 import type { Attachment, SubmitRequest } from "../commands.ts";
 import { HttpError } from "../errors.ts";
+import { fileHead, fileParts } from "../files.ts";
+import { FolderSilent } from "../folders.ts";
 import type { CommandRequest } from "../extension-commands.ts";
 import { createUpload } from "../upload-references.ts";
 import { prepareModelImage } from "../model-images.ts";
@@ -435,7 +435,7 @@ export async function conversationRoutes(
 
     // Whether Pi trusts the session's project, which its own skills wait for; only the owner answers.
     if (third === "trust" && method === "GET") {
-        return json(response, 200, app.projectTrust(id, user));
+        return json(response, 200, await app.projectTrust(id, user));
     }
 
     if (third === "trust" && method === "POST") {
@@ -449,7 +449,7 @@ export async function conversationRoutes(
             throw new HttpError(400, "choice must be trust, trust-parent, or distrust");
         }
 
-        return json(response, 200, app.setProjectTrust(id, user, body.choice));
+        return json(response, 200, await app.setProjectTrust(id, user, body.choice));
     }
 
     if (third === "fork" && method === "POST") {
@@ -524,7 +524,11 @@ export async function conversationRoutes(
             throw new HttpError(400, "path is required");
         }
 
-        return serveImage(request, response, app.workspace.conversationFile(user, id, requested));
+        return serveImage(
+            request,
+            response,
+            await app.workspace.conversationFile(user, id, requested),
+        );
     }
 
     // A file of the session's folder as a download (a design's export): whom the file viewer lets read it, as it is.
@@ -538,7 +542,7 @@ export async function conversationRoutes(
         // As the viewer's own route (`view`): reading a file whole takes the right to steer, not only to see.
         app.requireSteer(user);
 
-        const file = app.workspace.readableFile(user, id, requested);
+        const file = await app.workspace.readableFile(user, id, requested);
         const name = basename(typeof file === "string" ? file : file.path);
         const ascii = name.replace(/[^\x20-\x7e]|["\\]/g, "_");
         const headers = (size: number) => ({
@@ -556,29 +560,13 @@ export async function conversationRoutes(
             });
         }
 
-        let handle: FileHandle;
+        const head = await fileHead(file, false).catch((error: unknown) => {
+            throw error instanceof FolderSilent ? error : new HttpError(404, "File not found");
+        });
 
-        try {
-            handle = await openNoFollow(file);
-        } catch {
-            throw new HttpError(404, "File not found");
-        }
+        response.writeHead(200, headers(head.size));
 
-        try {
-            const stats = await handle.stat();
-
-            if (!stats.isFile()) {
-                throw new HttpError(404, "File not found");
-            }
-
-            response.writeHead(200, headers(stats.size));
-
-            await pipeline(handle.createReadStream({ autoClose: false }), response);
-        } finally {
-            await handle.close();
-        }
-
-        return;
+        return pipeline(Readable.from(fileParts(file, head, false)), response);
     }
 
     if (third === "entry" && fourth !== undefined && method === "GET") {
@@ -723,12 +711,16 @@ export async function conversationRoutes(
 
     // Prompt templates and skills, for the message box's slash commands.
     if (third === "prompts" && method === "GET") {
-        const templates = app.promptTemplates(id).map(({ name, description, argumentHint }) => ({
+        const [prompts, commands] = await Promise.all([
+            app.promptTemplates(id),
+            app.skillCommands(id),
+        ]);
+        const templates = prompts.map(({ name, description, argumentHint }) => ({
             name,
             description,
             ...(argumentHint === undefined ? {} : { argumentHint }),
         }));
-        const skills = app.skillCommands(id).map(({ name, description }) => ({
+        const skills = commands.map(({ name, description }) => ({
             name: `skill:${name}`,
             description,
             argumentHint: "[what to do]",

@@ -326,8 +326,9 @@ function scanInWorker(
 
 export async function scanProject(
     root: string,
-    options: { render?: boolean; signal?: AbortSignal } = {},
+    options: { render?: boolean; signal?: AbortSignal; fig?: boolean } = {},
 ): Promise<TokenScan> {
+    // `fig`: whether `root` is one Figma file, from a look that already read the folder.
     // Both static passes share one time limit (PI_SCAN_TIME_MS sets it, for the tests); the browser is not counted.
     let left = Number(process.env.PI_SCAN_TIME_MS) || WORKER.ms;
     const started = Date.now();
@@ -335,7 +336,11 @@ export async function scanProject(
 
     left -= Date.now() - started;
 
-    if (options.render === false || process.env.PI_SCAN_RENDER === "0" || isOneFigFile(root)) {
+    if (
+        options.render === false ||
+        process.env.PI_SCAN_RENDER === "0" ||
+        (options.fig ?? isOneFigFile(root))
+    ) {
         return first;
     }
 

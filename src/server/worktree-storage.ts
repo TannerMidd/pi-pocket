@@ -7,19 +7,26 @@ import {
     constants,
     fstatSync,
     lstatSync,
+    mkdirSync,
+    opendirSync,
+    openSync,
     readSync,
     realpathSync,
+    rmdirSync,
+    rmSync,
     type Stats,
     type StatFsOptions,
     statfsSync,
+    writeFileSync,
 } from "node:fs";
 import { lstat } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { describe } from "./errors.ts";
+import { folders } from "./folders.ts";
 import { git, GitError } from "./git.ts";
 import { openNoFollow, openNoFollowSync } from "./no-follow.ts";
 import { workspaceScheme } from "./paths.ts";
-import { MAX_COPIED_BYTES, MAX_INCLUDE_BYTES } from "./worktrees.ts";
+import { MAX_COPIED_BYTES, MAX_INCLUDE_BYTES } from "./worktree-copy.ts";
 
 export const WORKTREE_ROOT_PREFIX = ".pi-pocket-worktrees-";
 export const WORKTREE_ROOT_MARKER = ".pi-pocket-worktrees.json";
@@ -138,6 +145,17 @@ export type ExternalRootVerification =
     | { ok: true; marker: WorktreeRootMarker; stat: BigIntStats }
     | { ok: false; reason: string; code: "missing" | "changed" | "untrusted" };
 
+/** What is at a path, as a helper tells the server. A link, or a folder reached through one, is `other`. */
+export type Seen =
+    | { kind: "absent" | "other" }
+    | { kind: "folder"; dev: bigint; ino: bigint; born: bigint; changed: bigint }
+    | { kind: "error"; code?: string; message: string };
+
+/** What one look at a registered root saw, and at folders in it. */
+export type RootSight =
+    | Extract<ExternalRootVerification, { ok: false }>
+    | { ok: true; root: Seen; children: [name: string, seen: Seen][] };
+
 export type RootSelection =
     | {
           ok: true;
@@ -251,6 +269,10 @@ export type PreviewWorktreeInput = {
     fsOps?: WorktreeStorageFsOps;
     estimateOptions?: EstimateWorktreeOptions;
 };
+
+/** Looks at a project's folder, which may not answer. */
+const realOf = (path: string) => folders.read(path, "realStrict", path);
+const at = (path: string) => folders.read(path, "lstat", path);
 
 const realNative = (target: string): string => realpathSync.native(target);
 
@@ -766,6 +788,149 @@ function parseMarkerJson(raw: string): WorktreeRootMarker | undefined {
     };
 }
 
+export function seeFolder(path: string): Seen {
+    try {
+        const stat = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+
+        if (stat === undefined) {
+            return { kind: "absent" };
+        }
+
+        return stat.isDirectory() && realpathSync.native(path) === path
+            ? {
+                  kind: "folder",
+                  dev: stat.dev,
+                  ino: stat.ino,
+                  born: stat.birthtimeNs,
+                  changed: stat.ctimeNs,
+              }
+            : { kind: "other" };
+    } catch (error) {
+        const { code } = error as NodeJS.ErrnoException;
+
+        return {
+            kind: "error",
+            ...(code === undefined ? {} : { code }),
+            message: describe(error),
+        };
+    }
+}
+
+/**
+ * Verify a registered root, see what is at `names` in it (or at its first folders, up to a number), and verify it once
+ * more: a disk that goes away in between never makes a folder look absent.
+ */
+export function seeManagedRoot(
+    canonicalDataDir: string,
+    record: ManagedWorktreeRootRecord,
+    names: string[] | number,
+): RootSight {
+    const verify = () => {
+        const found = verifyExternalWorktreeRoot(record.path, canonicalDataDir, record);
+
+        return found.ok ? undefined : found;
+    };
+
+    const wrong = verify();
+
+    if (wrong !== undefined) {
+        return wrong;
+    }
+
+    const listed: string[] = typeof names === "number" ? [] : names;
+
+    if (typeof names === "number") {
+        const dir = opendirSync(record.path);
+
+        try {
+            for (let i = 0; i < names; i++) {
+                const entry = dir.readSync();
+
+                if (entry === null) {
+                    break;
+                }
+
+                if (entry.isDirectory()) {
+                    listed.push(entry.name);
+                }
+            }
+        } finally {
+            dir.closeSync();
+        }
+    }
+
+    const root = seeFolder(record.path);
+    const children = listed.map((name): [string, Seen] => [
+        name,
+        seeFolder(join(record.path, name)),
+    ]);
+
+    return verify() ?? { ok: true, root, children };
+}
+
+/** Make a new root with its marker, in a folder that is there. Undoes its own work when it fails. */
+export function makeManagedRoot(
+    rootPath: string,
+    marker: WorktreeRootMarker,
+    expectedDev: bigint | undefined,
+): Seen {
+    const onDisk = (seen: Seen) =>
+        seen.kind === "folder" && (expectedDev === undefined || seen.dev === expectedDev);
+
+    if (!onDisk(seeFolder(dirname(rootPath)))) {
+        throw new Error("Not the expected managed storage folder.");
+    }
+
+    if (seeFolder(rootPath).kind !== "absent") {
+        throw new Error(`An unmanaged entry already exists at ${rootPath}; refusing to adopt it.`);
+    }
+
+    mkdirSync(rootPath, { mode: 0o700 });
+    let marked = false;
+
+    try {
+        const flags = constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY;
+        const fd = openSync(
+            join(rootPath, WORKTREE_ROOT_MARKER),
+            flags | (constants.O_NOFOLLOW ?? 0),
+            0o600,
+        );
+
+        marked = true;
+
+        try {
+            writeFileSync(fd, `${JSON.stringify(marker, null, "\t")}\n`);
+        } finally {
+            closeSync(fd);
+        }
+
+        const seen = seeFolder(rootPath);
+
+        if (!onDisk(seen)) {
+            throw new Error("Not the expected managed storage folder.");
+        }
+
+        return seen;
+    } catch (error) {
+        dropManagedRoot(rootPath, marked);
+
+        throw error;
+    }
+}
+
+/** Undo `makeManagedRoot`, as far as nothing else is in the folder. */
+export function dropManagedRoot(rootPath: string, marked = true): void {
+    if (marked) {
+        rmSync(join(rootPath, WORKTREE_ROOT_MARKER), { force: true });
+    }
+
+    try {
+        rmdirSync(rootPath);
+    } catch {
+        // Something is in it by now.
+    }
+}
+
 export function verifyExternalWorktreeRoot(
     rootPath: string,
     canonicalDataDir: string,
@@ -941,12 +1106,9 @@ export async function resolveWorktreeProject(
         return cancelled();
     }
 
-    const sourceCwd = realStrict(cwd, realNative);
+    const sourceCwd = await realOf(cwd);
 
-    if (
-        sourceCwd === undefined ||
-        !lstatSync(sourceCwd, { throwIfNoEntry: false })?.isDirectory()
-    ) {
+    if (sourceCwd === undefined || (await at(sourceCwd))?.kind !== "folder") {
         return {
             ok: false,
             status: "blocked",
@@ -978,10 +1140,10 @@ export async function resolveWorktreeProject(
         const lines = out.replace(/\r\n/g, "\n").split("\n");
 
         if (lines.length >= 5 && lines[0]!.trim() !== "" && lines[4]!.trim() !== "") {
-            sourceTop = realStrict(lines[0]!.trim(), realNative);
+            sourceTop = await realOf(lines[0]!.trim());
             within = lines[1]!.trim();
-            gitDir = realStrict(resolve(sourceCwd, lines[2]!.trim()), realNative);
-            commonDir = realStrict(resolve(sourceCwd, lines[3]!.trim()), realNative);
+            gitDir = await realOf(resolve(sourceCwd, lines[2]!.trim()));
+            commonDir = await realOf(resolve(sourceCwd, lines[3]!.trim()));
             head = lines[4]!.trim();
         }
     } catch {
@@ -1047,14 +1209,14 @@ export async function resolveWorktreeProject(
 
     if (isLinkedWorktree) {
         const validateMainCandidate = async (rawPath: string): Promise<string | undefined> => {
-            const candidate = realStrict(rawPath, realNative);
+            const candidate = await realOf(rawPath);
 
             if (
                 candidate === undefined ||
                 candidate === commonDir ||
                 isSameOrInside(commonDir, candidate, process.platform) ||
-                !lstatSync(candidate, { throwIfNoEntry: false })?.isDirectory() ||
-                lstatSync(join(candidate, ".git"), { throwIfNoEntry: false }) === undefined
+                (await at(candidate))?.kind !== "folder" ||
+                (await at(join(candidate, ".git"))) === undefined
             ) {
                 return undefined;
             }
@@ -1069,7 +1231,7 @@ export async function resolveWorktreeProject(
                 ).trim();
 
                 return candidateCommon !== "" &&
-                    realStrict(resolve(candidate, candidateCommon), realNative) === commonDir
+                    (await realOf(resolve(candidate, candidateCommon))) === commonDir
                     ? candidate
                     : undefined;
             } catch {
@@ -1344,6 +1506,35 @@ function checkCandidateRoot(params: {
     return selected(false, parentVolume);
 }
 
+/** `selectWorktreeRoot`, with the project's drive read where it may hang. */
+export function findWorktreeRoot({
+    fsOps,
+    project,
+    ...input
+}: SelectWorktreeRootInput): Promise<RootSelection> {
+    // Only what crosses to another process.
+    const { mainCheckout, sourceTop, commonDir, isLinkedWorktree } = project;
+    const plain = {
+        ...input,
+        project: { mainCheckout, sourceTop, commonDir, isLinkedWorktree },
+    };
+
+    return fsOps === undefined
+        ? folders.read(mainCheckout, "worktreeRoot", plain)
+        : Promise.resolve(selectWorktreeRoot({ ...plain, fsOps }));
+}
+
+/** `readVolumeInfo` of a drive that may not answer. */
+export function findVolumeInfo(
+    path: string,
+    fsOps?: WorktreeStorageFsOps,
+): Promise<VolumeInfo | undefined> {
+    return fsOps === undefined
+        ? folders.read(path, "volume", path)
+        : Promise.resolve(readVolumeInfo(path, fsOps));
+}
+
+/** Where a new worktree of this project goes. It reads the drives: the server calls `findWorktreeRoot`. */
 export function selectWorktreeRoot(input: SelectWorktreeRootInput): RootSelection {
     const ops = resolveFsOps(input.fsOps);
     const { project } = input;
@@ -1771,6 +1962,8 @@ async function streamTrackedCheckoutBytes(params: {
         const child = spawn(
             "git",
             [
+                "-C",
+                sourceTop,
                 "-c",
                 "core.fsmonitor=false",
                 "-c",
@@ -1784,7 +1977,6 @@ async function streamTrackedCheckoutBytes(params: {
                 "HEAD",
             ],
             {
-                cwd: sourceTop,
                 stdio: ["ignore", "pipe", "pipe"],
                 env: {
                     ...process.env,
@@ -2007,7 +2199,7 @@ async function estimateIncludeBytes(
     let realRoot: string;
 
     try {
-        realRoot = realpathSync.native(sourceTop);
+        realRoot = await folders.read(sourceTop, "realNative", sourceTop);
     } catch (error) {
         if (isMissingEntryError(error)) {
             return 0;
@@ -2059,7 +2251,7 @@ async function estimateIncludeBytes(
         let resolvedFrom: string;
 
         try {
-            resolvedFrom = realpathSync.native(from);
+            resolvedFrom = await folders.read(sourceTop, "realNative", from);
         } catch (error) {
             const code = (error as NodeJS.ErrnoException | undefined)?.code;
 
@@ -2245,7 +2437,7 @@ export async function previewWorktreePlacement(
         };
     }
 
-    const selection = selectWorktreeRoot({
+    const selection = await findWorktreeRoot({
         dataDir: input.dataDir,
         project: resolved.project,
         overrideDir: input.overrideDir,

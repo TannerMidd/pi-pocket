@@ -10,11 +10,11 @@ import {
     openSync,
     realpathSync,
     renameSync,
-    rmdirSync,
     unlinkSync,
     writeFileSync,
 } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { folders } from "./folders.ts";
 import {
     externalWorktreeRootName,
     inspectWorktreeRootRegistry,
@@ -23,10 +23,11 @@ import {
     MAX_REGISTRY_BYTES,
     type ManagedWorktreeRootRecord,
     profileTagForDataDir,
-    verifyExternalWorktreeRoot,
+    type RootSight,
+    seeFolder,
+    type Seen,
     WORKTREE_ROOT_MARKER,
     WORKTREE_ROOT_REGISTRY,
-    type WorktreeRootMarker,
     type WorktreeRootRegistry,
 } from "./worktree-storage.ts";
 
@@ -55,6 +56,13 @@ export type ManagedFolderProof =
     | (FolderScope & ({ state: "absent" } | { state: "verified"; childId: string }))
     | (ExternalWorktreeScope & ({ state: "absent" } | { state: "verified"; childId: string }));
 
+type EnsureRootOptions = {
+    rootPath: string;
+    kind: "project-volume" | "override";
+    expectedDev?: bigint;
+    allowCreate?: boolean;
+};
+
 export type ManagedWorktreeRootStatus = {
     path: string;
     kind: "data-dir" | "project-volume" | "override";
@@ -64,6 +72,8 @@ export type ManagedWorktreeRootStatus = {
 
 type ExternalRootEntry = {
     record: ManagedWorktreeRootRecord;
+    /** Its disk answered once since the start: what it said then counts as what was there at the start. */
+    answered: boolean;
     state: "verified" | "unavailable" | "untrusted";
     reason?: string;
 };
@@ -73,9 +83,38 @@ type LiveRegistryCheck =
     | { status: "intact"; registry: WorktreeRootRegistry; fingerprint: string }
     | { status: "invalid"; reason: string; ioError?: boolean };
 
+/** What a worktree root shows while nothing is known of its disk. */
+const DISK_SILENT = "This disk does not answer.";
+/** How long the last look at an external disk counts. What acts on it looks right before. */
+const SIGHT_MS = 10_000;
+
 const stores: ManagedStore[] = ["uploads", "background", "worktrees"];
 /** Unknown existing folders past this startup budget cannot be collected or issued from. */
 const STARTUP_ENTRIES = 8192;
+
+/** The folders in one of Pocket's own, up to the budget. */
+function listFolders(path: string): string[] {
+    const names: string[] = [];
+    const dir = opendirSync(path);
+
+    try {
+        for (let i = 0; i < STARTUP_ENTRIES; i++) {
+            const entry = dir.readSync();
+
+            if (entry === null) {
+                break;
+            }
+
+            if (entry.isDirectory()) {
+                names.push(entry.name);
+            }
+        }
+    } finally {
+        dir.closeSync();
+    }
+
+    return names;
+}
 
 class UnexpectedFolder extends Error {}
 
@@ -87,71 +126,41 @@ function refused(): Error {
  * Some platforms (Android) report the change time as the birth time, which moves with each new child.
  * A device counts a birth time only after it shows one apart from the change time. `raw` keeps the birth time as seen.
  */
-function observe(
-    path: string,
+function identify(
+    seen: Seen,
     births: Set<bigint>,
     requirePersistent = false,
 ): { id: string; raw: string } | undefined {
-    const stat = lstatSync(path, { bigint: true, throwIfNoEntry: false });
-
-    if (stat === undefined) {
+    if (seen.kind === "absent") {
         return undefined;
     }
 
-    if (!stat.isDirectory() || realpathSync.native(path) !== path) {
+    if (seen.kind === "error") {
+        throw Object.assign(new Error(seen.message), { code: seen.code });
+    }
+
+    if (seen.kind !== "folder") {
         throw refused();
     }
 
-    if (stat.birthtimeNs !== 0n && stat.birthtimeNs !== stat.ctimeNs) {
-        births.add(stat.dev);
+    const { dev, ino, born, changed } = seen;
+
+    if (born !== 0n && born !== changed) {
+        births.add(dev);
     }
 
-    const birth = births.has(stat.dev) ? stat.birthtimeNs : 0n;
-    const id = `${stat.dev}:${stat.ino}:${birth}`;
+    const id = `${dev}:${ino}:${births.has(dev) ? born : 0n}`;
 
-    if (stat.ino === 0n || (requirePersistent && !persistent(id))) {
+    if (ino === 0n || (requirePersistent && !persistent(id))) {
         throw new Error("Managed folder identity unavailable.");
     }
 
-    return { id, raw: `${stat.dev}:${stat.ino}:${stat.birthtimeNs}` };
-}
-
-function identity(
-    path: string,
-    births: Set<bigint>,
-    requirePersistent = false,
-): string | undefined {
-    return observe(path, births, requirePersistent)?.id;
+    return { id, raw: `${dev}:${ino}:${born}` };
 }
 
 /** Device and inode alone can be reused. Never persist an identity without a birth time. */
 function persistent(id: unknown): id is string {
     return typeof id === "string" && /^[1-9]\d*:[1-9]\d*:[1-9]\d*$/.test(id);
-}
-
-function observeChild<T extends FolderScope | ExternalWorktreeScope>(
-    scope: T,
-    path: string,
-    pin: string | undefined,
-    births: Set<bigint>,
-): ManagedFolderProof {
-    if (pin === undefined) {
-        return lstatSync(path, { throwIfNoEntry: false })
-            ? { state: "unknown" }
-            : { ...scope, state: "absent" };
-    }
-
-    const childId = identity(path, births, true);
-
-    if (childId === undefined) {
-        return { ...scope, state: "absent" };
-    }
-
-    if (!persistent(pin)) {
-        return { state: "unknown" };
-    }
-
-    return pin === childId ? { ...scope, state: "verified", childId } : { state: "changed" };
 }
 
 function validName(store: ManagedStore, name: string): boolean {
@@ -160,7 +169,13 @@ function validName(store: ManagedStore, name: string): boolean {
         : /^[1-9]\d*$/.test(name) && Number.isSafeInteger(Number(name));
 }
 
-/** Pin existing folders only at startup. Later, trust a new child only at its creation site. */
+/**
+ * Pin existing folders only at startup. Later, trust a new child only at its creation site.
+ *
+ * The checks answer at once, as what removes a folder checks and claims it in one step. Pocket's own data folder is read
+ * for that. A worktree root on another disk never is, since a disk that does not answer would hold the whole server:
+ * `look` reads it in a helper first, and a check uses what that saw a moment ago. With nothing that new, it refuses.
+ */
 export class ManagedStorage {
     readonly canonicalDataDir: string;
     readonly #dataDir: string;
@@ -170,13 +185,18 @@ export class ManagedStorage {
     readonly #raw = new Map<string, string>();
     readonly #externalRoots = new Map<string, ExternalRootEntry>();
     readonly #pinnedExternalRoots = new Set<string>();
+    /** What the last look at each external root saw, and at what is in it, by path. */
+    readonly #sights = new Map<string, { at: number; sight: RootSight }>();
+    readonly #seen = new Map<string, { at: number; seen: Seen }>();
+    /** One new root at a time: each adds to the same registry. */
+    #ensuring: Promise<unknown> = Promise.resolve();
     #registrySeenOnDisk = false;
     #registryUnreadable = false;
 
     constructor(dataDir: string) {
         this.#dataDir = dataDir;
         this.canonicalDataDir = realpathSync.native(dataDir);
-        const seen = observe(this.canonicalDataDir, this.#births);
+        const seen = identify(seeFolder(this.canonicalDataDir), this.#births);
 
         if (!seen) {
             throw refused();
@@ -196,7 +216,7 @@ export class ManagedStorage {
                 }
 
                 this.#pin(path);
-                this.#pinChildren(this.root(store), store);
+                this.#pinChildren(this.root(store), store, listFolders(this.root(store)));
             } catch {
                 // An inaccessible store must not prevent startup or be adopted on first use.
                 this.#ids.delete(path);
@@ -206,32 +226,61 @@ export class ManagedStorage {
         this.#loadExternalWorktreeRoots();
     }
 
-    #pinChildren(rootPath: string, store: ManagedStore, skipName?: string): void {
-        const dir = opendirSync(rootPath);
-
-        try {
-            for (let i = 0; i < STARTUP_ENTRIES; i++) {
-                const entry = dir.readSync();
-
-                if (entry === null) {
-                    break;
-                }
-
-                if (entry.name === skipName) {
-                    continue;
-                }
-
-                if (entry.isDirectory() && validName(store, entry.name)) {
-                    try {
-                        this.#pin(join(rootPath, entry.name));
-                    } catch {
-                        // An unverified child stays out of the trusted set.
-                    }
+    #pinChildren(rootPath: string, store: ManagedStore, names: string[]): void {
+        for (const name of names) {
+            if (validName(store, name)) {
+                try {
+                    this.#pin(join(rootPath, name));
+                } catch {
+                    // An unverified child stays out of the trusted set.
                 }
             }
-        } finally {
-            dir.closeSync();
         }
+    }
+
+    /** What is at a path: from the last look for one on another disk, which throws when there is none that new. */
+    #see(path: string): Seen {
+        const outside = [path, dirname(path)].some((each) => this.#externalRoots.has(each));
+
+        if (!outside || isSameOrInside(this.canonicalDataDir, path)) {
+            return seeFolder(path);
+        }
+
+        const last = this.#seen.get(path);
+
+        if (last === undefined || Date.now() - last.at > SIGHT_MS) {
+            throw new Error(DISK_SILENT);
+        }
+
+        return last.seen;
+    }
+
+    #identity(path: string, requirePersistent = false): string | undefined {
+        return identify(this.#see(path), this.#births, requirePersistent)?.id;
+    }
+
+    #observeChild<T extends FolderScope | ExternalWorktreeScope>(
+        scope: T,
+        path: string,
+        pin: string | undefined,
+    ): ManagedFolderProof {
+        if (pin === undefined) {
+            const seen = this.#see(path);
+
+            return seen.kind === "absent" ? { ...scope, state: "absent" } : { state: "unknown" };
+        }
+
+        const childId = this.#identity(path, true);
+
+        if (childId === undefined) {
+            return { ...scope, state: "absent" };
+        }
+
+        if (!persistent(pin)) {
+            return { state: "unknown" };
+        }
+
+        return pin === childId ? { ...scope, state: "verified", childId } : { state: "changed" };
     }
 
     #loadExternalWorktreeRoots(): void {
@@ -253,43 +302,25 @@ export class ManagedStorage {
             if (isSameOrInside(this.canonicalDataDir, record.path)) {
                 this.#externalRoots.set(record.path, {
                     record,
+                    answered: true,
                     state: "untrusted",
                     reason: "Registered external root overlaps Pocket's data folder.",
                 });
                 continue;
             }
 
-            const verified = verifyExternalWorktreeRoot(record.path, this.canonicalDataDir, record);
-
-            if (!verified.ok) {
-                this.#externalRoots.set(record.path, {
-                    record,
-                    state: verified.code === "missing" ? "unavailable" : "untrusted",
-                    reason: verified.reason,
-                });
-                continue;
-            }
-
-            try {
-                this.#verifyData();
-                this.#pin(record.path);
-                this.#pinnedExternalRoots.add(record.path);
-                this.#externalRoots.set(record.path, { record, state: "verified" });
-                this.#pinChildren(record.path, "worktrees", WORKTREE_ROOT_MARKER);
-            } catch {
-                this.#ids.delete(record.path);
-                this.#pinnedExternalRoots.delete(record.path);
-                this.#externalRoots.set(record.path, {
-                    record,
-                    state: "untrusted",
-                    reason: "External worktree root could not be pinned safely.",
-                });
-            }
+            // Not looked at here: the start never waits for a disk (`look`).
+            this.#externalRoots.set(record.path, {
+                record,
+                answered: false,
+                state: "unavailable",
+                reason: DISK_SILENT,
+            });
         }
     }
 
     #pin(path: string): void {
-        const seen = observe(path, this.#births);
+        const seen = identify(this.#see(path), this.#births);
 
         if (seen === undefined) {
             throw refused();
@@ -332,7 +363,7 @@ export class ManagedStorage {
     #refresh(...paths: string[]): void {
         for (const path of paths) {
             try {
-                this.#matches(path, identity(path, this.#births));
+                this.#matches(path, this.#identity(path));
             } catch {
                 // The checks that follow refuse it.
             }
@@ -344,7 +375,7 @@ export class ManagedStorage {
             realpathSync.native(this.#dataDir) !== this.canonicalDataDir ||
             !this.#matches(
                 this.canonicalDataDir,
-                identity(this.canonicalDataDir, this.#births, requirePersistent),
+                this.#identity(this.canonicalDataDir, requirePersistent),
             )
         ) {
             throw refused();
@@ -355,7 +386,7 @@ export class ManagedStorage {
         this.#verifyData(requirePersistent);
         const path = join(this.canonicalDataDir, store);
 
-        if (!this.#matches(path, identity(path, this.#births, requirePersistent))) {
+        if (!this.#matches(path, this.#identity(path, requirePersistent))) {
             throw refused();
         }
 
@@ -368,7 +399,7 @@ export class ManagedStorage {
         }
 
         const path = join(this.root(store), name);
-        const id = identity(path, this.#births);
+        const id = this.#identity(path);
 
         if (id !== undefined) {
             if (!this.#matches(path, id)) {
@@ -408,7 +439,7 @@ export class ManagedStorage {
 
             const path = join(this.root(store, true), name);
             const scope: FolderScope = { version: 1, dataPath, dataId, store, rootId, name };
-            const proof = observeChild(scope, path, this.#ids.get(path), this.#births);
+            const proof = this.#observeChild(scope, path, this.#ids.get(path));
 
             this.root(store, true);
 
@@ -599,7 +630,13 @@ export class ManagedStorage {
             };
         }
 
-        const verified = verifyExternalWorktreeRoot(rootPath, this.canonicalDataDir, entry.record);
+        const last = this.#sights.get(rootPath);
+
+        if (last === undefined || Date.now() - last.at > SIGHT_MS) {
+            return { ok: false, state: "unavailable", reason: DISK_SILENT, ioError: true };
+        }
+
+        const verified = last.sight;
 
         if (!verified.ok) {
             if (verified.code === "missing") {
@@ -623,7 +660,13 @@ export class ManagedStorage {
         if (!this.#pinnedExternalRoots.has(rootPath)) {
             try {
                 this.#pin(rootPath);
-                this.#pinChildren(rootPath, "worktrees", WORKTREE_ROOT_MARKER);
+                this.#pinChildren(
+                    rootPath,
+                    "worktrees",
+                    verified.children.flatMap(([name, { kind }]) =>
+                        kind === "folder" ? [name] : [],
+                    ),
+                );
                 this.#pinnedExternalRoots.add(rootPath);
                 entry.state = "verified";
                 delete entry.reason;
@@ -645,7 +688,7 @@ export class ManagedStorage {
                 this.#refresh(rootPath);
             }
 
-            if (!this.#matches(rootPath, identity(rootPath, this.#births, requirePersistent))) {
+            if (!this.#matches(rootPath, this.#identity(rootPath, requirePersistent))) {
                 return {
                     ok: false,
                     state: "untrusted",
@@ -724,6 +767,94 @@ export class ManagedStorage {
         return check.ok
             ? { path, kind: entry.record.kind, state: "verified" }
             : { path, kind: entry.record.kind, state: check.state, reason: check.reason };
+    }
+
+    /**
+     * Look at external roots in a helper, for the checks right after: the root of each of these paths and what is at the
+     * path, or every root. Never throws. A root whose disk does not answer counts as unavailable until a look sees it.
+     */
+    async look(...paths: string[]): Promise<void> {
+        const wanted = new Map<string, Set<string>>();
+
+        if (paths.length === 0) {
+            for (const root of this.#externalRoots.keys()) {
+                wanted.set(root, new Set());
+            }
+        }
+
+        for (const path of paths) {
+            const root = this.#externalRoots.has(path) ? path : dirname(path);
+
+            if (this.#externalRoots.has(root)) {
+                const names = wanted.get(root) ?? new Set();
+
+                if (root !== path) {
+                    names.add(basename(path));
+                }
+
+                wanted.set(root, names);
+            }
+        }
+
+        await Promise.all([...wanted].map(([root, names]) => this.#lookAt(root, [...names])));
+    }
+
+    async #lookAt(root: string, names: string[]): Promise<void> {
+        const entry = this.#externalRoots.get(root)!;
+
+        if (entry.state === "untrusted") {
+            return;
+        }
+
+        let sight: RootSight;
+
+        try {
+            sight = await folders.read(
+                root,
+                "managedRoot",
+                this.canonicalDataDir,
+                entry.record,
+                // The first time, all that is in it.
+                this.#pinnedExternalRoots.has(root) ? names : STARTUP_ENTRIES,
+            );
+        } catch {
+            this.#sights.delete(root);
+
+            return;
+        }
+
+        this.#saw(root, sight);
+
+        const check = this.#inspectExternalRoot(root, entry);
+
+        if (!entry.answered) {
+            entry.answered = true;
+
+            // What is wrong at the start stays wrong until the next one. A disk that is away can come back.
+            if (!check.ok && check.state === "untrusted") {
+                Object.assign(entry, { state: check.state, reason: check.reason });
+            }
+        }
+    }
+
+    #saw(root: string, sight: RootSight): void {
+        const at = Date.now();
+
+        for (const [path, last] of this.#seen) {
+            if (at - last.at > SIGHT_MS) {
+                this.#seen.delete(path);
+            }
+        }
+
+        this.#sights.set(root, { at, sight });
+
+        if (sight.ok) {
+            this.#seen.set(root, { at, seen: sight.root });
+
+            for (const [name, seen] of sight.children) {
+                this.#seen.set(join(root, name), { at, seen });
+            }
+        }
     }
 
     worktreeRoots(): ManagedWorktreeRootStatus[] {
@@ -835,7 +966,7 @@ export class ManagedStorage {
 
         this.#verifyExternalRoot(resolved.rootPath);
         const path = join(resolved.rootPath, resolved.name);
-        const id = identity(path, this.#births);
+        const id = this.#identity(path);
 
         if (id === undefined) {
             return undefined;
@@ -908,7 +1039,7 @@ export class ManagedStorage {
                 rootId,
                 name: resolved.name,
             };
-            const proof = observeChild(scope, path, this.#ids.get(path), this.#births);
+            const proof = this.#observeChild(scope, path, this.#ids.get(path));
 
             this.#verifyExternalRoot(resolved.rootPath, true);
 
@@ -1051,7 +1182,7 @@ export class ManagedStorage {
         }
 
         const candidate = join(root, resolved.name);
-        const childId = identity(candidate, this.#births, true);
+        const childId = this.#identity(candidate, true);
 
         if (childId === undefined) {
             // Re-verify the root so a drive going offline mid-check never looks like an absent folder.
@@ -1076,12 +1207,15 @@ export class ManagedStorage {
      * registered one). Never adopts unknown existing folders, never recreates a missing registered
      * root, and never overwrites an unreadable registry.
      */
-    ensureExternalWorktreeRoot(options: {
-        rootPath: string;
-        kind: "project-volume" | "override";
-        expectedDev?: bigint;
-        allowCreate?: boolean;
-    }): string {
+    ensureExternalWorktreeRoot(options: EnsureRootOptions): Promise<string> {
+        const mine = this.#ensuring.then(() => this.#ensureRoot(options));
+
+        this.#ensuring = mine.catch(() => {});
+
+        return mine;
+    }
+
+    async #ensureRoot(options: EnsureRootOptions): Promise<string> {
         this.#verifyData();
         const { rootPath, kind, expectedDev, allowCreate = true } = options;
 
@@ -1092,17 +1226,11 @@ export class ManagedStorage {
         const existing = this.#externalRoots.get(rootPath);
 
         if (existing !== undefined) {
+            await this.look(rootPath);
             this.#verifyExternalRoot(rootPath);
+            const live = this.#see(rootPath);
 
-            let liveDev: bigint | undefined;
-
-            try {
-                liveDev = lstatSync(rootPath, { bigint: true, throwIfNoEntry: false })?.dev;
-            } catch {
-                throw refused();
-            }
-
-            if (expectedDev !== undefined && liveDev !== expectedDev) {
+            if (expectedDev !== undefined && (live.kind !== "folder" || live.dev !== expectedDev)) {
                 throw refused();
             }
 
@@ -1133,25 +1261,6 @@ export class ManagedStorage {
             throw refused();
         }
 
-        const parent = dirname(rootPath);
-        const parentStat = lstatSync(parent, { bigint: true, throwIfNoEntry: false });
-
-        if (
-            parentStat === undefined ||
-            parentStat.isSymbolicLink() ||
-            !parentStat.isDirectory() ||
-            realpathSync.native(parent) !== parent ||
-            (expectedDev !== undefined && parentStat.dev !== expectedDev)
-        ) {
-            throw refused();
-        }
-
-        if (lstatSync(rootPath, { throwIfNoEntry: false }) !== undefined) {
-            throw new UnexpectedFolder(
-                `An unmanaged entry already exists at ${rootPath}; refusing to adopt it.`,
-            );
-        }
-
         const profileId = profileTagForDataDir(this.canonicalDataDir);
         const baseRoots = preCheck.status === "intact" ? preCheck.registry.roots : [];
         const serializeJson = (value: unknown) =>
@@ -1173,40 +1282,37 @@ export class ManagedStorage {
             throw registrySizeError();
         }
 
-        mkdirSync(rootPath, { mode: 0o700 });
-        const markerPath = join(rootPath, WORKTREE_ROOT_MARKER);
+        const token = randomBytes(32).toString("hex");
+        const createdAt = Date.now();
+        // On the other disk, in a helper, which undoes its own work when it fails.
+        const root = await folders.read(
+            dirname(rootPath),
+            "makeManagedRoot",
+            rootPath,
+            {
+                version: 1,
+                profileId,
+                dataPath: this.canonicalDataDir,
+                token,
+                kind,
+                createdAt,
+            },
+            expectedDev,
+        );
         const registryFile = join(this.canonicalDataDir, WORKTREE_ROOT_REGISTRY);
         const tmp = join(
             this.canonicalDataDir,
             `.${WORKTREE_ROOT_REGISTRY}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`,
         );
-        let markerWritten = false;
         let tmpWritten = false;
 
         try {
-            if (realpathSync.native(rootPath) !== rootPath) {
-                throw refused();
-            }
-
-            const dirStat = lstatSync(rootPath, { bigint: true, throwIfNoEntry: false });
-
-            if (
-                dirStat === undefined ||
-                dirStat.isSymbolicLink() ||
-                !dirStat.isDirectory() ||
-                (expectedDev !== undefined && dirStat.dev !== expectedDev)
-            ) {
-                throw refused();
-            }
-
-            const observed = observe(rootPath, this.#births);
+            const observed = identify(root, this.#births);
 
             if (observed === undefined) {
                 throw refused();
             }
 
-            const token = randomBytes(32).toString("hex");
-            const createdAt = Date.now();
             const record: ManagedWorktreeRootRecord = {
                 path: rootPath,
                 rootId: observed.id,
@@ -1225,39 +1331,23 @@ export class ManagedStorage {
                 throw registrySizeError();
             }
 
-            const marker: WorktreeRootMarker = {
-                version: 1,
-                profileId,
-                dataPath: this.canonicalDataDir,
-                token,
-                kind,
-                createdAt,
-            };
             const createFlags =
                 constants.O_CREAT |
                 constants.O_EXCL |
                 constants.O_WRONLY |
                 (constants.O_NOFOLLOW ?? 0);
 
-            const writeExclusiveBytes = (filePath: string, bytes: Buffer, sync = false) => {
-                const fd = openSync(filePath, createFlags, 0o600);
-
-                try {
-                    writeFileSync(fd, bytes);
-
-                    if (sync) {
-                        fsyncSync(fd);
-                    }
-                } finally {
-                    closeSync(fd);
-                }
-            };
-
-            writeExclusiveBytes(markerPath, serializeJson(marker));
-            markerWritten = true;
-            writeExclusiveBytes(tmp, registryBytes, true);
+            const fd = openSync(tmp, createFlags, 0o600);
 
             tmpWritten = true;
+
+            try {
+                writeFileSync(fd, registryBytes);
+                fsyncSync(fd);
+            } finally {
+                closeSync(fd);
+            }
+
             this.#verifyData();
             const postCheck = this.#checkLiveRegistry();
 
@@ -1303,9 +1393,10 @@ export class ManagedStorage {
             }
 
             this.#registrySeenOnDisk = true;
+            this.#externalRoots.set(rootPath, { record, answered: true, state: "verified" });
+            this.#saw(rootPath, { ok: true, root, children: [] });
             this.#pin(rootPath);
             this.#pinnedExternalRoots.add(rootPath);
-            this.#externalRoots.set(rootPath, { record, state: "verified" });
 
             return rootPath;
         } catch (error) {
@@ -1315,15 +1406,8 @@ export class ManagedStorage {
                 } catch {}
             }
 
-            if (markerWritten) {
-                try {
-                    unlinkSync(markerPath);
-                } catch {}
-            }
-
-            try {
-                rmdirSync(rootPath);
-            } catch {}
+            this.#externalRoots.delete(rootPath);
+            await folders.read(dirname(rootPath), "dropManagedRoot", rootPath).catch(() => {});
 
             throw error;
         }

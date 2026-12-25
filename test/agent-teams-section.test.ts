@@ -95,7 +95,7 @@ test("linked sessions are the default for handed-off work, subagents only for re
     assert.match(text!, /brief it fully \(goal, paths, what is known, limits, the checks to run\)/);
     assert.match(
         text!,
-        /use team accept \(keeps it visible; then its worktree and merged branch go\)/,
+        /use team accept \(keeps it visible; then its scratch folder, worktree and merged branch go\)/,
     );
     assert.match(text!, /team read history=true/);
     assert.doesNotMatch(

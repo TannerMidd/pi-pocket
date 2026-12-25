@@ -72,10 +72,11 @@ function crossVolumePreviewFs(extParent: string, dataDir: string) {
     };
 }
 
-function pinChild(storage: ManagedStorage, rootPath: string, name = "wt-a") {
+async function pinChild(storage: ManagedStorage, rootPath: string, name = "wt-a") {
     const child = join(rootPath, name);
 
     mkdirSync(child, { mode: 0o700 });
+    await storage.look(child);
     storage.recordWorktree(child);
     const proof = storage.captureWorktree(child);
 
@@ -84,12 +85,12 @@ function pinChild(storage: ManagedStorage, rootPath: string, name = "wt-a") {
     return { child, proof };
 }
 
-test("ManagedStorage registers external roots, isolates v1/v2 proofs, defers missing roots, and protects unreadable registry", (t) => {
+test("ManagedStorage registers external roots, isolates v1/v2 proofs, defers missing roots, and protects unreadable registry", async (t) => {
     const { dataDir, storage } = makeStorageDir(t, "pp-ms-prof-");
     const extParent = makeTempDir(t, "pp-ms-ext-", separateParent());
     const rootPath = join(extParent, externalWorktreeRootName(storage.canonicalDataDir));
 
-    assert.throws(
+    await assert.rejects(
         () =>
             storage.ensureExternalWorktreeRoot({
                 rootPath,
@@ -101,11 +102,11 @@ test("ManagedStorage registers external roots, isolates v1/v2 proofs, defers mis
     assert.equal(existsSync(rootPath), false);
 
     assert.equal(
-        storage.ensureExternalWorktreeRoot({ rootPath, kind: "project-volume" }),
+        await storage.ensureExternalWorktreeRoot({ rootPath, kind: "project-volume" }),
         rootPath,
     );
     assert.equal(existsSync(join(rootPath, WORKTREE_ROOT_MARKER)), true);
-    const { child, proof: v2Proof } = pinChild(storage, rootPath);
+    const { child, proof: v2Proof } = await pinChild(storage, rootPath);
 
     assert.equal(storage.worktreeFolder(child), child);
     assert.equal(v2Proof.version, 2);
@@ -118,6 +119,12 @@ test("ManagedStorage registers external roots, isolates v1/v2 proofs, defers mis
 
     const restarted = new ManagedStorage(dataDir);
 
+    // Its disk was not looked at yet: nothing of it counts as there, or as gone.
+    assert.equal(restarted.worktreeRootState(child)?.reason, "This disk does not answer.");
+    assert.throws(() => restarted.worktreeFolder(child));
+    assert.equal(restarted.captureWorktree(child).state, "unknown");
+    await restarted.look(child);
+
     assert.equal(restarted.verifiedWorktreeFolder(child, v2Proof), child);
     assert.throws(() => restarted.verifiedWorktreeFolder(child, v1Proof), /expected/);
     assert.throws(() => restarted.verifiedWorktreeFolder(builtInChild, v2Proof), /expected/);
@@ -127,9 +134,11 @@ test("ManagedStorage registers external roots, isolates v1/v2 proofs, defers mis
     renameSync(rootPath, parked);
     const offline = new ManagedStorage(dataDir);
 
+    await offline.look();
+
     assert.equal(offline.worktreeRoots().find((r) => r.path === rootPath)?.state, "unavailable");
     assert.throws(() => offline.worktreeFolder(child), /unavailable|offline|expected/i);
-    assert.throws(
+    await assert.rejects(
         () => offline.ensureExternalWorktreeRoot({ rootPath, kind: "project-volume" }),
         /not present|unavailable|changed/i,
     );
@@ -137,18 +146,23 @@ test("ManagedStorage registers external roots, isolates v1/v2 proofs, defers mis
     mkdirSync(rootPath, { mode: 0o700 });
     const replaced = new ManagedStorage(dataDir);
 
+    await replaced.look(child);
+
     assert.equal(replaced.worktreeRoots().find((r) => r.path === rootPath)?.state, "untrusted");
     assert.throws(() => replaced.verifiedWorktreeFolder(child, v2Proof), /expected/);
     rmSync(rootPath, { recursive: true, force: true });
 
     renameSync(parked, rootPath);
-    assert.equal(new ManagedStorage(dataDir).verifiedWorktreeFolder(child, v2Proof), child);
+    const back = new ManagedStorage(dataDir);
+
+    await back.look(child);
+    assert.equal(back.verifiedWorktreeFolder(child, v2Proof), child);
 
     writeFileSync(join(dataDir, WORKTREE_ROOT_REGISTRY), "{corrupt", { mode: 0o600 });
     const brokenReg = new ManagedStorage(dataDir);
     const secondParent = makeTempDir(t, "pp-ms-ext2-", extParent);
 
-    assert.throws(
+    await assert.rejects(
         () =>
             brokenReg.ensureExternalWorktreeRoot({
                 rootPath: join(secondParent, externalWorktreeRootName(brokenReg.canonicalDataDir)),
@@ -172,18 +186,19 @@ test("multi-root lifecycle: inventory, duplicate-basename pending/recovery, offl
         await app?.close();
     });
 
-    const extRoot = app.managedStorage.ensureExternalWorktreeRoot({
+    const extRoot = await app.managedStorage.ensureExternalWorktreeRoot({
         rootPath: join(projectBase, externalWorktreeRootName(app.canonicalDataDir)),
         kind: "project-volume",
     });
     const defaultRoot = app.managedStorage.root("worktrees");
     const pendingDir = join(dataDir, "worktree-pending");
 
-    const addManagedWorktree = (root: string, name: string) => {
+    const addManagedWorktree = async (root: string, name: string) => {
         const wtPath = join(root, name);
         const branch = `pocket/${name}`;
 
         gitIn(repo, "worktree", "add", "-q", "-b", branch, wtPath, head);
+        await app.managedStorage.look(wtPath);
         app.managedStorage.recordWorktree(wtPath);
 
         return { path: wtPath, branch, source: join(repo, "sub"), base: head, gitDir: commonDir };
@@ -204,7 +219,7 @@ test("multi-root lifecycle: inventory, duplicate-basename pending/recovery, offl
 
     const attachSession = async (
         title: string,
-        wt: ReturnType<typeof addManagedWorktree>,
+        wt: Awaited<ReturnType<typeof addManagedWorktree>>,
         options: { archived?: boolean; ageDays?: number } = {},
     ): Promise<ConversationId> => {
         const { id } = await app.commands.createSession(owner(app), {
@@ -227,24 +242,24 @@ test("multi-root lifecycle: inventory, duplicate-basename pending/recovery, offl
         return id;
     };
 
-    const dupDefault = addManagedWorktree(defaultRoot, "dup-111111");
+    const dupDefault = await addManagedWorktree(defaultRoot, "dup-111111");
     const dupDefaultId = await attachSession("Built-in dup", dupDefault, { archived: true });
     const dupExtPath = join(extRoot, "dup-111111");
     const extPendingFile = writePendingWorktree(dupExtPath, "pocket/dup-ext-111111");
 
-    const policyWt = addManagedWorktree(extRoot, "policy-222222");
+    const policyWt = await addManagedWorktree(extRoot, "policy-222222");
 
     writeFileSync(join(policyWt.path, "cache.ignored"), "cache\n");
     gitIn(policyWt.path, "checkout", "-q", "-b", "foreign");
     const policyId = await attachSession("Policy ext", policyWt, { archived: true, ageDays: 45 });
 
-    const idleWt = addManagedWorktree(extRoot, "idle-333333");
+    const idleWt = await addManagedWorktree(extRoot, "idle-333333");
     const idleId = await attachSession("Idle ext", idleWt, { archived: true, ageDays: 45 });
 
-    const removeWt = addManagedWorktree(extRoot, "remove-444444");
+    const removeWt = await addManagedWorktree(extRoot, "remove-444444");
     const removeId = await attachSession("Remove ext", removeWt, { archived: true, ageDays: 5 });
 
-    const activeWt = addManagedWorktree(extRoot, "active-555555");
+    const activeWt = await addManagedWorktree(extRoot, "active-555555");
     const activeId = await attachSession("Active ext", activeWt);
 
     const inv = await app.sessionCleanup.worktreeInventory(owner(app).id);
@@ -340,11 +355,11 @@ test("multi-root lifecycle: inventory, duplicate-basename pending/recovery, offl
         const deniedParent = join(profileBase, "denied-ovr");
 
         mkdirSync(deniedParent, { mode: 0o700 });
-        const deniedRoot = app.managedStorage.ensureExternalWorktreeRoot({
+        const deniedRoot = await app.managedStorage.ensureExternalWorktreeRoot({
             rootPath: join(deniedParent, externalWorktreeRootName(app.canonicalDataDir)),
             kind: "override",
         });
-        const deniedWt = addManagedWorktree(deniedRoot, "denied-777777");
+        const deniedWt = await addManagedWorktree(deniedRoot, "denied-777777");
 
         await attachSession("Denied ext", deniedWt, { archived: true });
         chmodSync(deniedParent, 0o000);
@@ -378,12 +393,12 @@ test("multi-root lifecycle: inventory, duplicate-basename pending/recovery, offl
     }
 });
 
-test("filePolicy hides external root markers, registry, and adjacent checkouts on parent and child inspection", (t) => {
+test("filePolicy hides external root markers, registry, and adjacent checkouts on parent and child inspection", async (t) => {
     const { base: sandbox, dataDir, storage } = makeStorageDir(t, "pp-fp-");
     const parentDir = join(sandbox, "projects");
 
     mkdirSync(parentDir, { recursive: true });
-    const extRoot = storage.ensureExternalWorktreeRoot({
+    const extRoot = await storage.ensureExternalWorktreeRoot({
         rootPath: join(parentDir, externalWorktreeRootName(storage.canonicalDataDir)),
         kind: "project-volume",
     });
@@ -414,27 +429,27 @@ test("filePolicy hides external root markers, registry, and adjacent checkouts o
             inherited: [],
         });
 
-    const parentPolicy = makePolicy(parentDir, false, "1");
+    const parentPolicy = await makePolicy(parentDir, false, "1");
 
     assert.equal(parentPolicy.ordinaryTree, false);
-    assert.equal(parentPolicy.allow(join(parentDir, "public.txt")), true);
+    assert.equal(await parentPolicy.allow(join(parentDir, "public.txt")), true);
 
     for (const denied of [extRoot, markerPath, linkToMarker, join(wtA, "a.txt"), registryPath]) {
-        assert.equal(parentPolicy.allow(denied), false);
+        assert.equal(await parentPolicy.allow(denied), false);
     }
 
-    const childPolicy = makePolicy(wtA, false, "2");
+    const childPolicy = await makePolicy(wtA, false, "2");
 
-    assert.equal(childPolicy.allow(join(wtA, "a.txt")), true);
+    assert.equal(await childPolicy.allow(join(wtA, "a.txt")), true);
 
     for (const denied of [join(wtB, "b.txt"), markerPath, registryPath]) {
-        assert.equal(childPolicy.allow(denied), false);
+        assert.equal(await childPolicy.allow(denied), false);
     }
 
-    const guestPolicy = makePolicy(wtA, true, "2");
+    const guestPolicy = await makePolicy(wtA, true, "2");
 
-    assert.equal(guestPolicy.allow(markerPath), false);
-    assert.equal(guestPolicy.allow(registryPath), false);
+    assert.equal(await guestPolicy.allow(markerPath), false);
+    assert.equal(await guestPolicy.allow(registryPath), false);
 });
 
 test("ManagedStorage revalidates marker removal live, reconciles returning offline roots with preview, and isolates live per-root I/O errors", async (t) => {
@@ -445,17 +460,20 @@ test("ManagedStorage revalidates marker removal live, reconciles returning offli
     const rootA = join(extParentA, externalWorktreeRootName(storage1.canonicalDataDir));
     const rootB = join(extParentB, externalWorktreeRootName(storage1.canonicalDataDir));
 
-    storage1.ensureExternalWorktreeRoot({ rootPath: rootA, kind: "project-volume" });
-    storage1.ensureExternalWorktreeRoot({ rootPath: rootB, kind: "override" });
-    const { child: wtA, proof: oldProof } = pinChild(storage1, rootA);
+    await storage1.ensureExternalWorktreeRoot({ rootPath: rootA, kind: "project-volume" });
+    await storage1.ensureExternalWorktreeRoot({ rootPath: rootB, kind: "override" });
+    const { child: wtA, proof: oldProof } = await pinChild(storage1, rootA);
 
     const aside = `${rootA}.offline`;
 
     renameSync(rootA, aside);
     const storage2 = new ManagedStorage(dataDir);
 
+    await storage2.look(wtA);
+
     assert.equal(storage2.worktreeRootState(wtA)?.state, "unavailable");
     renameSync(aside, rootA);
+    await storage2.look(wtA);
     const previewFs = crossVolumePreviewFs(extParentA, dataDir);
     const previewReturned = await previewWorktreePlacement({
         cwd: repo,
@@ -469,7 +487,7 @@ test("ManagedStorage revalidates marker removal live, reconciles returning offli
     assert.equal(previewReturned.placement?.rootPath, rootA);
     assert.equal(storage2.worktreeRootState(wtA)?.state, "verified");
     assert.equal(
-        storage2.ensureExternalWorktreeRoot({ rootPath: rootA, kind: "project-volume" }),
+        await storage2.ensureExternalWorktreeRoot({ rootPath: rootA, kind: "project-volume" }),
         rootA,
     );
     assert.equal(storage2.worktreeFolder(wtA), wtA);
@@ -479,6 +497,7 @@ test("ManagedStorage revalidates marker removal live, reconciles returning offli
     const markerPath = join(rootA, WORKTREE_ROOT_MARKER);
 
     renameSync(markerPath, `${markerPath}.bak`);
+    await storage2.look();
     assert.equal(storage2.worktreeRootState(wtA)?.state, "untrusted");
     assert.equal(storage2.worktreeRoots().find((r) => r.path === rootB)?.state, "verified");
 
@@ -488,7 +507,7 @@ test("ManagedStorage revalidates marker removal live, reconciles returning offli
         () => storage2.ensureExternalWorktreeRoot({ rootPath: rootA, kind: "project-volume" }),
         () => storage2.recordWorktree(join(rootA, "wt-new")),
     ]) {
-        assert.throws(op);
+        await assert.rejects(async () => op());
     }
 
     assert.equal(storage2.captureWorktree(wtA).state, "changed");
@@ -498,6 +517,7 @@ test("ManagedStorage revalidates marker removal live, reconciles returning offli
         chmodSync(extParentA, 0o000);
 
         try {
+            await storage2.look();
             const roots = storage2.worktreeRoots();
 
             assert.equal(roots.find((r) => r.kind === "data-dir")?.state, "verified");
@@ -523,8 +543,8 @@ test("ManagedStorage rejects changed, malformed, missing, or unreadable live reg
     const registryFile = join(storage.canonicalDataDir, WORKTREE_ROOT_REGISTRY);
 
     assert.deepEqual(storage.worktreeRootRegistry()?.roots, []);
-    storage.ensureExternalWorktreeRoot({ rootPath: rootA, kind: "project-volume" });
-    const { child: wtA, proof: oldProof } = pinChild(storage, rootA);
+    await storage.ensureExternalWorktreeRoot({ rootPath: rootA, kind: "project-volume" });
+    const { child: wtA, proof: oldProof } = await pinChild(storage, rootA);
     const previewFs = crossVolumePreviewFs(extParentA, dataDir);
     const healthyExtPreview = await previewWorktreePlacement({
         cwd: extRepo,
@@ -580,7 +600,7 @@ test("ManagedStorage rejects changed, malformed, missing, or unreadable live reg
             `${label}: built-in root stays data-dir`,
         );
 
-        assert.throws(() =>
+        await assert.rejects(() =>
             storage.ensureExternalWorktreeRoot({ rootPath: rootB, kind: "override" }),
         );
         assert.equal(existsSync(rootB), false, `${label}: no new root folder created`);
@@ -652,7 +672,7 @@ test("ManagedStorage rejects changed, malformed, missing, or unreadable live reg
     assert.equal(freshStorage.worktreeRootRegistry(), null);
     const freshRoot = join(extParentB, externalWorktreeRootName(freshStorage.canonicalDataDir));
 
-    assert.throws(() =>
+    await assert.rejects(() =>
         freshStorage.ensureExternalWorktreeRoot({ rootPath: freshRoot, kind: "override" }),
     );
     assert.equal(existsSync(freshRoot), false);
@@ -689,7 +709,7 @@ test("ManagedStorage rejects changed, malformed, missing, or unreadable live reg
         mkdirSync(parent, { recursive: true });
 
         try {
-            capStorage.ensureExternalWorktreeRoot({ rootPath, kind: "override" });
+            await capStorage.ensureExternalWorktreeRoot({ rootPath, kind: "override" });
             added++;
             lastRegistryRaw = readFileSync(capRegistryFile, "utf8");
         } catch (error) {

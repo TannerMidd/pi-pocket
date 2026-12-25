@@ -10,7 +10,7 @@ import {
     rmSync,
     writeFileSync,
 } from "node:fs";
-import { basename, isAbsolute, join, relative, resolve } from "node:path";
+import { basename, isAbsolute, join, relative } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { type ConversationId, LiveDoc } from "@earendil-works/pi-durable";
@@ -38,12 +38,12 @@ import {
 } from "./docs.ts";
 import { describe, HttpError } from "./errors.ts";
 import { COMMAND_ENTRY, NOTE_ENTRY, SHELL_ENTRY } from "./entry-format.ts";
+import { folders } from "./folders.ts";
 import { git } from "./git.ts";
 import type { ManagedFolderProof } from "./managed-storage.ts";
 import { homePath, workspaceScheme } from "./paths.ts";
 import {
     boundedSizeOf,
-    canonicalOrResolved,
     type GitLockInspection,
     type GitStatusInspection,
     hasPendingWorktreeFile,
@@ -57,6 +57,7 @@ import { filesOf, requireSavable, requireSaved, saveWorktree } from "./worktree-
 import {
     deleteReleasedBranch,
     inWorktree,
+    leadsTo,
     provenRepository,
     requireRepository,
     settleReleasedBranch,
@@ -117,6 +118,8 @@ async function inspectWorktreeIndexFlags(
         const child = spawn(
             "git",
             [
+                "-C",
+                worktreePath,
                 "-c",
                 "core.fsmonitor=false",
                 "-c",
@@ -129,7 +132,6 @@ async function inspectWorktreeIndexFlags(
                 "-z",
             ],
             {
-                cwd: worktreePath,
                 stdio: ["ignore", "pipe", "ignore"],
                 env: {
                     ...process.env,
@@ -281,31 +283,15 @@ function sameWorktree(a: Worktree | undefined, b: Worktree): boolean {
     return a !== undefined && a.path === b.path && a.branch === b.branch && a.source === b.source;
 }
 
+/** A linked worker, whose scratch folder goes after an accept or an archive, with its worktree if it has one. */
+const isWorker = (meta: SessionMeta | undefined): meta is SessionMeta =>
+    meta?.linkedFrom !== undefined && meta.pip === undefined && meta.worktreeReleased === undefined;
+
 /** A linked worker with a worktree of its own that is still there. */
 function isReleasable(
     meta: SessionMeta | undefined,
 ): meta is SessionMeta & { worktree: Worktree; linkedFrom: { id: number } } {
-    return (
-        meta !== undefined &&
-        meta.pip === undefined &&
-        meta.linkedFrom !== undefined &&
-        meta.worktree !== undefined &&
-        meta.worktreeReleased === undefined
-    );
-}
-
-function readSmallRegularFileSync(filePath: string): string | undefined {
-    try {
-        const stat = lstatSync(filePath, { throwIfNoEntry: false });
-
-        if (stat === undefined || stat.isSymbolicLink() || !stat.isFile() || stat.size > 4096) {
-            return undefined;
-        }
-
-        return readFileSync(filePath, "utf8").trim();
-    } catch {
-        return undefined;
-    }
+    return isWorker(meta) && meta.worktree !== undefined;
 }
 
 function gitLockSkipReason(locks: GitLockInspection): string | undefined {
@@ -959,7 +945,7 @@ export class WorktreeAutoCleanup {
 
     /** The release of `meta`'s worktree that waits for its time, or for its folder to be free. */
     pendingRelease(meta: SessionMeta | undefined): WorktreeReleaseHandoff | undefined {
-        return isReleasable(meta) ? this.#handoffOf(meta) : undefined;
+        return isWorker(meta) ? this.#handoffOf(meta) : undefined;
     }
 
     #handoffOf(meta: SessionMeta | undefined): WorktreeReleaseHandoff | undefined {
@@ -1215,7 +1201,7 @@ export class WorktreeAutoCleanup {
     ): Promise<string | undefined> {
         try {
             await this.#requireFree(id as unknown as ConversationId, worktree, false, signal);
-            const folder = this.#requireOwnFolder(worktree, await this.#snapshotState());
+            const folder = await this.#requireOwnFolder(worktree);
 
             await this.#requireGitFolder(folder, worktree);
             await requireSavable(folder, signal).catch(rethrowUnsaved);
@@ -1293,7 +1279,7 @@ export class WorktreeAutoCleanup {
             actorRole !== "owner" ||
             !worktreeCleanupOnComplete ||
             worktreeCleanupOnCompleteGeneration < 0 ||
-            !isReleasable(meta)
+            !isWorker(meta)
         ) {
             delete meta.worktreeReleaseHandoff;
 
@@ -2270,8 +2256,8 @@ export class WorktreeAutoCleanup {
                             verifiedCommonDir = recheck.commonDir;
                             idleRevalidated = true;
                         },
-                        check: () => {
-                            this.#syncRevalidateBeforeGit(
+                        check: async () => {
+                            await this.#revalidateBeforeGit(
                                 id,
                                 expectedWorktree,
                                 expectedFolder,
@@ -2448,6 +2434,9 @@ export class WorktreeAutoCleanup {
         const convId = id as unknown as ConversationId;
         const worktree = meta.worktree;
 
+        await app.lookAtFolders();
+        await app.managedStorage.look(...(worktree === undefined ? [] : [worktree.path]));
+
         if (meta.pip !== undefined) {
             return { eligible: false, reason: "PiP sessions are excluded." };
         }
@@ -2526,7 +2515,6 @@ export class WorktreeAutoCleanup {
             };
         }
 
-        const canonicalFolder = canonicalOrResolved(folder);
         const defaultRoot = join(app.managedStorage.canonicalDataDir, "worktrees");
 
         if (!Number.isFinite(meta.updatedAt) || meta.updatedAt <= 0) {
@@ -2545,25 +2533,19 @@ export class WorktreeAutoCleanup {
                 continue;
             }
 
-            if (
-                other.worktree !== undefined &&
-                canonicalOrResolved(other.worktree.path) === canonicalFolder
-            ) {
+            if (other.worktree !== undefined && leadsTo(other.worktree.path) === folder) {
                 return { eligible: false, reason: "Worktree is claimed by multiple sessions." };
             }
         }
 
         for (const record of Object.values(snapshot.deleted)) {
-            if (
-                record.worktree !== undefined &&
-                canonicalOrResolved(record.worktree.path) === canonicalFolder
-            ) {
+            if (record.worktree !== undefined && leadsTo(record.worktree.path) === folder) {
                 return { eligible: false, reason: "Held by an incomplete session removal." };
             }
         }
 
         if (
-            snapshot.pendingPaths.has(canonicalFolder) ||
+            snapshot.pendingPaths.has(folder) ||
             (rootState.kind === "data-dir" && snapshot.legacyPendingNames.has(name)) ||
             hasPendingWorktreeFile(app.dataDir, folder, defaultRoot)
         ) {
@@ -2786,8 +2768,8 @@ export class WorktreeAutoCleanup {
             return { eligible: false, reason: indexFlagReason };
         }
 
-        // Re-verify HEAD attachment synchronously after status to catch a detached HEAD switch between checks.
-        if (!this.#wtAdminHeadMatchesBranch(locks.wtAdmin, worktree.branch)) {
+        // Re-verify HEAD attachment after status to catch a detached HEAD switch between checks.
+        if (!(await this.#wtAdminHeadMatchesBranch(locks.wtAdmin, worktree.branch))) {
             return {
                 eligible: false,
                 reason: "Worktree HEAD changed or became detached during verification.",
@@ -2803,12 +2785,18 @@ export class WorktreeAutoCleanup {
         };
     }
 
-    #wtAdminHeadMatchesBranch(wtAdmin: string, branch: string): boolean {
-        return readSmallRegularFileSync(join(wtAdmin, "HEAD")) === `ref: refs/heads/${branch}`;
+    async #wtAdminHeadMatchesBranch(wtAdmin: string, branch: string): Promise<boolean> {
+        return (
+            (await folders.read(wtAdmin, "gitFile", join(wtAdmin, "HEAD"))) ===
+            `ref: refs/heads/${branch}`
+        );
     }
 
-    /** Synchronous final barrier executed inside `withRepoLock` immediately before `git worktree remove`. */
-    #syncRevalidateBeforeGit(
+    /**
+     * Final barrier executed inside `withRepoLock` immediately before `git worktree remove`: git's files first, which a
+     * repository that does not answer may hold back, then what the app knows, in one turn.
+     */
+    async #revalidateBeforeGit(
         id: number,
         expectedWorktree: Worktree,
         expectedFolder: string,
@@ -2819,7 +2807,20 @@ export class WorktreeAutoCleanup {
         isCancelled: () => boolean,
         isBudgetExpired: () => boolean,
         checkHeadRef = true,
-    ): void {
+    ): Promise<void> {
+        const git =
+            wtAdmin === undefined || commonDir === undefined
+                ? "Worktree Git metadata could not be verified."
+                : await folders.read(
+                      commonDir,
+                      "gitBarrier",
+                      wtAdmin,
+                      commonDir,
+                      checkHeadRef ? expectedWorktree.branch : undefined,
+                  );
+
+        await this.#app.managedStorage.look(expectedWorktree.path);
+
         if (isCancelled()) {
             throw new AutoCleanupSkipError("Automatic cleanup was disabled, changed, or stopped.");
         }
@@ -2944,40 +2945,8 @@ export class WorktreeAutoCleanup {
             throw new AutoCleanupSkipError("Worktree folder changed before removal.");
         }
 
-        if (wtAdmin === undefined || commonDir === undefined) {
-            throw new AutoCleanupSkipError("Worktree Git metadata could not be verified.");
-        }
-
-        const wtStat = lstatSync(wtAdmin, { throwIfNoEntry: false });
-        const commonStat = lstatSync(commonDir, { throwIfNoEntry: false });
-
-        if (
-            wtStat === undefined ||
-            wtStat.isSymbolicLink() ||
-            !wtStat.isDirectory() ||
-            commonStat === undefined ||
-            commonStat.isSymbolicLink() ||
-            !commonStat.isDirectory()
-        ) {
-            throw new AutoCleanupSkipError("Worktree Git metadata changed before removal.");
-        }
-
-        for (const lockName of ["locked", "index.lock", "HEAD.lock"]) {
-            if (lstatSync(join(wtAdmin, lockName), { throwIfNoEntry: false }) !== undefined) {
-                throw new AutoCleanupSkipError(`Git lock appeared (${lockName}).`);
-            }
-        }
-
-        for (const lockName of ["index.lock", "packed-refs.lock", "config.lock"]) {
-            if (lstatSync(join(commonDir, lockName), { throwIfNoEntry: false }) !== undefined) {
-                throw new AutoCleanupSkipError(`Git lock appeared (${lockName}).`);
-            }
-        }
-
-        if (checkHeadRef && !this.#wtAdminHeadMatchesBranch(wtAdmin, expectedWorktree.branch)) {
-            throw new AutoCleanupSkipError(
-                "Worktree HEAD is no longer attached to its Pocket branch.",
-            );
+        if (git !== undefined) {
+            throw new AutoCleanupSkipError(git);
         }
     }
 
@@ -3042,7 +3011,7 @@ export class WorktreeAutoCleanup {
             if (
                 other.archived !== true &&
                 other.worktreeReleased === undefined &&
-                this.#handoffOf(other) === undefined &&
+                (other.worktree === undefined || this.#handoffOf(other) === undefined) &&
                 app.conversationsOf(otherId).some((each) => inside(app.cwdOf(each)))
             ) {
                 throw new WorktreeStaysError(`The session ${name} uses it.`);
@@ -3087,6 +3056,7 @@ export class WorktreeAutoCleanup {
         const inside = (cwd: string) =>
             workspaceScheme(cwd) === undefined && inWorktree(worktree, cwd);
 
+        await app.lookAtFolders();
         this.#requireNotUsed(id, worktree, ownRemoval);
 
         const interrupted = () => signal.aborted;
@@ -3131,8 +3101,11 @@ export class WorktreeAutoCleanup {
     }
 
     /** The folder of a worktree that Pi Pocket made and that no other record holds, or throws why it stays. */
-    #requireOwnFolder(worktree: Worktree, snapshot: CleanupSnapshot): string {
+    async #requireOwnFolder(worktree: Worktree): Promise<string> {
         const app = this.#app;
+        const snapshot = await this.#snapshotState();
+
+        await app.managedStorage.look(worktree.path);
         const state = app.managedStorage.worktreeRootState(worktree.path);
 
         if (
@@ -3155,20 +3128,17 @@ export class WorktreeAutoCleanup {
             throw new WorktreeStaysError("Its folder is not there.");
         }
 
-        const canonical = canonicalOrResolved(folder);
-
         if (
             Object.values(snapshot.deleted).some(
                 (record) =>
-                    record.worktree !== undefined &&
-                    canonicalOrResolved(record.worktree.path) === canonical,
+                    record.worktree !== undefined && leadsTo(record.worktree.path) === folder,
             )
         ) {
             throw new WorktreeStaysError("The removal of another session holds it.", true);
         }
 
         if (
-            snapshot.pendingPaths.has(canonical) ||
+            snapshot.pendingPaths.has(folder) ||
             (state.kind === "data-dir" && snapshot.legacyPendingNames.has(basename(folder))) ||
             hasPendingWorktreeFile(
                 app.dataDir,
@@ -3187,19 +3157,12 @@ export class WorktreeAutoCleanup {
         worktree: Worktree,
     ): Promise<{ wtAdmin: string; repository: { gitDir: string; repoId: string } }> {
         const locks = await inspectGitLocks(folder, worktree.gitDir);
-        const gitdir =
-            locks.wtAdmin === undefined
-                ? undefined
-                : readSmallRegularFileSync(join(locks.wtAdmin, "gitdir"));
 
         if (
             !locks.validPointer ||
             locks.wtAdmin === undefined ||
             locks.commonDir === undefined ||
-            gitdir === undefined ||
-            gitdir === "" ||
-            canonicalOrResolved(resolve(locks.wtAdmin, gitdir)) !==
-                canonicalOrResolved(join(folder, ".git"))
+            !(await folders.read(folder, "worktreePointsAt", folder, folder))
         ) {
             throw new WorktreeStaysError("Its .git file does not match its repository.");
         }
@@ -3214,12 +3177,17 @@ export class WorktreeAutoCleanup {
         const list = await git(folder, ["worktree", "list", "--porcelain", "-z"], {
             safeReadOnly: true,
         });
-        const inner = list
+        const listed = list
             .split("\0")
             .filter((line) => line.startsWith("worktree "))
-            .map((line) => line.slice("worktree ".length))
-            .filter((path) => lstatSync(path, { throwIfNoEntry: false }) !== undefined)
-            .map((path) => relative(canonicalOrResolved(folder), canonicalOrResolved(path)))
+            .map((line) => line.slice("worktree ".length));
+        const there = await Promise.all(listed.map((path) => folders.read(path, "lstat", path)));
+        const [top, ...others] = await folders.read(folder, "reals", [
+            folder,
+            ...listed.filter((_, index) => there[index] !== undefined),
+        ]);
+        const inner = others
+            .map((path) => relative(top!, path))
             .find((path) => path !== "" && !path.startsWith("..") && !isAbsolute(path));
 
         if (inner !== undefined) {
@@ -3276,11 +3244,15 @@ export class WorktreeAutoCleanup {
         }, context);
 
         if (changed && !soon) {
-            const branch = app.sessionMeta(convId)?.worktree?.branch ?? "";
+            const branch = app.sessionMeta(convId)?.worktree?.branch;
+            const what =
+                branch === undefined
+                    ? "scratch folder of a finished worker"
+                    : `released worktree of branch ${branch}`;
 
             await this.#tell(
                 id,
-                `kept the released worktree of branch ${branch}: ${reason} Pi Pocket tries again by itself.`,
+                `kept the ${what}: ${reason} Pi Pocket tries again by itself.`,
                 `${token}-kept-${createHash("sha256").update(reason).digest("hex").slice(0, 16)}`,
             );
         }
@@ -3368,8 +3340,9 @@ export class WorktreeAutoCleanup {
             if (
                 cancelled() ||
                 handoff?.token !== token ||
-                worktree === undefined ||
-                !sameWorktree(meta?.worktree, worktree)
+                (worktree === undefined
+                    ? meta?.worktree !== undefined
+                    : !sameWorktree(meta?.worktree, worktree))
             ) {
                 throw new ReleaseEndedError();
             }
@@ -3388,19 +3361,7 @@ export class WorktreeAutoCleanup {
         // HEAD and the index as the last save read them, and git's locks.
         let savedFiles: string | undefined;
         let gitState: { wtAdmin: string; read: string } | undefined;
-        const readGitState = (wtAdmin: string) =>
-            JSON.stringify(
-                ["HEAD", "index", "locked", "index.lock", "HEAD.lock"].map((name) => {
-                    const info = lstatSync(join(wtAdmin, name), { throwIfNoEntry: false });
-
-                    return [
-                        info?.ino,
-                        info?.size,
-                        info?.mtimeMs,
-                        name === "HEAD" ? readSmallRegularFileSync(join(wtAdmin, name)) : "",
-                    ];
-                }),
-            );
+        const readGitState = (wtAdmin: string) => folders.read(wtAdmin, "gitMarks", wtAdmin);
         // Tests shorten it with their short time. The owner's "at once" does not make each retry come at once.
         const soonMs = Math.min(
             BUSY_RETRY_MS,
@@ -3411,6 +3372,18 @@ export class WorktreeAutoCleanup {
             requireActive();
 
             if (worktree === undefined) {
+                // Only its scratch folder is its own. The folder where it works stays.
+                const path = app.workerSpace.folder(convId);
+                const scratch = { path, branch: "", source: path };
+
+                await app.lookAtFolders(path);
+                await this.#requireFree(convId, scratch, false, signal);
+                await app.workerSpace.remove(convId, () => {
+                    requireActive();
+                    this.#requireNotUsed(convId, scratch, false);
+                });
+                await this.#consumeCompletionHandoff(id, token);
+
                 return undefined;
             }
 
@@ -3426,9 +3399,7 @@ export class WorktreeAutoCleanup {
             }
 
             const folder =
-                unfinished === undefined
-                    ? this.#requireOwnFolder(worktree, await this.#snapshotState())
-                    : undefined;
+                unfinished === undefined ? await this.#requireOwnFolder(worktree) : undefined;
             const steps: Parameters<typeof app.commands.releaseCompletedWorktree>[2] = {
                 handoffToken: token,
                 beforeRemove: async () => {
@@ -3438,7 +3409,7 @@ export class WorktreeAutoCleanup {
 
                     if (
                         folder === undefined ||
-                        this.#requireOwnFolder(worktree, await this.#snapshotState()) !== folder
+                        (await this.#requireOwnFolder(worktree)) !== folder
                     ) {
                         throw new WorktreeStaysError("Its folder changed.", true);
                     }
@@ -3451,11 +3422,18 @@ export class WorktreeAutoCleanup {
                         throw new WorktreeStaysError("The owner hears of it first.", true);
                     }
 
+                    await app.workerSpace.remove(convId, () => {
+                        requireActive();
+                        this.#requireNotUsed(convId, worktree, true);
+                    });
+
                     return folder;
                 },
                 saveIsolated: async (isolatedPath, proof) => {
                     await this.#afterIsolateForTest?.(id, isolatedPath);
                     const handoff = requireActive();
+
+                    await app.managedStorage.look(isolatedPath);
 
                     if (!this.#isVerifiedWorktreeAt(isolatedPath, proof)) {
                         throw new WorktreeStaysError("Its folder changed.", true);
@@ -3467,7 +3445,7 @@ export class WorktreeAutoCleanup {
                         worktree,
                     );
 
-                    gitState = { wtAdmin, read: readGitState(wtAdmin) };
+                    gitState = { wtAdmin, read: await readGitState(wtAdmin) };
 
                     const work = await saveWorktree(isolatedPath, {
                         branch: worktree.branch,
@@ -3500,17 +3478,26 @@ export class WorktreeAutoCleanup {
                         signal,
                     ).catch(rethrowUnsaved);
                 },
-                check: (isolated) => {
+                check: async (isolated) => {
+                    // The looks first: what the app knows is then checked in the turn that goes on.
+                    const changed =
+                        isolated !== undefined &&
+                        ((folder !== undefined &&
+                            (await folders.read(folder, "lstat", folder)) !== undefined) ||
+                            gitState === undefined ||
+                            (await readGitState(gitState.wtAdmin)) !== gitState.read);
+
+                    if (isolated !== undefined) {
+                        await app.managedStorage.look(isolated.path);
+                    }
+
                     requireActive();
                     this.#requireNotUsed(convId, worktree, true);
 
                     if (
-                        isolated !== undefined &&
-                        (!this.#isVerifiedWorktreeAt(isolated.path, isolated.proof) ||
-                            (folder !== undefined &&
-                                lstatSync(folder, { throwIfNoEntry: false }) !== undefined) ||
-                            gitState === undefined ||
-                            readGitState(gitState.wtAdmin) !== gitState.read)
+                        changed ||
+                        (isolated !== undefined &&
+                            !this.#isVerifiedWorktreeAt(isolated.path, isolated.proof))
                     ) {
                         throw new WorktreeStaysError("Its folder changed.", true);
                     }

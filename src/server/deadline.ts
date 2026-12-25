@@ -4,7 +4,14 @@
  * its own `timeout` has that limit instead. The owner sets the limit (`extensions/background.ts`); 0 turns it off.
  */
 import { withCancel } from "@earendil-works/chord/context";
-import { ExecutionError, type ExecutionEnv } from "@earendil-works/pi-durable/env";
+import {
+    ExecutionError,
+    type ExecutionEnv,
+    type ShellExecOptions,
+} from "@earendil-works/pi-durable/env";
+
+/** An environment that cannot run a command at once tells when it `waits`, and when the command starts. */
+export type WaitingExecOptions = ShellExecOptions & { onWait?: (waits: boolean) => void };
 
 /** The default quiet limit: long enough for a slow step of a build, short enough to free a stuck helper. */
 export const DEFAULT_QUIET_MINUTES = 15;
@@ -49,17 +56,18 @@ export function withQuietLimit(base: ExecutionEnv, quietMs: () => number): Execu
         look.unref?.();
 
         try {
-            const result = await base.exec(
-                command,
-                {
-                    ...options,
-                    onOutput: (text, context, info) => {
-                        last = performance.now();
-                        options?.onOutput?.(text, context, info);
-                    },
+            const waiting: WaitingExecOptions = {
+                ...options,
+                // A command that has not started is not quiet.
+                onWait: (waits) => {
+                    last = waits ? Infinity : performance.now();
                 },
-                inner,
-            );
+                onOutput: (text, context, info) => {
+                    last = performance.now();
+                    options?.onOutput?.(text, context, info);
+                },
+            };
+            const result = await base.exec(command, waiting, inner);
 
             if (!quiet || result.ok || context.abortSignal?.aborted === true) {
                 return result;

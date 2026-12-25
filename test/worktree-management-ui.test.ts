@@ -157,7 +157,7 @@ test("a released worktree shows one state and one sentence", real, async () => {
             branchWork: "kept",
             envLeft: true,
             gitDir: join(repo, ".git"),
-            repoId: repositoryId(join(repo, ".git")),
+            repoId: await repositoryId(join(repo, ".git")),
         };
     }, context);
     const cleanup = app.sessionCleanup.autoWorktreeCleanup;

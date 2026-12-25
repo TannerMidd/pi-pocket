@@ -1,8 +1,16 @@
 import type { DesignBundle } from "../../design/bundle.ts";
 import { applyExactFixes } from "../../design/fix.ts";
-import type { CheckFinding, CheckReport, DesignSystem } from "../../design/system-types.ts";
+import type {
+    CheckFinding,
+    CheckReport,
+    DesignSystem,
+    SystemChange,
+} from "../../design/system-types.ts";
+import { folders } from "../../folders.ts";
 
-export { loadDesignSystem, writeDesignSystem } from "../../design/tokens.ts";
+export const loadDesignSystem = (cwd: string) => folders.read(cwd, "designSystem", cwd);
+export const writeDesignSystem = (cwd: string, change: SystemChange) =>
+    folders.read(cwd, "writeDesignSystem", cwd, change);
 export { type CheckOptions, checkDesign } from "../../design/lint.ts";
 export { renderSystemDoc } from "../../design/docsite.ts";
 

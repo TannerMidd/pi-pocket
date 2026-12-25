@@ -5,7 +5,7 @@ import fs from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { basename, isAbsolute, join } from "node:path";
-import { after, test } from "node:test";
+import { after, test, type TestContext } from "node:test";
 import {
     FileLists,
     listFiles,
@@ -13,6 +13,8 @@ import {
     viewFile,
     type FileFilter,
 } from "../src/server/files.ts";
+import { loadRead } from "../src/server/folder-reads.ts";
+import { folders, type ReadName } from "../src/server/folders.ts";
 
 const root = mkdtempSync(join(tmpdir(), "pocket-list-"));
 
@@ -145,6 +147,13 @@ for (const repository of [false, true]) {
     });
 }
 
+/** Read in this process, which has the folders and the home of the test, until the test ends. */
+function readHere(t: TestContext): void {
+    t.mock.method(folders, "read", async (_folder: string, name: ReadName, ...args: unknown[]) =>
+        (await loadRead(name))(...args),
+    );
+}
+
 test("non-Git walks apply the same visible cap without creating a large fixture", async (t) => {
     const dir = join(root, "synthetic-large");
 
@@ -160,6 +169,7 @@ test("non-Git walks apply the same visible cap without creating a large fixture"
     });
 
     syncBuiltinESMExports();
+    readHere(t);
 
     try {
         const owner = await listFiles(dir);
@@ -334,7 +344,7 @@ test("on Linux, a walk outside git skips root virtual filesystems, but keeps pro
     assert.equal(skipWalkDirectory("/repo", "", "run", "linux", home), false);
 });
 
-test("outside a repository, listFiles skips OS home and media folders while keeping project files", async () => {
+test("outside a repository, listFiles skips OS home and media folders while keeping project files", async (t) => {
     const fakeHome = join(root, "fake-home");
 
     files(fakeHome, [
@@ -353,6 +363,7 @@ test("outside a repository, listFiles skips OS home and media folders while keep
 
     process.env.HOME = fakeHome;
     process.env.USERPROFILE = fakeHome;
+    readHere(t);
 
     try {
         const list = await listFiles(fakeHome);

@@ -87,6 +87,7 @@ export const emptyView = () => ({
     plan: { on: false },
     schedules: [],
     goal: null,
+    folderWait: null,
     watch: null,
     branch: null,
     subagentsHeld: null,

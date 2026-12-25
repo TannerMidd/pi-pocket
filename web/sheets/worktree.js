@@ -122,7 +122,7 @@ function OwnerWorktreeSettings({ grouped }) {
                     <div class="setting-text">
                         <span>Clean up finished workers' worktrees</span>
                         <span>
-                            After its lead accepts or archives a worker, only the chat stays. The worktree folder is deleted with its ignored files and .env files, and its branch goes too if one of your local branches has all of its commits. Else the branch stays, with uncommitted work on it, until you delete it.
+                            After its lead accepts or archives a worker, only the chat stays. The worktree folder is deleted with its ignored files, .env files, and scratch folder, and its branch goes too if one of your local branches has all of its commits. Else the branch stays, with uncommitted work on it, until you delete it.
                         </span>
                     </div>
                     <${Switch}
@@ -225,7 +225,7 @@ export function WorktreeSheet() {
                 ${
                     dirty
                         ? html`<div class="error-box small">
-                              The worktree has uncommitted changes. Removing it anyway loses them.
+                              The worktree has uncommitted changes. Removing it anyway loses them, and for a worker also its own folder, with copies of projects whose work may be saved nowhere else.
                           </div>
                           <div class="sheet-actions dialog-bar">
                               <button

@@ -6,17 +6,10 @@
  * the same answer, so a second save tells whether anything changed since the first.
  */
 import { createHash } from "node:crypto";
-import {
-    constants,
-    copyFileSync,
-    type Dirent,
-    lstatSync,
-    readFileSync,
-    rmSync,
-    utimesSync,
-} from "node:fs";
-import { access, readdir } from "node:fs/promises";
+import { constants, copyFileSync, type Dirent, rmSync } from "node:fs";
+import { access, copyFile, readdir, readFile, utimes } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
+import { folders } from "./folders.ts";
 import { git, type GitOptions } from "./git.ts";
 
 /** A large file is saved as any other, so it takes its size again in the repository; a save that takes longer fails. */
@@ -36,7 +29,13 @@ export type SavedWork = {
     files: string;
 };
 
-const isThere = (path: string) => lstatSync(path, { throwIfNoEntry: false }) !== undefined;
+/** The ones of these paths that are there. */
+async function present(folder: string, paths: string[]): Promise<string[]> {
+    const there = await folders.read(folder, "present", paths);
+
+    return paths.filter((_, at) => there[at]);
+}
+
 const lines = (output: string) => output.split("\0").filter((line) => line !== "");
 
 /**
@@ -209,7 +208,12 @@ async function nestedIsSafe(folder: string, bare: boolean, signal?: AbortSignal)
         // A rebase or merge that stopped has the changes from before it here.
         const aside = await run("rev-parse", ...AUTOSTASH.flatMap((name) => ["--git-path", name]));
 
-        if (aside.split("\n").some((path) => path !== "" && isThere(resolve(folder, path)))) {
+        const stopped = aside
+            .split("\n")
+            .filter((path) => path !== "")
+            .map((path) => resolve(folder, path));
+
+        if ((await present(folder, stopped)).length > 0) {
             return false;
         }
 
@@ -224,9 +228,14 @@ async function nestedIsSafe(folder: string, bare: boolean, signal?: AbortSignal)
 
         return (
             (bare ||
-                !lines(await run("ls-files", "-v", "-z")).some(
-                    (line) => /^[a-zS] /.test(line) && isThere(join(folder, line.slice(2))),
-                )) &&
+                (
+                    await present(
+                        folder,
+                        lines(await run("ls-files", "-v", "-z"))
+                            .filter((line) => /^[a-zS] /.test(line))
+                            .map((line) => join(folder, line.slice(2))),
+                    )
+                ).length === 0) &&
             (tips.length === 0 ||
                 ((await run("rev-list", "--max-count=1", ...tips, "--not", "--remotes")) === "" &&
                     (await run(
@@ -239,6 +248,29 @@ async function nestedIsSafe(folder: string, bare: boolean, signal?: AbortSignal)
     } catch {
         return false;
     }
+}
+
+/** A repository in a scratch folder, or the folder itself (""), that holds work which its remotes do not have. */
+export async function unsafeRepository(folder: string): Promise<string | undefined> {
+    const { repositories, bare, packages } = await survey(folder);
+    // The survey is of what is inside the folder.
+    const names = await readdir(folder);
+
+    if (names.includes("HEAD") && names.includes("objects")) {
+        bare.add("");
+    }
+
+    if (names.includes(".git") || bare.has("")) {
+        repositories.push("");
+    }
+
+    for (const path of [...repositories, ...[...packages.values()].flat()]) {
+        if (!(await nestedIsSafe(join(folder, path), bare.has(path)))) {
+            return path;
+        }
+    }
+
+    return undefined;
 }
 
 /** Throws why the worktree at `folder` cannot be saved, as far as a look tells. Writes nothing. */
@@ -284,19 +316,14 @@ export async function filesOf(folder: string, signal?: AbortSignal): Promise<str
     );
     const hash = createHash("sha256");
 
-    for (const path of [...new Set(lines(listed))].sort()) {
-        const info = lstatSync(join(folder, path), { throwIfNoEntry: false });
-
-        // The size and time of a folder (a repository) say nothing of what is in it.
-        hash.update(
-            JSON.stringify([
-                path,
-                info?.mode,
-                ...(info?.isDirectory() === true
-                    ? []
-                    : [info?.ino, info?.size, info?.mtimeMs, info?.ctimeMs]),
-            ]),
-        );
+    // The size and time of a folder (a repository) say nothing of what is in it.
+    for (const mark of await folders.read(
+        folder,
+        "fileMarks",
+        folder,
+        [...new Set(lines(listed))].sort(),
+    )) {
+        hash.update(JSON.stringify(mark));
     }
 
     return hash.digest("hex");
@@ -422,14 +449,19 @@ export async function saveWorktree(
                 input: `${[...entries.keys()].join("\0")}\0`,
             })
         ).split("\0");
-        const filtered = attributes.filter(
+        const named = attributes.filter(
             (path, at) =>
                 at % 3 === 0 &&
                 path !== "" &&
                 attributes[at + 2] !== "unspecified" &&
-                attributes[at + 2] !== "unset" &&
-                isThere(join(folder, path)),
+                attributes[at + 2] !== "unset",
         );
+        const there = await folders.read(
+            folder,
+            "present",
+            named.map((path) => join(folder, path)),
+        );
+        const filtered = named.filter((_, at) => there[at]);
 
         // One path on each line.
         if (filtered.some((path) => path.includes("\n") || path.startsWith('"'))) {
@@ -460,7 +492,7 @@ export async function saveWorktree(
             const blob = blobs[filtered.indexOf(path)]!;
             const back = join(written, path);
 
-            if (!isThere(back) || (await raw([back]))[0] !== blob) {
+            if ((await present(folder, [back])).length === 0 || (await raw([back]))[0] !== blob) {
                 await raw([path], "-w");
                 await run([
                     "update-index",
@@ -487,8 +519,8 @@ export async function saveWorktree(
         for (const name of AUTOSTASH) {
             const file = join(wtAdmin, name);
 
-            if (isThere(file)) {
-                await keep(readFileSync(file, "utf8").trim());
+            if ((await present(folder, [file])).length > 0) {
+                await keep((await readFile(file, "utf8")).trim());
             }
         }
 
@@ -514,14 +546,19 @@ export async function saveWorktree(
         const stagedTree = (await run(["write-tree"], staged)).trim();
 
         // A copy of the index keeps files that were staged by force. Its old time makes git read each file again.
-        copyFileSync(join(wtAdmin, "index"), index);
-        utimesSync(index, 1, 1);
+        await copyFile(join(wtAdmin, "index"), index);
+        await utimes(index, 1, 1);
 
         // A file marked assume-unchanged or skip-worktree hides its changes. One that a sparse checkout left out stays so.
-        const flagged = lines(await run(["ls-files", "-v", "-z"]))
+        const marked = lines(await run(["ls-files", "-v", "-z"]))
             .filter((line) => /^[a-zS] /.test(line))
-            .map((line) => line.slice(2))
-            .filter((path) => isThere(join(folder, path)));
+            .map((line) => line.slice(2));
+        const kept = await folders.read(
+            folder,
+            "present",
+            marked.map((path) => join(folder, path)),
+        );
+        const flagged = marked.filter((_, at) => kept[at]);
 
         await updateIndex("--no-assume-unchanged", flagged);
         await updateIndex("--no-skip-worktree", flagged);

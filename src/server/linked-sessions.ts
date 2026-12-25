@@ -3,8 +3,7 @@
  * at the target's next pause, and each one's final answer carried back to the session that started it.
  */
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { basename, dirname, join, relative, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import type { Context } from "@earendil-works/chord/context";
 import type { AssistantMessage, Message, ModelThinkingLevel } from "@earendil-works/pi-ai";
 import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
@@ -61,6 +60,7 @@ import {
 import { defang, INVISIBLE_CLASS, quoted } from "./fence.ts";
 import { LinkedApprovals } from "./linked-approvals.ts";
 import { isPrivateManagedWorktreePath } from "./file-policy.ts";
+import { folders, within } from "./folders.ts";
 import { isThinkingLevel, levelFor, resolveModel, THINKING_LEVELS } from "./models.ts";
 import { snippet } from "./projection.ts";
 import { requestFor, requestPerson } from "./requests.ts";
@@ -122,7 +122,11 @@ const turnsOf = (value: { on?: boolean; driver?: string }) =>
  */
 const KEEP_CALLS_MS = 30 * 24 * 60 * 60 * 1000;
 const KEEP_CALLS = 1000;
+
 /** The longest message a linked session gets, and the longest title. */
+/** How long a report waits for a look at the worker's files. */
+export const REPORT_LOOK = { ms: 8000 };
+
 const MAX_MESSAGE = 20_000;
 const MAX_TITLE = 120;
 /** The longest step a session says it is at, and the most minutes left it may give. */
@@ -377,68 +381,6 @@ type RunEnd = {
 /** How long a change to a file counts for the same-file note, and how many changes and folders memory keeps. */
 const CHANGED_MS = 60 * 60 * 1000;
 const KEEP_CHANGES = 2000;
-
-/** Each folder's repository, for the same-file note: its main `.git` folder and its top folder, or none. */
-const places = new Map<string, { repo?: string; top: string }>();
-
-/** The main `.git` folder of a repository: `.git` itself, or the one a worktree's `.git` file points into. */
-function repoOf(dotGit: string): string {
-    try {
-        if (statSync(dotGit).isDirectory()) {
-            return dotGit;
-        }
-
-        const target = /^gitdir:\s*(.+)$/m.exec(readFileSync(dotGit, "utf8"))?.[1]?.trim();
-        const dir = target === undefined ? dotGit : resolve(dirname(dotGit), target);
-
-        return basename(dirname(dir)) === "worktrees" ? dirname(dirname(dir)) : dir;
-    } catch {
-        return dotGit;
-    }
-}
-
-/**
- * Where a file is, for the same-file note: its repository and its path from that repository's top, so two worktrees of
- * one repository match; or its own real path when it is in none.
- */
-function placeOf(path: string): string {
-    let file = path;
-
-    // The file itself when it is there (a link counts as its target), else its folder: a file not written yet.
-    try {
-        file = realpathSync.native(path);
-    } catch {
-        try {
-            file = join(realpathSync.native(dirname(path)), basename(path));
-        } catch {
-            // A folder that is not there yet: the path as given.
-        }
-    }
-
-    const folder = dirname(file);
-
-    let place = places.get(folder);
-
-    if (place === undefined) {
-        let at = folder;
-
-        while (!existsSync(join(at, ".git")) && dirname(at) !== at) {
-            at = dirname(at);
-        }
-
-        place = existsSync(join(at, ".git"))
-            ? { repo: repoOf(join(at, ".git")), top: at }
-            : { top: folder };
-
-        if (places.size >= KEEP_CHANGES) {
-            places.clear();
-        }
-
-        places.set(folder, place);
-    }
-
-    return place.repo === undefined ? file : `${place.repo}:${relative(place.top, file)}`;
-}
 
 /** Keep `map` (oldest first) under `KEEP_CHANGES`: what is older than an hour goes first, then the oldest. */
 function trim(map: Map<string, { at: number }>, now: number): void {
@@ -1284,16 +1226,37 @@ export class LinkedSessions implements LinkedSessionsApi {
                 : `Its work is on branch ${worktree.branch} in ${worktree.path}.`;
 
         if (worktree !== undefined && end.outcome === "done") {
-            const facts = await worktreeReportFacts(worktree);
+            // What it changed is an extra: its report goes out also when nobody can look at its folder.
+            try {
+                const looked = (async () => {
+                    const facts = await worktreeReportFacts(worktree);
 
-            if (facts !== undefined) {
-                for (const file of facts.files) {
-                    this.#recordChanged(id, join(worktree.path, file));
+                    if (facts !== undefined) {
+                        await this.#recordChanged(
+                            id,
+                            facts.files.map((file) => join(worktree.path, file)),
+                        );
+                    }
+
+                    return facts;
+                })();
+
+                // Git that hangs in the file system does not end at its own limit.
+                if (!(await within(looked, REPORT_LOOK.ms))) {
+                    throw new Error("its folder did not answer in time.");
                 }
 
-                if (facts.mergeNote !== undefined) {
-                    worktreeNote = `${worktreeNote} ${facts.mergeNote}`;
+                const mergeNote = (await looked)?.mergeNote;
+
+                if (mergeNote !== undefined) {
+                    worktreeNote = `${worktreeNote} ${mergeNote}`;
                 }
+            } catch (error) {
+                if (app.isClosingError?.(error)) {
+                    throw error;
+                }
+
+                worktreeNote = `${worktreeNote} Pi Pocket could not look at its files: ${describe(error)}`;
             }
 
             if (
@@ -1784,7 +1747,7 @@ export class LinkedSessions implements LinkedSessionsApi {
             return undefined;
         }
 
-        const key = `${String(meta.linkedFrom?.id ?? source)}:${placeOf(resolve(cwd, path))}`;
+        const key = `${String(meta.linkedFrom?.id ?? source)}:${await folders.read(cwd, "placeOf", resolve(cwd, path))}`;
         const now = app.now();
         const last = this.#changes.get(key);
 
@@ -1825,7 +1788,7 @@ export class LinkedSessions implements LinkedSessionsApi {
     }
 
     /** Record that `source` changed `path` (for committed worktree files, including `bash` edits) without consuming `#noted`. */
-    #recordChanged(source: ConversationId, path: string): void {
+    async #recordChanged(source: ConversationId, paths: string[]): Promise<void> {
         const app = this.#app;
         const meta = app.sessionMeta(source);
         const cwd = app.cwdOf(source);
@@ -1834,11 +1797,20 @@ export class LinkedSessions implements LinkedSessionsApi {
             return;
         }
 
-        const key = `${String(meta.linkedFrom?.id ?? source)}:${placeOf(resolve(cwd, path))}`;
+        const places = await folders.read(
+            cwd,
+            "placesOf",
+            paths.map((path) => resolve(cwd, path)),
+        );
         const now = app.now();
 
-        this.#changes.delete(key);
-        this.#changes.set(key, { id: source, at: now });
+        for (const place of places) {
+            const key = `${String(meta.linkedFrom?.id ?? source)}:${place}`;
+
+            this.#changes.delete(key);
+            this.#changes.set(key, { id: source, at: now });
+        }
+
         trim(this.#changes, now);
     }
 
@@ -2991,11 +2963,11 @@ export class LinkedSessions implements LinkedSessionsApi {
             request.cwd.trim() !== "" &&
             folder !== (agent.cwd ?? app.cwdOf(source)) &&
             app.workspaceScheme(folder) === undefined &&
-            isPrivateManagedWorktreePath(folder, {
+            (await isPrivateManagedWorktreePath(folder, {
                 canonicalDataDir: app.canonicalDataDir,
                 managedStorage: app.managedStorage,
                 worktreesDir: app.worktreesDir,
-            })
+            }))
         ) {
             throw new HttpError(403, "That folder is private to the owner.");
         }
@@ -3590,8 +3562,8 @@ export class LinkedSessions implements LinkedSessionsApi {
     }
 
     /**
-     * Explicitly accept a direct eligible worktree worker's result without archiving or hiding it.
-     * Records durable acceptance provenance (`trigger: "accept"`) and removes the worktree after the owner's delay, or
+     * Explicitly accept a direct eligible worker's result without archiving or hiding it. Records durable acceptance
+     * provenance (`trigger: "accept"`) and removes its scratch folder, and its worktree if it has one, after the owner's delay, or
      * once nothing uses it. Uncommitted work is saved first. New work for the worker cancels the release.
      */
     async accept(
@@ -3629,13 +3601,6 @@ export class LinkedSessions implements LinkedSessionsApi {
 
         if (initialMeta.worktreeReleased !== undefined) {
             throw new HttpError(409, "That worker's worktree was already released.");
-        }
-
-        if (initialMeta.worktree === undefined) {
-            throw new HttpError(
-                409,
-                "That linked session does not have a Pocket worktree to release.",
-            );
         }
 
         if (app.conversationsOf(id).some((each) => app.isBusy(each))) {
@@ -3683,13 +3648,6 @@ export class LinkedSessions implements LinkedSessionsApi {
                 throw new HttpError(409, "That worker's worktree was already released.");
             }
 
-            if (meta.worktree === undefined) {
-                throw new HttpError(
-                    409,
-                    "That linked session does not have a Pocket worktree to release.",
-                );
-            }
-
             const policyGen = app.config.worktreeCleanupOnCompleteGeneration;
 
             if (!app.config.worktreeCleanupOnComplete || policyGen < 0) {
@@ -3706,8 +3664,9 @@ export class LinkedSessions implements LinkedSessionsApi {
             }
 
             if (
-                !meta.worktree.branch.startsWith("pocket/") ||
-                app.managedStorage.worktreeRootState(meta.worktree.path) === undefined
+                meta.worktree !== undefined &&
+                (!meta.worktree.branch.startsWith("pocket/") ||
+                    app.managedStorage.resolveWorktreePath(meta.worktree.path) === undefined)
             ) {
                 throw new HttpError(409, "Pi Pocket did not make that worktree.");
             }
@@ -3749,7 +3708,7 @@ export class LinkedSessions implements LinkedSessionsApi {
             await app.collab.activity(
                 id,
                 user,
-                `accepted the worker's result; its worktree goes ${afterLabel(result.delayHours)}`,
+                `accepted the worker's result; its ${initialMeta.worktree === undefined ? "scratch folder" : "worktree"} goes ${afterLabel(result.delayHours)}`,
                 false,
             );
         }

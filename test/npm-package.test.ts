@@ -2,11 +2,20 @@
 // install puts its packages in a node_modules folder above it.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+    copyFileSync,
+    mkdirSync,
+    mkdtempSync,
+    readFileSync,
+    realpathSync,
+    rmSync,
+    symlinkSync,
+    writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { modulesWith } from "../src/server/config.ts";
 import { prepareDropInFolder } from "../src/server/reload.ts";
 
@@ -41,6 +50,81 @@ test("Pi Pocket's TypeScript runs from a node_modules folder with bin/strip-type
     assert.equal(run.stdout, "1 b\n");
     // Node's warning that its stripper is experimental would print above the launcher's panel.
     assert.equal(run.stderr, "");
+});
+
+/** Pi Pocket as npm installs it: packed, in a node_modules folder, with this checkout's packages. */
+function installed(temp: string): string {
+    const windows = process.platform === "win32";
+    const app = join(temp, "node_modules", "pi-pocket");
+    // Without the scripts, which write in the checkout.
+    const pack = spawnSync(
+        "npm",
+        ["pack", "--ignore-scripts", "--silent", "--pack-destination", temp],
+        { cwd: fileURLToPath(ROOT), encoding: "utf8", shell: windows },
+    );
+
+    assert.equal(pack.status, 0, pack.stderr);
+    mkdirSync(app, { recursive: true });
+    const unpack = spawnSync(
+        "tar",
+        ["-xzf", pack.stdout.trim().split("\n").at(-1)!, "-C", app, "--strip-components=1"],
+        { cwd: temp, encoding: "utf8" },
+    );
+
+    assert.equal(unpack.status, 0, unpack.stderr);
+    symlinkSync(
+        fileURLToPath(new URL("node_modules", ROOT)),
+        join(app, "node_modules"),
+        windows ? "junction" : "dir",
+    );
+
+    return app;
+}
+
+test("the processes that the server starts run from an installed package", (t) => {
+    const temp = realpathSync(mkdtempSync(join(tmpdir(), "pocket-npm-")));
+
+    t.after(() => rmSync(temp, { recursive: true, force: true }));
+
+    const app = installed(temp);
+    const project = join(temp, "project");
+    const probe = join(temp, "probe.mjs");
+    const module = (path: string) => JSON.stringify(pathToFileURL(join(app, path)).href);
+
+    mkdirSync(project);
+    writeFileSync(join(project, "notes.txt"), "one\n");
+    writeFileSync(
+        probe,
+        `const { folders } = await import(${module("src/server/folders.ts")});
+const project = ${JSON.stringify(project)};
+const { AgentProcesses, toolRunner } = await import(${module("src/server/agent-process.ts")});
+const { BACKGROUND_CONTEXT: context } = await import(${module("node_modules/@earendil-works/chord/dist/context/index.js")});
+const out = { read: await folders.read(project, "text", project + "/notes.txt") };
+const agents = new AgentProcesses(${JSON.stringify(join(temp, "data"))}, (line) => console.error(line));
+const env = agents.env(1, project);
+let printed = "";
+const ran = await env.exec("echo from a command", { onOutput: (text) => (printed += text) }, context);
+out.command = [ran.ok, printed.trim()];
+await toolRunner(env)("edit", { path: "notes.txt", edits: [{ oldText: "one", newText: "two" }] }, context);
+out.edited = await folders.read(project, "text", project + "/notes.txt");
+await agents.close();
+console.log(JSON.stringify(out));
+process.exit();
+`,
+    );
+
+    const run = spawnSync(
+        process.execPath,
+        ["--import", pathToFileURL(join(app, "bin", "strip-types.js")).href, probe],
+        { encoding: "utf8", cwd: temp, timeout: 60_000 },
+    );
+
+    assert.equal(run.status, 0, run.stderr);
+    assert.deepEqual(JSON.parse(run.stdout), {
+        read: "one\n",
+        command: [true, "from a command"],
+        edited: "two\n",
+    });
 });
 
 test("modulesWith finds packages that npm put in a node_modules folder above Pi Pocket", (t) => {

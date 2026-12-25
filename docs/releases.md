@@ -2,10 +2,12 @@
 
 Pi Pocket ships a stable release every Friday. Between two Fridays, the next release comes out as betas that people can choose to run.
 
-**Latest beta: [0.37.0-beta.5](https://github.com/TannerMidd/pi-pocket/releases/tag/v0.37.0-beta.5) · Widgets that stay open beside your work.** Widgets now stay open when you change sessions: dock them, let them float, fold them, or give them a window of their own. Find one from the launcher, with `@`, or in **Tools → Widgets** ([guide](widgets.md)). The app is calmer on a computer, and a finished worker leaves only its chat and, when needed, its branch.
+**Latest beta: [0.37.0-beta.6](https://github.com/TannerMidd/pi-pocket/releases/tag/v0.37.0-beta.6) · A process and a scratch folder for each worker.** Commands and file work of each agent run in a process of its own, so one that hangs or crashes holds up only itself. Each linked worker gets a scratch folder for its temporary files, which goes after its work is accepted. A project folder that does not answer (iCloud, a network) no longer freezes the app: only the sessions in it wait.
 
 > [!WARNING]
-> **0.37.0 deletes old worktree folders** of linked workers that their lead accepted or archived, 2 hours after its first start, with ignored files and uncommitted `.env` files. Conversations stay, and other uncommitted work is saved on the worker's branch first. That branch is deleted only when its last commit is on a local branch of yours and nothing was saved on it. To keep the folders, turn off **Clean up finished workers' worktrees** in **Menu → App settings → Worktrees** before you update.
+> **0.37.0 deletes old worktree folders** of linked workers that their lead accepted or archived, 2 hours after its first start, with ignored files, uncommitted `.env` files, and the worker's scratch folder. Conversations stay, and other uncommitted work is saved on the worker's branch first. That branch is deleted only when its last commit is on a local branch of yours and nothing was saved on it. To keep the folders, turn off **Clean up finished workers' worktrees** in **Menu → App settings → Worktrees** before you update.
+
+**[0.37.0-beta.5](https://github.com/TannerMidd/pi-pocket/releases/tag/v0.37.0-beta.5).** Widgets now stay open when you change sessions: dock them, let them float, fold them, or give them a window of their own. Find one from the launcher, with `@`, or in **Tools → Widgets** ([guide](widgets.md)). The app is calmer on a computer, and a finished worker leaves only its chat and, when needed, its branch.
 
 With Lancet Guard off, commands that a lead sends to a linked session run without an approval card ([#657](https://github.com/TannerMidd/pi-pocket/pull/657)). Tool search is off unless you chose a setting. An update in the app does not replace Node.js: the new [Windows](windows.md#updates) or [macOS](macos.md#updates) installer does.
 

@@ -9,13 +9,11 @@ import type { PocketApp } from "../app.ts";
 import type { User } from "../config.ts";
 import { HttpError } from "../errors.ts";
 import { expandHome } from "../paths.ts";
-import { loadPromptTemplates, type PromptTemplate, type SkillCommand } from "../prompts.ts";
+import { folders } from "../folders.ts";
+import type { PromptTemplate, SkillCommand } from "../prompts.ts";
 import {
     loadSessionSkills,
-    projectDistrusted,
     type ProjectTrust,
-    readProjectTrust,
-    saveProjectTrust,
     type SkillSources,
     type TrustChoice,
 } from "../skills.ts";
@@ -44,7 +42,7 @@ export class SkillsContext {
     sources(): SkillSources {
         if (Date.now() - this.#settingsReadAt >= SETTINGS_STALE_MS) {
             this.#settingsReadAt = Date.now();
-            this.#app.settings.reload().catch(() => {
+            this.#app.reloadSettings().catch(() => {
                 // Unreadable now: the last good settings stay.
             });
         }
@@ -62,7 +60,7 @@ export class SkillsContext {
         return { agentDir: getAgentDir(), home: this.#home(), settingsPaths, defaultProjectTrust };
     }
 
-    /** Pi's skills for a session working in `cwd`, from the places Pi looks (`skills.ts`). */
+    /** Pi's skills for a session working in `cwd` (`skills.ts`), read in the server: for `host.skills` of drop-ins. */
     skills(cwd: string): Skill[] {
         if (this.#app.workspaceScheme(cwd) !== undefined) {
             return [];
@@ -71,11 +69,22 @@ export class SkillsContext {
         return loadSessionSkills(cwd, this.sources());
     }
 
+    /** The project's instructions and skills for a session's prompt (`PocketHost.projectPrompt`). */
+    prompt(id: ConversationId, cwd: string, signal: AbortSignal | undefined) {
+        return this.#app.folderWaits.run(
+            id,
+            cwd,
+            "prompt",
+            () => folders.read(cwd, "prompt", cwd, this.sources()),
+            signal,
+        );
+    }
+
     /**
      * Whether Pi trusts the project a conversation works in, and the project skills that wait for it. The owner's: the
      * skills may be in folders above the session's, which someone invited to it cannot see.
      */
-    projectTrust(id: ConversationId, user: User): ProjectTrust {
+    async projectTrust(id: ConversationId, user: User): Promise<ProjectTrust> {
         if (user.role !== "owner") {
             throw new HttpError(403, "Only the owner decides which projects Pi trusts.");
         }
@@ -86,13 +95,17 @@ export class SkillsContext {
             throw new HttpError(400, "Project trust is not available for remote workspaces.");
         }
 
-        return readProjectTrust(cwd, this.sources());
+        return folders.read(cwd, "projectTrust", cwd, this.sources());
     }
 
     /** The owner's answer to "trust this project?", saved where Pi's CLI keeps its own, as its `/trust` does. */
-    setProjectTrust(id: ConversationId, user: User, choice: TrustChoice): ProjectTrust {
+    async setProjectTrust(
+        id: ConversationId,
+        user: User,
+        choice: TrustChoice,
+    ): Promise<ProjectTrust> {
         // Before anything is saved: only the owner may read it, or answer.
-        const now = this.#app.projectTrust(id, user);
+        const now = await this.#app.projectTrust(id, user);
 
         if (now.unreadable) {
             throw new HttpError(
@@ -105,27 +118,32 @@ export class SkillsContext {
             throw new HttpError(400, "This folder has no folder above it.");
         }
 
-        saveProjectTrust(this.#app.cwdOf(id), getAgentDir(), choice);
+        const cwd = this.#app.cwdOf(id);
+
+        await folders.read(cwd, "saveProjectTrust", cwd, getAgentDir(), choice);
 
         return this.#app.projectTrust(id, user);
     }
 
     /** Pi's skills in a conversation's folder, to run as `/skill:name`. */
-    skillCommands(id: ConversationId): SkillCommand[] {
-        try {
-            return this.#app.skills(this.#app.cwdOf(id)).map((skill) => ({
-                name: skill.name,
-                description: skill.description,
-                path: skill.filePath,
-                baseDir: skill.baseDir,
-            }));
-        } catch {
+    async skillCommands(id: ConversationId): Promise<SkillCommand[]> {
+        const cwd = this.#app.cwdOf(id);
+
+        if (this.#app.workspaceScheme(cwd) !== undefined) {
             return [];
         }
+
+        // A read that fails is no empty list: that would send `/skill:name` as plain text.
+        return (await folders.read(cwd, "skills", cwd, this.sources())).map((skill) => ({
+            name: skill.name,
+            description: skill.description,
+            path: skill.filePath,
+            baseDir: skill.baseDir,
+        }));
     }
 
     /** Pi's prompt templates, as a conversation in its folder offers them. */
-    promptTemplates(id: ConversationId): PromptTemplate[] {
+    async promptTemplates(id: ConversationId): Promise<PromptTemplate[]> {
         let paths: string[] = [];
 
         try {
@@ -138,17 +156,16 @@ export class SkillsContext {
 
         // A remote workspace has no project folder here: only Pi's own templates and whole paths.
         if (this.#app.workspaceScheme(cwd) !== undefined) {
-            return loadPromptTemplates(
+            return folders.read(
+                this.#home(),
+                "promptTemplates",
                 this.#home(),
                 getAgentDir(),
                 paths.filter((path) => isAbsolute(expandHome(path.trim()))),
-                { project: false },
             );
         }
 
         // A project told "Don't trust" offers none of its own, as its .pi/skills.
-        return loadPromptTemplates(cwd, getAgentDir(), paths, {
-            project: !projectDistrusted(cwd, this.sources()),
-        });
+        return folders.read(cwd, "promptTemplates", cwd, getAgentDir(), paths, this.sources());
     }
 }

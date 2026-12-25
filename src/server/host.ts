@@ -17,6 +17,7 @@ import type { Gallery } from "./gallery.ts";
 import type { Role, User } from "./config.ts";
 import type { Goals } from "./goals.ts";
 import type { LancetGuard } from "./lancet.ts";
+import type { FolderWaits } from "./folder-waits.ts";
 import type { Memory } from "./memory.ts";
 import type { TranscriptRecall } from "./transcript-recall.ts";
 import type { Pip } from "./pip.ts";
@@ -740,8 +741,25 @@ export interface PocketHost {
         | undefined;
     /** Pi's configured extra skill paths, from its settings. */
     skillPaths(): string[];
-    /** Pi's skills for a session working in `cwd`, from the places Pi looks (`skills.ts`). */
+    /**
+     * Pi's skills for a session working in `cwd`, from the places Pi looks (`skills.ts`). It reads the folder in the
+     * server, which waits with it: core uses `projectPrompt`.
+     */
     skills(cwd: string): Skill[];
+    /**
+     * The project's AGENTS.md files and Pi's skills for a session working in `cwd`. While the folder does not answer it
+     * waits, and the session says so (`folder-waits.ts`). A part that fails is its error.
+     */
+    projectPrompt(
+        conversationId: ConversationId,
+        cwd: string,
+        signal: AbortSignal | undefined,
+    ): Promise<{
+        files: { path: string; content: string }[] | { error: string };
+        skills: Skill[] | { error: string };
+    }>;
+    /** Run a read of a session's folder that waits in the same way (`folder-waits.ts`). */
+    folderRead: FolderWaits["run"];
     /**
      * `provider/modelId` (or a bare model id) to a signed-in model whose sign-in has not expired, or an error that says
      * it is not available. The error names no other models: models are a person's to choose.

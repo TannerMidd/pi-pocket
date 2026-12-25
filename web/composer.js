@@ -63,6 +63,7 @@ import { MicButton, useDictation } from "./voice.js";
 import {
     DriverBar,
     FROM,
+    FolderWaitBar,
     GoalBar,
     HeldBar,
     ModePick,
@@ -2135,6 +2136,7 @@ export function Composer({ focusOnOpen = true }) {
                     </div>`
                 }
                 <${PlanBar} blocked=${true} />
+                <${FolderWaitBar} />
                 <${GoalBar} />
                 <${WatchBar} />
                 <${TeamBar} />
@@ -2303,6 +2305,7 @@ export function Composer({ focusOnOpen = true }) {
             }
             ${collab() && html`<${DriverBar} />`}
             <${PlanBar} blocked=${blocked} />
+            <${FolderWaitBar} />
             <${GoalBar} />
             <${WatchBar} />
             <${TeamBar} />

@@ -15,7 +15,7 @@ import {
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { cpus, homedir, loadavg } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import {
     getAgentDir,
@@ -53,7 +53,6 @@ import {
     type UsageState,
 } from "@earendil-works/pi-durable";
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
-import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { SqliteStorage } from "@earendil-works/pi-durable/storage/sqlite";
 import {
     type NodeSqliteDatabase,
@@ -103,8 +102,11 @@ import {
     WorkspaceNamesDoc,
     type WorktreeReleaseRecord,
 } from "./docs.ts";
-import { agentEnvChanges } from "./agent-env.ts";
+import { AgentProcesses, inAgentProcess } from "./agent-process.ts";
 import { describe, HttpError } from "./errors.ts";
+import { FolderWaits } from "./folder-waits.ts";
+import { folders, within } from "./folders.ts";
+import { lookAtPaths } from "./worktrees.ts";
 import { ExtensionCommands } from "./extension-commands.ts";
 import { ExtensionWebs, mayUse } from "./extension-web.ts";
 import { FolderFavorites } from "./folder-favorites.ts";
@@ -191,6 +193,7 @@ import { CoreSecrets } from "./secrets.ts";
 import { SeenLooks } from "./seen.ts";
 import { BackgroundTasks } from "./background.ts";
 import { SessionCleanup } from "./session-cleanup.ts";
+import { WorkerSpace } from "./worker-space.ts";
 import { runStartupPurgeIfScheduled } from "./sqlite-purge.ts";
 import { Shares } from "./share.ts";
 import { ThingHub } from "./thing-hub.ts";
@@ -503,6 +506,9 @@ const releasedMessage = ({ branch, saved = [], branchWork }: WorktreeReleaseReco
             : ` (its work is on ${saved.length === 0 ? `the branch ${branch}` : saved.join(" and ")})`
     }. Start a new session or worker to continue.`;
 
+/** How long the start waits for folders outside Pi Pocket's own. */
+const START_LOOK_MS = 3000;
+
 export class PocketApp {
     readonly config: ConfigStore;
     /** Push subscriptions and their keys; undefined until the server opened. */
@@ -609,6 +615,8 @@ export class PocketApp {
     readonly thingHub = new ThingHub(this);
     readonly things: Things = new Things(this, this.thingHub);
     readonly sessionCleanup = new SessionCleanup(this);
+    /** The scratch folders of workers (`worker-space.ts`). */
+    readonly workerSpace = new WorkerSpace(this);
     /** Extension modules' pages for anyone with the address (`public-links.ts`), which need no sign-in. */
     readonly publicLinks = new PublicLinks(this);
     /** What happens in the app, for extensions (`app-events.ts`, `host.on`). */
@@ -639,7 +647,8 @@ export class PocketApp {
     #websAll = false;
     readonly #clients = new Set<Client>();
     readonly #rooms = new Map<ConversationId, Promise<Room>>();
-    readonly #envs = new Map<string, ExecutionEnv>();
+    /** The process of each agent at work (`agent-process.ts`). */
+    readonly agentProcesses: AgentProcesses;
     readonly #workspaceProviders = new Map<
         string,
         { token: symbol; provider: WorkspaceProvider }[]
@@ -786,6 +795,8 @@ export class PocketApp {
         this.config = new ConfigStore(options.dataDir);
         this.managedStorage = new ManagedStorage(options.dataDir);
         this.canonicalDataDir = this.managedStorage.canonicalDataDir;
+        this.agentProcesses = new AgentProcesses(this.canonicalDataDir, (line) => this.#log(line));
+        this.commandEnvs.add((run) => this.workerSpace.env(run));
         this.#lockFile = join(options.dataDir, "harness.lock");
         this.#log = options.log ?? ((line) => console.log(line));
         this.cacheKeeper = new CacheKeeper({
@@ -1168,7 +1179,9 @@ export class PocketApp {
             this.#log(`Push notifications are off: ${describe(error)}`);
         }
 
-        this.settings = SettingsManager.create(this.defaultCwd);
+        // Not with the default folder's own settings: `reloadSettings` adds them, as that folder may not answer.
+        this.settings = SettingsManager.create(this.dataDir);
+        await this.reloadSettings(START_LOOK_MS);
 
         try {
             configureHttp(
@@ -1453,18 +1466,9 @@ export class PocketApp {
         await this.pip.tuneAll((line) => this.#log(line));
         // A restart must not resume work for a person who no longer has steering access.
         await this.#cancelRevoked(conversations);
-        // A worktree that a stop left half made goes first: a session's removed worktree must not look half made.
-        await this.commands
-            .recoverWorktrees()
-            .catch((error: unknown) =>
-                this.#log(`Worktrees could not be recovered: ${describe(error)}`),
-            );
-        // A Remove worktree that a stop cut off goes on before any work can start in the folder that is gone.
-        await this.commands
-            .finishWorktreeRemovals()
-            .catch((error: unknown) =>
-                this.#log(`Worktree removals could not go on: ${describe(error)}`),
-            );
+        // Before any work goes on: an old process could still write.
+        await this.agentProcesses.sweep();
+        await this.#recoverWorktrees();
         this.harness.resume();
         this.#resumed = true;
         this.#armWake(this.#wakeAt);
@@ -1932,6 +1936,7 @@ export class PocketApp {
                 if (!busy) {
                     this.surfacePending.free(id);
                     this.spend.runEnded(id);
+
                     // No request follows the last tool call of a run that ended or was stopped (PiP's runs too).
                     this.cacheKeeper.runEnded(Number(id));
                     this.pipCompaction.runEnded(id);
@@ -1987,6 +1992,16 @@ export class PocketApp {
             if (removed) {
                 this.things.revalidateAll();
             }
+
+            // What removes a worktree asks at once where each session works (`inWorktree`).
+            void lookAtPaths(
+                Object.entries(this.#sessions).flatMap(([key, meta]) =>
+                    meta.cwd === before[key]?.cwd &&
+                    meta.worktree?.path === before[key]?.worktree?.path
+                        ? []
+                        : [meta.cwd, meta.worktree?.path].filter((path) => path !== undefined),
+                ),
+            );
 
             this.#rebuildLinkedChildren();
             sessionsChanged = true;
@@ -2402,7 +2417,7 @@ export class PocketApp {
 
         return withQuietLimit(
             wrapEnv(
-                this.#env(cwd),
+                this.#env(id, cwd),
                 Number(id),
                 cwd,
                 this.isIsolatedWorkspace(cwd) ? undefined : this.commandEnvs,
@@ -2412,7 +2427,7 @@ export class PocketApp {
         );
     }
 
-    #env(cwd: string): ExecutionEnv {
+    #env(id: ConversationId, cwd: string): ExecutionEnv {
         const scheme = this.workspaceScheme(cwd);
 
         if (scheme !== undefined) {
@@ -2425,14 +2440,7 @@ export class PocketApp {
             return provider.env(cwd);
         }
 
-        let env = this.#envs.get(cwd);
-
-        if (env === undefined) {
-            env = new NodeExecutionEnv({ cwd, shellEnv: agentEnvChanges() });
-            this.#envs.set(cwd, env);
-        }
-
-        return env;
+        return this.agentProcesses.env(Number(id), cwd);
     }
 
     // ─── Clients ────────────────────────────────────────────────────────────
@@ -5029,10 +5037,109 @@ export class PocketApp {
         return artifactBundle(this, id, artifact, version);
     }
 
+    /**
+     * Follow the links of each folder a session works in, or has as its worktree, so that `inWorktree` can answer at
+     * once: before anything that removes a worktree or moves a session.
+     */
+    async lookAtFolders(...more: string[]): Promise<void> {
+        const removed = (await this.harness.snapshot(DeletedDoc, context))?.items ?? {};
+        const paths: (string | undefined)[] = [
+            ...more,
+            ...this.shell.activeCwds(),
+            ...Object.values(removed).map((each) => each.worktree?.path),
+        ];
+
+        for (const meta of Object.values(this.#sessions)) {
+            paths.push(meta?.cwd, meta?.worktree?.path);
+
+            for (const tree of [meta?.worktree, meta?.worktreeReleased]) {
+                paths.push(tree?.gitDir, tree?.source);
+
+                if (tree?.source !== undefined) {
+                    paths.push(dirname(tree.source));
+                }
+            }
+        }
+
+        for (const agent of this.#agents.values()) {
+            paths.push(agent?.cwd);
+        }
+
+        await lookAtPaths(paths.filter((path) => path !== undefined));
+    }
+
+    /** At start: finish what a stop cut off. Not waited for when the disk of a worktree does not answer. */
+    async #recoverWorktrees(): Promise<void> {
+        const trees = Object.values(this.#sessions).flatMap((meta) => meta?.worktree ?? []);
+        const answered = await within(
+            Promise.all([
+                this.managedStorage.look(),
+                lookAtPaths(trees.flatMap(({ path, source }) => [path, source])),
+            ]),
+            START_LOOK_MS,
+        );
+        const done = (async () => {
+            // A worktree that a stop left half made goes first: a session's removed worktree must not look half made.
+            await this.commands
+                .recoverWorktrees()
+                .catch((error: unknown) =>
+                    this.#log(`Worktrees could not be recovered: ${describe(error)}`),
+                );
+            await this.commands
+                .finishWorktreeRemovals()
+                .catch((error: unknown) =>
+                    this.#log(`Worktree removals could not go on: ${describe(error)}`),
+                );
+        })();
+
+        if (answered) {
+            // A Remove worktree that a stop cut off goes on before any work can start in the folder that is gone.
+            await done;
+        } else {
+            this.#log("The disk of a worktree does not answer. The start does not wait for it.");
+        }
+    }
+
     /** The folder a conversation works in. */
     cwdOf(id: ConversationId): string {
         return this.#agents.get(id)?.cwd ?? this.#sessions[String(id)]?.cwd ?? this.defaultCwd;
     }
+
+    /** Read Pi's settings again: the global ones, and over them those of the default folder, as Pi does there. */
+    async reloadSettings(limitMs = Infinity): Promise<void> {
+        const file = join(this.defaultCwd, ".pi", "settings.json");
+        const read = folders
+            .read(this.defaultCwd, "text", file)
+            // While that folder does not answer, the last ones count.
+            .catch(() => this.#projectSettings);
+
+        if (limitMs === Infinity || (await within(read, limitMs))) {
+            this.#projectSettings = await read;
+        } else {
+            void read.then(() => this.reloadSettings()).catch(() => {});
+        }
+
+        await this.settings.reload();
+
+        if (this.#projectSettings === undefined) {
+            return;
+        }
+
+        try {
+            const own: unknown = JSON.parse(this.#projectSettings);
+
+            if (own !== null && typeof own === "object" && !Array.isArray(own)) {
+                this.settings.applyOverrides(own);
+            }
+        } catch {
+            // As Pi does with a file that is no JSON: the global settings count alone.
+        }
+    }
+
+    #projectSettings: string | undefined;
+
+    /** The sessions that wait for a folder that does not answer (`folder-waits.ts`). */
+    readonly folderWaits = new FolderWaits((id) => this.scheduleRoom(id));
 
     /** Pi's skills, prompt templates, and project trust (`app/skills-context.ts`). */
     readonly #skillsContext = new SkillsContext(this, () => this.#home);
@@ -5041,19 +5148,23 @@ export class PocketApp {
         return this.#skillsContext.skills(cwd);
     }
 
-    projectTrust(id: ConversationId, user: User): ProjectTrust {
+    projectPrompt(id: ConversationId, cwd: string, signal: AbortSignal | undefined) {
+        return this.#skillsContext.prompt(id, cwd, signal);
+    }
+
+    projectTrust(id: ConversationId, user: User): Promise<ProjectTrust> {
         return this.#skillsContext.projectTrust(id, user);
     }
 
-    setProjectTrust(id: ConversationId, user: User, choice: TrustChoice): ProjectTrust {
+    setProjectTrust(id: ConversationId, user: User, choice: TrustChoice): Promise<ProjectTrust> {
         return this.#skillsContext.setProjectTrust(id, user, choice);
     }
 
-    skillCommands(id: ConversationId): SkillCommand[] {
+    skillCommands(id: ConversationId): Promise<SkillCommand[]> {
         return this.#skillsContext.skillCommands(id);
     }
 
-    promptTemplates(id: ConversationId): PromptTemplate[] {
+    promptTemplates(id: ConversationId): Promise<PromptTemplate[]> {
         return this.#skillsContext.promptTemplates(id);
     }
 
@@ -5420,9 +5531,7 @@ export class PocketApp {
                 this.#unsubscribeRunEnds?.();
                 storageClosed = true;
 
-                for (const env of this.#envs.values()) {
-                    await env.cleanup(context);
-                }
+                await this.agentProcesses.close();
             } finally {
                 // After the harness: a browser call cut off by the stop resumes as interrupted, not as failed.
                 await this.browsers.closeAll({ final: true }).catch(() => {});
@@ -5493,10 +5602,10 @@ async function codingTools(log: (line: string) => void) {
         // Where Pi Durable loads it from, so a missing package shows now and not on the first image.
         createRequire(node).resolve("@silvia-odwyer/photon/photon_rs_bg.wasm");
 
-        return createCodingTools({ images: await createNodePhotonImages() });
+        return inAgentProcess(createCodingTools({ images: await createNodePhotonImages() }));
     } catch (error) {
         log(`read cannot shrink images, Photon is missing: ${describe(error)}`);
 
-        return CodingTools;
+        return inAgentProcess(CodingTools);
     }
 }

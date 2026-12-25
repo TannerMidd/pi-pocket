@@ -1052,7 +1052,7 @@ test("archive hides a linked session and a repeat does not bring it back", async
     await until(async () => (await sent(target)) === 1, "the first message");
     const first = await archive(id, address, undefined, "archive-once");
 
-    assert.deepEqual(first, { archived: true, repeating: 0 });
+    assert.deepEqual(first, { archived: true, repeating: 0, delayHours: 2 });
     assert.equal(app.sessionMeta(target)?.archived, true);
     assert.equal(
         (await app.linkedSessions.list(id)).find((each) => each.address === address)?.archived,
@@ -2795,6 +2795,7 @@ test("a key that switched reports cannot archive or stop, and an archive's key c
     assert.deepEqual((await callRecord(id, "archive-key"))?.result, {
         archived: true,
         repeating: 0,
+        delayHours: 2,
     });
 });
 

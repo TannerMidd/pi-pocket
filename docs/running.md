@@ -18,6 +18,10 @@ cd pi-pocket && npm install --ignore-scripts && termux-wake-lock && npm start
 
 Lancet Guard may not load on Android. If it is on but fails, start with `PI_POCKET_GUARD=off`.
 
+Pi Pocket reads project folders in helper processes, so that a folder that does not answer (iCloud, a network) stops only the sessions in it.
+
+Each agent at work has a process of its own for its commands and its file tools, so that one that hangs or works hard holds only itself.
+
 ## Remote access
 
 Choose a mode in the launcher, or pass `--access`:

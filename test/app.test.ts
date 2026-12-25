@@ -3623,16 +3623,19 @@ test("access holds: a refused tab hears nothing, narrowed access evicts, removal
         writeFileSync(join(work, "inside.png"), png);
         writeFileSync(join(root, "outside.png"), png);
         assert.equal(
-            app.workspace.conversationFile(vee, id, "inside.png"),
+            await app.workspace.conversationFile(vee, id, "inside.png"),
             realpathSync(join(work, "inside.png")),
         );
-        assert.throws(
-            () => app.workspace.conversationFile(vee, id, join(root, "outside.png")),
+        await assert.rejects(
+            app.workspace.conversationFile(vee, id, join(root, "outside.png")),
             /not found/,
         );
-        assert.throws(() => app.workspace.conversationFile(vee, id, "../outside.png"), /not found/);
+        await assert.rejects(
+            app.workspace.conversationFile(vee, id, "../outside.png"),
+            /not found/,
+        );
         assert.equal(
-            app.workspace.conversationFile(owner(), id, join(root, "outside.png")),
+            await app.workspace.conversationFile(owner(), id, join(root, "outside.png")),
             join(root, "outside.png"),
         );
 

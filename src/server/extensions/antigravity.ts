@@ -10,11 +10,9 @@ import { constants, readdirSync, readFileSync } from "node:fs";
 import {
     access,
     cp,
-    lstat,
     mkdir,
     readdir,
     readFile,
-    realpath,
     rename,
     rm,
     rmdir,
@@ -23,7 +21,7 @@ import {
     writeFile,
 } from "node:fs/promises";
 import { homedir } from "node:os";
-import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, delimiter, dirname, isAbsolute, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { bool, obj, opt, str, union } from "@earendil-works/pi-schema";
 import {
@@ -34,6 +32,7 @@ import {
 } from "@earendil-works/pi-durable";
 import { type BackgroundTask, type ByteRange, duration, outcome } from "../background.ts";
 import { defang, quoted } from "../fence.ts";
+import { folders } from "../folders.ts";
 import type { ApprovalAnswer, ExtensionWeb, PocketHost } from "../host.ts";
 import { literal } from "../tool-schema.ts";
 import { secretKinds } from "../secret-kinds.ts";
@@ -901,35 +900,6 @@ export async function findAgy(setting: string, path = process.env.PATH ?? ""): P
     );
 }
 
-/** `folder`, relative to the session's folder, as a real path inside it; an error when it leaves it. */
-async function folderIn(cwd: string, folder: string | undefined): Promise<string> {
-    const root = await realpath(cwd);
-
-    if (folder === undefined || folder.trim() === "") {
-        return root;
-    }
-
-    let real: string;
-
-    try {
-        real = await realpath(resolve(root, folder.trim()));
-    } catch {
-        throw new Error(`There is no folder ${folder} in the session's folder.`);
-    }
-
-    const inside = relative(root, real);
-
-    if (inside.startsWith(`..${sep}`) || inside === ".." || isAbsolute(inside)) {
-        throw new Error("The folder must be inside the session's folder.");
-    }
-
-    if (!(await stat(real)).isDirectory()) {
-        throw new Error(`${folder} is not a folder.`);
-    }
-
-    return real;
-}
-
 /** Sweep old `.md` task files and `.conversation` sidecars under `<dataDir>/antigravity/`. */
 export async function pruneOldSidecars(baseDir: string, now: number): Promise<void> {
     const sessions = await readdir(baseDir, { withFileTypes: true }).catch(() => []);
@@ -1125,8 +1095,7 @@ async function git(
             }
         };
 
-        const child = spawn("git", [...flags, ...args], {
-            cwd,
+        const child = spawn("git", ["-C", cwd, ...flags, ...args], {
             env: gitEnv(),
             stdio: ["ignore", "pipe", "ignore"],
         });
@@ -1193,29 +1162,12 @@ type FileDiff = {
     clipped: boolean;
 };
 
-const refused = (status: number, message: string) => Object.assign(new Error(message), { status });
-
 /**
  * The diff of `asked` (absolute, or relative to `root`) now: the working tree against HEAD, or the whole file when git
  * does not track it. Refused for a file outside `root`, the session's folder, and for what is not a plain file.
  */
 export async function fileDiff(root: string, asked: string): Promise<FileDiff> {
-    const top = await realpath(root).catch(() => undefined);
-
-    if (top === undefined) {
-        throw refused(404, "The session's folder is not on this machine.");
-    }
-
-    const wanted = resolve(top, asked);
-    const parent = await realpath(dirname(wanted)).catch(() => undefined);
-    const file = parent === undefined ? wanted : join(parent, basename(wanted));
-    const inside = relative(top, file);
-
-    if (inside === "" || inside === ".." || inside.startsWith(`..${sep}`) || isAbsolute(inside)) {
-        throw refused(403, "That file is not inside the session's folder.");
-    }
-
-    const shown = inside.split(sep).join("/");
+    const { shown, file, parent, exists } = await folders.read(root, "diffPlace", root, asked);
     const empty = (state: FileDiff["state"]): FileDiff => ({
         path: shown,
         state,
@@ -1227,13 +1179,6 @@ export async function fileDiff(root: string, asked: string): Promise<FileDiff> {
 
     if (parent === undefined) {
         return empty("missing");
-    }
-
-    const kind = await lstat(file).catch(() => undefined);
-
-    // A folder would diff all of it, a pipe would wait, and a link can point anywhere.
-    if (kind !== undefined && !kind.isFile()) {
-        throw refused(400, "That is not a plain file: the viewer shows only a file's diff.");
     }
 
     const repo = await git(parent, ["rev-parse", "--show-toplevel"]);
@@ -1252,7 +1197,6 @@ export async function fileDiff(root: string, asked: string): Promise<FileDiff> {
     const base = ["diff", "--no-color", "--no-ext-diff", "--no-textconv"];
     const status = await git(parent, ["status", "--porcelain=v1", "--", file], { filters });
     const untracked = status?.out.startsWith("??") === true;
-    const exists = kind !== undefined;
     const run = (args: string[]) => git(parent, args, { limit: MAX_DIFF, filters });
     let said = untracked
         ? await run([...base, "--no-index", "--", "/dev/null", file])
@@ -2643,7 +2587,7 @@ export default function createAntigravity(host: PocketHost, web: ExtensionWeb) {
                 }
 
                 const binary = await findAgy(text("binary"));
-                const folder = await folderIn(cwd, args.folder);
+                const folder = await folders.read(cwd, "folderInside", cwd, args.folder);
                 const key = `${KEY_PREFIX}${api.taskId}:${api.callId}`;
                 const baseDir = join(host.dataDir, "antigravity");
                 const dir = join(baseDir, String(conversationId));

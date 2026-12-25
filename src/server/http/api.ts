@@ -2,7 +2,7 @@
  * `/api`: the routes the web app calls. Each needs a signed-in person, and each but a GET needs the `X-Pocket` header,
  * which a form on another site cannot send. A conversation's routes are in `conversation-routes.ts`.
  */
-import { type Dirent, readdirSync } from "node:fs";
+import type { Dirent } from "node:fs";
 import { access, stat } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { homedir, networkInterfaces } from "node:os";
@@ -25,7 +25,8 @@ import {
 import type { User } from "../config.ts";
 import { MAX_AVATAR, readAvatar } from "../avatars.ts";
 import { HttpError } from "../errors.ts";
-import { isPrivateManagedWorktreePath } from "../file-policy.ts";
+import { arePrivateManagedWorktreePaths, isPrivateManagedWorktreePath } from "../file-policy.ts";
+import { folders } from "../folders.ts";
 import { desktopTheme, wallpaperFile } from "../omarchy.ts";
 import { expandHome } from "../paths.ts";
 import { runningBoard, runningNow } from "../running.ts";
@@ -162,6 +163,8 @@ function createLinkQueue(statLink: SymlinkStat) {
 
 const linkQueues = new WeakMap<SymlinkStat, ReturnType<typeof createLinkQueue>>();
 
+type FolderEntry = Pick<Dirent, "name" | "isDirectory" | "isSymbolicLink">;
+
 /**
  * The folders inside `path`, with symlinks to folders too. A symlink's target may hang (a stale automount), which
  * stopped the whole server when this was a synchronous stat; a target that takes too long is left out instead.
@@ -172,15 +175,20 @@ export async function listSubfolders(
     showHidden: boolean,
     {
         statLink = defaultStatLink,
-        readDir = () => readdirSync(path, { withFileTypes: true }),
+        readDir = async () =>
+            (await folders.read(path, "entries", path)).map(({ name, folder, link }) => ({
+                name,
+                isDirectory: () => folder,
+                isSymbolicLink: () => link,
+            })),
         timeoutMs = SYMLINK_STAT_MS,
     }: {
         statLink?: SymlinkStat;
-        readDir?: () => Dirent[];
+        readDir?: () => FolderEntry[] | Promise<FolderEntry[]>;
         timeoutMs?: number;
     } = {},
 ): Promise<{ name: string; path: string }[]> {
-    const visible = readDir().filter((entry) => showHidden || !entry.name.startsWith("."));
+    const visible = (await readDir()).filter((entry) => showHidden || !entry.name.startsWith("."));
     const linkTargets = visible
         .filter((entry) => entry.isSymbolicLink())
         .map((entry) => join(path, entry.name));
@@ -1127,7 +1135,7 @@ export function createApi(options: HttpOptions, auth: Auth) {
             }
 
             const requested = url.searchParams.get("path") || "~";
-            const path = app.workspace.checkDirectory(requested);
+            const path = await app.workspace.checkDirectory(requested);
             const showHidden = url.searchParams.get("hidden") === "1";
             const privateCheck =
                 user.role === "owner"
@@ -1138,7 +1146,10 @@ export function createApi(options: HttpOptions, auth: Auth) {
                           worktreesDir: app.worktreesDir,
                       };
 
-            if (privateCheck !== undefined && isPrivateManagedWorktreePath(path, privateCheck)) {
+            if (
+                privateCheck !== undefined &&
+                (await isPrivateManagedWorktreePath(path, privateCheck))
+            ) {
                 throw new HttpError(403, "That folder is private to the owner.");
             }
 
@@ -1157,7 +1168,13 @@ export function createApi(options: HttpOptions, auth: Auth) {
             }
 
             if (privateCheck !== undefined) {
-                dirs = dirs.filter((dir) => !isPrivateManagedWorktreePath(dir.path, privateCheck));
+                const hidden = await arePrivateManagedWorktreePaths(
+                    path,
+                    dirs.map((dir) => dir.path),
+                    privateCheck,
+                );
+
+                dirs = dirs.filter((_, index) => !hidden[index]);
             }
 
             // A workspace URI is not a folder the picker can open: its provider's module starts sessions there.
@@ -1187,16 +1204,16 @@ export function createApi(options: HttpOptions, auth: Auth) {
 
             if (
                 user.role !== "owner" &&
-                isPrivateManagedWorktreePath(expandHome(body.path.trim()), {
+                (await isPrivateManagedWorktreePath(expandHome(body.path.trim()), {
                     canonicalDataDir: app.canonicalDataDir,
                     managedStorage: app.managedStorage,
                     worktreesDir: app.worktreesDir,
-                })
+                }))
             ) {
                 throw new HttpError(403, "That folder is private to the owner.");
             }
 
-            return json(response, 200, { path: app.workspace.makeFolder(user, body.path) });
+            return json(response, 200, { path: await app.workspace.makeFolder(user, body.path) });
         }
 
         // The bar about old worktrees that go after an update: also with the session-cleanup module off.
