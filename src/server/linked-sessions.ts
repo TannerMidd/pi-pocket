@@ -3669,6 +3669,15 @@ export class LinkedSessions implements LinkedSessionsApi {
             );
         }
 
+        const left = await app.workerPrograms.left(id);
+
+        if (left.length > 0) {
+            throw new HttpError(
+                409,
+                `That worker is not finished. This still runs: ${left.map((each) => `\`${snippet(each, 120)}\``).join(", ")}. Accept the worker once it has ended or was stopped.`,
+            );
+        }
+
         const autoCleanup = app.sessionCleanup.autoWorktreeCleanup;
         const { result, changed, handoffToken } = await app.harness.commit(async (tx) => {
             const record = recordOf(await tx.doc(LinkedSessionCallsDoc, source), token, app.now());

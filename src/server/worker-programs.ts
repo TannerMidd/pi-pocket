@@ -162,36 +162,54 @@ export class WorkerPrograms {
         );
     }
 
-    /** End what a worker left running, unless it works. */
-    async close(id: ConversationId): Promise<void> {
+    /** What of a worker still runs, by command: its background jobs, else what the system does not end (`close`). */
+    async left(id: ConversationId): Promise<string[]> {
+        if (!this.jobRuns(id)) {
+            return this.close(id);
+        }
+
+        return (await this.#jobs(id))
+            .filter(({ status }) => status === "running" || status === "starting")
+            .map(({ command }) => command);
+    }
+
+    async #jobs(id: ConversationId) {
+        const app = this.#app;
+
+        return (
+            await Promise.all(app.conversationsOf(id).map((each) => app.background.list(each)))
+        ).flat();
+    }
+
+    /** End what a worker left running, unless it works. Gives the commands of what the system does not end. */
+    async close(id: ConversationId): Promise<string[]> {
         const app = this.#app;
         const folder = app.workerSpace.folder(id);
 
         // Its first command makes the folder.
         if (app.sessionMeta(id)?.linkedFrom === undefined || !existsSync(folder)) {
-            return;
+            return [];
         }
+
+        let left: Program[] = [];
 
         try {
             for (let tries = 0; tries < 20; tries++) {
                 if (this.works(id)) {
-                    return;
+                    return [];
                 }
 
-                const jobs = (
-                    await Promise.all(
-                        app.conversationsOf(id).map((each) => app.background.list(each)),
-                    )
-                )
-                    .flat()
-                    .map(({ startedAt, endedAt }) => ({ at: startedAt, ended: endedAt }));
+                const jobs = (await this.#jobs(id)).map(({ startedAt, endedAt }) => ({
+                    at: startedAt,
+                    ended: endedAt,
+                }));
                 const all = await programs();
 
                 if (this.works(id)) {
-                    return;
+                    return [];
                 }
 
-                const left = programsOf(
+                left = programsOf(
                     all,
                     {
                         // Pi Pocket itself can have this environment, when a command of the worker started it.
@@ -205,7 +223,7 @@ export class WorkerPrograms {
                 if (left.length === 0) {
                     this.#ran.delete(id);
 
-                    return;
+                    return [];
                 }
 
                 if (process.platform === "win32") {
@@ -232,5 +250,7 @@ export class WorkerPrograms {
                 `session ${String(id)}: could not end what this worker left: ${describe(error)}`,
             );
         }
+
+        return left.map(({ command }) => command);
     }
 }

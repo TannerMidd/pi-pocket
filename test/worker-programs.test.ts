@@ -91,6 +91,26 @@ test("a worker is not finished while a background job of it runs, and its answer
     assert.equal(app.linkedSessions.hasPendingReport(id), false);
 });
 
+test("a worker cannot be accepted while something that it started runs, and the answer names it", async (t) => {
+    const { app, lead, worker } = await setup(t);
+    const id = await worker("Worker");
+    const [{ address: to }] = (await app.linkedSessions.list(lead)) as [{ address: string }];
+    const job = await app.background.start(id, {
+        command: "sleep 600",
+        notify: false,
+        requestedBy: owner(app).id,
+    });
+
+    await assert.rejects(app.linkedSessions.accept(lead, { to }, "early"), {
+        status: 409,
+        message: /not finished\. This still runs: `sleep 600`/,
+    });
+    assert.equal(app.sessionMeta(id)?.worktreeReleaseHandoff, undefined);
+
+    await app.background.stop(id, job.id);
+    assert.equal((await app.linkedSessions.accept(lead, { to }, "later")).accepted, true);
+});
+
 test("what a worker left running is closed when it finishes, and programs of others stay", async (t) => {
     if (windows) {
         t.skip("shell jobs");

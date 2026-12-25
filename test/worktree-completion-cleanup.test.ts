@@ -1592,14 +1592,12 @@ test("accept enforces direct-lead/owner/eligibility/activity guards and follow-u
         requestedBy: owner(app).id,
     });
 
-    await app.linkedSessions.accept(lead.id, { to: worker.address }, "b2-bg-acc");
-    await until(
-        () =>
-            app.sessionMeta(worker.session)?.worktreeReleaseHandoff?.kept ===
-            "A background job still runs in it.",
-        "an accepted worker with a job stays",
+    await assert.rejects(
+        app.linkedSessions.accept(lead.id, { to: worker.address }, "b2-bg-acc"),
+        expectHttpStatus(409, /still runs: .*setTimeout/),
     );
-    assert.equal(app.sessionMeta(worker.session)?.worktreeReleased, undefined);
+    assert.equal(app.sessionMeta(worker.session)?.worktreeReleaseHandoff, undefined);
+    await app.background.stop(worker.session, bgJob.id);
 
     const workerTree = app.sessionMeta(worker.session)!.worktree!;
 
@@ -1611,7 +1609,6 @@ test("accept enforces direct-lead/owner/eligibility/activity guards and follow-u
         { to: worker.address, message: "one more tweak" },
         "b2-fu-send",
     );
-    await app.background.stop(worker.session, bgJob.id, "person");
     assert.equal(app.sessionMeta(worker.session)?.worktreeReleaseHandoff, undefined);
     await waitWorkerIdle(app, worker.session, "follow-up completed");
 

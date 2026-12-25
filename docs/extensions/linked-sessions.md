@@ -97,7 +97,7 @@ A lead can turn this off with `host.linkedSessions.reports(lead, { take: false }
 `accept(source, { to }, key)` explicitly accepts an eligible direct worktree worker's result without archiving or hiding it.
 
 - Only the session that started it may call it, with owner authority and the same access as `archive`.
-- It refuses a session with no worktree of its own, one that Pi works in now, and a worktree that Pi Pocket did not make.
+- It refuses a session with no worktree of its own, one that Pi works in now, and a worktree that Pi Pocket did not make. Since 0.37.0 it also refuses one while something that it started still runs, and names it.
 - When **Clean up finished workers' worktrees** is on, it returns `{ accepted: true, scheduled: true, delayHours }`. When it is off, it returns `{ accepted: false, scheduled: false }`, and the worktree stays.
 - Once released after acceptance, the direct lead can page bounded visible text history (`team read` with `history: true`) through the durable accepted entry ceiling without waking the worker, enforcing current reset, edit, hidden-value, audience, and recipient-provider controls (siblings, legacy/archive-only releases, and active or idle workers are refused).
 - Since 0.36.0.
