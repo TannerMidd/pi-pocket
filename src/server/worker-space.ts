@@ -8,7 +8,6 @@ import type { ConversationId } from "@earendil-works/pi-durable";
 import type { PocketApp } from "./app.ts";
 import type { CommandRun } from "./hidden.ts";
 import { workspaceScheme } from "./paths.ts";
-import { unsafeRepository } from "./worktree-save.ts";
 
 /** A longer `TMPDIR` leaves too little of the 103 characters that macOS gives the path of a socket. */
 const MAX_TMP_PATH = 60;
@@ -66,13 +65,10 @@ export class WorkerSpace {
     }
 
     /**
-     * Delete a worker's scratch folder, or throw why it stays: a repository in it has work that is on no remote. `check`
-     * throws when the worker works again. `force`: a person deletes that work too.
+     * Delete a worker's scratch folder, with all that is in it. `check` throws when the worker works again.
      */
-    remove(id: ConversationId, check: () => void = () => {}, force = false): Promise<void> {
-        const work = this.#remove(this.folder(id), check, force).finally(() =>
-            this.#removals.delete(id),
-        );
+    remove(id: ConversationId, check: () => void = () => {}): Promise<void> {
+        const work = this.#remove(this.folder(id), check).finally(() => this.#removals.delete(id));
 
         // A command that starts now waits, then has a new folder.
         this.#removals.set(id, work);
@@ -80,7 +76,7 @@ export class WorkerSpace {
         return work;
     }
 
-    async #remove(folder: string, check: () => void, force: boolean): Promise<void> {
+    async #remove(folder: string, check: () => void): Promise<void> {
         const isThere = (path: string) =>
             lstat(path).then(
                 () => true,
@@ -99,14 +95,6 @@ export class WorkerSpace {
 
         if ((await realpath(folder)) !== folder || !(await isThere(join(folder, MARKER)))) {
             throw new Error(`Pi Pocket did not make its scratch folder ${folder}.`);
-        }
-
-        const unsafe = force ? undefined : await unsafeRepository(folder);
-
-        if (unsafe !== undefined) {
-            throw new Error(
-                `The Git repository at ${join(folder, unsafe)} has work that is on no remote, or its remote does not answer.`,
-            );
         }
 
         check();

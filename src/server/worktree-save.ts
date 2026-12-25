@@ -250,29 +250,6 @@ async function nestedIsSafe(folder: string, bare: boolean, signal?: AbortSignal)
     }
 }
 
-/** A repository in a scratch folder, or the folder itself (""), that holds work which its remotes do not have. */
-export async function unsafeRepository(folder: string): Promise<string | undefined> {
-    const { repositories, bare, packages } = await survey(folder);
-    // The survey is of what is inside the folder.
-    const names = await readdir(folder);
-
-    if (names.includes("HEAD") && names.includes("objects")) {
-        bare.add("");
-    }
-
-    if (names.includes(".git") || bare.has("")) {
-        repositories.push("");
-    }
-
-    for (const path of [...repositories, ...[...packages.values()].flat()]) {
-        if (!(await nestedIsSafe(join(folder, path), bare.has(path)))) {
-            return path;
-        }
-    }
-
-    return undefined;
-}
-
 /** Throws why the worktree at `folder` cannot be saved, as far as a look tells. Writes nothing. */
 export async function requireSavable(folder: string, signal?: AbortSignal): Promise<Survey> {
     const found = await survey(folder, signal);
