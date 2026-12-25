@@ -83,9 +83,9 @@ const goes = (hours = 0) =>
 
 /** Before the worker's folders go. */
 const CHECK_FILES =
-    "Before you accept a worker, check that each finished file you asked for is there, outside the worker's scratch folder and worktree: all that is left in those is deleted.";
+    "Before you accept a worker, check that each finished file is there, outside its scratch folder and worktree: all that is left in those is deleted.";
 
-const GUIDE = `When you hand work off, use team start by default. Use a subagent only for a review, a second opinion, or a small single task. If unsure, start a linked session. Parallel same-file edits need worktree: true (merge after) or turns. No shared history: brief it fully (goal, paths, what is known, limits, the checks to run). End your turn. Reports wake you; do not poll. Before treating silence as a stall or duplicating the work, check team list once; "working" proves neither progress nor failure. Ask the worker for the missing fact only if you still need it. ${CHECK_FILES} When a worker's work is final, use team accept. The rest is automatic: after the set time its scratch folder, worktree and merged branch go, and it is archived. Do not archive it yourself; once released, team read history=true pages history for a successor.`;
+const GUIDE = `When you hand work off, use team start by default. Use a subagent only for a review, a second opinion, or a small single task. If unsure, start a linked session. Parallel same-file edits need worktree: true (merge after) or turns. No shared history: brief it fully (goal, paths, what is known, limits, the checks to run). End your turn. Reports wake you; do not poll. Before treating silence as a stall or duplicating the work, check team list once; "working" proves neither progress nor failure. Ask the worker for the missing fact only if you still need it. ${CHECK_FILES} When a worker's work is final, use team accept. The rest is automatic: after the set time its scratch folder, worktree and merged branch go, and it is archived; once released, team read history=true pages history for a successor.`;
 
 /** Shown with an answer that ended at the output limit, so it is not read as complete. */
 const OUTPUT_LIMIT_NOTE = "Output limit reached. This reply may be incomplete.";
