@@ -13,7 +13,7 @@ Where things are in Pi Pocket, for agents working on it. [index.md](index.md) li
 - `launcher.json`: the launcher's access choice. `serve-mount.json`: the Tailscale Serve mount the launcher made, named by port, so a later start can clear it.
 - `launcher.lock` and `harness.lock` (each with a `.identity` file): one launcher per data folder, and one server per data folder.
 - `launcher-running.json`: the launcher that runs, and its server's local address, for the desktop apps ([desktop-app.md](desktop-app.md)).
-- `uploads/<conversation>/`, `worktrees/` (same-drive sessions' git worktrees; `worktree-roots.json` tracks verified external project-drive or `--worktrees` override roots, `worktree-pending/` tracks in-flight creations, and `worktree-auto-cleanup.json` keeps the last opt-in automatic cleanup outcome), `scratch/<session>/` (a worker's temporary files; goes after its lead accepts it), `extensions/` (the owner's drop-ins), `themes/` (the owner's theme folders, and `.removed/` for removed ones), `browser/profile/` (the built-in browser's profile; each session's cookies live in memory only).
+- `uploads/<conversation>/`, `worktrees/` (same-drive sessions' git worktrees; `worktree-roots.json` tracks verified external project-drive or `--worktrees` override roots, `worktree-pending/` tracks in-flight creations, and `worktree-auto-cleanup.json` keeps the last opt-in automatic cleanup outcome), `scratch/<session>/` (a worker's working files, never its finished ones; goes after its lead accepts or archives it), `extensions/` (the owner's drop-ins), `themes/` (the owner's theme folders, and `.removed/` for removed ones), `browser/profile/` (the built-in browser's profile; each session's cookies live in memory only).
 
 ## Server: `src/server/`
 

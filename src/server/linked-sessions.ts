@@ -1270,7 +1270,7 @@ export class LinkedSessions implements LinkedSessionsApi {
                 app.config.worktreeCleanupOnComplete &&
                 app.config.userById(app.sessionMeta(id)?.createdBy ?? "")?.role === "owner"
             ) {
-                worktreeNote = `${worktreeNote} Once you have reviewed this work and need no follow-up, call team archive on this worker (or team accept, to keep it in the list). Its worktree folder then goes ${afterLabel(app.config.worktreeCleanupDelayHours)}, with ignored files and .env files. Its branch goes too if a local branch of yours has all of its commits, so merge it first. Its transcript stays.`;
+                worktreeNote = `${worktreeNote} Once you have reviewed this work, its finished files are outside this folder, and you need no follow-up, call team archive on this worker (or team accept, to keep it in the list). Its worktree folder then goes ${afterLabel(app.config.worktreeCleanupDelayHours)}, with ignored files and .env files. Its branch goes too if a local branch of yours has all of its commits, so merge it first. Its transcript stays.`;
             }
         }
 
@@ -2830,7 +2830,7 @@ export class LinkedSessions implements LinkedSessionsApi {
             undefined,
             worktree === undefined
                 ? undefined
-                : `You work in a git worktree of your own, on branch ${worktree.branch}. Ignored files (node_modules, build output) are not there. Commit your work on this branch before you answer.`,
+                : `You work in a git worktree of your own, on branch ${worktree.branch}. The lead's project folder is ${worktree.source}. Ignored files (node_modules, build output) are not in the worktree. Commit your code on this branch before you answer.`,
             created.fresh ? { skipExistingCheck: true, replyTo: created.replyTo } : undefined,
         );
         actor?.current();
