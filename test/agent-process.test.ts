@@ -15,7 +15,7 @@ import {
     work,
 } from "./helpers.ts";
 import assert from "node:assert/strict";
-import { ChildProcess, spawn } from "node:child_process";
+import childProcess, { ChildProcess, spawn } from "node:child_process";
 import {
     chmodSync,
     existsSync,
@@ -29,22 +29,18 @@ import {
     symlinkSync,
     writeFileSync,
 } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
+import { PassThrough } from "node:stream";
 import { after, afterEach, test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { withCancel } from "@earendil-works/chord/context";
 import type { ConversationId } from "@earendil-works/pi-durable";
-import {
-    AGENT_LIMITS,
-    AgentProcesses,
-    killLeft,
-    mostAgents,
-    toolRunner,
-} from "../src/server/agent-process.ts";
-import { withQuietLimit } from "../src/server/deadline.ts";
+import { AGENT_LIMITS, AgentProcesses, killLeft, toolRunner } from "../src/server/agent-process.ts";
 import { FolderWaits, untilAborted } from "../src/server/folder-waits.ts";
 
 void home;
+const failure = (code: string) => Object.assign(new Error(`spawn ${code}`), { code });
 const windows = process.platform === "win32";
 const limits = { ...AGENT_LIMITS };
 const folder = realpathSync(work);
@@ -642,42 +638,45 @@ test("a session says that it waits for an old process, and nobody can skip that"
     assert.equal(waits.of(id), undefined);
 });
 
-test("with as many processes as may run, the next agent waits, and one with nothing to do makes place", async () => {
+test("an agent whose process cannot start gets the error, and the others go on", async (t) => {
     const own = new AgentProcesses(join(root, "own-3"), () => {});
+    const other = own.env(1, folder).exec("sleep 0.5; echo fine", undefined, context);
+    const { spawn: real } = childProcess;
 
-    Object.assign(AGENT_LIMITS, { fewest: 1, most: 1 });
-    assert.equal(mostAgents(), 1);
-    let done = false;
-    const long = own
-        .env(1, folder)
-        .exec("sleep 2", undefined, context)
-        .then(() => (done = true));
+    // As Node does without a file handle to spare (no pipes at all), and without a process to spare.
+    for (const code of ["EMFILE", "EAGAIN"]) {
+        const failing = t.mock.method(childProcess, "spawn", () => {
+            const child = new ChildProcess();
 
-    await delay(50);
-    // The time it waits is no quiet time of its command.
-    const second = await withQuietLimit(own.env(2, folder), () => 700).exec(
-        "true",
-        undefined,
-        context,
-    );
+            if (code === "EAGAIN") {
+                Object.assign(child, { stdin: new PassThrough(), stdout: new PassThrough() });
+            }
 
-    assert.equal(second.ok, true);
-    assert.equal(done, true, "after the first");
-    await long;
-    assert.ok(own.pids.length <= 1);
+            process.nextTick(() => child.emit("error", failure(code)));
 
-    // One that waits can be stopped.
-    const blocks = own.env(1, folder).exec("sleep 1", undefined, context);
-    const { context: call, cancel } = withCancel(context);
-    const waits = own.env(2, folder).exec("true", undefined, call);
+            return child;
+        });
 
-    await delay(50);
-    const at = performance.now();
+        syncBuiltinESMExports();
 
-    cancel(new Error("stop"));
-    assert.equal((await waits).ok, false);
-    assert.ok(performance.now() - at < 300);
-    await blocks;
+        try {
+            const ran = await own.env(2, folder).exec("true", undefined, context);
+
+            assert.match(ran.ok ? "" : ran.error.message, new RegExp(`could not start.*${code}`));
+            const read = await own.env(2, folder).readTextFile("a.txt", context);
+
+            assert.match(read.ok ? "" : read.error.message, new RegExp(`could not start.*${code}`));
+        } finally {
+            failing.mock.restore();
+            syncBuiltinESMExports();
+        }
+    }
+
+    assert.equal(childProcess.spawn, real);
+    assert.equal((await other).ok, true);
+    // Its next call starts one.
+    assert.equal((await own.env(2, folder).exec("true", undefined, context)).ok, true);
+    assert.equal(own.pids.length, 2);
     await own.close();
     assert.equal(own.pids.length, 0);
 });

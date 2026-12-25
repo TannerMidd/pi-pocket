@@ -3,8 +3,8 @@
  * with their diffs. An agent that works hard, hangs, or uses up its memory then holds only itself: the server, the
  * browser, the other agents, and Stop go on. The run, its steps, and what is stored stay in the server.
  *
- * - A process starts with an agent's first call and ends after a while without one. With as many as the memory allows,
- *   the next agent waits for a free place.
+ * - A process starts with an agent's first call and ends after a while without one. If it cannot start, only that agent
+ *   gets the error.
  * - Stop answers at once. What a stopped call still holds (the place in a file's queue) stays held until it has ended.
  * - A process that says nothing for `silentMs` is ended, its commands first.
  * - Nothing runs twice: a call whose process ended says that nobody knows how far it came. Only plain reads run again.
@@ -12,7 +12,6 @@
 import type { ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { totalmem } from "node:os";
 import { dirname, join, resolve as resolvePath, sep } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import type { Context } from "@earendil-works/chord/context";
@@ -66,20 +65,9 @@ export const AGENT_LIMITS = {
     exitMs: 30_000,
     /** How often a process that an earlier server left, and that the system does not end, is looked at. */
     leftMs: 2000,
-    /** What a process at work is counted as, and how few and how many there may be. */
-    bytesEach: 150 * 1024 * 1024,
-    fewest: 4,
-    most: 64,
     /** The heap of one, in MB: one that needs more ends alone. */
     heapMb: 1024,
 };
-
-/** How many agents may be at work at once: for them, half of the memory that this machine or container has. */
-export function mostAgents(memory = Math.min(totalmem(), process.constrainedMemory() || Infinity)) {
-    const { bytesEach, fewest, most } = AGENT_LIMITS;
-
-    return Math.max(fewest, Math.min(most, Math.floor(memory / 2 / bytesEach)));
-}
 
 const UNKNOWN =
     "The process of this agent ended while this ran. It is not known if it finished: check first, before you do it again.";
@@ -192,7 +180,8 @@ class AgentProcess {
     /** It takes no more calls, and ends once those of others are answered. */
     #doomed = false;
     #ended = false;
-    #fresh = true;
+    /** Why it did not start. */
+    #unborn: Error | undefined;
     heard = performance.now();
     /** Resolves once the process is gone, or after `exitMs`. */
     readonly gone: Promise<void>;
@@ -205,15 +194,16 @@ class AgentProcess {
             flags: [`--max-old-space-size=${AGENT_LIMITS.heapMb}`],
             stdio: ["pipe", "pipe", "inherit"],
         });
-        this.#child.stdin!.on("error", () => {});
-        this.#child.stdout!.on(
+        // Without a file handle to spare, a child has no pipes, only its error.
+        this.#child.stdin?.on("error", () => {});
+        this.#child.stdout?.on(
             "data",
             frames<Say>(
                 (said) => this.#take(said),
                 () => this.end("what it said cannot be read"),
             ),
         );
-        this.#child.stdout!.on("error", () => {});
+        this.#child.stdout?.on("error", () => {});
 
         this.gone = new Promise((resolve) => {
             const over = () => {
@@ -221,7 +211,15 @@ class AgentProcess {
                 resolve();
             };
 
-            this.#child.once("error", over);
+            this.#child.once("error", (error) => {
+                if (this.pid === undefined) {
+                    this.#unborn = new Error(
+                        `The process of this agent could not start, so nothing ran: ${describe(error)}`,
+                    );
+                }
+
+                over();
+            });
             // Closed: with all that it said.
             this.#child.once("close", over);
             this.#child.once("exit", () => setTimeout(over, 1000).unref());
@@ -245,9 +243,9 @@ class AgentProcess {
         return !this.#ended && !this.#doomed;
     }
 
-    /** Whether someone waits for a call, or holds something open, or has it for a first call that comes now. */
+    /** Whether someone waits for a call, or holds something open. */
     get busy(): boolean {
-        return this.#fresh || this.#calls.size > 0 || this.#handles.size > 0;
+        return this.#calls.size > 0 || this.#handles.size > 0;
     }
 
     /** Whether someone waits for an answer now. */
@@ -261,7 +259,6 @@ class AgentProcess {
 
     run(ask: Work, hooks: Hooks, signal: AbortSignal | undefined): Promise<Done> {
         clearTimeout(this.#idle);
-        this.#fresh = false;
 
         if (this.#ended) {
             return Promise.reject(new CallLost());
@@ -359,7 +356,7 @@ class AgentProcess {
 
     #send(ask: Ask): void {
         if (!this.#ended) {
-            this.#child.stdin!.write(frame(ask));
+            this.#child.stdin?.write(frame(ask));
         }
     }
 
@@ -501,7 +498,6 @@ class AgentProcess {
         } else if (!this.busy) {
             this.#idle = setTimeout(() => this.leave(), AGENT_LIMITS.idleMs);
             this.#idle.unref();
-            this.#all.changed();
         }
     }
 
@@ -548,7 +544,7 @@ class AgentProcess {
 
     #answerAll(): void {
         for (const call of this.#calls.values()) {
-            call.answer(() => call.reject(new CallLost()));
+            call.answer(() => call.reject(this.#unborn ?? new CallLost()));
         }
     }
 
@@ -556,7 +552,9 @@ class AgentProcess {
         if (!this.#ended) {
             this.#ended = true;
             this.#all.log(
-                `the process of agent ${this.name} ended by itself (${String(this.#child.signalCode ?? this.#child.exitCode)})`,
+                this.#unborn === undefined
+                    ? `the process of agent ${this.name} ended by itself (${String(this.#child.signalCode ?? this.#child.exitCode)})`
+                    : `agent ${this.name}: ${this.#unborn.message}`,
             );
         }
 
@@ -620,8 +618,6 @@ export class AgentProcesses {
     readonly #open = new Map<AgentId, AgentProcess>();
     /** All that are not gone yet. */
     readonly #all = new Set<AgentProcess>();
-    /** Who waits for a place, first come first. */
-    #waiting: (() => void)[] = [];
     /** The last change of each file, by its real path. */
     readonly #locks = new Map<string, Promise<void>>();
     /** The files that a process holds which the system does not end. */
@@ -878,61 +874,25 @@ export class AgentProcesses {
             await this.#settled(id, ask, signal);
         }
 
-        let at = process ?? (await this.#processOf(id, signal));
-
-        // One with nothing to do may have made place meanwhile.
-        while (process === undefined && !at.open) {
-            at = await this.#processOf(id, signal);
-        }
+        const at = process ?? this.#processOf(id, signal);
 
         this.#watch();
 
         return { done: await at.run(ask, hooks, signal), process: at };
     }
 
-    async #processOf(id: AgentId, signal: AbortSignal | undefined): Promise<AgentProcess> {
-        for (let mine = false; ; mine = true) {
-            if (signal?.aborted === true) {
-                throw new CallStopped();
-            }
-
-            if (this.#closed) {
-                throw new CallLost();
-            }
-
-            const open = this.#open.get(id);
-
-            if (open?.open === true) {
-                return open;
-            }
-
-            if ((mine || this.#waiting.length === 0) && this.#room()) {
-                return this.#start(id);
-            }
-
-            await new Promise<void>((resolve) => {
-                const go = () => {
-                    signal?.removeEventListener("abort", go);
-                    this.#waiting = this.#waiting.filter((each) => each !== go);
-                    resolve();
-                };
-
-                // Who waited already keeps its place in front.
-                this.#waiting[mine ? "unshift" : "push"](go);
-                signal?.addEventListener("abort", go, { once: true });
-            });
-        }
-    }
-
-    /** Whether one more may start; one that has nothing to do makes place. */
-    #room(): boolean {
-        if (this.#all.size < mostAgents()) {
-            return true;
+    #processOf(id: AgentId, signal: AbortSignal | undefined): AgentProcess {
+        if (signal?.aborted === true) {
+            throw new CallStopped();
         }
 
-        [...this.#all].find((each) => each.open && !each.busy)?.leave();
+        if (this.#closed) {
+            throw new CallLost();
+        }
 
-        return false;
+        const open = this.#open.get(id);
+
+        return open?.open === true ? open : this.#start(id);
     }
 
     #start(id: AgentId): AgentProcess {
@@ -946,16 +906,9 @@ export class AgentProcesses {
             if (this.#open.get(id) === started) {
                 this.#open.delete(id);
             }
-
-            this.changed();
         });
 
         return started;
-    }
-
-    /** A place may be free: the first who waits looks again. */
-    changed(): void {
-        this.#waiting[0]?.();
     }
 
     /** End each process that says nothing while someone waits for it. */
@@ -1016,10 +969,6 @@ export class AgentProcesses {
 
         for (const each of all) {
             each.end();
-        }
-
-        for (const go of [...this.#waiting]) {
-            go();
         }
 
         await Promise.race([
@@ -1483,7 +1432,7 @@ class AgentEnv implements ExecutionEnv {
         const { onOutput, onWait, ...rest }: WaitingExecOptions = options ?? {};
         let failed: Error | undefined;
 
-        // For a place, for the process, or for what it does now.
+        // For the process, or for what it does now.
         onWait?.(true);
 
         const { signal, abort } = linked(context.abortSignal);

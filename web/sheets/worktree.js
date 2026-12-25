@@ -225,7 +225,7 @@ export function WorktreeSheet() {
                 ${
                     dirty
                         ? html`<div class="error-box small">
-                              The worktree has uncommitted changes. Removing it anyway loses them.
+                              The worktree has uncommitted changes. Removing it anyway loses them, and for a worker also its own folder, with copies of projects whose work may be saved nowhere else.
                           </div>
                           <div class="sheet-actions dialog-bar">
                               <button

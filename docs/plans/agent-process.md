@@ -26,7 +26,7 @@ So SQLite is not the cause of a long lock. Files are, and the 4-minute block on 
 After 2 reviews, the lead changed the order and some answers:
 
 1. **Folders.** Built. No synchronous read of a project folder in the server.
-2. **1 process for each busy agent, before the database.** Never shared: above the limit, new work waits. The limit comes from the free memory (in a container, from its limit) and is high. In the process: file tools, diffs, commands, and all tools and hooks of Pi Pocket that can hang. Model requests stay in the server at first. Steering, receipts of linked sessions, background reservations, and the last check of an approval stay in the server.
+2. **1 process for each busy agent, before the database.** Never shared, and no limit for how many. In the process: file tools, diffs, commands, and all tools and hooks of Pi Pocket that can hang. Model requests stay in the server at first. Steering, receipts of linked sessions, background reservations, and the last check of an approval stay in the server.
     - Stop answers at once, but the locks of the files stay until the process has really ended.
     - Events have the number of the attempt and a sequence. The queue of live text is empty before a call ends. Late answers are dropped.
     - No sign of life for 120 s: end its commands, `SIGKILL`, then settle the call and unlock. The wait for the exit has a limit.
@@ -82,7 +82,7 @@ The result, on the owner's Mac (macOS, load average 3 to 4, a database of 1.3 GB
 | The database thread                             | The same as a failed database today: the server stops, and the launcher starts it again                                                                                                                                                                                                                                       |
 | The server; also a restart or an update         | The processes see the closed channel and stop with their commands. A list in the data folder names each one (id and start time), and the next start kills what is left. Then Pi Durable resumes as today: a call that is not safe to repeat comes back as interrupted. The process stores nothing, so nothing can run 2 times |
 
-**Memory and lifetime.** A process starts with the first model request or tool call: ready in 104 ms, and the start blocks the server for 0.5 ms. It uses 51 MB (100 MB resident, of which Node shares a part). It ends after 60 s without work, so 25 idle sessions have 0 processes. It must not load Pi's model runtime: that alone makes it 122 MB and 480 ms. 10 busy agents cost about 0.5 GB. At most 1.5 processes for each GB of memory (12 on this Mac); above that, a session and its subagents share one. Each has a heap limit of 1 GB, so an agent that eats memory ends alone.
+**Memory and lifetime.** A process starts with the first model request or tool call: ready in 104 ms, and the start blocks the server for 0.5 ms. It uses 51 MB (100 MB resident, of which Node shares a part). It ends after 60 s without work, so 25 idle sessions have 0 processes. It must not load Pi's model runtime: that alone makes it 122 MB and 480 ms. 10 busy agents cost about 0.5 GB. Each has a heap limit of 1 GB, so an agent that eats memory ends alone.
 
 **Systems.** `fork`, its channel, and `SIGKILL` work on macOS, Linux, and Windows. On Windows, the commands of a killed process end through the job objects of `processes.ts`. Measured on macOS only; CI must show the other two.
 
@@ -103,4 +103,3 @@ The result, on the owner's Mac (macOS, load average 3 to 4, a database of 1.3 GB
 
 1. Is the gap for extension code acceptable for this version?
 2. Must an agent that does not answer be killed after 120 s, or only when a person presses Stop?
-3. Above 12 processes, share one inside a family (this plan), or let new work wait?
