@@ -46,10 +46,12 @@ function queue(step) {
 
 /** The traversal this module asked for: `done` when its popstate arrives. */
 let expected = null;
+/** Route changes the app shows already whose turn in `chain` has not come: each writes its own address. */
+let routesWaiting = 0;
 
 /**
  * Go `delta` entries through history and wait until there. With `follow`, the traversal should stay on the route the
- * app shows, and should it land on another one, the app follows the address.
+ * app shows, and should it land on another one, the app follows the address, unless a newer route waits its turn.
  */
 function traverse(delta, { follow = false } = {}) {
     return new Promise((resolve) => {
@@ -148,7 +150,7 @@ addEventListener("popstate", (event) => {
 
         done();
 
-        if (follow && location.pathname !== shown) {
+        if (follow && routesWaiting === 0 && location.pathname !== shown) {
             shown = location.pathname;
             routeListener();
         }
@@ -504,7 +506,10 @@ export function pushRoute(path, { replace = false, state: kept = {} } = {}) {
     heading(path === HOME ? "back" : "forward");
     moved();
     shown = path;
+    routesWaiting++;
     queue(async () => {
+        routesWaiting--;
+
         if (depth() > 0) {
             await traverse(-depth());
         }
@@ -546,7 +551,9 @@ export function popRoute(path) {
     heading("back");
     moved();
     shown = path;
+    routesWaiting++;
     queue(async () => {
+        routesWaiting--;
         await traverse(-(depth() + 1), { follow: true });
         shownBack = history.state?.pocket?.back;
     });
