@@ -88,6 +88,7 @@ test("a worker is not finished while a background job of it runs, and its answer
 
     await app.background.stop(id, job.id);
     await until(async () => (await reports(app, lead, "the last words")) === 1, "the report");
+    assert.ok(windows || !alive(-job.pid), "nothing of the job runs");
     assert.equal(app.linkedSessions.hasPendingReport(id), false);
 });
 
@@ -215,12 +216,9 @@ test("only a program that is surely the worker's counts", () => {
         ...more,
     });
     const found = (all: Program[], platform: NodeJS.Platform) =>
-        programsOf(
-            all,
-            { folder, ran: [{ pid: 7, at, ended: at + 10_000 }], jobs: [] },
-            [90],
-            platform,
-        ).map(({ pid }) => pid);
+        programsOf(all, { folder, ran: [{ pid: 7, at, ended: at + 10_000 }] }, [90], platform).map(
+            ({ pid }) => pid,
+        );
     const arg = `browser --user-data-dir=${folder}/t/profile`;
 
     assert.deepEqual(

@@ -11,13 +11,13 @@ import { PERSON_MARKER } from "./agent-frames.ts";
 import { describe } from "./errors.ts";
 import { type Program, programs, run } from "./processes.ts";
 
-/** A command of the worker, and when it ran. */
+/** A command or a background job of the worker, and when it ran. */
 export type Ran = { pid: number; at: number; ended?: number };
 
 /** `ps` gives the start of a process in whole seconds. */
 const START_MS = 1000;
 
-const during = ({ start }: Program, { at, ended = Date.now() }: Omit<Ran, "pid">) =>
+const during = ({ start }: Program, { at, ended = Date.now() }: Ran) =>
     start >= at - START_MS && start <= ended + START_MS;
 
 /** Whether `text` has `value` with one of `before` (or nothing) in front of it, and one of `after` behind it. */
@@ -39,17 +39,11 @@ function holds(text: string, value: string, before: string, after: string): bool
 /** Those of `all` that belong to the worker with this scratch `folder`. Never one of `keep`, or what those come from. */
 export function programsOf(
     all: readonly Program[],
-    worker: {
-        folder: string;
-        /** Its commands. */
-        ran: readonly Ran[];
-        /** When its background jobs ran. */
-        jobs: readonly Omit<Ran, "pid">[];
-    },
+    worker: { folder: string; ran: readonly Ran[] },
     keep: readonly number[],
     platform: NodeJS.Platform = process.platform,
 ): Program[] {
-    const { folder, ran, jobs } = worker;
+    const { folder, ran } = worker;
     const byPid = new Map(all.map((each) => [each.pid, each]));
     const kept = new Set(keep);
 
@@ -90,7 +84,7 @@ export function programsOf(
                 ? parent === undefined || parent.start > each.start
                 : platform === "darwin" && each.parent === 1 && each.leads) &&
             holds(each.command, folder, " \"'=", " \"'/\\") &&
-            [...ran, ...jobs].some((one) => during(each, one))
+            ran.some((one) => during(each, one))
         );
     };
 
@@ -199,10 +193,10 @@ export class WorkerPrograms {
                     return [];
                 }
 
-                const jobs = (await this.#jobs(id)).map(({ startedAt, endedAt }) => ({
-                    at: startedAt,
-                    ended: endedAt,
-                }));
+                // The stop of a job does not end each one: macOS hides the environment of its own programs.
+                const jobs = (await this.#jobs(id))
+                    .filter(({ pid }) => pid > 0)
+                    .map(({ pid, startedAt, endedAt }) => ({ pid, at: startedAt, ended: endedAt }));
                 const all = await programs();
 
                 if (this.works(id)) {
@@ -214,8 +208,7 @@ export class WorkerPrograms {
                     {
                         // Pi Pocket itself can have this environment, when a command of the worker started it.
                         folder: process.env["PI_POCKET_SCRATCH"] === folder ? "\0" : folder,
-                        ran: this.#ran.get(id) ?? [],
-                        jobs,
+                        ran: [...(this.#ran.get(id) ?? []), ...jobs],
                     },
                     app.agentProcesses.pids,
                 );
