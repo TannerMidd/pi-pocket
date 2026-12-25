@@ -10,7 +10,7 @@ import {
     rmSync,
     writeFileSync,
 } from "node:fs";
-import { basename, isAbsolute, join, relative } from "node:path";
+import { basename, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { type ConversationId, LiveDoc } from "@earendil-works/pi-durable";
@@ -53,7 +53,14 @@ import {
     readPendingWorktreeRecords,
     type SizeBudget,
 } from "./worktree-inventory.ts";
-import { filesOf, requireSavable, requireSaved, saveWorktree } from "./worktree-save.ts";
+import {
+    filesOf,
+    type InnerWorktree,
+    requireSavable,
+    requireSaved,
+    saveInnerWorktrees,
+    saveWorktree,
+} from "./worktree-save.ts";
 import {
     deleteReleasedBranch,
     inWorktree,
@@ -3173,27 +3180,6 @@ export class WorktreeAutoCleanup {
             throw new WorktreeStaysError(locked, !locks.locked);
         }
 
-        // Another worktree in an ignored folder, such as `.claude/worktrees/x`, has work of its own.
-        const list = await git(folder, ["worktree", "list", "--porcelain", "-z"], {
-            safeReadOnly: true,
-        });
-        const listed = list
-            .split("\0")
-            .filter((line) => line.startsWith("worktree "))
-            .map((line) => line.slice("worktree ".length));
-        const there = await Promise.all(listed.map((path) => folders.read(path, "lstat", path)));
-        const [top, ...others] = await folders.read(folder, "reals", [
-            folder,
-            ...listed.filter((_, index) => there[index] !== undefined),
-        ]);
-        const inner = others
-            .map((path) => relative(top!, path))
-            .find((path) => path !== "" && !path.startsWith("..") && !isAbsolute(path));
-
-        if (inner !== undefined) {
-            throw new WorktreeStaysError(`Another Git worktree is inside it, at ${inner}.`);
-        }
-
         return {
             wtAdmin: locks.wtAdmin,
             repository: await requireRepository(worktree, locks.commonDir),
@@ -3361,6 +3347,18 @@ export class WorktreeAutoCleanup {
         // HEAD and the index as the last save read them, and git's locks.
         let savedFiles: string | undefined;
         let gitState: { wtAdmin: string; read: string } | undefined;
+        // The other worktrees inside it, which go with it.
+        let inner: InnerWorktree[] = [];
+
+        const saveInner = async (folder: string, at: number) => {
+            inner = await saveInnerWorktrees(folder, {
+                name: basename(worktree!.path),
+                at,
+                again: unfinished !== undefined,
+                signal,
+            }).catch(rethrowUnsaved);
+        };
+
         const readGitState = (wtAdmin: string) => folders.read(wtAdmin, "gitMarks", wtAdmin);
         // Tests shorten it with their short time. The owner's "at once" does not make each retry come at once.
         const soonMs = Math.min(
@@ -3445,6 +3443,7 @@ export class WorktreeAutoCleanup {
                         worktree,
                     );
 
+                    await saveInner(isolatedPath, handoff.at);
                     gitState = { wtAdmin, read: await readGitState(wtAdmin) };
 
                     const work = await saveWorktree(isolatedPath, {
@@ -3465,7 +3464,8 @@ export class WorktreeAutoCleanup {
                 unchanged: async (isolatedPath) => {
                     await this.#afterIsolateForTest?.(id, isolatedPath);
 
-                    await requireSavable(isolatedPath, signal).catch(rethrowUnsaved);
+                    // Also what was written since.
+                    await saveInner(isolatedPath, requireActive().at);
 
                     if ((await filesOf(isolatedPath, signal)) !== savedFiles) {
                         throw new WorktreeStaysError("Its files still change.", true);
@@ -3508,6 +3508,13 @@ export class WorktreeAutoCleanup {
                 await app.commands.releaseCompletedWorktree(convId, worktree, steps);
             } else {
                 await app.commands.continueWorktreeRelease(convId, worktree, unfinished, steps);
+            }
+
+            for (const { path, gitDir } of inner) {
+                // Else its branch counts as checked out there.
+                await git(gitDir, ["worktree", "remove", "-f", "-f", path]).catch((error) =>
+                    app.log(`session ${String(id)}: ${path}: ${describe(error)}`),
+                );
             }
 
             await this.#deleteLogs(convId);

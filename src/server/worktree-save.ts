@@ -8,7 +8,7 @@
 import { createHash } from "node:crypto";
 import { constants, copyFileSync, rmSync } from "node:fs";
 import { access, copyFile, readdir, readFile, utimes } from "node:fs/promises";
-import { basename, join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { folders } from "./folders.ts";
 import { git, type GitOptions } from "./git.ts";
 
@@ -46,10 +46,12 @@ const isEnv = (path: string) => ENV_NAME.test(basename(path));
 
 /**
  * Throws why the worktree at `folder` cannot be saved, as far as a look tells: a folder in it, ignored or not, that cannot
- * be read. Follows no link and writes nothing. A repository inside it holds nothing back.
+ * be read. Follows no link and writes nothing. A repository inside it holds nothing back. Gives the folders in it with a
+ * `.git` file, the deepest last.
  */
-export async function requireSavable(folder: string, signal?: AbortSignal): Promise<void> {
+export async function requireSavable(folder: string, signal?: AbortSignal): Promise<string[]> {
     const waiting = [""];
+    const pointers: string[] = [];
 
     for (let path = waiting.pop(); path !== undefined; path = waiting.pop()) {
         signal?.throwIfAborted();
@@ -66,9 +68,13 @@ export async function requireSavable(folder: string, signal?: AbortSignal): Prom
         for (const entry of entries) {
             if (entry.isDirectory() && entry.name !== ".git") {
                 waiting.push(path === "" ? entry.name : `${path}/${entry.name}`);
+            } else if (path !== "" && entry.isFile() && entry.name === ".git") {
+                pointers.push(path);
             }
         }
     }
+
+    return pointers;
 }
 
 /** The files that a save takes, with their size and times: something wrote to them when this changes. */
@@ -428,4 +434,72 @@ export async function saveWorktree(
 
         rmSync(written, { recursive: true, force: true });
     }
+}
+
+/** A Git worktree inside another one: the path that its repository knows it by, and the git folder of that repository. */
+export type InnerWorktree = { path: string; gitDir: string };
+
+/**
+ * Save each other Git worktree inside the one at `folder`, made as `name` beside it, as that one is saved, and put what
+ * was saved on its branch. `again`: a removal began, so files may be gone.
+ */
+export async function saveInnerWorktrees(
+    folder: string,
+    options: { name: string; at: number; again: boolean; signal?: AbortSignal },
+): Promise<InnerWorktree[]> {
+    const { name, at, again, signal } = options;
+    const [top] = await folders.read(folder, "reals", [folder]);
+    const found: InnerWorktree[] = [];
+
+    // The deepest first: the one around it then has its last commit.
+    for (const inside of (await requireSavable(folder, signal)).reverse()) {
+        const path = join(folder, inside);
+        const look = { safeReadOnly: true, signal };
+        const [wtAdmin = "", gitDir = ""] = (
+            await git(
+                path,
+                ["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"],
+                { ...look, allowExit: [128] },
+            )
+        ).split("\n");
+
+        // A submodule, or a repository that is gone.
+        if (wtAdmin === gitDir) {
+            continue;
+        }
+
+        const known = dirname(
+            resolve(wtAdmin, (await readFile(join(wtAdmin, "gitdir"), "utf8")).trim()),
+        );
+
+        // A copy of a worktree's folder names the git folder of that one, and is none itself.
+        if (known !== join(dirname(top!), name, inside)) {
+            continue;
+        }
+
+        const on = (
+            await git(path, ["symbolic-ref", "-q", "HEAD"], { ...look, allowExit: [1] })
+        ).trim();
+        const { refs } = await saveWorktree(path, {
+            branch: on === "" ? basename(wtAdmin) : on.replace(/^refs\/heads\//, ""),
+            wtAdmin,
+            at,
+            earlier: again && on !== "" ? [on] : [],
+            signal,
+        });
+        const saved = refs.at(-1);
+
+        if (on !== "" && saved !== undefined) {
+            const head = (await git(path, ["rev-parse", "HEAD"], look)).trim();
+
+            if ((await git(path, ["merge-base", head, saved], look)).trim() === head) {
+                await git(path, ["update-ref", on, saved, head], { signal });
+                await git(path, ["read-tree", saved], { signal });
+            }
+        }
+
+        found.push({ path: known, gitDir });
+    }
+
+    return found;
 }

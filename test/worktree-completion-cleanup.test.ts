@@ -540,7 +540,7 @@ test("ignored files go, uncommitted work is saved in git first, and a worktree i
     app.background.list = list;
     await waitReleased(app, helped.session, "worker released once its helper is archived");
 
-    // A worktree that someone made inside it, in a folder that git ignores.
+    // A worktree that someone made inside it, in a folder that git ignores: it goes too, once its work is saved.
     const outer = await startFinishedWorker(app, lead.id, "Outer", "outer-1");
     const outerPath = app.sessionMeta(outer.session)!.worktree!.path;
     const innerPath = join(outerPath, "dist", "inner");
@@ -548,15 +548,13 @@ test("ignored files go, uncommitted work is saved in git first, and a worktree i
     gitIn(repo, "worktree", "add", "-q", "-b", "inner", innerPath);
     writeFileSync(join(innerPath, "own.ts"), "own\n");
     await archiveWorker(app, lead.id, outer, "arch-outer");
+    await waitReleased(app, outer.session, "worktree with another one inside");
+    assert.equal(existsSync(outerPath), false);
+    assert.equal(gitIn(repo, "show", "inner:own.ts"), "own", "its work is on its branch");
     await until(
-        () => app.sessionMeta(outer.session)?.worktreeReleaseHandoff?.kept !== undefined,
-        "worktree with another one inside stays",
+        () => !gitIn(repo, "worktree", "list").includes("inner"),
+        "Git to forget the inner worktree",
     );
-    assert.match(
-        app.sessionMeta(outer.session)!.worktreeReleaseHandoff!.kept!,
-        /Another Git worktree is inside it, at dist\/inner/,
-    );
-    assert.equal(existsSync(join(innerPath, "own.ts")), true);
 
     const runBarrierRace = async (
         title: string,
