@@ -89,7 +89,12 @@ function workerState(session, jobs) {
         return "failed";
     }
 
-    return session.stopped ? "stopped" : "done";
+    if (session.stopped) {
+        return "stopped";
+    }
+
+    // Not finished while a job of it runs.
+    return (session.background ?? 0) > 0 ? "working" : "done";
 }
 
 const LIVE = new Set(["waiting", "working", "queued"]);
@@ -113,7 +118,7 @@ const COUNTS = {
 function stepOf(session, state) {
     const step = session.step;
 
-    if (!step?.text || !LIVE.has(state)) {
+    if (!step?.text || !LIVE.has(state) || (state === "working" && !session.busy)) {
         return undefined;
     }
 
@@ -212,7 +217,10 @@ function stopWords(stop) {
     }
 }
 
-const doing = (session) => nowDoing(session, store.state.peeks?.[session.id]);
+const doing = (session) =>
+    session.busy || !session.backgroundNames
+        ? nowDoing(session, store.state.peeks?.[session.id])
+        : session.backgroundNames.join(", ");
 
 function waitWords(session) {
     if (session.approval) {
@@ -450,6 +458,10 @@ function WhenOf({ item }) {
     const { state, session, agent } = item;
 
     if (state === "working") {
+        if (session && !session.busy) {
+            return "still running";
+        }
+
         return item.started === undefined
             ? "works"
             : html`<${Elapsed} since=${item.started} prefix="works " />`;

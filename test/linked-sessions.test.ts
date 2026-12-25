@@ -2823,6 +2823,7 @@ test("watch decides at the run's end, with nothing in flight: a lead with its an
         sessions: () => [],
         now: () => 0,
         endedBy: () => undefined,
+        workerPrograms: { close: async () => {} },
     };
 
     new LinkedSessions(fake as never).watch();

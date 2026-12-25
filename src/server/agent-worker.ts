@@ -3,7 +3,7 @@
  * may hang, use up its memory, or end: the server and the other agents go on. It keeps nothing, and it ends with the
  * server.
  */
-import childProcess, { type ChildProcess } from "node:child_process";
+import childProcess, { type ChildProcess, type SpawnOptions } from "node:child_process";
 import { writeSync } from "node:fs";
 import { stat } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
@@ -22,6 +22,7 @@ import {
     type FileTool,
     frame,
     frames,
+    PERSON_MARKER,
     type Say,
     type Sent,
     type SentError,
@@ -66,11 +67,14 @@ childProcess.spawn = ((...given: Parameters<typeof spawn>): ChildProcess => {
     const { pid } = child;
 
     if (pid !== undefined) {
+        const options = given.find((each) => typeof each === "object" && !Array.isArray(each));
+        const person = (options as SpawnOptions | undefined)?.env?.[PERSON_MARKER] !== undefined;
+
         commands.add(pid);
-        say({ kind: "command", pid, on: true });
+        say({ kind: "command", pid, on: true, person });
         child.once("exit", () => {
             commands.delete(pid);
-            say({ kind: "command", pid, on: false });
+            say({ kind: "command", pid, on: false, person });
         });
     }
 

@@ -16,6 +16,7 @@ import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { cpus, homedir, loadavg } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import {
     getAgentDir,
@@ -193,6 +194,7 @@ import { CoreSecrets } from "./secrets.ts";
 import { SeenLooks } from "./seen.ts";
 import { BackgroundTasks } from "./background.ts";
 import { SessionCleanup } from "./session-cleanup.ts";
+import { WorkerPrograms } from "./worker-programs.ts";
 import { WorkerSpace } from "./worker-space.ts";
 import { runStartupPurgeIfScheduled } from "./sqlite-purge.ts";
 import { Shares } from "./share.ts";
@@ -617,6 +619,8 @@ export class PocketApp {
     readonly sessionCleanup = new SessionCleanup(this);
     /** The scratch folders of workers (`worker-space.ts`). */
     readonly workerSpace = new WorkerSpace(this);
+    /** The programs that workers left running (`worker-programs.ts`). */
+    readonly workerPrograms = new WorkerPrograms(this);
     /** Extension modules' pages for anyone with the address (`public-links.ts`), which need no sign-in. */
     readonly publicLinks = new PublicLinks(this);
     /** What happens in the app, for extensions (`app-events.ts`, `host.on`). */
@@ -670,8 +674,8 @@ export class PocketApp {
     readonly #stopping = new Map<ConversationId, RunStop>();
     /** Why each session's last run was stopped, when Pi Pocket knows: until its next run. */
     readonly #stopped = new Map<ConversationId, RunStop>();
-    /** How many commands each session runs in the background now (`background.ts`): the list and status line show it. */
-    readonly #background = new Map<ConversationId, number>();
+    /** The commands each session runs in the background now (`background.ts`): the list and status line show them. */
+    readonly #background = new Map<ConversationId, string[]>();
     /** When each busy conversation's run started: its first entry's time, so a restart keeps it. The Team bar shows it. */
     readonly #runAt = new Map<ConversationId, number>();
     /** The first entry of each busy conversation's run whose time `#runAt` holds, or is being read. */
@@ -796,6 +800,8 @@ export class PocketApp {
         this.managedStorage = new ManagedStorage(options.dataDir);
         this.canonicalDataDir = this.managedStorage.canonicalDataDir;
         this.agentProcesses = new AgentProcesses(this.canonicalDataDir, (line) => this.#log(line));
+        this.agentProcesses.onCommand = (agent, pid, on) =>
+            this.workerPrograms.heard(agent, pid, on);
         this.commandEnvs.add((run) => this.workerSpace.env(run));
         this.#lockFile = join(options.dataDir, "harness.lock");
         this.#log = options.log ?? ((line) => console.log(line));
@@ -3429,26 +3435,29 @@ export class PocketApp {
     }
 
     /**
-     * Count the commands a session runs in the background, starting ones too. While their extension is off no watch
-     * settles a task whose process died, so only a task with a live process counts. True when the count changed.
+     * Keep the commands a session runs in the background, starting ones too. While their extension is off no watch
+     * settles a task whose process died, so only a task with a live process counts. True when they changed.
      */
     #noteBackground(
         id: ConversationId,
         doc: { items: Record<string, BackgroundTask> } | null | undefined,
     ): boolean {
         const watched = this.background.running;
-        const running = Object.values(doc?.items ?? {}).filter(
-            (item) =>
-                (item.status === "running" || item.status === "starting") &&
-                (watched || this.background.alive(id, item)),
-        ).length;
+        const running = Object.values(doc?.items ?? {})
+            .filter(
+                (item) =>
+                    (item.status === "running" || item.status === "starting") &&
+                    (watched || this.background.alive(id, item)),
+            )
+            .map((item) => snippet(item.command, 120));
 
-        if (running === (this.#background.get(id) ?? 0)) {
+        if (isDeepStrictEqual(running, this.#background.get(id) ?? [])) {
             return false;
         }
 
-        if (running === 0) {
+        if (running.length === 0) {
             this.#background.delete(id);
+            void this.linkedSessions.jobsEnded(id);
         } else {
             this.#background.set(id, running);
         }
@@ -3565,7 +3574,7 @@ export class PocketApp {
     }
 
     backgroundCount(id: ConversationId): number {
-        return this.#background.get(id) ?? 0;
+        return this.#background.get(id)?.length ?? 0;
     }
 
     /** Whether a session (or any of its subagents) currently waits on a tool approval or an open waiting card. */
@@ -4151,7 +4160,7 @@ export class PocketApp {
 
     /** Whether `id` currently has any live background task tracked in memory. */
     hasRunningBackground(id: ConversationId): boolean {
-        return (this.#background.get(id) ?? 0) > 0;
+        return this.#background.has(id);
     }
 
     /** Set or clear a session's volatile `team step` status in memory without writing `SessionsDoc`. */
@@ -4225,7 +4234,7 @@ export class PocketApp {
                 const counts = countSubagents(subagents.get(id) ?? []);
                 const background = this.#background.get(Number(id) as unknown as ConversationId);
                 const backgroundQueued =
-                    background !== undefined && background > 0
+                    background !== undefined
                         ? this.background.queuedCount(Number(id) as unknown as ConversationId)
                         : 0;
                 const spent = spentBySession.get(Number(id) as unknown as ConversationId) ?? 0;
@@ -4278,7 +4287,9 @@ export class PocketApp {
                     ...(here.length === 0 ? {} : { people: here }),
                     ...(chat === undefined ? {} : { chatAt: chat.at, chatBy: chat.userId }),
                     ...(counts === undefined ? {} : { subagents: counts }),
-                    ...(background === undefined ? {} : { background }),
+                    ...(background === undefined
+                        ? {}
+                        : { background: background.length, backgroundNames: background }),
                     ...(backgroundQueued > 0 ? { backgroundQueued } : {}),
                     ...(spent >= 0.01 ? { spend: Math.round(spent * 100) / 100 } : {}),
                 };

@@ -313,6 +313,26 @@ test(
             }
         }
 
+        // A worker that gave its answer while a job runs is not finished: it still runs, with the name of the job.
+        await say(app, worker, "counted");
+        const last = await app.background.start(worker, {
+            command: "sleep 61",
+            quietMinutes: 0,
+            notify: false,
+            requestedBy: owner(app).id,
+        });
+
+        await see(
+            `const row = document.querySelector(".team-row.working"); return JSON.stringify(row?.querySelector(".agent-when")?.textContent === "still running" && row.querySelector(".agent-now")?.textContent.trim() === "sleep 61")`,
+            "the worker still running",
+            20_000,
+        );
+        await app.background.stop(worker, last.id);
+        await until(
+            () => !app.linkedSessions.hasPendingReport(worker) && !app.isBusy(lead),
+            "its report",
+        );
+
         // The lead's own stop: its line names the worker and says what it did.
         const to = (await app.linkedSessions.list(lead))[0]!.address;
 

@@ -564,7 +564,10 @@ export function callKey(source: ConversationId, key: string): string {
 export class LinkedSessions implements LinkedSessionsApi {
     readonly ownerApprovals: LinkedApprovals;
     readonly #app: PocketApp;
-    /** Run-end reports a lead could not take yet, by worker and report key: tried again (`watch`). */
+    /**
+     * Run-end reports that wait, by worker and report key: the lead could not take them yet, or a background job of the
+     * worker runs. Tried again (`watch`, `jobsEnded`).
+     */
     readonly #owed = new Map<string, { id: ConversationId; lead: ConversationId; end: RunEnd }>();
     #retrying = false;
     #again = false;
@@ -863,6 +866,9 @@ export class LinkedSessions implements LinkedSessionsApi {
             const id = run.conversationId as unknown as ConversationId;
             const lead = run.conversationId === run.session ? this.#reportsTo(id) : undefined;
 
+            // The end of a run closes what the worker left running, before its lead hears of the end.
+            const closed = app.workerPrograms.close(run.session as unknown as ConversationId);
+
             // The lead's own stop gets no report: its result said it all.
             if (lead === undefined || run.stop?.by === "lead") {
                 return;
@@ -874,10 +880,10 @@ export class LinkedSessions implements LinkedSessionsApi {
 
             return this.#ended(id, lead, run.outcome, run.failure, run.stop, settled)
                 .then(async (found) => {
+                    await closed;
+
                     if (found !== undefined) {
-                        await this.#report(id, lead, found.end, found).catch((error: unknown) =>
-                            this.#refused(id, lead, run.outcome, error, found.end),
-                        );
+                        await this.#reportOnceDone(id, lead, found.end, found);
                     }
                 })
                 .catch((error: unknown) => this.#refused(id, lead, run.outcome, error));
@@ -986,6 +992,7 @@ export class LinkedSessions implements LinkedSessionsApi {
         lead: ConversationId,
         failure: string | undefined,
         stop: RunStop | undefined,
+        from: number,
     ): Promise<RunEnd[]> {
         const app = this.#app;
         const user = this.#person(id);
@@ -1000,7 +1007,7 @@ export class LinkedSessions implements LinkedSessionsApi {
             const live = await tx.doc(LiveDoc, id);
             const suppressed = new Set((await tx.doc(RunFailureDoc, id)).suppressed ?? []);
             const activeFirst = live.run === undefined ? undefined : Number(live.run.first ?? 0);
-            const runs = await recentRuns(tx, id, app.now() - SWEEP_MS, MAX_SWEPT);
+            const runs = await recentRuns(tx, id, from, MAX_SWEPT);
             const ends = runs.flatMap((run, at) => {
                 // Skip the in-flight run (its own `run.ended` will report it), but still check earlier completed runs.
                 if (live.run !== undefined) {
@@ -1301,6 +1308,44 @@ export class LinkedSessions implements LinkedSessionsApi {
         }
     }
 
+    /**
+     * The report of `id`'s run to `lead`, once the worker is finished: a final answer waits while a background job of it
+     * runs. The answers that wait go out in their order.
+     */
+    async #reportOnceDone(
+        id: ConversationId,
+        lead: ConversationId,
+        end: RunEnd,
+        loaded?: { sent: boolean; answer: AssistantMessage | undefined },
+    ): Promise<void> {
+        if (
+            end.outcome === "done" &&
+            loaded?.sent !== true &&
+            (this.#app.workerPrograms.jobRuns(id) || this.hasPendingReport(id))
+        ) {
+            const token = callKey(id, `run-end:${end.outcome}:${String(end.anchor)}`);
+
+            this.#owed.set(`${String(id)}:${token}`, { id, lead, end });
+            await this.#retryOwed();
+
+            return;
+        }
+
+        await this.#report(id, lead, end, loaded).catch((error: unknown) =>
+            this.#refused(id, lead, end.outcome, error, end),
+        );
+    }
+
+    /** The last background job of `id` ended: a worker that is idle is finished now. */
+    async jobsEnded(id: ConversationId): Promise<void> {
+        const session = this.#app.rootOf(id);
+
+        if (this.#app.sessionMeta(session)?.linkedFrom !== undefined) {
+            await this.#app.workerPrograms.close(session);
+            await this.#retryOwed();
+        }
+    }
+
     hasPendingReport(id: ConversationId): boolean {
         for (const owed of this.#owed.values()) {
             if (owed.id === id) {
@@ -1391,6 +1436,12 @@ export class LinkedSessions implements LinkedSessionsApi {
                         continue;
                     }
 
+                    // Not finished: it works, or a background job of it runs.
+                    if (end.outcome === "done" && this.#app.workerPrograms.works(id)) {
+                        continue;
+                    }
+
+                    await this.#app.workerPrograms.close(id);
                     await this.#report(id, lead, end).catch((error: unknown) => {
                         if ((error as { status?: unknown } | null)?.status !== 409) {
                             this.#owed.delete(key);
@@ -1501,7 +1552,10 @@ export class LinkedSessions implements LinkedSessionsApi {
             const id = session.id as unknown as ConversationId;
             const lead = session.linkedFrom === undefined ? undefined : this.#reportsTo(id);
 
-            if (lead === undefined || session.archived === true || !(session.updatedAt >= since)) {
+            // An answer waits for as long as a background job runs.
+            const from = app.workerPrograms.jobRuns(id) ? 0 : since;
+
+            if (lead === undefined || session.archived === true || !(session.updatedAt >= from)) {
                 continue;
             }
 
@@ -1509,12 +1563,10 @@ export class LinkedSessions implements LinkedSessionsApi {
             const stop = failure === undefined ? app.runStop(id) : undefined;
 
             // Undelivered runs in the bounded sweep window, oldest first, even if a newer run already delivered.
-            const missing = await this.#swept(id, lead, failure, stop).catch(() => []);
+            const missing = await this.#swept(id, lead, failure, stop, from).catch(() => []);
 
             for (const end of missing) {
-                await this.#report(id, lead, end).catch((error: unknown) =>
-                    this.#refused(id, lead, end.outcome, error, end),
-                );
+                await this.#reportOnceDone(id, lead, end);
             }
         }
 
@@ -1955,7 +2007,14 @@ export class LinkedSessions implements LinkedSessionsApi {
             ...(stopped === undefined ? {} : { stopped }),
             ...(each.waiting === true ? { waiting: true as const } : {}),
             ...(queued === 0 ? {} : { queued }),
-            ...((each.jobs ?? 0) === 0 ? {} : { jobs: each.jobs }),
+            ...((each.jobs ?? 0) === 0
+                ? {}
+                : {
+                      jobs: each.jobs,
+                      jobNames: (await app.background.list(id))
+                          .filter(running)
+                          .map((job) => snippet(job.command, 120)),
+                  }),
             ...(typeof since === "number" ? { since } : {}),
             ...(live == null ||
             (observer.role !== "owner" &&

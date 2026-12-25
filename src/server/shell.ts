@@ -20,6 +20,7 @@ import {
     type Tx,
 } from "@earendil-works/pi-durable";
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
+import { PERSON_MARKER } from "./agent-frames.ts";
 import type { PocketApp } from "./app.ts";
 import type { User } from "./config.ts";
 import { ShellRequestsDoc } from "./docs.ts";
@@ -225,6 +226,7 @@ export class Shell {
             input.command,
             {
                 timeout: TIMEOUT_SECONDS,
+                env: { [PERSON_MARKER]: "1" },
                 onOutput: (text) => {
                     output += text;
 

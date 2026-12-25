@@ -512,6 +512,117 @@ export async function startedAt(pid: number): Promise<number | undefined> {
     return start === undefined ? undefined : start * 1000;
 }
 
+/** A process of this machine. */
+export type Program = {
+    pid: number;
+    parent: number;
+    /** Its process group; 0 on Windows. */
+    group: number;
+    /** Whether it leads a session of its own (macOS). */
+    leads: boolean;
+    /** When it started, in ms since 1970; 0 when that is not known. */
+    start: number;
+    command: string;
+    /** Its environment, "" where the system hides it: variables with a space (macOS) or a zero byte (Linux) between them. */
+    env: string;
+};
+
+/** Every process of this machine. */
+export async function programs(): Promise<Program[]> {
+    if (process.platform === "linux") {
+        // Not `ps`: BusyBox has another one.
+        const table = new LinuxTable();
+        const boot = Date.now() - uptime() * 1000;
+
+        const read = (pid: number, name: string) => {
+            try {
+                return readFileSync(`/proc/${pid}/${name}`, "utf8").replace(/\0$/, "");
+            } catch {
+                return "";
+            }
+        };
+
+        return table
+            .list(true)
+            .filter((each) => !gone(each))
+            .map(({ pid, ppid = 0, pgid, start }) => ({
+                pid,
+                parent: ppid,
+                group: pgid,
+                leads: false,
+                start: boot + (start / table.ticks) * 1000,
+                command: read(pid, "cmdline").replaceAll("\0", " "),
+                env: read(pid, "environ"),
+            }));
+    }
+
+    if (process.platform === "win32") {
+        const text = await run(
+            "powershell.exe",
+            [
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "Get-CimInstance Win32_Process | ForEach-Object { '{0} {1} {2} {3}' -f $_.ProcessId, $_.ParentProcessId, $(if ($_.CreationDate) { ([DateTimeOffset]$_.CreationDate).ToUnixTimeMilliseconds() } else { 0 }), $_.CommandLine }",
+            ],
+            30_000,
+        );
+
+        return text.split(/\r?\n/).flatMap((line) => {
+            const [, pid, parent, start, command] = /^(\d+) (\d+) (\d+) (.*)$/.exec(line) ?? [];
+
+            return command === undefined
+                ? []
+                : [
+                      {
+                          pid: Number(pid),
+                          parent: Number(parent),
+                          group: 0,
+                          leads: false,
+                          start: Number(start),
+                          command,
+                          env: "",
+                      },
+                  ];
+        });
+    }
+
+    // The environment comes after the command: only the command alone, from a second look, tells where it starts.
+    const [text, plain] = await Promise.all([
+        run("/bin/ps", ["-A", "-E", "-ww", "-o", "pid=,ppid=,pgid=,stat=,lstart=,command="]),
+        run("/bin/ps", ["-A", "-ww", "-o", "pid=,command="]),
+    ]);
+    const commands = new Map(
+        plain.split("\n").flatMap((line) => {
+            const [, pid, command] = /^\s*(\d+)\s+(.*)$/.exec(line) ?? [];
+
+            return command === undefined ? [] : [[Number(pid), command.trimEnd()]];
+        }),
+    );
+
+    return text.split("\n").flatMap((line) => {
+        const [, pid, parent, group, state, lstart, full] =
+            /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(\w{3}\s+\w{3}\s+\d+\s+[\d:]+\s+\d+)\s+(.*)$/.exec(
+                line,
+            ) ?? [];
+        const command = commands.get(Number(pid));
+
+        return full === undefined || command === undefined || state!.startsWith("Z")
+            ? []
+            : [
+                  {
+                      pid: Number(pid),
+                      parent: Number(parent),
+                      group: Number(group),
+                      leads: state!.includes("s"),
+                      start: (parseLstart(lstart!) ?? 0) * 1000,
+                      command,
+                      env: full.startsWith(command) ? full.slice(command.length) : "",
+                  },
+              ];
+    });
+}
+
 function byProcess(text: string): Map<string, string> {
     const lines = new Map<string, string>();
 

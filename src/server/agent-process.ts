@@ -10,7 +10,6 @@
  */
 import type { ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { readFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 import type { Context } from "@earendil-works/chord/context";
 import type { Extension, ToolRegistration } from "@earendil-works/pi-durable";
@@ -43,7 +42,7 @@ import {
 import type { WaitingExecOptions } from "./deadline.ts";
 import { describe } from "./errors.ts";
 import { startOwnProcess } from "./own-process.ts";
-import { LinuxTable, run as runProgram, startedAt } from "./processes.ts";
+import { programs, run as runProgram, startedAt } from "./processes.ts";
 
 /** Times and counts; tests make them small. */
 export const AGENT_LIMITS = {
@@ -308,6 +307,10 @@ class AgentProcess {
                     this.#commands.delete(said.pid);
                 }
 
+                if (said.person !== true) {
+                    this.#all.onCommand?.(this.name, said.pid, said.on);
+                }
+
                 return;
 
             case "output": {
@@ -446,7 +449,7 @@ class AgentProcess {
         const holds = this.#child.exitCode === null && this.#child.signalCode === null;
 
         if (holds) {
-            this.#commands.clear();
+            this.#forget();
         }
 
         // Only Windows has to wait for it.
@@ -460,6 +463,15 @@ class AgentProcess {
 
         this.#answerAll();
         this.#giveUp();
+    }
+
+    /** Its commands ended, as far as it can say. */
+    #forget(): void {
+        for (const pid of this.#commands.keys()) {
+            this.#all.onCommand?.(this.name, pid, false);
+        }
+
+        this.#commands.clear();
     }
 
     #answerAll(): void {
@@ -489,7 +501,7 @@ class AgentProcess {
             );
         }
 
-        this.#commands.clear();
+        this.#forget();
         this.#answerAll();
 
         for (const call of this.#calls.values()) {
@@ -511,6 +523,8 @@ type AgentId = number | string;
 export class AgentProcesses {
     readonly #dataDir: string;
     readonly log: (line: string) => void;
+    /** Hears of each command of an agent that starts or ends, but not of those that a person typed. */
+    onCommand: ((agent: string, pid: number, on: boolean) => void) | undefined;
     /** The process of each agent that has one that takes calls. */
     readonly #open = new Map<AgentId, AgentProcess>();
     /** All that are not gone yet. */
@@ -661,7 +675,7 @@ export class AgentProcesses {
     async sweep(): Promise<void> {
         try {
             const at = Date.now();
-            const rows = await commandLines();
+            const rows = await programs();
             const mine = new Set(this.pids);
             const left = rows.filter(
                 ({ pid, command }) =>
@@ -696,44 +710,6 @@ export class AgentProcesses {
             );
         }
     }
-}
-
-/** Every process with its command line. */
-async function commandLines(): Promise<{ pid: number; parent: number; command: string }[]> {
-    if (process.platform === "linux") {
-        // Not `ps`: BusyBox has another one.
-        return new LinuxTable().list(true).flatMap(({ pid, ppid }) => {
-            try {
-                const command = readFileSync(`/proc/${pid}/cmdline`, "utf8")
-                    .replace(/\0$/, "")
-                    .replaceAll("\0", " ");
-
-                return [{ pid, parent: ppid ?? 0, command }];
-            } catch {
-                return [];
-            }
-        });
-    }
-
-    const text =
-        process.platform === "win32"
-            ? await runProgram(
-                  "powershell.exe",
-                  [
-                      "-NoProfile",
-                      "-NonInteractive",
-                      "-Command",
-                      "Get-CimInstance Win32_Process | ForEach-Object { '{0} {1} {2}' -f $_.ProcessId, $_.ParentProcessId, $_.CommandLine }",
-                  ],
-                  30_000,
-              )
-            : await runProgram("ps", ["-A", "-ww", "-o", "pid=,ppid=,command="]);
-
-    return text.split(/\r?\n/).flatMap((line) => {
-        const [, pid, parent, command] = /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(line) ?? [];
-
-        return command === undefined ? [] : [{ pid: Number(pid), parent: Number(parent), command }];
-    });
 }
 
 /** End one process that was there at `seenAt`, and wait until it is gone, for a moment: whether it is. */

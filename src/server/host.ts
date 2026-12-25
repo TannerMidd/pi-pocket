@@ -71,6 +71,8 @@ export interface LinkedSession {
     queued?: number;
     /** How many background jobs run there now. */
     jobs?: number;
+    /** Their commands, cut short. An idle session is not finished while one runs. Since 0.37.0. */
+    jobNames?: string[];
     /** While it works: when its run started. */
     since?: number;
     /** While it works: what it waits on now, in words ("its bash call", "its model"). */
