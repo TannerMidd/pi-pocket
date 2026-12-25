@@ -160,6 +160,8 @@ const SEGMENT_BYTES = 4 * 1024 * 1024;
 const TICK_MS = 250;
 /** The time over which steady output is measured against `sizes.sustained`. */
 const SUSTAINED_MS = 10_000;
+/** How long a forced stop waits for the processes to be gone. */
+const KILL_MS = 3000;
 /** A segment's name after its task's prefix: six letters, `aaaaaa` the first (enough for 300 million segments). */
 const SEGMENT_NAME = /^[a-z]{6}$/;
 
@@ -513,7 +515,7 @@ export class BackgroundTasks {
 
                 // A start under way has a process too, maybe: its marker finds it.
                 if (item?.status === "running" || item?.status === "starting") {
-                    await this.#kill(conversationId, item);
+                    await this.#killAll(conversationId, item, context.abortSignal);
                 }
 
                 const observation =
@@ -942,6 +944,7 @@ export class BackgroundTasks {
     #ref(conversationId: ConversationId, item: BackgroundTask): TaskRef {
         // POSIX needs no path. Windows checks its pid files on use, including after asynchronous process scans.
         const files = () => join(this.#dir(conversationId), item.id);
+        const exitedAt = () => this.#exitCodes(conversationId, item.id)?.at;
 
         return {
             pid: item.pid,
@@ -950,6 +953,9 @@ export class BackgroundTasks {
             marker: this.#marker(conversationId, item.id),
             get files() {
                 return files();
+            },
+            get exitedAt() {
+                return exitedAt();
             },
             startedAt: item.startedAt,
         };
@@ -1006,27 +1012,52 @@ export class BackgroundTasks {
         return this.#procs.signal(this.#ref(conversationId, item), name, authorize);
     }
 
-    /** Ask every process of a task to stop, and force what is left after the grace period. */
+    /** Whether every process of a task ended, waiting up to `ms` for it. */
+    async #allEnded(
+        conversationId: ConversationId,
+        item: BackgroundTask,
+        ms: number,
+    ): Promise<boolean> {
+        const until = Date.now() + ms;
+
+        while (
+            (await this.#alive(conversationId, item, true)) ||
+            (await this.#left(conversationId, item)).length > 0
+        ) {
+            if (Date.now() >= until) {
+                return false;
+            }
+
+            await wait(100);
+        }
+
+        return true;
+    }
+
+    /** Ask every process of a task to stop, and force what is left after the grace period. Gives whether all ended. */
     async #kill(
         conversationId: ConversationId,
         item: BackgroundTask,
         authorize?: () => void,
-    ): Promise<void> {
+    ): Promise<boolean> {
         authorize?.();
         await this.#signal(conversationId, item, "SIGTERM", authorize);
-
-        const until = Date.now() + this.timing.grace;
-
-        while (
-            Date.now() < until &&
-            ((await this.#alive(conversationId, item, true)) ||
-                (await this.#left(conversationId, item)).length > 0)
-        ) {
-            await wait(100);
-        }
-
+        await this.#allEnded(conversationId, item, this.timing.grace);
         authorize?.();
         await this.#signal(conversationId, item, "SIGKILL", authorize);
+
+        return this.#allEnded(conversationId, item, KILL_MS);
+    }
+
+    /** `#kill` until all ended: a task never shows as stopped while a process of it runs. */
+    async #killAll(
+        conversationId: ConversationId,
+        item: BackgroundTask,
+        signal: AbortSignal | undefined,
+    ): Promise<void> {
+        do {
+            signal?.throwIfAborted();
+        } while (!(await this.#kill(conversationId, item, () => signal?.throwIfAborted())));
     }
 
     /** Wait while any process of the task runs, then record how it ended. */
@@ -1098,13 +1129,13 @@ export class BackgroundTasks {
             stop();
 
             if (timeoutPending) {
-                await this.#kill(conversationId, watched, stop);
+                await this.#killAll(conversationId, watched, aborted);
                 break;
             }
 
             if (this.#app.steeringUser(conversationId, watched.requestedBy) === undefined) {
                 runaway = "its requester can no longer steer here";
-                await this.#kill(conversationId, watched);
+                await this.#killAll(conversationId, watched, aborted);
                 break;
             }
 
@@ -1139,6 +1170,7 @@ export class BackgroundTasks {
                     await wait(50);
                 }
 
+                await this.#killAll(conversationId, watched, aborted);
                 break;
             }
 
@@ -2492,6 +2524,7 @@ export class BackgroundTasks {
             }
 
             await this.#signal(conversationId, item, "SIGKILL").catch(() => undefined);
+            await this.#allEnded(conversationId, item, KILL_MS).catch(() => undefined);
         }
 
         const observation = neverSpawned
@@ -2526,7 +2559,7 @@ export class BackgroundTasks {
             }
 
             if (stored?.status === "starting") {
-                stored.status = cancelled ? "stopped" : "lost";
+                stored.status = cancelled && observation.processAlive !== true ? "stopped" : "lost";
                 stored.endedAt = this.#app.now();
                 stored.notify = false;
 
@@ -2923,7 +2956,7 @@ export class BackgroundTasks {
         await this.#app.harness.abortTask(item.taskId, stopContext).catch(() => undefined);
         authorize?.();
 
-        const until = Date.now() + this.timing.grace + 3000;
+        const until = Date.now() + this.timing.grace + KILL_MS;
         let now = await this.#stored(conversationId, id);
 
         while ((now?.status === "running" || now?.status === "starting") && Date.now() < until) {
@@ -2931,8 +2964,11 @@ export class BackgroundTasks {
             now = await this.#stored(conversationId, id);
         }
 
-        if (now?.status === "running" || now?.status === "starting") {
-            await this.#kill(conversationId, now, authorize);
+        // One that does not end stays a running one, and its watch goes on to stop it.
+        if (
+            (now?.status === "running" || now?.status === "starting") &&
+            (await this.#kill(conversationId, now, authorize))
+        ) {
             const observation = await this.#processEvidence(conversationId, now);
 
             await this.#app.harness.commit(async (tx) => {

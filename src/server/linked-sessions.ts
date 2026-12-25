@@ -3580,8 +3580,11 @@ export class LinkedSessions implements LinkedSessionsApi {
 
         if (request.keepJobs !== true) {
             for (const job of (await app.background.list(id)).filter(running)) {
-                await app.background.stop(id, job.id, "pi");
-                jobs.push({ id: job.id, command: snippet(job.command, 120) });
+                const stopped = await app.background.stop(id, job.id, "pi");
+
+                if (stopped === undefined || !running(stopped)) {
+                    jobs.push({ id: job.id, command: snippet(job.command, 120) });
+                }
             }
         }
 

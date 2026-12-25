@@ -22,6 +22,8 @@ export type TaskRef = {
     marker: string;
     files: string;
     startedAt: number;
+    /** When its first process wrote the exit code, its last work. */
+    exitedAt?: number | undefined;
 };
 
 export type Signal = "SIGTERM" | "SIGKILL";
@@ -42,7 +44,7 @@ export interface TaskProcesses {
     members(task: TaskRef, fresh?: boolean): Promise<number[] | undefined>;
     /** At once, from what is known now: for a count while the watches are off. */
     aliveSync(task: TaskRef): boolean;
-    /** The processes with the task's marker that run outside its group. */
+    /** The processes of the task that run outside its group: with its marker, or seen as its own at a stop. */
     left(task: TaskRef): Promise<number[]>;
     stillLeft(task: TaskRef, pids: readonly number[]): Promise<number[]>;
     signal(task: TaskRef, name: Signal, authorize?: () => void): Promise<void>;
@@ -126,6 +128,10 @@ interface ProcTable {
     zombiesOnly?(task: TaskRef): boolean;
     /** `guess`: the answer while the environment is not read yet (macOS). */
     marked(pid: number, marker: string, guess?: boolean): boolean;
+    /** Whether the system shows no environment of it: macOS, for its own programs (`bash`, `sleep`, `tail`). */
+    hides?(pid: number): boolean;
+    /** The processes of a session, from the newest table (macOS). */
+    inSession?(id: number): Proc[];
     /** Optional fast path when a `Proc` record (with `ppid` and `start`) is already known from `list()`. */
     markedProc?(proc: Proc, marker: string): boolean;
     /** False when the reads since `begin` missed nothing. */
@@ -655,6 +661,9 @@ export class DarwinTable implements ProcTable {
     #epoch = 0;
     #wantScan = false;
     #wantEnv = new Set<number>();
+    /** The session of each process, by `pid:start`: `ps` does not show it. */
+    #sessions = new Map<string, number>();
+    #wantSessions = false;
     /** Why the newest scan failed. */
     #failed: string | undefined;
     readonly #run: typeof run;
@@ -670,6 +679,7 @@ export class DarwinTable implements ProcTable {
     begin(): void {
         this.#epoch = performance.now();
         this.#wantScan = false;
+        this.#wantSessions = false;
         this.#wantEnv.clear();
     }
 
@@ -738,11 +748,47 @@ export class DarwinTable implements ProcTable {
         return false;
     }
 
+    hides(pid: number): boolean {
+        const info = this.#scan?.byPid.get(pid);
+
+        return info !== undefined && this.#env.get(`${pid}:${info.start}`) === "";
+    }
+
+    inSession(id: number): Proc[] {
+        return this.list(true).filter((each) => {
+            const session = this.#sessions.get(`${each.pid}:${each.start}`);
+
+            this.#wantSessions ||= session === undefined;
+
+            return session === id;
+        });
+    }
+
+    /** With the system's own Perl, as Node cannot ask for it (310: `getsid`). Without Perl, no session is known. */
+    async #readSessions(): Promise<void> {
+        const all = this.#scan?.all ?? [];
+        const text = await this.#run("/usr/bin/perl", [
+            "-e",
+            'print syscall(310, $_ + 0), "\\n" for @ARGV',
+            ...all.map((each) => String(each.pid)),
+        ]).catch(() => "");
+        const ids = text.split("\n");
+
+        all.forEach((each, at) =>
+            this.#sessions.set(`${each.pid}:${each.start}`, Number(ids[at] || -1)),
+        );
+    }
+
     async fill(): Promise<boolean> {
         let filled = false;
 
         if (this.#wantScan) {
             await this.#rescan();
+            filled = true;
+        }
+
+        if (this.#wantSessions) {
+            await this.#readSessions();
             filled = true;
         }
 
@@ -752,6 +798,7 @@ export class DarwinTable implements ProcTable {
         }
 
         this.#wantScan = false;
+        this.#wantSessions = false;
         this.#wantEnv.clear();
 
         return filled;
@@ -762,7 +809,7 @@ export class DarwinTable implements ProcTable {
         let text: string;
 
         try {
-            text = await this.#run("/bin/ps", ["-A", "-o", "pid=,pgid=,stat=,lstart="]);
+            text = await this.#run("/bin/ps", ["-A", "-o", "pid=,pgid=,ppid=,stat=,lstart="]);
             this.#failed = undefined;
         } catch (error) {
             this.#failed = `Background tasks could not read the process table with ps: ${(error as Error).message}`;
@@ -774,14 +821,15 @@ export class DarwinTable implements ProcTable {
         const table = new Map<number, Proc>();
 
         for (const line of text.split("\n")) {
-            const parts = /^\s*(\d+)\s+(\d+)\s+(\S+)\s+(.+)$/.exec(line);
-            const start = parts === null ? undefined : parseLstart(parts[4]!);
+            const parts = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(.+)$/.exec(line);
+            const start = parts === null ? undefined : parseLstart(parts[5]!);
 
             if (parts !== null && start !== undefined) {
                 const info = {
                     pid: Number(parts[1]),
                     pgid: Number(parts[2]),
-                    state: parts[3]![0] ?? "",
+                    ppid: Number(parts[3]),
+                    state: parts[4]![0] ?? "",
                     start,
                 };
 
@@ -794,11 +842,13 @@ export class DarwinTable implements ProcTable {
 
         this.#scan = { at, all, byPid: table };
 
-        for (const key of this.#env.keys()) {
-            const [pid, start] = key.split(":").map(Number);
+        for (const known of [this.#env, this.#sessions]) {
+            for (const key of known.keys()) {
+                const [pid, start] = key.split(":").map(Number);
 
-            if (table.get(pid!)?.start !== start) {
-                this.#env.delete(key);
+                if (table.get(pid!)?.start !== start) {
+                    known.delete(key);
+                }
             }
         }
     }
@@ -844,7 +894,26 @@ export class DarwinTable implements ProcTable {
     forget(): void {
         this.#scan = undefined;
         this.#env.clear();
+        this.#sessions.clear();
     }
+}
+
+/** How long after its row a task's first process may start, where its start was not recorded. */
+const LAUNCH_SECONDS = 10;
+
+/**
+ * macOS: a program that hides its environment shows no marker. Its number and its start tell instead: no number comes
+ * back within a second, nor within `LAUNCH_SECONDS`.
+ */
+function hiddenLeader(table: ProcTable, item: TaskRef, leader: Proc): boolean {
+    const after = leader.start - Math.floor(item.startedAt / 1000);
+
+    return (
+        table.hides?.(leader.pid) === true &&
+        (item.startTicks === undefined
+            ? after >= 0 && after <= LAUNCH_SECONDS
+            : leader.start === item.startTicks)
+    );
 }
 
 function ownsLeader(
@@ -858,12 +927,36 @@ function ownsLeader(
         !gone(leader) &&
         leader.pid === item.pid &&
         leader.pgid === item.pid &&
-        leader.start === item.startTicks &&
-        (!table.coarse || table.marked(leader.pid, item.marker, guess))
+        ((leader.start === item.startTicks &&
+            (!table.coarse || table.marked(leader.pid, item.marker, guess))) ||
+            hiddenLeader(table, item, leader))
     );
 }
 
 const zombieCandidate = Symbol("zombie group");
+
+/**
+ * macOS: the processes of the session that a task's first process opened, in whatever group. No new session gets its
+ * number while one of them runs, so with that process gone, one from its time proves the rest.
+ */
+function sessionOf(table: ProcTable, item: TaskRef): Proc[] {
+    if (item.pid <= 0 || (item.boot !== undefined && item.boot !== table.boot)) {
+        return [];
+    }
+
+    const all = table.inSession?.(item.pid) ?? [];
+    const leader = table.stat(item.pid, true);
+    const ours =
+        leader === undefined
+            ? all.some(
+                  (each) =>
+                      each.start >= Math.floor(item.startedAt / 1000) &&
+                      each.start * 1000 <= (item.exitedAt ?? 0),
+              )
+            : ownsLeader(table, item, leader);
+
+    return ours ? all : [];
+}
 
 /** Once the leader is gone, a member counts only while one carries the marker: a group id can be reused. */
 function groupMembers(
@@ -926,7 +1019,7 @@ function groupMembers(
 
     if (
         leader === undefined || gone(leader)
-            ? live.some(marked)
+            ? live.some(marked) || sessionOf(table, item).length > 0
             : ownsLeader(table, item, leader, guess) || marked(leader)
     ) {
         return live.map((each) => each.pid);
@@ -1045,7 +1138,8 @@ export class PosixProcesses implements TaskProcesses {
             ? await this.#look(() => {
                   const info = this.#table.stat(pid, true);
 
-                  return info?.pgid === pid && this.#table.marked(pid, task.marker)
+                  return info?.pgid === pid &&
+                      (this.#table.marked(pid, task.marker) || this.#table.hides?.(pid))
                       ? info.start
                       : undefined;
               }).catch(() => undefined)
@@ -1056,8 +1150,30 @@ export class PosixProcesses implements TaskProcesses {
             : { pid, start };
     }
 
+    /** By a task's marker: what a stop saw as its own, with the start of each. Those stay known without their parent. */
+    readonly #seen = new Map<string, Map<number, number>>();
+
+    /** Those of a task's own from its last stop that still run. */
+    #stillSeen(task: TaskRef): Proc[] {
+        const seen = this.#seen.get(task.marker);
+
+        return seen === undefined
+            ? []
+            : this.#table
+                  .list(true)
+                  .filter((each) => !gone(each) && seen.get(each.pid) === each.start);
+    }
+
     async members(task: TaskRef, fresh = false): Promise<number[] | undefined> {
-        const observed = await this.#look(() => groupMembers(this.#table, task, fresh));
+        const observed = await this.#look(() => {
+            const group = groupMembers(this.#table, task, fresh);
+            const seen =
+                group === undefined
+                    ? this.#stillSeen(task).filter((each) => each.pgid === task.pid)
+                    : [];
+
+            return seen.length > 0 ? seen.map((each) => each.pid) : group;
+        });
 
         if (observed !== zombieCandidate) {
             return observed;
@@ -1086,9 +1202,13 @@ export class PosixProcesses implements TaskProcesses {
     }
 
     async left(task: TaskRef): Promise<number[]> {
-        return (await this.#look(() => markedProcesses(this.#table, task.marker)))
-            .filter((each) => each.pgid !== task.pid)
-            .map((each) => each.pid);
+        const found = await this.#look(() => [
+            ...markedProcesses(this.#table, task.marker),
+            ...sessionOf(this.#table, task),
+            ...this.#stillSeen(task),
+        ]);
+
+        return [...new Set(found.filter((each) => each.pgid !== task.pid).map((each) => each.pid))];
     }
 
     stillLeft(task: TaskRef, pids: readonly number[]): Promise<number[]> {
@@ -1096,29 +1216,67 @@ export class PosixProcesses implements TaskProcesses {
             // macOS reads an environment by the process's start: a table first, then those.
             this.#table.list(false);
 
-            return pids.filter((pid) => this.#table.marked(pid, task.marker));
+            const session = new Set(sessionOf(this.#table, task).map((each) => each.pid));
+
+            return pids.filter((pid) => session.has(pid) || this.#table.marked(pid, task.marker));
         });
     }
 
+    /** All of a task: its session, what has its marker, what it was at the last stop, and their children. */
+    #own(task: TaskRef): Proc[] {
+        const all = this.#table.list(true).filter((each) => !gone(each));
+        const own = new Map(
+            [
+                ...sessionOf(this.#table, task),
+                ...markedProcesses(this.#table, task.marker),
+                ...this.#stillSeen(task),
+            ].map((each) => [each.pid, each]),
+        );
+
+        for (let before = -1; before !== own.size;) {
+            before = own.size;
+
+            for (const each of all) {
+                if (own.has(each.ppid ?? 0) && each.pid !== process.pid) {
+                    own.set(each.pid, each);
+                }
+            }
+        }
+
+        return [...own.values()];
+    }
+
     async signal(task: TaskRef, name: Signal, authorize?: () => void): Promise<void> {
-        // A marked child can prove liveness without proving the identity of the entire group.
-        if (
-            task.pid > 0 &&
-            (task.boot === undefined || task.boot === this.boot) &&
-            (await this.#look(
-                () => ownsLeader(this.#table, task, this.#table.stat(task.pid, true)),
-                true,
-            ))
-        ) {
+        const { group, own } = await this.#look(() => {
+            // A marked child can prove liveness without proving the identity of the entire group.
+            const group =
+                task.pid > 0 &&
+                (task.boot === undefined || task.boot === this.boot) &&
+                ownsLeader(this.#table, task, this.#table.stat(task.pid, true));
+
+            return { group, own: this.#own(task) };
+        }, true);
+
+        // Before their parents end: what they started is known by them.
+        this.#seen.set(task.marker, new Map(own.map((each) => [each.pid, each.start])));
+
+        if (group) {
             authorize?.();
             kill(-task.pid, name);
         }
 
-        const marked = await this.#look(() => markedProcesses(this.#table, task.marker), true);
+        const marked = await this.#look(
+            () => [...markedProcesses(this.#table, task.marker), ...this.#stillSeen(task)],
+            true,
+        );
 
-        for (const each of marked) {
+        for (const each of new Map(marked.map((one) => [one.pid, one])).values()) {
             authorize?.();
             kill(each.pid === each.pgid && each.pid !== task.pid ? -each.pid : each.pid, name);
+        }
+
+        if (marked.length === 0) {
+            this.#seen.delete(task.marker);
         }
 
         this.#table.forget();

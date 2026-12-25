@@ -416,6 +416,65 @@ processTest("a stop ends the task and a child it started, also one its shell lef
     assert.equal(await app.background.aliveNow(id, item), false);
 });
 
+test(
+    "a job that shows as stopped has ended bash, sleep, and tail too, and nothing else",
+    { skip: process.platform === "win32" || (psDenied && "the Nix sandbox denies /bin/ps") },
+    async (t) => {
+        // macOS shows no environment of these, so no marker tells whose they are.
+        const other = spawn("sleep", ["600"], { detached: true, stdio: "ignore" });
+
+        decoys.push(other);
+
+        // `set -m` gives a program a group of its own.
+        const started =
+            "sleep 600 & echo $! > pids; tail -f /dev/null & echo $! >> pids; bash -c 'trap \"\" TERM; sleep 600; sleep 600' & echo $! >> pids; set -m; sleep 600 & echo $! >> pids; echo done >> pids";
+
+        for (const end of ["wait", "exit 0"]) {
+            const id = await newSession(app);
+            const item = await app.background.start(id, {
+                requestedBy: owner(app).id,
+                command: `${started}; ${end}`,
+                notify: false,
+            });
+            const file = join(item.cwd, "pids");
+
+            await until(
+                () => existsSync(file) && readFileSync(file, "utf8").includes("done"),
+                "the programs to start",
+                30_000,
+            );
+            await wait(1500);
+            assert.equal((await one(id)).status, "running", end);
+
+            const pids = readFileSync(file, "utf8").split("\n").slice(0, 4).map(Number);
+
+            assert.ok(pids.every(running), end);
+
+            if (end === "wait") {
+                // One that no signal ends: the job goes on to show as running, until it did end.
+                const kill = process.kill.bind(process);
+                const deaf = t.mock.method(process, "kill", (pid: number, signal?: number) =>
+                    signal === 0 ? kill(pid, 0) : true,
+                );
+
+                assert.equal((await app.background.stop(id, item.id))?.status, "running");
+                deaf.mock.restore();
+                await until(
+                    async () => (await one(id)).status === "stopped",
+                    "the stop to go on",
+                    15_000,
+                );
+                assert.deepEqual(pids.filter(running), []);
+            }
+
+            assert.equal((await app.background.stop(id, item.id))?.status, "stopped");
+            assert.deepEqual(pids.filter(running), [], end);
+            assert.ok(running(other.pid!), "a program of nobody's job runs on");
+            rmSync(file);
+        }
+    },
+);
+
 processTest("a task whose shell exits runs while its child runs", async () => {
     const id = await newSession(app);
     const item = await app.background.start(id, {
