@@ -160,6 +160,47 @@ test("Plan mode holds back a tool that Claude Code asks for", async () => {
     assert.match((await modelTexts(app, id)).at(-1)!, /echo: .*Plan mode is on/);
 });
 
+test("Lancet Guard blocks a command, or waits for a person's yes or no, in the same process", async (t) => {
+    // Its rules that need no model: Pi Pocket's secrets are blocked, and a command on its live database asks.
+    await app.setExtensionEnabled(owner(app), "guard.ts", true);
+    t.after(() => app.setExtensionEnabled(owner(app), "guard.ts", false));
+    const id = await claudeSession();
+    const file = (name: string) => join(work, `guard-${name}.txt`);
+    const run = (command: string) => say(app, id, `call bash ${JSON.stringify({ command })}`);
+    const last = async () => (await modelTexts(app, id)).at(-1)!;
+
+    await run(`echo ran > ${file("block")}; cat ${join(app.dataDir, "config.json")}`);
+    assert.equal(existsSync(file("block")), false);
+    assert.match(await last(), /echo: .*Lancet Guard blocked this bash call/);
+
+    for (const [name, allow] of [
+        ["yes", true],
+        ["no", false],
+    ] as const) {
+        const asked = requests().length;
+        const sent = run(`echo pocket.sqlite > ${file(name)}`);
+
+        await until(() => app.approvals.forConversation(id).length === 1, `the question (${name})`);
+        const seen = requests().length;
+
+        await pause(200);
+        assert.equal(existsSync(file(name)), false, "it does not run before the answer");
+        assert.equal(requests().length, seen, "the model waits too");
+        assert(seen > asked && app.isBusy(id));
+        const [card] = app.approvals.forConversation(id);
+
+        assert.equal(await app.answerApproval(card!.id, allow, owner(app)), true);
+        await sent;
+        assert.equal(existsSync(file(name)), allow);
+        assert.equal(/denied this bash call/.test(await last()), !allow);
+        await say(app, id, `after ${name}`);
+        assert.match(await last(), new RegExp(`echo: .*after ${name}`));
+    }
+
+    assert.equal(starts().length, 1, "one process did all of it");
+    assert.equal(running(), 1);
+});
+
 test("Stop ends the process, during an answer and during a tool", async () => {
     for (const text of ["hang", 'call bash {"command":"sleep 60"}']) {
         writeFileSync(log, "");
@@ -293,12 +334,16 @@ const model = () => app.models.getModels(CLAUDE_CODE)[0] as Model<Api>;
 
 const user = (content: string): Message => ({ role: "user", content, timestamp: 1 });
 
+/** Whether the run that `alone` asks for goes on. */
+let works = false;
+
 /** Claude Code without the app around it. */
 const alone = (name: string) =>
     new ClaudeCode({
         dir: join(root, name),
         placeOf: async (id) => ({ conversation: Number(id), cwd: work }),
         resting: () => 4,
+        working: () => works,
     });
 
 const ask = (claude: ClaudeCode, messages: Message[]) =>
@@ -321,6 +366,25 @@ test("a process ends an hour after its last answer, and its files with it", asyn
     t.mock.timers.reset();
     await until(() => !alive(pid), "the idle process to end");
     assert.equal(files(), 0);
+});
+
+test("a process that waits for a running tool stays for longer than an hour", async (t) => {
+    const claude = alone("long-tool");
+
+    t.after(() => claude.close());
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    works = true;
+    assert.equal((await ask(claude, [user("call bash {}")])).stopReason, "toolUse");
+    const open = () => readdirSync(join(root, "long-tool")).length;
+
+    t.mock.timers.tick(61 * 60_000);
+    t.mock.timers.tick(61 * 60_000);
+    assert.equal(open(), 1);
+
+    // The run ended without asking the model again.
+    works = false;
+    t.mock.timers.tick(61 * 60_000);
+    assert.equal(open(), 0);
 });
 
 test("a Claude Code that changed gives a clear error, not a wrong answer", async (t) => {
@@ -373,7 +437,7 @@ test("no process stays when the server ends or is killed", async () => {
             "--input-type=module",
             "-e",
             `const { ClaudeCode } = await import(${JSON.stringify(new URL("../src/server/claude-code/provider.ts", import.meta.url).href)});
-             const claude = new ClaudeCode({ dir: ${JSON.stringify(join(root, "killed"))}, placeOf: async () => ({ conversation: 1, cwd: undefined }), resting: () => 4 });
+             const claude = new ClaudeCode({ dir: ${JSON.stringify(join(root, "killed"))}, placeOf: async () => ({ conversation: 1, cwd: undefined }), resting: () => 4, working: () => false });
              await claude.provider.streamSimple(${JSON.stringify(model())}, { messages: [{ role: "user", content: "hello", timestamp: 1 }] }, { sessionId: "1" }).result();
              setInterval(() => {}, 1000);`,
         ],

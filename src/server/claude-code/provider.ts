@@ -59,6 +59,8 @@ type Options = {
     placeOf: (sessionId: string) => Promise<Place | undefined>;
     /** How many processes may rest at once. */
     resting: () => number;
+    /** Whether a run of the conversation goes on: its tool can take longer than a process may rest. */
+    working: (conversation: number) => boolean;
 };
 
 type Open = { process: ClaudeProcess; idle?: NodeJS.Timeout };
@@ -619,7 +621,7 @@ export class ClaudeCode {
             return;
         }
 
-        open.idle = setTimeout(() => this.#end(key), IDLE_MS).unref();
+        this.#idle(key, open);
         // To the end: the first one rests longest.
         this.#open.delete(key);
         this.#open.set(key, open);
@@ -631,6 +633,16 @@ export class ClaudeCode {
         for (const [each] of resting.slice(0, -this.#options.resting())) {
             this.#end(each);
         }
+    }
+
+    #idle(key: number, open: Open): void {
+        open.idle = setTimeout(() => {
+            if (open.process.waitsForTools && this.#options.working(key)) {
+                this.#idle(key, open);
+            } else {
+                this.#end(key);
+            }
+        }, IDLE_MS).unref();
     }
 
     #stream(

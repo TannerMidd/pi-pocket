@@ -818,6 +818,7 @@ export class PocketApp {
                     cwd: this.workspaceScheme(cwd) === undefined ? cwd : undefined,
                 };
             },
+            working: (conversation) => this.isBusy(conversation as unknown as ConversationId),
             // The setting of `extensions/claude-code.ts`.
             resting: () => Number(this.config.extensionSettings(CLAUDE_CODE).resting ?? RESTING),
         });
