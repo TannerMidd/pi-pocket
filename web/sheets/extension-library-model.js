@@ -46,6 +46,7 @@ const GROUPS = {
         gallery: ["grid", "Find extensions and themes."],
         updates: ["download", "Check for new versions of Pi Pocket."],
         "anthropic-subscription": ["key", "Use Claude subscription billing."],
+        "claude-code": ["key", "Use your Claude plan through your own Claude Code."],
     },
 };
 

@@ -169,6 +169,7 @@ import { CacheKeeper } from "./cache-keeper.ts";
 import { measureModelStreams } from "./timing.ts";
 import { createModelRuntime } from "./pi-only-providers.ts";
 import { Providers } from "./providers.ts";
+import { CLAUDE_CODE, ClaudeCode, RESTING } from "./claude-code/provider.ts";
 import { CustomProviders } from "./custom-providers.ts";
 import { type EmbedderMessage, PushStore } from "./push.ts";
 import { writeDropInConfig } from "./dropin-config.ts";
@@ -650,6 +651,8 @@ export class PocketApp {
     #websAll = false;
     readonly #clients = new Set<Client>();
     readonly #rooms = new Map<ConversationId, Promise<Room>>();
+    /** The person's own Claude Code, whose plan's models Pi can use (`claude-code/provider.ts`). */
+    readonly claudeCode: ClaudeCode;
     /** The process of each agent at work (`agent-process.ts`). */
     readonly agentProcesses: AgentProcesses;
     readonly #workspaceProviders = new Map<
@@ -799,6 +802,40 @@ export class PocketApp {
         this.managedStorage = new ManagedStorage(options.dataDir);
         this.canonicalDataDir = this.managedStorage.canonicalDataDir;
         this.agentProcesses = new AgentProcesses(this.canonicalDataDir, (line) => this.#log(line));
+        this.claudeCode = new ClaudeCode({
+            dir: join(this.canonicalDataDir, "claude-code"),
+            placeOf: async (sessionId) => {
+                const conversation = await this.#conversationOfSession(sessionId);
+
+                if (conversation === undefined) {
+                    return undefined;
+                }
+
+                const cwd = this.cwdOf(conversation as ConversationId);
+
+                return {
+                    conversation,
+                    cwd: this.workspaceScheme(cwd) === undefined ? cwd : undefined,
+                };
+            },
+            working: (conversation) => this.isBusy(conversation as unknown as ConversationId),
+            // The setting of `extensions/claude-code.ts`.
+            resting: () => Number(this.config.extensionSettings(CLAUDE_CODE).resting ?? RESTING),
+        });
+        this.events.on("run.ended", ({ conversationId, session, outcome }) => {
+            // A subagent that answered seldom gets more to do.
+            if (outcome === "aborted" || conversationId !== session) {
+                this.claudeCode.end((id) => id === conversationId);
+            }
+        });
+        this.events.on("session.archived", ({ conversationId, archived }) => {
+            if (archived) {
+                this.endClaudeCode(conversationId);
+            }
+        });
+        this.events.on("session.removed", ({ conversationId }) =>
+            this.endClaudeCode(conversationId),
+        );
         this.agentProcesses.onCommand = (...said) => this.workerPrograms.heard(...said);
         this.commandEnvs.add((run) => this.workerSpace.env(run));
         this.#lockFile = join(options.dataDir, "harness.lock");
@@ -1202,6 +1239,9 @@ export class PocketApp {
         this.cacheKeeper.installPayloadObserver(this.models);
         installRequestShaping(this.models, this.#shapers, this.#log);
         this.providers.modelRefresh.watch(this.models);
+        this.models.registerNativeProvider(this.claudeCode.provider);
+        // Its models of the last time, for the work that goes on after a restart.
+        await this.models.refresh({ allowNetwork: false, providers: [CLAUDE_CODE] });
         this.#configureModels?.(this.models);
         measureModelStreams(this.models);
         // Outside the timing wrapper: each attempt is timed on its own, not the wait before it.
@@ -1212,6 +1252,10 @@ export class PocketApp {
         this.sessionCompaction.install(this.models);
         await this.models.getAvailable().catch(() => []);
         await this.syncUsageEligibility();
+
+        if (this.models.getModels(CLAUDE_CODE).length > 0) {
+            void this.providers.checkClaudeCode().catch(() => {});
+        }
 
         const registry = createRegistry();
         const cards = workerCardPolicy(this);
@@ -3324,6 +3368,13 @@ export class PocketApp {
     /** The conversation that spawned a subagent's; undefined for any other conversation. */
     parentOf(id: ConversationId): ConversationId | undefined {
         return this.#parents.get(id);
+    }
+
+    /** Nothing more comes in this session: its Claude Code and its subagents' end, rather than wait for more. */
+    endClaudeCode(session: number): void {
+        this.claudeCode.end(
+            (id) => Number(this.rootOf(id as unknown as ConversationId)) === session,
+        );
     }
 
     /** The session a conversation belongs to: itself, or the session its subagent chain started from. */
@@ -5547,6 +5598,7 @@ export class PocketApp {
 
                 await this.agentProcesses.close();
             } finally {
+                await this.claudeCode.close();
                 // After the harness: a browser call cut off by the stop resumes as interrupted, not as failed.
                 await this.browsers.closeAll({ final: true }).catch(() => {});
 

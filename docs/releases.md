@@ -2,10 +2,12 @@
 
 Pi Pocket ships a stable release every Friday. Between two Fridays, the next release comes out as betas that people can choose to run.
 
-**Latest beta: [0.37.0-beta.8](https://github.com/TannerMidd/pi-pocket/releases/tag/v0.37.0-beta.8) · A layout for tablets and unfolded phones.** On a large touch screen, a slim bar at the left has your places and widgets, and the session list is beside the chat. It was not tested on a real phone yet. If Pi Pocket freezes for a minute, it now starts again by itself. A server that a worker starts for its work is closed when the worker is finished. When the disk is full, a file that Pi edits keeps its old text in most cases.
+**Latest beta: [0.37.0-beta.9](https://github.com/TannerMidd/pi-pocket/releases/tag/v0.37.0-beta.9) · Your Claude plan, through your own Claude Code.** Pi can work with the Claude models of your Claude plan. Install Claude Code on the computer that runs Pi Pocket, run `claude auth login` there, and open **Providers** ([features](features.md)).
 
 > [!WARNING]
 > **0.37.0 deletes old worktree folders** of linked workers that their lead accepted or archived, 2 hours after its first start, with ignored files, uncommitted `.env` files, and the worker's scratch folder. **Clones and other repositories in those folders go too, also with work that is on no remote.** Conversations stay, and other uncommitted work of the worktree is saved on the worker's branch first. That branch is deleted only when its last commit is on a local branch of yours and nothing was saved on it. To keep the folders, turn off **Clean up finished workers' worktrees** in **Menu → App settings → Worktrees** before you update.
+
+**[0.37.0-beta.8](https://github.com/TannerMidd/pi-pocket/releases/tag/v0.37.0-beta.8).** On a large touch screen, a slim bar at the left has your places and widgets, and the session list is beside the chat. It was not tested on a real phone yet. If Pi Pocket freezes for a minute, it now starts again by itself. A server that a worker starts for its work is closed when the worker is finished. When the disk is full, a file that Pi edits keeps its old text in most cases.
 
 **[0.37.0-beta.7](https://github.com/TannerMidd/pi-pocket/releases/tag/v0.37.0-beta.7).** The report of a linked worker reaches its lead once nothing that was started in its session still runs. Programs that a worker leaves running are closed. After its lead accepts a worker, the rest is automatic: at the set time its folders go, and it is archived. When you stop a background job, it shows as stopped only once its programs have ended.
 
