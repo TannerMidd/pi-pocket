@@ -154,7 +154,10 @@ test("the Providers sheet says what is missing, and has the plan's models once C
     );
     const byKey = await row();
 
-    assert.match(byKey.about!, /^Signed in with an API key: use is billed to it\. .*claude auth login$/);
+    assert.match(
+        byKey.about!,
+        /^Signed in with an API key: use is billed to it\. .*claude auth login$/,
+    );
     assert.deepEqual([byKey.configured, byKey.models], [true, 2]);
     assert.doesNotMatch(JSON.stringify([byKey.name, byKey.label, byKey.source]), /plan|Max/);
     set("status.json", '{"loggedIn":true,"authMethod":"something_new"}');
