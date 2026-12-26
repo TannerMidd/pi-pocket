@@ -28,6 +28,8 @@ const UNFOLDED = [932, 704] as const;
 const TURNED = [704, 932] as const;
 const FOLDED = [370, 850] as const;
 const KEYBOARD = 320;
+/** The screen that an iPhone Duo reports, closed and open: a size that no open window has. */
+const DUO_SCREEN = [466, 678] as const;
 
 let app: App;
 let server: Server;
@@ -54,13 +56,18 @@ const shows = (selector: string) =>
     `[...document.querySelectorAll(${JSON.stringify(selector)})].some((each) => each.checkVisibility())`;
 
 /** The window's size. The screen keeps its own while a keyboard takes room from the window. */
-async function size([width, height]: readonly [number, number], touch = true, keyboard = 0) {
+async function size(
+    [width, height]: readonly [number, number],
+    touch = true,
+    keyboard = 0,
+    [screenWidth, screenHeight]: readonly [number, number] = [width, height],
+) {
     await send("Emulation.setTouchEmulationEnabled", { enabled: touch, maxTouchPoints: 5 });
     await send("Emulation.setDeviceMetricsOverride", {
         width,
         height: height - keyboard,
-        screenWidth: width,
-        screenHeight: height,
+        screenWidth,
+        screenHeight,
         deviceScaleFactor: 1,
         mobile: touch,
     });
@@ -383,3 +390,30 @@ test("a phone on its side and a computer's narrow window keep their layout", rea
         assert.equal(await run(`${shows(".topbar .family-context")}`), touch);
     }
 });
+
+test(
+    "a phone that reports its closed screen while open has the layout of its window",
+    real,
+    async () => {
+        await run(`navigate(${Number(lead)})`);
+
+        for (const [at, side, list] of [
+            [[382, 678], false, false],
+            [[867, 669], true, true],
+            [[594, 368], false, false],
+            [[951, 585], true, true],
+            [[669, 867], true, false],
+        ] as const) {
+            await size(at, true, 0, DUO_SCREEN);
+            await see(`${shows(".mobile-rail")} === ${!side}`, `the bottom bar at ${at}`);
+            await see(`${shows(".desktop-rail")} === ${side}`, `the rail at the side at ${at}`);
+            await see(`${shows(".sidebar .session-row")} === ${list}`, `the list at ${at}`);
+            assert.equal(await run("document.documentElement.scrollWidth"), at[0]);
+        }
+
+        await tap(".rail-sessions");
+        await see(shows(".drawer .session-row"), "the list over the conversation");
+        await tap(".rail-sessions");
+        await see(`!document.querySelector(".drawer")`, "the list gone");
+    },
+);
