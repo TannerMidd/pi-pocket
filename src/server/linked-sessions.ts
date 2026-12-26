@@ -3763,6 +3763,8 @@ export class LinkedSessions implements LinkedSessionsApi {
             autoCleanup.scheduleCompletionRelease(id, handoffToken);
         }
 
+        app.endClaudeCode(Number(id));
+
         if (changed && result.delayHours !== undefined) {
             await app.collab.activity(
                 id,

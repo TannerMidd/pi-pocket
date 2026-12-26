@@ -80,7 +80,7 @@ test("a new profile starts with only the required module and updates on, and cho
     let app = await openNew(data);
 
     try {
-        assert.deepEqual(enabled(app), ["prompt.ts", "updates.ts"]);
+        assert.deepEqual(enabled(app), ["prompt.ts", "claude-code.ts", "updates.ts"]);
         assert.deepEqual(
             app.loader.list().flatMap((module) => module.error ?? []),
             [],
@@ -100,7 +100,7 @@ test("a new profile starts with only the required module and updates on, and cho
         );
         await app.close();
         app = await openNew(data);
-        assert.deepEqual(enabled(app), ["prompt.ts", "memory.ts"]);
+        assert.deepEqual(enabled(app), ["prompt.ts", "claude-code.ts", "memory.ts"]);
         assert.equal((await serverState(app)).onboarding, "pending", "until the owner finishes");
     } finally {
         await app.close();
@@ -225,7 +225,11 @@ test("only the owner sees and finishes the walkthrough, and it closes in all of 
     await app.close();
     app = await openNew(data);
     assert.equal((await serverState(app)).onboarding, "done");
-    assert.deepEqual(enabled(app), ["prompt.ts", "updates.ts"], "finishing turns nothing on");
+    assert.deepEqual(
+        enabled(app),
+        ["prompt.ts", "claude-code.ts", "updates.ts"],
+        "finishing turns nothing on",
+    );
 });
 
 test("a choice that cannot be saved is not made, and trying again makes it", async (t) => {
@@ -243,7 +247,7 @@ test("a choice that cannot be saved is not made, and trying again makes it", asy
     assert.equal((await call("extensions/memory.ts", { enabled: true })).status, 500);
     assert.ok(errors.mock.callCount() > 0);
     assert.equal((await serverState(app)).onboarding, "pending");
-    assert.deepEqual(enabled(app), ["prompt.ts", "updates.ts"]);
+    assert.deepEqual(enabled(app), ["prompt.ts", "claude-code.ts", "updates.ts"]);
 
     rmSync(blocked, { recursive: true });
 

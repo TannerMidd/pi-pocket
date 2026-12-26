@@ -20,15 +20,15 @@ const { groupOf, groupOrder, iconOf, libraryRows } = library as {
     libraryRows(modules: Module[]): { line: string }[];
 };
 
-/** The one module without details: it is always on, so nobody chooses it (`REQUIRED` in `reload.ts`). */
-const REQUIRED = "prompt.ts";
+/** The modules without details: they are always on, so nobody chooses them (`REQUIRED` in `reload.ts`). */
+const REQUIRED = ["prompt.ts", "claude-code.ts"];
 /** A summary no catalog line has: a row that shows it has no line of its own. */
 const NO_LINE = "No line in the catalog.";
 
 const files = readdirSync(new URL("../src/server/extensions/", import.meta.url)).filter(
     (file) => file.endsWith(".ts") && !file.endsWith(".test.ts") && !file.startsWith("_"),
 );
-const choices = files.filter((file) => file !== REQUIRED);
+const choices = files.filter((file) => !REQUIRED.includes(file));
 
 const moduleOf = (file: string): Module => ({
     file,

@@ -1,0 +1,387 @@
+/** Claude models through the person's own Claude Code (`src/server/claude-code/`), with a stand-in for that program. */
+import {
+    type App,
+    cleanUp,
+    modelTexts,
+    newSession,
+    openApp,
+    owner,
+    root,
+    say,
+    scriptedModel,
+    until,
+    work,
+} from "./helpers.ts";
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { after, before, beforeEach, test } from "node:test";
+import { setTimeout as pause } from "node:timers/promises";
+import { type Api, type Message, type Model, normalizeContext } from "@earendil-works/pi-ai";
+import type { ConversationId } from "@earendil-works/pi-durable";
+import { CLAUDE_CODE, ClaudeCode } from "../src/server/claude-code/provider.ts";
+
+const fake = join(import.meta.dirname, "fake-claude.ts");
+const dir = join(root, "fake-claude");
+const log = join(dir, "log.jsonl");
+
+type Noted = {
+    pid: number;
+    argv?: string[];
+    system?: string;
+    settings?: unknown;
+    env?: Record<string, string>;
+    request?: { role: string; content: { type: string; text?: string }[] }[];
+};
+
+const noted = () =>
+    readFileSync(log, "utf8")
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => JSON.parse(line) as Noted);
+const starts = () => noted().filter((line) => line.argv !== undefined);
+const requests = () => noted().flatMap((line) => line.request ?? []);
+const set = (name: string, text: string) => writeFileSync(join(dir, name), text);
+
+const alive = (pid: number) => {
+    try {
+        process.kill(pid, 0);
+
+        return true;
+    } catch {
+        return false;
+    }
+};
+
+const running = () => starts().filter(({ pid }) => alive(pid)).length;
+const signedIn = '{"loggedIn":true,"authMethod":"claude.ai","subscriptionType":"max"}';
+
+let app: App;
+
+/** A session on Claude Code's Opus. */
+async function claudeSession(): Promise<ConversationId> {
+    const id = await newSession(app);
+
+    await app.commands.configure(id, owner(app), {
+        model: { provider: CLAUDE_CODE, modelId: "opus" },
+        thinkingLevel: "medium",
+    });
+
+    return id;
+}
+
+before(async () => {
+    mkdirSync(dir);
+    process.env.FAKE_CLAUDE = dir;
+    process.env.ANTHROPIC_API_KEY = "sk-not-for-claude-code";
+    set("status.json", '{"loggedIn":false}');
+    set("mode", "");
+    writeFileSync(log, "");
+    app = await openApp(scriptedModel());
+});
+beforeEach(() => {
+    set("mode", "");
+    writeFileSync(log, "");
+});
+after(async () => {
+    await app?.close();
+    cleanUp();
+});
+
+const row = async () => {
+    await app.providers.checkAll(10_000);
+
+    return app.providers.list(true).find((each) => each.id === CLAUDE_CODE)!;
+};
+
+test("the Providers sheet says what is missing, and has the plan's models once Claude Code is signed in", async () => {
+    const none = await row();
+
+    assert.match(none.about!, /^Install Claude Code/);
+    assert.deepEqual([none.configured, none.apiKey, none.oauth], [false, false, null]);
+
+    process.env.PI_POCKET_CLAUDE = fake;
+    assert.match((await row()).about!, /^Not signed in\. Run on this computer: claude auth login$/);
+
+    set("status.json", "Unknown command");
+    assert.match((await row()).about!, /Update it: claude update$/);
+
+    set("status.json", signedIn);
+    const ready = await row();
+
+    assert.equal(ready.about, undefined);
+    assert.deepEqual([ready.configured, ready.label ?? ready.source], [true, "Claude Max"]);
+    assert.deepEqual([ready.apiKey, ready.oauth], [false, null], "no sign-in of Pi Pocket's own");
+    assert.deepEqual(
+        app.models.getModels(CLAUDE_CODE).map((model) => [model.id, model.name]),
+        [
+            ["opus", "Claude Opus 5.6"],
+            ["haiku", "Claude Haiku 5.5"],
+        ],
+    );
+});
+
+test("Pi runs the tools, in one process that has only them", async () => {
+    const id = await claudeSession();
+
+    await say(app, id, 'call bash {"command":"echo one-$((1+1))"}\ncall bash {"command":"exit 3"}');
+    const texts = (await modelTexts(app, id)).join("\n");
+
+    assert.match(texts, /one-2/, "Pi's own bash ran");
+    assert.match(texts, /echo: .*exited with code 3/, "the model got the results");
+    await say(app, id, "and again");
+    assert.match((await modelTexts(app, id)).at(-1)!, /echo: .*and again/);
+
+    const [start, ...more] = starts();
+
+    assert.equal(more.length, 0, "the next message went to the same process");
+    const args = start!.argv!;
+    const after = (name: string) => args[args.indexOf(name) + 1];
+
+    assert.equal(after("--tools"), "", "none of Claude Code's own tools");
+    assert.equal(after("--setting-sources"), "", "no settings of the person or the project");
+    assert(args.includes("--strict-mcp-config"), "no other MCP server");
+    assert.deepEqual(start!.settings, { disableAllHooks: true, showThinkingSummaries: true });
+    assert.equal(after("--model"), "opus");
+    assert.equal(after("--effort"), "medium");
+    assert.match(start!.system!, /bash/, "Pi's own prompt");
+    assert.equal(start!.env!.ANTHROPIC_API_KEY, undefined, "the plan's sign-in counts");
+    assert.equal(start!.env!.CLAUDE_CODE_DISABLE_CLAUDE_MDS, "1");
+});
+
+test("Plan mode holds back a tool that Claude Code asks for", async () => {
+    const id = await claudeSession();
+    const file = join(work, "claude-planned.txt");
+
+    await app.commands.setPlan(id, owner(app), true);
+    await say(app, id, `call write ${JSON.stringify({ path: file, content: "no" })}`);
+    assert.equal(existsSync(file), false);
+    assert.match((await modelTexts(app, id)).at(-1)!, /echo: .*Plan mode is on/);
+});
+
+test("Stop ends the process, during an answer and during a tool", async () => {
+    for (const text of ["hang", 'call bash {"command":"sleep 60"}']) {
+        writeFileSync(log, "");
+        const id = await claudeSession();
+
+        await app.commands.submit(id, owner(app), { text, requestId: crypto.randomUUID() });
+        await until(() => requests().length > 0, "the request");
+        await until(() => running() === 1 && app.isBusy(id), "the run");
+        await app.commands.abort(id, owner(app));
+        await until(() => running() === 0, `the process to end after Stop (${text})`);
+        await until(() => !app.isBusy(id), "the run to end");
+
+        // What was said stays: a new process gets it.
+        await say(app, id, "go on");
+        const last = JSON.stringify(noted().at(-1)!.request);
+
+        assert.match(last, /go on/);
+        assert(last.includes(text.slice(0, 4)), "the history is there");
+    }
+});
+
+test("another model starts another process, with the whole history", async () => {
+    const id = await claudeSession();
+
+    await say(app, id, 'call bash {"command":"echo kept"}');
+    await app.commands.configure(id, owner(app), {
+        model: { provider: CLAUDE_CODE, modelId: "haiku" },
+    });
+    await say(app, id, "now you");
+    await until(() => running() === 1, "the first process to end");
+    assert.equal(starts().length, 2);
+    const last = noted().at(-1)!.request!;
+
+    assert.deepEqual(
+        last.map((message) => message.role),
+        ["user", "assistant", "user", "assistant", "user"],
+    );
+    assert.match(JSON.stringify(last), /mcp__pi__bash.*kept.*echo: .*now you/);
+});
+
+test("the process ends with an accepted worker, an archived session, and a removed one", async () => {
+    const lead = await newSession(app);
+
+    await say(app, lead, "hello");
+    await app.allowSubagentModel(owner(app), `${CLAUDE_CODE}/opus`, true);
+    const worker = await app.linkedSessions.start(
+        lead,
+        { message: "a task", model: `${CLAUDE_CODE}/opus` },
+        "claude-worker",
+    );
+
+    await until(() => requests().length > 0 && !app.isBusy(worker.session), "the worker");
+    assert.equal(running(), 1, "it waits for a next message");
+    // An open process is no work: the worker counts as finished, and the lead has its answer.
+    await until(
+        async () => (await modelTexts(app, lead)).some((text) => text.includes("echo: ")),
+        "the report",
+    );
+    await until(() => !app.isBusy(lead), "the lead");
+    await app.linkedSessions.accept(lead, { to: worker.address }, "claude-accept");
+    await until(() => running() === 0, "the accepted worker's process to end");
+
+    const archived = await claudeSession();
+
+    await say(app, archived, "hello");
+    assert.equal(running(), 1);
+    await app.commands.updateSession(archived, owner(app), { archived: true });
+    await until(() => running() === 0, "the archived session's process to end");
+
+    // One that people wrote in again, and then removed.
+    await say(app, archived, "hello again");
+    assert.equal(running(), 1);
+    const [outcome] = await app.sessionCleanup.remove(owner(app).id, [Number(archived)]);
+
+    assert.equal(outcome!.done, true, JSON.stringify(outcome));
+    await until(() => running() === 0, "the removed session's process to end");
+});
+
+test("a plan's limit comes with its end, and Pi Pocket waits for it", async () => {
+    const id = await claudeSession();
+
+    await app.commands.submit(id, owner(app), { text: "limit", requestId: crypto.randomUUID() });
+    await until(() => app.limits.waitFor(Number(id)) !== undefined, "the wait");
+    const left = app.limits.waitFor(Number(id))!.until! - Date.now();
+
+    assert(left > 59 * 60_000 && left < 62 * 60_000, `until the limit ends: ${left}`);
+    await app.commands.abort(id, owner(app));
+    await until(() => !app.isBusy(id), "the run to end");
+    app.limits.reset(CLAUDE_CODE);
+});
+
+test("4 idle processes stay open, or as many as the owner says; one at work never counts", async () => {
+    const say1 = async (id: ConversationId) => say(app, id, "hello");
+    const pidOf = () => starts().at(-1)!.pid;
+    const atWork = await claudeSession();
+
+    await app.commands.submit(atWork, owner(app), {
+        text: 'call bash {"command":"sleep 60"}',
+        requestId: crypto.randomUUID(),
+    });
+    await until(() => requests().length > 0, "the tool to run");
+    const waits = pidOf();
+    const sessions: ConversationId[] = [];
+    const pids: number[] = [];
+
+    for (let index = 0; index < 5; index++) {
+        sessions.push(await claudeSession());
+        await say1(sessions[index]!);
+        pids.push(pidOf());
+    }
+
+    await until(() => !alive(pids[0]!), "the one that rests longest to end");
+    assert.deepEqual(pids.slice(1).map(alive), [true, true, true, true]);
+    assert.equal(alive(waits), true, "a process that waits for a tool stays");
+
+    // Its session goes on in a new process, with its history, and the next one ends.
+    await say1(sessions[0]!);
+    assert.match(JSON.stringify(noted().at(-1)!.request), /hello.*echo: .*hello/);
+    await until(() => !alive(pids[1]!), "the next one to end");
+
+    await app.setExtensionSettings(owner(app), CLAUDE_CODE, { resting: 1 });
+    await say1(sessions[4]!);
+    await until(() => running() === 2, "all but the newest and the one at work to end");
+    assert.deepEqual([alive(waits), alive(pids[4]!)], [true, true]);
+    await app.setExtensionSettings(owner(app), CLAUDE_CODE, { resting: null });
+    await app.commands.abort(atWork, owner(app));
+    await until(() => running() === 1, "the stopped one to end");
+});
+
+const model = () => app.models.getModels(CLAUDE_CODE)[0] as Model<Api>;
+
+const user = (content: string): Message => ({ role: "user", content, timestamp: 1 });
+
+/** Claude Code without the app around it. */
+const alone = (name: string) =>
+    new ClaudeCode({
+        dir: join(root, name),
+        placeOf: async (id) => ({ conversation: Number(id), cwd: work }),
+        resting: () => 4,
+    });
+
+const ask = (claude: ClaudeCode, messages: Message[]) =>
+    claude.provider
+        .streamSimple(model(), normalizeContext({ messages }), { sessionId: "1" })
+        .result();
+
+test("a process ends an hour after its last answer, and its files with it", async (t) => {
+    const claude = alone("idle");
+    const files = () => readdirSync(join(root, "idle")).length;
+
+    t.after(() => claude.close());
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    assert.equal((await ask(claude, [user("hello")])).stopReason, "stop");
+    t.mock.timers.tick(59 * 60_000);
+    assert.equal(running() > 0 && files() === 1, true);
+    const { pid } = starts().at(-1)!;
+
+    t.mock.timers.tick(60_000);
+    t.mock.timers.reset();
+    await until(() => !alive(pid), "the idle process to end");
+    assert.equal(files(), 0);
+});
+
+test("a Claude Code that changed gives a clear error, not a wrong answer", async (t) => {
+    const claude = alone("changed");
+
+    t.after(() => claude.close());
+    set("mode", "own-tool");
+    const more = await ask(claude, [user("hello")]);
+
+    assert.equal(more.stopReason, "error");
+    assert.match(more.errorMessage!, /did not start with Pi's tools alone/);
+
+    set("mode", "");
+    const first = await ask(claude, [user("hello")]);
+
+    claude.end(() => true);
+    set("mode", "no-history");
+    writeFileSync(log, "");
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const later = ask(claude, [user("hello"), first, user("what did I say?")]);
+    let settled = false;
+
+    void later.finally(() => (settled = true));
+
+    // Real time for the process, and fake minutes for the wait.
+    while (!settled) {
+        t.mock.timers.tick(5000);
+        await pause(100);
+    }
+
+    assert.match((await later).errorMessage!, /did not take the conversation so far\. Update/);
+    assert.equal(requests().length, 0, "the model was not asked with half of the conversation");
+});
+
+test("no process stays when the server ends or is killed", async () => {
+    const claude = alone("closed");
+
+    await ask(claude, [user("hello")]);
+    assert.equal(running(), 1 + starts().length - 1);
+    const { pid } = starts().at(-1)!;
+
+    await claude.close();
+    await until(() => !alive(pid), "the process to end with the server");
+    assert.equal(existsSync(join(root, "closed")), false);
+
+    writeFileSync(log, "");
+    const server = spawn(
+        process.execPath,
+        [
+            "--input-type=module",
+            "-e",
+            `const { ClaudeCode } = await import(${JSON.stringify(new URL("../src/server/claude-code/provider.ts", import.meta.url).href)});
+             const claude = new ClaudeCode({ dir: ${JSON.stringify(join(root, "killed"))}, placeOf: async () => ({ conversation: 1, cwd: undefined }), resting: () => 4 });
+             await claude.provider.streamSimple(${JSON.stringify(model())}, { messages: [{ role: "user", content: "hello", timestamp: 1 }] }, { sessionId: "1" }).result();
+             setInterval(() => {}, 1000);`,
+        ],
+        { stdio: "inherit" },
+    );
+
+    await until(() => requests().length > 0, "its process");
+    assert.equal(running(), 1);
+    server.kill("SIGKILL");
+    await until(() => running() === 0, "the process to end after the crash");
+});

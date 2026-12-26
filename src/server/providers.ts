@@ -14,6 +14,7 @@ import { randomUUID } from "node:crypto";
 import type { AuthPrompt } from "@earendil-works/pi-ai";
 import type { ModelRef } from "@earendil-works/pi-durable";
 import type { PocketApp } from "./app.ts";
+import { CLAUDE_CODE } from "./claude-code/provider.ts";
 import type { User } from "./config.ts";
 import { describe, HttpError } from "./errors.ts";
 import { ModelRefresh } from "./model-refresh.ts";
@@ -163,12 +164,13 @@ export class Providers {
      */
     async checkAll(waitMs = CHECK_MS): Promise<void> {
         const models = this.#app.models;
-        const checks = Promise.all(
-            models
+        const checks = Promise.all([
+            this.checkClaudeCode().catch(() => undefined),
+            ...models
                 .getProviders()
                 .filter((provider) => models.isUsingOAuth(provider.id))
                 .map((provider) => this.check(provider.id).catch(() => undefined)),
-        );
+        ]);
         let timer: NodeJS.Timeout | undefined;
 
         await Promise.race([
@@ -177,6 +179,24 @@ export class Providers {
                 timer = setTimeout(resolve, waitMs);
             }),
         ]).finally(() => clearTimeout(timer));
+    }
+
+    /** Ask Claude Code for its sign-in: the person signs in and out there. After a change, tabs get its models. */
+    async checkClaudeCode(): Promise<void> {
+        const { claudeCode, models } = this.#app;
+        const changed = await claudeCode.check();
+
+        if (
+            changed ||
+            (claudeCode.problem === undefined && models.getModels(CLAUDE_CODE).length === 0)
+        ) {
+            await models.refresh({
+                allowNetwork: process.env.PI_OFFLINE === undefined,
+                providers: [CLAUDE_CODE],
+            });
+            this.#signedInOrOut(CLAUDE_CODE);
+            this.#changed();
+        }
     }
 
     /** A run failed with `detail`: when its provider's sign-in could not be renewed, ask it, to mark it. */
@@ -274,6 +294,9 @@ export class Providers {
                 }
             ).auth;
             const piOnly = PI_ONLY_PROVIDERS[provider.id];
+            // Its sign-in is in Claude Code, not here.
+            const outside = provider.id === CLAUDE_CODE;
+            const about = outside ? this.#app.claudeCode.problem : undefined;
 
             return {
                 id: provider.id,
@@ -281,13 +304,14 @@ export class Providers {
                 configured: status.configured,
                 source: status.source ?? null,
                 label: status.label ?? null,
-                apiKey: auth?.apiKey !== undefined,
+                apiKey: auth?.apiKey !== undefined && !outside,
                 // A module's provider under a Pi-only id keeps its key, never the sign-in that `startLogin` refuses.
                 oauth:
                     auth?.oauth === undefined || piOnly !== undefined
                         ? null
                         : (auth.oauth.loginLabel ?? auth.oauth.name ?? "Subscription"),
                 ...(piOnly === undefined ? {} : { piOnly: piOnly.reason }),
+                ...(about === undefined ? {} : { about }),
                 models: models.getModels(provider.id).length,
                 classifiers: models.getModelsOfType("classifier", provider.id).length,
                 ...(expired === undefined
