@@ -30,6 +30,11 @@ const note = (line: Record<string, unknown>) =>
 const print = (line: Record<string, unknown>) => process.stdout.write(`${JSON.stringify(line)}\n`);
 const uuid = () => crypto.randomUUID();
 
+if (argv[0] === "--version") {
+    process.stdout.write("2.1.358 (Claude Code)\n");
+    process.exit(0);
+}
+
 if (argv[0] === "auth") {
     const status = read("status.json");
 

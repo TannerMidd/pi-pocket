@@ -47,6 +47,8 @@ const IDLE_MS = 60 * 60_000;
 
 /** How many processes may rest at once, each with about 150 MB, unless the owner chose another number. */
 export const RESTING = 4;
+/** The first version with `claude auth status`. An older one takes those words for a prompt, and asks a model. */
+const OLDEST = "2.1.41";
 const STATUS_MS = 15_000;
 const LIST_MS = 30_000;
 
@@ -77,12 +79,24 @@ type ModelInfo = {
     supportedEffortLevels?: string[];
 };
 
-/** The person's `claude`: on PATH, or where its installers put it, for a Pi Pocket that a desktop started. */
-async function findClaude(): Promise<string | undefined> {
+/** What a short command of Claude Code prints. */
+function output(command: string, args: string[]): Promise<string> {
+    return new Promise((resolve) => {
+        execFile(
+            command,
+            args,
+            { env: claudeEnv(), timeout: STATUS_MS, windowsHide: true },
+            (_error, stdout) => resolve(stdout),
+        );
+    });
+}
+
+/** Where a `claude` can be: on PATH, or where its installers put it, for a Pi Pocket that a desktop started. */
+function places(): string[] {
     const given = process.env.PI_POCKET_CLAUDE;
 
     if (given !== undefined) {
-        return existsSync(given) ? given : undefined;
+        return given.split(delimiter);
     }
 
     const windows = process.platform === "win32";
@@ -96,22 +110,36 @@ async function findClaude(): Promise<string | undefined> {
         ? ["claude.exe", join("node_modules", "@anthropic-ai", "claude-code", "bin", "claude.exe")]
         : ["claude"];
 
-    for (const folder of folders.filter((each) => each !== "")) {
-        for (const name of names) {
-            const file = join(folder, name);
+    return folders
+        .filter((folder) => folder !== "")
+        .flatMap((folder) => names.map((name) => join(folder, name)));
+}
 
-            if (
-                await access(file, constants.X_OK).then(
-                    () => true,
-                    () => false,
-                )
-            ) {
-                return file;
+/**
+ * The person's `claude`: the first that is new enough, as a computer can have several. `old` is the version of one that
+ * is not, or empty when it does not say. Nothing but `--version` runs before that is known.
+ */
+async function findClaude(): Promise<{ command?: string; old?: string }> {
+    let old: string | undefined;
+
+    for (const command of new Set(places())) {
+        const runs = await access(command, constants.X_OK).then(
+            () => true,
+            () => false,
+        );
+
+        if (runs) {
+            const version = /^\d+\.\d+\.\d+/.exec(await output(command, ["--version"]))?.[0] ?? "";
+
+            if (version.localeCompare(OLDEST, "en", { numeric: true }) >= 0) {
+                return { command };
             }
+
+            old ||= version;
         }
     }
 
-    return undefined;
+    return old === undefined ? {} : { old };
 }
 
 /** The models that the person's plan has, as Claude Code lists them: asked with no request to a model. */
@@ -442,6 +470,8 @@ export class ClaudeCode {
     readonly #server = new ToolServer();
     /** Every open process. */
     readonly #open = new Map<Key, Open>();
+    /** The `claude` that is used. */
+    #command: string | undefined;
     #plan: string | undefined;
     #signedIn = false;
     /** What keeps its models from use, and what to do, in one line. */
@@ -476,9 +506,9 @@ export class ClaudeCode {
             },
             models: [],
             fetchModels: async ({ signal }) => {
-                const command = this.#signedIn ? await findClaude() : undefined;
+                const command = this.#command;
 
-                if (command === undefined) {
+                if (!this.#signedIn || command === undefined) {
                     return [];
                 }
 
@@ -515,39 +545,31 @@ export class ClaudeCode {
     /** Ask Claude Code whether the person is signed in. Returns whether that changed since the last time. */
     async check(): Promise<boolean> {
         const was = this.#signedIn;
-        const command = await findClaude();
-
-        const said =
-            command === undefined
-                ? undefined
-                : await new Promise<string>((resolve) => {
-                      execFile(
-                          command,
-                          ["auth", "status"],
-                          { env: claudeEnv(), timeout: STATUS_MS, windowsHide: true },
-                          (_error, stdout) => resolve(stdout),
-                      );
-                  });
+        const { command, old } = await findClaude();
+        const said = command === undefined ? "" : await output(command, ["auth", "status"]);
 
         let status: { loggedIn?: boolean; subscriptionType?: string } | undefined;
 
         try {
-            status = JSON.parse(said ?? "") as typeof status;
+            status = JSON.parse(said) as typeof status;
         } catch {
             // Said below.
         }
 
         const { subscriptionType: plan } = status ?? {};
 
+        this.#command = command;
         this.#signedIn = status?.loggedIn === true;
         this.#plan = plan ? `Claude ${plan[0]!.toUpperCase()}${plan.slice(1)}` : undefined;
         this.#problem = this.#signedIn
             ? undefined
-            : command === undefined
-              ? "Install Claude Code (claude.com/claude-code) on this computer, then run: claude auth login"
-              : status?.loggedIn === false
-                ? "Not signed in. Run on this computer: claude auth login"
-                : "Claude Code does not say whether you are signed in. Update it: claude update";
+            : old !== undefined
+              ? `Claude Code ${old || "here"} is too old or does not start. Install it again: code.claude.com/docs/en/setup`
+              : command === undefined
+                ? "Install Claude Code (claude.com/claude-code) on this computer, then run: claude auth login"
+                : status?.loggedIn === false
+                  ? "Not signed in. Run on this computer: claude auth login"
+                  : "Claude Code does not say whether you are signed in. Update it: claude update";
 
         return was !== this.#signedIn;
     }
@@ -600,7 +622,8 @@ export class ClaudeCode {
             return [conversation!, open.process];
         }
 
-        const command = await findClaude();
+        // Before the first `check`, a run can go on after a restart.
+        const command = (this.#command ??= (await findClaude()).command);
 
         if (command === undefined) {
             throw new Error("Claude Code is not installed on this computer.");

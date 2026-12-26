@@ -24,7 +24,7 @@ import {
     rmSync,
     writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { after, before, beforeEach, test } from "node:test";
 import { setTimeout as pause } from "node:timers/promises";
 import { type Api, type Message, type Model, normalizeContext } from "@earendil-works/pi-ai";
@@ -110,7 +110,20 @@ test("the Providers sheet says what is missing, and has the plan's models once C
     assert.match(none.about!, /^Install Claude Code/);
     assert.deepEqual([none.configured, none.apiKey, none.oauth], [false, false, null]);
 
-    process.env.PI_POCKET_CLAUDE = fake;
+    // 0.2.64 has no `auth`: it would ask a model "auth status".
+    const old = join(dir, "old-claude");
+    const prompts = join(dir, "prompts");
+
+    writeFileSync(
+        old,
+        `#!/bin/sh\nif [ "$1" = --version ]; then echo "0.2.64 (Claude Code)"; else echo "$@" >> "${prompts}"; fi\n`,
+        { mode: 0o755 },
+    );
+    process.env.PI_POCKET_CLAUDE = old;
+    assert.match((await row()).about!, /^Claude Code 0\.2\.64 is too old .*Install it again/);
+
+    // With a new one beside it, that one is used.
+    process.env.PI_POCKET_CLAUDE = [old, fake].join(delimiter);
     assert.match((await row()).about!, /^Not signed in\. Run on this computer: claude auth login$/);
 
     set("status.json", "Unknown command");
@@ -142,6 +155,7 @@ test("the Providers sheet says what is missing, and has the plan's models once C
     assert.match(app.claudeCode.problem!, /^Not signed in/);
     set("status.json", signedIn);
     assert.equal((await row()).models, 2);
+    assert.equal(existsSync(prompts), false, "the old one never got a prompt");
 });
 
 test("Pi runs the tools, in one process that has only them", async () => {
