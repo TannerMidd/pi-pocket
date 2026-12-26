@@ -53,8 +53,16 @@ const route: FauxResponseStep = (request) => {
     return fauxAssistantMessage(text.includes("worker task") ? "worker ready" : "done");
 };
 
+const open = async (...args: Parameters<typeof openApp>) => {
+    const opened = await openApp(...args);
+
+    await opened.setExtensionEnabled(owner(opened), "tool-search.ts", true);
+
+    return opened;
+};
+
 const model = scriptedModel(route);
-let app = await openApp(model);
+let app = await open(model);
 
 after(async () => {
     await app.close();
@@ -110,7 +118,7 @@ test("a main conversation owns its draft across restarts, but a fork starts empt
     assert.deepEqual(JSON.parse(await call(fork, "read_plan")), page(0, ""));
     await save(fork, "Different steps", 0);
     await app.close();
-    app = await openApp(model);
+    app = await open(model);
     assert.deepEqual(JSON.parse(await call(id, "read_plan")), page(1, text));
     assert.deepEqual(JSON.parse(await call(fork, "read_plan")), page(1, "Different steps"));
     await call(id, "write_plan", { text: "repeated write", expectedRev: 0 }, true);
@@ -164,7 +172,7 @@ test("a replayed save returns its original revision and checks the pinned reques
         await until(async () => (await draft(id))?.rev === 1, "the draft to commit");
         await app.close();
         assert.equal(replies.length, 0);
-        app = await openApp(model);
+        app = await open(model);
         await (await app.harness.submission(submissionId, context))!.wait(context);
         assert.equal(replies.length, 1);
         assert.deepEqual(JSON.parse(replies[0]!.text), { rev: 1, saved: true });
@@ -220,7 +228,7 @@ test("large drafts page by Unicode code point, even across an emoji or escaped t
     });
 
     fast.setResponses(Array.from({ length: 20 }, () => route));
-    const server = await openApp(fast, join(root, "large-draft"));
+    const server = await open(fast, join(root, "large-draft"));
 
     try {
         const id = await newSession(server);
@@ -451,7 +459,7 @@ test("linked workers cannot discover or use drafts, even with worker cards enabl
 
     assert.ok(localWorker);
     await app.close();
-    app = await openApp(model);
+    app = await open(model);
     await denied(localWorker);
 });
 
@@ -473,7 +481,7 @@ test("a subagent inherits Plan mode but not the draft or its tools", async () =>
     assert.equal((await plan(helper))?.on, true);
     await denied(helper);
     await app.close();
-    app = await openApp(model);
+    app = await open(model);
     await denied(helper);
     assert.equal((await draft(id))?.text, "Parent only");
 });

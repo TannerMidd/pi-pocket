@@ -104,7 +104,7 @@ test("a reused leader that exits during enumeration never authorizes a group sig
 });
 
 test(
-    "rollback with an empty scan or a reused group keeps its guarded stop handle",
+    "rollback with an empty scan keeps its guarded stop handle, until the group is reused",
     { skip: process.platform !== "linux" },
     async (t) => {
         const app = await openApp(scriptedModel());
@@ -137,8 +137,6 @@ test(
         assert.equal(row.pid, task.pid);
         assert.equal(row.launchFailed, true);
         assert.equal(row.processAlive, undefined);
-        state.leader = () => replacement;
-        state.list = () => [replacement];
         await app.background.sweep();
         assert.equal((await stored())?.id, row.id);
         assert.equal(
@@ -159,5 +157,10 @@ test(
             }),
             { status: 409 },
         );
+        state.leader = () => replacement;
+        state.list = () => [replacement];
+        await app.background.sweep();
+        assert.equal(await stored(), undefined, "another program has the number: the task ended");
+        assert.ok(!calls.some((call) => call.startsWith("SIG")), "and that program gets no signal");
     },
 );

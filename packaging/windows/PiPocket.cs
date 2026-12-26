@@ -553,6 +553,19 @@ namespace PiPocket
             start.StandardOutputEncoding = Encoding.UTF8;
             start.StandardErrorEncoding = Encoding.UTF8;
             start.WorkingDirectory = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            // What the person had, for the commands of agents (src/server/agent-env.ts).
+            foreach (string name in new string[] { "NPM_CONFIG_PREFIX", "NPM_CONFIG_CACHE", "NPM_CONFIG_UPDATE_NOTIFIER" })
+            {
+                string had = Environment.GetEnvironmentVariable(name);
+
+                start.EnvironmentVariables.Remove("PI_POCKET_USER_" + name);
+
+                if (!string.IsNullOrEmpty(had))
+                {
+                    start.EnvironmentVariables["PI_POCKET_USER_" + name] = had;
+                }
+            }
+
             start.EnvironmentVariables["NPM_CONFIG_PREFIX"] = Path.Combine(appDir, "app");
             start.EnvironmentVariables["NPM_CONFIG_CACHE"] = Path.Combine(appDir, "npm-cache");
             start.EnvironmentVariables["NPM_CONFIG_UPDATE_NOTIFIER"] = "false";

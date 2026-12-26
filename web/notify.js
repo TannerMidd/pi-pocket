@@ -1,6 +1,7 @@
 // Phone notifications: this device subscribes to the server's pushes, and each person picks what they hear about.
 import { useEffect, useState } from "preact/hooks";
 import { isNetworkError, NETWORK_ERROR_MESSAGE } from "./api-client.js";
+import { delegationOn } from "./features.js";
 import { callHost, hostCan } from "./host.js";
 import { api, attempt, closeSheet, notify, sessionUnread } from "./store.js";
 import { html, Loader, Sheet, Switch } from "./ui.js";
@@ -165,6 +166,9 @@ function sameKey(subscription, publicKey) {
     return a.length === b.length && a.every((byte, index) => byte === b[index]);
 }
 
+/** This browser can show notifications at this address: people can still have blocked them. */
+export const notificationsPossible = () => supported && isSecureContext;
+
 /** Why this device cannot get notifications, or null when it can. */
 function blocker() {
     if (!isSecureContext) {
@@ -182,24 +186,41 @@ function blocker() {
     return null;
 }
 
+/** Each kind: its key, title, hint, and when it can come, where that depends on a feature that can be off. */
 const KINDS = [
     ["done", "Pi finished", "Runs you took part in"],
-    ["approval", "Approvals", "Lancet Guard prompts (allow or deny from the notification)"],
+    ["approval", "Approvals", "Calls and questions that wait for you"],
     ["limit", "Waiting to retry", "Waits 10+ minutes to retry"],
-    ["stalled", "Stalled work", "Subagent or linked session hits its stall limit"],
+    ["stalled", "Stalled work", "Subagent or linked session hits its stall limit", delegationOn],
     ["mention", "Mentions", "When someone @mentions you in a chat"],
     ["chat", "Chat messages", "In sessions you take part in"],
 ];
 
-export function NotificationsSheet() {
+/**
+ * This device's notifications: `info` from the server (null until it answers), whether they are `on`, why they cannot be
+ * (`problem`), what went wrong as they were turned on (`failed`) or as `load` asked the server (`loadError`), and
+ * `enable` and `disable`.
+ */
+export function useDeviceNotifications() {
     const [info, setInfo] = useState(null);
     const [subscription, setSubscription] = useState(undefined);
     const [busy, setBusy] = useState(false);
     const [failed, setFailed] = useState(null);
+    const [loadError, setLoadError] = useState(null);
     const problem = blocker();
 
+    const load = async () => {
+        setLoadError(null);
+
+        try {
+            setInfo(await api("push"));
+        } catch (error) {
+            setLoadError(error.message);
+        }
+    };
+
     useEffect(() => {
-        attempt(async () => setInfo(await api("push")));
+        load();
         registerWorker()
             .then((registration) => registration?.pushManager.getSubscription() ?? null)
             .then(setSubscription, () => setSubscription(null));
@@ -271,7 +292,35 @@ export function NotificationsSheet() {
                 setBusy(false);
             }
         });
+    const on = Boolean(subscription && subscription.endpoint === info?.endpoint);
+    const checking = !info || subscription === undefined;
 
+    return {
+        info,
+        setInfo,
+        checking,
+        on,
+        busy,
+        failed,
+        loadError,
+        load,
+        problem,
+        enable,
+        disable,
+    };
+}
+
+/** In place of this device's switch, when the server did not say how it stands. */
+export function NotificationsUnread({ error, onRetry }) {
+    return html`<div class="error-box small" role="alert">
+        Could not check notifications. ${error}${" "}
+        <button type="button" class="link" onClick=${onRetry}>Retry</button>
+    </div>`;
+}
+
+export function NotificationsSheet() {
+    const { info, setInfo, checking, on, busy, failed, loadError, load, problem, enable, disable } =
+        useDeviceNotifications();
     const setPref = (key, value) =>
         attempt(async () => setInfo({ ...info, ...(await api("push/prefs", { [key]: value })) }));
     const test = () =>
@@ -279,8 +328,6 @@ export function NotificationsSheet() {
             await api("push/test", {});
             notify("info", "Test notification sent.");
         });
-
-    const on = Boolean(subscription && subscription.endpoint === info?.endpoint);
 
     return html`<${Sheet}
         title="Notifications"
@@ -290,9 +337,11 @@ export function NotificationsSheet() {
     >
         ${problem && html`<div class="error-box small">${problem}</div>`}
         ${
-            !info || subscription === undefined
-                ? html`<${Loader} label="Checking this device" />`
-                : html`<div class="sheet-list">
+            loadError
+                ? html`<${NotificationsUnread} error=${loadError} onRetry=${load} />`
+                : checking
+                  ? html`<${Loader} label="Checking this device" />`
+                  : html`<div class="sheet-list">
                     <div class="extension dialog-setting">
                         <div class="extension-main">
                             <div class="extension-title">This device</div>
@@ -332,7 +381,7 @@ export function NotificationsSheet() {
                     </p>`
                 }
                 <div class=${`sheet-list ${!on && !(info.devices > 0) ? "notify-kinds-off" : ""}`}>
-                    ${KINDS.map(
+                    ${KINDS.filter(([, , , comes]) => comes?.() ?? true).map(
                         ([key, title, hint]) => html`<div class="extension dialog-setting">
                             <div class="extension-main">
                                 <div>${title}</div>

@@ -262,7 +262,7 @@
     --gap-in: 4px;
     --border: 1px;
     /* The conversation's column, and the message box under it, at their widest; room before the conversation's turns. */
-    --transcript-width: clamp(720px, 72%, 1200px);
+    --transcript-width: var(--scale-column, clamp(720px, 72%, 1200px));
     --composer-width: calc(var(--transcript-width) + 48px);
     --transcript-gutter: 0px;
     /* The timeline in an activity group: where its rule and the centers of its marks are, the marks' size, and the gap
@@ -350,6 +350,45 @@
 @media (min-width: 700px) {
     :root {
         --text-display: 48px;
+    }
+}
+
+/*
+ * The desktop scale, as measured on the native app: what a person reads stays at the conversation's text size, and
+ * everything around it is one step smaller. Each rule that uses one of these names the touch size after it
+ * (`var(--scale-control, 34px)`), so a finger and a phone keep theirs.
+ */
+@media (min-width: 700px) and (pointer: fine) {
+    :root {
+        /* Text: the conversation (15px on 24px), a bar's title, controls and fields, labels, and small facts. */
+        --scale-read: 1em;
+        --scale-leading: 1.6;
+        --scale-title: 13.5px;
+        --scale-name: 17px;
+        --scale-heading: 14px;
+        --scale-ui: 13px;
+        --scale-small: 12px;
+        --scale-label: 11.5px;
+        --scale-meta: 11px;
+        /* Controls: words on a button, a bar's buttons, Send, a segment in its track, and a reply's quiet tools. */
+        --scale-button: 32px;
+        --scale-place: 42px;
+        --scale-tools: 44px;
+        --scale-tree: 18px;
+        --scale-control: 28px;
+        --scale-send: 30px;
+        --scale-segment: 24px;
+        --scale-tool: 24px;
+        --scale-icon: 15px;
+        --scale-small-icon: 14px;
+        --scale-avatar: 20px;
+        --scale-chevron: 12px;
+        --scale-row: 34px;
+        --scale-line: 12px;
+        /* The conversation and the message box, on one column. */
+        --scale-column: 868px;
+        --scale-box: 908px;
+        --scale-home: 760px;
     }
 }
 
@@ -878,7 +917,8 @@ kbd {
     --inset-r: env(safe-area-inset-right);
 }
 
-@media (min-width: 960px) {
+@media (min-width: 960px),
+    (min-width: 600px) and (min-device-width: 600px) and (min-device-height: 600px) and (pointer: coarse) {
     :root {
         --inset-l: 0px;
     }
@@ -1014,7 +1054,8 @@ kbd {
     display: none;
 }
 
-@media (min-width: 960px) {
+@media (min-width: 960px),
+    (min-width: 600px) and (min-device-width: 600px) and (min-device-height: 600px) and (pointer: coarse) {
     .sidebar {
         display: flex;
     }
@@ -1174,13 +1215,18 @@ kbd {
     app-region: drag;
 }
 
-/* The title's button lies over its text, and an embedder reads drag regions in page order: the whole title is no-drag.
- * It takes its text's width, which a size container does not have: here it is no container. */
+/* The title's button lies over its text, and an embedder reads drag regions in page order: the whole title is no-drag. */
 :root:is([data-window-controls="left"], [data-window-controls="right"]) .topbar > .title {
-    container-type: normal;
-    flex: 0 1 auto;
-    margin-right: auto;
     app-region: no-drag;
+}
+
+/* What the bar holds is centered on the window's buttons, as far as it stays in the bar (`--bar-top`: where it starts). */
+.topbar[data-under-controls="bar"] {
+    padding-bottom: clamp(
+        0px,
+        calc(var(--bar-h) - 1px - var(--controls-h) + 2 * var(--bar-top, 0px)),
+        calc(var(--bar-h) - 1px - var(--bar-button))
+    );
 }
 
 /* The app's own room (`--controls-room`) wins over a theme's padding. */
@@ -1256,42 +1302,67 @@ kbd {
 /* ─── Top bar ──────────────────────────────────────────────── */
 
 /*
- * The session's title over its folder and branch, what changed, the toggles, who is here, and the menu. The bar is as
- * wide as its pane and answers to that width, not the screen's: the room left decides which buttons show.
+ * One slim, flat line: the session's title and, in quiet words, its folder, then plain icons. The bar is as wide as
+ * its pane and answers to that width, not the screen's. A panel docked beside it has a bar as tall (`--panel-bar-h`).
+ * The window's own buttons fit in it (`--controls-h`).
  */
+:root {
+    /* 40px, 38px, and 37px. */
+    --bar-h: max(calc(34px + 6px * var(--space-y)), var(--controls-h, 0px));
+    --bar-button: var(--scale-control, 30px);
+    --panel-bar-h: 58px;
+}
+
+@media (pointer: coarse) {
+    :root {
+        --bar-h: max(calc(44px + 4px * var(--space-y)), var(--controls-h, 0px));
+        --bar-button: 44px;
+    }
+}
+
+@media (min-width: 960px),
+    (min-width: 600px) and (min-device-width: 600px) and (min-device-height: 600px) and (pointer: coarse) {
+    :root {
+        --panel-bar-h: var(--bar-h);
+    }
+    :is(.people-head, .files-bar, .ext-panel-bar) .icon-button {
+        max-width: var(--bar-button);
+        max-height: var(--bar-button);
+    }
+}
+
 .topbar {
     container: topbar / inline-size;
     position: relative;
     display: flex;
     align-items: center;
-    gap: 6px;
-    min-height: calc(46px + 12px * var(--space-y) + env(safe-area-inset-top));
+    gap: 4px;
+    min-height: calc(var(--bar-h) + env(safe-area-inset-top));
     padding: env(safe-area-inset-top) var(--inset-r) 0 var(--inset-l);
     border-bottom: 1px solid var(--hair);
     background: var(--bg);
 }
 
+@media (pointer: coarse) {
+    .topbar {
+        gap: 0;
+    }
+}
+
 /* Its room is the container's: the margins, not padding, keep the buttons off the edges. */
 .topbar > :last-child {
-    margin-right: 10px;
+    margin-right: 12px;
 }
 
-/*
- * The top bar keeps only the buttons with something to say (a page open, artifacts made, people here): the menu's
- * tiles open the rest. The peek and Files toggles always show where there is room (`top-toggle`, below).
- */
+@media (pointer: coarse) {
+    .topbar > :last-child {
+        margin-right: 4px;
+    }
+}
+
+/* A button that a person put here shows only with something to say (a page open, artifacts made, people here). */
 .topbar .quiet {
     display: none;
-}
-
-/*
- * On a phone a few more go to the places by the message box, which show the same (artifacts made, a page open): the
- * top bar's buttons are a thumb wide each and must leave room for the title and the menu.
- */
-@media (max-width: 699px) {
-    .topbar .quiet-phone {
-        display: none;
-    }
 }
 
 /* ─── Session tabs: a strip of the numbered sessions above the top bar (Appearance → Switch sessions with → Tabs) ─── */
@@ -1313,7 +1384,7 @@ kbd {
 
 /* The strip has the safe area now: the bar under it does not take it again. */
 .tabstrip + .topbar {
-    min-height: calc(46px + 12px * var(--space-y));
+    min-height: var(--bar-h);
     padding-top: 0;
 }
 
@@ -1481,41 +1552,73 @@ kbd {
     }
 }
 
-/* Its buttons: quiet, and lit in the accent while what they open is open. */
-.topbar .icon-button {
-    width: 36px;
-    height: 36px;
-    color: var(--muted);
-}
-
-@media (hover: hover) {
-    .topbar .icon-button:hover:where(:not(:disabled, [aria-disabled="true"], [data-touch-hover])) {
-        color: var(--text);
-    }
-}
-
-.topbar .icon-button.on {
-    background: var(--accent-soft);
-    color: var(--accent);
-}
-
-/* Who is here: an avatar with its online mark, and how many more, in a pill that lights while the panel is open. */
-.topbar .people-button {
-    height: 36px;
-    min-width: 36px;
-    padding: 0 4px;
+/* Its buttons: plain icons, on a quiet fill under the pointer and while what they open is open. */
+.topbar :is(.icon-button, .people-button, .changes-button) {
+    flex: none;
+    width: var(--bar-button);
+    min-width: var(--bar-button);
+    height: var(--bar-button);
     border-radius: var(--r-control);
     color: var(--muted);
 }
 
-.topbar .people-button.on {
-    background: var(--accent-soft);
+@media (hover: hover) {
+    .topbar
+        :is(.icon-button, .people-button, .changes-button):hover:where(
+            :not(:disabled, [aria-disabled="true"], [data-touch-hover])
+        ) {
+        background: var(--hover);
+        color: var(--text);
+    }
+}
+
+.topbar :is(.icon-button, .people-button).on,
+.topbar .icon-button[aria-expanded="true"] {
+    background: var(--hover);
     color: var(--accent);
 }
 
+@media (forced-colors: active) {
+    .topbar :is(.icon-button, .people-button).on,
+    .topbar .icon-button[aria-expanded="true"] {
+        forced-color-adjust: none;
+        background: Highlight;
+        color: HighlightText;
+    }
+}
+
+/* Three dots, as strong as the lines of the icons beside them. */
+.topbar .navigation-trigger .icon {
+    stroke-width: 3;
+}
+
+/* Who is here: an avatar with its online mark, and how many more. */
+.topbar .people-button {
+    width: auto;
+    padding: 0 4px;
+}
+
 .topbar .online-mark {
-    width: 8px;
-    height: 8px;
+    width: 7px;
+    height: 7px;
+}
+
+.topbar .icon-button .count {
+    font-size: 12px;
+    font-weight: 700;
+}
+
+.topbar .icon-button:has(> .count) {
+    grid-auto-flow: column;
+    place-content: center;
+    gap: 5px;
+}
+
+.topbar .badge-host .badge {
+    top: -1px;
+    right: -2px;
+    min-width: 15px;
+    height: 15px;
 }
 
 .topbar .avatar,
@@ -1523,79 +1626,69 @@ kbd {
     font-size: 11px;
 }
 
-/* Below the sidebar's width the top bar leads back to the session list, each button a thumb wide. */
-@media (max-width: 959px) {
-    .topbar {
-        gap: 2px;
+@media (pointer: coarse) {
+    .topbar .badge-host .badge {
+        top: 4px;
+        right: 2px;
     }
+}
+
+/* Below the sidebar's width the top bar leads back to the session list. */
+@media not ((min-width: 960px) or
+        (
+            (min-width: 600px) and (min-device-width: 600px) and (min-device-height: 600px) and
+                (pointer: coarse)
+        )) {
     .topbar > :first-child {
         margin-left: 4px;
     }
-    .topbar > :last-child {
-        margin-right: 6px;
-    }
     .topbar > .title {
-        margin-left: -8px;
+        margin-left: 0;
     }
-    .topbar > .topbar-back:has(> .badge) + .title {
-        margin-left: -2px;
+    @media (pointer: coarse) {
+        .topbar > .title {
+            margin-left: -8px;
+        }
     }
-    .topbar > .icon-button {
-        width: 44px;
-        min-width: 44px;
-        height: 44px;
-    }
-    /* As wide as who is here: an avatar, and how many more. */
-    .topbar > .people-button {
-        min-width: 44px;
-        height: 44px;
-    }
-    /* Over the title's button, whose box reaches a little under it. */
+    /* Over the title's button. */
     .topbar > .topbar-back {
         z-index: 1;
         color: var(--text);
     }
-    /* Out past the chevron's tip, so it covers neither the arrow nor the title. */
-    .topbar > .topbar-back .badge {
-        top: -2px;
-        right: 0;
-    }
 }
 
-/* The room in the pane: the changes lose their count of files under 560px, the toggles go under 480px, then the
- * avatars under 420px. The widths are the pane's less its 2px of border (tiled windows). */
-@container topbar (max-width: 557px) {
-    .changes-button .changes-files {
-        display: none;
-    }
-}
-
-@container topbar (max-width: 477px) {
-    .topbar .top-toggle {
-        display: none;
-    }
-}
-
-@media (min-width: 700px) {
-    @container topbar (max-width: 417px) {
-        .topbar .people-button {
+/* A phone's title gets their room, all at once. */
+@media (pointer: coarse) {
+    @container topbar (max-width: 477px) {
+        .topbar .top-toggle {
             display: none;
         }
     }
 }
 
-/* The title opens the menu. The buttons on its second line take their own taps. */
+/*
+ * The title opens the menu. What follows it (the folder) shows only whole: without the room, it wraps to a second line,
+ * which is out of sight, so a long title keeps the bar's whole width. The state's mark is in the margin before the
+ * title, which does not move as it comes and goes.
+ */
 .title {
-    container: session-title / inline-size;
     position: relative;
-    flex: 1 1 120px;
-    min-width: 68px;
     display: flex;
-    flex-direction: column;
-    gap: 2px;
-    padding: calc(4px * var(--space-y)) 8px;
-    margin-left: 12px;
-    border-radius: var(--r-row);
+    flex: 0 1 auto;
+    flex-wrap: wrap;
+    align-content: flex-start;
+    gap: var(--bar-button) 10px;
+    min-width: 68px;
+    height: var(--bar-button);
+    padding: calc((var(--bar-button) - 22px) / 2) 8px;
+    padding-left: 20px;
+    margin-left: 2px;
+    margin-right: auto;
+    overflow: hidden;
+    overflow: clip;
+    border-radius: var(--r-control);
+    line-height: 22px;
+    white-space: nowrap;
     transition: background-color var(--t-hover) var(--ease-out);
 }
 
@@ -1605,7 +1698,7 @@ kbd {
     }
 }
 
-/* Over the whole title, under the branch. */
+/* Over the whole title, under what follows it. */
 .title-open {
     position: absolute;
     inset: 0;
@@ -1616,293 +1709,99 @@ kbd {
     outline-offset: -1px;
 }
 
+.title > .state-mark {
+    position: absolute;
+    left: 3px;
+    top: calc(50% - 4px);
+}
+
 .title-main {
-    font-weight: 600;
-    font-size: 15px;
-    line-height: 1.3;
-    color: var(--text);
-    white-space: nowrap;
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 100%;
     overflow: hidden;
     text-overflow: ellipsis;
+    font-weight: 600;
+    font-size: var(--scale-title, 14px);
+    color: var(--text);
 }
 
-/* The folder's color and last part, then the branch. Keep its row while loading so the title stays put. */
 .title-sub {
     display: flex;
-    align-items: center;
-    gap: 8px;
-    min-width: 0;
-    min-height: 20px;
-    font-size: 12px;
-    line-height: 20px;
+    flex: none;
+    gap: 10px;
+    max-width: min(100%, 420px);
+    font-size: var(--scale-label, 12.5px);
     color: var(--muted);
+}
+
+.title-sub > * {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
     white-space: nowrap;
 }
 
-.title-sub > span {
+.title-sub > .title-model {
     flex: none;
 }
 
-.title-sub > .folder-mark {
-    width: 7px;
-    height: 7px;
-    border-radius: 50%;
-    background: var(--folder, var(--accent));
-}
-
-/* A very long branch must not squeeze the folder to zero. Reserve room for both actions. */
-.title-sub > .title-folder {
-    max-width: 45%;
-    overflow: hidden;
-    text-overflow: ellipsis;
-}
-
-.title-sub:has(.title-worktree) > .title-folder {
-    max-width: min(34%, 100% - 122px);
-}
-
-.title-sub:not(:has(.title-branch, .title-worktree)) > .title-folder {
-    flex: 0 1 auto;
-    max-width: none;
-    min-width: 0;
-}
-
-.title-sub > button.title-parent {
-    position: relative;
-    z-index: 1;
-    color: var(--muted);
-    text-align: left;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    border-radius: var(--r-mark);
-}
-
-@media (hover: hover) {
-    .title-sub > button.title-parent:hover {
-        color: var(--accent);
-        text-decoration: underline;
-        text-underline-offset: 2px;
-    }
-}
-
-/* The branch: a small tag with the fork mark, cut short from its end when the room is short. */
-.title-sub > .title-branch {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    flex: 0 1 auto;
-    min-width: 40px;
-    height: 20px;
-    padding: 0 7px;
-    border-radius: calc(var(--r-tag) + 1px);
-    background: var(--card);
-    font: 11px / 1 var(--mono);
-    color: var(--muted);
-    transition:
-        color var(--t-hover) var(--ease-out),
-        background-color var(--t-hover) var(--ease-out);
-}
-
-.title-branch-name,
-.title-model-name {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
+/* A branch, not a folder. */
+.title-worktree > .icon {
+    margin-right: 4px;
+    vertical-align: -1px;
 }
 
 /* Over the title's button, which takes the taps around it. */
-.title-sub > button.title-branch {
-    position: relative;
-    z-index: 1;
-}
-
-@media (hover: hover) {
-    .title-sub > button.title-branch:hover:where(:not([data-touch-hover])) {
-        color: var(--accent);
-        background: var(--card-2);
-    }
-}
-
-.title-sub > .title-worktree {
-    flex: none;
-    font-size: 11.5px;
-    color: var(--muted);
-}
-
-.title-sub > button.title-worktree {
-    position: relative;
-    z-index: 1;
-    padding: 0 4px;
-    border-radius: var(--r-mark);
-}
-
-@media (hover: hover) {
-    .title-sub > button.title-worktree:hover {
-        color: var(--accent);
-        background: var(--hover);
-    }
-}
-
 .title-sub > button {
-    min-height: 24px;
-    margin-block: -2px;
-}
-
-/* The composer hides the model on a phone while Pi works, so a subagent's line names it. */
-.title-sub > button.title-model {
     position: relative;
     z-index: 1;
-    display: inline-flex;
-    align-items: center;
-    flex: none;
-    max-width: 50%;
-    height: 20px;
-    padding: 0 7px;
-    border-radius: calc(var(--r-tag) + 1px);
-    background: var(--card);
-    font: 11px / 1 var(--mono);
-    color: var(--muted);
-    transition:
-        color var(--t-hover) var(--ease-out),
-        background-color var(--t-hover) var(--ease-out);
+    border-radius: var(--r-mark);
+    color: inherit;
+    font: inherit;
 }
 
 @media (hover: hover) {
-    .title-sub > button.title-model:hover {
-        color: var(--accent);
-        background: var(--card-2);
+    .title-sub > button:hover {
+        color: var(--text);
+        text-decoration: underline;
+        text-underline-offset: 3px;
     }
 }
 
-.title-worktree .worktree-source {
-    display: none;
+/* The keyboard's focus on what is out of sight brings it in. */
+.title:has(.title-sub > :focus-visible) {
+    flex-wrap: nowrap;
 }
 
-/* A percentage of a shrink-wrapped line would cut the source name with room to spare. */
-@container session-title (min-width: 540px) {
-    .title-sub > .title-worktree {
-        flex: 0 1 auto;
-        min-width: 4.5em;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-    }
-    .title-worktree .worktree-source {
-        display: inline;
-    }
+.title-sub > :focus-visible {
+    outline-offset: -2px;
 }
 
-/* The title's own width accounts for counts, avatars and extension buttons beside it. */
-@container session-title (max-width: 215px) {
-    .title-sub {
-        gap: 5px;
-    }
-    .title-sub > button.title-worktree {
-        padding-inline: 2px;
-    }
-}
-
-/* Keep both actions when space runs out. The title still gives the full folder path. */
-@container session-title (max-width: 150px) {
-    .title-sub:has(.title-worktree) .title-folder {
-        display: none;
-    }
-}
-
-@container session-title (max-width: 112px) {
-    .title-sub > .folder-mark {
-        display: none;
-    }
-    .title-sub > :is(.title-branch, .title-worktree) {
-        min-width: 0;
-        max-width: calc(50% - 2.5px);
-    }
-    .title-sub > .title-worktree {
-        overflow: hidden;
-        text-overflow: ellipsis;
-    }
-}
-
-@container topbar (min-width: 700px) {
-    .title-main {
-        font-size: 16px;
-        line-height: 1.25;
-    }
-    .title-sub {
-        font-size: 13px;
-    }
-    .title-sub > :is(.title-branch, .title-worktree, .title-model) {
-        font-size: 12px;
-        color: var(--body);
-    }
-}
-
-@container topbar (max-width: 699px) {
-    .title-sub > .title-branch {
-        padding: 0;
-        background: none;
-        color: var(--body);
-    }
-    .title-branch .icon {
-        display: none;
-    }
-    @media (hover: hover) {
-        .title-sub > button.title-branch:hover:where(:not([data-touch-hover])) {
-            background: none;
-        }
-    }
-}
-
-/*
- * A thumb's height on a touch screen, with its look kept: a layer past the branch takes the tap. The line under the
- * title is a little taller there, so that room stays in the top bar; the layer reaches into the bottom of the title's
- * line above (its descenders), and the rest of the title opens the menu.
- */
+/* A thumb's height. */
 @media (pointer: coarse) {
-    .title {
-        padding-block: 0;
-    }
-    .title-sub {
-        min-height: 24px;
-    }
-    .title-sub > button.title-parent,
-    .title-sub > button.title-worktree {
-        min-height: 36px;
-        margin-block: -8px;
-        outline-offset: -2px;
-    }
-    .title-sub > button.title-branch::after,
-    .title-sub > button.title-model::after {
-        content: "";
-        position: absolute;
-        inset: -8px -2px calc(-3px - 4px * var(--space-y));
+    .title-sub > button {
+        min-width: 44px;
+        margin-block: -11px;
+        padding-block: 11px;
+        text-align: left;
     }
 }
 
-/* What changed in the session's folder: lines added and removed, and how many files. */
-.changes-button {
-    flex: none;
+/* What changed in the session's folder: lines added and removed. */
+.topbar .changes-button {
     display: inline-flex;
     align-items: center;
-    gap: 8px;
-    height: 30px;
-    padding: 0 12px;
-    border: 1px solid var(--hair);
-    border-radius: var(--r-control);
-    background: var(--card);
-    font-size: 12px;
-    color: var(--muted);
-    transition: border-color var(--t-hover) var(--ease-out);
+    justify-content: center;
+    gap: 6px;
+    width: auto;
+    padding: 0 6px;
+    font-size: var(--scale-label, 12px);
+    white-space: nowrap;
 }
 
-@media (hover: hover) {
-    .changes-button:hover {
-        border-color: var(--hair-2);
-    }
-}
-
-.changes-button .changes-dot {
+/* A button without room, which `top-bar-fit.js` marks: the menu has it. After every button above, to win. */
+.topbar > [data-no-room] {
     display: none;
 }
 
@@ -1916,59 +1815,7 @@ kbd {
 }
 
 .changes-button .removed {
-    margin-left: -3px;
     color: var(--err);
-}
-
-@media (max-width: 959px) {
-    .changes-button {
-        margin-right: 4px;
-    }
-}
-
-.changes-button .changes-caption {
-    display: none;
-}
-
-@container topbar (min-width: 900px) {
-    .changes-button {
-        height: 36px;
-        border-radius: var(--r-control);
-        font-size: 13px;
-        color: var(--body);
-    }
-    .changes-button .changes-files {
-        order: -1;
-        margin-right: 4px;
-    }
-    .changes-button .changes-caption {
-        display: inline;
-    }
-}
-
-@container topbar (max-width: 557px) {
-    .changes-button {
-        flex-shrink: 4;
-        flex-wrap: wrap;
-        justify-content: center;
-        row-gap: 0;
-        height: auto;
-        min-height: 28px;
-        padding-inline: 6px;
-        font-size: 11.5px;
-        line-height: 16px;
-    }
-}
-
-@media (pointer: coarse) {
-    .changes-button {
-        min-width: 44px;
-    }
-    .changes-button::before {
-        content: "";
-        position: absolute;
-        inset: min(0px, 50% - 22px) 0;
-    }
 }
 
 .icon-button {
@@ -2026,8 +1873,7 @@ button.pop-menu-row.on[data-touch-press] {
     height: 24px;
 }
 
-.badge-host .badge,
-.icon-button .count {
+.badge-host .badge {
     position: absolute;
     top: 3px;
     right: 2px;
@@ -2324,7 +2170,7 @@ button.pop-menu-row.on[data-touch-press] {
     gap: 0 8px;
     min-width: 0;
     font-size: 12.5px;
-    line-height: 22px;
+    line-height: var(--scale-avatar, 22px);
 }
 
 /* Yours takes the accent, someone else's their color (`--who`), anyone else a quiet one. */
@@ -2333,8 +2179,8 @@ button.pop-menu-row.on[data-touch-press] {
     flex: none;
     display: grid;
     place-items: center;
-    width: 22px;
-    height: 22px;
+    width: var(--scale-avatar, 22px);
+    height: var(--scale-avatar, 22px);
     border-radius: 50%;
     background: color-mix(in srgb, var(--who) 20%, transparent);
     color: var(--who);
@@ -2345,7 +2191,7 @@ button.pop-menu-row.on[data-touch-press] {
 
 .prompt-author {
     overflow-wrap: anywhere;
-    font-size: 13.5px;
+    font-size: var(--scale-label, 13.5px);
     font-weight: 650;
     color: var(--text);
 }
@@ -2353,7 +2199,7 @@ button.pop-menu-row.on[data-touch-press] {
 .prompt-time,
 .answer-actions > time {
     color: var(--muted);
-    font-size: 12px;
+    font-size: var(--scale-meta, 12px);
     font-variant-numeric: tabular-nums;
 }
 
@@ -2497,7 +2343,7 @@ button.pop-menu-row.on[data-touch-press] {
     gap: 6px;
     min-width: 0;
     color: var(--muted);
-    font-size: 12px;
+    font-size: var(--scale-meta, 12px);
     white-space: nowrap;
 }
 
@@ -2519,7 +2365,7 @@ button.pop-menu-row.on[data-touch-press] {
 .acard-name {
     overflow: hidden;
     color: var(--text);
-    font-size: 13.5px;
+    font-size: var(--scale-ui, 13.5px);
     font-weight: 600;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -3319,8 +3165,8 @@ button.pop-menu-row.on[data-touch-press] {
     flex-wrap: wrap;
     align-items: center;
     gap: 4px 2px;
-    min-height: 26px;
-    font-size: 12px;
+    min-height: var(--scale-tool, 26px);
+    font-size: var(--scale-meta, 12px);
     line-height: 1.6;
 }
 
@@ -3349,7 +3195,7 @@ button.pop-menu-row.on[data-touch-press] {
     display: inline-flex;
     align-items: center;
     gap: 5px;
-    height: 26px;
+    height: var(--scale-tool, 26px);
     padding: 0 10px;
     border: 1px solid var(--hair-2);
     border-radius: var(--r-control);
@@ -3382,8 +3228,8 @@ button.pop-menu-row.on[data-touch-press] {
     gap: 4px;
     flex: none;
     justify-content: center;
-    min-width: 30px;
-    min-height: 26px;
+    min-width: var(--scale-tool, 30px);
+    min-height: var(--scale-tool, 26px);
     max-width: 100%;
     padding: 0 6px;
     border: 0;
@@ -3646,8 +3492,8 @@ button.pop-menu-row.on[data-touch-press] {
     align-items: center;
     gap: 10px;
     width: 100%;
-    /* 40px, 35px, and 30px; a thumb's 34px at least on a touch screen. */
-    min-height: calc(22px + 18px * var(--space-y));
+    /* 40px, 35px, and 30px (30px, 25px, and 20px at the desktop scale); a thumb's 34px at least on a touch screen. */
+    min-height: calc(var(--scale-line, 22px) + 18px * var(--space-y));
     padding: 0 calc(12px * var(--space-x));
     text-align: left;
     font-size: 13px;
@@ -3713,7 +3559,7 @@ button.pop-menu-row.on[data-touch-press] {
     overflow: hidden;
     text-overflow: ellipsis;
     color: var(--text);
-    font: 500 13px var(--mono);
+    font: 500 var(--scale-label, 13px) var(--mono);
 }
 
 .single-edit .timeline {
@@ -3763,7 +3609,7 @@ button.pop-menu-row.on[data-touch-press] {
 
 .activity-time {
     flex: none;
-    font: 11.5px var(--mono);
+    font: var(--scale-meta, 11.5px) var(--mono);
     font-variant-numeric: tabular-nums;
     color: var(--muted);
     transition: color var(--t-fade) var(--ease-out);
@@ -3920,7 +3766,7 @@ button.pop-menu-row.on[data-touch-press] {
 .step-label {
     flex: none;
     max-width: 45%;
-    font: 600 12.5px var(--mono);
+    font: 600 var(--scale-label, 12.5px) var(--mono);
     color: var(--text);
     white-space: nowrap;
     overflow: hidden;
@@ -3930,7 +3776,7 @@ button.pop-menu-row.on[data-touch-press] {
 .step-subject {
     flex: 1;
     min-width: 0;
-    font: 12.5px var(--mono);
+    font: var(--scale-label, 12.5px) var(--mono);
     color: var(--muted);
     white-space: nowrap;
     overflow: hidden;
@@ -3944,7 +3790,7 @@ button.pop-menu-row.on[data-touch-press] {
 .step-meta {
     flex: none;
     max-width: 40%;
-    font: 12px var(--mono);
+    font: var(--scale-meta, 12px) var(--mono);
     color: var(--muted);
     white-space: nowrap;
     overflow: hidden;
@@ -4148,8 +3994,8 @@ pre.diff .del {
     flex: none;
     display: grid;
     place-items: center;
-    width: 32px;
-    height: 32px;
+    width: var(--scale-avatar, 32px);
+    height: var(--scale-avatar, 32px);
     border-radius: var(--r-row);
     background: color-mix(in srgb, var(--o-yellow) 16%, transparent);
     color: var(--warn);
@@ -4166,7 +4012,7 @@ pre.diff .del {
 }
 
 .approval-ask {
-    font-size: 14.5px;
+    font-size: var(--scale-heading, 14.5px);
     font-weight: 600;
     line-height: 1.35;
     color: var(--text);
@@ -4236,7 +4082,7 @@ pre.diff .del {
     background: var(--bg);
     color: var(--text);
     font: inherit;
-    font-size: 15px;
+    font-size: var(--scale-ui, 15px);
 }
 
 .ask-choices {
@@ -4262,7 +4108,7 @@ pre.diff .del {
     display: block;
     margin-bottom: 8px;
     padding: 0;
-    font-size: 14px;
+    font-size: var(--scale-ui, 14px);
     font-weight: 600;
     line-height: 1.4;
     color: var(--text);
@@ -4333,7 +4179,7 @@ pre.diff .del {
 .ask-option-label {
     position: relative;
     padding-left: 24px;
-    font-size: 14px;
+    font-size: var(--scale-ui, 14px);
     font-weight: 500;
     line-height: 1.35;
     overflow-wrap: anywhere;
@@ -4431,7 +4277,7 @@ pre.diff .del {
     background: var(--bg);
     color: var(--text);
     font: inherit;
-    font-size: 14px;
+    font-size: var(--scale-ui, 14px);
 }
 
 /* A finger's box stays 44 px high, as every touch target. */
@@ -4490,7 +4336,7 @@ pre.diff .del {
 .approval-actions .button {
     padding: 6px 16px;
     border-radius: var(--r-control);
-    font-size: 13.5px;
+    font-size: var(--scale-ui, 13.5px);
     line-height: 1.3;
     white-space: normal;
 }
@@ -4501,7 +4347,7 @@ pre.diff .del {
 
 @media not (pointer: coarse) {
     .approval-actions .button {
-        min-height: 36px;
+        min-height: var(--scale-button, 36px);
     }
 }
 
@@ -4637,7 +4483,7 @@ pre.diff .del {
 
 .live-time {
     flex: none;
-    font: 11.5px var(--mono);
+    font: var(--scale-meta, 11.5px) var(--mono);
     font-variant-numeric: tabular-nums;
     color: var(--faint);
 }
@@ -4866,21 +4712,17 @@ pre.diff .del {
 }
 
 .topbar .jump {
-    color: var(--accent);
+    width: var(--bar-button);
+    height: var(--bar-button);
     border-color: transparent;
-    background: var(--accent-soft);
+    border-radius: var(--r-control);
+    background: none;
     box-shadow: none;
+    color: var(--accent);
 }
 
 .topbar .jump-new {
-    border-color: var(--accent-line);
-}
-
-@media (pointer: coarse) {
-    .topbar .jump {
-        width: 44px;
-        height: 44px;
-    }
+    background: var(--accent-soft);
 }
 
 .scroller:focus-visible {
@@ -5700,7 +5542,7 @@ pre.diff .del {
     min-height: calc(1lh + var(--box-top) + 2px);
     max-height: calc(var(--compose-height) * 0.4);
     caret-color: var(--focus-ring);
-    font-size: 15px;
+    font-size: var(--scale-ui, 15px);
     line-height: 1.5;
     /* As tall as what is written, to the most above; browsers without this measure it in script (`fitBox`). */
     field-sizing: content;
@@ -5842,8 +5684,8 @@ pre.diff .del {
 }
 
 .composer-row .attach-button {
-    width: 32px;
-    height: 32px;
+    width: var(--scale-control, 32px);
+    height: var(--scale-control, 32px);
     border-radius: var(--r-control);
     color: var(--muted);
 }
@@ -5851,8 +5693,8 @@ pre.diff .del {
 /* ⋯: the buttons the row has no room for, in a sheet (`composer-more.js`). The dot says that one of them is on or has a
  * count; the accent says it too. */
 .composer-row .more-button {
-    width: 32px;
-    height: 32px;
+    width: var(--scale-control, 32px);
+    height: var(--scale-control, 32px);
     border-radius: var(--r-control);
     color: var(--muted);
 }
@@ -5949,11 +5791,11 @@ pre.diff .del {
     align-items: center;
     gap: 6px;
     min-width: 0;
-    height: 30px;
+    height: var(--scale-control, 30px);
     padding: 0 10px 0 11px;
     border-radius: var(--r-control);
     background: var(--hover);
-    font-size: 13px;
+    font-size: var(--scale-label, 13px);
     color: var(--text);
     white-space: nowrap;
     transition: background-color var(--t-hover) var(--ease-out);
@@ -6105,11 +5947,11 @@ pre.diff .del {
 /* Plan mode: an outlined pill, filled softly in the accent while it is on. */
 .composer-row .plan-chip {
     flex: none;
-    height: 30px;
+    height: var(--scale-control, 30px);
     padding: 0 12px;
     border: 1px solid var(--hair-2);
     border-radius: var(--r-control);
-    font-size: 13px;
+    font-size: var(--scale-label, 13px);
     color: var(--muted);
     white-space: nowrap;
     transition:
@@ -6147,10 +5989,10 @@ pre.diff .del {
 
 .mode-switch button {
     position: relative;
-    height: 28px;
+    height: var(--scale-segment, 28px);
     padding: 0 10px;
     border-radius: var(--r-seg);
-    font-size: 12.5px;
+    font-size: var(--scale-label, 12.5px);
     font-weight: 500;
     color: var(--muted);
     transition: color var(--t-hover) var(--ease-out);
@@ -6195,11 +6037,11 @@ pre.diff .del {
     display: inline-flex;
     align-items: center;
     gap: var(--gap-in);
-    height: 30px;
+    height: var(--scale-control, 30px);
     padding: 0 8px 0 12px;
     border-radius: var(--r-control);
     background: var(--hover);
-    font-size: 12.5px;
+    font-size: var(--scale-label, 12.5px);
     font-weight: 500;
     color: var(--text);
     white-space: nowrap;
@@ -6274,8 +6116,8 @@ pre.diff .del {
 .stop-button,
 .send-button {
     flex: none;
-    width: 34px;
-    height: 34px;
+    width: var(--scale-send, 34px);
+    height: var(--scale-send, 34px);
     border-radius: var(--r-control);
     display: grid;
     place-items: center;
@@ -6347,8 +6189,8 @@ pre.diff .del {
 
 /* Dictation (voice.js): a quiet mic beside Send; while it listens, the accent and a ring that breathes. */
 .composer-row .composer-mic {
-    width: 32px;
-    height: 32px;
+    width: var(--scale-control, 32px);
+    height: var(--scale-control, 32px);
     border-radius: var(--r-control);
     color: var(--muted);
 }
@@ -6446,7 +6288,7 @@ pre.diff .del {
     justify-content: center;
     gap: 4px 14px;
     padding-top: calc(3px + 5px * var(--space-y));
-    font-size: 11.5px;
+    font-size: var(--scale-meta, 11.5px);
     line-height: 16px;
     color: var(--muted);
     white-space: nowrap;
@@ -6628,7 +6470,6 @@ pre.diff .del {
 .status-line[data-short~="words"]:not([data-short~="guard"]) .background-now .dot,
 .status-line[data-short~="words"] .background-now .long,
 .status-line[data-short~="words"] .speed .long,
-.status-line[data-short~="here"] .here.alone,
 .status-line[data-short~="guard"] .guard .word,
 .status-line[data-short~="guard"] .background-now .word,
 .status-line[data-short~="guard"] .schedules-now .word,
@@ -7532,7 +7373,7 @@ pre.diff .del {
 }
 
 .extension-title {
-    font-size: 14px;
+    font-size: var(--scale-ui, 14px);
     color: var(--text);
 }
 
@@ -8463,6 +8304,11 @@ pre.diff .del {
     color: var(--muted);
 }
 
+/* No count there: the name takes its place at the left. */
+.group-name:not(:has(~ .group-count)) {
+    margin-right: auto;
+}
+
 /* A dot on a folded group: a session inside needs you, or failed. */
 .group-trouble {
     flex: none;
@@ -8587,6 +8433,8 @@ pre.diff .del {
  */
 .session-row {
     --row-line: calc(24px + 12px * var(--space-y));
+    /* Where a row's title starts, past the room for its mark: the line between rows and the chips start there too. */
+    --title-x: 25px;
 }
 
 .session-fold {
@@ -8703,7 +8551,7 @@ pre.diff .del {
     display: grid;
     grid-template-columns: 8px minmax(0, 1fr) auto;
     align-items: center;
-    gap: 0 11px;
+    gap: 0 6px;
     width: 100%;
     /* 36px, 32px, and 29px. */
     height: calc(24px + 12px * var(--space-y));
@@ -8756,7 +8604,7 @@ pre.diff .del {
     content: "";
     position: absolute;
     top: 0;
-    inset-inline-start: calc(var(--linked-depth, 0) * 14px + 10px);
+    inset-inline-start: calc(var(--linked-depth, 0) * 14px + var(--title-x));
     inset-inline-end: 10px;
     border-top: 1px solid var(--hair);
     pointer-events: none;
@@ -8795,7 +8643,7 @@ pre.diff .del {
 
 /*
  * A session's square: its folder's color (--folder), 8px with softly rounded corners, in the shape of its state. Solid:
- * finished, not read yet. Hollow and dim: read, or never run. Quadrants with one lit: working. Two bars: waiting for
+ * finished, not read yet. Hollow and dim: read, or never run (nothing in the session list). Quadrants with one lit: working. Two bars: waiting for
  * you. A hollow square with a dot: waiting for a provider's limit to clear. A cross: failed, cut out of a solid square while not read, drawn once read.
  */
 .state-mark {
@@ -8817,6 +8665,11 @@ pre.diff .del {
 .state-mark.seen {
     box-shadow: inset 0 0 0 var(--line-w) currentColor;
     opacity: 0.55;
+}
+
+/* A quiet session that is read has nothing to tell: no mark in the list, and its room stays, so titles line up. */
+.session-mark .state-mark.seen:not(.failed) {
+    box-shadow: none;
 }
 
 /* Pi Pocket's spinner, in the folder's color: one lit quadrant stepping around the four. */
@@ -8995,6 +8848,51 @@ pre.diff .del {
     gap: 2px;
 }
 
+/* Appearance's Session details: the folder on a second line, after the draft's mark when there is one. */
+.sessions .session-items .session-row.with-details {
+    --row-line: calc(32px + 16px * var(--space-y));
+    contain-intrinsic-size: auto var(--row-line);
+}
+.session-row.with-details > .session {
+    height: var(--row-line);
+}
+.session-row.with-details .session-title {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    row-gap: calc(3px * var(--space-y));
+    line-height: 1.25;
+}
+.session-row.with-details .session-name {
+    grid-area: 1 / 1 / 2 / -1;
+}
+.session-row.with-details .session-draft {
+    grid-area: 2 / 1;
+    font-weight: 600;
+}
+.session-row.with-details .session-draft:not(:empty)::after {
+    content: "·" / "";
+    color: var(--muted);
+    margin-left: 7px;
+}
+.session-row.with-details .session-title::after {
+    content: attr(data-project) / "";
+    grid-area: 2 / 2;
+    color: var(--muted);
+    font: 450 12px/1.3 var(--sans);
+    letter-spacing: normal;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.session-row.with-details > .session-chips {
+    margin-top: 2px;
+}
+
+@media (pointer: coarse) {
+    .sessions .session-items .session-row.with-details {
+        --row-line: max(44px, calc(32px + 16px * var(--space-y)));
+    }
+}
+
 .session-title.with-crumb .session-name {
     flex: none;
     max-width: 65%;
@@ -9160,25 +9058,6 @@ pre.diff .del {
     font-variant-numeric: tabular-nums;
 }
 
-.session-status + .session-time {
-    margin-inline-start: 3px;
-}
-
-@container sessions (max-width: 335px) {
-    .session-status + .session-time {
-        display: none;
-    }
-}
-
-@container sessions (min-width: 336px) {
-    .needs-you .session-side:has(.session-status + .session-time),
-    .needs-you .session-status + .session-time {
-        display: block;
-        text-align: right;
-        line-height: 1.1;
-    }
-}
-
 /* Hold Alt: each of the first nine rows shows the number that jumps to it, in the time's place. */
 .session-num {
     display: none;
@@ -9217,7 +9096,9 @@ pre.diff .del {
         }
     }
     @supports selector(&) {
-        .sidebar .session-row:not(.lead-row) > .session:not(:has(.with-hit, .with-crumb)) {
+        .sidebar
+            .session-row:not(.lead-row, .with-details)
+            > .session:not(:has(.with-hit, .with-crumb)) {
             grid-template-rows: repeat(2, calc((var(--row-line) - 2px) / 2));
 
             & .session-title {
@@ -9371,7 +9252,7 @@ pre.diff .del {
     flex-wrap: wrap;
     gap: 4px;
     min-width: 0;
-    margin: calc(-1px - 2px * var(--space-y)) 10px calc(5px + 2px * var(--space-y)) 30px;
+    margin: calc(-1px - 2px * var(--space-y)) 10px calc(5px + 2px * var(--space-y)) var(--title-x);
     pointer-events: none;
 }
 
@@ -9922,13 +9803,6 @@ div.group-head {
     vertical-align: -2px;
 }
 
-/* At smaller widths the row hides its age. Keep it in the preview there. */
-@container sessions (min-width: 336px) {
-    .need-age.in-row {
-        display: none;
-    }
-}
-
 @container sessions (max-width: 279px) {
     .need-foot {
         flex-wrap: wrap;
@@ -10160,7 +10034,7 @@ div.group-head {
 }
 
 .splash > * {
-    width: min(1000px, 100%);
+    width: min(var(--scale-home, 1000px), 100%);
     flex: none;
 }
 
@@ -10218,7 +10092,7 @@ div.group-head {
     white-space: nowrap;
     text-overflow: ellipsis;
     margin-bottom: 6px;
-    font: 600 15px var(--mono);
+    font: 600 var(--scale-title, 15px) var(--mono);
     color: var(--text);
 }
 
@@ -10231,7 +10105,7 @@ div.group-head {
     grid-template-columns: 62px minmax(0, 1fr);
     gap: 12px;
     margin: 0;
-    font-size: 13px;
+    font-size: var(--scale-small, 13px);
     line-height: 1.5;
 }
 
@@ -10266,14 +10140,14 @@ div.group-head {
 }
 
 .splash-actions .button {
-    min-height: 44px;
+    min-height: var(--scale-place, 44px);
     padding: 0 14px;
     gap: 8px;
     border: 1px solid var(--hair-2);
     border-radius: var(--r-control);
     background: var(--card);
     color: var(--text);
-    font-size: 14px;
+    font-size: var(--scale-title, 14px);
     font-weight: 500;
 }
 
@@ -10339,7 +10213,7 @@ div.group-head {
     flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
-    min-height: 44px;
+    min-height: var(--scale-button, 44px);
     margin-bottom: 6px;
     padding-bottom: 4px;
     border-bottom: 1px solid var(--hair);
@@ -10347,7 +10221,7 @@ div.group-head {
 
 .splash-heading h2 {
     margin: 0;
-    font-size: 20px;
+    font-size: var(--scale-name, 20px);
     font-weight: 600;
     color: var(--text);
 }
@@ -10360,7 +10234,7 @@ div.group-head {
 .splash-link,
 .splash-row {
     align-items: center;
-    min-height: 44px;
+    min-height: var(--scale-button, 44px);
     padding: 4px 8px;
     border-radius: var(--r-control);
     transition: background-color var(--t-hover) var(--ease-out);
@@ -10369,12 +10243,12 @@ div.group-head {
 .splash-link {
     display: flex;
     gap: 8px;
-    font-size: 14px;
+    font-size: var(--scale-small, 14px);
     font-weight: 500;
 }
 
 .splash-link span {
-    font: 13px var(--mono);
+    font: var(--scale-label, 13px) var(--mono);
 }
 
 .splash-link[data-family-open="home-attention"] {
@@ -10383,7 +10257,7 @@ div.group-head {
 
 .splash-link small {
     color: var(--muted);
-    font-size: 13px;
+    font-size: var(--scale-small, 13px);
     font-weight: 400;
 }
 
@@ -10415,7 +10289,11 @@ div.group-head {
     grid-template-columns: 52px 10px 17% minmax(0, 1fr) 136px;
     align-content: center;
     gap: 2px 12px;
-    min-height: clamp(44px, 6vh, 40px + 12px * var(--space-y));
+    min-height: clamp(
+        var(--scale-place, 44px),
+        6vh,
+        var(--scale-row, 40px) + 12px * var(--space-y)
+    );
     padding-block: 2px;
     text-align: left;
 }
@@ -10437,12 +10315,12 @@ div.group-head {
 }
 
 .splash-key {
-    height: 28px;
+    height: var(--scale-tool, 28px);
     display: grid;
     place-items: center;
     border: 1px solid var(--hair-2);
     border-radius: calc(var(--r-tag) + 1px);
-    font: 12px / 1 var(--mono);
+    font: var(--scale-meta, 12px) / 1 var(--mono);
     color: var(--body);
 }
 
@@ -10462,7 +10340,7 @@ div.group-head {
     -webkit-line-clamp: 2;
     overflow: hidden;
     overflow-wrap: anywhere;
-    font: 500 16px / 1.25 var(--sans);
+    font: 500 var(--scale-heading, 16px) / 1.25 var(--sans);
     color: var(--text);
 }
 
@@ -10491,7 +10369,7 @@ div.group-head {
 }
 
 .splash-status {
-    font: 500 13px var(--sans);
+    font: 500 var(--scale-small, 13px) var(--sans);
     color: var(--body);
 }
 
@@ -10519,7 +10397,7 @@ div.group-head {
         grid-row: 1;
     }
     .splash-title {
-        font-size: 15px;
+        font-size: var(--scale-heading, 15px);
         -webkit-line-clamp: 1;
     }
 }
@@ -11108,7 +10986,7 @@ div.group-head {
 }
 
 .pop-menu-row-name {
-    font-size: 0.86rem;
+    font-size: var(--scale-ui, 0.86rem);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -11319,7 +11197,7 @@ div.group-head {
 .model-menu .pop-menu-head {
     padding: 8px 14px 4px;
     border-bottom: 0;
-    font-size: 14px;
+    font-size: var(--scale-ui, 14px);
     font-weight: 600;
 }
 
@@ -11376,7 +11254,7 @@ div.group-head {
 }
 
 .model-menu .pop-menu-row-name {
-    font-size: 14px;
+    font-size: var(--scale-ui, 14px);
 }
 
 @media (pointer: coarse) {
@@ -11395,7 +11273,7 @@ div.group-head {
 }
 
 .model-menu .pop-menu-row-sub {
-    font: 12px var(--mono);
+    font: var(--scale-meta, 12px) var(--mono);
     color: var(--muted);
 }
 
@@ -11828,7 +11706,7 @@ div.group-head {
 
 .field input,
 .field textarea {
-    font-size: 14.5px;
+    font-size: var(--scale-ui, 14.5px);
     border-radius: calc(var(--r-control) + 1px);
 }
 
@@ -11901,12 +11779,12 @@ div.group-head {
     align-items: center;
     justify-content: center;
     gap: 0.35rem;
-    min-height: 38px;
+    min-height: var(--scale-button, 38px);
     border: 1px solid transparent;
     background: var(--card-2);
     border-radius: var(--r-control);
     padding: 7px 16px;
-    font-size: 13.5px;
+    font-size: var(--scale-ui, 13.5px);
     font-weight: 500;
     text-decoration: none;
     color: var(--text);
@@ -11993,10 +11871,10 @@ div.group-head {
 }
 
 .button.small {
-    min-height: 30px;
+    min-height: var(--scale-control, 30px);
     padding: 4px 11px;
     border-radius: calc(var(--r-row) - 1px);
-    font-size: 12.5px;
+    font-size: var(--scale-label, 12.5px);
 }
 
 .button.wide {
@@ -13422,7 +13300,7 @@ div.group-head {
 }
 
 .auth-inline-head strong {
-    font-size: 14px;
+    font-size: var(--scale-ui, 14px);
     font-weight: 600;
 }
 
@@ -14207,11 +14085,6 @@ body.plain-page {
     z-index: 1;
 }
 
-.people-button .people-here + .people-more {
-    align-self: flex-end;
-    margin-bottom: 4px;
-}
-
 .avatar {
     display: inline-grid;
     place-items: center;
@@ -14793,6 +14666,21 @@ textarea.notes {
 /* The trust question keeps its words a readable width: on a phone its answers go under them, together, to the right. */
 .trust-bar > .grow {
     flex: 1 1 15rem;
+}
+
+/* In the pane, not above the message box. */
+.old-worktrees-what {
+    display: block;
+    color: var(--muted);
+}
+
+.old-worktrees-bar {
+    margin: 8px 12px;
+}
+
+/* On the start screen nothing above it clears a phone's status bar. */
+.old-worktrees-bar:first-child {
+    margin-top: max(8px, env(safe-area-inset-top));
 }
 
 /* The plan bar's words keep a readable width too: its buttons go under them when they would squeeze them. */
@@ -15515,7 +15403,7 @@ textarea.notes {
     flex: 1 1 auto;
     resize: vertical;
     min-height: 140px;
-    font-size: 14px;
+    font-size: var(--scale-ui, 14px);
     line-height: 1.45;
 }
 
@@ -16807,7 +16695,7 @@ textarea.notes {
     gap: 2px 8px;
     min-height: 24px;
     min-width: 0;
-    font-size: 14px;
+    font-size: var(--scale-ui, 14px);
     font-weight: 600;
     color: var(--text);
     text-align: left;
@@ -18674,7 +18562,7 @@ textarea.notes {
     gap: 16px;
     padding: calc(12px * var(--space-y)) calc(14px * var(--space-x));
     background: var(--o-bg);
-    font-size: 14px;
+    font-size: var(--scale-ui, 14px);
 }
 
 .setting-row .segmented {
@@ -18957,7 +18845,7 @@ textarea.notes {
     padding: 6px 0;
     font-weight: 500;
     color: var(--text);
-    font-size: 14px;
+    font-size: var(--scale-ui, 14px);
 }
 
 .font-title,
@@ -19144,7 +19032,7 @@ textarea.notes {
     display: flex;
     align-items: center;
     gap: 8px;
-    height: 58px;
+    height: var(--panel-bar-h);
     flex: none;
     padding: 0 10px 0 16px;
     border-bottom: 1px solid var(--hair);
@@ -21094,7 +20982,7 @@ textarea.notes {
 }
 
 .dr.wide .dr-row {
-    font: 13.5px/1.35 var(--sans);
+    font: var(--scale-small, 13.5px) / 1.35 var(--sans);
     gap: 5px;
 }
 
@@ -21111,7 +20999,7 @@ textarea.notes {
     align-items: center;
     gap: 6px;
     width: 100%;
-    min-height: 28px;
+    min-height: var(--scale-segment, 28px);
     padding: 4px 8px 4px calc(8px + min(30%, var(--depth, 0) * min(3%, 14px)));
     border-radius: var(--r-seg);
     text-align: left;
@@ -21383,7 +21271,7 @@ button.ft-row:active {
     align-items: center;
     gap: 8px;
     flex: none;
-    height: calc(58px + env(safe-area-inset-top));
+    height: calc(var(--panel-bar-h) + env(safe-area-inset-top));
     padding: env(safe-area-inset-top) 10px 0 14px;
     border-bottom: 1px solid var(--hair);
 }
@@ -21439,7 +21327,7 @@ button.ft-row:active {
     align-items: center;
     gap: 8px;
     flex: none;
-    height: calc(58px + env(safe-area-inset-top));
+    height: calc(var(--panel-bar-h) + env(safe-area-inset-top));
     padding: env(safe-area-inset-top) 10px 0 14px;
     border-bottom: 1px solid var(--hair);
 }
@@ -21889,6 +21777,44 @@ button.ft-row:active {
     white-space: nowrap;
 }
 
+/* The files a path may mean: a line each, its folder cut from the left so that what tells them apart stays. */
+.file-absent {
+    margin: 0;
+    overflow-wrap: anywhere;
+}
+
+.file-match {
+    display: flex;
+    align-items: center;
+    width: 100%;
+    min-height: 40px;
+    text-align: left;
+    color: var(--text);
+    font: 13px var(--mono);
+    white-space: nowrap;
+}
+
+@media (hover: hover) {
+    .file-match:hover .file-match-name {
+        color: var(--accent);
+    }
+}
+
+.file-match-folder {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    direction: rtl;
+    color: var(--muted);
+}
+
+.file-match-name {
+    flex: none;
+    max-width: 75%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
 .file-tools .icon-button {
     width: 32px;
     height: 32px;
@@ -21912,11 +21838,11 @@ button.ft-row:active {
     .files-root {
         padding-left: 6px;
         color: var(--muted);
-        font-size: 12px;
+        font-size: var(--scale-label, 12px);
     }
     .files-tabs button {
-        height: 30px;
-        font-size: 14px;
+        height: var(--scale-segment, 30px);
+        font-size: var(--scale-small, 14px);
         font-weight: 550;
     }
     .ft.side .ft-pane {
@@ -21925,29 +21851,29 @@ button.ft-row:active {
     }
     .ft-tools {
         flex: none;
-        height: 60px;
+        height: var(--scale-tools, 60px);
         padding: 0 8px 0 12px;
         border-bottom: 1px solid var(--hair);
     }
     .ft-filter {
         min-width: 0;
-        height: 32px;
+        height: var(--scale-control, 32px);
         font-size: 13px;
         background: var(--field);
     }
     .ft-tools .icon-button,
     .ft-view-head .icon-button {
-        width: 32px;
-        height: 32px;
+        width: var(--scale-control, 32px);
+        height: var(--scale-control, 32px);
     }
     .ft-tree {
         padding: 6px 6px 12px 10px;
     }
     .ft-row {
-        min-height: calc(22px + 6px * var(--space-y));
+        min-height: calc(var(--scale-tree, 22px) + 6px * var(--space-y));
         padding: 3px 8px 3px calc(6px + min(30%, var(--depth, 0) * 12px));
         scroll-margin-block: 6px;
-        font: 13.5px/1.35 var(--sans);
+        font: var(--scale-small, 13.5px) / 1.35 var(--sans);
     }
     .ft-row.dir {
         font-weight: 550;
@@ -22054,7 +21980,7 @@ button.ft-row:active {
     display: flex;
     align-items: center;
     gap: 4px;
-    min-height: 58px;
+    min-height: var(--panel-bar-h);
     flex: none;
     padding: env(safe-area-inset-top) 8px 0 10px;
     border-bottom: 1px solid var(--hair);
@@ -23880,28 +23806,6 @@ button.ft-row:active {
             left: -10px;
         }
     }
-    :root[data-density="comfortable"]
-        .session-row:not(.with-chips)
-        .session-title:not(.with-hit, .with-crumb) {
-        display: -webkit-box;
-        -webkit-box-orient: vertical;
-        -webkit-line-clamp: 2;
-        white-space: normal;
-        overflow-wrap: anywhere;
-        line-height: 1.3;
-    }
-    @container sessions (min-width: 336px) {
-        .session-side {
-            --session-side-width: 92px;
-        }
-    }
-    :root[data-density="comfortable"]
-        .session-row:not(.with-chips, .with-fold, .needs-you)
-        .session-side:not(:has(.session-limit)) {
-        width: var(--session-side-width, 70px);
-        gap: 2px 4px;
-        flex-wrap: wrap;
-    }
     .session:active,
     .session-tabs button:active,
     .sessions button.group-head:active,
@@ -23969,22 +23873,17 @@ button.ft-row:active {
         width: 32px;
         height: 36px;
     }
-    /* Split the gap evenly with the model and the send mode. */
-    .composer-row .more-button::before {
-        content: "";
-        position: absolute;
-        inset: -4px -2px;
-    }
     .composer-row .stop-button,
     .composer-row .send-button {
         width: 36px;
         height: 36px;
     }
-    /* Kept small to fit one line on a phone; a layer past each takes a tap about 40px wide and tall. */
+    /* Kept small to fit one line on a phone; a layer past each takes a tap 44px wide and tall. */
     .composer-row
         :is(
             .places-button,
             .attach-button,
+            .more-button,
             .model-chip,
             .plan-chip,
             .mode-pick-button,
@@ -23998,6 +23897,7 @@ button.ft-row:active {
         :is(
             .places-button,
             .attach-button,
+            .more-button,
             .model-chip,
             .plan-chip,
             .mode-pick-button,
@@ -24007,11 +23907,14 @@ button.ft-row:active {
         )::before {
         content: "";
         position: absolute;
-        inset: -4px -2px;
+        inset: calc((100% - 44px) / 2) min(0px, (100% - 44px) / 2);
     }
-    /* The chips are shorter: their layers reach further up and down. */
-    .composer-row :is(.model-chip, .plan-chip, .mode-pick-button)::before {
-        inset: -5px -2px;
+    /* To the side where the row has room, not over their neighbor's. */
+    .composer-row :is(.stop-button, .send-button)::before {
+        inset: -4px -2px -4px -8px;
+    }
+    .composer-row :is(.stop-button, .send-button):last-child::before {
+        inset: -4px -6px -4px -2px;
     }
     /* The modes in its menu, a thumb's height each. */
     .mode-menu .session-menu-item {
@@ -24067,21 +23970,14 @@ button.ft-row:active {
     .check {
         min-height: 40px;
     }
-    /* Boxed ones (Copy, tabs, Run, the top bar's changes) keep their box; an invisible layer past it
+    /* Boxed ones (Copy, tabs, Run) keep their box; an invisible layer past it
      * takes the tap. */
     .code-head .copy,
     .rich-tabs button,
-    .rich-run,
-    .changes-button {
+    .rich-run {
         position: relative;
         /* Above what follows (a preview's frame), so the layer past the box takes the tap there too. */
         z-index: 1;
-    }
-    /* Taller only: its neighbours touch it, and must keep their own edges. */
-    .changes-button::after {
-        content: "";
-        position: absolute;
-        inset: -8px 0;
     }
     .code-head .copy::after,
     .rich-tabs button::after,
@@ -26867,7 +26763,7 @@ button.ft-row:active {
     outline: 0;
     background: transparent;
     color: var(--text);
-    font: 15px/1.45 var(--sans);
+    font: var(--scale-ui, 15px) / 1.45 var(--sans);
 }
 
 .pip-composer > .icon-button {
@@ -27219,7 +27115,7 @@ button.ft-row:active {
     padding-inline: 4px;
     border-bottom: 3px solid transparent;
     color: var(--muted);
-    font-size: 14px;
+    font-size: var(--scale-ui, 14px);
     font-weight: 500;
 }
 
@@ -28543,7 +28439,7 @@ button.ft-row:active {
     white-space: nowrap;
 }
 .library-name {
-    font-size: 15px;
+    font-size: var(--scale-title, 15px);
     font-weight: 500;
 }
 .library-line,
@@ -28644,7 +28540,7 @@ button.ft-row:active {
 }
 .ext-inspector-hero p {
     grid-column: 1 / -1;
-    font-size: 15px;
+    font-size: var(--scale-ui, 15px);
 }
 .ext-inspector-hero code {
     padding: 1px 4px;
@@ -28701,7 +28597,7 @@ button.ft-row:active {
 .ext-inspector-section h4 {
     margin: 0 0 4px;
     color: var(--text);
-    font-size: 15px;
+    font-size: var(--scale-ui, 15px);
     font-weight: 500;
 }
 .ext-inspector > .error-box,
@@ -30069,7 +29965,7 @@ pre.gallery-code {
 .overview-session {
     min-width: 0;
     color: var(--text);
-    font-size: 14px;
+    font-size: var(--scale-ui, 14px);
     font-weight: 500;
     white-space: nowrap;
     overflow: hidden;
@@ -30341,7 +30237,7 @@ pre.gallery-code {
     border-radius: var(--r-control);
     background: var(--bg);
     color: var(--text);
-    font-size: 14px;
+    font-size: var(--scale-ui, 14px);
     font-weight: 500;
     line-height: 1.25;
     text-align: center;
@@ -30454,7 +30350,7 @@ pre.gallery-code {
     min-height: 40px;
     padding: 8px 10px;
     background: var(--bg);
-    font-size: 14px;
+    font-size: var(--scale-ui, 14px);
 }
 
 textarea.surf-input {
@@ -30506,7 +30402,7 @@ textarea.surf-input {
     border-radius: var(--r-control);
     background: var(--bg);
     color: var(--text);
-    font-size: 14px;
+    font-size: var(--scale-ui, 14px);
     overflow-wrap: anywhere;
     transition:
         border-color var(--t-hover) var(--ease-out),
@@ -31583,5 +31479,38 @@ button.live-why.open {
     .code-head .copy,
     .code-head .code-fold {
         min-height: 36px;
+    }
+}
+
+/* The desktop scale's icons, and the few places where one size of its own is wrong for a mouse. */
+@media (min-width: 700px) and (pointer: fine) {
+    :is(.topbar, .files-bar) .icon-button .icon,
+    .composer-row :is(.attach-button, .places-button, .more-button, .composer-mic) .icon {
+        width: var(--scale-icon);
+        height: var(--scale-icon);
+    }
+
+    .answer-actions .icon,
+    .activity-symbol {
+        width: var(--scale-small-icon);
+        height: var(--scale-small-icon);
+    }
+
+    .files-bar .icon-button {
+        width: var(--scale-control);
+        height: var(--scale-control);
+    }
+
+    .launcher-input input {
+        font-size: 15px;
+    }
+
+    .approval {
+        gap: 10px;
+        padding: 14px;
+    }
+
+    .approval-head {
+        gap: 8px;
     }
 }

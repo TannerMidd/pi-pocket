@@ -6,6 +6,7 @@ import { useBack } from "./back.js";
 import { schedulesAvailable } from "./commands.js";
 import { fromServer } from "./seen.js";
 import { openUsage, serverNow, sessionUsage, UsageMeter } from "./sheets/usage.js";
+import { backgroundAvailable, featureOn, guardShown } from "./features.js";
 import { defineItem, slotItems } from "./slots.js";
 import {
     actions,
@@ -42,7 +43,7 @@ const coarse = matchMedia("(pointer: coarse)").matches;
  * gaps first, then the others in order.
  */
 const SHORTER = [
-    ...["words", "here", "cache", "wait", "ext", "window", "context"],
+    ...["words", "cache", "wait", "ext", "window", "context"],
     ...["used", "guard", "bare"],
 ];
 /** A line that fits on no row even so keeps the nouns: a bare "2" or "failed" says too little. */
@@ -221,8 +222,13 @@ defineItem("status", {
         // People, not tabs: one person with a phone and a laptop open is one here (presence has a row per person).
         const here = presence.length || view.viewers?.length || 1;
 
+        // Alone here says nothing.
+        if (here === 1) {
+            return null;
+        }
+
         return html`<span
-            class=${`here ${here === 1 ? "alone" : ""}`}
+            class="here"
             title=${`${(view.viewers ?? []).join(", ")}${view.clients > here ? ` · ${view.clients} tabs` : ""}`}
         >
             <span class="num">${here}</span> here
@@ -710,6 +716,7 @@ const backgroundTitle = (count) =>
 
 defineItem("status", {
     id: "core:background",
+    available: backgroundAvailable,
     label: "Background tasks",
     order: 650,
     render() {
@@ -803,6 +810,7 @@ function SchedulesPill({ schedules }) {
 defineItem("status", {
     id: "core:schedules",
     label: "Scheduled messages",
+    available: () => featureOn("schedules"),
     order: 50,
     render() {
         const schedules = schedulesNow();
@@ -818,16 +826,13 @@ defineItem("status", {
 defineItem("status", {
     id: "core:guard",
     label: "Lancet Guard",
+    available: guardShown,
     order: 700,
     fixed: true,
     render() {
         const { guard } = store.state;
         // On but not loaded: the guard blocks bash, background, write, and edit until it loads or is turned off.
         const failed = guard?.enabled && guard.available === false;
-
-        if (!guard?.enabled && !guard?.available) {
-            return null;
-        }
 
         const state = failed ? "failed" : guard.enabled ? "on" : "off";
 

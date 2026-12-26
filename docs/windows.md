@@ -39,7 +39,7 @@ Setup also makes:
 
 New sessions start in your user folder. **Quit Pi Pocket** stops the server, with each command that its agents run, and closes the window.
 
-Inside sessions, `node` and `npm` are the installer's own, and a global npm install (`npm install -g …`) goes into Pi Pocket's prefix. Pi's `bash` tool needs [Git for Windows](https://git-scm.com/download/win), or another `bash.exe` on `PATH` (Pi's own Windows guide is `docs/windows.md` in the `@earendil-works/pi-coding-agent` package). Setup says so at the end when it cannot find Git Bash.
+Inside sessions, `node` and `npm` are the installer's own. A global npm install (`npm install -g …`) goes where that npm puts it, or into your own `NPM_CONFIG_PREFIX`; since 0.37.0 no longer into the prefix that holds Pi Pocket, `app\`. Pi's `bash` tool needs [Git for Windows](https://git-scm.com/download/win), or another `bash.exe` on `PATH` (Pi's own Windows guide is `docs/windows.md` in the `@earendil-works/pi-coding-agent` package). Setup says so at the end when it cannot find Git Bash.
 
 Background tasks (Pi's `background` tool) work on Windows since 0.30.0, with Git Bash. Windows has no process groups or signals, so Pi Pocket follows a task's processes another way: a small Windows PowerShell helper (no admin rights) reads the process table, puts each task in a job object, and ends a process only after it checks the process's start time. What is weaker than on Linux and macOS:
 

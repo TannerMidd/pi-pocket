@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { browserAvailable, openInBrowser } from "../browser.js";
 import { mentionText } from "../files.js";
+import { browseFolder } from "../files-panel.js";
 import { highlightLines, langOf } from "../highlight.js";
 import { HtmlPreview } from "../rich.js";
 import { RunFrame } from "../run-frame.js";
@@ -51,9 +52,20 @@ function useLines(file, path) {
 /**
  * A file of the session, read-only: text with line numbers and colors (Markdown shows rendered too), an image, or a
  * folder to browse, under a bar with its path and the viewer's buttons (copy, mention, preview). `line` scrolls to and
- * marks that line. `onOpen` opens an entry of a folder. `refresh` changes when the same file is asked for again.
+ * marks that line. `onOpen` opens an entry of a folder. `refresh` changes when the same file is asked for again. `path`
+ * can be as a message has it: the server finds the file it means, and the bar shows the path it opened. When it finds
+ * several, they are listed; when none, `onBrowse` opens the nearest folder.
  */
-export function FileView({ path, line, refresh, onOpen = openFile, onLoad, afterMention, header }) {
+export function FileView({
+    path,
+    line,
+    refresh,
+    onOpen = openFile,
+    onBrowse = browseFolder,
+    onLoad,
+    afterMention,
+    header,
+}) {
     const [file, setFile] = useState(null);
     const [error, setError] = useState(null);
     const markdown = isMarkdown(path);
@@ -83,7 +95,7 @@ export function FileView({ path, line, refresh, onOpen = openFile, onLoad, after
         }
 
         setError(null);
-        actions.view(path).then(
+        actions.findFile(path).then(
             (each) => {
                 if (live) {
                     setFile(each);
@@ -130,6 +142,8 @@ export function FileView({ path, line, refresh, onOpen = openFile, onLoad, after
     const shown = file?.display ?? path;
     const name = shown.replace(/\/$/, "").split("/").pop() || shown;
     const { conversationId } = store.state;
+    // No file: a list of those it may be, or none.
+    const absent = file?.kind === "matches" || file?.kind === "missing";
 
     const mention = () => {
         if (
@@ -145,13 +159,14 @@ export function FileView({ path, line, refresh, onOpen = openFile, onLoad, after
     };
 
     const details = [
+        file?.target && `→ ${file.target}`,
         file?.size !== undefined && formatBytes(file.size),
         file?.kind === "text" && `${lines.length} ${lines.length === 1 ? "line" : "lines"}`,
     ]
         .filter(Boolean)
         .join(" · ");
     const controls = html`<${FileActions}
-        file=${file}
+        file=${absent ? null : file}
         onMention=${mention}
         previewable=${markdown || page}
         preview=${preview}
@@ -164,6 +179,7 @@ export function FileView({ path, line, refresh, onOpen = openFile, onLoad, after
     <div class="file-viewer">
         ${
             !header &&
+            !absent &&
             html`<header class="file-tools">
                 <span class="muted small mono file-path" title=${file?.path ?? path}>
                     ${shown}${details ? ` · ${details}` : ""}
@@ -173,6 +189,16 @@ export function FileView({ path, line, refresh, onOpen = openFile, onLoad, after
         }
         ${error && html`<p class="muted">${error}</p>`}
         ${!file && !error && html`<${Loader} label="Opening" />`}
+        ${
+            absent &&
+            html`<${Absent}
+                path=${path}
+                line=${line}
+                found=${file}
+                onOpen=${onOpen}
+                onBrowse=${onBrowse}
+            />`
+        }
         ${
             file?.kind === "image" &&
             html`<img class="file-image" src=${fileUrl(file.path)} alt=${name} />`
@@ -260,6 +286,47 @@ export function FileView({ path, line, refresh, onOpen = openFile, onLoad, after
             </p>`
         }
     </div>`;
+}
+
+/** What a path that names no file may mean: a line for each file that ends the same way, or the nearest folder. */
+function Absent({ path, line, found, onOpen, onBrowse }) {
+    if (found.kind === "missing") {
+        const { folder } = found;
+
+        return html`<p class="muted file-absent">
+            ${path} is not there.${" "}
+            ${
+                folder &&
+                html`<button class="link" onClick=${() => onBrowse(folder.path)}>
+                    Browse ${folder.display.split("/").pop() || folder.display}
+                </button>`
+            }
+        </p>`;
+    }
+
+    return html`${
+        !found.whole &&
+        html`<p class="muted file-absent">${path} is not there. Files with the same name:</p>`
+    }
+    <div class="file-matches">
+        ${found.matches.map((each) => {
+            const name = each.display.split("/").pop();
+
+            return html`<button
+                key=${each.path}
+                type="button"
+                class="file-match"
+                title=${each.path}
+                onClick=${() => onOpen(each.path, line)}
+            >
+                <span class="file-match-folder">
+                    <bdi>${each.display.slice(0, -name.length)}</bdi>
+                </span>
+                <span class="file-match-name">${name}</span>
+            </button>`;
+        })}
+    </div>
+    ${found.more > 0 && html`<p class="muted small">And ${found.more} more.</p>`}`;
 }
 
 /** A file's lines, numbered, colored when there are colors, the first `FILE_LINES` of them unless `all`. */
@@ -359,7 +426,7 @@ function FileActions({ file, onMention, previewable, preview, onPreview, running
 
 /** The viewer as a sheet: opened from a path in a reply, a tool card, a mention, or Changes. */
 export function FileSheet({ path, line, refresh }) {
-    const [name, setName] = useState(path.replace(/\/$/, "").split("/").pop() || path);
+    const [name, setName] = useState(path.replace(/\/$/, "").split(/[/\\]/).pop() || path);
 
     return html`<${Sheet} title=${name} onClose=${closeSheet} wide=${true} size="wide">
         <${FileView}

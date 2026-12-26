@@ -1178,7 +1178,7 @@ export function BrowserButton() {
     // Quiet with no page open: the menu has the browser. On a phone a page open is a dot on the places button (by the
     // message box) instead, so the top bar keeps room.
     return html`<button
-        class=${`icon-button badge-host ${browserOpen ? "on" : live ? "quiet-phone" : "quiet"}`}
+        class=${`icon-button badge-host ${browserOpen ? "on" : live ? "top-toggle" : "quiet"}`}
         aria-label="Browser"
         aria-pressed=${browserOpen}
         title="Browser (Alt+B)"

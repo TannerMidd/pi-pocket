@@ -1,4 +1,5 @@
 // Appearance: the theme and the colors, and how the app looks and moves.
+import { WHAT } from "./workspaces.js";
 import { useEffect, useRef, useState } from "preact/hooks";
 import {
     actions,
@@ -33,7 +34,7 @@ import {
     MIN_TEXT,
     STEP_TEXT,
 } from "../theme.js";
-import { arranged, move, resetSlot, setShown, SLOTS } from "../slots.js";
+import { layoutItems, move, resetSlot, setShown, SLOTS } from "../slots.js";
 import { html, Icon, Sheet, Switch } from "../ui.js";
 import { pipAvailable } from "../pip.js";
 import { QUOTE_STYLES, quoteStyleOf } from "../quote-box.js";
@@ -44,7 +45,7 @@ import { memoryAvailable } from "./memory.js";
 const touch = matchMedia("(pointer: coarse)").matches;
 
 /** A theme as a card: a tiny Hyprland desktop drawn in its own colors. */
-function ThemeCard({ id, desktop = false }) {
+export function ThemeCard({ id, desktop = false }) {
     const palette = paletteOf(id);
     const vars = varsStyle(themeVars(palette));
     // "Desktop" on a server without an Omarchy desktop shows Tokyo Night.
@@ -564,7 +565,7 @@ function SettingRow({ title, detail, children }) {
  * extensions' alike. Fixed ones (the menu, Lancet Guard) always show, in their place. Saved in this browser.
  */
 function SlotLayout({ slot }) {
-    const list = arranged(slot);
+    const list = layoutItems(slot);
     const movable = list.filter(({ item }) => !item.fixed).map(({ item }) => item.id);
     const changed = Object.keys(prefs().layout?.[slot] ?? {}).length > 0;
 
@@ -703,6 +704,23 @@ function AppearanceSettings({ p, desktop }) {
                     label="Tiled windows"
                     onChange=${() => setPrefs({ tiling: !p.tiling })}
                 />
+            <//>
+            <${SettingRow} title="Group sessions by" detail=${WHAT}>
+                <div class="segmented">
+                    ${[
+                        ["folder", "Folder"],
+                        ["workspace", "Workspace"],
+                    ].map(
+                        ([value, label]) =>
+                            html`<button
+                                class=${p.sessionsBy === value ? "on" : ""}
+                                aria-pressed=${p.sessionsBy === value}
+                                onClick=${() => setPrefs({ sessionsBy: value, group: "folder" })}
+                            >
+                                ${label}
+                            </button>`,
+                    )}
+                </div>
             <//>
             <${SettingRow}
                 title="Peek tiles"
@@ -853,6 +871,16 @@ function AppearanceSettings({ p, desktop }) {
                             </button>`,
                     )}
                 </div>
+            <//>
+            <${SettingRow}
+                title="Session details"
+                detail="Show the folder and tags under each session title."
+            >
+                <${Switch}
+                    on=${p.sessionDetails}
+                    label="Session details"
+                    onChange=${() => setPrefs({ sessionDetails: !p.sessionDetails })}
+                />
             <//>
         </div>
         <div class="label">Conversation</div>

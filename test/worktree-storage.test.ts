@@ -663,6 +663,28 @@ test("remote workspaces, non-git folders, and repos without commits return expli
         assertRejected(await previewWorktreePlacement({ cwd, dataDir }), code, status);
     }
 
+    // Git that has no time to answer does not make a repository a plain folder.
+    const path = process.env.PATH;
+
+    // A fast machine can answer within any limit, so git is a slow one here. Starting it is slow enough on Windows.
+    if (process.platform !== "win32") {
+        const bin = join(sandbox, "slow-bin");
+
+        mkdirSync(bin);
+        writeFileSync(join(bin, "git"), "#!/bin/sh\nexec sleep 10\n", { mode: 0o755 });
+        process.env.PATH = `${bin}:${path ?? ""}`;
+    }
+
+    try {
+        assertRejected(
+            await resolveWorktreeProject(emptyRepo, { timeoutMs: 1 }),
+            "git-error",
+            "blocked",
+        );
+    } finally {
+        process.env.PATH = path;
+    }
+
     // Real read-only parent check on Unix (skip if running as root where chmod 0555 stays writable)
     if (canEnforcePosixPermissions()) {
         const lockedParent = join(sandbox, "locked");

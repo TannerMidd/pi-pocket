@@ -631,6 +631,10 @@ function startServer(first: boolean): void {
             PI_POCKET_LAUNCHER: "1",
             PI_POCKET_ROLLBACK: "1",
             PI_POCKET_NPM_ROLLBACK: "1",
+            // Node reads files with 4 threads at most: 4 reads that hang, in a network folder say, would stop every other
+            // one, the web app's own files too.
+            UV_THREADPOOL_SIZE: process.env.UV_THREADPOOL_SIZE ?? "64",
+            PI_POCKET_USER_UV_THREADPOOL_SIZE: process.env.UV_THREADPOOL_SIZE,
             // The socket goes as `--socket` when it is used; `--desktop` drops the variable, so the server must too.
             PI_POCKET_SOCKET: undefined,
             PI_POCKET_WORKTREES_DIR: undefined,

@@ -3,6 +3,7 @@ import {
     type App,
     cleanUp,
     context,
+    fakeTab,
     lastText,
     modelTexts,
     newSession,
@@ -18,8 +19,9 @@ import type { FauxResponseStep } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import type { ConversationId } from "@earendil-works/pi-durable";
 import type { User } from "../src/server/config.ts";
-import { AuthorsDoc, SubagentsDoc } from "../src/server/docs.ts";
+import { AuthorsDoc, ChatDoc, SubagentsDoc } from "../src/server/docs.ts";
 import type { PushMessage } from "../src/server/push.ts";
+import { runningNow } from "../src/server/running.ts";
 
 /** Asked to, Pi starts a helper subagent, which takes two seconds over its work; anything else is echoed. */
 const route: FauxResponseStep = (request) => {
@@ -340,6 +342,179 @@ test("a call inside a codemode script, whose approval id has a slash, is answere
         assert.equal((await answered).allow, true);
     } finally {
         server.close();
+    }
+});
+
+test("only the owner receives a private review in room events, session lists, push and embedder notifications", async () => {
+    const id = await newSession(app);
+    const alex = app.config.addUser("Guest notification", "guest").user;
+
+    await sayAs(alex, id, "guest participates");
+    await sayAs(owner(app), id, "owner participates");
+    const tab = fakeTab(undefined, alex);
+    const client = { ...tab.client, embedder: "embedder-notify" as const };
+    const store = app.pushStore!;
+    const notify = store.notify;
+    const subscriptions = store.subscriptions;
+    const recipients: string[] = [];
+    const subject = "echo private-review-marker";
+
+    store.subscriptions = (() => [{}]) as never;
+
+    store.notify = async (user, message) => {
+        if (message.approval) {
+            recipients.push(user);
+        }
+
+        return 1;
+    };
+
+    await app.attach(client);
+
+    try {
+        const review = app.approvals.request(
+            {
+                id: "private-review",
+                callId: "private-call-id",
+                conversationId: id,
+                taskId: ++calls as never,
+                ownerOnly: true,
+                tool: "team",
+                subject,
+                reason: "Allow once",
+                createdAt: Date.now(),
+            },
+            context,
+        );
+
+        await until(() => recipients.includes(owner(app).id), "owner push");
+        assert.deepEqual(recipients, [owner(app).id]);
+        assert.equal(
+            tab.events.some((event) => event.event === "embedder-notify" && event.data.approval),
+            false,
+        );
+        assert.equal(JSON.stringify(app.sessions(alex)).includes(subject), false);
+        assert.equal(JSON.stringify(app.sessions(owner(app))).includes(subject), true);
+        assert.equal(app.sessions(alex).find((entry) => entry.id === Number(id))?.waiting, false);
+        assert.equal(
+            app.sessions(owner(app)).find((entry) => entry.id === Number(id))?.waiting,
+            true,
+        );
+        assert.equal(
+            (await runningNow(app, alex)).find((entry) => entry.id === Number(id))?.approvals ?? 0,
+            0,
+        );
+        assert.equal(
+            (await runningNow(app, owner(app))).find((entry) => entry.id === Number(id))?.approvals,
+            1,
+        );
+        const room = fakeTab(id, alex);
+        const own = fakeTab(id, owner(app));
+
+        await app.attach(room.client);
+        await app.attach(own.client);
+
+        try {
+            assert.deepEqual(room.field("approvals"), []);
+            const before = await app.harness.snapshot(ChatDoc, id, context);
+
+            assert.equal(await app.answerApproval("private-review", false, owner(app)), true);
+            await review;
+            assert.deepEqual(await app.harness.snapshot(ChatDoc, id, context), before);
+            await until(
+                () => JSON.stringify(own.field("decisions"))?.includes("private-call-id"),
+                "owner decision",
+            );
+            assert.deepEqual(room.field("decisions"), {});
+            assert.ok(!room.events.some(({ event }) => event === "notice"));
+
+            // A later ordinary decision must still arrive, without the private decision alongside it.
+            const ordinary = ask(id, "echo shared");
+
+            assert.equal(await app.answerApproval(ordinary.request.id, false, owner(app)), true);
+            await ordinary.answered;
+            await until(
+                () => JSON.stringify(room.field("decisions"))?.includes(ordinary.request.callId),
+                "ordinary decision",
+            );
+            assert.deepEqual(Object.keys(room.field("decisions") as object), [
+                ordinary.request.callId,
+            ]);
+            assert.doesNotMatch(
+                JSON.stringify([...room.events, ...tab.events]),
+                /private-review|private-call-id|Allow once/,
+            );
+        } finally {
+            app.detach(own.client);
+            app.detach(room.client);
+        }
+    } finally {
+        app.detach(client);
+        store.notify = notify;
+        store.subscriptions = subscriptions;
+    }
+});
+
+test("a subagent's owner-only Antigravity review stays off guest boards and parent and child rooms", async () => {
+    const id = await newSession(app);
+    const guest = app.config.addUser("Guest on subagent board", "guest").user;
+
+    await sayAs(owner(app), id, "start a helper");
+    const helper = (await app.harness.snapshot(SubagentsDoc, id, context))!.agents.helper!
+        .conversationId;
+    const parent = fakeTab(id, guest);
+    const child = fakeTab(helper, guest);
+    const own = fakeTab(id, owner(app));
+    const subject = "private-antigravity-task";
+    const callId = "private-antigravity-decision";
+
+    await app.attach(parent.client);
+    await app.attach(child.client);
+    await app.attach(own.client);
+    app.setBoard(guest, parent.client.connection, true);
+    app.setBoard(owner(app), own.client.connection, true);
+
+    try {
+        const answer = app.approvals.request(
+            {
+                id: "private-antigravity-card",
+                callId,
+                conversationId: helper,
+                taskId: ++calls as never,
+                tool: "antigravity",
+                ownerOnly: true,
+                subject,
+                reason: "private-antigravity-reason",
+                createdAt: Date.now(),
+            },
+            context,
+        );
+
+        await until(
+            () =>
+                JSON.stringify(own.field("subagents"))?.includes(subject) &&
+                JSON.stringify(own.last("subagents"))?.includes(subject),
+            "owner sees both the bar and the updated board",
+        );
+        app.setBoard(guest, parent.client.connection, true);
+        assert.ok(JSON.stringify(parent.last("subagents")).includes("helper"));
+        assert.ok(JSON.stringify(parent.field("subagents")).includes("helper"));
+        assert.deepEqual(child.field("approvals"), []);
+        assert.equal(await app.answerApproval("private-antigravity-card", true, owner(app)), true);
+        assert.equal((await answer).allow, true);
+        await until(
+            () => !JSON.stringify(own.last("subagents")).includes(subject),
+            "owner board clears",
+        );
+        assert.deepEqual(child.field("decisions"), {});
+        assert.doesNotMatch(
+            JSON.stringify([...parent.events, ...child.events]),
+            /private-antigravity/,
+        );
+    } finally {
+        app.detach(own.client);
+        app.detach(child.client);
+        app.detach(parent.client);
     }
 });
 

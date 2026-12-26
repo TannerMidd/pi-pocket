@@ -1,0 +1,40 @@
+@layer pocket {
+    pi-tabs {
+        position: relative;
+        display: flex;
+        gap: 2px;
+        padding: 3px;
+        border-radius: calc(var(--radius) + 3px);
+        background: var(--card);
+    }
+
+    pi-tabs::before {
+        content: "";
+        position: absolute;
+        inset: 3px auto 3px 0;
+        width: var(--w, 0);
+        border-radius: var(--radius);
+        background: var(--raised);
+        transform: translateX(var(--x, 0));
+        transition:
+            transform 220ms var(--ease),
+            width 220ms var(--ease);
+    }
+
+    pi-tabs > button,
+    pi-tabs > button:hover {
+        position: relative;
+        flex: 1;
+        min-width: 0;
+        min-height: calc(var(--tap) - 4px);
+        padding: 0 10px;
+        background: none;
+        color: var(--muted);
+        overflow: hidden;
+        text-overflow: ellipsis;
+    }
+
+    pi-tabs > button[aria-selected="true"] {
+        color: var(--text);
+    }
+}

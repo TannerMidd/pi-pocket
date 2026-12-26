@@ -7,6 +7,7 @@ import type { ConversationId, Registry } from "@earendil-works/pi-durable";
 import type { PocketApp } from "../app.ts";
 import { classifyThrough } from "../classify.ts";
 import { ask, browserFor } from "../extension-points.ts";
+import { mayUse } from "../extension-web.ts";
 import { defang, quoted } from "../fence.ts";
 import type { ModelRequestShaper, PocketHost } from "../host.ts";
 import type { InboxDelivery } from "../inbox.ts";
@@ -26,6 +27,39 @@ import {
     type SurfaceWhere,
 } from "../surfaces/relay.ts";
 import { pocketVersion } from "../versions.ts";
+
+/** A Design session outlives the route scope. Check its creator again, including after the turn lookup. */
+export async function canDriveDesign(
+    app: PocketApp,
+    id: ConversationId,
+    personId: string,
+): Promise<boolean> {
+    const current = () => {
+        const user = app.steeringUser(id, personId);
+        const meta = app.sessionMeta(id);
+
+        return user !== undefined &&
+            mayUse(user, "steer") &&
+            meta !== undefined &&
+            meta.pip === undefined
+            ? user
+            : undefined;
+    };
+
+    const user = current();
+
+    if (user === undefined) {
+        return false;
+    }
+
+    try {
+        await app.requireDriver(id, user);
+
+        return current() !== undefined;
+    } catch {
+        return false;
+    }
+}
 
 /** What the host needs of the app's private state, which `PocketApp` passes in. */
 export type HostAccess = {
@@ -58,6 +92,9 @@ export function createPocketHost(
             }
         },
         skills: (cwd) => app.skills(cwd),
+        projectPrompt: (conversationId, cwd, signal) =>
+            app.projectPrompt(conversationId, cwd, signal),
+        folderRead: (...args) => app.folderWaits.run(...args),
         resolveModel: (spec) => resolveModel(app.models, spec, app.signInNeeded),
         subagentModels: () => app.config.subagentModels,
         modelProblem: (ref, fresh) => app.providers.problem(ref, fresh),
@@ -89,6 +126,7 @@ export function createPocketHost(
         requesterOf: (conversationId) => app.attribution.requesterOf(conversationId),
         roleOf: (personId) => app.config.userById(personId)?.role,
         canSteer: (id, personId) => app.steeringUser(id, personId) !== undefined,
+        canDriveDesign: (id, personId) => canDriveDesign(app, id, personId),
         canDraftPlan: (id) => {
             const session = app.sessionMeta(id);
 

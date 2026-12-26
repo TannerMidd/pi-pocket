@@ -1,8 +1,8 @@
 /** Files for the relay: what Pi sends is read from its session's folder only, and what it fetches is kept there. */
 import { randomUUID } from "node:crypto";
-import { renameSync } from "node:fs";
-import { open, realpath, unlink } from "node:fs/promises";
+import { mkdir, realpath } from "node:fs/promises";
 import { basename, dirname, extname, join, relative, resolve, sep } from "node:path";
+import { folders } from "../../folders.ts";
 import { openNoFollow } from "../../no-follow.ts";
 import { workspaceScheme } from "../../paths.ts";
 import { isEnvFile } from "../../secrets.ts";
@@ -57,31 +57,45 @@ export async function folderOf(cwd: string | undefined): Promise<string> {
         throw new Error("Files work only in a session whose folder is on this machine.");
     }
 
-    return realpath(cwd);
+    return folders.read(cwd, "realNative", cwd);
 }
 
-/** Stage bytes privately. A route change cannot interleave between the last check and publication. */
+/** A fetched attachment's own folder in `root`, made when it is not there; an error when a link leads it outside. */
+export async function fetchFolder(root: string, name: string): Promise<string> {
+    const leaves = `${FETCH_FOLDER} in this session's folder leads outside it: nothing was kept.`;
+    const top = await realpath(join(root, FETCH_FOLDER)).catch(() => undefined);
+
+    if (top !== undefined && !inside(root, top)) {
+        throw new Error(leaves);
+    }
+
+    const folder = join(root, FETCH_FOLDER, name);
+
+    await mkdir(folder, { recursive: true });
+
+    if (!inside(root, await realpath(folder))) {
+        throw new Error(leaves);
+    }
+
+    return folder;
+}
+
+/** Stage bytes privately, and publish them in one step right after the last check. */
 export async function publishFetchedFile(
     path: string,
     data: Uint8Array,
     checkCurrent: () => void,
 ): Promise<void> {
     checkCurrent();
-    const temporary = join(dirname(path), `.${randomUUID()}.tmp`);
-    const handle = await open(temporary, "wx", 0o600);
+    const folder = dirname(path);
+    const temporary = join(folder, `.${randomUUID()}.tmp`);
 
     try {
-        try {
-            checkCurrent();
-            await handle.writeFile(data);
-        } finally {
-            await handle.close();
-        }
-
+        await folders.read(folder, "newFile", temporary, data);
         checkCurrent();
-        renameSync(temporary, path);
+        await folders.read(folder, "renameFile", temporary, path);
     } catch (error) {
-        await unlink(temporary).catch(() => {});
+        await folders.read(folder, "removeFile", temporary).catch(() => {});
 
         throw error;
     }
@@ -94,11 +108,22 @@ export async function readFiles(
     paths: readonly string[],
     caps: { max: number; maxBytes: number },
 ): Promise<RelayOutFile[]> {
+    const root = await folderOf(cwd);
+
+    return folders.read(root, "relayFiles", root, dataDir, paths, caps);
+}
+
+/** The same for the real path of a folder, in a helper process. */
+export async function readFilesIn(
+    root: string,
+    dataDir: string,
+    paths: readonly string[],
+    caps: { max: number; maxBytes: number },
+): Promise<RelayOutFile[]> {
     if (paths.length > caps.max) {
         throw new Error(`This connector sends ${caps.max} files at most: nothing was sent.`);
     }
 
-    const root = await folderOf(cwd);
     const data = await realpath(dataDir).catch(() => resolve(dataDir));
     const files: RelayOutFile[] = [];
     let total = 0;

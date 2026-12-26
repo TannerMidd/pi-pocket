@@ -1,10 +1,15 @@
 // The keyboard shortcuts, as a list. The keys themselves are handled in app.js.
 import { shortcutChords } from "../assistant-shortcut.js";
+import { assistantEnabled } from "../assistant-mode.js";
 import { boxKeyRows } from "../box-keys.js";
+import { browserAvailable } from "../browser.js";
+import { pipAvailable } from "../pip.js";
 import { closeSheet } from "../store.js";
 import { html, Keys, Sheet } from "../ui.js";
+import { voiceAvailable } from "../voice.js";
 
-// Each row: its keys, and what they do. An "or" between keys means either one, and a "…" a run from one to the other.
+// Each row: its keys, what they do, and when they work, where that depends on a feature that can be off. An "or"
+// between keys means either one, and a "…" a run from one to the other.
 const SHORTCUTS = [
     [
         "Sessions",
@@ -33,13 +38,14 @@ const SHORTCUTS = [
     [
         "Panels",
         [
-            ["Alt B", "Open or close the browser"],
+            ["Alt B", "Open or close the browser", browserAvailable],
             ["Alt E", "Toggle Files & Changes panel"],
-            ["Alt A", "Toggle PiP"],
+            ["Alt A", "Toggle PiP", pipAvailable],
             [
                 // The person's own keys, or the platform's default, read as the sheet draws.
                 shortcutChords,
                 "Hold for Assistant mode (change in App settings)",
+                assistantEnabled,
             ],
             ["Alt P", "Show or hide peek tiles"],
             ["Alt T", "Show thinking folded or open, or turn it off"],
@@ -55,7 +61,7 @@ const SHORTCUTS = [
             ["↑", "In an empty box: what you sent before"],
             ["Mod Enter", "Send with the other mode (Steer / Queue)"],
             ["Ctrl R", "Search what you sent before"],
-            ["Alt V", "Start or stop dictation"],
+            ["Alt V", "Start or stop dictation", voiceAvailable],
             ["Esc Esc", "Stop Pi while it works"],
         ],
     ],
@@ -112,10 +118,12 @@ export function ShortcutsSheet() {
                 ([title, rows]) => html`<div class="group" key=${title}>
                     <div class="group-title">${title}</div>
                     <dl class="shortcuts">
-                        ${rows.map(
-                            ([keys, text]) => html`<dt><${Chords} keys=${chordsOf(keys)} /></dt>
+                        ${rows
+                            .filter(([, , works]) => works?.() ?? true)
+                            .map(
+                                ([keys, text]) => html`<dt><${Chords} keys=${chordsOf(keys)} /></dt>
                             <dd>${text}</dd>`,
-                        )}
+                            )}
                     </dl>
                 </div>`,
             )}

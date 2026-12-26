@@ -34,6 +34,24 @@ export interface InboxDelivery {
     mode?: "steer" | "followUp";
 }
 
+const TRUSTED = "The sender's id (from-id) is one the owner marked as trusted.";
+
+/**
+ * Whether a message to Pi, as stored, brought words from outside: a webhook's post, a watch's news, a widget's data, a
+ * relay's or a card's sender who is not marked as trusted. Only core's lines before the first tag say who is trusted.
+ */
+export function fromOutside(stored: string): boolean {
+    const text = stored.replace(/^\[from: [^\]]*\] /, "");
+
+    return (
+        /^(?:\[via (?!linked session |PiP\])|<widget-send )/.test(text) &&
+        !text
+            .split(/^<[a-z]/m, 1)[0]!
+            .split("\n")
+            .includes(TRUSTED)
+    );
+}
+
 /** A label as one line without brackets: the message shows as `[via <label>]`. */
 const viaLabel = (text: string): string =>
     text
@@ -73,7 +91,7 @@ function inboxText(delivery: InboxDelivery): string {
         sender === undefined
             ? ""
             : sender.trusted === true
-              ? `The sender's id (from-id) is one the owner marked as trusted.\n`
+              ? `${TRUSTED}\n`
               : `The sender's id is not one the owner marked as trusted.\n`;
     const instructions = delivery.instructions?.trim() || DEFAULT_INSTRUCTIONS;
 

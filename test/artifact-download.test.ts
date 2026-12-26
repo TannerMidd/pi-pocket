@@ -308,10 +308,12 @@ test(
                 );
                 await wait(`location.pathname === '/' || location.pathname.startsWith('/s/')`);
                 await cdp.send("Page.navigate", { url: `${base}/s/${session}` }, sid);
+                await wait(`!!document.querySelector('.topbar [aria-label="Menu"]')`);
+                await run(`document.querySelector('.topbar [aria-label="Menu"]').click()`);
                 await wait(
-                    `document.querySelector('button[aria-label="Artifacts"] .badge')?.textContent?.trim() === '1'`,
+                    `document.querySelector('.nav-menu [data-place="artifacts"]')?.textContent.includes('1')`,
                 );
-                await run(`document.querySelector('button[aria-label="Artifacts"]').click()`);
+                await run(`document.querySelector('.nav-menu [data-place="artifacts"]').click()`);
                 await wait(`!!document.querySelector('.artifact-card')`);
                 await run(`document.querySelector('.artifact-card').click()`);
 

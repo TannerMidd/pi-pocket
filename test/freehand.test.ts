@@ -254,6 +254,8 @@ test("Freehand (experimental) dispatches bash, refuses undeclared calls and reta
     });
     const app = await openApp(model, join(root, "dispatch"));
 
+    await app.setExtensionEnabled(owner(app), "tool-search.ts", true);
+
     try {
         const id = await newSession(app);
         const user = owner(app);

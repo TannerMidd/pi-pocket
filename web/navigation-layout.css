@@ -8,14 +8,14 @@
     color: var(--muted);
 }
 
-.topbar .navigation-trigger,
 .splash .navigation-trigger {
     display: inline-flex;
     align-items: center;
     justify-content: center;
     gap: 8px;
     width: auto;
-    min-height: 44px;
+    height: var(--scale-button, 40px);
+    min-height: var(--scale-button, 44px);
     padding: 0 12px;
     border: 1px solid var(--line);
     border-radius: var(--r-control);
@@ -24,22 +24,10 @@
     font-size: 13px;
 }
 
-.navigation-trigger[aria-expanded="true"] {
+.splash .navigation-trigger[aria-expanded="true"] {
     border-color: var(--accent-line);
     background: var(--accent-soft);
     color: var(--accent);
-}
-
-@container topbar (max-width: 477px) {
-    .topbar .navigation-trigger {
-        width: 44px;
-        padding: 0;
-        border-color: transparent;
-        background: none;
-    }
-    .topbar .navigation-trigger span {
-        display: none;
-    }
 }
 
 @media (min-width: 700px) {
@@ -92,7 +80,8 @@
 }
 
 /* Keep the desktop rail uncovered when a left-side navigation drawer floats over the workspace. */
-@media (min-width: 960px) {
+@media (min-width: 960px),
+    (min-width: 600px) and (min-device-width: 600px) and (min-device-height: 600px) and (pointer: coarse) {
     .sheet-host[data-navigation="over"][data-navigation-side="left"] .overlay {
         left: calc(var(--place-rail-width) + env(safe-area-inset-left));
     }
@@ -141,23 +130,16 @@
     flex: 1;
 }
 
-.sheet-host:is([data-navigation="sidebar"], [data-navigation="beside"])
-    .grouped-menu:not(:has(.sheet-back))
-    .sheet-head {
+.sheet-host[data-navigation="sidebar"] .grouped-menu:not(:has(.sheet-back)) .sheet-head {
     min-height: calc(46px + 12px * var(--space-y));
     padding-block: calc(10px * var(--space-y));
 }
 
-.sheet-host:is([data-navigation="sidebar"], [data-navigation="beside"])
-    .grouped-menu:not(:has(.sheet-back))
-    .sheet-eyebrow {
+.sheet-host[data-navigation="sidebar"] .grouped-menu:not(:has(.sheet-back)) .sheet-eyebrow {
     display: none;
 }
 
-.sheet-host:is([data-navigation="sidebar"], [data-navigation="beside"])
-    .grouped-menu:not(:has(.sheet-back))
-    .sheet-head
-    h2 {
+.sheet-host[data-navigation="sidebar"] .grouped-menu:not(:has(.sheet-back)) .sheet-head h2 {
     grid-row: 1 / 3;
     font-size: 18px;
     letter-spacing: -0.02em;
@@ -230,5 +212,32 @@
     :root[data-tiling="on"] .sheet-host[data-navigation="beside"] .sheet {
         border: var(--border) solid var(--line);
         border-radius: var(--r-window);
+    }
+}
+
+/* Docked beside a conversation, a page of the menu has a bar as tall as its. */
+@media (min-width: 1200px) {
+    .layout > .sheet-host[data-navigation="beside"] .sheet > .sheet-head {
+        min-height: var(--panel-bar-h);
+        padding-block: 0;
+
+        & > .icon-button {
+            width: var(--bar-button);
+            height: var(--bar-button);
+        }
+
+        & > .sheet-eyebrow {
+            display: none;
+        }
+
+        & > h2 {
+            font-size: 14px;
+            letter-spacing: normal;
+        }
+
+        /* In the middle, with no eyebrow over it. */
+        &:not(:has(> .sheet-back)) > h2 {
+            grid-row: 1 / 3;
+        }
     }
 }

@@ -143,3 +143,8 @@ export function boundedText(bytes: Buffer, max: number): { text: string; truncat
         truncated: bytes.length > kept,
     };
 }
+
+export const SYSTEM_EXISTS =
+    "A design system already exists in .pi/design/. Change it with set, component, or guidelines, or with resync when the code changed; or pass replace: true to start over (the old tokens are overwritten).";
+export const FOLDER_EXISTS =
+    "This project has a design system folder (.pi/design/), which replaces .pi/design-system.md. Change it with set, component, guidelines, or init (replace: true).";

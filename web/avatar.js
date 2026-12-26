@@ -17,7 +17,7 @@ const COLORS = [
 ];
 
 /** Folders' colors: the same, without yellow and red, which mark sessions waiting for you and subagents that failed. */
-const FOLDER_COLORS = [
+export const FOLDER_COLORS = [
     "var(--o-blue)",
     "var(--o-green)",
     "var(--o-magenta)",

@@ -1,0 +1,502 @@
+/* The first-run walkthrough (`onboarding-screen.js`): the whole screen on a phone, one still window on a wide one, with
+   its buttons in the same place at every step. */
+.setup {
+    display: grid;
+    height: 100%;
+    background: var(--bg);
+}
+
+.setup-panel {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom)
+        env(safe-area-inset-left);
+}
+
+.setup-head {
+    display: grid;
+    grid-template-columns: 1fr auto 1fr;
+    align-items: center;
+    flex: none;
+    min-height: 56px;
+    padding: 0 8px;
+}
+
+.setup-head > :last-child {
+    justify-self: end;
+}
+
+.setup-head .icon-button {
+    width: 44px;
+    height: 44px;
+    color: var(--muted);
+}
+
+.setup-skip {
+    min-height: 44px;
+    padding: 0 12px;
+    border-radius: var(--r-control);
+    color: var(--muted);
+    font-size: 13.5px;
+}
+
+.setup-progress {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+}
+
+.setup-progress i {
+    width: 6px;
+    height: 6px;
+    border-radius: var(--r-pill);
+    background: var(--hair-2);
+    transition:
+        width var(--t-fade) var(--ease-out),
+        background-color var(--t-fade) var(--ease-out);
+}
+
+.setup-progress i.on {
+    background: var(--muted);
+}
+
+.setup-progress i.here {
+    width: 16px;
+    background: var(--text);
+}
+
+/* The dots say it to the eye; this says it to a screen reader. */
+#setup-step {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+}
+
+.setup-body {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scroll-padding-block: 16px 36px;
+}
+
+/* More below fades out over the buttons, so a list that goes on looks like one. */
+.setup-body:is([data-more="down"], [data-more="both"]) {
+    mask-image: linear-gradient(to top, transparent, #000 32px);
+}
+
+.setup-content {
+    display: flex;
+    flex: 1 0 auto;
+    flex-direction: column;
+    width: 100%;
+    max-width: 600px;
+    margin: 0 auto;
+    padding: 20px 20px 32px;
+    animation: setup-in 260ms var(--ease-out);
+}
+
+@keyframes setup-in {
+    from {
+        opacity: 0;
+        transform: translateY(6px);
+    }
+}
+
+.setup h1 {
+    margin: 0;
+    color: var(--text);
+    font-size: 25px;
+    font-weight: 600;
+    line-height: 1.25;
+    letter-spacing: -0.015em;
+    text-wrap: balance;
+    outline: none;
+}
+
+.setup-lead {
+    margin: 8px 0 24px;
+    color: var(--muted);
+    font-size: 15px;
+    line-height: 1.5;
+    text-wrap: pretty;
+}
+
+.setup-center {
+    margin: auto;
+    padding-bottom: 6vh;
+    text-align: center;
+}
+
+.setup-center h1 {
+    font-size: 30px;
+}
+
+.setup-center .setup-lead {
+    max-width: 22em;
+    margin: 12px auto 0;
+    font-size: 16px;
+}
+
+.setup-mark {
+    margin-bottom: 20px;
+    color: var(--brand);
+    font: 500 56px/1 var(--mono);
+}
+
+/* ─── Features ─────────────────────────────────────────────── */
+
+.setup-list,
+.setup-summary {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.setup-list-error {
+    margin-bottom: 16px;
+}
+
+.setup-list > li {
+    border-top: 1px solid var(--hair);
+}
+
+.setup-list > li:last-child {
+    border-bottom: 1px solid var(--hair);
+}
+
+.setup-feature-row,
+.setup-option {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    min-height: 68px;
+}
+
+.setup-option {
+    padding: 14px 0;
+}
+
+.setup-option > .icon,
+.setup-feature-open > .icon {
+    flex: none;
+    color: var(--muted);
+}
+
+.setup-feature-open {
+    display: flex;
+    flex: 1;
+    align-items: center;
+    align-self: stretch;
+    gap: 16px;
+    min-width: 0;
+    padding: 12px 0;
+    border-radius: var(--r-control);
+    text-align: start;
+}
+
+.setup-feature-words {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+}
+
+.setup-feature-name {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    color: var(--text);
+    font-size: 15px;
+    font-weight: 500;
+}
+
+.setup-chevron {
+    flex: none;
+    color: var(--faint);
+    transition: transform var(--t-fade) var(--ease-out);
+}
+
+[aria-expanded="true"] .setup-chevron {
+    transform: rotate(180deg);
+}
+
+.setup-feature-line {
+    color: var(--muted);
+    font-size: 13.5px;
+    line-height: 1.45;
+}
+
+/* A summary stands in for a feature that has no line of its own, and can be long: the open row has all of it. */
+.setup-feature-open .setup-feature-line {
+    display: -webkit-box;
+    overflow: hidden;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+}
+
+.setup-feature-need {
+    color: var(--body);
+    font-size: 13px;
+}
+
+@media (hover: hover) {
+    .setup-feature-open:hover .setup-chevron,
+    .setup-skip:hover {
+        color: var(--text);
+    }
+}
+
+/* A finger's room around each switch: 44px, and more. */
+.setup .switch::before {
+    content: "";
+    position: absolute;
+    inset: -12px -8px;
+}
+
+/* What a row says under itself starts where its words do. */
+.setup-aside,
+.setup-details,
+.setup-question > .inline-collapse-clip {
+    margin: 0 0 14px 36px;
+}
+
+.setup-aside {
+    font-size: 13.5px;
+    line-height: 1.45;
+    overflow-wrap: anywhere;
+}
+
+.setup .err {
+    color: var(--err);
+}
+
+.setup-need {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 12px;
+    color: var(--warn);
+}
+
+.setup-aside .setting {
+    padding: 0;
+    border: 0;
+    background: none;
+}
+
+.setup-details {
+    display: grid;
+    gap: 10px;
+    padding: 2px 0 6px;
+}
+
+.setup-details p {
+    margin: 0;
+    color: var(--body);
+    font-size: 14px;
+    line-height: 1.5;
+    text-wrap: pretty;
+}
+
+.setup-details-label {
+    display: block;
+    margin-bottom: 1px;
+    color: var(--muted);
+    font-size: 12.5px;
+}
+
+.setup :is(.ext-confirm, .guard-confirm) {
+    margin: 0;
+    padding: 14px;
+    font-size: 13.5px;
+    line-height: 1.5;
+}
+
+/* ─── The other steps ──────────────────────────────────────── */
+
+.setup-done {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 16px;
+    padding: 14px 16px;
+    border: 1px solid var(--hair-2);
+    border-radius: var(--r-card);
+    background: var(--card);
+    color: var(--text);
+}
+
+.setup-done .icon,
+.setup-check {
+    flex: none;
+    color: var(--ok);
+}
+
+.setup-more {
+    align-self: flex-start;
+    min-height: 44px;
+}
+
+.setup-colors {
+    grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+    margin-bottom: 16px;
+}
+
+.setup-choice {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-top: 24px;
+    padding-top: 20px;
+    border-top: 1px solid var(--hair);
+    color: var(--text);
+    font-size: 15px;
+}
+
+.setup-choice .segmented button {
+    min-width: 48px;
+    min-height: 44px;
+}
+
+.setup-summary {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+    gap: 0 24px;
+    margin-bottom: 28px;
+}
+
+.setup-summary li {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 9px 0;
+    color: var(--text);
+    font-size: 14.5px;
+}
+
+.setup-summary small {
+    display: block;
+    color: var(--warn);
+    font-size: 13px;
+}
+
+.setup-summary .icon {
+    flex: none;
+    color: var(--muted);
+}
+
+.setup-note {
+    margin: 0 0 14px;
+    color: var(--muted);
+    font-size: 14px;
+    line-height: 1.5;
+}
+
+.setup-note strong {
+    color: var(--text);
+    font-weight: 500;
+}
+
+/* ─── The buttons ──────────────────────────────────────────── */
+
+.setup-foot {
+    display: flex;
+    flex: none;
+    flex-direction: column-reverse;
+    gap: 8px;
+    width: 100%;
+    max-width: 600px;
+    margin: 0 auto;
+    padding: 12px 20px 16px;
+}
+
+.setup-foot .button {
+    min-height: 48px;
+    font-size: 15px;
+}
+
+.setup-foot .button.ghost {
+    border-color: transparent;
+}
+
+.setup-foot p {
+    order: 1;
+    margin: 0;
+    font-size: 13.5px;
+    text-align: center;
+}
+
+@media (pointer: coarse) {
+    .setup .providers-main .button,
+    .setup-aside .button,
+    .setup-question .button {
+        min-height: 44px;
+    }
+}
+
+/* One window, as tall at every step, so Continue stays under the pointer. */
+@media (min-width: 700px) and (min-height: 600px) {
+    .setup {
+        place-items: center;
+        background: var(--desk);
+    }
+
+    .setup-panel {
+        width: min(760px, 100% - 48px);
+        height: min(860px, 100% - 48px);
+        padding: 0;
+        border: 1px solid var(--hair);
+        border-radius: var(--r-sheet);
+        background: var(--bg);
+    }
+
+    .setup-head {
+        min-height: 64px;
+        padding: 0 16px;
+    }
+
+    .setup-content {
+        padding: 20px 24px 32px;
+    }
+
+    .setup h1 {
+        font-size: 28px;
+    }
+
+    .setup-center h1 {
+        font-size: 34px;
+    }
+
+    .setup-foot {
+        flex-direction: row;
+        align-items: center;
+        justify-content: flex-end;
+        padding: 16px 24px 24px;
+    }
+
+    .setup-foot .button {
+        min-width: 140px;
+        min-height: 44px;
+    }
+
+    .setup-foot p {
+        order: -1;
+        flex: 1;
+        text-align: start;
+    }
+
+    .setup-foot.first {
+        justify-content: center;
+    }
+}

@@ -37,7 +37,7 @@ npm install -g pi-pocket
 pi-pocket
 ```
 
-Or try `npx pi-pocket`. Choose how your devices should connect, then open the launcher's sign-in link or scan its QR code. **Keep that link private: it signs you in as the owner.** In the app, open **Providers** to connect a model provider (or use an existing Pi sign-in), optionally install **Pulse Nano** for local classification, and start a session in the folder you want Pi to work in.
+Or try `npx pi-pocket`. Choose how your devices should connect, then open the launcher's sign-in link or scan its QR code. **Keep that link private: it signs you in as the owner.** A short walkthrough then opens: connect a model provider (or use an existing Pi sign-in), and turn on the features you want. **They all start off**, except update checks; Menu → **Set up features** opens it again. Then start a session in the folder you want Pi to work in. If you update an existing Pi Pocket, your features stay as they are.
 
 **Web app in its own window.** Download the [stable Windows or macOS installer](https://github.com/TannerMidd/pi-pocket/releases/latest). Both installers include Node.js and install for your account without admin rights. They are unsigned; the platform guides cover verification and first launch.
 

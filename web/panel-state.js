@@ -12,6 +12,7 @@ import {
     NO_LAYOUT,
     remember,
     sameLayout,
+    widgetsOf,
 } from "./panel-layout.js";
 
 // ─── Each session's panel ──────────────────────────────────────────────────────────
@@ -43,6 +44,9 @@ function deviceLayouts() {
         return [];
     }
 }
+
+/** The widgets of the panels that an earlier version kept (`widget-target.js` opens them once): this tab's are the newest. */
+export const panelWidgets = () => widgetsOf([...deviceLayouts(), ...tabLayouts()]);
 
 /** Set at sign-out, in this tab or another: the device keeps no more layouts (`pocket:signedOut`). */
 let layoutsStopped = false;
@@ -213,7 +217,6 @@ export function sheetChange(sheet, state) {
         browserOpen: false,
         filesOpen: false,
         extPanel: null,
-        widgetPanel: null,
         peopleAsk: {
             tab: sheet.tab ?? null,
             highlight: sheet.highlight ?? null,

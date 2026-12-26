@@ -170,6 +170,48 @@ test("the example extensions load as drop-ins, off until the owner turns them on
     await app.answerApproval("example-approval", false, owner(app));
     await wait;
 
+    // A new guest joins after approval_status subscribed. Neither notices nor a fresh snapshot may reveal a private review.
+    const guest = app.config.addUser("Approval reader", "guest", [String(id)]).user;
+    const reader = fakeTab(id, guest);
+    const notices = () =>
+        reader.events.filter(({ event }) => event === "notice").map(({ data }) => data.message);
+    const ask = (ownerOnly: boolean) =>
+        app.approvals.request(
+            {
+                id: ownerOnly ? "private-example-card" : "ordinary-example-card",
+                conversationId: id,
+                taskId: (ownerOnly ? 1000 : 1001) as never,
+                ownerOnly,
+                tool: "team",
+                subject: "example review",
+                reason: "review",
+                createdAt: Date.now(),
+            },
+            context,
+        );
+
+    await app.attach(reader.client);
+
+    try {
+        const privateWait = ask(true);
+
+        await say(app, id, "show approval waits");
+        assert.match(await answer(id), /tool said: \[\]/);
+        assert.doesNotMatch(await answer(id), /private-example-card/);
+        await app.answerApproval("private-example-card", true, owner(app));
+        await privateWait;
+        assert.deepEqual(notices(), []);
+        const ordinaryWait = ask(false);
+
+        await app.answerApproval("ordinary-example-card", false, owner(app));
+        await ordinaryWait;
+        assert.ok(notices().includes("Approval wait ended."));
+        assert.doesNotMatch(JSON.stringify(notices()), /Approval wait ended:|private-example-card/);
+    } finally {
+        app.detach(reader.client);
+        app.config.removeUser(guest.id);
+    }
+
     // The tutorial's module (docs/extensions/first-extension.md).
     await say(app, id, "count the words");
     assert.match(await answer(id), /tool said: 3 words/);

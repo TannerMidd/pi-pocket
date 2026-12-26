@@ -238,8 +238,8 @@ test("the upload route checks the current requester and target before issuing a 
             const stages = readdirSync(app.dataDir).filter((file) => file.startsWith(".upload-"));
 
             assert.equal(stages.length, 1);
-            assert.throws(
-                () => app.workspace.conversationFile(guest, id, join(app.dataDir, stages[0]!)),
+            await assert.rejects(
+                app.workspace.conversationFile(guest, id, join(app.dataDir, stages[0]!)),
                 { status: 404 },
             );
 

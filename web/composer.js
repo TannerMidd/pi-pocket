@@ -2,9 +2,11 @@
 // what was sent before (↑, Ctrl+R), fold long pastes, pick the model, stop.
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { boxKey, keyBox } from "./box-keys.js";
+import { browserAvailable } from "./browser.js";
 import { chatUnread, TypingLine } from "./chat.js";
 import {
     loadTemplates,
+    offFeature,
     parseCommand,
     parseTemplate,
     planAvailable,
@@ -26,6 +28,9 @@ import {
     withQuotes,
 } from "./quote-text.js";
 import { loadFiles, mentionAt, mentionText, suggestFiles } from "./files.js";
+import { widgetsAvailable } from "./features.js";
+import { loadWidgets, widgetList, widgetMention } from "./widget-open.js";
+import { filesAvailable } from "./files-panel.js";
 import { remember, searchHistory, sentHistory } from "./history.js";
 import { personStorage } from "./person-storage.js";
 import {
@@ -58,6 +63,7 @@ import { MicButton, useDictation } from "./voice.js";
 import {
     DriverBar,
     FROM,
+    FolderWaitBar,
     GoalBar,
     HeldBar,
     ModePick,
@@ -255,6 +261,27 @@ function wordHits(line, query) {
 
 /** Sent messages longer than this are not kept for ↑: a long paste would crowd out the rest. */
 const REMEMBER_CHARS = 20_000;
+
+/**
+ * The saved widgets an @ offers, shaped as the file rows are: only ones with a word that starts as typed, so that a
+ * bare @ or a path stays about files.
+ */
+function suggestWidgets(query) {
+    const needle = query.toLowerCase();
+
+    return (widgetList() ?? [])
+        .filter((item) => needle !== "" && ` ${item.name.toLowerCase()}`.includes(` ${needle}`))
+        .slice(0, 3)
+        .map((item) => ({
+            widget: item,
+            path: item.id,
+            name: item.name,
+            parent: "widget",
+            nameHits: [],
+            parentHits: [],
+        }));
+}
+
 /** An @mention of a file (with a dot or a slash, unlike a person's name), for the Send files chip. */
 const MENTIONS_FILE = /(?:^|[\s([{])@(?:"[^"\n]+"|[^\s"]*[./][^\s"]*)/;
 const INLINE_KEY = "pocket.inlineFiles";
@@ -425,6 +452,9 @@ export function Composer({ focusOnOpen = true }) {
     // ↑ through what was sent before: where in that list, and the draft ↓ comes back to, with its pieces. Ctrl+R
     // searches it.
     const [browsing, setBrowsing] = useState(null);
+    /** No one types: on a large touch screen the empty box is one row (touch-layout.css). */
+    const [resting, setResting] = useState(true);
+    const rest = useRef(0);
     const [searching, setSearching] = useState(null);
     const searchingNow = useRef(false);
 
@@ -968,6 +998,7 @@ export function Composer({ focusOnOpen = true }) {
         !parsed && !template && !searching && !hideCommands && templatesKnown()
             ? /^\/([\w:-]+)(?:\s|$)/.exec(text)?.[1]
             : undefined;
+    const offTitle = unknownCommand && offFeature(unknownCommand);
     // `!command` runs in the session's folder and Pi sees it; `!!command`, only the people here.
     const shell =
         !searching && text.startsWith("!")
@@ -989,7 +1020,8 @@ export function Composer({ focusOnOpen = true }) {
             : null;
     const mention = typed && typed.start !== hiddenMention ? typed : null;
     const found = mention ? suggestFiles(mention.query) : null;
-    const matches = found?.items ?? [];
+    // Saved widgets come before files: at most 3, by name.
+    const matches = [...(mention ? suggestWidgets(mention.query) : []), ...(found?.items ?? [])];
     const chosenFile = matches[Math.min(pick, matches.length - 1)];
     const optionCount = recalled.length || suggestions.length || matches.length;
     const optionKind = searching
@@ -1004,6 +1036,10 @@ export function Composer({ focusOnOpen = true }) {
     useEffect(() => {
         if (mention) {
             loadFiles();
+
+            if (widgetsAvailable()) {
+                loadWidgets()?.catch(() => {});
+            }
         }
     }, [mention?.start, conversationId]);
     useEffect(() => {
@@ -1051,7 +1087,7 @@ export function Composer({ focusOnOpen = true }) {
      * and its own files show next.
      */
     const chooseFile = (item) => {
-        const written = mentionText(item.path);
+        const written = item.widget ? widgetMention(item.widget) : mentionText(item.path);
         const rest = text.slice(mention.end);
         const space = item.dir || /^\s/.test(rest) ? "" : " ";
         const at = mention.start + written.length + (item.dir ? 0 : 1);
@@ -1277,19 +1313,30 @@ export function Composer({ focusOnOpen = true }) {
         }
 
         const ok = await attempt(() =>
-            actions.submit(
-                message,
-                attachments,
-                busy
-                    ? other === true && sendMode !== "interrupt"
-                        ? sendMode === "steer"
-                            ? "followUp"
-                            : "steer"
-                        : sendMode
-                    : "followUp",
-                inlineFiles && mentionsFiles,
-                record.requestId,
-            ),
+            actions
+                .submit(
+                    message,
+                    attachments,
+                    busy
+                        ? other === true && sendMode !== "interrupt"
+                            ? sendMode === "steer"
+                                ? "followUp"
+                                : "steer"
+                            : sendMode
+                        : "followUp",
+                    inlineFiles && mentionsFiles,
+                    record.requestId,
+                )
+                .catch((error) => {
+                    if (error.message !== "Pick a model for this conversation first.") {
+                        throw error;
+                    }
+
+                    // The person must choose: the message opens the list.
+                    const pick = () => openSheet({ type: "model" });
+
+                    notify("error", error.message, pick, "Choose model");
+                }),
         );
 
         const editor = box.current?.closest(".composer-edit");
@@ -2092,6 +2139,7 @@ export function Composer({ focusOnOpen = true }) {
                     </div>`
                 }
                 <${PlanBar} blocked=${true} />
+                <${FolderWaitBar} />
                 <${GoalBar} />
                 <${WatchBar} />
                 <${TeamBar} />
@@ -2260,6 +2308,7 @@ export function Composer({ focusOnOpen = true }) {
             }
             ${collab() && html`<${DriverBar} />`}
             <${PlanBar} blocked=${blocked} />
+            <${FolderWaitBar} />
             <${GoalBar} />
             <${WatchBar} />
             <${TeamBar} />
@@ -2334,13 +2383,14 @@ export function Composer({ focusOnOpen = true }) {
                                 key=${item.path}
                                 id=${`composer-option-${index}`}
                                 class=${`command file-option ${item === chosenFile ? "on" : ""}`}
+                                data-widget=${item.widget?.id}
                                 role="option"
                                 aria-selected=${item === chosenFile}
                                 onMouseDown=${(event) => event.preventDefault()}
                                 onClick=${() => chooseFile(item)}
                             >
                                 <${Icon}
-                                    name=${item.dir ? "folder" : "file"}
+                                    name=${item.widget ? "widget" : item.dir ? "folder" : "file"}
                                     size=${14}
                                     class="file-icon"
                                 />
@@ -2475,7 +2525,15 @@ export function Composer({ focusOnOpen = true }) {
                     suggestions.length === 0 &&
                     unknownCommand &&
                     html`<div class="command-hint wraps muted" role="status">
-                        No command /${unknownCommand}: it goes to Pi as words.
+                        ${
+                            offTitle
+                                ? `${offTitle} is off, so /${unknownCommand} goes to Pi as words. ${
+                                      store.state.me?.role === "owner"
+                                          ? "Turn it on in Tools → Extensions."
+                                          : "The owner can turn it on."
+                                  }`
+                                : `No command /${unknownCommand}: it goes to Pi as words.`
+                        }
                     </div>`
                 }
                 ${
@@ -2490,10 +2548,23 @@ export function Composer({ focusOnOpen = true }) {
                     </div>`
                 }
                 <div
-                    class=${`composer ${busy ? "busy" : ""} ${filled ? "filled" : ""} ${sending ? "sending" : ""} ${quoted.length > 0 ? "quoting" : ""}`}
+                    class=${`composer ${busy ? "busy" : ""} ${filled ? "filled" : ""} ${sending ? "sending" : ""} ${quoted.length > 0 ? "quoting" : ""} ${resting && boxText === "" && !filled && !busy && !dictation.listening ? "resting" : ""}`}
                     data-quote-style=${quoteStyle === "separate" ? undefined : quoteStyle}
                     data-part="message-box"
                     aria-busy=${sending ? "true" : undefined}
+                    onFocusIn=${(event) => {
+                        clearTimeout(rest.current);
+
+                        // Not for a button, which would move from under the tap.
+                        if (event.target === box.current) {
+                            setResting(false);
+                        }
+                    }}
+                    onFocusOut=${() => {
+                        // Nor may the box move what the tap that leaves it lands on.
+                        clearTimeout(rest.current);
+                        rest.current = setTimeout(() => setResting(true), 300);
+                    }}
                     onClick=${(event) => {
                         // The box is one target: a tap on its edge, around the files sent along, between its buttons,
                         // or on Send with nothing to send (a disabled button takes no taps), goes to the text.
@@ -2803,6 +2874,7 @@ defineItem("composer", {
 defineItem("composer", {
     id: "core:plan",
     label: "Plan",
+    available: planAvailable,
     order: 400,
     // In a box up to 480px wide, in the row's ⋯ menu (`composer-more.js`).
     fold: 1,
@@ -2829,7 +2901,7 @@ defineItem("composer", {
 });
 
 /** Whether Plan shows in a session's message box: not in a subagent's. */
-const planShown = (view) => planAvailable() && view.conversation?.kind !== "subagent";
+const planShown = (view) => view.conversation?.kind !== "subagent";
 
 /** The browser sizes the message box to its text itself (`field-sizing` in style.css): nothing to measure. */
 const SIZES_ITSELF = globalThis.CSS?.supports?.("field-sizing", "content") ?? false;
@@ -2911,14 +2983,21 @@ function StopButton() {
  */
 function PlacesButton() {
     const { browser } = store.state;
+    const names = [
+        ...(filesAvailable() ? ["Files", "Changes"] : []),
+        ...(browserAvailable() ? ["Browser"] : []),
+    ];
     const news =
         (collab() && chatUnread() > 0) ||
-        (browser?.open && browser.url !== "" && browser.url !== "about:blank");
+        (browserAvailable() &&
+            browser?.open &&
+            browser.url !== "" &&
+            browser.url !== "about:blank");
 
     return html`<button
         class="icon-button places-button badge-host"
         data-part="composer-button"
-        aria-label="Places: Files, Changes, Browser, and more"
+        aria-label=${names.length > 0 ? `Places: ${names.join(", ")}, and more` : "Places"}
         title="Places (or swipe up here)"
         onClick=${() => openSheet({ type: "places" })}
     >

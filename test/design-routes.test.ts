@@ -8,8 +8,10 @@ import { createServer, type Server } from "node:http";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import type { ConversationId } from "@earendil-works/pi-durable";
+import { findBrowser } from "../src/server/browser/discovery.ts";
 import { ArtifactBodyDoc, ArtifactsDoc, DesignCommentsDoc } from "../src/server/docs.ts";
 import { cleanTarget, cleanTweaks } from "../src/server/extensions/design.ts";
+import { ARTIFACT_INSPECT } from "../src/server/http/artifact-inspect.ts";
 import { createHandler } from "../src/server/http.ts";
 import { BUILT_IN_MODULES, BUILT_IN_TOOLS } from "../src/server/reload.ts";
 import { landing, publishAll, publishDesign } from "./design-fixtures.ts";
@@ -254,6 +256,45 @@ test("anyone who steers marks a comment done; only its author or the owner delet
         400,
     );
 });
+
+test(
+    "a CJK inspector pick fits the comment route without further clipping",
+    { skip: !findBrowser() },
+    async (t) => {
+        const page = await app.browsers.open(Number(session));
+
+        t.after(() => app.browsers.close(Number(session)));
+        await page.evaluate(`
+            document.body.innerHTML = '<p></p>';
+            document.body.dataset.pid = "本文".repeat(45);
+            document.body.style.fontFamily = '"日本語書体", "ヒラギノ角ゴシック", "Noto Sans CJK JP", sans-serif';
+            const paragraph = document.querySelector("p");
+            paragraph.textContent = "漢".repeat(199) + "🙂" + "設計の説明".repeat(250);
+            const inspector = (${ARTIFACT_INSPECT})((message) => {
+                if (message.type === "pocket-picked") {
+                    window.picked = message.target;
+                }
+            });
+            inspector.message({ type: "pocket-inspect", on: true });
+        `);
+        await page.click({ selector: "p" });
+        const target = JSON.parse(await page.evaluate("JSON.stringify(window.picked)"));
+
+        assert.equal(target.pid, "本文".repeat(45));
+        assert.equal(target.text, "漢".repeat(199));
+        assert.equal(target.tag, "p");
+        assert.ok(target.html.startsWith("<p>") && target.html.length < 1000, target.html);
+        assert.ok(Buffer.byteLength(JSON.stringify(target)) <= 4000);
+        const added = await call("owner", `c/${session}/designs/landing/comments`, {
+            version: 3,
+            text: "本文を短く",
+            target,
+        });
+
+        assert.equal(added.status, 200);
+        assert.deepEqual(added.data.comment.target, target);
+    },
+);
 
 test("a design keeps up to 200 comments", async () => {
     const path = `c/${session}/designs/pitch/comments`;

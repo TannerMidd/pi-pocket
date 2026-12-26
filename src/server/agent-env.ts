@@ -1,0 +1,112 @@
+/**
+ * The environment of what agents run: their shells, `!` commands, checks, and background jobs. It is the server's own,
+ * without what is there for Pi Pocket alone. With that, a second Pi Pocket that an agent starts would open this one's
+ * data, and `npm install -g` would write into the app's package folder. PATH stays as it is: agents keep the Node.js that
+ * they had. A feature that needs a variable gives it to its command
+ * (`host.commandEnv`, the `env` of a background task).
+ */
+import { posix, win32 } from "node:path";
+
+/** What the launcher tells the server. */
+const LAUNCHER = [
+    "PI_POCKET_SUPERVISED",
+    "PI_POCKET_LAUNCHER",
+    "PI_POCKET_ROLLBACK",
+    "PI_POCKET_NPM_ROLLBACK",
+    "PI_POCKET_NPM_ROOT",
+];
+/** What the start script of an installer setup sets for the app's own npm. */
+const INSTALLER = ["NPM_CONFIG_PREFIX", "NPM_CONFIG_CACHE", "NPM_CONFIG_UPDATE_NOTIFIER"];
+/** Before the name of a variable: what the person had in it before the start script (`packaging/`) or the launcher set it. */
+const USER = "PI_POCKET_USER_";
+const THREADS = "UV_THREADPOOL_SIZE";
+
+/** What the person had in the variables that the server sets for itself. */
+const before = new Map<string, string | undefined>();
+
+/** Set a variable for the server alone: agents get what was there. */
+export function setServerEnv(name: string, value: string): void {
+    if (!before.has(name)) {
+        before.set(name, process.env[name]);
+    }
+
+    process.env[name] = value;
+}
+
+type Machine = { platform: NodeJS.Platform; execPath: string };
+
+/** What differs from the server's environment: a variable that is undefined goes. */
+export function agentEnvChanges(
+    env: NodeJS.ProcessEnv = process.env,
+    { platform, execPath }: Machine = {
+        platform: process.platform,
+        execPath: process.execPath,
+    },
+): NodeJS.ProcessEnv {
+    const windows = platform === "win32";
+    const path = windows ? win32 : posix;
+
+    const same = (a: string, b: string) => {
+        const [x, y] = [path.resolve(a), path.resolve(b)];
+
+        return windows ? x.toLowerCase() === y.toLowerCase() : x === y;
+    };
+
+    /** Windows takes the names of variables in any case. */
+    const keyOf = (name: string) =>
+        (windows ? Object.keys(env).find((key) => key.toUpperCase() === name) : undefined) ?? name;
+    const read = (name: string) => env[keyOf(name)];
+    const changes: NodeJS.ProcessEnv = {};
+
+    for (const [name, value] of before) {
+        changes[keyOf(name)] = value;
+    }
+
+    for (const name of LAUNCHER) {
+        changes[keyOf(name)] = undefined;
+    }
+
+    // The launcher's own number of threads, for the server's reads.
+    if (read("PI_POCKET_LAUNCHER") === "1") {
+        changes[keyOf(THREADS)] = read(USER + THREADS);
+        changes[keyOf(USER + THREADS)] = undefined;
+    }
+
+    for (const name of INSTALLER) {
+        changes[keyOf(USER + name)] = undefined;
+    }
+
+    const prefix = read("NPM_CONFIG_PREFIX");
+    const nodeFolder = path.dirname(execPath);
+
+    // The installers put the app and its Node.js side by side. Any other prefix is the person's own.
+    if (prefix === undefined || path.basename(prefix) !== "app") {
+        return changes;
+    }
+
+    const here = path.dirname(prefix);
+
+    if (!same(nodeFolder, windows ? path.join(here, "node") : path.join(here, "node", "bin"))) {
+        return changes;
+    }
+
+    const set: Record<string, string> = {
+        NPM_CONFIG_PREFIX: prefix,
+        NPM_CONFIG_CACHE: path.join(here, "npm-cache"),
+        NPM_CONFIG_UPDATE_NOTIFIER: "false",
+    };
+
+    for (const [name, value] of Object.entries(set)) {
+        if (read(name) === value) {
+            const user = read(USER + name);
+
+            // Without one, npm installs beside the Node.js it runs on.
+            changes[keyOf(name)] = user === value ? undefined : user;
+        }
+    }
+
+    return changes;
+}
+
+/** The whole environment, for a process that the server starts itself. */
+export const agentEnv = (): NodeJS.ProcessEnv => ({ ...process.env, ...agentEnvChanges() });

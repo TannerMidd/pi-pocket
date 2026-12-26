@@ -125,7 +125,7 @@ These, and slots, came in 0.19.0, and are experimental: they can change in a min
 
 **`status({ id, text, short, title, tone, … })`** adds an item to the status line under the message box, before the spend.
 
-- `short` is what the item says on a narrow line. A line that does not fit on one row takes the items' short forms after "1 here" goes, and before the guard loses its word.
+- `short` is what the item says on a narrow line. A line that does not fit on one row takes the items' short forms before the guard loses its word.
 - `title` is its tooltip. On a touch screen, a tap on the line says it.
 - `tone` is `"warn"`, `"error"`, or `"muted"`: greyed, for a service that is out of reach.
 - With `page`, `sheet`, `panel`, or `run`, the item is a button. Without them, it only shows.
@@ -151,7 +151,7 @@ These, and slots, came in 0.19.0, and are experimental: they can change in a min
 
 These came in 0.20.0, and are experimental. Check that they are there (`typeof pocket.sessionChips === "function"`) to work with an older app too. Session tags, a built-in module (`src/server/extensions/session-tags.ts`), uses all four.
 
-- **`sessionChips({ id, chips(session) })`** puts chips under the titles of rows: `chips` gives `[{ label, title, run }]` for a session. A chip with `run` is a button. The chips wrap, and the row grows to show them all (since 0.33.0); the space beside them opens the session.
+- **`sessionChips({ id, chips(session) })`** puts chips under the titles of rows: `chips` gives `[{ label, title, run }]` for a session. A chip with `run` is a button. The chips wrap, and the row grows to show them all (since 0.33.0); the space beside them opens the session. Appearance's **Session details** hides only Session tags' chips.
 - **`sessionSearch({ id, words(session) })`** gives words that the session list's search and the launcher match, after the title and the folder. A row that only a word matches shows the word.
 - **`sessionFilter({ id, title, icon or iconPath, badge, match, … })`** adds a button in the search field, which does one thing, as a rail button does. The first 3 show. While `match` is a function, the button is lit, and the list shows only the sessions that every filter that is on keeps. `update({ match: null })` turns it off. Its `started(id)` runs when a person starts a session with New in the list's head while it is on.
 - **`sessionAction({ id, label, run(ids) or sheet, access })`** adds an action on sessions: in the sheet that a finger held on a row opens, in the menu that a right-click on a row opens, and in the bar while sessions are selected. `run` gets the session ids; a sheet gets them as the prop `sessions`. Only people who can steer see it, unless `access` is `"view"`. With `row: true` (since 0.32.0, experimental), it also shows as a small button with its `icon` or `iconPath` at the right end of each row, while a mouse is over the row or the keyboard's focus is in it; its `run` gets that row's id, `[id]`. Without `row`, `icon` and `iconPath` show nothing on rows.

@@ -32,7 +32,7 @@ import { APP_ROOT } from "../config.ts";
 import { openNoFollow } from "../no-follow.ts";
 import type { PocketHost } from "../host.ts";
 import { localFolder } from "../design/files.ts";
-import { loadDesignSystem } from "../design/tokens.ts";
+import { folders } from "../folders.ts";
 import { assetName, assetType } from "../http/artifact-assets.ts";
 import { expandHome, workspaceScheme } from "../paths.ts";
 
@@ -131,7 +131,7 @@ async function attachDesignSystem(
     let system;
 
     try {
-        system = cwd === undefined ? undefined : loadDesignSystem(cwd);
+        system = cwd === undefined ? undefined : await folders.read(cwd, "designSystem", cwd);
     } catch (error) {
         return [
             `The page links ${wanted.join(", ")}, but the design system could not be read: ${(error as Error).message}`,

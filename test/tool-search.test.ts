@@ -115,6 +115,7 @@ const route: FauxResponseStep = (request) => {
 
 before(async () => {
     app = await openApp(scriptedModel(route));
+    await app.setExtensionEnabled(owner(app), "tool-search.ts", true);
 });
 
 after(async () => {

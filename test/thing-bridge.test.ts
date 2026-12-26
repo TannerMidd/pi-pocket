@@ -1,5 +1,3 @@
-// The injected widget frame bridge: first-script ready with a transferred MessagePort, pi.state optimism/rollback,
-// full snapshots, state deltas, presence, sends, and error reporting.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { runInNewContext } from "node:vm";
@@ -172,7 +170,6 @@ test("bridge: ready transfers one port, state is optimistic with rollback, snaps
         assert.deepEqual(plain(api.state.value), { count: 1, list: [] });
         assert.equal(seen.length, 1);
 
-        // Optimistic change: drawn locally at once, ops posted, settled by the matching ack.
         const changing = api.state.change((draft: any) => {
             draft.count = 2;
             draft.list.push("a");
@@ -206,7 +203,6 @@ test("bridge: ready transfers one port, state is optimistic with rollback, snaps
         assert.equal(api.state.pending, 0);
         send({ channel: CHANNEL, kind: "changed", id: changeMessage.id, ok: true, revision: 2 });
 
-        // Refused change rolls back.
         const refused = api.state.change((draft: any) => {
             draft.count = 99;
         });
@@ -253,7 +249,6 @@ test("bridge: ready transfers one port, state is optimistic with rollback, snaps
         assert.deepEqual(plain(api.state.value), { count: 3, list: ["a"] });
         send({ channel: CHANNEL, kind: "changed", id: matchedMessage.id, ok: true, revision: 3 });
 
-        // Optional incremental delta.
         send({
             channel: CHANNEL,
             kind: "state-delta",
@@ -325,7 +320,6 @@ test("bridge: ready transfers one port, state is optimistic with rollback, snaps
         await second;
         assert.equal(api.state.pending, 0);
 
-        // Presence: set posts throttled JSON; people arrive from the parent; watchers hear them.
         const presenceSeen: any[] = [];
 
         api.presence.watch((people: any) => presenceSeen.push(people));

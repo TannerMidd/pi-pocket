@@ -1,6 +1,5 @@
 /** `/api/c/:id`: one conversation's routes, for people the API has checked may see it. */
 import { createHash, randomUUID } from "node:crypto";
-import type { FileHandle } from "node:fs/promises";
 import { basename, extname } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -10,12 +9,14 @@ import { readState, writeState } from "../artifact-state.ts";
 import { deleteArtifact } from "../artifacts.ts";
 import { outcome } from "../background.ts";
 import { readJobSupervision } from "../job-supervision.ts";
-import { openNoFollow } from "../no-follow.ts";
 import type { Attachment, SubmitRequest } from "../commands.ts";
 import { HttpError } from "../errors.ts";
+import { fileHead, fileParts } from "../files.ts";
+import { FolderSilent } from "../folders.ts";
 import type { CommandRequest } from "../extension-commands.ts";
 import { createUpload } from "../upload-references.ts";
 import { prepareModelImage } from "../model-images.ts";
+import { sharedEntry } from "../projection.ts";
 import { reveal } from "../reveal.ts";
 import { actOnSurface } from "../surfaces/act.ts";
 import { serveImage, TYPES } from "./assets.ts";
@@ -434,7 +435,7 @@ export async function conversationRoutes(
 
     // Whether Pi trusts the session's project, which its own skills wait for; only the owner answers.
     if (third === "trust" && method === "GET") {
-        return json(response, 200, app.projectTrust(id, user));
+        return json(response, 200, await app.projectTrust(id, user));
     }
 
     if (third === "trust" && method === "POST") {
@@ -448,7 +449,7 @@ export async function conversationRoutes(
             throw new HttpError(400, "choice must be trust, trust-parent, or distrust");
         }
 
-        return json(response, 200, app.setProjectTrust(id, user, body.choice));
+        return json(response, 200, await app.setProjectTrust(id, user, body.choice));
     }
 
     if (third === "fork" && method === "POST") {
@@ -506,7 +507,12 @@ export async function conversationRoutes(
             throw new HttpError(400, "path is required");
         }
 
-        await reveal(app.workspace.conversationPath(id, body.path));
+        // What the viewer opens for the same path; one it does not find is told as written.
+        const found = await app.workspace.locate(id, user, body.path);
+
+        await reveal(
+            typeof found === "string" ? found : app.workspace.conversationPath(id, body.path),
+        );
 
         return json(response, 200, { ok: true });
     }
@@ -518,7 +524,11 @@ export async function conversationRoutes(
             throw new HttpError(400, "path is required");
         }
 
-        return serveImage(request, response, app.workspace.conversationFile(user, id, requested));
+        return serveImage(
+            request,
+            response,
+            await app.workspace.conversationFile(user, id, requested),
+        );
     }
 
     // A file of the session's folder as a download (a design's export): whom the file viewer lets read it, as it is.
@@ -532,7 +542,7 @@ export async function conversationRoutes(
         // As the viewer's own route (`view`): reading a file whole takes the right to steer, not only to see.
         app.requireSteer(user);
 
-        const file = app.workspace.readableFile(user, id, requested);
+        const file = await app.workspace.readableFile(user, id, requested);
         const name = basename(typeof file === "string" ? file : file.path);
         const ascii = name.replace(/[^\x20-\x7e]|["\\]/g, "_");
         const headers = (size: number) => ({
@@ -550,29 +560,13 @@ export async function conversationRoutes(
             });
         }
 
-        let handle: FileHandle;
+        const head = await fileHead(file, false).catch((error: unknown) => {
+            throw error instanceof FolderSilent ? error : new HttpError(404, "File not found");
+        });
 
-        try {
-            handle = await openNoFollow(file);
-        } catch {
-            throw new HttpError(404, "File not found");
-        }
+        response.writeHead(200, headers(head.size));
 
-        try {
-            const stats = await handle.stat();
-
-            if (!stats.isFile()) {
-                throw new HttpError(404, "File not found");
-            }
-
-            response.writeHead(200, headers(stats.size));
-
-            await pipeline(handle.createReadStream({ autoClose: false }), response);
-        } finally {
-            await handle.close();
-        }
-
-        return;
+        return pipeline(Readable.from(fileParts(file, head, false)), response);
     }
 
     if (third === "entry" && fourth !== undefined && method === "GET") {
@@ -582,7 +576,7 @@ export async function conversationRoutes(
             throw new HttpError(404, "No such entry");
         }
 
-        return json(response, 200, entry);
+        return json(response, 200, user.role === "owner" ? entry : sharedEntry(entry));
     }
 
     if (third === "export" && method === "GET") {
@@ -717,12 +711,16 @@ export async function conversationRoutes(
 
     // Prompt templates and skills, for the message box's slash commands.
     if (third === "prompts" && method === "GET") {
-        const templates = app.promptTemplates(id).map(({ name, description, argumentHint }) => ({
+        const [prompts, commands] = await Promise.all([
+            app.promptTemplates(id),
+            app.skillCommands(id),
+        ]);
+        const templates = prompts.map(({ name, description, argumentHint }) => ({
             name,
             description,
             ...(argumentHint === undefined ? {} : { argumentHint }),
         }));
-        const skills = app.skillCommands(id).map(({ name, description }) => ({
+        const skills = commands.map(({ name, description }) => ({
             name: `skill:${name}`,
             description,
             argumentHint: "[what to do]",
@@ -739,7 +737,14 @@ export async function conversationRoutes(
             throw new HttpError(400, "path is required");
         }
 
-        return json(response, 200, await app.workspace.viewFile(id, user, requested));
+        // `find`: a path as a message has it, which may mean a file elsewhere (`find-file.ts`).
+        return json(
+            response,
+            200,
+            url.searchParams.get("find") === "1"
+                ? await app.workspace.findFile(id, user, requested)
+                : await app.workspace.viewFile(id, user, requested),
+        );
     }
 
     if (third === "changes" && fourth === "revert" && method === "POST") {
@@ -876,25 +881,21 @@ export async function conversationRoutes(
 
             const until = url.searchParams.get("until");
 
-            return json(
-                response,
-                200,
-                await app.transcripts.historyAround(
-                    id,
-                    around,
-                    until === null ? undefined : Number(until),
-                ),
+            const entries = await app.transcripts.historyAround(
+                id,
+                around,
+                until === null ? undefined : Number(until),
             );
+
+            return json(response, 200, user.role === "owner" ? entries : entries.map(sharedEntry));
         }
 
-        return json(
-            response,
-            200,
-            await app.transcripts.history(
-                id,
-                Number(url.searchParams.get("before") ?? Number.MAX_SAFE_INTEGER),
-            ),
+        const entries = await app.transcripts.history(
+            id,
+            Number(url.searchParams.get("before") ?? Number.MAX_SAFE_INTEGER),
         );
+
+        return json(response, 200, user.role === "owner" ? entries : entries.map(sharedEntry));
     }
 
     // Earlier entries of the active context, for a tab that got only the newest with its view (protocol 4).
@@ -924,7 +925,9 @@ export async function conversationRoutes(
         const room = await app.room(id);
 
         try {
-            return json(response, 200, room.entriesBefore(before, { rows, from }));
+            const entries = room.entriesBefore(before, { rows, from });
+
+            return json(response, 200, user.role === "owner" ? entries : entries.map(sharedEntry));
         } finally {
             app.releaseRoom(room);
         }

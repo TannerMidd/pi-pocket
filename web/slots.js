@@ -2,7 +2,8 @@
 // extensions can change. The app's items have `core:` names (`core:files`, `core:cache`), extensions' `ext:<module>:<id>`.
 // What shows, and where, comes in layers: each item's default place, then where an extension asked to put its own item
 // (`before`, `after`), then what extensions arranged (`pocket.arrange`), then this browser's person's own choices
-// (Appearance → Layout), which win. Fixed items (the menu, Lancet Guard) always show, in their own place.
+// (Appearance → Layout), which win. An `optional` item is hidden until the person shows or orders it. Fixed items (the
+// menu, Lancet Guard) always show, in their own place.
 import { Fragment, h } from "preact";
 import { prefs, setPrefs } from "./theme.js";
 
@@ -16,9 +17,10 @@ export const SLOTS = {
 };
 
 /**
- * The app's own items, by slot: `{ id, label, order, fixed, render(context), detail(context) }`. `render` gives what
- * shows, or null when it has nothing to show now; `detail`, what a tap on the status line says of it. `context` is what
- * the place that draws the slot gives: the answer, for the actions under one.
+ * The app's own items, by slot: `{ id, label, order, fixed, optional, available(), render(context), detail(context) }`. `available`
+ * says whether its feature is there at all: without it the item is not drawn, and Layout does not list it. `render` gives
+ * what shows, or null when it has nothing to show now; `detail`, what a tap on the status line says of it. `context` is
+ * what the place that draws the slot gives: the answer, for the actions under one.
  */
 const core = new Map(Object.keys(SLOTS).map((slot) => [slot, []]));
 /** Where extensions' items come from (`extension-ui.js`): `(slot) => items`, with `before` and `after` too. */
@@ -141,21 +143,27 @@ function arrange(slot) {
     return list.map((item) => {
         const by = arrangements.find((each) => each.hide?.includes(item.id));
         const choice = mine.hidden?.[item.id];
+        // An order saved while it showed (before it was optional) keeps it: `move` says which ones were hidden.
+        const optional = item.optional === true && !mine.order?.includes(item.id);
 
         return {
             item,
-            hidden: !item.fixed && (choice ?? by !== undefined),
+            hidden: !item.fixed && (choice ?? (optional || by !== undefined)),
             hiddenBy: !item.fixed && choice === undefined && by ? by.title : null,
         };
     });
 }
+
+/** The items of a slot that Layout lists: `arranged`, less those of a feature that is off (`available`). */
+export const layoutItems = (slot) =>
+    arranged(slot).filter(({ item }) => item.available?.() ?? true);
 
 /**
  * What a slot shows now: `{ id, node, detail }` for each item that shows and has something to show, in its order. Each
  * node keeps its item's key, so a reorder moves it rather than drawing it again.
  */
 export function slotItems(slot, context = {}) {
-    return arranged(slot)
+    return layoutItems(slot)
         .filter(({ hidden }) => !hidden)
         .map(({ item }) => ({
             id: item.id,
@@ -172,7 +180,7 @@ export function slotItems(slot, context = {}) {
  * to give now are not here. The message box folds its buttons into its ⋯ button this way (`composer-more.js`).
  */
 export function slotMore(slot, context = {}) {
-    return arranged(slot)
+    return layoutItems(slot)
         .filter(({ hidden, item }) => !hidden && item.fold !== undefined)
         .map(({ item }) => ({ id: item.id, fold: item.fold, ...item.more?.(context) }))
         .filter((entry) => entry.name !== undefined);
@@ -198,20 +206,30 @@ export function setShown(slot, id, shown) {
     saveMine(slot, (mine) => ({ ...mine, hidden: { ...mine.hidden, [id]: !shown } }));
 }
 
-/** Move an item one place up (`-1`) or down (`1`) among the items that can move. */
+/** Move an item one place up (`-1`) or down (`1`) among the items that can move and that Layout lists. */
 export function move(slot, id, by) {
-    const ids = arranged(slot)
-        .filter(({ item }) => !item.fixed)
-        .map(({ item }) => item.id);
-    const at = ids.indexOf(id);
-    const to = at + by;
+    const movable = (list) => list.filter(({ item }) => !item.fixed).map(({ item }) => item.id);
+    const ids = movable(arranged(slot));
+    const seen = movable(layoutItems(slot));
+    const from = seen.indexOf(id);
+    const other = from === -1 ? undefined : seen[from + by];
 
-    if (at === -1 || to < 0 || to >= ids.length) {
+    if (other === undefined) {
         return;
     }
 
+    const at = ids.indexOf(id);
+    const to = ids.indexOf(other);
+
     [ids[at], ids[to]] = [ids[to], ids[at]];
-    saveMine(slot, (mine) => ({ ...mine, order: ids }));
+    // The order names every item: an optional one that is hidden now must stay so.
+    const off = arranged(slot).filter(({ item, hidden }) => item.optional === true && hidden);
+
+    saveMine(slot, (mine) => ({
+        ...mine,
+        order: ids,
+        hidden: { ...Object.fromEntries(off.map(({ item }) => [item.id, true])), ...mine.hidden },
+    }));
 }
 
 /** Back to the defaults and what extensions arranged. */

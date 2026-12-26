@@ -310,7 +310,52 @@ export type ClientLive = {
     }[];
 };
 
+// Tool arguments can precede a review, including in streamed partial calls. A script can construct
+// an owner request dynamically, so it is not safe to decide which scripts to publish by parsing JS.
+function sharedBlocks(blocks: ClientBlock[], streaming: boolean): ClientBlock[] {
+    return blocks.map((block) => {
+        if (block.type !== "toolCall") {
+            return block;
+        }
+
+        const { name, args } = block;
+
+        if (
+            name === "codemode" ||
+            (name === "team" &&
+                (streaming || args.command !== undefined || args.action === "runApproved")) ||
+            (name === "antigravity" &&
+                (streaming || args.action === "start" || args.action === "steer"))
+        ) {
+            return { type: "toolCall", name, id: block.id, args: {} };
+        }
+
+        return block;
+    });
+}
+
+export function sharedEntry(entry: ClientEntry): ClientEntry {
+    return entry.kind === "assistant"
+        ? { ...entry, blocks: sharedBlocks(entry.blocks, false) }
+        : entry;
+}
+
+export function sharedLive(live: ClientLive): ClientLive {
+    const generation = live.generation;
+
+    return generation?.message === undefined
+        ? live
+        : {
+              ...live,
+              generation: {
+                  ...generation,
+                  message: { blocks: sharedBlocks(generation.message.blocks, true) },
+              },
+          };
+}
+
 const ARG_LIMIT = 1500;
+const GROWING_LIMIT = 64 * 1024;
 const OUTPUT_LIMIT = 8000;
 const LIVE_OUTPUT_LIMIT = 4000;
 
@@ -364,6 +409,7 @@ function tail(text: string, limit: number): string {
 function projectArgs(
     args: unknown,
     full: boolean,
+    growing = false,
 ): { args: Record<string, unknown>; clipped?: Record<string, number> } {
     if (typeof args !== "object" || args === null || Array.isArray(args)) {
         return { args: {} };
@@ -373,8 +419,10 @@ function projectArgs(
     const clipped: Record<string, number> = {};
 
     for (const [key, value] of Object.entries(args)) {
-        if (!full && typeof value === "string" && value.length > ARG_LIMIT) {
-            out[key] = value.slice(0, ARG_LIMIT);
+        const limit = growing && key === "html" ? GROWING_LIMIT : ARG_LIMIT;
+
+        if (!full && typeof value === "string" && value.length > limit) {
+            out[key] = value.slice(0, limit);
             clipped[key] = value.length;
         } else if (!full && Array.isArray(value) && JSON.stringify(value).length > ARG_LIMIT * 2) {
             // edits: keep the shape but clip each string
@@ -397,7 +445,8 @@ function projectArgs(
     return Object.keys(clipped).length === 0 ? { args: out } : { args: out, clipped };
 }
 
-function projectBlocks(content: unknown, full = false): ClientBlock[] {
+/** `live`: the answer being written, where a widget that Pi makes grows beside the chat. */
+function projectBlocks(content: unknown, full = false, live = false): ClientBlock[] {
     if (!Array.isArray(content)) {
         return [];
     }
@@ -428,7 +477,7 @@ function projectBlocks(content: unknown, full = false): ClientBlock[] {
                 type: "toolCall",
                 id: part.id ?? "",
                 name: part.name ?? "?",
-                ...projectArgs(part.arguments, full),
+                ...projectArgs(part.arguments, full, part.name === "widget" && live),
             });
         }
     }
@@ -821,7 +870,7 @@ export function projectLive(live: LiveState | undefined): ClientLive {
             attempt: live.generation.attempt,
             ...(message === undefined
                 ? {}
-                : { message: { blocks: projectBlocks(message.content) } }),
+                : { message: { blocks: projectBlocks(message.content, false, true) } }),
             ...(live.generation.retry === undefined ? {} : { retry: live.generation.retry }),
         };
     }

@@ -2,7 +2,7 @@
  * `/api`: the routes the web app calls. Each needs a signed-in person, and each but a GET needs the `X-Pocket` header,
  * which a form on another site cannot send. A conversation's routes are in `conversation-routes.ts`.
  */
-import { type Dirent, readdirSync } from "node:fs";
+import type { Dirent } from "node:fs";
 import { access, stat } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { homedir, networkInterfaces } from "node:os";
@@ -25,7 +25,8 @@ import {
 import type { User } from "../config.ts";
 import { MAX_AVATAR, readAvatar } from "../avatars.ts";
 import { HttpError } from "../errors.ts";
-import { isPrivateManagedWorktreePath } from "../file-policy.ts";
+import { arePrivateManagedWorktreePaths, isPrivateManagedWorktreePath } from "../file-policy.ts";
+import { folders } from "../folders.ts";
 import { desktopTheme, wallpaperFile } from "../omarchy.ts";
 import { expandHome } from "../paths.ts";
 import { runningBoard, runningNow } from "../running.ts";
@@ -44,6 +45,8 @@ import {
     readJson,
 } from "./io.ts";
 import { pushRoutes } from "./push-routes.ts";
+import { isThingId } from "../things.ts";
+import { previewStyle } from "./thing-kit.ts";
 import { thingsRoutes } from "./things.ts";
 
 /** How long a symlink's target may take to answer before the folder picker leaves it out. */
@@ -160,6 +163,8 @@ function createLinkQueue(statLink: SymlinkStat) {
 
 const linkQueues = new WeakMap<SymlinkStat, ReturnType<typeof createLinkQueue>>();
 
+type FolderEntry = Pick<Dirent, "name" | "isDirectory" | "isSymbolicLink">;
+
 /**
  * The folders inside `path`, with symlinks to folders too. A symlink's target may hang (a stale automount), which
  * stopped the whole server when this was a synchronous stat; a target that takes too long is left out instead.
@@ -170,15 +175,20 @@ export async function listSubfolders(
     showHidden: boolean,
     {
         statLink = defaultStatLink,
-        readDir = () => readdirSync(path, { withFileTypes: true }),
+        readDir = async () =>
+            (await folders.read(path, "entries", path)).map(({ name, folder, link }) => ({
+                name,
+                isDirectory: () => folder,
+                isSymbolicLink: () => link,
+            })),
         timeoutMs = SYMLINK_STAT_MS,
     }: {
         statLink?: SymlinkStat;
-        readDir?: () => Dirent[];
+        readDir?: () => FolderEntry[] | Promise<FolderEntry[]>;
         timeoutMs?: number;
     } = {},
 ): Promise<{ name: string; path: string }[]> {
-    const visible = readDir().filter((entry) => showHidden || !entry.name.startsWith("."));
+    const visible = (await readDir()).filter((entry) => showHidden || !entry.name.startsWith("."));
     const linkTargets = visible
         .filter((entry) => entry.isSymbolicLink())
         .map((entry) => join(path, entry.name));
@@ -476,6 +486,25 @@ export function createApi(options: HttpOptions, auth: Auth) {
             return json(response, 200, { ok: true });
         }
 
+        // The person's own workspaces (`workspace-names.ts`): one saved, one deleted, or one put back.
+        if (first === "workspaces" && method === "POST") {
+            const body = (await readJson(request)) as Record<string, unknown>;
+
+            if (second === undefined) {
+                return json(response, 200, {
+                    workspaces: await app.workspaceNames.save(user, body),
+                });
+            } else if (second === "delete") {
+                return json(response, 200, await app.workspaceNames.remove(user, body.id));
+            } else if (second === "restore") {
+                await app.workspaceNames.restore(user, body);
+            } else {
+                throw new HttpError(404, "Not found");
+            }
+
+            return json(response, 200, { ok: true });
+        }
+
         if (first === "logout" && method === "POST") {
             auth.endBrowserPush(user, request);
             clearAuthCookie(response);
@@ -527,6 +556,65 @@ export function createApi(options: HttpOptions, auth: Auth) {
                 body.ids.slice(0, MAX_PEEKS).map((id) => conversationId(String(id))),
                 body.seq as number | undefined,
             );
+
+            return json(response, 200, { ok: true });
+        }
+
+        // The widgets a connection has open: it gets `widget` events of them until it sends another list.
+        if (first === "widgets" && second === "open" && method === "POST") {
+            const body = await readJson<{
+                connection?: unknown;
+                ids?: unknown;
+                fresh?: unknown;
+                seq?: unknown;
+            }>(request);
+            const isList = (value: unknown): value is string[] =>
+                Array.isArray(value) && value.length <= 200 && value.every(isThingId);
+
+            if (!isList(body.ids) || !isList(body.fresh ?? [])) {
+                throw new HttpError(400, "ids and fresh must be lists of widget ids");
+            }
+
+            if (!Number.isSafeInteger(body.seq)) {
+                throw new HttpError(400, "seq must be a whole number");
+            }
+
+            app.setWidgets(
+                user,
+                String(body.connection ?? ""),
+                body.ids,
+                body.seq as number,
+                (body.fresh ?? []) as string[],
+            );
+
+            return json(response, 200, { ok: true });
+        }
+
+        // The look of the widget kit, for previews that run no script.
+        if (first === "widgets" && second === "kit.css" && method === "GET") {
+            response
+                .writeHead(200, {
+                    "content-type": "text/css; charset=utf-8",
+                    "cache-control": "no-cache",
+                })
+                .end(previewStyle());
+
+            return;
+        }
+
+        // Where this person's widgets are, on each of their devices (`widget-layouts.ts`).
+        if (first === "widget-layouts") {
+            if (second === undefined && method === "GET") {
+                return json(response, 200, { devices: await app.widgetLayouts.list(user) });
+            }
+
+            if (second !== undefined && method === "PUT") {
+                await app.widgetLayouts.save(user, second, await readJson(request));
+            } else if (second !== undefined && method === "DELETE") {
+                await app.widgetLayouts.forgetDevice(user, second);
+            } else {
+                throw new HttpError(405, "That route takes GET, PUT, or DELETE");
+            }
 
             return json(response, 200, { ok: true });
         }
@@ -951,11 +1039,28 @@ export function createApi(options: HttpOptions, auth: Auth) {
         }
 
         if (first === "sessions" && second === undefined && method === "POST") {
-            const body = await readJson<{ cwd?: string; title?: string; worktree?: unknown }>(
-                request,
-            );
+            const body = await readJson<{
+                cwd?: string;
+                title?: string;
+                worktree?: unknown;
+                start?: unknown;
+            }>(request);
 
-            return json(response, 200, await app.commands.createSession(user, body));
+            return json(
+                response,
+                200,
+                typeof body.start === "string" && body.worktree === true
+                    ? await app.commands.createCancellable(user, body, body.start)
+                    : await app.commands.createSession(user, body),
+            );
+        }
+
+        if (first === "sessions" && second === "cancel" && method === "POST") {
+            const body = await readJson<{ start?: unknown }>(request);
+
+            return json(response, 200, {
+                cancelled: app.commands.cancelStart(user, String(body.start)),
+            });
         }
 
         if (first === "sessions" && second !== undefined && method === "POST") {
@@ -1030,7 +1135,7 @@ export function createApi(options: HttpOptions, auth: Auth) {
             }
 
             const requested = url.searchParams.get("path") || "~";
-            const path = app.workspace.checkDirectory(requested);
+            const path = await app.workspace.checkDirectory(requested);
             const showHidden = url.searchParams.get("hidden") === "1";
             const privateCheck =
                 user.role === "owner"
@@ -1041,7 +1146,10 @@ export function createApi(options: HttpOptions, auth: Auth) {
                           worktreesDir: app.worktreesDir,
                       };
 
-            if (privateCheck !== undefined && isPrivateManagedWorktreePath(path, privateCheck)) {
+            if (
+                privateCheck !== undefined &&
+                (await isPrivateManagedWorktreePath(path, privateCheck))
+            ) {
                 throw new HttpError(403, "That folder is private to the owner.");
             }
 
@@ -1060,7 +1168,13 @@ export function createApi(options: HttpOptions, auth: Auth) {
             }
 
             if (privateCheck !== undefined) {
-                dirs = dirs.filter((dir) => !isPrivateManagedWorktreePath(dir.path, privateCheck));
+                const hidden = await arePrivateManagedWorktreePaths(
+                    path,
+                    dirs.map((dir) => dir.path),
+                    privateCheck,
+                );
+
+                dirs = dirs.filter((_, index) => !hidden[index]);
             }
 
             // A workspace URI is not a folder the picker can open: its provider's module starts sessions there.
@@ -1090,16 +1204,37 @@ export function createApi(options: HttpOptions, auth: Auth) {
 
             if (
                 user.role !== "owner" &&
-                isPrivateManagedWorktreePath(expandHome(body.path.trim()), {
+                (await isPrivateManagedWorktreePath(expandHome(body.path.trim()), {
                     canonicalDataDir: app.canonicalDataDir,
                     managedStorage: app.managedStorage,
                     worktreesDir: app.worktreesDir,
-                })
+                }))
             ) {
                 throw new HttpError(403, "That folder is private to the owner.");
             }
 
-            return json(response, 200, { path: app.workspace.makeFolder(user, body.path) });
+            return json(response, 200, { path: await app.workspace.makeFolder(user, body.path) });
+        }
+
+        // The bar about old worktrees that go after an update: also with the session-cleanup module off.
+        if (first === "old-worktrees" && second === undefined && method === "GET") {
+            return json(response, 200, {
+                notice: await app.sessionCleanup.oldReleasesNotice(user.id),
+            });
+        }
+
+        if (first === "old-worktrees" && second === "ok" && method === "POST") {
+            await app.sessionCleanup.startOldReleases(user.id);
+
+            return json(response, 200, {
+                notice: await app.sessionCleanup.oldReleasesNotice(user.id),
+            });
+        }
+
+        if (first === "old-worktrees" && second === "closed" && method === "POST") {
+            app.sessionCleanup.closeOldReleasesNotice(user.id);
+
+            return json(response, 200, {});
         }
 
         if (first === "settings" && method === "POST") {
@@ -1240,6 +1375,16 @@ export function createApi(options: HttpOptions, auth: Auth) {
                     app.setExtensionSettings(user, second, await readJson(request)),
                 );
             }
+        }
+
+        // The first-run walkthrough is finished: it closes in every tab of the owner's.
+        if (first === "onboarding" && second === undefined && method === "POST") {
+            requireOwner(user);
+            const body = await readJson<{ status?: unknown } | null>(request);
+
+            await app.setOnboarding(user, body?.status);
+
+            return json(response, 200, { onboarding: app.config.onboarding });
         }
 
         if (first === "extensions" && second === undefined && method === "GET") {

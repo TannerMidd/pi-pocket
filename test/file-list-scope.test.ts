@@ -75,7 +75,10 @@ test("in a folder that holds the store, a guest lists just the uploads conversat
                 `uploads/${String(main)}/nested/deep.txt`,
             ]) {
                 assert.ok(listed.has(path), `${path} is missing`);
-                assert.equal(app.workspace.readableFile(guest, main, path), join(dataDir, path));
+                assert.equal(
+                    await app.workspace.readableFile(guest, main, path),
+                    join(dataDir, path),
+                );
             }
 
             for (const path of [
@@ -85,7 +88,9 @@ test("in a folder that holds the store, a guest lists just the uploads conversat
                 `uploads/${String(other)}/also-secret.png`,
             ]) {
                 assert.ok(!listed.has(path), `${path} is listed`);
-                assert.throws(() => app.workspace.readableFile(guest, main, path), { status: 404 });
+                await assert.rejects(app.workspace.readableFile(guest, main, path), {
+                    status: 404,
+                });
             }
         }
 
@@ -93,7 +98,7 @@ test("in a folder that holds the store, a guest lists just the uploads conversat
         const guest = app.config.addUser("Gale", "guest", [String(main)]).user;
 
         assert.equal(
-            app.workspace.conversationFile(guest, main, `uploads/${String(main)}/own.txt`),
+            await app.workspace.conversationFile(guest, main, `uploads/${String(main)}/own.txt`),
             join(dataDir, "uploads", String(main), "own.txt"),
         );
         assert.ok(
@@ -214,9 +219,9 @@ test("a folder view returns only children that the person can read", async () =>
         assert.equal(page.kind, "folder");
         assert.deepEqual(page.entries, [{ name: "notes.txt", dir: false }]);
         assert.equal(page.truncated, false);
-        assert.throws(() => app.workspace.readableFile(guest, id, "records"), { status: 404 });
+        await assert.rejects(app.workspace.readableFile(guest, id, "records"), { status: 404 });
         assert.equal(
-            app.workspace.readableFile(guest, id, "notes.txt"),
+            await app.workspace.readableFile(guest, id, "notes.txt"),
             join(project, "notes.txt"),
         );
     } finally {

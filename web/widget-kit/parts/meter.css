@@ -1,0 +1,53 @@
+@layer pocket {
+    pi-meter {
+        --way: to top;
+        --lit: var(--tone, var(--green));
+        position: relative;
+        display: block;
+        flex: none;
+        width: 8px;
+        min-height: 48px;
+        border-radius: 2px;
+        overflow: hidden;
+        contain: strict;
+        mask: repeating-linear-gradient(var(--way), #000 0 3px, transparent 3px 4px);
+        background: var(--raised);
+    }
+
+    pi-meter > i {
+        position: absolute;
+        inset: 0;
+        background: linear-gradient(
+            var(--way),
+            color-mix(in oklab, var(--lit) 55%, var(--raised)),
+            var(--lit) 62%,
+            var(--warn) 80%,
+            var(--err) 94%
+        );
+        clip-path: inset(calc(100% - var(--level, 0) * 100%) 0 0 0);
+    }
+
+    pi-meter > b {
+        position: absolute;
+        inset: auto 0 calc(var(--peak, 0) * 100% - 4px);
+        height: 3px;
+        background: var(--text);
+    }
+
+    pi-meter[across] {
+        --way: to right;
+        width: 100%;
+        height: 6px;
+        min-height: 0;
+    }
+
+    pi-meter[across] > i {
+        clip-path: inset(0 calc(100% - var(--level, 0) * 100%) 0 0);
+    }
+
+    pi-meter[across] > b {
+        inset: 0 auto 0 calc(var(--peak, 0) * 100% - 4px);
+        width: 3px;
+        height: auto;
+    }
+}

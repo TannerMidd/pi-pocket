@@ -70,6 +70,8 @@ import type {
  * types (with `@since`) or here.
  */
 type Internal =
+    | "projectPrompt"
+    | "folderRead"
     | "pip"
     | "pipCompaction"
     | "gallery"
@@ -87,6 +89,7 @@ type Internal =
     | "memory"
     | "surfaces"
     | "canSteer"
+    | "canDriveDesign"
     | "canDraftPlan"
     | "toolNames"
     | "stopToolCall"

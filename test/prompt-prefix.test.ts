@@ -8,6 +8,7 @@ import {
     lastText,
     loadTools,
     newSession,
+    oldProfile,
     root,
     say,
     scriptedModel,
@@ -35,7 +36,13 @@ function makeFakeAppRoot(name: string, sha: string): string {
     return dir;
 }
 
-function openWithRoot(model: ReturnType<typeof scriptedModel>, dataDir: string, appRoot: string) {
+async function openWithRoot(
+    model: ReturnType<typeof scriptedModel>,
+    dataDir: string,
+    appRoot: string,
+) {
+    await oldProfile(dataDir);
+
     return PocketApp.open({
         dataDir,
         defaultCwd: work,

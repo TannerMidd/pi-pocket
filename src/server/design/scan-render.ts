@@ -5,7 +5,8 @@ import type { DesignBundle } from "./bundle.ts";
 import { VIEWPORTS, withRender, type DesignPage } from "./render.ts";
 import { type Decl, type Scope } from "./scan-parse.ts";
 import type { Facts } from "./scan-facts.ts";
-import { type DarkToggle, planRender, type RenderPlan } from "./scan-render-pages.ts";
+import { folders } from "../folders.ts";
+import type { DarkToggle, RenderPlan } from "./scan-render-pages.ts";
 import { PROBE_SOURCE, type ProbeInput, type Reading, type Weights } from "./scan-render-probe.ts";
 
 interface PageEvidence {
@@ -411,7 +412,7 @@ export async function renderProject(
     root: string,
     signal?: AbortSignal,
 ): Promise<RenderedEvidence | undefined> {
-    const plan = planRender(root);
+    const plan = await folders.read(root, "designRenderPlan", root);
 
     if (plan === undefined) {
         return undefined;

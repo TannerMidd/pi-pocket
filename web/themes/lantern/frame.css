@@ -48,17 +48,6 @@
     --text: var(--body);
 }
 
-/* ─── The top bar: the title, then its folder and branch ─── */
-
-[data-part~="topbar-title"] {
-    font-size: 14.5px;
-    font-weight: 600;
-}
-
-[data-part~="topbar-sub"] {
-    color: var(--muted);
-}
-
 /* ─── The conversation ─── */
 
 /* Turns stand apart, a little more than the steps inside them. */

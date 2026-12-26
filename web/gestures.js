@@ -6,6 +6,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { canGoBack, goBack } from "./back.js";
 import { motionLevel } from "./theme.js";
+import { WIDE } from "./wide.js";
 
 /** How far a finger moves before a drag takes it, or leaves it to scrolling. */
 const SLOP = 8;
@@ -540,8 +541,6 @@ export function startEdgeBack() {
 
 // ─── Swipes on the conversation ───────────────────────────────────────────────────
 
-/** Where the conversation's swipes work: below the sidebar's width, where the top bar is a stretch for a thumb. */
-const NARROW = matchMedia("(max-width: 959px)");
 /** Where the subagents board, and an extension's page, are a phone's screen of their own (`subagents-board.js`). */
 const PHONE = matchMedia("(max-width: 699px)");
 /** Swipes start this far from the screen's sides, which belong to the system's back gesture (and `startEdgeBack`). */
@@ -567,7 +566,7 @@ function scrollsSideways(target, root) {
 }
 
 /**
- * One-handed swipes on a phone, with passive listeners so scrolling never waits on them. On the conversation, sideways:
+ * One-handed swipes on a phone (where the list is not beside the conversation), with passive listeners so scrolling never waits on them. On the conversation, sideways:
  * right goes back, left opens a place (the Files tile), each with a mark that follows the finger and lights when
  * letting go would act; the conversation leans a little the same way. In the Files tile, right goes back too. Up from
  * the message box (not its text, nor the queue and bars above it) opens the places; on the subagents board, right goes
@@ -616,7 +615,7 @@ export function startSwipes(swipes) {
             // A second finger coming down lets go of a swipe under way.
             stop(false);
 
-            if (event.touches.length !== 1 || !NARROW.matches) {
+            if (event.touches.length !== 1 || WIDE.matches) {
                 return;
             }
 

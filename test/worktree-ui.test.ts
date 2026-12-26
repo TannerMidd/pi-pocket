@@ -8,6 +8,8 @@ import type { PocketApp } from "../src/server/app.ts";
 import { Browsers } from "../src/server/browser.ts";
 import { findBrowser } from "../src/server/browser/discovery.ts";
 import type { BrowserPage } from "../src/server/browser/page.ts";
+import { git as runGit } from "../src/server/git.ts";
+import { setWorktreeGitForTest } from "../src/server/worktrees.ts";
 import type { WorktreeStorageFsOps } from "../src/server/worktree-storage.ts";
 import {
     commitSessionMeta,
@@ -208,22 +210,22 @@ test(
         assert.equal(app.config.worktreeAutoCleanup.enabled, false);
         assert.equal(app.config.worktreeCleanupDelayHours, 2);
         await ownerPage.evaluate(
-            `[...document.querySelectorAll('[data-setting="worktree-cleanup-delay"] button')].find((b) => b.textContent.trim() === "1h").click();`,
+            `[...document.querySelectorAll('[data-setting="worktree-cleanup-delay"] button')].find((b) => b.textContent.trim() === "1 day").click();`,
         );
         await until(
-            () => app.config.worktreeCleanupDelayHours === 1,
-            "worktreeCleanupDelayHours 1h persisted",
+            () => app.config.worktreeCleanupDelayHours === 24,
+            "worktreeCleanupDelayHours 1 day persisted",
         );
         await waitStore(
             guestPage,
-            "store.state.server?.worktreeCleanupDelayHours === 1",
-            "guest 1h",
+            "store.state.server?.worktreeCleanupDelayHours === 24",
+            "guest 1 day",
         );
         await waitInPage(
             ownerPage,
             `const buttons = [...document.querySelectorAll('[data-setting="worktree-cleanup-delay"] button')];
-             const one = buttons.find((b) => b.textContent.trim() === "1h");
-             const two = buttons.find((b) => b.textContent.trim() === "2h");
+             const one = buttons.find((b) => b.textContent.trim() === "1 day");
+             const two = buttons.find((b) => b.textContent.trim() === "2 hours");
              return JSON.stringify(
                  Boolean(one && two) &&
                      !one.disabled &&
@@ -231,10 +233,10 @@ test(
                      !two.disabled &&
                      two.getAttribute("aria-pressed") === "false",
              );`,
-            "owner 1h delay settled",
+            "owner 1 day delay settled",
         );
         await ownerPage.evaluate(
-            `[...document.querySelectorAll('[data-setting="worktree-cleanup-delay"] button')].find((b) => b.textContent.trim() === "2h").click();`,
+            `[...document.querySelectorAll('[data-setting="worktree-cleanup-delay"] button')].find((b) => b.textContent.trim() === "2 hours").click();`,
         );
         await until(
             () => app.config.worktreeCleanupDelayHours === 2,
@@ -315,9 +317,11 @@ test(
         await openSheetIn(ownerPage, { type: "cwd", mode: "new" });
         await waitForSelector(ownerPage, ".folder-sheet", "owner folder picker");
         const beforeShortcut = app.sessions().length;
+        // The app goes by the browser's platform, which is this machine's.
+        const mod = process.platform === "darwin" ? "metaKey" : "ctrlKey";
 
         await ownerPage.evaluate(
-            `document.querySelector('.fp-options input[type="checkbox"]').click(); await Promise.resolve(); await Promise.resolve(); window.dispatchEvent(new KeyboardEvent("keydown", { key: "1", code: "Digit1", ctrlKey: true, bubbles: true, cancelable: true }));`,
+            `document.querySelector('.fp-options input[type="checkbox"]').click(); await Promise.resolve(); await Promise.resolve(); window.dispatchEvent(new KeyboardEvent("keydown", { key: "1", code: "Digit1", ${mod}: true, bubbles: true, cancelable: true }));`,
         );
         await waitForSelector(
             ownerPage,
@@ -430,6 +434,12 @@ test(
             guestPage,
             `return JSON.stringify(document.querySelector('[data-part="worktree-preview"]') === null)`,
             "edit preview cleared after toggle off",
+        );
+        // The new folder is read in the background: until then the choice is away for a moment.
+        await waitForSelector(
+            guestPage,
+            '.message-worktree [role="switch"]',
+            "worktree choice back once the new folder was read",
         );
         await click(guestPage, '.message-worktree [role="switch"]');
         await waitForSelector(
@@ -1236,3 +1246,106 @@ test(
         assert.equal(guestPage.state(true).errors, 0);
     },
 );
+
+test(
+    "Cancel stops a worktree that is being made, and closing the picker lets it go on",
+    real,
+    async (t) => {
+        await ownerPage.setViewport(PHONE_VIEWPORT);
+        await app.setWorktreesEnabled(owner(app), true);
+        t.after(() => setWorktreeGitForTest());
+
+        let gate = createGate();
+        const branches = () => runGit(repo, ["branch", "--list", "pocket/*"]);
+        const before = await branches();
+        const count = app.sessions().length;
+
+        // Git that hangs in the add, until it is stopped or let go.
+        setWorktreeGitForTest(async (cwd, args, options) => {
+            if (args[0] === "worktree" && args[1] === "add") {
+                await Promise.race([
+                    gate.hold(),
+                    new Promise((resolve) => {
+                        options?.signal?.addEventListener("abort", resolve, { once: true });
+                    }),
+                ]);
+            }
+
+            return runGit(cwd, args, options);
+        });
+
+        const start = async () => {
+            await openSheetIn(ownerPage, { type: "cwd", mode: "new" });
+            await waitForSelector(ownerPage, ".fp-crumb.here", "the picker");
+            await ownerPage.evaluate(
+                `if (!document.querySelector('.fp-options input[type="checkbox"]').checked) { document.querySelector('.fp-options input[type="checkbox"]').click(); }`,
+            );
+            await waitInPage(
+                ownerPage,
+                `return JSON.stringify(document.querySelector('[data-part="worktree-preview"][data-status="ready"]') !== null && !document.querySelector(".fp-buttons .primary").disabled)`,
+                "ready to start",
+            );
+            await click(ownerPage, ".fp-buttons .primary");
+            await gate.entered;
+            assert.match(await textOf(ownerPage, ".fp-buttons .primary"), /Starting…/);
+        };
+
+        await navigateIn(ownerPage, (await seedSession("Cancel from here")).id);
+        await start();
+
+        await click(ownerPage, ".fp-buttons .button:not(.primary)");
+        await waitInPage(
+            ownerPage,
+            `return JSON.stringify(document.querySelector(".fp-buttons .primary")?.textContent.trim() === "Open")`,
+            "the picker is ready again",
+        );
+        assert.equal(await branches(), before, "nothing is left");
+        assert.equal(app.sessions().length, count + 1);
+        assert.equal(await bodyIncludes(ownerPage, "cancelled"), false, "no error shows");
+
+        // The picker is closed while it is made: the session comes all the same.
+        gate = createGate();
+        await start();
+        await ownerPage.evaluate(`(await import("/store.js")).closeSheet();`);
+        gate.release();
+        await until(() => app.sessions().length === count + 2, "the session");
+        assert.notEqual(await branches(), before);
+    },
+);
+
+test("only the person who starts a worktree session can cancel it", async (t) => {
+    const place = initWorktreeRepo(join(root, "cancel-repo"), { "a.ts": "1\n" });
+    const other = await openWorktreeApp(undefined, {
+        dataDir: join(root, "cancel-data"),
+        defaultCwd: place,
+        provider: scriptedModel().provider,
+    });
+    const guest = other.config.addUser("Cancel guest", "guest").user;
+    const gate = createGate();
+
+    t.after(async () => {
+        gate.release();
+        setWorktreeGitForTest();
+        await other.close();
+    });
+    setWorktreeGitForTest(async (cwd, args, options) => {
+        if (args[0] === "worktree" && args[1] === "add") {
+            await gate.hold();
+        }
+
+        return runGit(cwd, args, options);
+    });
+    const starting = assert.rejects(
+        other.commands.createCancellable(owner(other), { cwd: place, worktree: true }, "key"),
+        { status: 499 },
+    );
+
+    await gate.entered;
+    assert.equal(other.commands.cancelStart(guest, "key"), false);
+    assert.equal(other.commands.cancelStart(owner(other), "other"), false);
+    assert.equal(other.commands.cancelStart(owner(other), "key"), true);
+    gate.release();
+    await starting;
+    assert.equal(other.commands.cancelStart(owner(other), "key"), false, "it ended");
+    assert.equal(other.sessions().length, 0);
+});

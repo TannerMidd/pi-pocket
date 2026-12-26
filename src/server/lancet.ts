@@ -160,7 +160,11 @@ export class LancetGuard {
      * module is on, whatever the package, its settings file, or PI_POCKET_GUARD say.
      */
     protect:
-        | ((tool: string, args: Record<string, unknown>, cwd: string) => string | undefined)
+        | ((
+              tool: string,
+              args: Record<string, unknown>,
+              cwd: string,
+          ) => Promise<string | undefined>)
         | undefined;
 
     /** True when PI_POCKET_GUARD=off turned the guard off for this process. */
@@ -438,6 +442,26 @@ export class LancetGuard {
         }
     }
 
+    /**
+     * Whether the guard is turned off here on purpose: by the environment, or a settings file that says so. The guard
+     * also stays out of the way with a missing or damaged file, but that is no choice (a setup may still go on).
+     */
+    get switchedOff(): boolean {
+        if (this.disabled) {
+            return true;
+        }
+
+        try {
+            const parsed = JSON.parse(
+                readFileSync(this.settingsFile, "utf8").replace(/^\uFEFF/, ""),
+            ) as { enabled?: unknown } | null;
+
+            return parsed?.enabled === false && !Array.isArray(parsed);
+        } catch {
+            return false;
+        }
+    }
+
     async status(options: { verifyClassifier?: boolean } = {}): Promise<GuardStatus> {
         if (this.disabled) {
             return {
@@ -454,13 +478,11 @@ export class LancetGuard {
                 available: false,
                 enabled: false,
                 detail:
-                    model?.state === "downloading"
-                        ? model.detail
-                        : model?.state === "unavailable"
-                          ? model.detail
-                          : model !== undefined
-                            ? "Lancet Guard is not set up yet. Click Set up below to install it and download the LANCET Nano model."
-                            : "Lancet Guard is not installed in Pi; tools run unguarded.",
+                    model === undefined
+                        ? "Lancet Guard is not installed in Pi; tools run unguarded."
+                        : model.state === "unavailable"
+                          ? "Lancet Guard does not work on this machine, so tools run unguarded."
+                          : "Lancet Guard is not set up yet, so tools run unguarded.",
                 ...(model === undefined ? {} : { model }),
             };
         }
@@ -545,7 +567,22 @@ export class LancetGuard {
             return undefined;
         }
 
-        const secret = this.protect?.(tool, args, cwd);
+        let secret: string | undefined;
+
+        try {
+            secret = await this.protect?.(tool, args, cwd);
+        } catch (error) {
+            // Where the call leads is not known, so it may lead to a secret.
+            return {
+                subject: subjectOf(tool, args),
+                decision: {
+                    action: "block",
+                    source: "unavailable",
+                    reason: `what it names could not be checked: ${describe(error)}`,
+                    terminate: false,
+                },
+            };
+        }
 
         if (secret !== undefined) {
             return {

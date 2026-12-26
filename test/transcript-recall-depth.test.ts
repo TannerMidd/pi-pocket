@@ -7,6 +7,7 @@ import {
     offerSubagents,
     openApp,
     owner,
+    oldProfile,
     root,
     say,
     until,
@@ -475,8 +476,11 @@ test("cold unindexed legacy gap returns explicit bounded continuation (never fal
 test("provider-switch withholding and pre-match secret redaction hold across 5,000+ entry depth", async () => {
     const providerA = makeSimpleProvider("faux", "faux-1");
     const providerB = makeSimpleProvider("faux-b", "faux-b-1");
+    const dataDir = join(root, "depth-provider-5k");
+
+    await oldProfile(dataDir);
     const app = await PocketApp.open({
-        dataDir: join(root, "depth-provider-5k"),
+        dataDir,
         defaultCwd: work,
         supervised: false,
         log: () => {},

@@ -143,6 +143,51 @@ export const ARTIFACT_INSPECT = String.raw`(send, standalone) => {
 
     const records = new Map();
 
+    const targetClip = (value, max) => clip(value, max)
+        .replace(/[\uD800-\uDBFF]$/, "")
+        .replace(/[\p{Cc}\p{Bidi_Control}]/gu, " ")
+        .toWellFormed();
+
+    // Match the probe and comment route: count JSON escapes and UTF-8 bytes, not string length.
+    const fitTarget = (target) => {
+        const encoder = new TextEncoder();
+        const fits = () => encoder.encode(JSON.stringify(target)).length <= 4000;
+
+        for (const field of ["html", "text"]) {
+            if (fits()) {
+                return target;
+            }
+
+            const chars = Array.from(target[field]);
+            let low = 0;
+            let high = chars.length;
+
+            while (low < high) {
+                const mid = Math.ceil((low + high) / 2);
+
+                target[field] = chars.slice(0, mid).join("");
+
+                if (fits()) {
+                    low = mid;
+                } else {
+                    high = mid - 1;
+                }
+            }
+
+            target[field] = chars.slice(0, low).join("");
+        }
+
+        for (const name of STYLE_PROPS.slice().reverse()) {
+            if (fits()) {
+                break;
+            }
+
+            delete target.styles[name];
+        }
+
+        return target;
+    };
+
     const targetOf = (el) => {
         const rect = el.getBoundingClientRect();
         const computed = win.getComputedStyle(el);
@@ -153,7 +198,7 @@ export const ARTIFACT_INSPECT = String.raw`(send, standalone) => {
         const was = records.get(el);
 
         for (const name of STYLE_PROPS) {
-            styles[name] = clip(computed.getPropertyValue(name), 200);
+            styles[name] = targetClip(computed.getPropertyValue(name), 200);
         }
 
         // The page as it was written: not the attributes that text edit mode put on.
@@ -172,10 +217,10 @@ export const ARTIFACT_INSPECT = String.raw`(send, standalone) => {
         }
 
         const target = {
-            selector: selectorOf(el),
-            tag: el.localName,
-            text: clip(squash(el.textContent), 200),
-            html: clip(copy.outerHTML ?? "", 1000),
+            selector: targetClip(selectorOf(el), 500),
+            tag: targetClip(el.localName.toLowerCase(), 40),
+            text: targetClip(squash(el.textContent), 200),
+            html: targetClip(copy.outerHTML ?? "", 1000),
             rect: {
                 x: round(rect.x + win.scrollX),
                 y: round(rect.y + win.scrollY),
@@ -186,10 +231,10 @@ export const ARTIFACT_INSPECT = String.raw`(send, standalone) => {
         };
 
         if (near) {
-            target.pid = clip(near.getAttribute("data-pid"), 200);
+            target.pid = targetClip(near.getAttribute("data-pid"), 100);
         }
 
-        return target;
+        return fitTarget(target);
     };
 
     // ---------------------------------------------------------------------------------------------------------------

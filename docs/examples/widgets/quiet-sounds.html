@@ -1,0 +1,122 @@
+<!doctype html>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<meta name="pocket-kit" content="1" />
+<title>Quiet sounds</title>
+<style>
+    main {
+        height: 100vh;
+        box-sizing: border-box;
+        padding: 4px 12px 12px;
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
+        gap: 8px;
+    }
+    main > button {
+        display: grid;
+        height: auto;
+        place-content: center;
+        justify-items: center;
+        gap: 6px;
+        min-height: 56px;
+        color: var(--body);
+        background: var(--card);
+    }
+    svg {
+        width: 22px;
+        height: 22px;
+        fill: none;
+        stroke: currentColor;
+        stroke-width: 1.6;
+        stroke-linecap: round;
+        opacity: 0.75;
+    }
+    main > button[aria-pressed="true"] {
+        color: var(--accent);
+        background: var(--accent-soft);
+    }
+</style>
+<main></main>
+<script>
+    const sounds = {
+        Rain: {
+            path: "M7 15a4 4 0 010-8 5 5 0 019.6 1A3.5 3.5 0 0117 15M8 18l-1 2M12 18l-1 2M16 18l-1 2",
+            type: "highpass",
+            at: 1100,
+            gain: 0.1,
+        },
+        Sea: {
+            path: "M3 9c3 0 3 2 6 2s3-2 6-2 3 2 6 2M3 15c3 0 3 2 6 2s3-2 6-2 3 2 6 2",
+            type: "lowpass",
+            at: 480,
+            gain: 0.5,
+            swell: 0.11,
+        },
+        Wind: {
+            path: "M3 9h11a2.5 2.5 0 10-2.5-2.5M3 13h15a2.5 2.5 0 11-2.5 2.5M3 17h7",
+            type: "bandpass",
+            at: 420,
+            gain: 0.6,
+            swell: 0.07,
+        },
+        Fan: {
+            path: "M12 12m-1.5 0a1.5 1.5 0 103 0 1.5 1.5 0 10-3 0M12 10.500c0-7 6-6 5 0M13.500 12c7 0 6 6 0 5M12 13.500c0 7-6 6-5 0M10.500 12c-7 0-6-6 0-5",
+            type: "lowpass",
+            at: 190,
+            gain: 1.4,
+        },
+    };
+    let audio;
+    let noise;
+    const playing = new Map();
+
+    function start(name) {
+        audio ??= new AudioContext();
+        audio.resume();
+        if (!noise) {
+            noise = audio.createBuffer(1, audio.sampleRate * 4, audio.sampleRate);
+            const data = noise.getChannelData(0);
+            for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
+        }
+        const { type, at, gain, swell } = sounds[name];
+        const source = new AudioBufferSourceNode(audio, { buffer: noise, loop: true });
+        const filter = new BiquadFilterNode(audio, { type, frequency: at });
+        const level = new GainNode(audio, { gain: 0 });
+        level.gain.linearRampToValueAtTime(gain, audio.currentTime + 1);
+        source.connect(filter).connect(level).connect(audio.destination);
+        if (swell) {
+            const wave = new OscillatorNode(audio, { frequency: swell });
+            const depth = new GainNode(audio, { gain: gain * 0.6 });
+            wave.connect(depth).connect(level.gain);
+            wave.start();
+        }
+        source.start(0, Math.random() * 4);
+        playing.set(name, { source, level });
+    }
+
+    function stop(name) {
+        const { source, level } = playing.get(name);
+        level.gain.linearRampToValueAtTime(0, audio.currentTime + 0.5);
+        source.stop(audio.currentTime + 0.6);
+        playing.delete(name);
+    }
+
+    for (const [name, { path }] of Object.entries(sounds)) {
+        const button = document.createElement("button");
+        button.innerHTML = `<svg viewBox="0 0 24 24"><path d="${path}"/></svg>${name}`;
+        button.setAttribute("aria-pressed", "false");
+        button.onclick = () => {
+            playing.has(name) ? stop(name) : start(name);
+            button.setAttribute("aria-pressed", playing.has(name));
+            // A new page would stop the sound: the app leaves this one awake, and asks before a move.
+            window.pi?.hold(playing.size > 0);
+            const [first] = playing.keys();
+            window.pi?.short(
+                playing.size
+                    ? { text: playing.size > 1 ? playing.size + " sounds" : first, tone: "ok" }
+                    : null,
+            );
+        };
+        document.querySelector("main").append(button);
+    }
+</script>

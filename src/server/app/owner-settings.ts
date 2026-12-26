@@ -8,6 +8,7 @@ import { clampThinkingLevel, type ModelThinkingLevel } from "@earendil-works/pi-
 import type { PocketApp } from "../app.ts";
 import { maxAutoCompactThreshold, minAutoCompactThreshold } from "../compaction.ts";
 import {
+    afterLabel,
     isValidWorktreeCleanupDelayHours,
     type User,
     WORKTREE_CLEANUP_DELAY_CHOICES,
@@ -263,6 +264,29 @@ export async function setApprovalRule(
     );
 }
 
+/** The owner finished (or skipped) the first-run walkthrough: it closes in all of their tabs. */
+export async function setOnboarding(
+    app: PocketApp,
+    internal: OwnerSettingsAccess,
+    user: User,
+    status: unknown,
+): Promise<void> {
+    if (user.role !== "owner") {
+        throw new HttpError(403, "Only the owner can do that");
+    }
+
+    if (status !== "done") {
+        throw new HttpError(400, "status must be done");
+    }
+
+    if (status === app.config.onboarding) {
+        return;
+    }
+
+    app.config.onboarding = status;
+    await internal.refreshClients((person) => person.role === "owner");
+}
+
 export async function setWorktreesEnabled(
     app: PocketApp,
     internal: OwnerSettingsAccess,
@@ -350,7 +374,7 @@ export async function setWorktreeCleanupDelayHours(
     await internal.refreshClients();
     app.notice(
         "info",
-        `${user.name} set finished worker worktree cleanup delay to ${hours === 1 ? "1 hour" : `${String(hours)} hours`}.`,
+        `${user.name} set it: a finished worker's worktree now goes ${afterLabel(hours)}.`,
     );
 }
 

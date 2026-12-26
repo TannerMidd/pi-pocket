@@ -103,8 +103,12 @@ test("isolated workspace blocks host tools, host browser, and host commandEnv wh
     const removeEnv = app.commandEnvs.add(() => ({ HOST_SECRET_TOKEN: "top-secret-value" }));
 
     try {
-        // Offer all tools directly (without tool_search deferral) so `browser` reaches core's beforeTool gate.
-        await app.setExtensionEnabled(owner(app), "tool-search.ts", false);
+        // Tool search is off by default, so every tool is offered directly and `browser` reaches
+        // core's beforeTool gate.
+        assert.equal(
+            app.loader.list().find((each) => each.file === "tool-search.ts")!.enabled,
+            false,
+        );
         const uri = "sandbox://sb1/workspace";
         const id = await newSession(app, uri);
 

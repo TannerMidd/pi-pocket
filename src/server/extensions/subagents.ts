@@ -2062,20 +2062,37 @@ export default function createSubagents(host: PocketHost, web?: ExtensionWeb) {
                     return found;
                 }, context);
                 const now = api.now();
-                const lines = shown.map(
-                    (each) =>
+                const lines = shown.map((each) => {
+                    const waits = host.approvals.forConversation(each.record.conversationId);
+                    const hidden = waits.filter((call) => call.ownerOnly);
+                    const live = each.live;
+                    const visible =
+                        !live || !hidden.length
+                            ? live
+                            : {
+                                  ...live,
+                                  tools: live.tools?.filter(
+                                      (tool) =>
+                                          !hidden.some(
+                                              (call) =>
+                                                  call.taskId === tool.taskId ||
+                                                  call.callId === tool.callId,
+                                          ),
+                                  ),
+                              };
+
+                    return (
                         statusLine(
                             each.name,
                             each.record,
-                            each.live,
-                            host.approvals
-                                .forConversation(each.record.conversationId)
-                                .map((call) => call.tool),
+                            visible,
+                            waits.filter((call) => !call.ownerOnly).map((call) => call.tool),
                             lastAt.get(each.name),
                             now,
                             stalledMs(),
-                        ) + each.waiting,
-                );
+                        ) + each.waiting
+                    );
+                });
                 const counted = Object.entries(rest).map(([how, count]) => `${count} ${how}`);
 
                 if (counted.length > 0) {

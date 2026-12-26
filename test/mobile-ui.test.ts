@@ -838,7 +838,7 @@ test(
         await until(async () => {
             const next = await snapshot();
 
-            return next.berry.text.includes("edition 2") && next.apple.folded;
+            return next.berry.text.includes("edition 2") && next.apple.folded && next.apple.seen;
         }, "swapped editions reloaded");
         state = await snapshot();
         assert.equal(state.summary, "1 of 2 viewed", "totals stay equal across the swap");
@@ -855,10 +855,11 @@ test(
 
         writeFileSync(join(cwd, "apple.txt"), "edition 1 of note\nsecond line\n");
         await say(app, id, "automatic update");
-        await until(
-            async () => (await snapshot()).apple.text.includes("second line"),
-            "apple.txt reloaded automatically",
-        );
+        await until(async () => {
+            const { apple } = await snapshot();
+
+            return apple.text.includes("second line") && apple.tail === "+2";
+        }, "apple.txt and its tree count reloaded automatically");
         state = await snapshot();
         assert.equal(state.summary, "0 of 2 viewed");
         assert.deepEqual(
@@ -890,7 +891,13 @@ function waitPanePopin() {
     `);
 }
 
-test("Alt+E sends typing to Go to file and returns to the selected draft", real, async () => {
+/** On a Mac, Option+E in a text field types an accent, as the app means it to: it does not leave or return to a draft. */
+const altInText = {
+    skip:
+        real.skip || (process.platform === "darwin" ? "Option+E types an accent on a Mac" : false),
+} as const;
+
+test("Alt+E sends typing to Go to file and returns to the selected draft", altInText, async () => {
     const id = await newSession(app);
     const draft = "Compare these steps";
 
@@ -914,7 +921,7 @@ test("Alt+E sends typing to Go to file and returns to the selected draft", real,
 
 test(
     "resizing Files keeps typing in its filter until Alt+E returns to the draft",
-    real,
+    altInText,
     async () => {
         const id = await newSession(app);
         const resize = (width: number) => page.setViewport({ ...VIEWPORTS.desktop, width });
@@ -969,6 +976,94 @@ test("a docked menu does not become a closing modal when Files replaces it", rea
     assert.equal(replaced, true);
     await page.evaluate(`(await import("/files-panel.js")).setFilesOpen(false)`);
 });
+
+test(
+    "a quick click on another session row wins, and a double tap opens one session",
+    real,
+    async () => {
+        const second = await newSession(app);
+        const side = (id: ConversationId) => `aside.sidebar .session-row[data-id="${id}"] .session`;
+
+        await fresh();
+        await page.setViewport(VIEWPORTS.desktop);
+        assert.ok(await page.waitFor({ selector: side(second) }));
+
+        // The app's entrance moves the list, and a press on what moves is held: wait until it stands still.
+        await page.evaluate(`
+            await Promise.allSettled(
+                document
+                    .getAnimations()
+                    .filter((each) => Number.isFinite(each.effect.getComputedTiming().endTime))
+                    .map((each) => each.finished),
+            );
+        `);
+
+        // Well inside the 280 ms in which a tap that lands on something that just moved is let go.
+        await page.click({ selector: side(first) });
+        await page.click({ selector: side(second) });
+        await reach({ path: `/s/${second}` }, "the row clicked last");
+
+        // A double tap stays one: its second press is held, beside the list and where the session slid in.
+        for (const [viewport, selector] of [
+            [VIEWPORTS.desktop, side(first)],
+            [VIEWPORTS.mobile, row(first)],
+        ] as const) {
+            await fresh();
+            await page.setViewport(viewport);
+            assert.ok(await page.waitFor({ selector }));
+            await page.evaluate(`
+            window.__held = [];
+            addEventListener("click", (event) => __held.push(event.defaultPrevented), true);
+        `);
+            await page.click({ selector }, { count: 2 });
+            await reach({ path: `/s/${first}`, sheet: null, files: false }, "the tapped session");
+            assert.deepEqual(await inPage(`return JSON.stringify(window.__held)`), [false, true]);
+        }
+    },
+);
+
+test(
+    "a session opened while a closed sheet's history entry comes off stays open",
+    real,
+    async () => {
+        const second = await newSession(app);
+
+        await fresh();
+        await tap(row(first));
+        await reach({ path: `/s/${first}` }, "the session");
+        await tap('.topbar [aria-label="Menu"]');
+        await reach({ sheet: "menu", layers: 1 }, "the menu");
+
+        // The next session is chosen after the step back is asked for, and before its popstate arrives.
+        const shown = await inPage<{ path: string; id: number; view: number | null }>(`
+            const { closeSheet, navigate, store } = await import("/store.js");
+
+            await new Promise((resolve) => {
+                history.go = (delta) => {
+                    delete history.go;
+                    history.go(delta);
+                    navigate(${Number(second)});
+                    resolve();
+                };
+                closeSheet();
+            });
+
+            while (location.pathname !== "/s/${second}") {
+                await new Promise((resolve) => setTimeout(resolve, 20));
+            }
+
+            await new Promise((resolve) => setTimeout(resolve, 1500));
+
+            return JSON.stringify({
+                path: location.pathname,
+                id: store.state.conversationId,
+                view: store.state.view.conversation?.id ?? null,
+            });
+        `);
+
+        assert.deepEqual(shown, { path: `/s/${second}`, id: Number(second), view: Number(second) });
+    },
+);
 
 test("a swipe reversed at lift leaves Files open", real, async () => {
     await fresh();
@@ -1179,7 +1274,7 @@ test(
             assert.ok(await guest.waitFor({ selector: '.topbar [aria-label="Menu"]' }));
             await guest.click({ selector: '.topbar [aria-label="Menu"]' });
             assert.ok(await guest.waitFor({ selector: '.nav-menu .place[data-place="find"]' }));
-            assert.deepEqual(await places(), ["find"]);
+            assert.deepEqual(await places(), ["browser", "artifacts", "find", "peeks"]);
             await clickNavigation(guest, { selector: ".nav-menu .menu-all" });
             assert.ok(
                 await guest.waitFor({ selector: '.nav-menu .place[data-place="artifacts"]' }),
@@ -3176,6 +3271,72 @@ test(
             assert.equal(loaded.styles, 1);
             assert.equal(loaded.meta, "#b2c3d4");
             assert.equal(loaded.cache, "#b2c3d4");
+        } finally {
+            tab.chrome.kill();
+            await tab.chrome.exited;
+        }
+    },
+);
+
+test(
+    "with forced colors, the top bar's active button has the system's Highlight",
+    real,
+    async () => {
+        const tab = await separateTab("forced-colors");
+
+        try {
+            await tab.send("Emulation.setDeviceMetricsOverride", {
+                width: 1440,
+                height: 900,
+                deviceScaleFactor: 1,
+                mobile: false,
+            });
+            await tab.send("Page.navigate", {
+                url: `${base}/login?token=${encodeURIComponent(app.config.ownerToken)}`,
+            });
+            await until(
+                async () =>
+                    (await tab.poll(`Boolean(document.querySelector(".session-row"))`)) === true,
+                "the signed-in app",
+                20_000,
+            );
+            await tab.send("Emulation.setEmulatedMedia", {
+                features: [{ name: "forced-colors", value: "active" }],
+            });
+            await tab.send("Page.navigate", { url: `${base}/s/${first}` });
+            await until(
+                async () =>
+                    (await tab.poll(
+                        `Boolean(document.querySelector('.topbar [aria-label="Menu"]'))`,
+                    )) === true,
+                "the top bar",
+                20_000,
+            );
+            await tab.run(`document.querySelector('.topbar [aria-label="Menu"]').click()`);
+            await until(
+                async () =>
+                    (await tab.poll(`(() => {
+                    const probe = document.createElement("i");
+
+                    probe.style.cssText =
+                        "forced-color-adjust: none; background: Highlight; color: HighlightText";
+                    document.body.append(probe);
+                    const [wanted, shown] = [
+                        probe,
+                        document.querySelector('.topbar [aria-label="Menu"][aria-expanded="true"]'),
+                    ].map((each) => {
+                        const { backgroundColor, color } = getComputedStyle(each);
+
+                        return backgroundColor + color;
+                    });
+
+                    probe.remove();
+
+                    return matchMedia("(forced-colors: active)").matches && shown === wanted;
+                })()`)) === true,
+                "Highlight on the open Menu's button",
+                10_000,
+            );
         } finally {
             tab.chrome.kill();
             await tab.chrome.exited;

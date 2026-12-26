@@ -1,5 +1,6 @@
 // A message in the transcript: a person's (with its mentions, quotes, attachments, and presentation), or one the app
 // or another session sent for them, shown as its own card.
+import { openThisWidget } from "./widget-open.js";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { AgentCard } from "./agent-card.js";
 import { agyViewer, openAgyRun } from "./agy-links.js";
@@ -182,8 +183,31 @@ function openMessage(event, entryId) {
     openSheet({ type: "message", entryId });
 }
 
-/** A message's text with its @mentions of files as buttons that open them. Mentions of people stay text. */
+/** How a message names a widget (`widgetMention`): shown as its name, which opens it. */
+const WIDGET_LINK = /\[([^\]\n]{1,80})\]\(\/\?widget=(thg_[0-9a-f-]{36})\)/g;
+
+/** A message's text with the widgets it names as buttons that open them, and the rest as `FileMentions`. */
 function MentionedText({ text }) {
+    const parts = [];
+    let last = 0;
+
+    for (const match of text.matchAll(WIDGET_LINK)) {
+        parts.push(html`<${FileMentions} text=${text.slice(last, match.index)} />`);
+        parts.push(
+            html`<button class="file-mention" onClick=${() => openThisWidget(match[2])}>
+                ${match[1]}
+            </button>`,
+        );
+        last = match.index + match[0].length;
+    }
+
+    parts.push(html`<${FileMentions} text=${text.slice(last)} />`);
+
+    return parts;
+}
+
+/** A message's text with its @mentions of files as buttons that open them. Mentions of people stay text. */
+function FileMentions({ text }) {
     const parts = [];
     let last = 0;
 

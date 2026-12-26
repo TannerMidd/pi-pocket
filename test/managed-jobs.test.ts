@@ -748,7 +748,7 @@ function procStat(pid: number) {
 }
 
 test(
-    "rollback retains an unmarked child after the group leader exits",
+    "rollback ends an unmarked child after the group leader exits",
     { skip: process.platform !== "linux" },
     async (t) => {
         const localApp = await openApp(scriptedModel(), join(root, "bg-rollback"));
@@ -785,26 +785,8 @@ test(
                 localApp.background.start(id, { command, requestedBy, notify: false }),
                 /synthetic record failure/,
             );
-            localApp.background.beforeRecord = undefined;
-            await localApp.background.sweep();
-            const [attempt] = Object.values(
-                (await localApp.harness.snapshot(BackgroundDoc, id, context))!.items,
-            );
-
-            assert.ok(attempt);
-            assert.equal(attempt.pid, leader);
-            assert.equal(attempt.launchFailed, true);
-            assert.equal(attempt.processAlive, undefined);
-            await assert.rejects(
-                localApp.background.start(id, {
-                    command: "true",
-                    requestedBy,
-                    jobId: attempt.jobId!,
-                    expectedAttempt: attempt.id,
-                    notify: false,
-                }),
-                { status: 409 },
-            );
+            assert.ok(child > 0);
+            assert.ok([undefined, "Z", "X"].includes(procStat(child)?.state), "the child ended");
         } finally {
             writeFileSync(releaseFile, "");
 

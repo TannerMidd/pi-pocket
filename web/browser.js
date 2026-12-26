@@ -20,7 +20,7 @@ export function setBrowserOpen(open) {
     store.set({
         browserOpen: open,
         drawer: false,
-        ...(open ? { filesOpen: false, extPanel: null, widgetPanel: null } : {}),
+        ...(open ? { filesOpen: false, extPanel: null } : {}),
     });
 }
 

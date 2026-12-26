@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="en">
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="pocket-kit" content="1" />
+    <title>Focus</title>
+    <style>
+        main {
+            min-height: 100vh;
+            box-sizing: border-box;
+            display: grid;
+            place-content: center;
+            justify-items: center;
+            gap: clamp(8px, 5vh, 24px);
+        }
+        #dial {
+            position: relative;
+            display: grid;
+            place-items: center;
+            width: min(66vw, 58vh, 232px);
+            height: auto;
+            aspect-ratio: 1;
+            padding: 0;
+            background: none;
+            border-radius: 50%;
+            cursor: pointer;
+        }
+        #dial svg {
+            position: absolute;
+            inset: 0;
+            width: 100%;
+            height: 100%;
+            transform: rotate(-90deg);
+        }
+        circle {
+            fill: none;
+            stroke: var(--line);
+            stroke-width: 1.4;
+        }
+        #done {
+            stroke: var(--accent);
+            stroke-linecap: round;
+        }
+        #dial time {
+            font-size: clamp(22px, 17vmin, 56px);
+            font-weight: 400;
+            letter-spacing: -0.03em;
+            font-variant-numeric: tabular-nums;
+            color: var(--text);
+        }
+        @media (max-height: 190px) {
+            #lengths {
+                display: none;
+            }
+        }
+    </style>
+    <main>
+        <button id="dial" class="quiet" aria-label="Start or pause">
+            <svg viewBox="0 0 100 100" aria-hidden="true">
+                <circle cx="50" cy="50" r="48" />
+                <circle id="done" cx="50" cy="50" r="48" />
+            </svg>
+            <time>25:00</time>
+        </button>
+        <div class="row" id="lengths"></div>
+    </main>
+    <script>
+        // The end time, and not the seconds: it is right after a reload, and in a different window.
+        let timer = pi.memory.value ?? { minutes: 25, until: null, left: 25 * 60000 };
+        const face = document.querySelector("time");
+        const ring = document.getElementById("done");
+        const lengths = document.getElementById("lengths");
+        const round = 2 * Math.PI * 48;
+        const left = () => (timer.until ? Math.max(0, timer.until - Date.now()) : timer.left);
+
+        function clock(ms) {
+            const seconds = Math.ceil(ms / 1000);
+
+            return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+        }
+
+        function draw() {
+            const part = left() / (timer.minutes * 60000);
+
+            face.textContent = clock(left());
+            // In the units of the drawing, so the end of the arc is exact at any size.
+            ring.style.strokeDasharray = `${round * part} ${round}`;
+            ring.style.opacity = part > 0 ? 1 : 0;
+
+            for (const each of lengths.children) {
+                each.setAttribute("aria-pressed", Number(each.value) === timer.minutes);
+            }
+        }
+
+        function tell() {
+            const paused = timer.left < timer.minutes * 60000;
+
+            pi.short(
+                timer.until
+                    ? { until: timer.until, tone: "accent", alert: "Time for a break" }
+                    : paused
+                      ? clock(timer.left)
+                      : null,
+            );
+        }
+
+        function save(next) {
+            timer = { ...timer, ...next };
+            pi.memory.set(timer);
+            tell();
+            draw();
+        }
+
+        document.getElementById("dial").onclick = () =>
+            timer.until
+                ? save({ until: null, left: left() })
+                : save({ until: Date.now() + left() });
+
+        for (const minutes of [5, 25, 50]) {
+            const button = document.createElement("button");
+
+            button.className = "quiet";
+            button.value = minutes;
+            button.textContent = minutes;
+            button.setAttribute("aria-label", minutes + " minutes");
+            button.onclick = () => save({ minutes, until: null, left: minutes * 60000 });
+            lengths.append(button);
+        }
+
+        setInterval(() => {
+            if (timer.until && left() === 0) {
+                save({ until: null, left: timer.minutes * 60000 });
+            } else if (timer.until) {
+                draw();
+            }
+        }, 250);
+        draw();
+        tell();
+    </script>
+</html>

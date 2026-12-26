@@ -5,15 +5,17 @@ import { recordKey, shortcutKeys, shortcutText } from "../assistant-shortcut.js"
 import { browserAvailable, displayUrl, setBrowserOpen } from "../browser.js";
 import { chatUnread } from "../chat.js";
 import { schedulesAvailable, triggersOn, watchAvailable, watchPr } from "../commands.js";
-import { extensionMenuItems, safeMode } from "../extension-ui.js";
+import { extensionMenuItems, safeMode, topbarMenuItems } from "../extension-ui.js";
 import { hostMenu } from "../embedder.js";
 import { useChanges } from "../diff.js";
+import { artifactsAvailable, widgetsAvailable, workersAvailable } from "../features.js";
 import { filesAvailable, setFilesOpen } from "../files-panel.js";
 import { peeksOn, togglePeeks } from "../peeks.js";
 import { modelRefreshAvailable, refreshModels } from "../model-refresh.js";
+import { openWalkthrough } from "../onboarding.js";
 import { openPip, pipAvailable, pipUnread } from "../pip.js";
 import { setArchived } from "../sessions.js";
-import { openSubagent } from "../subagents.js";
+import { openSubagent, openSubagents } from "../subagents.js";
 import {
     actions,
     api,
@@ -35,10 +37,20 @@ import { moduleDictationAvailable } from "../voice.js";
 import { speechAvailable, speechProvider, unlockSpeech } from "../speech.js";
 import { isPinned, lookLabel, prefs, setPrefs, togglePin } from "../theme.js";
 import { currentTrust, trustAvailable } from "../trust.js";
-import { branchAvailable } from "./branch.js";
+import { branchAvailable, headLabel } from "./branch.js";
 import { memoryAvailable, memoryHint, useMemory } from "./memory.js";
 import { defaultLabel, defaultsKept } from "./model.js";
-import { copyText, html, Icon, item, PlaceTile, Sheet, shortPath, Switch } from "../ui.js";
+import {
+    copyText,
+    html,
+    Icon,
+    item,
+    modelLabel,
+    PlaceTile,
+    Sheet,
+    shortPath,
+    Switch,
+} from "../ui.js";
 
 // Key hints are for people with a keyboard: a touch screen has none.
 const touch = matchMedia("(pointer: coarse)").matches;
@@ -130,25 +142,25 @@ const PLACES = [
     {
         id: "core:browser",
         label: "Browser",
+        available: browserAvailable,
         place() {
             const { browser, browserOpen } = store.state;
 
-            return (
-                browserAvailable() && {
-                    icon: "globe",
-                    on: browserOpen,
-                    dot: browser?.open && browser.url !== "" && browser.url !== "about:blank",
-                    run: () => {
-                        setBrowserOpen(true);
-                        closeSheet();
-                    },
-                }
-            );
+            return {
+                icon: "globe",
+                on: browserOpen,
+                dot: browser?.open && browser.url !== "" && browser.url !== "about:blank",
+                run: () => {
+                    setBrowserOpen(true);
+                    closeSheet();
+                },
+            };
         },
     },
     {
         id: "core:artifacts",
         label: "Artifacts",
+        available: artifactsAvailable,
         place: () => ({
             icon: "artifact",
             count: store.state.view.artifacts.length,
@@ -158,9 +170,10 @@ const PLACES = [
     {
         id: "core:widgets",
         label: "Widgets",
+        available: widgetsAvailable,
         place: () => ({
-            icon: "grid",
-            on: Boolean(store.state.widgetPanel),
+            icon: "widget",
+            on: store.state.sheet?.type === "widgets",
             run: () => openSheet({ type: "widgets" }),
         }),
     },
@@ -202,16 +215,16 @@ const PLACES = [
     {
         id: "core:pip",
         label: "PiP",
-        place: () =>
-            pipAvailable() && {
-                icon: "pip",
-                dot: pipUnread(),
-                dotLabel: "something new",
-                run: () => {
-                    openPip();
-                    closeSheet();
-                },
+        available: pipAvailable,
+        place: () => ({
+            icon: "pip",
+            dot: pipUnread(),
+            dotLabel: "something new",
+            run: () => {
+                openPip();
+                closeSheet();
             },
+        }),
     },
     {
         id: "core:peeks",
@@ -228,10 +241,11 @@ const PLACES = [
     },
 ];
 
-PLACES.forEach(({ id, label, place }, index) =>
+PLACES.forEach(({ id, label, available, place }, index) =>
     defineItem("places", {
         id,
         label,
+        available,
         order: (index + 1) * 100,
         render(context) {
             const shown = place(context);
@@ -245,7 +259,15 @@ PLACES.forEach(({ id, label, place }, index) =>
     }),
 );
 
-const COMMON = new Set(["core:files", "core:changes", "core:find"]);
+// The places at the top of the menu, one tap away: those that the top bar has, and those it leaves to the menu.
+const COMMON = new Set([
+    "core:files",
+    "core:changes",
+    "core:find",
+    "core:browser",
+    "core:artifacts",
+    "core:peeks",
+]);
 
 function PlacesGrid({ changes = null, common }) {
     const places = slotItems("places", { changes });
@@ -457,8 +479,30 @@ function sessionAccess() {
 
 function quickRows() {
     const { conversation, session, steer } = sessionAccess();
+    const { branch, subagents = [], agent } = store.state.view;
+    const waiting = subagents.filter((each) => each.waiting).length;
+    const active = subagents.filter((each) => each.busy || each.waiting).length;
 
     return [
+        active > 0 &&
+            menuRow("Subagents", openSubagents, {
+                icon: "fork",
+                hint:
+                    waiting > 0
+                        ? `${waiting} needs approval, ${active} active`
+                        : `${active} working`,
+            }),
+        conversation &&
+            branchAvailable() &&
+            menuRow("Branch", () => openSheet({ type: "branch" }), {
+                icon: "fork",
+                hint: headLabel(branch),
+            }),
+        conversation?.kind === "subagent" &&
+            menuRow("Model", () => openSheet({ type: "model" }), {
+                icon: "sparkle",
+                hint: modelLabel(agent),
+            }),
         session &&
             steer &&
             menuRow("Rename", () => openSheet({ type: "rename" }), { icon: "rename" }),
@@ -505,6 +549,14 @@ function overview(places) {
                           }),
                       )
                     : []),
+                // Extensions' top bar buttons that are not in the bar.
+                ...topbarMenuItems().map((each) =>
+                    menuRow(each.label, each.run, {
+                        icon: "grid",
+                        iconPath: each.iconPath,
+                        hint: each.hint,
+                    }),
+                ),
                 sectionRow("commands", "more", "More session commands"),
             ]),
         menuGroup("Application", [
@@ -525,6 +577,11 @@ function overview(places) {
                 next: true,
             }),
             sectionRow("settings", "sliders"),
+            store.state.me?.role === "owner" &&
+                menuRow("Set up features", openWalkthrough, {
+                    icon: "sparkle",
+                    hint: "turn features on or off",
+                }),
             menuRow("Pocket Models", () => openSheet({ type: "models" }), {
                 icon: "download",
                 hint: "local models",
@@ -547,13 +604,15 @@ function worktreesHint(server) {
         return "off";
     }
 
+    if (!workersAvailable()) {
+        return "on";
+    }
+
     if (server?.worktreeCleanupOnComplete === false) {
         return "on · worker cleanup off";
     }
 
-    return typeof server?.worktreeCleanupDelayHours === "number"
-        ? `on · ${server.worktreeCleanupDelayHours}h`
-        : "on";
+    return "on · worker cleanup on";
 }
 
 function workspaceGroups() {
@@ -563,7 +622,7 @@ function workspaceGroups() {
     const releasedWorktree = worktreeReleasedOf(conversationId);
 
     return [
-        menuGroup("Workspace", [
+        menuGroup("Folder", [
             !releasedWorktree && conversation?.worktree && steer
                 ? item(
                       "Worktree",

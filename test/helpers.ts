@@ -1,6 +1,14 @@
 // What the server tests share: an isolated Pi install and data folder, a scripted model, and small helpers. Import
 // this before anything from src/: it points Pi's config at a temporary folder first.
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import {
+    existsSync,
+    mkdirSync,
+    mkdtempSync,
+    readFileSync,
+    realpathSync,
+    rmSync,
+    writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
@@ -26,6 +34,8 @@ export const loopback = process.platform === "darwin" ? "127.0.0.1" : "127.0.0.2
 // Isolate from the real Pi install: its auth, settings, skills, and Lancet Guard.
 process.env.PI_CODING_AGENT_DIR = join(root, "agent");
 process.env.PI_POCKET_GUARD = "off";
+// And from the Claude Code of the person who runs the tests, and its sign-in.
+process.env.PI_POCKET_CLAUDE = join(root, "no-claude");
 // And from the real data folder, for code that reads its default rather than the app's own `dataDir`.
 process.env.PI_POCKET_DIR = join(root, "pocket");
 mkdirSync(process.env.PI_CODING_AGENT_DIR, { recursive: true });
@@ -82,18 +92,57 @@ export function scriptedModel(route: FauxResponseStep = echo) {
     return faux;
 }
 
-/** Open the app on `dataDir` with the scripted model. Opening the same folder again is a restart; `now` moves its clock. */
+/**
+ * Make `dataDir` a profile from before 0.37.0, where most built-in modules are on: what most tests need. A folder that
+ * has a profile stays as it is. Tests that call `PocketApp.open` themselves call this first.
+ */
+export async function oldProfile(dataDir: string): Promise<void> {
+    if (existsSync(join(dataDir, "config.json"))) {
+        return;
+    }
+
+    const { ConfigStore } = await import("../src/server/config.ts");
+    const { file } = new ConfigStore(dataDir);
+    const config = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
+
+    delete config.cleanSlate;
+    delete config.onboarding;
+
+    for (const user of config.users as { tilingOff?: boolean }[]) {
+        delete user.tilingOff;
+    }
+
+    // What 0.31.0 to 0.36 gave a new profile.
+    config.enabledExtensions = [
+        "agent-teams.ts",
+        "pocket-relay.ts",
+        "relay-triage.ts",
+        "run-outcomes.ts",
+    ];
+    writeFileSync(file, JSON.stringify(config, null, 2), { mode: 0o600 });
+}
+
+/**
+ * Open the app on `dataDir` with the scripted model. Opening the same folder again is a restart; `now` moves its clock.
+ * A folder with no profile gets an old-style one (`oldProfile`), unless `newProfile` asks for what a new install gets:
+ * every feature off, and the walkthrough pending.
+ */
 export async function openApp(
     model: ReturnType<typeof scriptedModel>,
     dataDir = join(root, "data"),
     now?: () => number,
     limits?: Partial<LimitTuning>,
+    { newProfile = false, defaultCwd = work }: { newProfile?: boolean; defaultCwd?: string } = {},
 ): Promise<App> {
+    if (!newProfile) {
+        await oldProfile(dataDir);
+    }
+
     const { PocketApp } = await import("../src/server/app.ts");
 
     return PocketApp.open({
         dataDir,
-        defaultCwd: work,
+        defaultCwd,
         supervised: false,
         log: () => {},
         configureModels: (models) => models.registerNativeProvider(model.provider),

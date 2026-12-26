@@ -495,7 +495,7 @@ test(
                 `return JSON.stringify(document.querySelector(".status-line").innerText.replace(/\\s+/g, " ").trim())`,
             );
 
-        assert.match(await line(), /^46W · 74° · 95% 1 here/);
+        assert.match(await line(), /^46W · 74° · 95%/);
         assert.doesNotMatch(await line(), /\$0\.00/);
         await inPage(
             `(await import("/slots.js")).setShown("status", "core:spend", true); return "null";`,

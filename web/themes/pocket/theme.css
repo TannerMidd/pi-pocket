@@ -38,6 +38,7 @@
     /* Planes: the rail and the list sit under the conversation, the well is sunk into it, cards and sheets rise over it. */
     --desk: color-mix(in oklab, var(--bg), black var(--step-rail));
     --panel: color-mix(in oklab, var(--bg), black var(--step-list));
+    --rail: color-mix(in oklab, var(--panel) 36%, var(--desk));
     --code-bg: color-mix(in oklab, var(--bg), black var(--step-well));
     --field: color-mix(in oklab, var(--bg), black var(--step-field));
     --card: color-mix(in oklab, var(--body) var(--lift-card), var(--bg));
@@ -94,9 +95,9 @@
     --gap-out: 8px;
     --edge-w: 3px;
     --edge-w-thin: 2px;
-    --leading: 1.56;
-    --transcript-width: clamp(720px, 72%, 1000px);
-    --composer-width: var(--transcript-width);
+    --leading: var(--scale-leading, 1.56);
+    --transcript-width: var(--scale-column, clamp(720px, 72%, 1000px));
+    --composer-width: var(--scale-box, var(--transcript-width));
     --timeline-x: 22px;
     --step-mark-size: 20px;
 
@@ -125,7 +126,9 @@
 
 :root[data-colors="pocket-neutral"] {
     --step-rail: 48%;
-    --step-list: 24%;
+    /* The list is level with the conversation (#14161b), and the rail is a small step under it (#111318). */
+    --step-list: 0%;
+    --rail: color-mix(in oklab, var(--bg), black 6%);
     --step-well: 26%;
     --step-field: 36%;
     --lift-card: 5.5%;
@@ -241,7 +244,8 @@
 
 /* ───────────────────────────── The rail and the session list ───────────────────────────── */
 
-@media (min-width: 960px) {
+@media (min-width: 960px),
+    (min-width: 600px) and (min-device-width: 600px) and (min-device-height: 600px) and (pointer: coarse) {
     :root[data-tiling="on"] .layout {
         --gap-out: 8px;
         --window-border: color-mix(in srgb, var(--body) 6%, transparent);
@@ -256,7 +260,7 @@
 /* The rail is the darkest plane: its quiet text is measured against it. */
 .places-rail {
     --muted: color-mix(in oklab, var(--body) min(100%, var(--mute) + 8%), var(--desk));
-    background: color-mix(in oklab, var(--panel) 36%, var(--desk));
+    background: var(--rail);
     border-right: 0;
 }
 
@@ -752,26 +756,28 @@
 }
 
 .session-row {
+    --title-x: 27px;
     padding-block: 0;
 }
 
 @media (pointer: fine) {
-    .session-row {
+    .session-row:not(.with-details) {
         --row-line: calc(22px + 14px * var(--space-y));
     }
 }
 
 .session {
-    grid-template-columns: 14px minmax(0, 1fr) auto;
-    gap: 0 7px;
-    padding-left: 7px;
+    /* The mark is centered under a heading's arrow, and the title starts where the heading's words do. */
+    grid-template-columns: 10px minmax(0, 1fr) auto;
+    gap: 0 8px;
+    padding-left: 8px;
     border-radius: var(--r-row);
     transition-property: background-color, border-color;
 }
 
 .session-mark {
-    width: 14px;
-    height: 14px;
+    width: 10px;
+    height: 10px;
 }
 
 .session-title {
@@ -780,80 +786,8 @@
     color: var(--body);
 }
 
-@media (pointer: fine) {
-    :root[data-density="comfortable"] .sidebar .session-row:not(.with-chips, .needs-you) {
-        --row-line: calc(22px + 14px * var(--space-y));
-        contain-intrinsic-size: auto calc(22px + 14px * var(--space-y));
-    }
-
-    :root[data-density="comfortable"]
-        .sidebar
-        .session-row:not(.with-chips, .needs-you)
-        > .session {
-        height: calc(22px + 14px * var(--space-y));
-    }
-
-    :root[data-density="comfortable"]
-        .sidebar
-        .session-row:not(.with-chips, .needs-you)
-        .session-title:not(.with-hit, .with-crumb) {
-        display: block;
-        -webkit-line-clamp: unset;
-        white-space: nowrap;
-        overflow-wrap: normal;
-        line-height: normal;
-    }
-}
-
-/* Show the working folder without pushing the title behind a path. Keep the height
-   stable when a status or a hover action replaces the time. */
-@media (min-height: 501px) {
-    @container sessions (min-width: 240px) {
-        :root[data-density="comfortable"]
-            .sessions:not(.family-explorer)
-            .session-row:not(.with-chips, .needs-you, .lead-row) {
-            --row-line: 48px;
-            contain-intrinsic-size: auto var(--row-line);
-
-            & > .session {
-                height: var(--row-line);
-            }
-
-            & .session-title[data-project] {
-                display: grid;
-                grid-template-columns: auto minmax(0, 1fr);
-                row-gap: 3px;
-                letter-spacing: -0.01em;
-                white-space: nowrap;
-                line-height: 1.25;
-            }
-
-            & .session-title[data-project] .session-name {
-                grid-area: 1 / 1 / 2 / -1;
-            }
-
-            & .session-title[data-project] .session-draft {
-                grid-area: 2 / 1;
-                font-weight: 600;
-            }
-
-            & .session-title[data-project] .session-draft:not(:empty)::after {
-                content: "·" / "";
-                color: var(--muted);
-                margin-left: 7px;
-            }
-
-            & .session-title[data-project]::after {
-                content: attr(data-project) / "";
-                grid-area: 2 / 2;
-                color: var(--muted);
-                font: 450 12px/1.3 var(--sans);
-                letter-spacing: normal;
-                overflow: hidden;
-                text-overflow: ellipsis;
-            }
-        }
-    }
+.session-row.with-details .session-title {
+    letter-spacing: -0.01em;
 }
 
 .session-row.active .session {
@@ -901,19 +835,6 @@
     opacity: 1;
 }
 
-.session-mark .state-mark.seen:not(.failed) {
-    width: 15px;
-    height: 15px;
-    border-radius: 0;
-    box-shadow: none;
-    background: currentColor;
-    mask: url("conversation.svg") center / contain no-repeat;
-}
-
-.session-row.active .session-mark .state-mark.seen:not(.failed) {
-    color: var(--accent);
-}
-
 .state-mark.working {
     color: var(--accent);
 }
@@ -957,12 +878,6 @@
     display: none;
 }
 
-/* Reserve the same title space at rest and at work. */
-.session-row:not(.selected)
-    .session-side:not(:has(.session-status:not(.indicated), .session-limit)) {
-    width: auto;
-}
-
 /* What is on a row's right: one quiet item. */
 .session-side {
     gap: 6px;
@@ -982,13 +897,19 @@
     font: 500 12px var(--sans);
 }
 
-.session-chips {
-    margin-inline-start: 33px;
-}
-
 @media (pointer: coarse) {
-    .sessions:not(.family-explorer) .session-row {
+    .sessions:not(.family-explorer) .session-row:not(.with-details) {
         --row-line: 44px;
+    }
+
+    @media (min-height: 501px) {
+        @container sessions (min-width: 240px) {
+            :root[data-density="comfortable"]
+                .sessions:not(.family-explorer)
+                .session-row:not(.with-chips, .needs-you, .lead-row) {
+                --row-line: 48px;
+            }
+        }
     }
 
     .sessions .search {
@@ -1002,12 +923,14 @@
 }
 
 @container sessions (max-width: 224px) {
+    .sidebar .session-row {
+        --title-x: 23px;
+    }
     .sidebar .session {
         padding-inline-start: 6px;
         column-gap: 6px;
     }
     .sidebar .session-chips {
-        margin-inline-start: 20px;
         margin-top: 1px;
     }
     .sidebar .group-head {
@@ -1207,324 +1130,6 @@
     }
 }
 
-/* ───────────────────────────── Chat top bar and file controls ───────────────────────────── */
-
-.topbar {
-    background: color-mix(in oklab, var(--card) 64%, var(--bg));
-    border-bottom-color: transparent;
-    box-shadow: inset 0 -1px 0 var(--hair);
-    gap: 6px;
-}
-
-:root[data-mode="light"] .topbar {
-    background: color-mix(in oklab, var(--o-bg-light, var(--raised)) 84%, var(--bg));
-}
-
-.topbar > :last-child {
-    margin-right: 12px;
-}
-
-.topbar .title {
-    border-radius: var(--r-card);
-    padding: calc(5px * var(--space-y)) 10px;
-}
-
-.topbar .title-main {
-    font-weight: 650;
-    letter-spacing: -0.025em;
-    color: var(--text);
-}
-
-.topbar .title-sub {
-    color: var(--muted);
-}
-
-.topbar .title-folder {
-    font-weight: 500;
-    color: var(--body);
-}
-
-.topbar .changes-button {
-    gap: 7px;
-    height: 32px;
-    padding: 0 12px;
-    border-color: transparent;
-    border-radius: var(--r-control);
-    background: color-mix(in oklab, var(--accent) 11%, var(--card-2));
-    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 22%, transparent);
-    color: var(--text);
-    font-weight: 550;
-    letter-spacing: -0.005em;
-    transition:
-        background-color var(--t-hover) var(--ease-out),
-        box-shadow var(--t-hover) var(--ease-out),
-        transform 140ms var(--ease-out);
-}
-
-.topbar .changes-button .changes-dot {
-    display: block;
-    order: -2;
-    flex: none;
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
-    background: var(--accent);
-}
-
-@media (hover: hover) {
-    .topbar .changes-button:hover:where(:not([data-touch-hover])) {
-        border-color: transparent;
-        background: color-mix(in oklab, var(--accent) 18%, var(--card-2));
-        box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 34%, transparent);
-    }
-}
-
-:root:not([data-motion="reduced"]) .topbar .changes-button:active {
-    transform: scale(0.96);
-}
-
-@media (max-width: 959px) {
-    .topbar {
-        min-height: calc(52px + 8px * var(--space-y) + env(safe-area-inset-top));
-        gap: 4px;
-    }
-
-    .topbar > :first-child {
-        margin-left: 6px;
-    }
-
-    .topbar > :last-child {
-        margin-right: 8px;
-    }
-
-    .topbar > .topbar-back {
-        border-radius: var(--r-control);
-        background: color-mix(in oklab, var(--card-2) 66%, transparent);
-        transition:
-            background-color var(--t-hover) var(--ease-out),
-            transform 140ms var(--ease-out);
-    }
-
-    :root:not([data-motion="reduced"]) .topbar > .topbar-back:active {
-        transform: scale(0.93);
-    }
-
-    .topbar > .title {
-        margin-left: 0;
-        padding-inline: 6px;
-    }
-
-    .topbar .changes-button {
-        flex-wrap: nowrap;
-        white-space: nowrap;
-        gap: 6px;
-        height: 32px;
-        min-height: 32px;
-        padding: 0 11px;
-        margin-right: 2px;
-        font-size: 12px;
-    }
-
-    /* Move the 2px gap from the padded title to the count. Keep both hit areas. */
-    .topbar .jump:has(+ .changes-button) {
-        margin-inline: -2px 2px;
-        background-clip: padding-box;
-    }
-}
-
-.topbar .navigation-trigger {
-    border: 0;
-    border-radius: var(--r-control);
-    background: color-mix(in oklab, var(--card-2) 86%, transparent);
-    color: var(--text);
-    font-weight: 550;
-    padding: 0 14px 0 11px;
-    transition:
-        background-color var(--t-hover) var(--ease-out),
-        color var(--t-hover) var(--ease-out),
-        box-shadow var(--t-hover) var(--ease-out),
-        transform 140ms var(--ease-out);
-}
-
-.topbar .navigation-trigger[aria-expanded="false"] {
-    color: var(--text);
-}
-
-.topbar .navigation-trigger[aria-expanded="true"] {
-    border-color: transparent;
-    background: var(--accent-soft);
-    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 36%, transparent);
-    color: var(--accent);
-}
-
-.topbar .navigation-trigger > .icon {
-    width: 18px;
-    height: 18px;
-    stroke-width: 2.6;
-}
-
-@media (hover: hover) {
-    .topbar .navigation-trigger:hover:where(:not([aria-expanded="true"], [data-touch-hover])) {
-        background: var(--raised);
-    }
-}
-
-:root:not([data-motion="reduced"]) .topbar .navigation-trigger:active {
-    transform: scale(0.95);
-}
-
-@container topbar (max-width: 477px) {
-    .topbar .navigation-trigger {
-        width: 44px;
-        min-height: 44px;
-        padding: 0;
-        border-radius: var(--r-control);
-        background: color-mix(in oklab, var(--card-2) 66%, transparent);
-    }
-}
-
-@media (min-width: 960px) and (not (pointer: coarse)) {
-    .topbar {
-        min-height: calc(54px + 8px * var(--space-y) + env(safe-area-inset-top));
-    }
-
-    .topbar .navigation-trigger {
-        min-height: 34px;
-        height: 34px;
-        margin-inline-start: 8px;
-    }
-}
-
-@container topbar (min-width: 700px) {
-    .topbar .top-toggle {
-        width: 34px;
-        height: 34px;
-        border-radius: var(--r-control);
-        background: color-mix(in oklab, var(--card-2) 78%, transparent);
-        transition:
-            background-color var(--t-hover) var(--ease-out),
-            color var(--t-hover) var(--ease-out),
-            box-shadow var(--t-hover) var(--ease-out),
-            transform 140ms var(--ease-out);
-    }
-
-    .topbar .top-toggle:not(.on) {
-        color: var(--body);
-    }
-
-    .topbar .top-toggle.on {
-        background: var(--accent-soft);
-        color: var(--accent);
-        box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 34%, transparent);
-    }
-
-    @media (hover: hover) {
-        .topbar .top-toggle:not(.on):hover:where(:not([data-touch-hover])) {
-            background: var(--raised);
-            color: var(--text);
-        }
-    }
-
-    :root:not([data-motion="reduced"]) .topbar .top-toggle:active {
-        transform: scale(0.94);
-    }
-
-    .topbar .top-toggle .icon {
-        width: 18px;
-        height: 18px;
-    }
-
-    .topbar .changes-button {
-        height: 34px;
-        margin-inline-end: 8px;
-        font-size: 13px;
-    }
-
-    .topbar .title {
-        flex-flow: row wrap;
-        align-content: center;
-        align-items: center;
-        gap: 2px 12px;
-        min-height: calc(42px + 6px * var(--space-y));
-        margin-left: 14px;
-        column-rule: none;
-    }
-
-    .title-main,
-    .title-sub {
-        flex: 0 0 100%;
-        max-width: 100%;
-    }
-}
-
-@container session-title (min-width: 165px) {
-    .topbar .title-main {
-        font-size: 16px;
-        line-height: 20px;
-    }
-
-    .title-sub > .folder-mark {
-        width: 12px;
-        height: 10px;
-        border-radius: var(--r-tag);
-        clip-path: polygon(0 0, 36% 0, 53% 18%, 100% 18%, 100% 100%, 0 100%);
-    }
-}
-
-@container session-title (min-width: 500px) {
-    .topbar .title-main,
-    .topbar .title-sub {
-        flex-basis: auto;
-    }
-
-    .topbar .title-main {
-        font-size: 18px;
-        line-height: 22px;
-    }
-
-    .topbar .title-sub {
-        padding: 4px 11px 4px 9px;
-        border-radius: var(--r-control);
-        background: color-mix(in oklab, var(--card-2) 82%, transparent);
-        font-size: 12.5px;
-        line-height: 18px;
-        color: var(--body);
-    }
-
-    .title-sub > .folder-mark {
-        width: 13px;
-        height: 11px;
-    }
-}
-
-@media (forced-colors: active) {
-    .topbar {
-        border-bottom-color: CanvasText;
-        box-shadow: none;
-    }
-
-    .topbar .changes-button,
-    .topbar .top-toggle,
-    .topbar .navigation-trigger,
-    .topbar > .topbar-back {
-        border: 1px solid ButtonText;
-        box-shadow: none;
-    }
-
-    .topbar .changes-button .changes-dot {
-        forced-color-adjust: none;
-        background: Highlight;
-    }
-
-    .topbar .top-toggle.on,
-    .topbar .navigation-trigger[aria-expanded="true"] {
-        border-color: Highlight;
-        background: Highlight;
-        color: HighlightText;
-        forced-color-adjust: none;
-    }
-}
-
 @media (forced-colors: active) {
     .sessions .search:has(input:focus) {
         outline: 2px solid Highlight;
@@ -1542,7 +1147,6 @@
     }
 
     .session-row .session-mark .state-mark,
-    .session-row.active .session-mark .state-mark.seen:not(.failed),
     .places-rail .rail-place.on > .icon {
         forced-color-adjust: none;
         color: ButtonText;
@@ -1584,7 +1188,7 @@ a.list-item {
 }
 
 .reply > .md {
-    font-size: 1.1em;
+    font-size: var(--scale-read, 1.1em);
     letter-spacing: -0.008em;
 }
 
@@ -1631,7 +1235,7 @@ a.list-item {
         --byline: 20px;
     }
     .reply > .md {
-        font-size: 1.067em;
+        font-size: var(--scale-read, 1.067em);
     }
     .reply .answer-actions {
         padding-inline-start: 0;
@@ -1678,9 +1282,42 @@ a.list-item {
     }
 }
 
+/* In Pocket's own colors your message box is the native app's, as it draws on screen (its raised card, hairline, and code
+ * chip), here and in PiP. Every other palette keeps the accent's wash above. */
+:root[data-colors="pocket-neutral"] {
+    --said: #212329;
+    --said-line: #34363c;
+    --said-code: #32343a;
+}
+
+:root[data-colors="pocket-neutral-light"] {
+    --said: #f3f6fb;
+    --said-line: #d9dce1;
+    --said-code: #dfe3e8;
+}
+
+:root[data-colors^="pocket-neutral"] {
+    .user-row > .prompt,
+    .user-row > .prompt.tappable:hover,
+    .pip-you {
+        border: 1px solid var(--said-line);
+        background: var(--said);
+        /* A message just sent arrives with this hairline, not the accent's. */
+        --accent-line: var(--said-line);
+    }
+
+    .pip-you.pending {
+        border-style: dashed;
+    }
+
+    .prompt-body .user-text > code {
+        background: var(--said-code);
+    }
+}
+
 .prompt-body {
     padding-left: 0;
-    font-size: 1.04em;
+    font-size: var(--scale-read, 1.04em);
 }
 
 .prompt-avatar {
@@ -1798,8 +1435,8 @@ a.list-item {
 }
 
 .activity-head .chev {
-    width: 18px;
-    height: 18px;
+    width: var(--scale-chevron, 18px);
+    height: var(--scale-chevron, 18px);
     color: var(--body);
 }
 
@@ -1810,7 +1447,7 @@ a.list-item {
 .activity.open > .activity-head {
     background: var(--card-2);
     border-bottom: none;
-    min-height: 44px;
+    min-height: var(--scale-row, 44px);
 }
 
 @media (hover: hover) {
@@ -1829,7 +1466,7 @@ a.list-item {
 
 .activity-summary {
     color: var(--body);
-    font-size: 13.5px;
+    font-size: var(--scale-label, 13.5px);
     font-weight: 550;
 }
 
@@ -1924,7 +1561,7 @@ a.list-item {
 }
 
 .step-label {
-    font: 600 13px var(--sans);
+    font: 600 var(--scale-label, 13px) var(--sans);
 }
 
 .step-subject {
@@ -2075,7 +1712,7 @@ a.list-item {
 
 .approval-ask {
     color: var(--warn);
-    font-size: 15px;
+    font-size: var(--scale-ui, 15px);
 }
 
 .approval-reason {
@@ -2273,8 +1910,8 @@ a.list-item {
 }
 
 .composer-row :is(.attach-button, .places-button, .more-button, .composer-mic) {
-    width: 34px;
-    height: 34px;
+    width: var(--scale-control, 34px);
+    height: var(--scale-control, 34px);
     border-radius: var(--r-control);
     transition:
         background-color var(--t-hover) var(--ease-out),
@@ -2289,7 +1926,7 @@ a.list-item {
 }
 
 .composer-row :is(.model-chip, .mode-pick-button, .plan-chip) {
-    height: 32px;
+    height: var(--scale-control, 32px);
     border-radius: var(--r-control);
     font-weight: 500;
 }
@@ -2375,8 +2012,8 @@ a.list-item {
 
 .stop-button,
 .send-button {
-    width: 36px;
-    height: 36px;
+    width: var(--scale-send, 36px);
+    height: var(--scale-send, 36px);
     border-radius: var(--r-control);
 }
 
@@ -2402,8 +2039,8 @@ a.list-item {
 }
 
 .composer-row .send-button .icon {
-    width: 19px;
-    height: 19px;
+    width: var(--scale-icon, 19px);
+    height: var(--scale-icon, 19px);
 }
 
 @media (max-width: 699px) and (min-height: 450px) {
@@ -2415,8 +2052,8 @@ a.list-item {
 
 @container composer (min-width: 640px) {
     .composer-row .send-button {
-        width: 48px;
-        height: 36px;
+        width: var(--scale-send, 48px);
+        height: var(--scale-send, 36px);
     }
 
     .composer-row .stop-button {
@@ -2472,11 +2109,11 @@ a.list-item {
         padding-inline: clamp(4px, 50% - 300px, 16px * var(--space-x));
         justify-content: flex-start;
         gap: 4px 18px;
-        font-size: 12px;
+        font-size: var(--scale-meta, 12px);
     }
 
     .composer-wrap > .status-line .num {
-        font-size: 11.5px;
+        font-size: var(--scale-meta, 11.5px);
     }
 
     .composer-wrap > .status-line .guard {
@@ -2624,4 +2261,140 @@ a.list-item {
 :root[data-mode="light"] :is(.avatar, .prompt-avatar) {
     background: color-mix(in srgb, var(--who, var(--accent)) 4%, transparent);
     color: color-mix(in oklab, var(--who, var(--accent)) 10%, var(--text));
+}
+
+/* ───────────────────────────── Touch screens (touch-layout.css) ───────────────────────────── */
+
+@media (pointer: coarse) {
+    /* The rail and the list step back from the conversation, so they need no line beside it. */
+    :root[data-colors="pocket-neutral"] {
+        --step-list: 14%;
+        --rail: color-mix(in oklab, var(--bg), black 30%);
+    }
+
+    .widget-pills {
+        padding-block: 6px 4px;
+        margin-bottom: -4px;
+    }
+
+    /* A thumb's height, past its edges. */
+    .widget-pill {
+        position: relative;
+
+        &::after {
+            content: "";
+            position: absolute;
+            inset: calc((100% - 44px) / 2) 0;
+        }
+    }
+}
+
+/* With an open keyboard, the short screen's own sizes hold (style.css). */
+@media (pointer: coarse) and (min-height: 501px) {
+    .composer-wrap > .status-line {
+        padding-block: 12px 15px;
+    }
+
+    .composer-wrap > .status-line .context {
+        position: relative;
+
+        &::after {
+            content: "";
+            position: absolute;
+            inset: -2px 0;
+        }
+    }
+}
+
+@media (min-width: 600px) and (min-device-width: 600px) and (min-device-height: 600px) and (pointer: coarse) {
+    .layout > .sidebar {
+        border-right: 0;
+    }
+
+    :is(.sidebar, .drawer) .sessions.one-row {
+        padding-top: var(--row-top);
+
+        & > .search {
+            margin-top: 0;
+        }
+    }
+
+    :is(.sidebar, .drawer) .sessions > .search {
+        min-height: 0;
+    }
+
+    :is(.sidebar, .drawer) .sessions .new-button {
+        height: 40px;
+    }
+
+    :is(.sidebar, .drawer) .sessions .search-launcher::after {
+        content: "";
+        position: absolute;
+        inset: -3px 0;
+    }
+
+    :is(.sidebar, .drawer) .sessions .search input {
+        text-overflow: ellipsis;
+    }
+
+    :is(.sidebar, .drawer) .sessions .search-launcher {
+        width: 44px;
+    }
+
+    :is(.sidebar, .drawer) .sessions .session-tabs {
+        grid-template-columns: 1.2fr 1fr 1fr 44px;
+        margin-top: 6px;
+        padding: 0;
+        background: none;
+    }
+
+    :is(.sidebar, .drawer) .session-tabs button {
+        height: 40px;
+    }
+
+    :is(.sidebar, .drawer) .sessions .session-tabs button::after {
+        inset: -2px 0;
+    }
+
+    :is(.sidebar, .drawer) .session-row::before {
+        display: none;
+    }
+
+    :is(.sidebar, .drawer) .session-items > .index-shortcuts {
+        margin-top: auto;
+    }
+
+    :is(.sidebar, .drawer) .index-shortcuts .family-index-link:not([data-family-open="attention"]) {
+        color: var(--muted);
+    }
+
+    .composer-edit > .composer.resting {
+        & > textarea {
+            padding-block: 12px;
+        }
+
+        & > .composer-row {
+            padding: 4px;
+            background: none;
+            box-shadow: none;
+        }
+    }
+}
+
+/* Folded, or any phone: the bar at the bottom runs edge to edge, as the rail does at the side. */
+@media (max-width: 599px) and (pointer: coarse),
+    (max-width: 959px) and (min-height: 501px) and (pointer: coarse) {
+    .places-rail.mobile-rail {
+        width: 100%;
+        margin: 0;
+        padding: 2px calc(6px + var(--inset-r)) max(2px, env(safe-area-inset-bottom))
+            calc(6px + var(--inset-l));
+        border-radius: 0;
+        box-shadow: none;
+        background: var(--rail);
+    }
+
+    .mobile-rail .rail-edge {
+        display: none;
+    }
 }

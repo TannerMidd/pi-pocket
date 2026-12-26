@@ -36,7 +36,8 @@ export const gitIn = (cwd: string, ...args: string[]): string =>
 export function makeTempDir(t: TestContext, prefix: string, base = tmpdir()): string {
     const dir = realpathSync.native(mkdtempSync(join(base, prefix)));
 
-    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    // The app is open until its own hook, and can write there meanwhile.
+    t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
 
     return dir;
 }
@@ -171,7 +172,10 @@ export async function openWorktreeApp(
         clockCheckMs?: number;
     },
 ): Promise<PocketApp> {
+    const { oldProfile } = await import("./helpers.ts");
     const { PocketApp } = await import("../src/server/app.ts");
+
+    await oldProfile(options.dataDir);
     const app = await PocketApp.open({
         dataDir: options.dataDir,
         defaultCwd: options.defaultCwd,

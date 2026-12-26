@@ -3,15 +3,15 @@
  * it, check a design against it, publish its documentation page as an artifact, and export it for code.
  */
 import { createHash } from "node:crypto";
-import { lstatSync } from "node:fs";
 import { join } from "node:path";
 import type { ConversationId, Tx } from "@earendil-works/pi-durable";
 import { keepAssets, nextVersion } from "../../artifacts.ts";
 import { readBundle } from "../../design/bundle.ts";
-import { localFolder, REMOTE_DESIGN, writeExport } from "../../design/files.ts";
+import { localFolder, REMOTE_DESIGN } from "../../design/files.ts";
 import { applyExactFixes } from "../../design/fix.ts";
 import { VIEWPORTS } from "../../design/render.ts";
 import { derived } from "../../design/tokens-cache.ts";
+import { folders } from "../../folders.ts";
 import type {
     CheckFinding,
     CheckReport,
@@ -499,14 +499,16 @@ function cleanFinding(each: CheckFinding): CheckFinding | undefined {
     };
 }
 
-function legacySize(cwd: string): number | null {
+async function legacySize(cwd: string): Promise<number | null> {
     try {
         // Links are refused: only a plain folder and file count.
-        const info = lstatSync(join(cwd, ".pi")).isDirectory()
-            ? lstatSync(join(cwd, ".pi", "design-system.md"))
-            : undefined;
+        const folder = await folders.read(cwd, "lstat", join(cwd, ".pi"));
+        const info =
+            folder?.kind === "folder"
+                ? await folders.read(cwd, "lstat", join(cwd, ".pi", "design-system.md"))
+                : undefined;
 
-        return info?.isFile() ? info.size : null;
+        return info?.kind === "file" ? info.size : null;
     } catch {
         return null;
     }
@@ -638,7 +640,7 @@ export function systemRoutes(web: ExtensionWeb, host: PocketHost): void {
             const system = await load(cwd);
 
             if (system === undefined) {
-                return { system: null, legacy: legacySize(cwd) };
+                return { system: null, legacy: await legacySize(cwd) };
             }
 
             const revision = revisionOf(system);
@@ -1002,7 +1004,7 @@ export function systemRoutes(web: ExtensionWeb, host: PocketHost): void {
                 const bytes = zip(
                     files.map(([file, text]) => ({ name: file, bytes: Buffer.from(text) })),
                 );
-                const path = await writeExport(cwd, `exports/${name}`, bytes);
+                const path = await folders.read(cwd, "writeExport", cwd, `exports/${name}`, bytes);
 
                 return { path, relative: `exports/${name}`, name, size: bytes.length };
             } catch (error) {

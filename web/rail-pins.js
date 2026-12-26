@@ -1,12 +1,18 @@
 // User-pinned shortcuts in the navigation rail (and the mobile session drawer).
+import { widgetOf } from "./widget-target.js";
 import { startTouchHold } from "./assistant-hold.js";
 import { extensionRailItems } from "./extension-ui.js";
+import { allArtifactsAvailable, subagentsAvailable, widgetsAvailable } from "./features.js";
 import { peeksOn, togglePeeks } from "./peeks.js";
 import { pipAvailable, pipShown, pipUnread, togglePip } from "./pip.js";
 import { prefetchRunning } from "./running-fetch.js";
 import { closeSheet, openSheet, store } from "./store.js";
 import { isRailPinned, railPins, toggleRailPin } from "./theme.js";
 import { html, Icon, railState, useScrollMore } from "./ui.js";
+import { favorites, openThisWidget } from "./widget-open.js";
+import { saidOf, Short, symbolOf, wants } from "./widget-said.js";
+import { railWidgets } from "./widget-layer.js";
+import { TOUCH_WIDE } from "./wide.js";
 
 function countSubagents(sessions) {
     const totals = { working: 0, waiting: 0, failed: 0, dealt: 0 };
@@ -42,8 +48,12 @@ function scrollFocusedIntoView(event) {
 /** Resolve all currently available pinned shortcuts in the user's pin order. */
 export function resolvedRailPins() {
     const ids = railPins();
+    const starred = widgetsAvailable() ? favorites().slice(0, 6) : [];
+    // On a large touch screen the rail has every open widget too, where a computer has pills over the message box.
+    const opened = widgetsAvailable() ? railWidgets() : [];
+    const others = opened.filter((each) => !starred.some(({ id }) => id === each.id));
 
-    if (ids.length === 0) {
+    if (ids.length === 0 && starred.length === 0 && others.length === 0) {
         return [];
     }
 
@@ -92,6 +102,10 @@ export function resolvedRailPins() {
                 break;
 
             case "core:subagents":
+                if (!subagentsAvailable()) {
+                    break;
+                }
+
                 items.push({
                     id,
                     label: "Subagents",
@@ -167,11 +181,15 @@ export function resolvedRailPins() {
                 break;
 
             case "core:widgets":
+                if (!widgetsAvailable()) {
+                    break;
+                }
+
                 items.push({
                     id,
                     label: "Widgets",
                     title: "Widgets",
-                    icon: "grid",
+                    icon: "widget",
                     badge: "",
                     open: sheet?.type === "widgets",
                     toggles: false,
@@ -180,6 +198,10 @@ export function resolvedRailPins() {
                 break;
 
             case "core:all-artifacts":
+                if (!allArtifactsAvailable()) {
+                    break;
+                }
+
                 items.push({
                     id,
                     label: "Artifacts",
@@ -192,6 +214,33 @@ export function resolvedRailPins() {
                 });
                 break;
         }
+    }
+
+    // Favorite widgets: one tap from anywhere. One that runs shows its short value, as its pill does.
+    for (const widget of [...starred, ...others]) {
+        const now = opened.find((each) => each.id === widget.id);
+
+        items.push({
+            id: `widget:${widget.id}`,
+            // The rail's 64px hold one word.
+            label: TOUCH_WIDE.matches ? widget.name.split(" ")[0] : widget.name,
+            title: widget.name,
+            widget: widget.id,
+            icon: symbolOf(widget.name),
+            badge: "",
+            alert: wants(widget.id),
+            open: now ? now.shown : widgetOf(widget.id) !== undefined,
+            toggles: now !== undefined,
+            onClick: () => {
+                closeSheet();
+
+                if (now) {
+                    now.open();
+                } else {
+                    openThisWidget(widget.id);
+                }
+            },
+        });
     }
 
     return items;
@@ -208,9 +257,11 @@ export function PinnedRailShortcuts({ compact = false, onPick = null }) {
 
     const renderButton = (item) => {
         const icon =
-            item.iconPath !== undefined
-                ? html`<${Icon} path=${item.iconPath} size=${compact ? 16 : 18} />`
-                : html`<${Icon} name=${item.icon} size=${compact ? 16 : 18} />`;
+            item.widget !== undefined && saidOf(item.widget).short
+                ? html`<span class="widget-mark"><${Short} id=${item.widget} /></span>`
+                : item.iconPath !== undefined
+                  ? html`<${Icon} path=${item.iconPath} size=${compact ? 16 : 18} />`
+                  : html`<${Icon} name=${item.icon} size=${compact ? 16 : 18} />`;
         const ariaLabel = [
             item.title,
             item.badge,

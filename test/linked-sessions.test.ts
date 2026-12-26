@@ -19,11 +19,13 @@ import {
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { type ConversationId, InboxDoc } from "@earendil-works/pi-durable";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
+import { git as runGit } from "../src/server/git.ts";
+import { setWorktreeGitForTest } from "../src/server/worktrees.ts";
 import {
     HeldDoc,
     LinkedSessionCallsDoc,
@@ -1050,7 +1052,7 @@ test("archive hides a linked session and a repeat does not bring it back", async
     await until(async () => (await sent(target)) === 1, "the first message");
     const first = await archive(id, address, undefined, "archive-once");
 
-    assert.deepEqual(first, { archived: true, repeating: 0 });
+    assert.deepEqual(first, { archived: true, repeating: 0, delayHours: 2 });
     assert.equal(app.sessionMeta(target)?.archived, true);
     assert.equal(
         (await app.linkedSessions.list(id)).find((each) => each.address === address)?.archived,
@@ -1302,7 +1304,7 @@ test("why a run stops holds for that run alone: one that ends by itself keeps no
     }
 });
 
-test("a person's Stop and an Interrupt each tell the lead, with the jobs that still run; the cause outlives a restart", async () => {
+test("a person's Stop and an Interrupt each tell the lead, once no job runs; the cause outlives a restart", async () => {
     const dataDir = join(root, "stop-causes-data");
     const model = scriptedModel((request) =>
         lastText(request as never).text.includes("STREAM_A_WHILE")
@@ -1357,15 +1359,13 @@ test("a person's Stop and an Interrupt each tell the lead, with the jobs that st
         await first.commands.abort(session, person);
         const stopped = new RegExp(`was stopped by “${person.name}”\\.`);
 
+        await until(() => first.linkedSessions.hasPendingReport(session), "the report to wait");
+        assert.equal((await texts(first, origin, stopped)).length, 0);
+        await first.background.stop(session, job.id);
         await until(
             async () => (await texts(first, origin, stopped)).length === 1,
             "the stop report",
         );
-        assert.match(
-            (await texts(first, origin, stopped))[0]!,
-            new RegExp(`1 background job still runs there: ${job.id} \`exec tail -f /dev/null\``),
-        );
-        await first.background.stop(session, job.id);
     } finally {
         await first.close();
     }
@@ -2359,6 +2359,45 @@ test("with worktree, a linked session works in a git worktree of its own, and it
     assert.equal(app.sessions().length, before);
 });
 
+test("a stop of the call that starts a linked session ends its worktree's git, and leaves nothing", async () => {
+    const repo = repository("linked-stopped-repo");
+    const id = await source();
+    const before = app.sessions().length;
+    const stop = new AbortController();
+
+    setWorktreeGitForTest((cwd, args, options) => {
+        const adds = args[0] === "worktree" && args[1] === "add";
+        const run = runGit(cwd, args, options);
+
+        if (adds) {
+            stop.abort();
+        }
+
+        return run;
+    });
+
+    try {
+        await assert.rejects(
+            app.linkedSessions.start(
+                id,
+                { message: "a task", cwd: repo, worktree: true },
+                "stopped",
+                stop.signal,
+            ),
+            { name: "AbortError" },
+        );
+    } finally {
+        setWorktreeGitForTest();
+    }
+
+    assert.equal(app.sessions().length, before);
+    assert.equal(
+        execFileSync("git", ["branch", "--list", "pocket/*"], { cwd: repo, encoding: "utf8" }),
+        "",
+    );
+    assert.deepEqual(readdirSync(join(app.canonicalDataDir, "worktree-pending")), []);
+});
+
 test("a team member that changes a file another changed gets a note once; one outside the team gets none", async () => {
     const repo = repository("same-file-repo");
     const id = await source();
@@ -2754,6 +2793,7 @@ test("a key that switched reports cannot archive or stop, and an archive's key c
     assert.deepEqual((await callRecord(id, "archive-key"))?.result, {
         archived: true,
         repeating: 0,
+        delayHours: 2,
     });
 });
 
@@ -2781,6 +2821,7 @@ test("watch decides at the run's end, with nothing in flight: a lead with its an
         sessions: () => [],
         now: () => 0,
         endedBy: () => undefined,
+        workerPrograms: { close: async () => {} },
     };
 
     new LinkedSessions(fake as never).watch();

@@ -1,6 +1,6 @@
 /** The web app's own files and the modules it imports, its content security policy, and image files it shows. */
 import { createHash } from "node:crypto";
-import { closeSync, createReadStream, openSync, readFileSync, readSync, statSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { extname, join, posix } from "node:path";
 import { Readable } from "node:stream";
@@ -8,6 +8,8 @@ import { pipeline } from "node:stream/promises";
 import { type ReadableFile, withUploadBytes } from "../upload-content.ts";
 import { APP_ROOT, modulesWith } from "../config.ts";
 import { HttpError } from "../errors.ts";
+import { type FileHead, fileHead, fileParts } from "../files.ts";
+import { FolderSilent } from "../folders.ts";
 import {
     accepted,
     compressFile,
@@ -396,11 +398,11 @@ export async function serveFile(
 }
 
 /** An image file from this machine, for `![alt](path)` in replies and for uploaded attachments. */
-export function serveImage(
+export async function serveImage(
     request: IncomingMessage,
     response: ServerResponse,
     file: ReadableFile,
-): void | Promise<void> {
+): Promise<void> {
     if (!IMAGE_EXTENSIONS.has(extname(typeof file === "string" ? file : file.path).toLowerCase())) {
         throw new HttpError(415, "Only image files can be shown");
     }
@@ -427,30 +429,16 @@ export function serveImage(
         });
     }
 
-    let size: number;
-    let mtime: number;
-    let type: string | undefined;
+    let head: FileHead;
 
     try {
-        const stats = statSync(file);
-
-        if (!stats.isFile()) {
-            throw new Error("not a file");
-        }
-
-        size = stats.size;
-        mtime = stats.mtimeMs;
-        const head = Buffer.alloc(1024);
-        const fd = openSync(file, "r");
-
-        try {
-            type = sniffImage(head.subarray(0, readSync(fd, head, 0, head.length, 0)));
-        } finally {
-            closeSync(fd);
-        }
-    } catch {
-        throw new HttpError(404, "Image not found");
+        head = await fileHead(file, true);
+    } catch (error) {
+        throw error instanceof FolderSilent ? error : new HttpError(404, "Image not found");
     }
+
+    const { size } = head;
+    const type = sniffImage(Buffer.from(head.head));
 
     if (type === undefined) {
         throw new HttpError(415, "That file is not an image");
@@ -460,7 +448,7 @@ export function serveImage(
         throw new HttpError(413, "Image too large to show");
     }
 
-    const etag = `"${size.toString(36)}-${Math.floor(mtime).toString(36)}"`;
+    const etag = `"${size.toString(36)}-${Math.floor(head.mtimeMs).toString(36)}"`;
     const headers = {
         etag,
         "cache-control": "private, no-cache",
@@ -479,7 +467,6 @@ export function serveImage(
         "content-type": type,
         "content-length": String(size),
     });
-    createReadStream(file)
-        .on("error", () => response.destroy())
-        .pipe(response);
+    // A read that fails halfway ends the answer (`pipeline` closes it), as its length was sent already.
+    await pipeline(Readable.from(fileParts(file, head, true)), response).catch(() => {});
 }

@@ -8,6 +8,7 @@ import {
     home,
     newSession,
     owner,
+    oldProfile,
     root,
     scriptedModel,
     until,
@@ -31,8 +32,11 @@ test("a scheduled message due while the machine slept goes out once it wakes, no
     const model = scriptedModel();
     let offset = 0;
 
+    const dataDir = join(root, "data");
+
+    await oldProfile(dataDir);
     app = await PocketApp.open({
-        dataDir: join(root, "data"),
+        dataDir,
         defaultCwd: work,
         supervised: false,
         log: () => {},
@@ -72,8 +76,11 @@ test("a scheduled message whose time comes after the machine woke goes out at it
     const model = scriptedModel();
     let offset = 0;
 
+    const dataDir = join(root, "data-2");
+
+    await oldProfile(dataDir);
     app = await PocketApp.open({
-        dataDir: join(root, "data-2"),
+        dataDir,
         defaultCwd: work,
         supervised: false,
         log: () => {},
@@ -128,6 +135,8 @@ test("a schedule due while the server starts waits for the start: PiP's tuning a
         return fauxAssistantMessage([fauxText("ok")]);
     });
     const dataDir = join(root, "data-3");
+
+    await oldProfile(dataDir);
     let offset = 0;
     const open = () =>
         PocketApp.open({

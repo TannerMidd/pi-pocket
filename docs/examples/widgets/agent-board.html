@@ -1,0 +1,118 @@
+<!doctype html>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<meta name="pocket-kit" content="1" />
+<title>Agents</title>
+<style>
+    :root {
+        --soft: var(--muted);
+        --work: var(--blue);
+        --ask: var(--yellow);
+    }
+    main {
+        padding: 2px 14px 14px;
+    }
+    ul {
+        margin: 0;
+        padding: 0;
+        list-style: none;
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+        column-gap: 28px;
+    }
+    li {
+        padding: 9px 0;
+    }
+    .top {
+        display: flex;
+        align-items: baseline;
+        gap: 8px;
+    }
+    i {
+        flex: none;
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        background: var(--soft);
+    }
+    b {
+        flex: 1;
+        min-width: 0;
+        overflow: hidden;
+        white-space: nowrap;
+        text-overflow: ellipsis;
+        font-weight: 500;
+    }
+    small,
+    p {
+        font-size: 12.5px;
+        color: var(--soft);
+        font-variant-numeric: tabular-nums;
+    }
+    p {
+        margin: 1px 0 0 15px;
+        overflow: hidden;
+        white-space: nowrap;
+        text-overflow: ellipsis;
+    }
+    .working i {
+        background: var(--work);
+        animation: beat 1.6s ease-in-out infinite;
+    }
+    .done i {
+        background: var(--ok);
+    }
+    .asks i,
+    .asks p {
+        color: var(--ask);
+    }
+    .asks i {
+        background: var(--ask);
+    }
+    @keyframes beat {
+        50% {
+            opacity: 0.35;
+        }
+    }
+    @media (prefers-reduced-motion: reduce) {
+        i {
+            animation: none !important;
+        }
+    }
+</style>
+<main><ul aria-label="Agents" data-empty="No agents at work"></ul></main>
+<script>
+    // Pi writes this list with the widget tool: { agents: [{ name, status, note, since }] }.
+    const list = document.querySelector("ul");
+    let agents = [];
+
+    function draw() {
+        list.replaceChildren(
+            ...agents.map(({ name, status, note, since }) => {
+                const row = document.createElement("li");
+                const minutes = Math.max(0, Math.round((Date.now() - since) / 60000));
+                row.className = status;
+                row.innerHTML = '<div class="top"><i></i><b></b><small></small></div><p></p>';
+                row.querySelector("b").textContent = name;
+                row.querySelector("small").textContent = minutes + " min";
+                row.querySelector("p").textContent = note;
+                return row;
+            }),
+        );
+        const asks = agents.filter((each) => each.status === "asks").length;
+        const working = agents.filter((each) => each.status === "working").length;
+        window.pi?.short(
+            asks
+                ? { text: asks + " waiting", tone: "warn" }
+                : working
+                  ? { text: working + " at work", tone: "accent" }
+                  : { text: "all done", tone: "ok" },
+        );
+    }
+
+    window.pi?.state.watch((state) => {
+        agents = state.agents ?? [];
+        draw();
+    });
+    setInterval(draw, 30000);
+</script>

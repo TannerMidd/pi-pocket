@@ -11,6 +11,7 @@ import { blockMath, inlineMath } from "./math.js";
 import { fenceFor, markdownRevision, mathOn, mountMath } from "./markdown-ext.js";
 import { actions, closeSheet, filesShown, notify, openSheet, store } from "./store.js";
 import { motionLevel } from "./theme.js";
+import { LIST_OVER, TOUCH, TOUCH_WIDE, WIDE } from "./wide.js";
 
 // `this[0] = 3` stops htm from keeping the elements a template makes: a kept element keeps the app's tree it was first
 // drawn in, and through the rows of the session list, every tree after it. Templates stay parsed once.
@@ -389,8 +390,10 @@ function sanitize(html, fold) {
             code.dataset.part = "inline-code";
         }
 
-        if (!code.closest("pre, a") && looksLikePath(code.textContent ?? "")) {
-            code.dataset.path = code.textContent;
+        const path = code.closest("pre, a") ? null : barePath(code.textContent ?? "");
+
+        if (path !== null) {
+            code.dataset.path = path;
             // Keys open it too (`openFile` below).
             code.tabIndex = 0;
             code.setAttribute("role", "button");
@@ -523,9 +526,9 @@ purify.addHook("beforeSanitizeAttributes", (node) => {
     if (node.nodeName === "IMG") {
         rewrite(node, "src", (src) => imageSource(src, rendering));
     } else if (node.nodeName === "A") {
-        // `app.ts:42` looks like a URL scheme to the sanitizer; `./app.ts:42` is the same local file.
+        // `app.ts:42` looks like a URL scheme to the sanitizer; `linkedPath` takes the `././` off again.
         rewrite(node, "href", (href) =>
-            /^[a-z][a-z0-9+.-]*:/i.test(href) && linkedPath(href) !== null ? `./${href}` : href,
+            /^[a-z][a-z0-9+.-]*:/i.test(href) && linkedPath(href) !== null ? `././${href}` : href,
         );
     }
 });
@@ -762,6 +765,13 @@ const FILE_TYPES = new Set(
     ),
 );
 
+/** Commands that people write with a path after them: quoted text that starts with one is no path. */
+const COMMANDS = new Set(
+    "apt awk bash brew bun cargo cat cd chmod chown code cp curl deno diff docker echo env eslint find gh git go grep head java jq kubectl less ln ls make mkdir mv node npm npx open perl php pip pip3 pnpm prettier pytest python python3 rg rm rsync ruby rustc scp sed sh source ssh sudo tail tar touch tsc tsx unzip uv vim wget yarn zip zsh".split(
+        " ",
+    ),
+);
+
 /**
  * Whether inline code names a file: `src/app.ts`, `./run.sh`, `~/notes.md`, `app.ts:42`, `package.json`. A path with
  * folders needs an extension of some kind; a bare name needs a common one. A folder can end in `/`
@@ -769,12 +779,15 @@ const FILE_TYPES = new Set(
  * folders people make do; then the path needs a `/`, so that a phrase in code (`npm run build`) or a slash command
  * with words after it (`/compact keep the plan`) stays code. In inline code (not `linked`), a command with a path
  * after it (`git diff src/app.ts`, `/model openai/gpt-5`) stays code too: no word is a flag, and the first name holds
- * no space unless the path starts with `~/`, `./`, or `../`. A spaced path at the top (`/`) needs two names.
+ * no space unless the path starts with `~/`, `./`, or `../`. A spaced path at the top (`/`) needs two names. In quotes
+ * (`quoted`) the first name can hold a space when no command starts it and a file's extension ends the path.
  */
-function looksLikePath(text, linked = false) {
+function looksLikePath(text, { linked = false, quoted = false } = {}) {
     if (text.length > 300) {
         return false;
     }
+
+    text = splitLine(text).path;
 
     const spaced = text.includes(" ");
 
@@ -784,10 +797,10 @@ function looksLikePath(text, linked = false) {
         // A path ends with its file's extension or a folder's `/`, and a name with an extension ends its path: so
         // `./run.sh prod`, `/usr/bin/env node`, `src/a.ts and src/b.ts`, and `/etc/hosts (read-only)` stay code.
         if (
-            first.includes(" ") ||
+            (first.includes(" ") && !(quoted && isQuotedPath(text))) ||
             /(?:^| )--?\w/.test(text) ||
             /\.[A-Za-z][A-Za-z0-9]*[,;]? /.test(text) ||
-            !/(?:\/|\.[A-Za-z0-9]{1,10}(?::\d+(?:-\d+)?)?)$/.test(text)
+            !/(?:\/|\.[A-Za-z0-9]{1,10})$/.test(text)
         ) {
             return false;
         }
@@ -795,11 +808,15 @@ function looksLikePath(text, linked = false) {
 
     // A name: no space at its start or end, and never two in a row.
     const name = spaced ? "[\\w@.+&(),-]+(?: [\\w@.+&(),-]+)*" : "[\\w@.+-]+";
-    const line = "(?::\\d+(?:-\\d+)?)?";
+
+    // Windows, from the drive: `C:\work\app.ts`, `C:/work/Q2 review/`.
+    if (new RegExp(`^[A-Za-z]:[\\\\/]${name}(?:[\\\\/]${name})*[\\\\/]?$`).test(text)) {
+        return true;
+    }
 
     // Anchored at home, the top, or here: `~/.bashrc`, `/etc/hosts`, `./run`, `~/Documents/Q2 review/`.
     if (
-        new RegExp(`^(?:~|\\.{1,2}|)\\/${name}(?:\\/${name})*(?:\\/|${line})$`).test(text) &&
+        new RegExp(`^(?:~|\\.{1,2}|)\\/${name}(?:\\/${name})*\\/?$`).test(text) &&
         text !== "/" &&
         (!spaced || !text.startsWith("/") || text.replace(/\/$/, "").split("/").length > 2)
     ) {
@@ -816,7 +833,7 @@ function looksLikePath(text, linked = false) {
     }
 
     const match = new RegExp(
-        `^((?:${name}\\/)*)(${spaced ? "[\\w@+&(),-]" : "[\\w@+-]"}${spaced ? "(?:[\\w@.+&(),-]| (?! ))*" : "[\\w@.+-]*"}\\.([A-Za-z0-9]{1,10}))${line}$`,
+        `^((?:${name}\\/)*)(${spaced ? "[\\w@+&(),-]" : "[\\w@+-]"}${spaced ? "(?:[\\w@.+&(),-]| (?! ))*" : "[\\w@.+-]*"}\\.([A-Za-z0-9]{1,10}))$`,
     ).exec(text);
 
     return (
@@ -824,26 +841,78 @@ function looksLikePath(text, linked = false) {
     );
 }
 
+/** Whether quoted text with a space in its first name is one path: `my docs/plan.md`, not `git diff src/app.ts`. */
+const isQuotedPath = (text) =>
+    !text.startsWith("/") &&
+    !COMMANDS.has(text.slice(0, text.indexOf(" "))) &&
+    /\.[A-Za-z0-9]{1,10}$/.test(text);
+
+/**
+ * The path that inline code names, or null: the code without quotes around it, punctuation at its end, or a fragment
+ * (`"src/app.ts"`, `src/app.ts.`, `docs/api.md#errors`), when that is a path, else the code itself.
+ */
+function barePath(text) {
+    if (text.length > 300) {
+        return null;
+    }
+
+    const quoted = /^(["'])(.+)\1[.,;:!?]*$/.exec(text)?.[2];
+    const bare = (quoted ?? text.replace(/([^./])[.,;:!?]+$/, "$1")).replace(
+        /#(?![Ll]\d)[A-Za-z][\w-]*$/,
+        "",
+    );
+
+    if (looksLikePath(bare, { quoted: quoted !== undefined })) {
+        return bare;
+    }
+
+    return looksLikePath(text) ? text : null;
+}
+
+/** The line a link's fragment names (`#L12`, `#L12-L20`): any other fragment names a part of the page. */
+const FRAGMENT_LINE = /^L(\d+)(?:C\d+)?(?:-L?\d+(?:C\d+)?)?$/i;
+
+/** A path as written, apart from the line it names: `app.ts:42`, `app.ts:42-50`, `app.ts:42:7`, or `app.ts#L42`. */
+export function splitLine(text) {
+    const hash = text.indexOf("#");
+    const fragment = hash > 0 ? FRAGMENT_LINE.exec(text.slice(hash + 1)) : null;
+
+    if (fragment) {
+        return { path: text.slice(0, hash), line: Number(fragment[1]) };
+    }
+
+    const match = /^(.+?):(\d+)(?:[-:]\d+)?$/.exec(text);
+
+    return match ? { path: match[1], line: Number(match[2]) } : { path: text, line: undefined };
+}
+
 /** A local file link, using the same path recognition as inline code. App routes and URL schemes stay links. */
 function linkedPath(href) {
     let path;
 
     try {
-        path = decodeURIComponent(href);
+        // The first `#` as written starts the fragment; one in a file's name is written `%23`.
+        const [file, fragment = ""] = href.split(/#(.*)/s);
+        const line = FRAGMENT_LINE.exec(fragment)?.[1];
+
+        // `././` is from the sanitizer's hook: a `./` that someone wrote says where the path starts.
+        path =
+            decodeURIComponent(file.replace(/^\.\/\.\//, "")) +
+            (line === undefined ? "" : `:${line}`);
     } catch {
         return null;
     }
 
-    const withoutLine = path.replace(/:\d+(?:-\d+)?$/, "");
+    const withoutLine = splitLine(path).path;
 
     if (
-        /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(withoutLine) ||
-        /^\/(?:api|a|s|login|join|share)(?:\/|[?#]|$)/.test(path)
+        /^(?:[a-z][a-z0-9+.-]+:|[a-z]:(?![\\/])|\/\/)/i.test(withoutLine) ||
+        /^\/(?:api|a|s|login|join|share)(?:\/|[?#]|$)/.test(withoutLine)
     ) {
         return null;
     }
 
-    return looksLikePath(path, true) ? path : null;
+    return looksLikePath(path, { linked: true }) ? path : null;
 }
 
 /** The folder of the Markdown file being rendered (`Markdown`'s `base`): its relative links name its neighbors. */
@@ -851,7 +920,7 @@ let linkBase = null;
 
 /** A linked path as the viewer opens it: relative to the Markdown file it is in, if any, else as written. */
 function fromBase(path) {
-    if (linkBase === null || /^[~/]/.test(path)) {
+    if (linkBase === null || /^(?:[~/]|[A-Za-z]:[\\/])/.test(path)) {
         return path;
     }
 
@@ -874,11 +943,10 @@ let fileRequests = 0;
 
 /**
  * Open a file (or folder) of the session in the viewer: in the Files tile while it is open, otherwise in a sheet.
- * `path:42` opens it at line 42.
+ * `path:42`, or `line`, opens it at that line. The path can be as Pi wrote it: the server finds the file it means.
  */
-export function openFile(path) {
-    const match = /^(.*?):(\d+)(?:-\d+)?$/.exec(path);
-    const target = { path: match ? match[1] : path, line: match ? Number(match[2]) : undefined };
+export function openFile(path, line) {
+    const target = line === undefined ? splitLine(path) : { path, line };
 
     if (filesShown()) {
         // From the tile's Changes tab, back from the file goes back there (files-panel.js).
@@ -904,9 +972,7 @@ export const revealAsked = (event) =>
 
 /** Show a file (or folder) of the session in the file manager of the machine the server runs on, selected. */
 export function revealFile(path) {
-    const match = /^(.*?):(\d+)(?:-\d+)?$/.exec(path);
-
-    actions.reveal(match ? match[1] : path).then(
+    actions.reveal(splitLine(path).path).then(
         () => notify("info", "Shown in the file manager on the server's machine."),
         (error) => notify("error", error.message ?? String(error)),
     );
@@ -1441,6 +1507,8 @@ const ICONS = {
     sidebar: "M4 4h16v16H4zM9 4v16",
     tiles: "M3 5h12v14H3zM17 5h4v6h-4zM17 13h4v6h-4z",
     grid: "M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z",
+    // Widgets: a puzzle piece.
+    widget: "M4 7h4.6a2.4 2.4 0 114.8 0H18v4.6a2.4 2.4 0 110 4.8V21H4z",
     pin: "M9 4h6M10 4v6l-3 4h10l-3-4V4M12 14v6",
     star: "M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8-4.3-4.1 5.9-.9z",
     palette:
@@ -2136,11 +2204,6 @@ export function memo(component, ignored = []) {
 /** Phones: sheets from the bottom edge, which drag back down to close, and menus that a swipe closes. */
 export const BOTTOM_SHEETS = matchMedia("(max-width: 699px)");
 
-/**
- * Wide screens, where the sidebar and the home screen's splash show (style.css's 960px). Narrower, the app does not
- * draw them at all: hidden, they cost a phone the list's whole draw again.
- */
-export const WIDE = matchMedia("(min-width: 960px)");
 export const DESKTOP = matchMedia("(min-width: 960px) and (pointer: fine)");
 
 /** A session list, a working pane, and a navigation drawer fit side by side. */
@@ -2148,7 +2211,7 @@ export const NAV_BESIDE = matchMedia("(min-width: 1200px)");
 
 // Each changing (a window resized, a phone turned, a mouse plugged in) draws the app again, with or without them: a sheet
 // open as the phone turns gets its drag to close, or lets go of it.
-for (const query of [WIDE, DESKTOP, NAV_BESIDE, BOTTOM_SHEETS]) {
+for (const query of [WIDE, TOUCH_WIDE, LIST_OVER, TOUCH, DESKTOP, NAV_BESIDE, BOTTOM_SHEETS]) {
     query.addEventListener("change", () => store.set({}));
 }
 

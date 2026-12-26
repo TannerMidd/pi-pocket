@@ -48,7 +48,7 @@ The package also makes:
 
 **Quit Pi Pocket** (in the menu bar, or ⌘Q) stops the server, with each command that its agents run, and closes the window. A GUI install opens Pi Pocket.app at the end. The app's log is `~/Library/Logs/Pi Pocket/launcher.log`; it has no sign-in link.
 
-Inside sessions, `node` and `npm` are the package's own, and a global npm install (`npm install -g …`) goes into Pi Pocket's prefix. Pi's tools work best with git: macOS asks to install the Xcode Command Line Tools the first time something runs `git`, or run `xcode-select --install`.
+Inside sessions, `node` and `npm` are the package's own. A global npm install (`npm install -g …`) goes into that Node.js's folder, `node/`, or into your own `NPM_CONFIG_PREFIX`; since 0.37.0 no longer into the prefix that holds Pi Pocket, `app/`. Pi's tools work best with git: macOS asks to install the Xcode Command Line Tools the first time something runs `git`, or run `xcode-select --install`.
 
 ## Updates
 

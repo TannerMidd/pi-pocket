@@ -6,6 +6,7 @@ import { join } from "node:path";
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
+import { toolRunner } from "../src/server/agent-process.ts";
 import { createHandler } from "../src/server/http.ts";
 import {
     cleanUp,
@@ -83,7 +84,9 @@ test("a URI cwd runs in its provider, without local AGENTS.md; a local cwd stays
             "queued",
         );
         await app.commands.abort(id, owner(app));
-        assert.ok(app.envFor(await newSession(app)) instanceof NodeExecutionEnv);
+        // Only a local session has a process of its own.
+        assert.equal(toolRunner(app.envFor(id)), undefined);
+        assert.ok(toolRunner(app.envFor(await newSession(app))) !== undefined);
     } finally {
         remove();
         await app.close();

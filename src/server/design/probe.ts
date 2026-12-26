@@ -1,6 +1,6 @@
 /**
  * Isolated-world DOM probe for non-writing Design snapshots and hit-tests.
- * Mirrors the exact selector, `data-pid`, target, and text-block semantics of `src/server/http/artifact-inspect.ts`
+ * Uses the inspector target shape and the interactive renderer’s editable text blocks
  * without mutating the page DOM. All data returned from the page is treated as untrusted and bounded server-side.
  */
 import type { DesignPage } from "./render.ts";
@@ -54,10 +54,65 @@ export const PROBE_LIMITS = {
     tagChars: 40,
     targetTextChars: 200,
     blockTextChars: 1000,
+    originalTextChars: 16_384,
     htmlChars: 1000,
     styleCount: 12,
     styleValueChars: 200,
 } as const;
+
+/** Isolated inspection and edit hints must agree on what can be edited and reverted. */
+export const TEXT_BLOCK_WALKER = String.raw`
+    const collectTextBlocks = (limit) => {
+        const found = [];
+        let truncated = false;
+
+        const walk = (el) => {
+            if (NOT_TEXT.has(el.localName) || el.isContentEditable) {
+                return;
+            }
+
+            const style = win.getComputedStyle(el);
+
+            if (style.display === "none" || style.visibility === "hidden" || style.visibility === "collapse") {
+                return;
+            }
+
+            if (el.getClientRects().length === 0) {
+                return;
+            }
+
+            const own = [...el.childNodes].some(
+                (node) => node.nodeType === 3 && (node.nodeValue ?? "").trim() !== "",
+            );
+
+            if (own && [...el.querySelectorAll("*")].every((child) => INLINE.has(child.localName))) {
+                const words = squash(el.textContent);
+
+                if (words !== "" && words.length <= 2000 && el.textContent.length <= ${PROBE_LIMITS.originalTextChars}) {
+                    if (found.length < limit) {
+                        found.push(el);
+                    } else {
+                        truncated = true;
+                    }
+                }
+
+                return;
+            }
+
+            for (const child of el.children) {
+                walk(child);
+            }
+        };
+
+        if (doc.body) {
+            for (const child of doc.body.children) {
+                walk(child);
+            }
+        }
+
+        return { elements: found, truncated };
+    };
+`;
 
 const PROBE_SCRIPT = String.raw`((input) => {
     "use strict";
@@ -219,54 +274,7 @@ const PROBE_SCRIPT = String.raw`((input) => {
         return block;
     };
 
-    const collectTextBlocks = (limit) => {
-        const found = [];
-        let truncated = false;
-
-        const walk = (el) => {
-            if (NOT_TEXT.has(el.localName) || el.isContentEditable) {
-                return;
-            }
-
-            const style = win.getComputedStyle(el);
-
-            if (style.display === "none" || style.visibility === "hidden" || style.visibility === "collapse") {
-                return;
-            }
-
-            if (el.getClientRects().length === 0) {
-                return;
-            }
-
-            const own = [...el.childNodes].some(
-                (node) => node.nodeType === 3 && (node.nodeValue ?? "").trim() !== "",
-            );
-
-            if (own && [...el.querySelectorAll("*")].every((child) => INLINE.has(child.localName))) {
-                const words = squash(el.textContent);
-
-                if (words !== "" && words.length <= 2000) {
-                    if (found.length < limit) {
-                        found.push(el);
-                    } else {
-                        truncated = true;
-                    }
-                }
-
-                return;
-            }
-
-            for (const child of el.children) {
-                walk(child);
-            }
-        };
-
-        if (doc.body) {
-            walk(doc.body);
-        }
-
-        return { elements: found, truncated };
-    };
+${TEXT_BLOCK_WALKER}
 
     const scroll = { x: round1(win.scrollX), y: round1(win.scrollY) };
 

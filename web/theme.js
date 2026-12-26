@@ -6,6 +6,8 @@ import { applyIcons, reportIconsAs } from "./app-icon.js";
 import { THEMES } from "./themes.js";
 import { onSafeModeEnd, safeMode } from "./safe-mode.js";
 import { api, store } from "./store.js";
+import { knownFromPage } from "./view-cache.js";
+import { LIST_OVER, WIDE } from "./wide.js";
 
 const KEY = "pocket.appearance";
 const CACHE = "pocket.themeCache";
@@ -47,8 +49,6 @@ const DEFAULTS = {
     theme: DEFAULT_COLORS,
     /** The theme: a theme folder's id, or "pocket", the app's own look. */
     look: BASE_LOOK,
-    /** Wide screens: the sidebar and the conversation as Hyprland windows, with gaps and borders. */
-    tiling: true,
     /** The desktop's wallpaper in the gaps, when following the desktop. */
     wallpaper: false,
     /**
@@ -60,6 +60,8 @@ const DEFAULTS = {
     text: 15,
     /** How much room the spacing takes: "comfortable", "compact", or "tight". Font sizes stay. */
     density: "comfortable",
+    /** The folder and tags under each title in the session list. Off, a session is one line, and its tooltip has them. */
+    sessionDetails: false,
     /**
      * How wide the conversation and the message box are on a wide screen: "comfortable" (the theme's width, which grows
      * with the pane), "wide" (most of the pane), or "full" (all of it).
@@ -79,6 +81,8 @@ const DEFAULTS = {
     pip: "floating",
     /** How the session list groups: "priority" (by what needs you), "recent" (by day), or "folder". */
     group: "recent",
+    /** What the list's third tab groups by: "folder", or "workspace" (`workspaces.js`), which also adds the switcher. */
+    sessionsBy: "folder",
     /** Other sessions' live work as peek tiles beside the session (a strip on narrow screens). Off until turned on. */
     peeks: false,
     /** How fast the last answer came, in the status line under the message box. Off until turned on. */
@@ -116,7 +120,7 @@ const DEFAULTS = {
     /** This browser's own layout of each slot (`slots.js`): `{ [slot]: { order: [ids], hidden: { [id]: boolean } } }`. */
     layout: {},
     /** Shortcut ids pinned directly to the rail (`ext:<module>:<id>` or `core:<id>`), in pin order. */
-    railPins: [],
+    railPins: ["core:widgets"],
     /** Assistant mode: hold its shortcut to talk to PiP in a dimmed voice overlay. On by default. */
     assistantMode: true,
     /**
@@ -146,6 +150,8 @@ const lightQuery = matchMedia("(prefers-color-scheme: light)");
 const RAIL_KEY = "pocket.railBeside";
 /** Version 1 moved to soft tiles, 2 retired the Places width, 3 saves only explicit resizes. */
 const SOFT_KEY = "pocket.softTiles";
+/** Set once this browser has the default rail pins: an empty list saved after it is the person's own choice. */
+const PINS_KEY = "pocket.railPinsVersion";
 
 /** What this browser saved. Earlier versions stored the default width even without a resize. */
 function savedPrefs() {
@@ -155,6 +161,20 @@ function savedPrefs() {
     if (typeof saved.showThinking === "boolean") {
         saved.showThinking = saved.showThinking ? "open" : "off";
         localStorage.setItem(KEY, JSON.stringify(saved));
+    }
+
+    // Until there were default pins, every browser saved an empty list with its first choice of anything.
+    if (localStorage.getItem(PINS_KEY) === null) {
+        if (!Array.isArray(saved.railPins) || saved.railPins.length === 0) {
+            delete saved.railPins;
+        }
+
+        try {
+            localStorage.setItem(KEY, JSON.stringify(saved));
+            localStorage.setItem(PINS_KEY, "1");
+        } catch {
+            // Storage is full: this page has the choices, and the next start tries again.
+        }
     }
 
     const version = localStorage.getItem(SOFT_KEY);
@@ -226,13 +246,37 @@ const DEFAULT_CACHE = "pocket.themeDefault";
 const ownerDefault = (state = store.state) =>
     state.server ? (state.server.themeDefault ?? null) : readJson(DEFAULT_CACHE, null);
 
-/** The look in force: this browser's own, with the owner's default theme and colors where its person chose none. */
+/** A tiling tap before the server said who this is, `of` the saved view's person: only theirs once it did (`startTheme`). */
+let unnamed;
+
+/**
+ * Whether windows tile (wide screens' sidebar and conversation with gaps and borders) for the person signed in. What they
+ * choose is saved by their id (`tilingBy`), so nobody gets another's choice. `tiling` is what a browser saved before that:
+ * it counts only for a person from before, for whom windows tile with nothing saved. A person the server says starts
+ * without them (`tilingOff` in `helloUser`) does. Before the server says who this is, as tapped since, or as this browser
+ * showed last.
+ */
+function tiled(state = store.state) {
+    const { me } = state;
+
+    if (!me) {
+        return unnamed?.tiling ?? readJson(CACHE, null)?.attrs?.tiling !== "off";
+    }
+
+    return own.tilingBy?.[me.id] ?? (!me.tilingOff && (own.tiling ?? true));
+}
+
+/**
+ * The look in force: this browser's own, with the owner's default theme and colors where its person chose none, and
+ * that person's tiling.
+ */
 function inForce() {
     const fallback = ownerDefault();
 
     return {
         ...own,
         sidebarWidth: own.sidebarWidth ?? SIDEBAR_WIDTH,
+        tiling: tiled(),
         ...(fallback && !chosen.look ? { look: fallback.look } : {}),
         // Colors nobody chose are the owner's default, or else the app's: what this browser saved before it chose none
         // (the desktop's colors, once the default) does not stand.
@@ -317,6 +361,13 @@ function morph(change) {
     return true;
 }
 
+/** The rail pins as another tab can have saved them since this one started. */
+function latestPins() {
+    const { railPins: saved } = readJson(KEY, {});
+
+    return Array.isArray(saved) ? saved : railPins();
+}
+
 export function setPrefs(patch) {
     const moved = Object.keys(patch).some((key) => MORPHS.has(key) && patch[key] !== prefs()[key]);
 
@@ -324,7 +375,22 @@ export function setPrefs(patch) {
         return;
     }
 
-    own = { ...own, ...patch };
+    // Only a change of the pins writes them.
+    const { tiling, ...rest } = patch;
+
+    // The choices of tiling as saved now: another tab can have made one since this one started.
+    own = { ...own, tilingBy: readJson(KEY, {}).tilingBy, railPins: latestPins(), ...rest };
+
+    // Tiling is its person's, not the browser's (`tiled`): the `tiling` saved before stays as it was.
+    if (tiling !== undefined) {
+        const { me } = store.state;
+
+        if (me) {
+            own.tilingBy = { ...own.tilingBy, [me.id]: tiling };
+        } else {
+            unnamed = { tiling, of: knownFromPage()?.user.id };
+        }
+    }
 
     // Choosing the theme or the colors makes them this browser's own: the owner's default no longer moves them.
     for (const key of ["look", "theme"]) {
@@ -378,6 +444,18 @@ export function movePin(id, last) {
     store.set({ pinned });
 }
 
+/** Whether the rail stands alone: the person folded the list, or there is no room for it beside the conversation. */
+export const listFolded = () => LIST_OVER.matches || prefs().sidebar === "rail";
+
+/** Show or hide the session list: beside the conversation, or over it where there is no room (the drawer). */
+export function toggleList() {
+    if (WIDE.matches && !LIST_OVER.matches) {
+        setPrefs({ sidebar: prefs().sidebar === "rail" ? "open" : "rail" });
+    } else {
+        store.set({ drawer: !store.state.drawer });
+    }
+}
+
 // ─── Pinned rail shortcuts (this browser) ────────────────────────────────────────
 
 /** Shortcut ids pinned to the rail, in pin order. */
@@ -394,10 +472,10 @@ export function isRailPinned(id) {
 
 /** Pin or unpin shortcut `id` on the rail. */
 export function toggleRailPin(id) {
-    const current = railPins();
-    const next = current.includes(id) ? current.filter((each) => each !== id) : [...current, id];
+    const others = latestPins().filter((each) => each !== id);
 
-    setPrefs({ railPins: next });
+    // What this tab shows decides which of the two the tap meant.
+    setPrefs({ railPins: isRailPinned(id) ? others : [...others, id] });
 }
 
 // ─── Palettes ───────────────────────────────────────────────────────────────────
@@ -893,7 +971,7 @@ export function apply() {
         colors: palette?.id ?? cached.attrs?.colors ?? p.theme,
         tiling: p.tiling ? "on" : "off",
         motion: motionLevel(),
-        rail: p.sidebar === "rail" ? "on" : "off",
+        rail: p.sidebar === "rail" || LIST_OVER.matches ? "on" : "off",
         density: p.density,
         width: WIDTHS[p.width] ? p.width : "comfortable",
     };
@@ -1086,17 +1164,31 @@ export function startTheme() {
     started = true;
     reduceQuery.addEventListener?.("change", apply);
     lightQuery.addEventListener?.("change", apply);
+    LIST_OVER.addEventListener("change", apply);
     onSafeModeEnd(apply);
     // The server's list of theme folders came or changed (a theme's new version, or one that went), or the owner's
-    // default did.
+    // default did; or the server said who this is, and so how their windows start.
     let list = store.state.themeList;
-    let fallback = JSON.stringify(ownerDefault());
+    const defaults = (state) =>
+        JSON.stringify([ownerDefault(state), state.me?.id, state.me?.tilingOff]);
+    let fallback = defaults(store.state);
 
     store.subscribe((state) => {
-        const next = JSON.stringify(ownerDefault(state));
+        if (state.me && unnamed !== undefined) {
+            const { tiling, of } = unnamed;
 
-        if (state.server && localStorage.getItem(DEFAULT_CACHE) !== next) {
-            localStorage.setItem(DEFAULT_CACHE, next);
+            unnamed = undefined;
+
+            if (state.me.id === of) {
+                setPrefs({ tiling });
+            }
+        }
+
+        const owners = JSON.stringify(ownerDefault(state));
+        const next = defaults(state);
+
+        if (state.server && localStorage.getItem(DEFAULT_CACHE) !== owners) {
+            localStorage.setItem(DEFAULT_CACHE, owners);
         }
 
         if (next !== fallback) {

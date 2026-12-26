@@ -48,7 +48,8 @@ import { forModel, issuedModelImage } from "./model-images.ts";
 import { homePath } from "./paths.ts";
 import { isThinkingLevel, THINKING_LEVELS } from "./models.ts";
 import { piGlobalSettings, rememberedLevel } from "./project-model.ts";
-import { expandPromptTemplate, expandSkillCommand } from "./prompts.ts";
+import { folders } from "./folders.ts";
+import { expandPromptTemplate } from "./prompts.ts";
 import { clientKey, ownRequest, requestFor } from "./requests.ts";
 import { afterStops, type CanSteer, type Interrupt, interruptTask, resendTask } from "./resend.ts";
 import { Automations } from "./commands/automations.ts";
@@ -158,6 +159,17 @@ export class Commands {
         return this.#sessions.createSession(user, request, options);
     }
 
+    /** Start a worktree session that the person can cancel (`SessionCommands.createCancellable`). */
+    createCancellable(
+        ...args: Parameters<SessionCommands["createCancellable"]>
+    ): Promise<{ id: ConversationId }> {
+        return this.#sessions.createCancellable(...args);
+    }
+
+    cancelStart(user: User, key: string): boolean {
+        return this.#sessions.cancelStart(user, key);
+    }
+
     /**
      * Run `create` with the folder a new session works in: `cwd` itself, or, when `isolated`, the matching folder in a
      * new git worktree of its own, discarded when `create` fails (`SessionCommands.inPlace`).
@@ -167,7 +179,7 @@ export class Commands {
         isolated: boolean,
         label: string,
         create: (place: Place) => Promise<T>,
-        options?: { isOwner?: boolean },
+        options?: { isOwner?: boolean; signal?: AbortSignal },
     ): Promise<T> {
         return this.#sessions.inPlace(cwd, isolated, label, create, options);
     }
@@ -210,7 +222,7 @@ export class Commands {
         id: ConversationId,
         worktree: Worktree,
         options: Parameters<SessionCommands["releaseCompletedWorktree"]>[2],
-    ): Promise<void> {
+    ): ReturnType<SessionCommands["releaseCompletedWorktree"]> {
         return this.#sessions.releaseCompletedWorktree(id, worktree, options);
     }
 
@@ -234,6 +246,13 @@ export class Commands {
 
     recoverWorktrees(): Promise<void> {
         return this.#sessions.recoverWorktrees();
+    }
+
+    /** Go on with the removal of a released worktree that began (`SessionCommands.continueWorktreeRelease`). */
+    continueWorktreeRelease(
+        ...args: Parameters<SessionCommands["continueWorktreeRelease"]>
+    ): ReturnType<SessionCommands["continueWorktreeRelease"]> {
+        return this.#sessions.continueWorktreeRelease(...args);
     }
 
     /** At start: finish the worktree removals that a stop cut off (`SessionCommands.finishWorktreeRemovals`). */
@@ -300,9 +319,14 @@ export class Commands {
         const typed = request.text.trim();
         // `/skill:name request` sends the skill with the request; `/name arguments`, Pi's prompt template of that name.
         const expanded = typed.startsWith("/skill:")
-            ? (expandSkillCommand(typed, app.skillCommands(id)) ?? typed)
+            ? ((await folders.read(
+                  app.cwdOf(id),
+                  "expandSkill",
+                  typed,
+                  await app.skillCommands(id),
+              )) ?? typed)
             : typed.startsWith("/")
-              ? (expandPromptTemplate(typed, app.promptTemplates(id)) ?? typed)
+              ? (expandPromptTemplate(typed, await app.promptTemplates(id)) ?? typed)
               : typed;
         // A value an extension hides (`host.hide`), pasted into the message, is never stored nor sent to the model.
         const text = app.hidden.replace(expanded, id);

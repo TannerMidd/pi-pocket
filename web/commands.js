@@ -1,5 +1,6 @@
 // Slash commands in the message box ("/compact", "/model sonnet", …). They run here in the app and are never sent to Pi.
 import { browserAvailable, openInBrowser, toggleBrowser } from "./browser.js";
+import { artifactsAvailable, featureOn } from "./features.js";
 import { filesAvailable, toggleFiles } from "./files-panel.js";
 import { branchAvailable } from "./sheets/branch.js";
 import { memoryAvailable, remember } from "./sheets/memory.js";
@@ -244,7 +245,8 @@ function showSession() {
 }
 
 /**
- * `args` in brackets is optional. `available` hides a command where it does not apply. Keep the names the same as
+ * `args` in brackets is optional. `available` hides a command where it does not apply;
+ * `feature` names the extension it needs, and that feature for people. Keep the names the same as
  * `BUILT_IN_COMMANDS` in `src/server/extension-web.ts`, which keeps them from extensions' commands.
  */
 const COMMANDS = [
@@ -298,6 +300,7 @@ const COMMANDS = [
     },
     {
         name: "plan",
+        feature: ["plan", "Plan mode"],
         description: "Plan mode on or off: Pi reads and proposes, and changes nothing",
         available: () => planAvailable() && isSession(),
         run: async () => {
@@ -314,6 +317,7 @@ const COMMANDS = [
     },
     {
         name: "schedule",
+        feature: ["schedules", "Scheduled messages"],
         args: "<when> <message>",
         description:
             "Send Pi a message later or on repeat: in 2h …, tomorrow 9:00 …, every weekday 8:00 …",
@@ -330,6 +334,7 @@ const COMMANDS = [
     },
     {
         name: "remember",
+        feature: ["memory", "Memory"],
         args: "<lesson>",
         description: "Keep a lesson for Pi in every session of this project",
         available: () => memoryAvailable() && store.state.me?.role !== "viewer",
@@ -350,6 +355,7 @@ const COMMANDS = [
     },
     {
         name: "until",
+        feature: ["goals", "Done when"],
         args: "<command>",
         description: "Pi keeps going until a check passes, such as npm test (5 checks at most)",
         available: goalsAvailable,
@@ -364,6 +370,7 @@ const COMMANDS = [
     },
     {
         name: "watch",
+        feature: ["triggers", "Triggers"],
         args: "[PR number or URL]",
         description:
             "Watch this session's pull request: Pi fixes failed checks and answers reviews until it is merged",
@@ -397,6 +404,7 @@ const COMMANDS = [
     },
     {
         name: "browser",
+        feature: ["browser", "Browser"],
         args: "[address]",
         description: "Open the browser Pi uses, or an address in it, such as localhost:5173",
         available: browserAvailable,
@@ -423,6 +431,7 @@ const COMMANDS = [
     },
     {
         name: "pip",
+        feature: ["pip", "PiP"],
         args: "[message]",
         description: "Open PiP, your assistant over every session, or ask it something",
         available: pipAvailable,
@@ -436,7 +445,9 @@ const COMMANDS = [
     },
     {
         name: "artifacts",
+        feature: ["artifacts", "Artifacts"],
         description: "Show artifacts",
+        available: artifactsAvailable,
         run: () => openSheet({ type: "artifacts" }),
     },
     {
@@ -556,6 +567,14 @@ export function parseCommand(text) {
     const command = available().find((each) => each.name === match[1].toLowerCase());
 
     return command ? { command, arg: (match[2] ?? "").trim() } : null;
+}
+
+/** The feature that the command `name` needs, when that feature is off: its name for people. */
+export function offFeature(name) {
+    const [extension, title] =
+        COMMANDS.find((command) => command.name === name.toLowerCase())?.feature ?? [];
+
+    return extension !== undefined && !featureOn(extension) ? title : undefined;
 }
 
 export function templatesKnown() {

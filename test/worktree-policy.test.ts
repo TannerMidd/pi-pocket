@@ -307,7 +307,7 @@ test("non-owner GET/POST /api/fs hides and denies private managed worktree roots
 
     const ownExtRoot = join(workspaceParent, externalWorktreeRootName(app.canonicalDataDir));
 
-    app.managedStorage.ensureExternalWorktreeRoot({
+    await app.managedStorage.ensureExternalWorktreeRoot({
         rootPath: ownExtRoot,
         kind: "project-volume",
         allowCreate: true,

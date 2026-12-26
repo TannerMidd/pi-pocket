@@ -52,7 +52,9 @@ import {
     type BackgroundTask,
 } from "./docs.ts";
 import { HttpError } from "./errors.ts";
+import { folders } from "./folders.ts";
 import { defang, quoted } from "./fence.ts";
+import { agentEnv } from "./agent-env.ts";
 import { BACKGROUND_MARKER, type TaskProcesses, type TaskRef, taskProcesses } from "./processes.ts";
 import { requestFor } from "./requests.ts";
 import { afterStops } from "./resend.ts";
@@ -93,7 +95,8 @@ export type BackgroundJobView = BackgroundJobSummary & { queued?: true };
 /** A part of a task's output, in bytes from its very start. */
 export type ByteRange = { from: number; to: number };
 
-const MAX_COMMAND = 4000;
+/** Kept with each task, and given to its shell in one environment variable, which Windows cuts at 32,767. */
+const MAX_COMMAND = 16_000;
 /** How much a read gives Pi, and how much of the end of the output Pi's message holds. */
 const READ_CHARS = 20_000;
 const JOB_LIMIT = 20;
@@ -140,12 +143,13 @@ const HOLD =
  * without rewriting a file the command still writes to. The command's exit code, and `split`'s, are written once the
  * pipe ends: a log that failed (a full disk) is told, not hidden behind the command's code. A stop
  * signals the whole group, the wrapper too, so a stopped command leaves no exit code. Neither gets fd 9, a heavy
- * task's turn: a daemon the command leaves cannot keep it.
+ * task's turn: a daemon the command leaves cannot keep it. Only the command goes to its folder: the server waits until
+ * the wrapper has started, and a folder that does not answer would hold it.
  */
 const WRAPPER =
-    "cmd=$PI_POCKET_BACKGROUND_COMMAND; out=$PI_POCKET_BACKGROUND_EXIT; log=$PI_POCKET_BACKGROUND_LOG; size=$PI_POCKET_BACKGROUND_SEGMENT; turn=$PI_POCKET_BACKGROUND_TURN; turns=$PI_POCKET_BACKGROUND_TURNS; unset PI_POCKET_BACKGROUND_COMMAND PI_POCKET_BACKGROUND_EXIT PI_POCKET_BACKGROUND_LOG PI_POCKET_BACKGROUND_SEGMENT PI_POCKET_BACKGROUND_TURN PI_POCKET_BACKGROUND_TURNS; " +
+    "cmd=$PI_POCKET_BACKGROUND_COMMAND; cwd=$PI_POCKET_BACKGROUND_CWD; out=$PI_POCKET_BACKGROUND_EXIT; log=$PI_POCKET_BACKGROUND_LOG; size=$PI_POCKET_BACKGROUND_SEGMENT; turn=$PI_POCKET_BACKGROUND_TURN; turns=$PI_POCKET_BACKGROUND_TURNS; unset PI_POCKET_BACKGROUND_COMMAND PI_POCKET_BACKGROUND_CWD PI_POCKET_BACKGROUND_EXIT PI_POCKET_BACKGROUND_LOG PI_POCKET_BACKGROUND_SEGMENT PI_POCKET_BACKGROUND_TURN PI_POCKET_BACKGROUND_TURNS; " +
     TURN +
-    'bash -c "$cmd" 9>&- 2>&1 | split -a 6 -b "$size" - "$log" 9>&-; codes=("${PIPESTATUS[@]}"); printf "%s %s" "${codes[0]}" "${codes[1]}" > "$out"' +
+    '{ cd -- "$cwd" && unset OLDPWD && exec bash -c "$cmd"; } 9>&- 2>&1 | split -a 6 -b "$size" - "$log" 9>&-; codes=("${PIPESTATUS[@]}"); printf "%s %s" "${codes[0]}" "${codes[1]}" > "$out"' +
     HOLD;
 /** How often a watch reads a task's CPU time, at most: a task that used a fifteenth of a core since is at work. */
 const CPU_LOOK_MS = 15_000;
@@ -156,6 +160,8 @@ const SEGMENT_BYTES = 4 * 1024 * 1024;
 const TICK_MS = 250;
 /** The time over which steady output is measured against `sizes.sustained`. */
 const SUSTAINED_MS = 10_000;
+/** How long a forced stop waits for the processes to be gone. */
+const KILL_MS = 3000;
 /** A segment's name after its task's prefix: six letters, `aaaaaa` the first (enough for 300 million segments). */
 const SEGMENT_NAME = /^[a-z]{6}$/;
 
@@ -195,6 +201,8 @@ export type BackgroundStart = {
     notify?: boolean;
     /** It loads the machine (a benchmark, a full test suite): it waits for a turn, `limits.heavy` at once. */
     heavy?: boolean;
+    /** It never ends by itself: it is closed when the linked worker that started it is finished. */
+    server?: boolean;
     /** Whom Pi works for. */
     requestedBy?: string;
     /** The same key starts the same task once: a tool call replayed after a restart finds the one it started. */
@@ -509,7 +517,7 @@ export class BackgroundTasks {
 
                 // A start under way has a process too, maybe: its marker finds it.
                 if (item?.status === "running" || item?.status === "starting") {
-                    await this.#kill(conversationId, item);
+                    await this.#killAll(conversationId, item, context.abortSignal);
                 }
 
                 const observation =
@@ -938,6 +946,7 @@ export class BackgroundTasks {
     #ref(conversationId: ConversationId, item: BackgroundTask): TaskRef {
         // POSIX needs no path. Windows checks its pid files on use, including after asynchronous process scans.
         const files = () => join(this.#dir(conversationId), item.id);
+        const exitedAt = () => this.#exitCodes(conversationId, item.id)?.at;
 
         return {
             pid: item.pid,
@@ -946,6 +955,9 @@ export class BackgroundTasks {
             marker: this.#marker(conversationId, item.id),
             get files() {
                 return files();
+            },
+            get exitedAt() {
+                return exitedAt();
             },
             startedAt: item.startedAt,
         };
@@ -1002,27 +1014,58 @@ export class BackgroundTasks {
         return this.#procs.signal(this.#ref(conversationId, item), name, authorize);
     }
 
-    /** Ask every process of a task to stop, and force what is left after the grace period. */
+    /** Whether every process of a task surely ended, waiting up to `ms` for it. With no pid, no command of it ran. */
+    async #allEnded(
+        conversationId: ConversationId,
+        item: BackgroundTask,
+        ms: number,
+    ): Promise<boolean> {
+        const until = Date.now() + ms;
+
+        const ended = async () => {
+            const alive = await this.#alive(conversationId, item, true);
+
+            return (
+                (alive === false || (alive === undefined && item.pid <= 0)) &&
+                (await this.#left(conversationId, item)).length === 0
+            );
+        };
+
+        while (!(await ended())) {
+            if (Date.now() >= until) {
+                return false;
+            }
+
+            await wait(100);
+        }
+
+        return true;
+    }
+
+    /** Ask every process of a task to stop, and force what is left after the grace period. Gives whether all ended. */
     async #kill(
         conversationId: ConversationId,
         item: BackgroundTask,
         authorize?: () => void,
-    ): Promise<void> {
+    ): Promise<boolean> {
         authorize?.();
         await this.#signal(conversationId, item, "SIGTERM", authorize);
-
-        const until = Date.now() + this.timing.grace;
-
-        while (
-            Date.now() < until &&
-            ((await this.#alive(conversationId, item, true)) ||
-                (await this.#left(conversationId, item)).length > 0)
-        ) {
-            await wait(100);
-        }
-
+        await this.#allEnded(conversationId, item, this.timing.grace);
         authorize?.();
         await this.#signal(conversationId, item, "SIGKILL", authorize);
+
+        return this.#allEnded(conversationId, item, KILL_MS);
+    }
+
+    /** `#kill` until all ended: a task never shows as stopped while a process of it runs. */
+    async #killAll(
+        conversationId: ConversationId,
+        item: BackgroundTask,
+        signal: AbortSignal | undefined,
+    ): Promise<void> {
+        do {
+            signal?.throwIfAborted();
+        } while (!(await this.#kill(conversationId, item, () => signal?.throwIfAborted())));
     }
 
     /** Wait while any process of the task runs, then record how it ended. */
@@ -1065,6 +1108,15 @@ export class BackgroundTasks {
 
         const watched = item;
 
+        const heard = (on: boolean) => {
+            const { pid, startedAt } = watched;
+
+            this.#app.workerPrograms.heard(String(conversationId), pid, on, startedAt);
+        };
+
+        heard(true);
+        aborted?.addEventListener("abort", () => heard(false), { once: true });
+
         // Its log is kept short at each tick, apart from the looks at its processes: a command that writes faster than
         // the log can be kept (more than `runaway` bytes in a tick) is stopped, before it fills the disk.
         const tick = Math.min(TICK_MS, this.timing.look);
@@ -1094,13 +1146,13 @@ export class BackgroundTasks {
             stop();
 
             if (timeoutPending) {
-                await this.#kill(conversationId, watched, stop);
+                await this.#killAll(conversationId, watched, aborted);
                 break;
             }
 
             if (this.#app.steeringUser(conversationId, watched.requestedBy) === undefined) {
                 runaway = "its requester can no longer steer here";
-                await this.#kill(conversationId, watched);
+                await this.#killAll(conversationId, watched, aborted);
                 break;
             }
 
@@ -1135,6 +1187,7 @@ export class BackgroundTasks {
                     await wait(50);
                 }
 
+                await this.#killAll(conversationId, watched, aborted);
                 break;
             }
 
@@ -1242,6 +1295,7 @@ export class BackgroundTasks {
             await wait(tick, aborted);
         }
 
+        heard(false);
         stop();
         this.#trimLog(conversationId, watched.id);
 
@@ -2142,7 +2196,7 @@ export class BackgroundTasks {
             throw new HttpError(501, unsupported);
         }
 
-        if (!existsSync(cwd)) {
+        if (!(await folders.read(cwd, "exists", cwd))) {
             throw new HttpError(400, `The session's folder is not there: ${cwd}`);
         }
 
@@ -2302,6 +2356,7 @@ export class BackgroundTasks {
                     request.quietMinutes === undefined
                         ? this.limits.taskQuietMs
                         : Math.max(0, request.quietMinutes) * 60_000,
+                ...(request.server === true ? { server: true } : {}),
                 ...(request.requestedBy === undefined ? {} : { requestedBy: request.requestedBy }),
                 taskId,
                 ...(request.key === undefined ? {} : { key: request.key }),
@@ -2354,7 +2409,7 @@ export class BackgroundTasks {
             // The adapter can throw after it creates a process but before it returns a PID.
             spawnAttempted = true;
             const { pid: spawned, start } = await this.#procs
-                .spawn(WRAPPER, item.cwd, env, ref, authorize)
+                .spawn(WRAPPER, app.dataDir, env, ref, authorize)
                 .catch((error: Error) => {
                     authorize?.();
 
@@ -2438,10 +2493,11 @@ export class BackgroundTasks {
         this.#dir(conversationId, true);
 
         return {
-            ...process.env,
+            ...agentEnv(),
             ...added,
             [BACKGROUND_MARKER]: this.#marker(conversationId, item.id),
             PI_POCKET_BACKGROUND_COMMAND: item.command,
+            PI_POCKET_BACKGROUND_CWD: item.cwd,
             PI_POCKET_BACKGROUND_EXIT: this.#exitFile(conversationId, item.id),
             PI_POCKET_BACKGROUND_LOG: this.#logPrefix(conversationId, item.id),
             PI_POCKET_BACKGROUND_SEGMENT: String(item.segment ?? SEGMENT_BYTES),
@@ -2487,6 +2543,7 @@ export class BackgroundTasks {
             }
 
             await this.#signal(conversationId, item, "SIGKILL").catch(() => undefined);
+            await this.#allEnded(conversationId, item, KILL_MS).catch(() => undefined);
         }
 
         const observation = neverSpawned
@@ -2521,7 +2578,10 @@ export class BackgroundTasks {
             }
 
             if (stored?.status === "starting") {
-                stored.status = cancelled ? "stopped" : "lost";
+                stored.status =
+                    cancelled && (observation.processAlive ?? item.pid > 0) === false
+                        ? "stopped"
+                        : "lost";
                 stored.endedAt = this.#app.now();
                 stored.notify = false;
 
@@ -2918,7 +2978,7 @@ export class BackgroundTasks {
         await this.#app.harness.abortTask(item.taskId, stopContext).catch(() => undefined);
         authorize?.();
 
-        const until = Date.now() + this.timing.grace + 3000;
+        const until = Date.now() + this.timing.grace + KILL_MS;
         let now = await this.#stored(conversationId, id);
 
         while ((now?.status === "running" || now?.status === "starting") && Date.now() < until) {
@@ -2926,8 +2986,11 @@ export class BackgroundTasks {
             now = await this.#stored(conversationId, id);
         }
 
-        if (now?.status === "running" || now?.status === "starting") {
-            await this.#kill(conversationId, now, authorize);
+        // One that does not end stays a running one, and its watch goes on to stop it.
+        if (
+            (now?.status === "running" || now?.status === "starting") &&
+            (await this.#kill(conversationId, now, authorize))
+        ) {
             const observation = await this.#processEvidence(conversationId, now);
 
             await this.#app.harness.commit(async (tx) => {
@@ -3098,6 +3161,11 @@ export class BackgroundTasks {
     /** From what is known at once: for a count, tests, and checks. */
     alive(conversationId: ConversationId, item: BackgroundTask): boolean {
         return !item.neverSpawned && this.#procs.aliveSync(this.#ref(conversationId, item));
+    }
+
+    /** Every process of this machine. */
+    allProcesses(): ReturnType<TaskProcesses["all"]> {
+        return this.#procs.all();
     }
 
     /** From a fresh look. */

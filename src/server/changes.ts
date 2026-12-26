@@ -493,6 +493,7 @@ export async function repoChangesIn(
     };
 }
 
+/** Which of a repository's changes are Pi's. It follows links, so the server calls it through `folders.ts`. */
 export function attachPiEdits(
     snapshot: RepoChanges | undefined,
     cwd: string,

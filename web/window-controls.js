@@ -53,12 +53,13 @@ function mark(next) {
         if (!next.has(element)) {
             element.removeAttribute("data-under-controls");
             element.style.removeProperty("--controls-room");
+            element.style.removeProperty("--bar-top");
             resizes?.unobserve(element);
         }
     }
 
     // Written only when it changes: the page checks often, and each write would lay it out again.
-    for (const [element, { kind, room }] of next) {
+    for (const [element, { kind, room, top }] of next) {
         const before = marked.get(element);
         const px = Math.max(0, Math.round(room));
 
@@ -72,6 +73,10 @@ function mark(next) {
 
         if (before === undefined || Math.round(before.room) !== px) {
             element.style.setProperty("--controls-room", `${px}px`);
+        }
+
+        if (before?.top !== top) {
+            element.style.setProperty("--bar-top", `${top}px`);
         }
     }
 
@@ -222,6 +227,7 @@ function update() {
             next.set(element, {
                 kind: bar ? "bar" : "push",
                 room: roomOf(element, bar, side, reach, height),
+                top: Math.max(0, Math.round(box.top)),
             });
         }
     }

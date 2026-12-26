@@ -26,11 +26,11 @@ test("the same protected-name classification applies to previews and reads", asy
         }
 
         for (const file of spelled) {
-            assert.throws(() => app.workspace.readableFile(guest, id, file), { status: 404 });
-            assert.throws(() => app.workspace.conversationFile(guest, id, file), { status: 404 });
+            await assert.rejects(app.workspace.readableFile(guest, id, file), { status: 404 });
+            await assert.rejects(app.workspace.conversationFile(guest, id, file), { status: 404 });
         }
 
-        assert.equal(app.workspace.readableFile(guest, id, note), note);
+        assert.equal(await app.workspace.readableFile(guest, id, note), note);
     } finally {
         await app.close();
     }
@@ -42,7 +42,7 @@ test("an unexpected data directory grants neither upload paths nor transferable 
 
     mkdirSync(dirname(sample), { recursive: true });
     writeFileSync(sample, "sample");
-    const policy = filePolicy({
+    const policy = await filePolicy({
         dataDir,
         canonicalDataDir: join(root, "original-data"),
         managedStorage: {
@@ -57,9 +57,9 @@ test("an unexpected data directory grants neither upload paths nor transferable 
         unrestrictedWorkspace: true,
     });
 
-    assert.equal(policy.file(sample), undefined);
+    assert.equal(await policy.file(sample), undefined);
     assert.equal(await policy.grant("17/sample.txt"), undefined);
-    assert.deepEqual(policy.children(dataDir), []);
+    assert.deepEqual(await policy.children(dataDir), []);
 });
 
 test("a file policy checks current folder identity on each use", async () => {
@@ -71,7 +71,7 @@ test("a file policy checks current folder identity on each use", async () => {
 
     mkdirSync(folder, { recursive: true });
     writeFileSync(sample, "example");
-    const policy = filePolicy({
+    const policy = await filePolicy({
         dataDir,
         canonicalDataDir: dataDir,
         managedStorage: { root: () => uploads, uploadFolder: () => (present ? folder : undefined) },
@@ -83,10 +83,10 @@ test("a file policy checks current folder identity on each use", async () => {
         unrestrictedWorkspace: true,
     });
 
-    assert.equal(policy.file(sample), sample);
-    assert.deepEqual(policy.children(uploads), ["17"]);
+    assert.equal(await policy.file(sample), sample);
+    assert.deepEqual(await policy.children(uploads), ["17"]);
     present = false;
-    assert.equal(policy.file(sample), undefined);
-    assert.deepEqual(policy.children(uploads), []);
+    assert.equal(await policy.file(sample), undefined);
+    assert.deepEqual(await policy.children(uploads), []);
     assert.equal(await policy.allow(sample), false);
 });

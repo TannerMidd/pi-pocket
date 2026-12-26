@@ -2,7 +2,29 @@
 
 Pi Pocket ships a stable release every Friday. Between two Fridays, the next release comes out as betas that people can choose to run.
 
-**Latest patch: [0.36.12](https://github.com/TannerMidd/pi-pocket/releases/tag/v0.36.12).** Ask Pi to save a plan, even with **Strict delegation** on. Open **Plan · v1** by the message box to copy it or request changes. In Plan mode, approve the revision you reviewed. Saving a draft does not change files or approve work ([#644](https://github.com/TannerMidd/pi-pocket/pull/644)).
+**Latest release: [0.37.0](https://github.com/TannerMidd/pi-pocket/releases/tag/v0.37.0) · Workspaces, widgets, and your Claude plan.** Give one or more folders a name and group your sessions by it, in **Appearance → Group sessions by → Workspace**. Ask Pi for a small tool: it stays open when you change sessions, and **Tools → Widgets** has it again later ([guide](widgets.md), [#649](https://github.com/TannerMidd/pi-pocket/pull/649)). Pi can work with the Claude models of your Claude plan, through the Claude Code that you installed: run `claude auth login` on the computer that runs Pi Pocket, then open **Providers** ([features](features.md)).
+
+> [!WARNING]
+> **0.37.0 deletes the worktree folders** of linked workers that their lead accepted or archived, after 2 hours, with ignored files, uncommitted `.env` files, and the worker's scratch folder. **Clones and other repositories in those folders go too, also with work that is on no remote.** Conversations stay, and other uncommitted work of the worktree is saved on the worker's branch first. That branch is deleted only when its last commit is on a local branch of yours and nothing was saved on it. Workers that were finished before the update keep their folders until you tap **OK** in the bar at the top. If you ran a 0.37.0 beta, the old workers that it took over keep the time that it gave them, with no question. To keep all folders, turn off **Clean up finished workers' worktrees** in **Menu → App settings → Worktrees**.
+
+- **Touch screens.** Tablets and unfolded phones have a slim bar at the left with your places and widgets, and the session list is beside the chat.
+- **Linked workers.** A worker counts as finished only when none of its background jobs and subagents still run, and Pi Pocket then closes what it left running. Each one has a scratch folder for its temporary files.
+- **Fewer freezes.** Commands and file work of each agent run in a process of their own. A project folder that does not answer holds up only its own sessions. If Pi Pocket freezes for a minute, it starts again by itself.
+- **First start.** A new install starts with stock Pi, and a walkthrough turns features on ([#656](https://github.com/TannerMidd/pi-pocket/pull/656)).
+- **Smaller things.** A path in a message opens the file it means. Session rows take one line, and the top bar keeps less used buttons in the menu.
+
+With Lancet Guard off, commands that a lead sends to a linked session run without an approval card ([#657](https://github.com/TannerMidd/pi-pocket/pull/657)). Tool search is off unless you chose a setting. An update in the app does not replace Node.js: the new [Windows](windows.md#updates) or [macOS](macos.md#updates) installer does.
+
+Known issues:
+
+- On a Mac, some system programs that detach themselves go on after you stop the background job that started them.
+- Use of your Claude plan counts at API prices for the spend limits.
+- The layout for tablets and unfolded phones was not tried on a real foldable phone.
+- A server that a worker started, but did not name as a server, keeps the worker "still running" until someone stops it.
+- An extension that never ends can still freeze the app. After 3 restarts in an hour, you must restart it yourself.
+- When the disk is full, a file that a shell command writes, or one with a hard link, can still be cut off.
+
+**[0.36.12](https://github.com/TannerMidd/pi-pocket/releases/tag/v0.36.12).** Ask Pi to save a plan, even with **Strict delegation** on. Open **Plan · v1** by the message box to copy it or request changes. In Plan mode, approve the revision you reviewed. Saving a draft does not change files or approve work ([#644](https://github.com/TannerMidd/pi-pocket/pull/644)).
 
 The web app uses smaller corners across panels, menus and buttons. You can undo an extension setting reset before saving ([#645](https://github.com/TannerMidd/pi-pocket/pull/645)). The website and docs now link to [Pi Pocket Desktop](desktop-app.md) ([#643](https://github.com/TannerMidd/pi-pocket/pull/643)).
 

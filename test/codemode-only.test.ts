@@ -63,6 +63,7 @@ const mode = (value: string) => app.setExtensionSettings(owner(app), "codemode",
 before(async () => {
     mkdirSync(join(root, "data", "extensions"), { recursive: true });
     app = await openApp(model);
+    await app.setExtensionEnabled(owner(app), "tool-search.ts", true);
     // A drop-in that the owner turns on later, too long for the budget: it must follow the mode too.
     writeFileSync(
         join(root, "data", "extensions", "late.ts"),

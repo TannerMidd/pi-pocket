@@ -25,7 +25,7 @@ import {
 } from "./render.ts";
 import { designSystemTool } from "./system.ts";
 import type { CheckFinding, CheckReport, DesignSystem } from "./system-types.ts";
-import { loadDesignSystem } from "./tokens.ts";
+import { folders } from "../folders.ts";
 import { literal, record } from "../tool-schema.ts";
 
 export { designGuide } from "./guide.ts";
@@ -35,7 +35,7 @@ const preset = StringEnum(["mobile", "tablet", "desktop"] as const);
 const formatSchema = StringEnum(["png", "pdf", "pptx", "html"] as const);
 
 interface DesignToolDeps {
-    loadSystem?: (cwd: string) => DesignSystem | undefined;
+    loadSystem?: (cwd: string) => DesignSystem | undefined | Promise<DesignSystem | undefined>;
 }
 
 const tweakSchema = record(union([str({ maxLength: 200 }), num(), bool()]), {
@@ -168,7 +168,7 @@ function renderNotes(
 const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`;
 
 export function designTools(host: PocketHost, deps: DesignToolDeps = {}): ToolRegistration[] {
-    const loadSystem = deps.loadSystem ?? loadDesignSystem;
+    const loadSystem = deps.loadSystem ?? ((cwd) => folders.read(cwd, "designSystem", cwd));
     const preview = Object.assign(
         defineTool({
             name: "design_preview",
@@ -248,7 +248,7 @@ export function designTools(host: PocketHost, deps: DesignToolDeps = {}): ToolRe
                     const folder = localFolder(cwd);
 
                     try {
-                        system = folder === undefined ? undefined : loadSystem(folder);
+                        system = folder === undefined ? undefined : await loadSystem(folder);
                     } catch (error) {
                         notes.push(
                             `The design system could not be read: ${error instanceof Error ? error.message : String(error)}`,
@@ -445,7 +445,7 @@ export function designTools(host: PocketHost, deps: DesignToolDeps = {}): ToolRe
                     path: args.path,
                     tweaks: tweakValues(args.tweaks),
                     slide: args.slide,
-                    ...exportMode(loadSystem, cwd, args.mode),
+                    ...(await exportMode(loadSystem, cwd, args.mode)),
                     signal: context.abortSignal,
                 },
                 host,
@@ -472,11 +472,11 @@ export function designTools(host: PocketHost, deps: DesignToolDeps = {}): ToolRe
     return [preview, exportTool, designSystemTool()];
 }
 
-function exportMode(
-    loadSystem: (cwd: string) => DesignSystem | undefined,
+async function exportMode(
+    loadSystem: NonNullable<DesignToolDeps["loadSystem"]>,
     cwd: string,
     mode: unknown,
-): { colorScheme?: "light" | "dark"; theme?: string } {
+): Promise<{ colorScheme?: "light" | "dark"; theme?: string }> {
     if (mode === undefined || mode === null) {
         return {};
     }
@@ -485,7 +485,7 @@ function exportMode(
         throw new Error("The mode is the name of a mode of the design system.");
     }
 
-    const system = loadSystem(cwd);
+    const system = await loadSystem(cwd);
 
     if (system === undefined) {
         throw new Error("A mode needs a design system: this project has none.");
@@ -516,7 +516,7 @@ function slideOf(value: unknown): number | "all" | undefined {
  * path. It answers `{ path, name, size }`; the browser downloads the file through the core file route.
  */
 export function designRoutes(web: ExtensionWeb, host: PocketHost, deps: DesignToolDeps = {}): void {
-    const loadSystem = deps.loadSystem ?? loadDesignSystem;
+    const loadSystem = deps.loadSystem ?? ((cwd) => folders.read(cwd, "designSystem", cwd));
 
     web.conversationRoute(
         "POST",
@@ -571,7 +571,7 @@ export function designRoutes(web: ExtensionWeb, host: PocketHost, deps: DesignTo
                         viewport,
                         tweaks,
                         slide,
-                        ...exportMode(loadSystem, cwd, body.mode),
+                        ...(await exportMode(loadSystem, cwd, body.mode)),
                         signal: request.signal,
                     },
                     host,

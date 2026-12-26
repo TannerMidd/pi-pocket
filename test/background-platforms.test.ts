@@ -30,7 +30,14 @@ import type { ConversationId } from "@earendil-works/pi-durable";
 import { context } from "./helpers.ts";
 import { type BackgroundTask, wait } from "../src/server/background.ts";
 import { BackgroundDoc } from "../src/server/docs.ts";
-import { taskProcesses, type TaskRef, WindowsProcesses } from "../src/server/processes.ts";
+import {
+    DarwinTable,
+    PosixProcesses,
+    run,
+    taskProcesses,
+    type TaskRef,
+    WindowsProcesses,
+} from "../src/server/processes.ts";
 
 const model = scriptedModel(() => fauxAssistantMessage([fauxText("noted")]));
 const dataDir = join(root, "platforms");
@@ -327,6 +334,29 @@ test("Windows recovery does not identify a process by its PID file and a timesta
     assert.equal(await processes.members(task, true), undefined);
 });
 
+test("after a ps that timed out, the next start looks again and works", async () => {
+    let calls = 0;
+    let slow = true;
+    const processes = new PosixProcesses(
+        new DarwinTable(async () => {
+            calls++;
+
+            return slow
+                ? run(process.execPath, ["-e", "setInterval(() => {}, 1000)"], 50)
+                : "    1     1 Ss   Thu Nov 20 20:01:02 2026\n";
+        }),
+    );
+
+    assert.match((await processes.unsupported())!, /with ps: .+ timed out$/);
+    assert.match((await processes.unsupported())!, /timed out$/, "still slow: refused again");
+    assert.equal(calls, 2, "one try for each start");
+    slow = false;
+    assert.equal(await processes.unsupported(), undefined);
+    assert.equal(calls, 3);
+    assert.equal(await processes.unsupported(), undefined);
+    assert.equal(calls, 3, "a table that was read needs no new look");
+});
+
 // The Darwin Nix builder can deny /bin/ps. Outside that builder, a broken ps must fail the tests.
 const psDenied =
     process.platform === "darwin" &&
@@ -385,6 +415,65 @@ processTest("a stop ends the task and a child it started, also one its shell lef
     await until(() => !running(waits) && !running(left), "both children to be ended", 15_000);
     assert.equal(await app.background.aliveNow(id, item), false);
 });
+
+test(
+    "a job that shows as stopped has ended bash, sleep, and tail too, and nothing else",
+    { skip: process.platform === "win32" || (psDenied && "the Nix sandbox denies /bin/ps") },
+    async (t) => {
+        // macOS shows no environment of these, so no marker tells whose they are.
+        const other = spawn("sleep", ["600"], { detached: true, stdio: "ignore" });
+
+        decoys.push(other);
+
+        // `set -m` gives a program a group of its own.
+        const started =
+            "sleep 600 & echo $! > pids; tail -f /dev/null & echo $! >> pids; bash -c 'trap \"\" TERM; sleep 600; sleep 600' & echo $! >> pids; set -m; sleep 600 & echo $! >> pids; echo done >> pids";
+
+        for (const end of ["wait", "exit 0"]) {
+            const id = await newSession(app);
+            const item = await app.background.start(id, {
+                requestedBy: owner(app).id,
+                command: `${started}; ${end}`,
+                notify: false,
+            });
+            const file = join(item.cwd, "pids");
+
+            await until(
+                () => existsSync(file) && readFileSync(file, "utf8").includes("done"),
+                "the programs to start",
+                30_000,
+            );
+            await wait(1500);
+            assert.equal((await one(id)).status, "running", end);
+
+            const pids = readFileSync(file, "utf8").split("\n").slice(0, 4).map(Number);
+
+            assert.ok(pids.every(running), end);
+
+            if (end === "wait") {
+                // One that no signal ends: the job goes on to show as running, until it did end.
+                const kill = process.kill.bind(process);
+                const deaf = t.mock.method(process, "kill", (pid: number, signal?: number) =>
+                    signal === 0 ? kill(pid, 0) : true,
+                );
+
+                assert.equal((await app.background.stop(id, item.id))?.status, "running");
+                deaf.mock.restore();
+                await until(
+                    async () => (await one(id)).status === "stopped",
+                    "the stop to go on",
+                    15_000,
+                );
+                assert.deepEqual(pids.filter(running), []);
+            }
+
+            assert.equal((await app.background.stop(id, item.id))?.status, "stopped");
+            assert.deepEqual(pids.filter(running), [], end);
+            assert.ok(running(other.pid!), "a program of nobody's job runs on");
+            rmSync(file);
+        }
+    },
+);
 
 processTest("a task whose shell exits runs while its child runs", async () => {
     const id = await newSession(app);

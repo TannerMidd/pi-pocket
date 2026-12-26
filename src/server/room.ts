@@ -68,6 +68,8 @@ import {
     projectLimit,
     projectLive,
     projectStats,
+    sharedEntry,
+    sharedLive,
     turnStart,
 } from "./projection.ts";
 import { describeRepeat } from "./when.ts";
@@ -107,6 +109,8 @@ const PEEK_MS = 1000;
 const PEEK_ENTRIES = PEEK_LINES * 3;
 /** How often an open view looks at its folder's branch, for one switched outside the app while the session is quiet. */
 const HEAD_MS = 3000;
+/** How long a view that opens waits for its folder's branch. */
+const HEAD_WAIT_MS = 300;
 /** How much of a waiting call's command and reason a tile gets: the tile allows only short commands anyway. */
 const PEEK_SUBJECT = 500;
 const PEEK_REASON = 300;
@@ -382,8 +386,6 @@ export class Room {
     #timer: NodeJS.Timeout | undefined;
     #closeTimer: NodeJS.Timeout | undefined;
     #headTimer: NodeJS.Timeout | undefined;
-    /** The branch this view last read, as JSON. */
-    #head = "";
     readonly #projected = new Map<number, ClientEntry | null>();
     /** The live run as tabs get it, projected once for each state of it, not once for each tab. */
     #live: { from: LiveState | undefined; limit: string; projected: ClientLive } | undefined;
@@ -518,14 +520,12 @@ export class Room {
 
         // Every update reads the branch; this catches a switch made in a terminal while nothing else changes. Started
         // last, so a room that failed to open leaves no timer behind.
-        this.#readHead();
-        this.#headTimer = setInterval(() => {
-            const before = this.#head;
-
-            if (JSON.stringify(this.#readHead()) !== before) {
-                this.schedule();
-            }
-        }, HEAD_MS);
+        // A folder that answers slowly does not hold the view: its branch comes with a later update.
+        await Promise.race([
+            this.#app.workspace.refreshHead(this.#app.cwdOf(this.id)),
+            new Promise((resolve) => setTimeout(resolve, HEAD_WAIT_MS).unref()),
+        ]);
+        this.#headTimer = setInterval(() => void this.#readHead(), HEAD_MS);
         this.#headTimer.unref();
     }
 
@@ -616,13 +616,18 @@ export class Room {
         this.schedule();
     }
 
-    /** What the folder has checked out now, null outside a repository; kept as the branch this view last read. */
+    /** What the folder has checked out, null outside a repository, as last read; reads it again for the next update. */
     #readHead(): Head | null {
-        const head = this.#app.workspace.head(this.id) ?? null;
+        const { workspace } = this.#app;
 
-        this.#head = JSON.stringify(head);
+        // The folder is read in the background: a change shows with the update after.
+        void workspace.refreshHead(this.#app.cwdOf(this.id)).then((changed) => {
+            if (changed && this.#view !== undefined) {
+                this.schedule();
+            }
+        });
 
-        return head;
+        return workspace.head(this.id) ?? null;
     }
 
     get value(): ActiveView | undefined {
@@ -814,7 +819,9 @@ export class Room {
                 partial = true;
             }
 
-            entries.push(lighter ?? entry);
+            entries.push(
+                client.user.role === "owner" ? (lighter ?? entry) : sharedEntry(lighter ?? entry),
+            );
         });
 
         // That update goes at once, after the rest of what a tab gets as it opens the session (`PocketApp.attach`).
@@ -872,7 +879,9 @@ export class Room {
             })),
             artifactsEnded: this.artifactsEnded,
             subagents: Object.entries(this.subagents).map(([name, record]) => {
-                const ask = this.#app.approvals.forConversation(record.conversationId)[0];
+                const ask = this.#app.approvals
+                    .forConversation(record.conversationId)
+                    .find((review) => !review.ownerOnly || client.user.role === "owner");
 
                 return {
                     ...subagentView(
@@ -904,7 +913,14 @@ export class Room {
             reactions: this.reactions,
             pins: this.pins,
             turns: this.turns,
-            decisions: this.decisions,
+            decisions:
+                client.user.role === "owner"
+                    ? this.decisions
+                    : Object.fromEntries(
+                          Object.entries(this.decisions).filter(
+                              ([, decision]) => !decision.ownerOnly,
+                          ),
+                      ),
             plan: this.#planRev ? { ...this.plan, draft: { rev: this.#planRev } } : this.plan,
             schedules: Object.values(this.schedules)
                 .sort((a, b) => a.next - b.next)
@@ -954,10 +970,11 @@ export class Room {
                 ...(item.by === undefined ? {} : { by: item.by }),
                 text: cutQueued(queuedText(item.content)),
             })),
-            // The branch is read from the repository each time, so one Pi or a person switched to shows on the next update.
+            // The branch is read again with each update, so one Pi or a person switched to shows soon.
             branch: this.#readHead(),
             workspaceUnavailable:
                 this.#app.workspaceUnavailable(agentState.cwd ?? this.#app.cwdOf(this.id)) ?? null,
+            folderWait: this.#app.folderWaits.of(this.id) ?? null,
             goal:
                 this.goal === undefined
                     ? null
@@ -1033,7 +1050,9 @@ export class Room {
             stats: projectStats(view.docs["pi.usage"] as UsageState | undefined, view.entries),
             clients: [...new Set([...this.clients].map((each) => each.id))].length,
             viewers: [...new Set([...this.clients].map((each) => each.user.name))],
-            approvals: this.#app.approvals.forConversation(this.id),
+            approvals: this.#app.approvals
+                .forConversation(this.id)
+                .filter((review) => !review.ownerOnly || client.user.role === "owner"),
             ...fields,
         });
     }
@@ -1212,7 +1231,8 @@ export class Room {
      * update; older code, the whole message each time.
      */
     #liveFor(client: Client, state: LiveState | undefined): ClientLiveUpdate {
-        const live = this.#projectLive(state);
+        const original = this.#projectLive(state);
+        const live = client.user.role === "owner" ? original : sharedLive(original);
         const generation = live.generation;
         const sent = client.liveBlocks;
 
@@ -1312,16 +1332,24 @@ export class Room {
 
         this.#peekTimer = setTimeout(() => {
             this.#peekTimer = undefined;
-            const summary = this.peek();
-
-            if (summary === undefined) {
-                return;
-            }
-
-            const json = JSON.stringify(summary);
+            const summaries = new Map<boolean, { summary: PeekSummary; json: string }>();
 
             for (const client of this.peekers) {
-                this.#sendPeek(client, summary, json);
+                const owner = client.user.role === "owner";
+                let tile = summaries.get(owner);
+
+                if (!tile) {
+                    const summary = this.peek(owner);
+
+                    if (!summary) {
+                        return;
+                    }
+
+                    tile = { summary, json: JSON.stringify(summary) };
+                    summaries.set(owner, tile);
+                }
+
+                this.#sendPeek(client, tile.summary, tile.json);
             }
         }, PEEK_MS);
         this.#peekTimer.unref();
@@ -1329,7 +1357,7 @@ export class Room {
 
     /** Send one peeker the tile now, as it starts showing it. */
     pushPeek(client: Client): void {
-        const summary = this.peek();
+        const summary = this.peek(client.user.role === "owner");
 
         if (summary !== undefined) {
             this.#peekSent.delete(client);
@@ -1347,7 +1375,7 @@ export class Room {
     }
 
     /** This session as a peek tile shows it, from the newest few entries: cheap however long the session is. */
-    peek(): PeekSummary | undefined {
+    peek(owner = false): PeekSummary | undefined {
         const view = this.#view;
 
         if (view === undefined) {
@@ -1360,7 +1388,7 @@ export class Room {
             const projected = this.#entry(view.entries[index]!);
 
             if (projected !== null) {
-                recent.push(projected);
+                recent.push(owner ? projected : sharedEntry(projected));
 
                 if (recent.length === PEEK_ENTRIES) {
                     break;
@@ -1368,7 +1396,8 @@ export class Room {
             }
         }
 
-        const approvals = this.#app.approvals.all();
+        const live = this.#projectLive(view.docs["pi.live"] as LiveState | undefined);
+        const approvals = this.#app.approvals.all().filter((review) => !review.ownerOnly || owner);
         const waiting = new Set(
             approvals
                 .filter((request) => request.conversationId !== this.id)
@@ -1377,10 +1406,7 @@ export class Room {
 
         return {
             conversationId: this.id,
-            lines: peekLines(
-                recent.reverse(),
-                this.#projectLive(view.docs["pi.live"] as LiveState | undefined),
-            ),
+            lines: peekLines(recent.reverse(), owner ? live : sharedLive(live)),
             // The subagents at work here, as the subagents bar lists them: the tile rows get what each does from
             // their own peeks, which the tab asks for while the rows are on its screen.
             agents: Object.entries(this.subagents)

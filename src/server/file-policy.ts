@@ -1,6 +1,11 @@
-/** One non-owner file request. Resolve protected roots and the fork's grants once, before looking at candidates. */
+/**
+ * One non-owner file request. Resolve protected roots and the fork's grants once, before looking at candidates. The
+ * decisions read the project's folder, so they run through `folders.ts`: `decideFiles` and `privateWorktreePaths` are
+ * the reads. A folder that does not answer allows nothing.
+ */
 import { lstatSync, realpathSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
+import { folders } from "./folders.ts";
 import {
     matchesUpload,
     uploadContent,
@@ -109,22 +114,10 @@ function hasPrivateWorktreeRootSegment(path: string, ownRootName: string): boole
     }
 }
 
-/**
- * Whether `candidate` names or resolves inside a private Pocket-managed worktree root
- * (built-in, registered external, configured override root, or another marked `.pi-pocket-worktrees-*` root).
- * Used to keep non-owner folder listings and picker requests from discovering or traversing private roots
- * without hiding unrelated project folders.
- */
-export function isPrivateManagedWorktreePath(
-    candidate: string,
-    options: {
-        canonicalDataDir: string;
-        managedStorage: { worktreeRootPaths?(): string[] };
-        worktreesDir?: string;
-    },
-): boolean {
-    const named = resolve(candidate);
-    const resolved = realOrAncestor(named);
+type PrivateRoots = { canonicalDataDir: string; roots: string[]; worktreesDir?: string };
+
+/** Which of these paths are in a private worktree root (`isPrivateManagedWorktreePath`). A read of `folders.ts`. */
+export function privateWorktreePaths(candidates: string[], options: PrivateRoots): boolean[] {
     const ownRootName = protectedName(externalWorktreeRootName(options.canonicalDataDir));
     const configuredRoot =
         options.worktreesDir === undefined
@@ -134,7 +127,7 @@ export function isPrivateManagedWorktreePath(
                   externalWorktreeRootName(options.canonicalDataDir),
               );
     const managedRoots = [
-        ...(options.managedStorage.worktreeRootPaths?.() ?? []),
+        ...options.roots,
         ...(configuredRoot === undefined ? [] : [configuredRoot]),
     ];
     const protectedRoots = rootNames(
@@ -144,22 +137,52 @@ export function isPrivateManagedWorktreePath(
             return [abs, real(abs)];
         }),
     );
-    const pNamed = protectedName(named);
-    const pResolved = resolved === undefined ? undefined : protectedName(resolved);
 
-    if (
-        protectedRoots.some(
-            (root) => inside(root, pNamed) || (pResolved !== undefined && inside(root, pResolved)),
-        )
-    ) {
-        return true;
-    }
+    return candidates.map((candidate) => {
+        const named = resolve(candidate);
+        const resolved = realOrAncestor(named);
+        const pNamed = protectedName(named);
+        const pResolved = resolved === undefined ? undefined : protectedName(resolved);
 
-    if (hasPrivateWorktreeRootSegment(named, ownRootName)) {
-        return true;
-    }
+        return (
+            protectedRoots.some(
+                (root) =>
+                    inside(root, pNamed) || (pResolved !== undefined && inside(root, pResolved)),
+            ) ||
+            hasPrivateWorktreeRootSegment(named, ownRootName) ||
+            (resolved !== undefined && hasPrivateWorktreeRootSegment(resolved, ownRootName))
+        );
+    });
+}
 
-    return resolved !== undefined && hasPrivateWorktreeRootSegment(resolved, ownRootName);
+/**
+ * Whether each candidate names or resolves inside a private Pocket-managed worktree root
+ * (built-in, registered external, configured override root, or another marked `.pi-pocket-worktrees-*` root).
+ * Used to keep non-owner folder listings and picker requests from discovering or traversing private roots
+ * without hiding unrelated project folders.
+ */
+export function arePrivateManagedWorktreePaths(
+    folder: string,
+    candidates: string[],
+    options: {
+        canonicalDataDir: string;
+        managedStorage: { worktreeRootPaths?(): string[] };
+        worktreesDir?: string;
+    },
+): Promise<boolean[]> {
+    return folders.read(folder, "privateWorktreePaths", candidates, {
+        canonicalDataDir: options.canonicalDataDir,
+        roots: options.managedStorage.worktreeRootPaths?.() ?? [],
+        ...(options.worktreesDir === undefined ? {} : { worktreesDir: options.worktreesDir }),
+    });
+}
+
+/** `arePrivateManagedWorktreePaths` for one path. */
+export async function isPrivateManagedWorktreePath(
+    candidate: string,
+    options: Parameters<typeof arePrivateManagedWorktreePaths>[2],
+): Promise<boolean> {
+    return (await arePrivateManagedWorktreePaths(candidate, [candidate], options))[0]!;
 }
 
 const reference = /^([1-9]\d*)\/([^/\\\x00-\x1f]+)$/u;
@@ -167,22 +190,25 @@ const reference = /^([1-9]\d*)\/([^/\\\x00-\x1f]+)$/u;
 type Decision = { file?: ReadableFile; children?: readonly string[] };
 const denied: Decision = { children: [] };
 
-export function filePolicy(options: {
+type PolicyFacts = {
     dataDir: string;
     canonicalDataDir: string;
-    managedStorage: {
-        root(store: "uploads"): string;
-        uploadFolder(id: number): string | undefined;
-        worktreeRootPaths?(): string[];
-    };
+    /** What the managed storage says now of its uploads and worktree roots. */
+    uploadsRoot: string | undefined;
+    uploadFolders: Record<string, string | undefined>;
+    worktreeRoots: string[];
     agentDir: string;
     cwd: string;
     unrestrictedWorkspace: boolean;
     session: string;
-    ancestors: ReadonlySet<string>;
-    inherited: unknown;
-    content?: Record<string, UploadContent>;
-}) {
+    inherited: [source: string, names: [name: string, content: UploadContent][]][];
+};
+
+/** What each path is to this person, and what the policy knows of its folders. A read of `folders.ts`. */
+export function decideFiles(
+    options: PolicyFacts,
+    paths: string[],
+): { decisions: Decision[]; ordinaryTree: boolean; storeIntact: boolean } {
     const namedData = resolve(options.dataDir);
     const data = real(namedData);
     const uploads = data === undefined ? undefined : join(data, "uploads");
@@ -194,7 +220,7 @@ export function filePolicy(options: {
     const namedUploads = join(namedData, "uploads");
     const uploadNames = rootNames(namedUploads, uploads, actualUploads);
     const project = real(options.cwd);
-    const externalWorktreeRoots = (options.managedStorage.worktreeRootPaths?.() ?? [])
+    const externalWorktreeRoots = options.worktreeRoots
         .map((root) => ({ named: resolve(root), resolved: real(root) }))
         .filter(({ named, resolved }) => {
             const pNamed = protectedName(named);
@@ -214,43 +240,15 @@ export function filePolicy(options: {
             resolved === undefined ? undefined : join(resolved, WORKTREE_ROOT_MARKER),
         ]),
     );
-    const inherited = new Map<string, Map<string, UploadContent>>();
-
-    for (const ref of Array.isArray(options.inherited) ? options.inherited : []) {
-        const match = typeof ref === "string" && reference.exec(ref);
-
-        if (!match || !options.ancestors.has(match[1]!) || [".", ".."].includes(match[2]!)) {
-            continue;
-        }
-
-        const content = uploadContent(options.content?.[ref]);
-
-        if (!content) {
-            continue;
-        }
-
-        const names = inherited.get(match[1]!) ?? new Map<string, UploadContent>();
-
-        names.set(match[2]!, content);
-        inherited.set(match[1]!, names);
-    }
-
+    const inherited = new Map(
+        options.inherited.map(([source, names]) => [source, new Map(names)] as const),
+    );
     const uploadFolders = [options.session, ...inherited.keys()];
 
-    function verifiedFolder(source?: string): boolean {
-        try {
-            if (uploads === undefined || options.managedStorage.root("uploads") !== uploads) {
-                return false;
-            }
-
-            return (
-                source === undefined ||
-                options.managedStorage.uploadFolder(Number(source)) === join(uploads, source)
-            );
-        } catch {
-            return false;
-        }
-    }
+    const verifiedFolder = (source?: string): boolean =>
+        uploads !== undefined &&
+        options.uploadsRoot === uploads &&
+        (source === undefined || options.uploadFolders[source] === join(uploads, source));
 
     const reachable = (path: string) =>
         options.unrestrictedWorkspace || (project !== undefined && inside(project, path));
@@ -360,6 +358,81 @@ export function filePolicy(options: {
             (root) => inside(root, folder) || inside(folder, root),
         );
 
+    return { decisions: paths.map(decide), ordinaryTree, storeIntact };
+}
+
+export type FilePolicy = Awaited<ReturnType<typeof filePolicy>>;
+
+export async function filePolicy(options: {
+    dataDir: string;
+    canonicalDataDir: string;
+    managedStorage: {
+        root(store: "uploads"): string;
+        uploadFolder(id: number): string | undefined;
+        worktreeRootPaths?(): string[];
+    };
+    agentDir: string;
+    cwd: string;
+    unrestrictedWorkspace: boolean;
+    session: string;
+    ancestors: ReadonlySet<string>;
+    inherited: unknown;
+    content?: Record<string, UploadContent>;
+}) {
+    const inherited = new Map<string, Map<string, UploadContent>>();
+
+    for (const ref of Array.isArray(options.inherited) ? options.inherited : []) {
+        const match = typeof ref === "string" && reference.exec(ref);
+
+        if (!match || !options.ancestors.has(match[1]!) || [".", ".."].includes(match[2]!)) {
+            continue;
+        }
+
+        const content = uploadContent(options.content?.[ref]);
+
+        if (!content) {
+            continue;
+        }
+
+        const names = inherited.get(match[1]!) ?? new Map<string, UploadContent>();
+
+        names.set(match[2]!, content);
+        inherited.set(match[1]!, names);
+    }
+
+    const orNone = (look: () => string | undefined) => {
+        try {
+            return look();
+        } catch {
+            return undefined;
+        }
+    };
+
+    // The managed storage is asked again for each decision, as it checks its folders then.
+    const facts = (): PolicyFacts => ({
+        dataDir: options.dataDir,
+        canonicalDataDir: options.canonicalDataDir,
+        uploadsRoot: orNone(() => options.managedStorage.root("uploads")),
+        uploadFolders: Object.fromEntries(
+            [options.session, ...inherited.keys()].map((source) => [
+                source,
+                orNone(() => options.managedStorage.uploadFolder(Number(source))),
+            ]),
+        ),
+        worktreeRoots: options.managedStorage.worktreeRootPaths?.() ?? [],
+        agentDir: options.agentDir,
+        cwd: options.cwd,
+        unrestrictedWorkspace: options.unrestrictedWorkspace,
+        session: options.session,
+        inherited: [...inherited].map(([source, names]) => [source, [...names]]),
+    });
+    const look = (paths: string[]) => folders.read(options.cwd, "decideFiles", facts(), paths);
+    const decide = async (path: string) => (await look([path])).decisions[0]!;
+    const { ordinaryTree, storeIntact } = await look([]);
+
+    const allowed = ({ file }: Decision) =>
+        typeof file === "object" ? matchesUpload(file) : file !== undefined;
+
     return {
         ordinaryTree,
         grant: async (ref: string, issued?: UploadContent): Promise<UploadContent | undefined> => {
@@ -369,8 +442,8 @@ export function filePolicy(options: {
                 return undefined;
             }
 
-            const path = join(uploads, match[1]!, match[2]!);
-            const file = decide(path).file;
+            const path = join(options.canonicalDataDir, "uploads", match[1]!, match[2]!);
+            const { file } = await decide(path);
             const content =
                 typeof file === "object"
                     ? file.content
@@ -380,12 +453,10 @@ export function filePolicy(options: {
 
             return content && (await matchesUpload({ path, content })) ? content : undefined;
         },
-        file: (path: string) => decide(path).file,
-        allow: (path: string) => {
-            const file = decide(path).file;
-
-            return typeof file === "object" ? matchesUpload(file) : file !== undefined;
-        },
-        children: (path: string) => decide(path).children,
+        file: async (path: string) => (await decide(path)).file,
+        allow: async (path: string) => allowed(await decide(path)),
+        allowEach: async (paths: string[]) =>
+            Promise.all((await look(paths)).decisions.map(allowed)),
+        children: async (path: string) => (await decide(path)).children,
     };
 }

@@ -2,6 +2,7 @@
 
 import { folderColor } from "./avatar.js";
 import { useEffect, useRef } from "preact/hooks";
+import { guardShown } from "./features.js";
 import { finishedUnseen } from "./seen.js";
 import { DraftLabel } from "./session-draft.js";
 import { atWork } from "./session-tree.js";
@@ -22,6 +23,7 @@ import {
 } from "./store.js";
 import { lookLabel, prefs } from "./theme.js";
 import { html, Icon, Keys, shortPath, useMinute } from "./ui.js";
+import { currentWorkspace, startInWorkspace, WorkspaceMark, workspacesOn } from "./workspaces.js";
 
 const LOGO = [
     "▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖",
@@ -37,7 +39,7 @@ const LOGO = [
 // The first five also open without Alt. The rest use the same Alt shortcuts as the rail.
 const BARE_DIGITS = 5;
 
-function ResumeRow({ session, digit }) {
+function ResumeRow({ session, digit, showFolder }) {
     const { server, me } = store.state;
     const mark = sessionMark(session);
     const unseen = finishedUnseen(session);
@@ -57,7 +59,7 @@ function ResumeRow({ session, digit }) {
     const shortcut = bare ? `${digit} or ${alt}` : alt;
 
     return html`<button
-        class="splash-row"
+        class=${`splash-row ${showFolder ? "" : "no-folder"}`}
         data-part="home-recent-row"
         aria-keyshortcuts=${bare ? `${digit} ${alt}` : alt}
         aria-describedby=${draftId}
@@ -71,9 +73,12 @@ function ResumeRow({ session, digit }) {
             style=${`--folder:${folderColor(session.cwd)}`}
             aria-hidden="true"
         ></span>
-        <span class="splash-folder">
-            ${source ? `${nameOf(source, server?.home)} ⎇ ${folder}` : folder}
-        </span>
+        ${
+            showFolder &&
+            html`<span class="splash-folder">
+                ${source ? `${nameOf(source, server?.home)} ⎇ ${folder}` : folder}
+            </span>`
+        }
         <span class="splash-name">
             <span class="splash-title">${title}</span>
             <${DraftLabel} session=${session} labelId=${draftId} />
@@ -132,8 +137,9 @@ export function Splash() {
     ]
         .filter(Boolean)
         .join(" · ");
-    const start = shortPath(server?.defaultCwd, server?.home) || "~";
-    const project = start.length > 10 ? nameOf(start) : start;
+    const workspace = currentWorkspace();
+    const start = shortPath(workspace?.folders[0] ?? server?.defaultCwd, server?.home) || "~";
+    const project = workspace?.name ?? (start.length > 10 ? nameOf(start) : start);
     const recent = workspaceOrder().slice(0, 9);
     const splash = useRef(null);
     const canStart = canSteer() && !scoped();
@@ -178,7 +184,7 @@ export function Splash() {
     }, []);
     const rows = [
         ["you", `${me?.name ?? "?"} (${me?.role ?? "?"})`],
-        [
+        guardShown() && [
             "guard",
             guard?.enabled
                 ? guard.available === false
@@ -193,7 +199,7 @@ export function Splash() {
             "layout",
             `${p.tiling ? "tiled windows" : "flat"}, sidebar ${p.sidebar === "rail" ? "folded" : "open"}`,
         ],
-    ];
+    ].filter(Boolean);
     const colors = [
         "--o-red",
         "--o-yellow",
@@ -239,11 +245,15 @@ export function Splash() {
                 canStart &&
                 html`<button
                     class=${`button ${needsProvider ? "" : "primary"}`}
-                    title=${`Choose a folder · Default: ${start}`}
-                    onClick=${() => openSheet({ type: "cwd", mode: "new" })}
+                    data-start="home"
+                    title=${workspace ? `New session in ${workspace.name}` : `Choose a folder · Default: ${start}`}
+                    onClick=${() =>
+                        workspace
+                            ? startInWorkspace(workspace, '[data-start="home"]')
+                            : openSheet({ type: "cwd", mode: "new" })}
                 >
                     <${Icon} name="plus" size=${16} /> New session
-                    <span class="splash-start">${project}</span>
+                    ${(workspace || !workspacesOn()) && html`<span class=${`splash-start ${workspace ? "of-workspace" : ""}`}>${project}</span>`}
                     <${Keys} keys="Alt N" />
                 </button>`
             }
@@ -264,12 +274,14 @@ export function Splash() {
             </button>
         </div>
         ${
-            recent.length > 0 &&
+            (recent.length > 0 || workspace) &&
             html`<div class="splash-recent" data-part="home-recent">
                 <div class="splash-heading">
-                    <h2 data-part="home-heading">Jump back in</h2>
+                    <h2 data-part="home-heading">
+                        ${workspace ? html`<${WorkspaceMark} item=${workspace} /><span class="workspace-heading-name">${workspace.name}</span>` : "Jump back in"}
+                    </h2>
                     <div class="splash-links">
-                        ${links.map(
+                        ${(workspace ? [] : links).map(
                             ([scope, label, count]) =>
                                 count > 0 &&
                                 html`<button
@@ -286,11 +298,13 @@ export function Splash() {
                         )}
                     </div>
                 </div>
+                ${recent.length === 0 && html`<p class="splash-none">No sessions yet</p>`}
                 ${recent.map(
                     (session, index) => html`<${ResumeRow}
                         key=${session.id}
                         session=${session}
                         digit=${index + 1}
+                        showFolder=${workspace?.folders.length !== 1}
                     />`,
                 )}
             </div>`

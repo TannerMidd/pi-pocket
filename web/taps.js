@@ -50,7 +50,7 @@ const PRESS_TARGETS = [
     ".send-button, .stop-button, .model-chip, .mode-pick-button, .mode-switch button, .plan-chip",
     ".status-line .context, .status-line .usage-now, .pop-menu-row",
     ".answer-actions .answer-tool, .answer-actions .reaction, .activity-head, .step-head",
-    ".new-button, .search-launcher, .title-open, .title-branch, .rail-place:not(.rail-assistant)",
+    ".new-button, .search-launcher, .title-open, .rail-place:not(.rail-assistant)",
 ].join(", ");
 
 // Touch browsers can wait until the lift to set :active. Light only the control under the finger,

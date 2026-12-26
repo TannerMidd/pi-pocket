@@ -84,6 +84,18 @@ export default function createSessionCleanup(host: PocketHost, web?: ExtensionWe
         };
     });
 
+    web.route("POST", "delete-kept-branch", async (request) => {
+        if (typeof cleanup.deleteKeptBranch !== "function") {
+            throw web.error(501, "Restart the server to delete a branch.");
+        }
+
+        const { sessionId, commit } = request.body;
+
+        await cleanup.deleteKeptBranch(request.user.id, sessionId, commit);
+
+        return {};
+    });
+
     web.route("GET", "auto-cleanup", async (request) => {
         if (typeof cleanup.autoWorktreeCleanupStatus !== "function") {
             throw web.error(501, "Restart the server to configure automatic worktree cleanup.");

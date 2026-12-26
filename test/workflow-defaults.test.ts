@@ -1,6 +1,7 @@
 import {
     type App,
     cleanUp,
+    context,
     fakeTab,
     lastText,
     modelTexts,
@@ -26,7 +27,13 @@ import type { RelayContext, RelayService } from "../src/server/extensions/pocket
 
 const workflows = ["agent-teams.ts", "pocket-relay.ts", "relay-triage.ts", "run-outcomes.ts"];
 const alreadyOn = ["background.ts", "subagents.ts", "schedules.ts", "triggers.ts", "pip.ts"];
-const stillOff = ["guard.ts", "anthropic-subscription.ts", "session-tags.ts", "ask-someone.ts"];
+const stillOff = [
+    "guard.ts",
+    "anthropic-subscription.ts",
+    "session-tags.ts",
+    "ask-someone.ts",
+    "tool-search.ts",
+];
 
 after(cleanUp);
 
@@ -47,7 +54,7 @@ function checkModules(app: App, files: string[], enabled: boolean): void {
     }
 }
 
-test("fresh profiles enable only the four workflows, and disabling them survives a restart", async () => {
+test("profiles made by 0.31 to 0.36 keep the four workflows on, and disabling them survives a restart", async () => {
     let requests = 0;
     const model = scriptedModel(() => {
         requests += 1;
@@ -87,6 +94,116 @@ test("fresh profiles enable only the four workflows, and disabling them survives
         assert.deepEqual(app.config.enabledExtensions, []);
         assert.deepEqual(app.config.disabledExtensions, workflows);
         assert.equal(requests, 0);
+    } finally {
+        await app.close();
+    }
+});
+
+test("tool search is off by default, and an explicit opt-in turns it on", async () => {
+    const model = scriptedModel(() => fauxAssistantMessage([fauxText("Done.")]));
+    const data = join(root, "tool-search-default");
+    let app = await openApp(model, data);
+
+    try {
+        checkModules(app, ["tool-search.ts"], false);
+        assert.equal(app.config.extensionChoice("tool-search.ts"), undefined);
+        const id = await newSession(app);
+        const agent = await (await app.conversation(id)).agent(context);
+
+        assert.ok(agent.tools.some((tool) => tool.name === "browser"));
+        assert.ok(!agent.tools.some((tool) => tool.name === "tool_search"));
+        assert.ok(!agent.deferred.some((tool) => tool.name === "browser"));
+
+        await app.setExtensionEnabled(owner(app), "tool-search.ts", true);
+        checkModules(app, ["tool-search.ts"], true);
+        const optedIn = await (await app.conversation(await newSession(app))).agent(context);
+
+        assert.ok(optedIn.tools.some((tool) => tool.name === "tool_search"));
+        assert.ok(!optedIn.tools.some((tool) => tool.name === "browser"));
+        assert.ok(optedIn.deferred.some((tool) => tool.name === "browser"));
+
+        await app.close();
+        app = await openApp(model, data);
+        checkModules(app, ["tool-search.ts"], true);
+        checkModules(app, alreadyOn, true);
+        checkModules(
+            app,
+            ["guard.ts", "anthropic-subscription.ts", "session-tags.ts", "ask-someone.ts"],
+            false,
+        );
+    } finally {
+        await app.close();
+    }
+});
+
+test("an existing profile that explicitly enabled tool search keeps it on, with no other default changed", async () => {
+    const data = join(root, "tool-search-legacy-on");
+    const token = "isolated-tool-search-token";
+    const saved = JSON.stringify({
+        version: 1,
+        ownerToken: token,
+        users: [
+            {
+                id: "legacy-owner",
+                name: "Owner",
+                role: "owner",
+                tokenHash: createHash("sha256").update(token).digest("hex"),
+                createdAt: 1,
+            },
+        ],
+        enabledExtensions: ["tool-search.ts"],
+    });
+
+    mkdirSync(data);
+    writeFileSync(join(data, "config.json"), saved);
+    const app = await openApp(scriptedModel(), data);
+
+    try {
+        checkModules(app, ["tool-search.ts"], true);
+        checkModules(app, alreadyOn, true);
+        checkModules(
+            app,
+            ["guard.ts", "anthropic-subscription.ts", "session-tags.ts", "ask-someone.ts"],
+            false,
+        );
+        assert.equal(readFileSync(join(data, "config.json"), "utf8"), saved, "no migration write");
+    } finally {
+        await app.close();
+    }
+});
+
+test("an existing profile that explicitly disabled tool search keeps it off", async () => {
+    const data = join(root, "tool-search-legacy-off");
+    const token = "isolated-tool-search-off-token";
+    const saved = JSON.stringify({
+        version: 1,
+        ownerToken: token,
+        users: [
+            {
+                id: "legacy-owner",
+                name: "Owner",
+                role: "owner",
+                tokenHash: createHash("sha256").update(token).digest("hex"),
+                createdAt: 1,
+            },
+        ],
+        disabledExtensions: ["tool-search.ts"],
+    });
+
+    mkdirSync(data);
+    writeFileSync(join(data, "config.json"), saved);
+    const app = await openApp(scriptedModel(), data);
+
+    try {
+        assert.equal(app.config.extensionChoice("tool-search.ts"), false);
+        checkModules(app, ["tool-search.ts"], false);
+        checkModules(app, alreadyOn, true);
+        checkModules(
+            app,
+            ["guard.ts", "anthropic-subscription.ts", "session-tags.ts", "ask-someone.ts"],
+            false,
+        );
+        assert.equal(readFileSync(join(data, "config.json"), "utf8"), saved, "no migration write");
     } finally {
         await app.close();
     }

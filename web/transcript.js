@@ -36,10 +36,13 @@ import {
 } from "./transcript-activity.js";
 import { EntryView, PENDING_MS, PendingShells, Reply, TurnRecovery } from "./transcript-entries.js";
 import { LiveLine, runStart } from "./transcript-live.js";
+import { workspaceOf, workspacesOn } from "./workspaces.js";
 export { LESSON_CARDS } from "./transcript-activity.js";
 
 function EmptyHint({ view }) {
     const { conversation, agent } = view;
+    const session = store.state.sessions.find((each) => each.id === conversation.id);
+    const workspace = workspacesOn() && session ? workspaceOf(session) : undefined;
     const path = shortPath(agent?.cwd ?? conversation.cwd, store.state.server?.home);
 
     return html`<div class="empty hint">
@@ -47,7 +50,11 @@ function EmptyHint({ view }) {
         ${
             conversation.kind !== "session" || !path
                 ? html`<p>No messages yet.</p>`
-                : html`<h2>Session in <bdi>${nameOf(path)}</bdi></h2>
+                : html`<h2>
+                        Session in${" "}
+                        <bdi>${workspace?.name ?? nameOf(path)}</bdi>
+                    </h2>
+                    ${workspace && html`<p class="workspace-where"><bdi>${path}</bdi></p>`}
                     ${
                         store.state.me &&
                         canSteer() &&

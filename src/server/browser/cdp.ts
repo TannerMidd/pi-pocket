@@ -268,6 +268,11 @@ export class Chromium {
     kill(): void {
         this.connection.close("The browser stopped.");
 
+        // A helper process can hold the other ends open after the browser exits, which would keep this process alive.
+        for (const pipe of this.#child.stdio) {
+            pipe?.destroy();
+        }
+
         if (this.#child.exitCode !== null || this.#child.signalCode !== null) {
             return;
         }

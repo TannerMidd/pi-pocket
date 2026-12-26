@@ -198,7 +198,7 @@ To share one of your own themes, choose it in Appearance and tap **Share…**. P
 
 ## Themes that come with Pi Pocket
 
-- **Pocket** (`web/themes/pocket/theme.css`) uses the selected palette for its backgrounds, text, and status colors. With Pocket neutral, coral marks the active place and primary action. Blue marks links and keyboard focus. Since 0.36.0, Pocket sets `--r-card` to 12 px, `--r-window` to 14 px, and `--r-sheet` to 16 px. Tiled windows on wide screens use a 16 px radius instead of `--r-window`. The message box floats below the conversation.
+- **Pocket** (`web/themes/pocket/theme.css`) uses the selected palette for its backgrounds, text, and status colors. With Pocket neutral, coral marks the active place and primary action. Blue marks links and keyboard focus. Since 0.37.0, with Pocket neutral (dark and light) your messages, in the conversation and in PiP, are the native app's neutral card with a hairline; other palettes wash them with their accent. Since 0.36.0, Pocket sets `--r-card` to 12 px, `--r-window` to 14 px, and `--r-sheet` to 16 px. Tiled windows on wide screens use a 16 px radius instead of `--r-window`. The message box floats below the conversation.
 - **Lantern** is a warm dark theme with colors of its own. In `web/themes/lantern/`, `frame.css` sets the layout, `direction.css` styles the turns, and `colors.toml` sets the palette.
 
 Built-in themes are folders in `web/themes/<id>/`, in the same format. They cannot be edited or removed from the app: duplicate one to change it. A change to one is a change to Pi Pocket's code ([self-editing.md](../self-editing.md)).

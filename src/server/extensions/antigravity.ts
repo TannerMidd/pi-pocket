@@ -10,11 +10,9 @@ import { constants, readdirSync, readFileSync } from "node:fs";
 import {
     access,
     cp,
-    lstat,
     mkdir,
     readdir,
     readFile,
-    realpath,
     rename,
     rm,
     rmdir,
@@ -23,7 +21,7 @@ import {
     writeFile,
 } from "node:fs/promises";
 import { homedir } from "node:os";
-import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, delimiter, dirname, isAbsolute, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { bool, obj, opt, str, union } from "@earendil-works/pi-schema";
 import {
@@ -34,8 +32,10 @@ import {
 } from "@earendil-works/pi-durable";
 import { type BackgroundTask, type ByteRange, duration, outcome } from "../background.ts";
 import { defang, quoted } from "../fence.ts";
+import { folders } from "../folders.ts";
 import type { ApprovalAnswer, ExtensionWeb, PocketHost } from "../host.ts";
 import { literal } from "../tool-schema.ts";
+import { secretKinds } from "../secret-kinds.ts";
 import {
     ANSI,
     CONVERSATION_ID,
@@ -787,19 +787,7 @@ export function summarizeAgyEnd(tail: string, id: string): string | undefined {
  * Kinds of secret that `text` seems to hold. Google may review what Antigravity is sent, so a task or a steering
  * message with one is refused before it reaches `agy`.
  */
-export function secretKinds(text: string): string[] {
-    const patterns: [string, RegExp][] = [
-        ["a private key", /-----BEGIN [A-Z ]*PRIVATE KEY-----/],
-        ["a GitHub token", /\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{40,})\b/],
-        ["a Hugging Face token", /\bhf_[A-Za-z0-9]{30,}\b/],
-        ["an API key", /\b(?:sk-(?:ant-|proj-)?[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{35})\b/],
-        ["an AWS access key", /\bAKIA[0-9A-Z]{16}\b/],
-        ["a Slack token", /\bxox[abprs]-[A-Za-z0-9-]{10,}\b/],
-        ["a bearer token", /\bBearer\s+[A-Za-z0-9._~+/-]{24,}=*/],
-    ];
-
-    return patterns.filter(([, pattern]) => pattern.test(text)).map(([kind]) => kind);
-}
+export { secretKinds } from "../secret-kinds.ts";
 
 /**
  * The owner's auto-compact threshold for `AGY_CLI_AUTO_COMPACT_OVERRIDE`: a token count (`250000`, `250K`, `1.5M`) of
@@ -910,35 +898,6 @@ export async function findAgy(setting: string, path = process.env.PATH ?? ""): P
     throw new Error(
         "The Antigravity CLI (agy) is not on the server's PATH. Install it, or set its path in Menu → Extensions → Antigravity.",
     );
-}
-
-/** `folder`, relative to the session's folder, as a real path inside it; an error when it leaves it. */
-async function folderIn(cwd: string, folder: string | undefined): Promise<string> {
-    const root = await realpath(cwd);
-
-    if (folder === undefined || folder.trim() === "") {
-        return root;
-    }
-
-    let real: string;
-
-    try {
-        real = await realpath(resolve(root, folder.trim()));
-    } catch {
-        throw new Error(`There is no folder ${folder} in the session's folder.`);
-    }
-
-    const inside = relative(root, real);
-
-    if (inside.startsWith(`..${sep}`) || inside === ".." || isAbsolute(inside)) {
-        throw new Error("The folder must be inside the session's folder.");
-    }
-
-    if (!(await stat(real)).isDirectory()) {
-        throw new Error(`${folder} is not a folder.`);
-    }
-
-    return real;
 }
 
 /** Sweep old `.md` task files and `.conversation` sidecars under `<dataDir>/antigravity/`. */
@@ -1136,8 +1095,7 @@ async function git(
             }
         };
 
-        const child = spawn("git", [...flags, ...args], {
-            cwd,
+        const child = spawn("git", ["-C", cwd, ...flags, ...args], {
             env: gitEnv(),
             stdio: ["ignore", "pipe", "ignore"],
         });
@@ -1204,29 +1162,12 @@ type FileDiff = {
     clipped: boolean;
 };
 
-const refused = (status: number, message: string) => Object.assign(new Error(message), { status });
-
 /**
  * The diff of `asked` (absolute, or relative to `root`) now: the working tree against HEAD, or the whole file when git
  * does not track it. Refused for a file outside `root`, the session's folder, and for what is not a plain file.
  */
 export async function fileDiff(root: string, asked: string): Promise<FileDiff> {
-    const top = await realpath(root).catch(() => undefined);
-
-    if (top === undefined) {
-        throw refused(404, "The session's folder is not on this machine.");
-    }
-
-    const wanted = resolve(top, asked);
-    const parent = await realpath(dirname(wanted)).catch(() => undefined);
-    const file = parent === undefined ? wanted : join(parent, basename(wanted));
-    const inside = relative(top, file);
-
-    if (inside === "" || inside === ".." || inside.startsWith(`..${sep}`) || isAbsolute(inside)) {
-        throw refused(403, "That file is not inside the session's folder.");
-    }
-
-    const shown = inside.split(sep).join("/");
+    const { shown, file, parent, exists } = await folders.read(root, "diffPlace", root, asked);
     const empty = (state: FileDiff["state"]): FileDiff => ({
         path: shown,
         state,
@@ -1238,13 +1179,6 @@ export async function fileDiff(root: string, asked: string): Promise<FileDiff> {
 
     if (parent === undefined) {
         return empty("missing");
-    }
-
-    const kind = await lstat(file).catch(() => undefined);
-
-    // A folder would diff all of it, a pipe would wait, and a link can point anywhere.
-    if (kind !== undefined && !kind.isFile()) {
-        throw refused(400, "That is not a plain file: the viewer shows only a file's diff.");
     }
 
     const repo = await git(parent, ["rev-parse", "--show-toplevel"]);
@@ -1263,7 +1197,6 @@ export async function fileDiff(root: string, asked: string): Promise<FileDiff> {
     const base = ["diff", "--no-color", "--no-ext-diff", "--no-textconv"];
     const status = await git(parent, ["status", "--porcelain=v1", "--", file], { filters });
     const untracked = status?.out.startsWith("??") === true;
-    const exists = kind !== undefined;
     const run = (args: string[]) => git(parent, args, { limit: MAX_DIFF, filters });
     let said = untracked
         ? await run([...base, "--no-index", "--", "/dev/null", file])
@@ -2654,7 +2587,7 @@ export default function createAntigravity(host: PocketHost, web: ExtensionWeb) {
                 }
 
                 const binary = await findAgy(text("binary"));
-                const folder = await folderIn(cwd, args.folder);
+                const folder = await folders.read(cwd, "folderInside", cwd, args.folder);
                 const key = `${KEY_PREFIX}${api.taskId}:${api.callId}`;
                 const baseDir = join(host.dataDir, "antigravity");
                 const dir = join(baseDir, String(conversationId));
@@ -2748,7 +2681,7 @@ export default function createAntigravity(host: PocketHost, web: ExtensionWeb) {
                         ));
 
                     if (!answer.allow) {
-                        return reply(`${answer.by} did not allow this Antigravity run.`);
+                        return reply("No run was started. Do not retry.");
                     }
                 }
 
@@ -2874,7 +2807,7 @@ export default function createAntigravity(host: PocketHost, web: ExtensionWeb) {
                         ));
 
                     if (!answer.allow) {
-                        return reply(`${answer.by} did not allow this steering message.`);
+                        return reply("No message was queued. Do not retry.");
                     }
                 }
 
@@ -2917,7 +2850,9 @@ export default function createAntigravity(host: PocketHost, web: ExtensionWeb) {
                 return reply(
                     stopped?.status === "stopped"
                         ? `Stopped Antigravity run ${item.id}.`
-                        : `Antigravity run ${item.id} had already ended: ${stopped === undefined ? outcome(item) : outcome(stopped)}.`,
+                        : stopped?.status === "running"
+                          ? `Antigravity run ${item.id} is not stopped yet: a program of it still runs. Pi Pocket goes on to stop it.`
+                          : `Antigravity run ${item.id} had already ended: ${stopped === undefined ? outcome(item) : outcome(stopped)}.`,
                 );
             }
 

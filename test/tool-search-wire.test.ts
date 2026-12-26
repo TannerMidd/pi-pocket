@@ -1,5 +1,5 @@
 // A load never changes the tool list on the wire, so the prompt cache that starts with it stays.
-import { cleanUp, context, owner, root, work, home } from "./helpers.ts";
+import { cleanUp, context, oldProfile, owner, root, work, home } from "./helpers.ts";
 import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
@@ -122,13 +122,18 @@ writeFileSync(
     }),
 );
 
+const dataDir = join(root, "wire");
+
+await oldProfile(dataDir);
 const app = await PocketApp.open({
-    dataDir: join(root, "wire"),
+    dataDir,
     defaultCwd: work,
     supervised: false,
     log: () => {},
     home,
 });
+
+await app.setExtensionEnabled(owner(app), "tool-search.ts", true);
 
 after(async () => {
     await app.close();

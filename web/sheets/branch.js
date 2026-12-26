@@ -31,9 +31,7 @@ export const branchAvailable = () =>
     !worktreeReleasedOf(store.state.conversationId);
 
 const branchAnchor = () =>
-    (store.state.sheet?.from ? popAnchor(store.state.sheet.from) : null) ??
-    popAnchor(".topbar button.title-branch") ??
-    popAnchor(".composer");
+    (store.state.sheet?.from ? popAnchor(store.state.sheet.from) : null) ?? popAnchor(".composer");
 
 /** What a folder has checked out, in a few characters: its branch, or the commit it is at. */
 export const headLabel = (head) => head?.branch ?? head?.detached ?? "";

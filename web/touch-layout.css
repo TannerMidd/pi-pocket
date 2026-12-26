@@ -1,0 +1,195 @@
+/*
+ * Touch screens. What is open takes less room from the conversation: linked sessions stand in the top bar, and on a large
+ * screen (a tablet, a phone unfolded; wide.js) the rail at the side has the open widgets, the list's head is one row, and
+ * so is an empty message box. Windows on a computer keep their layout at every width.
+ */
+@media (pointer: coarse) {
+    .topbar .family-context {
+        flex-wrap: nowrap;
+        margin-right: auto;
+        padding: 0;
+        border: 0;
+    }
+
+    .topbar .title:has(~ .family-context) {
+        margin-right: 0;
+    }
+
+    .topbar .family-context button {
+        gap: 6px;
+        min-width: 44px;
+        padding: 0 8px;
+        font-size: 13px;
+    }
+
+    .topbar .family-context strong {
+        color: var(--body);
+        font-weight: 500;
+    }
+
+    /* The lead's name is in the button's label. */
+    .topbar .family-context .icon:last-child,
+    .topbar .lead-route strong {
+        display: none;
+    }
+
+    /* On a phone the numbers alone: a dot has the color of what waits or failed. */
+    @container topbar (max-width: 477px) {
+        .topbar .family-context .linked-word {
+            display: none;
+        }
+
+        .topbar .family-context :is(.family-attn, .lead-unread) {
+            width: 7px;
+            height: 7px;
+            border-radius: 50%;
+            background: currentcolor;
+            font-size: 0;
+        }
+    }
+
+    /* Text runs out under the bar, so it needs no line. */
+    .topbar {
+        border-bottom-color: transparent;
+    }
+
+    .topbar::after {
+        content: "";
+        position: absolute;
+        inset: 100% 0 auto;
+        height: 8px;
+        background: linear-gradient(var(--bg), transparent);
+        z-index: 1;
+    }
+}
+
+@media (min-width: 600px) and (min-device-width: 600px) and (min-device-height: 600px) and (pointer: coarse) {
+    /* In reach over an open keyboard: the places scroll under it. */
+    .desktop-rail[data-more] {
+        mask: none;
+    }
+
+    .desktop-rail .rail-account {
+        position: sticky;
+        bottom: 0;
+        background: inherit;
+    }
+
+    .desktop-rail .widget-short[data-tone="ok"] {
+        color: var(--ok);
+    }
+
+    .desktop-rail .widget-short[data-tone="warn"] {
+        color: var(--warn);
+    }
+
+    /* The list's search and New in one row, level with the top bar, and the ways to every session at its foot. A title
+     * that changes the workspace keeps a row of its own. */
+    :is(.sidebar, .drawer) .sessions {
+        position: relative;
+        padding-bottom: 0;
+    }
+
+    :is(.sidebar, .drawer) .sessions.one-row {
+        --row-top: calc(env(safe-area-inset-top) + (var(--bar-h) - 40px) / 2);
+        padding-top: var(--row-top);
+
+        & > .sessions-head {
+            display: contents;
+        }
+
+        & .new-button {
+            position: absolute;
+            right: 8px;
+        }
+
+        & > .search {
+            margin-top: 0;
+        }
+
+        &:has(.new-button) > .search {
+            margin-right: 52px;
+        }
+
+        & :is(.sessions-name, .sessions-count:not(.offline)) {
+            display: none;
+        }
+
+        /* That the connection is lost, over the corner of the list. */
+        & .sessions-summary {
+            display: flex;
+            position: absolute;
+            top: calc(var(--row-top) + 96px);
+            right: 8px;
+        }
+    }
+
+    :is(.sidebar, .drawer) .sessions .new-button {
+        justify-content: center;
+        width: 44px;
+        height: 40px;
+        padding: 0;
+    }
+
+    :is(.sidebar, .drawer) .new-button span {
+        display: none;
+    }
+
+    :is(.sidebar, .drawer) .session-items {
+        padding-bottom: 0;
+    }
+
+    :is(.sidebar, .drawer) .session-items > .index-shortcuts {
+        order: 1;
+        position: sticky;
+        bottom: 0;
+        z-index: 2;
+        margin: auto 0 0;
+        border: 0;
+        background: var(--panel);
+        box-shadow: 0 -10px 12px var(--panel);
+    }
+
+    /* One row while nothing is written and no one types, if the buttons leave room for its words. */
+    .composer-edit > .composer.resting {
+        flex-flow: row wrap;
+        align-items: center;
+
+        & > textarea {
+            flex: 99 0 180px;
+        }
+
+        & > .composer-row {
+            flex: 1 1 auto;
+            min-width: 0;
+        }
+    }
+
+    /* Beside the list the row has no room for all three modes: one button with a menu, as on a phone. */
+    @container composer (max-width: 580px) {
+        .composer.busy .mode-switch {
+            display: none;
+        }
+
+        .composer.busy .mode-pick {
+            display: block;
+        }
+    }
+
+    /* Over the conversation the list opens beside the rail, as Activity and Tools do. */
+    .overlay.drawer-overlay {
+        left: calc(var(--place-rail-width) + env(safe-area-inset-left));
+        padding: 0;
+    }
+
+    .overlay.drawer-overlay .drawer {
+        border-radius: 0;
+    }
+}
+
+@media (max-width: 839px) and (min-width: 600px) and (min-device-width: 600px) and (min-device-height: 600px) and (pointer: coarse) {
+    /* With no room beside it, the home screen is the list. */
+    .layout.home .home-list {
+        display: flex;
+    }
+}

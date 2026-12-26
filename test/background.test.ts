@@ -93,6 +93,7 @@ function quick(): void {
 
 before(async () => {
     app = await openApp(model, dataDir);
+    await app.setExtensionEnabled(owner(app), "tool-search.ts", true);
     quick();
 });
 
@@ -568,7 +569,8 @@ test(
         const id = await session();
         const item = await app.background.start(id, {
             requestedBy: owner(app).id,
-            command: "seq 1 4000",
+            // A long command, as a script given inline is, is taken too.
+            command: `seq 1 4000 # ${"x".repeat(12_000)}`,
             notify: false,
         });
 
@@ -2205,6 +2207,8 @@ test(
 
         // The watch's quiet stop hangs in its first signal, and the stop's abort comes late: the row stays running, with
         // the limit's reason, until the person's stop marks it stopped itself, past its grace.
+        const { signal } = procs;
+
         let release = () => {};
 
         const hung = new Promise<void>((resolve) => (release = resolve));
@@ -2212,7 +2216,13 @@ test(
         const abortTask = app.harness.abortTask.bind(app.harness);
         let late: Promise<unknown> = Promise.resolve();
 
-        t.mock.method(procs, "signal", () => (signals++ === 0 ? hung : Promise.resolve()));
+        t.mock.method(
+            procs,
+            "signal",
+            function (this: TaskProcesses, ...args: Parameters<typeof signal>) {
+                return signals++ === 0 ? hung : signal.apply(this, args);
+            },
+        );
         t.mock.method(app.harness, "abortTask", (...args: Parameters<typeof abortTask>) => {
             late = new Promise((resolve) => setTimeout(resolve, 8_000)).then(() =>
                 abortTask(...args).catch(() => undefined),
@@ -2231,7 +2241,7 @@ test(
         await app.background.stop(id, item.id, "person");
         t.mock.restoreAll();
         assert.equal((await one(id)).status, "stopped");
-        process.kill(-item.pid, "SIGKILL");
+        assert.throws(() => process.kill(-item.pid, 0), { code: "ESRCH" });
         release();
         await until(
             async () => (await userTexts(id)).some((text) => text.includes(`Task ${item.id} `)),
@@ -2381,7 +2391,10 @@ test("background_tasks section is gated on background tool availability and note
     const gatingApp = await openApp(gatingModel, join(root, "background-section-gating"));
 
     try {
-        await gatingApp.setExtensionEnabled(owner(gatingApp), "tool-search.ts", false);
+        assert.equal(
+            gatingApp.loader.list().find((each) => each.file === "tool-search.ts")!.enabled,
+            false,
+        );
         const parent = await newSession(gatingApp);
         const parentAgent = await (await gatingApp.conversation(parent)).agent(context);
         const backgroundTool = parentAgent.tools.find((tool) => tool.name === "background");
@@ -2393,7 +2406,7 @@ test("background_tasks section is gated on background tool availability and note
             }
         ).properties?.command?.description;
 
-        assert.match(commandDescription ?? "", /4,000 characters/);
+        assert.match(commandDescription ?? "", /16,000 characters/);
 
         const spawnAndObserve = async (name: string) => {
             await sayIn(gatingApp, parent, `spawn:${name}`);
