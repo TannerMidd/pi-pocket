@@ -296,7 +296,7 @@ export class Providers {
             const piOnly = PI_ONLY_PROVIDERS[provider.id];
             // Its sign-in is in Claude Code, not here.
             const outside = provider.id === CLAUDE_CODE;
-            const about = outside ? this.#app.claudeCode.problem : undefined;
+            const about = outside ? this.#app.claudeCode.about : undefined;
 
             return {
                 id: provider.id,

@@ -123,7 +123,7 @@ const TITLES: Record<string, string> = {
     "goals.ts": "Done when",
     "plan.ts": "Plan mode",
     "anthropic-subscription.ts": "Claude subscription billing",
-    "claude-code.ts": "Claude plan (Claude Code)",
+    "claude-code.ts": "Claude Code",
     "guard.ts": "Lancet Guard",
     "codemode.ts": "Codemode",
     "memory.ts": "Memory",

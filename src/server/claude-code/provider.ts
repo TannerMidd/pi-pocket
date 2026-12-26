@@ -473,6 +473,8 @@ export class ClaudeCode {
     /** The `claude` that is used. */
     #command: string | undefined;
     #plan: string | undefined;
+    /** Signed in with an API key of Anthropic's Console, not with a plan. */
+    #byKey = false;
     #signedIn = false;
     /** What keeps its models from use, and what to do, in one line. */
     #problem: string | undefined;
@@ -490,7 +492,7 @@ export class ClaudeCode {
 
         this.provider = createProvider<Api>({
             id: CLAUDE_CODE,
-            name: "Claude plan (Claude Code)",
+            name: "Claude Code",
             auth: {
                 apiKey: {
                     name: "Claude Code",
@@ -537,18 +539,30 @@ export class ClaudeCode {
         });
     }
 
-    /** The line of its row in the Providers sheet while its models cannot be used. */
+    /** Why its models cannot be used, and what to do. */
     get problem(): string | undefined {
         return this.#problem;
     }
 
-    /** Ask Claude Code whether the person is signed in. Returns whether that changed since the last time. */
+    /** The line of its row, when the usual one would leave something out. */
+    get about(): string | undefined {
+        return (
+            this.#problem ??
+            (this.#byKey
+                ? "Signed in with an API key: use is billed to it. For your plan, run: claude auth login"
+                : undefined)
+        );
+    }
+
+    /** Ask Claude Code whether the person is signed in, and how. Returns whether that changed since the last time. */
     async check(): Promise<boolean> {
-        const was = this.#signedIn;
+        const kind = () => `${this.#signedIn} ${this.#byKey} ${this.#plan}`;
+        const was = kind();
         const { command, old } = await findClaude();
         const said = command === undefined ? "" : await output(command, ["auth", "status"]);
 
-        let status: { loggedIn?: boolean; subscriptionType?: string } | undefined;
+        let status:
+            { loggedIn?: boolean; authMethod?: string; subscriptionType?: string } | undefined;
 
         try {
             status = JSON.parse(said) as typeof status;
@@ -560,7 +574,9 @@ export class ClaudeCode {
 
         this.#command = command;
         this.#signedIn = status?.loggedIn === true;
-        this.#plan = plan ? `Claude ${plan[0]!.toUpperCase()}${plan.slice(1)}` : undefined;
+        this.#byKey = this.#signedIn && /^api_key/.test(status?.authMethod ?? "");
+        this.#plan =
+            plan && !this.#byKey ? `Claude ${plan[0]!.toUpperCase()}${plan.slice(1)}` : undefined;
         this.#problem = this.#signedIn
             ? undefined
             : old !== undefined
@@ -571,7 +587,7 @@ export class ClaudeCode {
                   ? "Not signed in. Run on this computer: claude auth login"
                   : "Claude Code does not say whether you are signed in. Update it: claude update";
 
-        return was !== this.#signedIn;
+        return was !== kind();
     }
 
     /** End the processes of these conversations: stopped, archived, or gone. */

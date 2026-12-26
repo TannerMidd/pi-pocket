@@ -147,6 +147,22 @@ test("the Providers sheet says what is missing, and has the plan's models once C
         ],
     );
 
+    // With an API key, and with a kind of sign-in that is not known, it claims no plan.
+    set(
+        "status.json",
+        '{"loggedIn":true,"authMethod":"api_key","apiKeySource":"/login managed key"}',
+    );
+    const byKey = await row();
+
+    assert.match(byKey.about!, /^Signed in with an API key: use is billed to it\. .*claude auth login$/);
+    assert.deepEqual([byKey.configured, byKey.models], [true, 2]);
+    assert.doesNotMatch(JSON.stringify([byKey.name, byKey.label, byKey.source]), /plan|Max/);
+    set("status.json", '{"loggedIn":true,"authMethod":"something_new"}');
+    const unknown = await row();
+
+    assert.deepEqual([unknown.about, unknown.configured], [undefined, true]);
+    assert.doesNotMatch(JSON.stringify([unknown.name, unknown.label, unknown.source]), /plan|Max/);
+
     // Signed out in Claude Code: its models go, and a refresh does not bring them back.
     set("status.json", '{"loggedIn":false}');
     assert.match((await row()).about!, /^Not signed in/);
