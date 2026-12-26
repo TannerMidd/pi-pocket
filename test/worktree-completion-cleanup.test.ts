@@ -1039,14 +1039,14 @@ test("a removal that a stop cut off goes on, and releases of older versions are 
     await app.close();
     rmSync(join(dataDir, "worktree-releases-adopted"), { force: true });
 
-    // The first start gives them their time, and says what will be; a restart does not begin it again.
-    const began = Date.now();
+    // The owner's OK gives them their time, and the notice says what will be; a restart does not begin it again.
     const seen = await openTestApp(t, dataDir, repo, 100_000);
+    const asking = await seen.sessionCleanup.oldReleasesNotice(owner(seen).id);
 
-    await until(
-        () => seen.sessionMeta(accepted.session)?.worktreeReleaseHandoff !== undefined,
-        "old releases taken over",
-    );
+    assert.deepEqual(asking?.asks, { folders: 2, branches: 0 });
+    const began = Date.now();
+
+    await seen.sessionCleanup.startOldReleases(owner(seen).id);
     const { at } = seen.sessionMeta(accepted.session)!.worktreeReleaseHandoff!;
     const says = async (worker: typeof accepted) =>
         (await scanWorktreeInventory(seen)).folders.find((each) => each.path === paths.get(worker))
@@ -1059,13 +1059,14 @@ test("a removal that a stop cut off goes on, and releases of older versions are 
     const guest = seen.config.addUser("Guest", "guest").user;
 
     await assert.rejects(autoWorktreeCleanup.oldReleasesNotice(guest.id), /owner/);
+    await assert.rejects(autoWorktreeCleanup.startOldReleases(guest.id), /owner/);
     assert.throws(() => autoWorktreeCleanup.closeOldReleasesNotice(guest.id), /owner/);
 
     for (let look = 0; look < 2; look++) {
         const notice = await autoWorktreeCleanup.oldReleasesNotice(owner(seen).id);
 
         assert.deepEqual([notice?.goes, notice?.stays], [2, 3]);
-        assert.ok(notice!.at >= at + 100_000);
+        assert.ok(notice!.at! >= at + 100_000);
     }
 
     assert.match(JSON.stringify(await says(again)), /^\{"notReleased":"The worker was used/);
@@ -1101,7 +1102,7 @@ test("a removal that a stop cut off goes on, and releases of older versions are 
     const left = await after.oldReleasesNotice(owner(restarted).id);
 
     assert.equal(left?.goes, 1);
-    assert.ok(left.at > Date.now());
+    assert.ok(left.at! > Date.now());
     await moveTime(200_000, 2);
     cleanup.scheduleCompletionRelease = schedule;
 
@@ -1732,6 +1733,8 @@ test("configurable inactivity delay validates server-side, respects boundaries a
         };
     });
     await app.close();
+    // As the betas left it: they took the old ones over with no question.
+    writeFileSync(join(dataDir, "worktree-releases-adopted"), "");
 
     offsetMs += 30 * 60 * 1000;
     const reopened = await openWorktreeApp(t, {
@@ -1752,13 +1755,18 @@ test("configurable inactivity delay validates server-side, respects boundaries a
     );
 
     assert.equal(notice?.goes, 1, "the owner hears of it");
-    assert.ok(notice.at > clock() + 59 * 60 * 1000);
+    assert.deepEqual(
+        notice.asks,
+        { folders: 0, branches: 0 },
+        "a beta's timer has it: no question",
+    );
+    assert.ok(notice.at! > clock() + 59 * 60 * 1000);
     await reopened.setWorktreeCleanupDelayHours(owner(reopened), 24);
     const later = await reopened.sessionCleanup.autoWorktreeCleanup.oldReleasesNotice(
         owner(reopened).id,
     );
 
-    assert.ok(later!.at > notice.at + 22 * HOUR_MS, "a new setting shows at once");
+    assert.ok(later!.at! > notice.at! + 22 * HOUR_MS, "a new setting shows at once");
     await reopened.setWorktreeCleanupDelayHours(owner(reopened), 1);
     // The time of the earlier version would end here.
     offsetMs += 31 * 60 * 1000;
@@ -1993,7 +2001,7 @@ test("after the time only the stored session is left, and a branch that no local
     symlinkSync(base, join(copies, "link-0123abcd"));
     gitIn(repo, "merge", "-q", "--no-edit", trees[1]!.branch);
 
-    // The owner hears of the old branches first, also with the list's module off, and they get the whole time.
+    // The owner says OK to the old branches first, also with the list's module off, and they get the whole time.
     const waits = await openTestApp(t, dataDir, repo, 60 * 60 * 1000);
 
     await waits.setExtensionEnabled(owner(waits), "session-cleanup.ts", false);
@@ -2001,7 +2009,13 @@ test("after the time only the stored session is left, and a branch that no local
     const answer = await fetch(`${waitsUrl}/api/old-worktrees`, {
         headers: { "X-Pocket": "1", Authorization: `Bearer ${waits.config.ownerToken}` },
     });
-    const { notice } = (await answer.json()) as { notice: { branches: number; at: number } };
+    const asking = (await answer.json()) as { notice: { asks: object; at?: number } };
+
+    assert.deepEqual(asking.notice.asks, { folders: 0, branches: 1 });
+    assert.equal(asking.notice.at, undefined);
+    assert.equal((await apiPost(waitsUrl, "/api/old-worktrees/ok", guest.token, {})).status, 403);
+    const ok = await apiPost(waitsUrl, "/api/old-worktrees/ok", waits.config.ownerToken, {});
+    const { notice } = (await ok.json()) as { notice: { branches: number; at: number } };
 
     assert.equal(notice.branches, 1);
     assert.ok(notice.at > Date.now() + 59 * 60 * 1000);
@@ -2037,6 +2051,8 @@ test("after the time only the stored session is left, and a branch that no local
     await unsure.close();
     const later = await openTestApp(t, dataDir, repo);
 
+    await later.sessionCleanup.startOldReleases(owner(later).id);
+
     await until(
         () => later.sessionMeta(merged.session)?.worktreeReleased?.branchWork === "gone",
         "the branch went once it was merged",
@@ -2047,7 +2063,97 @@ test("after the time only the stored session is left, and a branch that no local
     assert.equal(existsSync(repo), true);
 });
 
-test("an old worktree that something held at the update goes only after a notice, and the whole time from it", async (t) => {
+test("a worker that was finished before the update stays until the owner's OK; one accepted after it does not wait", async (t) => {
+    const { dataDir, repo, app, lead } = await setupSuite(t, "pp-6-ok-", { graceMs: 100_000 });
+
+    const worker = async (title: string) => {
+        const started = await startFinishedWorker(app, lead.id, title, title);
+
+        return { ...started, path: app.sessionMeta(started.session)!.worktree!.path };
+    };
+
+    const accepted = await worker("Accepted");
+    const archived = await worker("Archived");
+    const open = await worker("Open");
+    const old = [accepted, archived, open];
+
+    mkdirSync(join(accepted.path, "dist"));
+    initWorktreeRepo(join(accepted.path, "dist", "clone"));
+    await app.linkedSessions.accept(lead.id, { to: accepted.address }, "ok-1");
+    await app.linkedSessions.archive(lead.id, { to: archived.address }, "ok-2");
+    await app.linkedSessions.accept(lead.id, { to: open.address }, "ok-3");
+    // As 0.36.12 leaves them: it gave up on the first two, and the time of the last one still ran.
+    await app.harness.commit(async (tx) => {
+        const { items } = await tx.doc(SessionsDoc);
+
+        delete items[String(accepted.session)]!.worktreeReleaseHandoff;
+        delete items[String(archived.session)]!.worktreeReleaseHandoff;
+        delete items[String(open.session)]!.worktreeReleaseHandoff!.rule;
+    }, context);
+    await app.close();
+    rmSync(join(dataDir, "worktree-releases-adopted"));
+
+    const noticeOf = (from: PocketApp) => from.sessionCleanup.oldReleasesNotice(owner(from).id);
+    const allThere = () => old.every(({ path }) => existsSync(path));
+    const first = await openTestApp(t, dataDir, repo, 0);
+    const asks = { folders: 3, branches: 0 };
+
+    assert.deepEqual(await noticeOf(first), { asks, goes: 0, stays: 0, branches: 0 });
+    // Closing the notice is no OK.
+    first.sessionCleanup.closeOldReleasesNotice(owner(first).id);
+    assert.equal(await noticeOf(first), undefined);
+    await sleep(300);
+    assert.ok(allThere());
+    await first.close();
+
+    const next = await openTestApp(t, dataDir, repo, 0);
+
+    assert.deepEqual((await noticeOf(next))?.asks, asks, "a restart asks again");
+    // One of today has its time while the old ones wait.
+    const today = await startFinishedWorker(next, lead.id, "Today", "today");
+
+    await next.linkedSessions.accept(lead.id, { to: today.address }, "ok-4");
+    await waitReleased(next, today.session, "a new worker needs no OK");
+    // The same work, accepted again, is no OK. A message makes it a working one again.
+    await next.linkedSessions.accept(lead.id, { to: archived.address }, "ok-5");
+    await next.linkedSessions.send(lead.id, { to: open.address, message: "more" }, "ok-6");
+    await waitWorkerIdle(next, open.session, "more work done");
+    assert.equal(next.sessionMeta(open.session)!.worktreeReleaseHandoff, undefined);
+    await sleep(300);
+    assert.ok(allThere());
+    assert.ok(
+        (await scanWorktreeInventory(next)).folders.every(
+            ({ release }) => release === undefined || !("goesAt" in release),
+        ),
+        "the list gives no time before the OK",
+    );
+
+    await next.sessionCleanup.startOldReleases(owner(next).id);
+    await waitReleased(next, accepted.session, "an old one goes after the OK");
+    await waitReleased(next, archived.session, "and so does the other");
+    assert.deepEqual(
+        [accepted, archived, open].map(({ path }) => existsSync(path)),
+        [false, false, true],
+    );
+    assert.equal(await noticeOf(next), undefined);
+});
+
+test("a new installation has nothing to ask, also when its clean-up was off", async (t) => {
+    const { dataDir, repo, app, lead } = await setupSuite(t, "pp-6-new-");
+
+    await app.setWorktreeCleanupOnComplete(owner(app), false);
+    const worker = await startFinishedWorker(app, lead.id, "Off", "off");
+
+    await app.linkedSessions.archive(lead.id, { to: worker.address }, "off-1");
+    await app.setWorktreeCleanupOnComplete(owner(app), true);
+    await app.close();
+    const again = await openTestApp(t, dataDir, repo);
+
+    assert.equal(await again.sessionCleanup.oldReleasesNotice(owner(again).id), undefined);
+    assert.equal(again.sessionMeta(worker.session)!.worktreeReleaseHandoff, undefined);
+});
+
+test("an old worktree that something held at the OK goes only after a notice, and the whole time from it", async (t) => {
     const { dataDir, repo, app, lead } = await setupSuite(t, "pp-6-held-", { graceMs: 100_000 });
     const worker = await startFinishedWorker(app, lead.id, "Held", "held");
     const { path } = app.sessionMeta(worker.session)!.worktree!;
@@ -2063,6 +2169,8 @@ test("an old worktree that something held at the update goes only after a notice
     const noticeOf = (from: PocketApp) =>
         from.sessionCleanup.autoWorktreeCleanup.oldReleasesNotice(owner(from).id);
 
+    assert.equal((await noticeOf(updated))?.asks.folders, 1);
+    await updated.sessionCleanup.startOldReleases(owner(updated).id);
     assert.equal(await noticeOf(updated), undefined, "nothing goes yet");
     assert.deepEqual((await scanWorktreeInventory(updated)).folders[0]!.release, {
         stays: 'The session "Visitor" uses it.',
@@ -2087,7 +2195,7 @@ test("an old worktree that something held at the update goes only after a notice
     const notice = await noticeOf(free);
 
     assert.equal(notice?.goes, 1);
-    assert.ok(notice.at >= freed + 100_000);
+    assert.ok(notice.at! >= freed + 100_000);
     free.sessionCleanup.autoWorktreeCleanup.closeOldReleasesNotice(owner(free).id);
     await free.close();
     await waitReleased(
@@ -3081,6 +3189,7 @@ test("linkedSessions.archive by the lead releases like accept, keeps a release t
             token: "b2-t4-beta1-tok",
             policyGen: app.config.worktreeCleanupOnCompleteGeneration,
             at: app.now(),
+            rule: 2,
             lastEntryId: 1,
         };
     });

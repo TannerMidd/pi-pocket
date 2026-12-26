@@ -399,6 +399,10 @@ export class SessionCleanup {
         return this.autoWorktreeCleanup.oldReleasesNotice(...args);
     }
 
+    startOldReleases(userId: string): Promise<void> {
+        return this.autoWorktreeCleanup.startOldReleases(userId);
+    }
+
     closeOldReleasesNotice(userId: string): void {
         this.autoWorktreeCleanup.closeOldReleasesNotice(userId);
     }

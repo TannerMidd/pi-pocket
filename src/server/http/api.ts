@@ -1223,6 +1223,14 @@ export function createApi(options: HttpOptions, auth: Auth) {
             });
         }
 
+        if (first === "old-worktrees" && second === "ok" && method === "POST") {
+            await app.sessionCleanup.startOldReleases(user.id);
+
+            return json(response, 200, {
+                notice: await app.sessionCleanup.oldReleasesNotice(user.id),
+            });
+        }
+
         if (first === "old-worktrees" && second === "closed" && method === "POST") {
             app.sessionCleanup.closeOldReleasesNotice(user.id);
 

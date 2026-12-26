@@ -1,7 +1,7 @@
 /**
  * Shows what an update does with old worktrees, on made-up records in a temporary folder: 31 linked workers that an
- * older version kept, then the first start of this version, a restart in the 2 hours, and the time after them. It
- * prints what the Worktrees screen says of each, and fails when something else happens.
+ * older version kept, then the first start of this version, the owner's OK, a restart in the 2 hours, and the
+ * time after them. It prints what the Worktrees screen says of each, and fails when something else happens.
  *
  *   node test/worktree-preview.ts [image.jpg]     (with a path: also pictures of the notice and that screen, by a Chromium)
  */
@@ -153,9 +153,14 @@ async function listed(): Promise<Map<string, WorktreeReleaseStatus | undefined>>
 const times = () =>
     workers.map(({ worker }) => app.sessionMeta(worker.session)?.worktreeReleaseHandoff?.at);
 
+app = await open();
+const lookAtNotice = () => app.sessionCleanup.oldReleasesNotice(owner(app).id);
+
+// Also the 4 that another session holds.
+assert.deepEqual((await lookAtNotice())?.asks, { folders: 26, branches: 0 });
 const updatedAt = Date.now();
 
-app = await open();
+await app.sessionCleanup.startOldReleases(owner(app).id);
 const first = await listed();
 const counts = new Map<string, number>();
 
@@ -172,7 +177,6 @@ for (const [line, count] of counts) {
     console.log(`${String(count).padStart(2)} | ${line}`);
 }
 
-const lookAtNotice = () => app.sessionCleanup.oldReleasesNotice(owner(app).id);
 const notice = await lookAtNotice();
 
 assert.deepEqual([notice?.goes, notice?.stays], [22, 9]);
@@ -241,7 +245,7 @@ async function picture(file: string): Promise<void> {
     await save(file.replace(/(\.\w+)?$/, "-notice$1"));
     assert.match(
         await page.evaluate(`return ${bar}.textContent;`),
-        /\.env files are deleted for good.*turn this off in the setting/s,
+        /deleted for good, with ignored files, \.env files, and copies of projects.*turn this off in the setting/s,
     );
     await page.evaluate(
         `[...${bar}.querySelectorAll(".button")].find((each) => each.textContent.trim() === "Setting").click();`,

@@ -1,5 +1,6 @@
-// The first start of 0.37.0 releases the old worktrees that a lead accepted or archived before. This bar tells the owner
-// what goes and when, until they open the list, close the bar, or the time ends. The server keeps whether it was closed.
+// Workers that were finished before the update to 0.37.0 keep their folders until the owner taps OK here: closing the bar
+// is no OK, and the next start of the server asks again. After the OK the bar says what goes and when, until they open the
+// list, close the bar, or the time ends. The server keeps whether it was closed.
 import { useEffect, useState } from "preact/hooks";
 import { api } from "./api-client.js";
 import { moduleSheetReady, openModuleSheet } from "./extension-ui.js";
@@ -24,11 +25,25 @@ function clock(at) {
     });
 }
 
+const after = (hours) =>
+    hours === 0
+        ? "at once"
+        : `after ${hours === 168 ? "1 week" : hours === 24 ? "1 day" : plural(hours, "hour")}`;
+
+const what = (folders, branches) =>
+    [
+        folders > 0 && plural(folders, "finished worktree"),
+        branches > 0 && `the merged branches of ${plural(branches, "old worker")}`,
+    ]
+        .filter(Boolean)
+        .join(" and ");
+
 export function OldWorktreesBar() {
     // The clean-up runs with the module off too: then only its list is missing.
     const ready = store.state.me?.role === "owner";
     const [notice, setNotice] = useState(null);
     const [turn, setTurn] = useState(0);
+    const [starting, setStarting] = useState(false);
     const { worktreeCleanupOnComplete, worktreeCleanupDelayHours } = store.state.server ?? {};
 
     useEffect(() => {
@@ -66,7 +81,7 @@ export function OldWorktreesBar() {
         };
     }, [ready, turn, worktreeCleanupOnComplete, worktreeCleanupDelayHours]);
     useEffect(() => {
-        if (!notice) {
+        if (!notice?.at) {
             return;
         }
 
@@ -89,20 +104,36 @@ export function OldWorktreesBar() {
             setNotice(null);
         });
 
-    const { goes, stays, branches, at } = notice;
+    const start = async () => {
+        setStarting(true);
+        await attempt(async () => setNotice((await api(`${ROUTE}/ok`, {})).notice ?? null));
+        setStarting(false);
+    };
+
+    const { asks, goes, stays, branches, at } = notice;
+    const asked = asks.folders + asks.branches > 0;
+    const timed = goes + branches > 0;
+    const one = asks.folders === 1 && asks.branches === 0;
+    const lines = [
+        asked &&
+            `${what(asks.folders, asks.branches)} from before the update ${one ? "stays" : "stay"} until you tap OK. Then ${one ? "it is" : "they are"} deleted ${after(worktreeCleanupDelayHours ?? 2)}.`,
+        timed &&
+            `${what(goes, branches)} will be removed at ${clock(at)}.${
+                stays === 0 ? "" : ` ${stays} ${stays === 1 ? "stays" : "stay"}.`
+            }`,
+    ];
+    const details = [
+        asks.folders + goes > 0 &&
+            "Folders are deleted for good, with ignored files, .env files, and copies of projects in them, also with work that was not pushed.",
+        "Chats, and branches with unmerged work, stay.",
+        timed && "To keep the folders, turn this off in the setting.",
+    ];
 
     return html`<div class="trust-bar old-worktrees-bar" role="status">
         <span class="grow">
-            ${`${[
-                ...(goes === 0 ? [] : [plural(goes, "finished worktree")]),
-                ...(branches === 0
-                    ? []
-                    : [`the merged branches of ${plural(branches, "old worker")}`]),
-            ].join(" and ")} will be removed at ${clock(at)}.${
-                stays === 0 ? "" : ` ${stays} ${stays === 1 ? "stays" : "stay"}.`
-            }`}
+            ${lines.filter(Boolean).join(" ")}
             <span class="old-worktrees-what">
-                Folders, ignored files, and .env files are deleted for good. Chats, and branches with unmerged work, stay. To keep the folders, turn this off in the setting.
+                ${details.filter(Boolean).join(" ")}
             </span>
         </span>
         <span class="trust-actions">
@@ -112,7 +143,10 @@ export function OldWorktreesBar() {
                     class="button small"
                     onClick=${() => {
                         openModuleSheet(MODULE, SHEET, { scanNow: true });
-                        void close();
+
+                        if (!asked) {
+                            void close();
+                        }
                     }}
                 >
                     Show list
@@ -121,6 +155,12 @@ export function OldWorktreesBar() {
             <button class="button small" onClick=${() => openSheet({ type: "worktree" })}>
                 Setting
             </button>
+            ${
+                asked &&
+                html`<button class="button small primary" disabled=${starting} onClick=${start}>
+                    OK
+                </button>`
+            }
             <button class="icon-button" aria-label="Close" title="Close" onClick=${close}>
                 <${Icon} name="close" size=${13} />
             </button>

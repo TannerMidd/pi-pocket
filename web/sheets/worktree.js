@@ -122,7 +122,7 @@ function OwnerWorktreeSettings({ grouped }) {
                     <div class="setting-text">
                         <span>Clean up finished workers' worktrees</span>
                         <span>
-                            After its lead accepts a worker, the rest is automatic: at the time below, the worker is archived and only the chat stays. The worktree folder is deleted with its ignored files, .env files, and scratch folder, and its branch goes too if one of your local branches has all of its commits. Else the branch stays, with uncommitted work on it, until you delete it.
+                            After its lead accepts a worker, the rest is automatic: at the time below, the worker is archived and only the chat stays. The worktree folder is deleted with its ignored files, .env files, scratch folder, and copies of projects in it, also with work that was not pushed. Its branch goes too if one of your local branches has all of its commits. Else the branch stays, with uncommitted work on it, until you delete it.
                         </span>
                     </div>
                     <${Switch}
