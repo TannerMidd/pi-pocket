@@ -104,7 +104,10 @@ before(async () => {
 
     const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
 
-    chrome = await Chromium.launch(browser, join(root, "touch-layout"), []);
+    // Chromium on Linux goes back on a swipe by itself: only the app's own swipes are tested. The last list counts.
+    chrome = await Chromium.launch(browser, join(root, "touch-layout"), [
+        "--disable-features=Translate,MediaRouter,OptimizationHints,AutofillServerCommunication,OverscrollHistoryNavigation",
+    ]);
     const cdp = chrome.connection;
     const { targetId } = await cdp.send("Target.createTarget", { url: "about:blank" });
     const { sessionId } = await cdp.send("Target.attachToTarget", { targetId, flatten: true });
