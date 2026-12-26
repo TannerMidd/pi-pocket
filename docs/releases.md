@@ -15,15 +15,6 @@ Pi Pocket ships a stable release every Friday. Between two Fridays, the next rel
 
 With Lancet Guard off, commands that a lead sends to a linked session run without an approval card ([#657](https://github.com/TannerMidd/pi-pocket/pull/657)). Tool search is off unless you chose a setting. An update in the app does not replace Node.js: the new [Windows](windows.md#updates) or [macOS](macos.md#updates) installer does.
 
-Known issues:
-
-- On a Mac, some system programs that detach themselves go on after you stop the background job that started them.
-- Use of your Claude plan counts at API prices for the spend limits.
-- The layout for tablets and unfolded phones was not tried on a real foldable phone.
-- A server that a worker started, but did not name as a server, keeps the worker "still running" until someone stops it.
-- An extension that never ends can still freeze the app. After 3 restarts in an hour, you must restart it yourself.
-- When the disk is full, a file that a shell command writes, or one with a hard link, can still be cut off.
-
 **[0.36.12](https://github.com/TannerMidd/pi-pocket/releases/tag/v0.36.12).** Ask Pi to save a plan, even with **Strict delegation** on. Open **Plan · v1** by the message box to copy it or request changes. In Plan mode, approve the revision you reviewed. Saving a draft does not change files or approve work ([#644](https://github.com/TannerMidd/pi-pocket/pull/644)).
 
 The web app uses smaller corners across panels, menus and buttons. You can undo an extension setting reset before saving ([#645](https://github.com/TannerMidd/pi-pocket/pull/645)). The website and docs now link to [Pi Pocket Desktop](desktop-app.md) ([#643](https://github.com/TannerMidd/pi-pocket/pull/643)).
