@@ -166,6 +166,22 @@ test("a built-in module that a later version adds is off in a new profile, and o
     assert.equal(loaderOf(new ConfigStore(join(root, "later-new"))).enabled("later.ts"), true);
 });
 
+test("a damaged config.json names the file, and nothing of what it has", () => {
+    const { file, ownerToken } = new ConfigStore(join(root, "damaged"));
+    const text = readFileSync(file, "utf8");
+
+    for (const damaged of ["", ownerToken, text.slice(0, -4), text.replace(":", ownerToken)]) {
+        writeFileSync(file, damaged);
+        assert.throws(
+            () => new ConfigStore(join(root, "damaged")),
+            (error: Error) =>
+                error.message === `${file} is damaged: it is not valid JSON.` &&
+                !("cause" in error),
+        );
+        assert.equal(readFileSync(file, "utf8"), damaged);
+    }
+});
+
 test("only the owner sees and finishes the walkthrough, and it closes in all of their tabs", async (t) => {
     const data = join(root, "route");
     let app = await openNew(data);

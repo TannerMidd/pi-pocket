@@ -243,7 +243,14 @@ export class ConfigStore {
         this.file = join(directory, "config.json");
 
         if (existsSync(this.file)) {
-            this.#config = JSON.parse(readFileSync(this.file, "utf8")) as PocketConfig;
+            const text = readFileSync(this.file, "utf8");
+
+            try {
+                this.#config = JSON.parse(text) as PocketConfig;
+            } catch {
+                // The error of `JSON.parse` quotes the file, which has the owner's token.
+                throw new Error(`${this.file} is damaged: it is not valid JSON.`);
+            }
         } else {
             const ownerToken = newToken();
 
