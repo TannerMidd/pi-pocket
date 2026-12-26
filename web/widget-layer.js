@@ -43,6 +43,7 @@ import {
     foldWidget,
     keepWidgetMemory,
     liftVeil,
+    openWidget,
     PHONE,
     placeNow,
     placeWidget,
@@ -55,6 +56,7 @@ import {
     windows,
 } from "./widget-target.js";
 import { changing } from "./widget-work.js";
+import { TOUCH_WIDE } from "./wide.js";
 
 const NAMES = {
     left: "Left",
@@ -182,6 +184,9 @@ function measureRooms() {
     }
 
     const top = controlsHigh();
+    // On a large touch screen the rail opens and folds the widgets, so none covers it.
+    const rail = TOUCH_WIDE.matches && boxOf(document.querySelector(".layout > .sidebar .rail"));
+    const from = rail && rail.x < innerWidth / 2 ? rail.x + rail.w : 0;
     const list =
         document.documentElement.dataset.rail === "on"
             ? null
@@ -198,7 +203,7 @@ function measureRooms() {
         list: list && side ? { ...list, y: side.y, h: side.h } : null,
         panel: panelsWide(gap),
         gap,
-        area: { x: 0, y: top, w: innerWidth, h: innerHeight - top },
+        area: { x: from, y: top, w: innerWidth - from, h: innerHeight - top },
     };
 }
 
@@ -322,7 +327,8 @@ function publishDocks(layout) {
 
     root.toggleAttribute(
         "data-pills",
-        layout.widgets.some((each) => place(each) === "pill" && each.id !== dragging?.id),
+        !TOUCH_WIDE.matches &&
+            layout.widgets.some((each) => place(each) === "pill" && each.id !== dragging?.id),
     );
 
     if (layout.widgets.length === 0 && root.dataset.focus === "widgets") {
@@ -1468,7 +1474,9 @@ function fold(id) {
     } else {
         foldWidget(id, true);
         requestAnimationFrame(() =>
-            document.querySelector(`.widget-pill[data-id="${id}"]`)?.focus({ preventScroll: true }),
+            document
+                .querySelector(`.widget-pill[data-id="${id}"], [data-pin="widget:${id}"]`)
+                ?.focus({ preventScroll: true }),
         );
     }
 }
@@ -1518,6 +1526,50 @@ function staysPill(entry) {
     return shownNow({ ...layout, widgets: others }).place(next) === "pill";
 }
 
+function unfold(entry) {
+    if (PHONE.matches) {
+        openSheetOf(entry.id);
+    } else if (staysPill(entry)) {
+        // Its dock has no room: it opens over the app.
+        changeWidget(entry.id, { place: "float", folded: false });
+    } else {
+        changeWidget(entry.id, { folded: false });
+    }
+}
+
+/**
+ * The open widgets as the rail of a large touch screen has them, in place of the pills: `open` folds one that shows, or
+ * opens one that does not.
+ */
+export function railWidgets() {
+    const layout = widgets();
+
+    if (!TOUCH_WIDE.matches || layout.widgets.length === 0) {
+        return [];
+    }
+
+    const { place } = shownNow(layout);
+
+    return layout.widgets.map((entry) => {
+        const { id } = entry;
+        const at = place(entry);
+        // One behind another in a dock comes to the front, and one in a window of its own gets the focus.
+        const shown = at !== "pill" && (!DOCKS.includes(at) || activeIn(at, layout) === id);
+
+        const open = () => {
+            if (at === "pill") {
+                unfold(entry);
+            } else if (shown && at !== "window") {
+                fold(id);
+            } else {
+                openWidget(id, entry.version);
+            }
+        };
+
+        return { id, name: nameOf(id), shown, open };
+    });
+}
+
 function Pill({ entry }) {
     const { id } = entry;
     const short = saidOf(id).short;
@@ -1525,13 +1577,8 @@ function Pill({ entry }) {
     const open = () => {
         if (dragged) {
             dragged = false;
-        } else if (PHONE.matches) {
-            openSheetOf(id);
-        } else if (staysPill(entry)) {
-            // Its dock has no room: it opens over the app.
-            changeWidget(id, { place: "float", folded: false });
         } else {
-            changeWidget(id, { folded: false });
+            unfold(entry);
         }
     };
 
@@ -1767,6 +1814,7 @@ export function WidgetLayer() {
         ${
             pills.length > 0 &&
             !sheet &&
+            !TOUCH_WIDE.matches &&
             html`<${Pills} pills=${pills} style=${`right:${right}px;bottom:${bottom}px;max-width:${pane.w - 32}px`} />`
         }
         <div class="widget-boxes">

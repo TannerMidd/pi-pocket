@@ -80,7 +80,8 @@
 }
 
 /* Keep the desktop rail uncovered when a left-side navigation drawer floats over the workspace. */
-@media (min-width: 960px) {
+@media (min-width: 960px),
+    (min-width: 600px) and (min-device-width: 600px) and (min-device-height: 600px) and (pointer: coarse) {
     .sheet-host[data-navigation="over"][data-navigation-side="left"] .overlay {
         left: calc(var(--place-rail-width) + env(safe-area-inset-left));
     }

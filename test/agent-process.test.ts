@@ -28,6 +28,7 @@ import {
     symlinkSync,
     writeFileSync,
 } from "node:fs";
+import fs from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
@@ -36,6 +37,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { withCancel } from "@earendil-works/chord/context";
 import type { ConversationId } from "@earendil-works/pi-durable";
 import { AGENT_LIMITS, AgentProcesses, killLeft, toolRunner } from "../src/server/agent-process.ts";
+import { replaceFile } from "../src/server/replace-file.ts";
 
 void home;
 const failure = (code: string) => Object.assign(new Error(`spawn ${code}`), { code });
@@ -151,6 +153,32 @@ test("a write replaces the file in one step, and keeps its mode, links, and seco
     assert.equal(statSync(script).mode & 0o777, 0o755);
     assert.equal(readFileSync(second, "utf8"), "new", "in place, for its other name");
     assert.deepEqual(readdirSync(dir).sort(), ["link.sh", "script.sh", "second", "twin"]);
+});
+
+test("a write that fails on a full disk leaves the old file whole", async (t) => {
+    const dir = join(folder, "full");
+    const file = join(dir, "a.txt");
+    const write = fs.writeFile.bind(fs);
+    let code = "ENOSPC";
+
+    mkdirSync(dir);
+    writeFileSync(file, "old, and whole");
+    t.mock.method(fs, "writeFile", async (path: string) => {
+        await write(path, "new");
+
+        throw failure(code);
+    });
+    syncBuiltinESMExports();
+    t.after(() => {
+        t.mock.restoreAll();
+        syncBuiltinESMExports();
+    });
+
+    await assert.rejects(replaceFile(file, "new text", undefined), { code });
+    code = "EACCES";
+    assert.equal(await replaceFile(file, "new text", undefined), false, "in place, then");
+    assert.equal(readFileSync(file, "utf8"), "old, and whole");
+    assert.deepEqual(readdirSync(dir), ["a.txt"]);
 });
 
 test("a killed process ends its commands, and its call says that nobody knows how far it came", async (t) => {

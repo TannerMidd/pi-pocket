@@ -993,6 +993,8 @@ export type BackgroundTask = {
     left?: number[];
     /** The machine's boot it started in: a task of another boot has no process left. */
     boot?: string;
+    /** It never ends by itself: a linked worker is finished without it, and it is closed then. */
+    server?: true;
     endedAt?: number;
     /** When Pi was told that it ended, if it was: a task told once is not told again. */
     toldAt?: number;

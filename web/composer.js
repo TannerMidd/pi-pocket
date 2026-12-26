@@ -452,6 +452,9 @@ export function Composer({ focusOnOpen = true }) {
     // ↑ through what was sent before: where in that list, and the draft ↓ comes back to, with its pieces. Ctrl+R
     // searches it.
     const [browsing, setBrowsing] = useState(null);
+    /** No one types: on a large touch screen the empty box is one row (touch-layout.css). */
+    const [resting, setResting] = useState(true);
+    const rest = useRef(0);
     const [searching, setSearching] = useState(null);
     const searchingNow = useRef(false);
 
@@ -2545,10 +2548,23 @@ export function Composer({ focusOnOpen = true }) {
                     </div>`
                 }
                 <div
-                    class=${`composer ${busy ? "busy" : ""} ${filled ? "filled" : ""} ${sending ? "sending" : ""} ${quoted.length > 0 ? "quoting" : ""}`}
+                    class=${`composer ${busy ? "busy" : ""} ${filled ? "filled" : ""} ${sending ? "sending" : ""} ${quoted.length > 0 ? "quoting" : ""} ${resting && boxText === "" && !filled && !busy && !dictation.listening ? "resting" : ""}`}
                     data-quote-style=${quoteStyle === "separate" ? undefined : quoteStyle}
                     data-part="message-box"
                     aria-busy=${sending ? "true" : undefined}
+                    onFocusIn=${(event) => {
+                        clearTimeout(rest.current);
+
+                        // Not for a button, which would move from under the tap.
+                        if (event.target === box.current) {
+                            setResting(false);
+                        }
+                    }}
+                    onFocusOut=${() => {
+                        // Nor may the box move what the tap that leaves it lands on.
+                        clearTimeout(rest.current);
+                        rest.current = setTimeout(() => setResting(true), 300);
+                    }}
                     onClick=${(event) => {
                         // The box is one target: a tap on its edge, around the files sent along, between its buttons,
                         // or on Send with nothing to send (a disabled button takes no taps), goes to the text.

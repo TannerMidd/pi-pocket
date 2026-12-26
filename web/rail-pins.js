@@ -11,6 +11,8 @@ import { isRailPinned, railPins, toggleRailPin } from "./theme.js";
 import { html, Icon, railState, useScrollMore } from "./ui.js";
 import { favorites, openThisWidget } from "./widget-open.js";
 import { saidOf, Short, symbolOf, wants } from "./widget-said.js";
+import { railWidgets } from "./widget-layer.js";
+import { TOUCH_WIDE } from "./wide.js";
 
 function countSubagents(sessions) {
     const totals = { working: 0, waiting: 0, failed: 0, dealt: 0 };
@@ -46,9 +48,12 @@ function scrollFocusedIntoView(event) {
 /** Resolve all currently available pinned shortcuts in the user's pin order. */
 export function resolvedRailPins() {
     const ids = railPins();
-    const starred = widgetsAvailable() ? favorites() : [];
+    const starred = widgetsAvailable() ? favorites().slice(0, 6) : [];
+    // On a large touch screen the rail has every open widget too, where a computer has pills over the message box.
+    const opened = widgetsAvailable() ? railWidgets() : [];
+    const others = opened.filter((each) => !starred.some(({ id }) => id === each.id));
 
-    if (ids.length === 0 && starred.length === 0) {
+    if (ids.length === 0 && starred.length === 0 && others.length === 0) {
         return [];
     }
 
@@ -212,20 +217,28 @@ export function resolvedRailPins() {
     }
 
     // Favorite widgets: one tap from anywhere. One that runs shows its short value, as its pill does.
-    for (const widget of starred.slice(0, 6)) {
+    for (const widget of [...starred, ...others]) {
+        const now = opened.find((each) => each.id === widget.id);
+
         items.push({
             id: `widget:${widget.id}`,
-            label: widget.name,
+            // The rail's 64px hold one word.
+            label: TOUCH_WIDE.matches ? widget.name.split(" ")[0] : widget.name,
             title: widget.name,
             widget: widget.id,
             icon: symbolOf(widget.name),
             badge: "",
             alert: wants(widget.id),
-            open: widgetOf(widget.id) !== undefined,
-            toggles: false,
+            open: now ? now.shown : widgetOf(widget.id) !== undefined,
+            toggles: now !== undefined,
             onClick: () => {
                 closeSheet();
-                openThisWidget(widget.id);
+
+                if (now) {
+                    now.open();
+                } else {
+                    openThisWidget(widget.id);
+                }
             },
         });
     }

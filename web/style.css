@@ -917,7 +917,8 @@ kbd {
     --inset-r: env(safe-area-inset-right);
 }
 
-@media (min-width: 960px) {
+@media (min-width: 960px),
+    (min-width: 600px) and (min-device-width: 600px) and (min-device-height: 600px) and (pointer: coarse) {
     :root {
         --inset-l: 0px;
     }
@@ -1053,7 +1054,8 @@ kbd {
     display: none;
 }
 
-@media (min-width: 960px) {
+@media (min-width: 960px),
+    (min-width: 600px) and (min-device-width: 600px) and (min-device-height: 600px) and (pointer: coarse) {
     .sidebar {
         display: flex;
     }
@@ -1318,7 +1320,8 @@ kbd {
     }
 }
 
-@media (min-width: 960px) {
+@media (min-width: 960px),
+    (min-width: 600px) and (min-device-width: 600px) and (min-device-height: 600px) and (pointer: coarse) {
     :root {
         --panel-bar-h: var(--bar-h);
     }
@@ -1631,7 +1634,11 @@ kbd {
 }
 
 /* Below the sidebar's width the top bar leads back to the session list. */
-@media (max-width: 959px) {
+@media not ((min-width: 960px) or
+        (
+            (min-width: 600px) and (min-device-width: 600px) and (min-device-height: 600px) and
+                (pointer: coarse)
+        )) {
     .topbar > :first-child {
         margin-left: 4px;
     }
@@ -23866,22 +23873,17 @@ button.ft-row:active {
         width: 32px;
         height: 36px;
     }
-    /* Split the gap evenly with the model and the send mode. */
-    .composer-row .more-button::before {
-        content: "";
-        position: absolute;
-        inset: -4px -2px;
-    }
     .composer-row .stop-button,
     .composer-row .send-button {
         width: 36px;
         height: 36px;
     }
-    /* Kept small to fit one line on a phone; a layer past each takes a tap about 40px wide and tall. */
+    /* Kept small to fit one line on a phone; a layer past each takes a tap 44px wide and tall. */
     .composer-row
         :is(
             .places-button,
             .attach-button,
+            .more-button,
             .model-chip,
             .plan-chip,
             .mode-pick-button,
@@ -23895,6 +23897,7 @@ button.ft-row:active {
         :is(
             .places-button,
             .attach-button,
+            .more-button,
             .model-chip,
             .plan-chip,
             .mode-pick-button,
@@ -23904,11 +23907,14 @@ button.ft-row:active {
         )::before {
         content: "";
         position: absolute;
-        inset: -4px -2px;
+        inset: calc((100% - 44px) / 2) min(0px, (100% - 44px) / 2);
     }
-    /* The chips are shorter: their layers reach further up and down. */
-    .composer-row :is(.model-chip, .plan-chip, .mode-pick-button)::before {
-        inset: -5px -2px;
+    /* To the side where the row has room, not over their neighbor's. */
+    .composer-row :is(.stop-button, .send-button)::before {
+        inset: -4px -2px -4px -8px;
+    }
+    .composer-row :is(.stop-button, .send-button):last-child::before {
+        inset: -4px -6px -4px -2px;
     }
     /* The modes in its menu, a thumb's height each. */
     .mode-menu .session-menu-item {

@@ -1,6 +1,7 @@
 // A worker is finished once none of its background jobs runs, and Pi Pocket closes all else that it left running, but
 // never a program of someone else.
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -10,7 +11,7 @@ import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi
 import type { ConversationId } from "@earendil-works/pi-durable";
 import type { PocketApp } from "../src/server/app.ts";
 import type { Program } from "../src/server/processes.ts";
-import { programsOf } from "../src/server/worker-programs.ts";
+import { follow, programsOf, type Ran } from "../src/server/worker-programs.ts";
 import { lastText, modelTexts, loadTools, owner, say, scriptedModel, until } from "./helpers.ts";
 import { makeTempDir, openWorktreeApp } from "./worktree-helpers.ts";
 
@@ -101,6 +102,64 @@ test("a worker is not finished while a background job of it runs, and what it sa
     assert.equal(await reports(app, lead, "finished its run"), before + 1);
     assert.ok(windows || !alive(-job.pid), "nothing of the job runs");
     assert.equal(app.linkedSessions.hasPendingReport(id), false);
+});
+
+test("a server that a worker started is closed when nothing else of it runs, and one of the lead stays", async (t) => {
+    const { app, lead, worker } = await setup(t);
+    const id = await worker("Worker");
+    const start = (session: ConversationId, server: boolean) =>
+        app.background.start(session, { command: "sleep 600", server, requestedBy: owner(app).id });
+    const server = await start(id, true);
+    const job = await start(id, false);
+    const leads = await start(lead, true);
+    const running = async (session: ConversationId) =>
+        (await app.background.list(session))
+            .filter(({ status }) => status === "running")
+            .map((each) => each.id);
+
+    await say(app, id, "finished now");
+    await say(app, lead, "ready");
+    assert.deepEqual((await running(id)).sort(), [server.id, job.id].sort());
+    assert.equal(await reports(app, lead, "finished now"), 0);
+
+    const before = (await modelTexts(app, id)).length;
+
+    await app.background.stop(id, job.id);
+    await until(async () => (await reports(app, lead, "finished now")) === 1, "the report");
+    assert.deepEqual(await running(id), []);
+    assert.ok(windows || !alive(-server.pid), "nothing of the server runs");
+    assert.deepEqual(await running(lead), [leads.id]);
+    assert.equal((await modelTexts(app, id)).length, before, "it does not wake the worker");
+    await app.background.stop(lead, leads.id);
+});
+
+test("a server stays while a job that ended is still to wake its worker, and is closed after that", async (t) => {
+    let server = 0;
+    let woken: boolean | undefined;
+    const { base, app, lead, worker } = await setup(t, (request) => {
+        const job = lastText(request as never).text.includes("the-job");
+
+        if (job) {
+            woken = alive(server);
+        }
+
+        return fauxAssistantMessage([fauxText(job ? "used it" : "ready")]);
+    });
+    const id = await worker("Worker");
+    const go = join(base, "go");
+    const requestedBy = owner(app).id;
+
+    server = (await app.background.start(id, { command: "sleep 600", server: true, requestedBy }))
+        .pid;
+    await app.background.start(id, {
+        command: `until [ -e '${go}' ]; do sleep 0.1; done; echo the-job`,
+        notify: true,
+        requestedBy,
+    });
+    writeFileSync(go, "");
+    await until(async () => (await reports(app, lead, "used it")) === 1, "the report");
+    assert.equal(woken, true, "the server runs when the job wakes the worker");
+    assert.ok(!alive(server), "nothing of the server runs");
 });
 
 test("a worker cannot be accepted while something that it started runs, and the answer names it", async (t) => {
@@ -264,6 +323,52 @@ test("a worker is not finished while a subagent of it works", async (t) => {
     await until(async () => (await brought()) > before, "the report after the subagent");
 });
 
+test("a program with no parent, a session of its own, and no environment is closed, and another one like it stays", async (t) => {
+    const { base, app, worker } = await setup(t);
+    const id = await worker("Worker");
+    const script = join(base, "launch.mjs");
+    const file = join(base, "launched");
+    const { SystemRoot } = process.env;
+    const options = {
+        detached: true,
+        stdio: "ignore",
+        env: { ...(windows ? { SystemRoot } : {}) },
+    };
+    const code = ["-e", "setInterval(() => {}, 1000)"];
+
+    writeFileSync(
+        script,
+        `import { spawn } from "node:child_process";
+        import { writeFileSync } from "node:fs";
+        const child = spawn(process.execPath, ${JSON.stringify(code)}, ${JSON.stringify(options)});
+        child.unref();
+        setTimeout(() => { writeFileSync(process.argv[2], String(child.pid)); process.exit(); }, 3000);`,
+    );
+    const other = spawn(process.execPath, code, options as never).pid!;
+    const slashes = (path: string) => `"${path.replaceAll("\\", "/")}"`;
+    const [pid] = await runIn(app, id, `node ${slashes(script)} ${slashes(file)}; true`, file);
+
+    assert.ok(alive(pid!));
+    // The same from a background job, whose end finishes the worker.
+    await app.background.start(id, {
+        command: `node ${slashes(script)} ${slashes(`${file}-job`)}; true`,
+        notify: false,
+        requestedBy: owner(app).id,
+    });
+    await until(() => existsSync(`${file}-job`) && !app.hasRunningBackground(id), "the job ended");
+    const ofJob = Number(readFileSync(`${file}-job`, "utf8"));
+
+    t.after(() => {
+        for (const each of [pid!, ofJob, other]) {
+            if (alive(each)) {
+                process.kill(each, "SIGKILL");
+            }
+        }
+    });
+    await until(() => !alive(pid!) && !alive(ofJob), "the programs closed");
+    assert.ok(alive(other));
+});
+
 test("a program that hides its environment and lost its parent is closed", async (t) => {
     if (process.platform !== "darwin" || !existsSync(CHROME)) {
         t.skip("needs macOS and an app that hides its environment");
@@ -350,4 +455,87 @@ test("only a program that is surely the worker's counts", () => {
         ),
         [30, 32],
     );
+});
+
+test("what a command starts is known by its parent, also when that ended before the next look", () => {
+    const now = Date.now();
+    const row = (pid: number, parent: number, start: number) => ({ pid, parent, start });
+    const ran: Ran[] = [{ pid: 7, at: now - 5000 }];
+    const [script, child, other] = [row(8, 7, now - 4000), row(9, 8, now - 3000), row(20, 2, now)];
+
+    // Its number was another's before, whose child is no part of it.
+    follow([row(7, 1, now - 5000), script, child, other, row(21, 7, now - 60_000)], ran);
+    assert.deepEqual(
+        ran.map(({ pid }) => pid),
+        [7, 8, 9],
+    );
+    follow([row(7, 1, now - 5000), child, other], ran);
+    assert.deepEqual(
+        ran.map(({ ended }) => ended !== undefined),
+        [false, true, false],
+    );
+
+    const program = (pid: number, parent: number, start: number): Program => ({
+        ...row(pid, parent, start),
+        group: pid,
+        leads: true,
+        command: "x",
+        env: "",
+    });
+    const found = (platform: NodeJS.Platform) =>
+        programsOf(
+            // 10 came after the last look at its parent 8.
+            [program(9, 1, now - 3000), program(10, 8, now - 2000), program(20, 1, now)],
+            { folder: "/data/scratch/40", ran },
+            [],
+            platform,
+        ).map(({ pid }) => pid);
+
+    assert.deepEqual(found("darwin"), [9]);
+    assert.deepEqual(found("linux"), [9]);
+    assert.deepEqual(found("win32"), [9, 10]);
+});
+
+test("a program that got the number of one that ended is not the worker's, nor what it starts", () => {
+    const now = Date.now();
+    const program = (pid: number, parent: number, start: number): Program => ({
+        pid,
+        parent,
+        start,
+        group: pid,
+        leads: true,
+        command: "x",
+        env: "",
+    });
+    const saw = (): Ran[] => [
+        { pid: 7, at: now - 90_000, ended: now - 80_000 },
+        { pid: 8, at: now - 85_000, seen: true },
+    ];
+    // Between two commands, 8 ended, and another program got its number.
+    const all = [
+        program(8, 1, now - 50_000),
+        { ...program(9, 8, now - 40_000), group: 8 },
+        program(10, 8, now - 30_000),
+    ];
+    const ran = saw();
+
+    follow(all, ran);
+    assert.deepEqual(
+        ran.map(({ pid }) => pid),
+        [7, 8],
+    );
+
+    for (const platform of ["darwin", "linux", "win32"] as const) {
+        for (const known of [ran, saw()]) {
+            const worker = { folder: "/data/scratch/40", ran: known };
+
+            assert.deepEqual(programsOf(all, worker, [], platform), [], platform);
+        }
+    }
+
+    // No look saw 8 for a moment, and then its number was used again at once.
+    const quick: Ran[] = [{ pid: 8, at: now - 85_000, ended: now - 50_500, seen: true }];
+
+    follow(all, quick);
+    assert.equal(quick.length, 1);
 });

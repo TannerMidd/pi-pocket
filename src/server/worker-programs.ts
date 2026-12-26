@@ -8,17 +8,63 @@ import { existsSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 import type { ConversationId } from "@earendil-works/pi-durable";
 import type { PocketApp } from "./app.ts";
+import type { BackgroundView } from "./background.ts";
 import { describe } from "./errors.ts";
 import { type Program, programs } from "./processes.ts";
 
-/** A command or a background job of the worker, and when it ran. */
-export type Ran = { pid: number; at: number; ended?: number };
+/** A command or a background job of the worker, or what one of them started (`seen`), and when it ran. */
+export type Ran = { pid: number; at: number; ended?: number; seen?: true };
 
 /** `ps` gives the start of a process in whole seconds. */
 const START_MS = 1000;
 
-const during = ({ start }: Program, { at, ended = Date.now() }: Ran) =>
+type Started = Pick<Program, "pid" | "parent" | "start">;
+
+const during = ({ start }: Started, { at, ended = Date.now() }: Ran) =>
     start >= at - START_MS && start <= ended + START_MS;
+
+const runs = ({ status }: BackgroundView) => status === "running" || status === "starting";
+
+const isOne = (each: Started, ran: Ran | undefined) =>
+    ran?.pid === each.pid && Math.abs(each.start - ran.at) <= START_MS;
+
+/** Note which of `ran` ended: before another program got its number, so that neither that one nor its children count. */
+function noteEnded(all: readonly Started[], ran: readonly Ran[]): void {
+    const there = new Map(all.map((each) => [each.pid, each]));
+
+    for (const one of ran) {
+        const each = there.get(one.pid);
+
+        if (one.seen === true && (each === undefined || !isOne(each, one))) {
+            one.ended = Math.min(
+                one.ended ?? Date.now(),
+                each === undefined ? Infinity : each.start - START_MS - 1,
+            );
+        }
+    }
+}
+
+/** Add to `ran` what its programs started, while the parent of each is still there to tell. */
+export function follow(all: readonly Started[], ran: Ran[]): void {
+    noteEnded(all, ran);
+
+    const byPid = new Map(ran.map((one) => [one.pid, one]));
+
+    for (let before = -1; before !== ran.length;) {
+        before = ran.length;
+
+        for (const each of all) {
+            const parent = byPid.get(each.parent);
+
+            if (parent !== undefined && during(each, parent) && !isOne(each, byPid.get(each.pid))) {
+                const one: Ran = { pid: each.pid, at: each.start, seen: true };
+
+                ran.push(one);
+                byPid.set(one.pid, one);
+            }
+        }
+    }
+}
 
 /** Whether `text` has `value` with one of `before` (or nothing) in front of it, and one of `after` behind it. */
 const holds = (text: string, value: string, before: string, after: string) =>
@@ -34,6 +80,9 @@ export function programsOf(
     platform: NodeJS.Platform = process.platform,
 ): Program[] {
     const { folder, ran } = worker;
+
+    noteEnded(all, ran);
+
     const byPid = new Map(all.map((each) => [each.pid, each]));
     const kept = new Set(keep);
 
@@ -50,6 +99,10 @@ export function programsOf(
     );
 
     const started = (each: Program) => {
+        if (ran.some((one) => isOne(each, one))) {
+            return true;
+        }
+
         if (platform === "win32") {
             return ran.some((one) => one.pid === each.parent && during(each, one));
         }
@@ -110,8 +163,8 @@ export class WorkerPrograms {
         this.#app = app;
     }
 
-    /** A command of the agent `name` started or ended (`agent-process.ts`). */
-    heard(name: string, pid: number, on: boolean): void {
+    /** A command of the agent `name` started or ended (`agent-process.ts`), or a background job of a session. */
+    heard(name: string, pid: number, on: boolean, at = Date.now()): void {
         const id = this.#app.rootOf(Number(name) as unknown as ConversationId);
 
         if (this.#app.sessionMeta(id)?.linkedFrom === undefined) {
@@ -123,10 +176,31 @@ export class WorkerPrograms {
         this.#ran.set(id, ran);
 
         if (on) {
-            ran.push({ pid, at: Date.now() });
+            const one: Ran = { pid, at };
+
+            ran.push(one);
+            void this.#follow(one, ran);
         } else {
             for (const each of ran.filter((one) => one.pid === pid)) {
                 each.ended ??= Date.now();
+            }
+        }
+    }
+
+    /** While a command or a job runs, see what it starts: later, a program without a parent or an environment tells nothing. */
+    async #follow(one: Ran, ran: Ran[]): Promise<void> {
+        while (one.ended === undefined) {
+            await delay(Math.min(Math.max(Date.now() - one.at, 100), 1000), undefined, {
+                ref: false,
+            });
+
+            const all =
+                one.ended === undefined
+                    ? await this.#app.background.allProcesses().catch(() => undefined)
+                    : undefined;
+
+            if (all !== undefined) {
+                follow(all, ran);
             }
         }
     }
@@ -151,9 +225,7 @@ export class WorkerPrograms {
             return undefined;
         }
 
-        const jobs = (await this.#jobs(id)).filter(
-            ({ status }) => status === "running" || status === "starting",
-        );
+        const jobs = (await this.#jobs(id)).filter(runs);
 
         return [...jobs.map(({ command }) => command), ...(this.stuck.get(id) ?? [])];
     }
@@ -166,6 +238,21 @@ export class WorkerPrograms {
         ).flat();
     }
 
+    /** Stop the servers of an idle worker, once nothing else of it runs. */
+    async #closeServers(id: ConversationId): Promise<void> {
+        const app = this.#app;
+        const all = await app.background.list(id);
+        const jobs = all.filter(runs);
+        // A job that ended and is still to be told wakes the worker.
+        const busy =
+            app.conversationsOf(id).some((each) => app.isBusy(each)) ||
+            all.some(({ untold }) => untold);
+
+        if (app.sessionMeta(id)?.linkedFrom && !busy && jobs.every(({ server }) => server)) {
+            await Promise.all(jobs.map((job) => app.background.stop(id, job.id)));
+        }
+    }
+
     /** End what an idle worker left running. Gives whether it is finished. */
     async close(id: ConversationId): Promise<boolean> {
         const app = this.#app;
@@ -175,6 +262,8 @@ export class WorkerPrograms {
         let why = "a program that this worker left does not end";
 
         try {
+            await this.#closeServers(id);
+
             for (let tries = 0; tries < 20; tries++) {
                 if (works()) {
                     return false;
