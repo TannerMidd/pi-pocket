@@ -2,24 +2,29 @@
 
 Pi Pocket ships a stable release every Friday. Between two Fridays, the next release comes out as betas that people can choose to run.
 
-**Latest beta: [0.37.0-beta.9](https://github.com/TannerMidd/pi-pocket/releases/tag/v0.37.0-beta.9) · Your Claude plan, through your own Claude Code.** Pi can work with the Claude models of your Claude plan. Install Claude Code on the computer that runs Pi Pocket, run `claude auth login` there, and open **Providers** ([features](features.md)).
+**Latest release: [0.37.0](https://github.com/TannerMidd/pi-pocket/releases/tag/v0.37.0) · Workspaces, widgets, and your Claude plan.** Give one or more folders a name and group your sessions by it, in **Appearance → Group sessions by → Workspace**. Ask Pi for a small tool: it stays open when you change sessions, and **Tools → Widgets** has it again later ([guide](widgets.md), [#649](https://github.com/TannerMidd/pi-pocket/pull/649)). Pi can work with the Claude models of your Claude plan, through the Claude Code that you installed: run `claude auth login` on the computer that runs Pi Pocket, then open **Providers** ([features](features.md)).
 
 > [!WARNING]
-> **0.37.0 deletes the worktree folders** of linked workers that their lead accepted or archived, after 2 hours, with ignored files, uncommitted `.env` files, and the worker's scratch folder. **Clones and other repositories in those folders go too, also with work that is on no remote.** Conversations stay, and other uncommitted work of the worktree is saved on the worker's branch first. That branch is deleted only when its last commit is on a local branch of yours and nothing was saved on it. Workers that were finished before the update keep their folders until you tap **OK** in the bar at the top. The betas up to 0.37.0-beta.9 do not ask: their time starts at the first start. To keep all folders, turn off **Clean up finished workers' worktrees** in **Menu → App settings → Worktrees**, for those betas before you update.
->
-> On a Mac, some system programs that detach themselves go on after you stop the background job that started them. Use of your Claude plan counts at API prices for the spend limits.
+> **0.37.0 deletes the worktree folders** of linked workers that their lead accepted or archived, after 2 hours, with ignored files, uncommitted `.env` files, and the worker's scratch folder. **Clones and other repositories in those folders go too, also with work that is on no remote.** Conversations stay, and other uncommitted work of the worktree is saved on the worker's branch first. That branch is deleted only when its last commit is on a local branch of yours and nothing was saved on it. Workers that were finished before the update keep their folders until you tap **OK** in the bar at the top. If you ran a 0.37.0 beta, the old workers that it took over keep the time that it gave them, with no question. To keep all folders, turn off **Clean up finished workers' worktrees** in **Menu → App settings → Worktrees**.
 
-**[0.37.0-beta.8](https://github.com/TannerMidd/pi-pocket/releases/tag/v0.37.0-beta.8).** On a large touch screen, a slim bar at the left has your places and widgets, and the session list is beside the chat. It was not tested on a real phone yet. If Pi Pocket freezes for a minute, it now starts again by itself. A server that a worker starts for its work is closed when the worker is finished. When the disk is full, a file that Pi edits keeps its old text in most cases.
-
-**[0.37.0-beta.7](https://github.com/TannerMidd/pi-pocket/releases/tag/v0.37.0-beta.7).** The report of a linked worker reaches its lead once nothing that was started in its session still runs. Programs that a worker leaves running are closed. After its lead accepts a worker, the rest is automatic: at the set time its folders go, and it is archived. When you stop a background job, it shows as stopped only once its programs have ended, except for some system programs on a Mac that detach themselves.
-
-**[0.37.0-beta.6](https://github.com/TannerMidd/pi-pocket/releases/tag/v0.37.0-beta.6).** Commands and file work of each agent run in a process of its own, so one that hangs or crashes holds up only itself. Each linked worker gets a scratch folder for its temporary files, which goes after its work is accepted. A project folder that does not answer (iCloud, a network) no longer freezes the app: only the sessions in it wait.
-
-**[0.37.0-beta.5](https://github.com/TannerMidd/pi-pocket/releases/tag/v0.37.0-beta.5).** Widgets now stay open when you change sessions: dock them, let them float, fold them, or give them a window of their own. Find one from the launcher, with `@`, or in **Tools → Widgets** ([guide](widgets.md)). The app is calmer on a computer, and a finished worker leaves only its chat and, when needed, its branch.
+- **Touch screens.** Tablets and unfolded phones have a slim bar at the left with your places and widgets, and the session list is beside the chat.
+- **Linked workers.** A worker counts as finished only when none of its background jobs and subagents still run, and Pi Pocket then closes what it left running. Each one has a scratch folder for its temporary files.
+- **Fewer freezes.** Commands and file work of each agent run in a process of their own. A project folder that does not answer holds up only its own sessions. If Pi Pocket freezes for a minute, it starts again by itself.
+- **First start.** A new install starts with stock Pi, and a walkthrough turns features on ([#656](https://github.com/TannerMidd/pi-pocket/pull/656)).
+- **Smaller things.** A path in a message opens the file it means. Session rows take one line, and the top bar keeps less used buttons in the menu.
 
 With Lancet Guard off, commands that a lead sends to a linked session run without an approval card ([#657](https://github.com/TannerMidd/pi-pocket/pull/657)). Tool search is off unless you chose a setting. An update in the app does not replace Node.js: the new [Windows](windows.md#updates) or [macOS](macos.md#updates) installer does.
 
-**Latest release: [0.36.12](https://github.com/TannerMidd/pi-pocket/releases/tag/v0.36.12).** Ask Pi to save a plan, even with **Strict delegation** on. Open **Plan · v1** by the message box to copy it or request changes. In Plan mode, approve the revision you reviewed. Saving a draft does not change files or approve work ([#644](https://github.com/TannerMidd/pi-pocket/pull/644)).
+Known issues:
+
+- On a Mac, some system programs that detach themselves go on after you stop the background job that started them.
+- Use of your Claude plan counts at API prices for the spend limits.
+- The layout for tablets and unfolded phones was not tried on a real foldable phone.
+- A server that a worker started, but did not name as a server, keeps the worker "still running" until someone stops it.
+- An extension that never ends can still freeze the app. After 3 restarts in an hour, you must restart it yourself.
+- When the disk is full, a file that a shell command writes, or one with a hard link, can still be cut off.
+
+**[0.36.12](https://github.com/TannerMidd/pi-pocket/releases/tag/v0.36.12).** Ask Pi to save a plan, even with **Strict delegation** on. Open **Plan · v1** by the message box to copy it or request changes. In Plan mode, approve the revision you reviewed. Saving a draft does not change files or approve work ([#644](https://github.com/TannerMidd/pi-pocket/pull/644)).
 
 The web app uses smaller corners across panels, menus and buttons. You can undo an extension setting reset before saving ([#645](https://github.com/TannerMidd/pi-pocket/pull/645)). The website and docs now link to [Pi Pocket Desktop](desktop-app.md) ([#643](https://github.com/TannerMidd/pi-pocket/pull/643)).
 
