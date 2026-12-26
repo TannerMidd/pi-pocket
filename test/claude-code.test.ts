@@ -420,9 +420,12 @@ const alone = (name: string) =>
         working: () => works,
     });
 
+/** The stand-in waits for a call of a tool that it has, and goes on by itself after any other. */
+const tools = [{ name: "bash", description: "", parameters: { type: "object" } }];
+
 const ask = (claude: ClaudeCode, messages: Message[]) =>
     claude.provider
-        .streamSimple(model(), normalizeContext({ messages }), { sessionId: "1" })
+        .streamSimple(model(), normalizeContext({ messages, tools }), { sessionId: "1" })
         .result();
 
 test("a process ends an hour after its last answer, and its files with it", async (t) => {
