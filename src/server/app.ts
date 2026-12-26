@@ -822,8 +822,9 @@ export class PocketApp {
             // The setting of `extensions/claude-code.ts`.
             resting: () => Number(this.config.extensionSettings(CLAUDE_CODE).resting ?? RESTING),
         });
-        this.events.on("run.ended", ({ conversationId, outcome }) => {
-            if (outcome === "aborted") {
+        this.events.on("run.ended", ({ conversationId, session, outcome }) => {
+            // A subagent that answered seldom gets more to do.
+            if (outcome === "aborted" || conversationId !== session) {
                 this.claudeCode.end((id) => id === conversationId);
             }
         });

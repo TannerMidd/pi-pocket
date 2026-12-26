@@ -27,6 +27,15 @@ export type Item = {
     model?: string;
 };
 
+/** Remove a folder of files for a start. One that Windows still holds goes at the next start of the server. */
+export function removeFolder(path: string): void {
+    try {
+        rmSync(path, { recursive: true, force: true });
+    } catch {
+        // Said above.
+    }
+}
+
 export type ToolSpec = { name: string; description: string; inputSchema: unknown };
 
 /** What a process is started with. Another model, effort, prompt, folder, or tool needs another process. */
@@ -266,6 +275,13 @@ export class ClaudeProcess {
 
         mkdirSync(this.#dir, { recursive: true, mode: 0o700 });
         const url = await this.#server.open(this);
+
+        if (this.#ended !== undefined) {
+            this.#server.forget(this);
+
+            throw this.#ended;
+        }
+
         const args = [
             ...BARE_ARGS,
             "--include-partial-messages",
@@ -292,6 +308,7 @@ export class ClaudeProcess {
             `mcp__${SERVER}`,
         ];
         const env = claudeEnv();
+        const noProxy = [env.NO_PROXY ?? env.no_proxy, "127.0.0.1"].filter(Boolean).join(",");
 
         // Its input closes with the server, also when that crashes: then it ends by itself.
         const child = spawn(command, args, {
@@ -299,7 +316,8 @@ export class ClaudeProcess {
             windowsHide: true,
             env: {
                 ...env,
-                NO_PROXY: [env.NO_PROXY ?? env.no_proxy, "127.0.0.1"].filter(Boolean).join(","),
+                NO_PROXY: noProxy,
+                no_proxy: noProxy,
                 // Pi loads the project's instructions, compacts, and tries again.
                 CLAUDE_CODE_DISABLE_CLAUDE_MDS: "1",
                 CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1",
@@ -362,8 +380,9 @@ export class ClaudeProcess {
                     limit(line.rate_limit_info as Record<string, unknown>);
                 }
 
-                if (line.type === "result" && line.is_error === true) {
-                    throw new ClaudeError(line);
+                // It comes after the end of an answer, or in place of one.
+                if (line.type === "result") {
+                    throw failure(line);
                 }
 
                 if (line.type !== "stream_event") {
@@ -432,7 +451,7 @@ export class ClaudeProcess {
             child.once("exit", () => clearTimeout(timer));
         }
 
-        rmSync(this.#dir, { recursive: true, force: true });
+        removeFolder(this.#dir);
         this.#listen?.(this.#ended);
     }
 
@@ -626,11 +645,12 @@ export class ClaudeProcess {
 }
 
 /** What Claude Code says when a request failed, with the HTTP status in front, as Pi's own providers have it. */
-export class ClaudeError extends Error {
-    constructor(result: Line) {
-        const status = result.api_error_status;
-        const text = typeof result.result === "string" ? result.result : "Claude Code failed.";
+function failure(result: Line): Error {
+    const status = result.api_error_status;
+    const text =
+        result.is_error === true && typeof result.result === "string"
+            ? result.result
+            : "Claude Code ended without an answer.";
 
-        super(typeof status === "number" ? `${status} ${text}` : text);
-    }
+    return new Error(typeof status === "number" ? `${status} ${text}` : text);
 }

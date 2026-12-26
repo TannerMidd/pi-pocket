@@ -160,6 +160,12 @@ async function turn(): Promise<void> {
             return;
         }
 
+        if (newest === "nothing") {
+            print({ type: "result", subtype: "error_max_turns", is_error: false });
+
+            return;
+        }
+
         if (newest === "limit") {
             print({
                 type: "rate_limit_event",

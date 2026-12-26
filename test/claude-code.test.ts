@@ -2,6 +2,7 @@
 import {
     type App,
     cleanUp,
+    loadTools,
     modelTexts,
     newSession,
     openApp,
@@ -14,7 +15,15 @@ import {
 } from "./helpers.ts";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+    chmodSync,
+    existsSync,
+    mkdirSync,
+    readdirSync,
+    readFileSync,
+    rmSync,
+    writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { after, before, beforeEach, test } from "node:test";
 import { setTimeout as pause } from "node:timers/promises";
@@ -113,6 +122,10 @@ test("the Providers sheet says what is missing, and has the plan's models once C
     assert.equal(ready.about, undefined);
     assert.deepEqual([ready.configured, ready.label ?? ready.source], [true, "Claude Max"]);
     assert.deepEqual([ready.apiKey, ready.oauth], [false, null], "no sign-in of Pi Pocket's own");
+    assert.throws(() => app.providers.startLogin(owner(app), CLAUDE_CODE, "api_key"), {
+        status: 400,
+        message: /claude auth login/,
+    });
     assert.deepEqual(
         app.models.getModels(CLAUDE_CODE).map((model) => [model.id, model.name]),
         [
@@ -120,6 +133,15 @@ test("the Providers sheet says what is missing, and has the plan's models once C
             ["haiku", "Claude Haiku 5.5"],
         ],
     );
+
+    // Signed out in Claude Code: its models go, and a refresh does not bring them back.
+    set("status.json", '{"loggedIn":false}');
+    assert.match((await row()).about!, /^Not signed in/);
+    await app.models.refresh({ allowNetwork: true, providers: [CLAUDE_CODE] });
+    assert.equal(app.models.getModels(CLAUDE_CODE).length, 0);
+    assert.match(app.claudeCode.problem!, /^Not signed in/);
+    set("status.json", signedIn);
+    assert.equal((await row()).models, 2);
 });
 
 test("Pi runs the tools, in one process that has only them", async () => {
@@ -148,6 +170,8 @@ test("Pi runs the tools, in one process that has only them", async () => {
     assert.match(start!.system!, /bash/, "Pi's own prompt");
     assert.equal(start!.env!.ANTHROPIC_API_KEY, undefined, "the plan's sign-in counts");
     assert.equal(start!.env!.CLAUDE_CODE_DISABLE_CLAUDE_MDS, "1");
+    assert.match(start!.env!.NO_PROXY!, /127\.0\.0\.1$/);
+    assert.equal(start!.env!.no_proxy, start!.env!.NO_PROXY);
 });
 
 test("Plan mode holds back a tool that Claude Code asks for", async () => {
@@ -279,6 +303,23 @@ test("the process ends with an accepted worker, an archived session, and a remov
     await until(() => running() === 0, "the removed session's process to end");
 });
 
+test("a subagent's process ends with its run, and its session's stays", async () => {
+    const id = await claudeSession();
+
+    await loadTools(app, id, "subagent");
+    const spawn = { action: "spawn", name: "helper", message: "hello helper" };
+
+    await say(app, id, `call subagent ${JSON.stringify(spawn)}`);
+    await until(
+        async () =>
+            (await modelTexts(app, id)).some((text) => text.includes("[subagent helper answered")),
+        "the helper to report",
+    );
+    await until(() => !app.isBusy(id) && running() === 1, "the helper's process to end");
+    assert.equal(starts().length, 2);
+    assert.equal(alive(starts()[0]!.pid), true);
+});
+
 test("a plan's limit comes with its end, and Pi Pocket waits for it", async () => {
     const id = await claudeSession();
 
@@ -385,6 +426,74 @@ test("a process that waits for a running tool stays for longer than an hour", as
     works = false;
     t.mock.timers.tick(61 * 60_000);
     assert.equal(open(), 0);
+});
+
+test("a result with no answer, a failed start, and a stop before it fail at once and leave nothing", async (t) => {
+    const claude = alone("fails");
+    const files = () => (existsSync(join(root, "fails")) ? readdirSync(join(root, "fails")) : []);
+
+    t.after(() => claude.close());
+    assert.match((await ask(claude, [user("nothing")])).errorMessage!, /ended without an answer/);
+    assert.deepEqual(files(), []);
+
+    // Its files cannot be removed: the one who waits hears of the end all the same.
+    writeFileSync(log, "");
+    const waiting = ask(claude, [user("hang")]);
+
+    await until(() => requests().length > 0, "the request");
+    chmodSync(join(root, "fails"), 0o500);
+    claude.end(() => true);
+    assert.equal((await waiting).stopReason, "error");
+    chmodSync(join(root, "fails"), 0o700);
+    rmSync(join(root, "fails"), { recursive: true });
+
+    // Its folder cannot be made.
+    writeFileSync(join(root, "fails-file"), "");
+    const blocked = alone("fails-file");
+
+    writeFileSync(join(root, "fails-file"), "");
+    assert.match((await ask(blocked, [user("hello")])).errorMessage!, /ENOTDIR|EEXIST/);
+    rmSync(join(root, "fails-file"));
+    assert.equal((await ask(blocked, [user("hello")])).stopReason, "stop", "the next one works");
+    await blocked.close();
+
+    writeFileSync(log, "");
+    const stopped = claude.provider.streamSimple(
+        model(),
+        normalizeContext({ messages: [user("hello")] }),
+        { sessionId: "1", signal: AbortSignal.abort() },
+    );
+
+    assert.equal((await stopped.result()).stopReason, "aborted");
+    assert.equal(starts().length, 0);
+    assert.deepEqual(files(), []);
+});
+
+test("thinking of another model, and thinking with no signature, stays out of the history", async (t) => {
+    const claude = alone("thinking");
+
+    t.after(() => claude.close());
+    const first = await ask(claude, [user("hello")]);
+    const unsigned = {
+        ...first,
+        content: [
+            { type: "thinking" as const, thinking: "private" },
+            { type: "text" as const, text: "kept" },
+        ],
+    };
+    const other = { ...unsigned, provider: "openai", api: "openai-responses", model: "gpt" };
+
+    for (const answer of [unsigned, other]) {
+        claude.end(() => true);
+        assert.equal(
+            (await ask(claude, [user("hello"), answer, user("go on")])).stopReason,
+            "stop",
+        );
+        const sent = JSON.stringify(noted().at(-1)!.request);
+
+        assert.match(sent, /kept/);
+        assert.doesNotMatch(sent, /thinking|private/);
+    }
 });
 
 test("a Claude Code that changed gives a clear error, not a wrong answer", async (t) => {

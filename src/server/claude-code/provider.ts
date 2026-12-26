@@ -5,7 +5,7 @@
  * new process gets the history again, and the first request of it is paid without the cache.
  */
 import { execFile, spawn } from "node:child_process";
-import { constants, existsSync, rmSync } from "node:fs";
+import { constants, existsSync } from "node:fs";
 import { access } from "node:fs/promises";
 import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
@@ -35,6 +35,7 @@ import {
     ClaudeProcess,
     type Item,
     type Launch,
+    removeFolder,
     TOOL_PREFIX,
     ToolServer,
 } from "./process.ts";
@@ -229,13 +230,18 @@ function answerItem(message: AssistantMessage): Item {
                 ];
             }
 
+            // Anthropic refuses thinking that it did not sign.
+            if (!block.thinkingSignature) {
+                return [];
+            }
+
             return [
                 block.redacted === true
                     ? { type: "redacted_thinking", data: block.thinkingSignature }
                     : {
                           type: "thinking",
                           thinking: block.thinking,
-                          signature: block.thinkingSignature ?? "",
+                          signature: block.thinkingSignature,
                       },
             ];
         }),
@@ -444,7 +450,7 @@ export class ClaudeCode {
     constructor(options: Options) {
         this.#options = options;
         // What a server that crashed left.
-        rmSync(options.dir, { recursive: true, force: true });
+        removeFolder(options.dir);
 
         const answer = (
             model: Model<Api>,
@@ -470,7 +476,7 @@ export class ClaudeCode {
             },
             models: [],
             fetchModels: async ({ signal }) => {
-                const command = await findClaude();
+                const command = this.#signedIn ? await findClaude() : undefined;
 
                 if (command === undefined) {
                     return [];
@@ -561,7 +567,7 @@ export class ClaudeCode {
         }
 
         await this.#server.close();
-        rmSync(this.#options.dir, { recursive: true, force: true });
+        removeFolder(this.#options.dir);
     }
 
     #end(key: Key, process = this.#open.get(key)?.process): void {
@@ -581,6 +587,7 @@ export class ClaudeCode {
         conversation: number | undefined,
         launch: Launch,
         items: readonly Item[],
+        signal: AbortSignal | undefined,
     ): Promise<[Key, ClaudeProcess]> {
         const open = conversation === undefined ? undefined : this.#open.get(conversation);
 
@@ -599,6 +606,8 @@ export class ClaudeCode {
             throw new Error("Claude Code is not installed on this computer.");
         }
 
+        signal?.throwIfAborted();
+
         // A second request of a conversation at the same time gets a process for itself.
         const key =
             conversation === undefined || open?.process.busy === true ? Symbol() : conversation;
@@ -606,7 +615,14 @@ export class ClaudeCode {
 
         this.#end(key);
         this.#open.set(key, { process });
-        await process.start(command);
+
+        try {
+            await process.start(command);
+        } catch (error) {
+            this.#end(key, process);
+
+            throw error;
+        }
 
         return [key, process];
     }
@@ -713,7 +729,7 @@ export class ClaudeCode {
             })),
             cwd: place?.cwd !== undefined && existsSync(place.cwd) ? place.cwd : undefined,
         };
-        const [key, process] = await this.#take(place?.conversation, launch, items);
+        const [key, process] = await this.#take(place?.conversation, launch, items, options.signal);
         let resets = "";
 
         stream.push({ type: "start", partial: answer });

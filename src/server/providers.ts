@@ -358,6 +358,10 @@ export class Providers {
             throw new HttpError(400, piOnly.reason);
         }
 
+        if (providerId === CLAUDE_CODE) {
+            throw new HttpError(400, "Sign in with Claude Code itself: claude auth login");
+        }
+
         // An endpoint's key goes in its form, which keeps it to its address. A sign-in open here would
         // also hold Pi's queue of the endpoint's sign-ins, and with it every endpoint save.
         if (app.customProviders.list().some((each) => each.id === providerId)) {
