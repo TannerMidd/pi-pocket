@@ -34,6 +34,7 @@ let server: Server;
 let chrome: Chromium;
 let send: (method: string, params?: Record<string, unknown>) => Promise<any>;
 let lead: ConversationId;
+let notes: string;
 
 async function run<T>(expression: string): Promise<T> {
     const { result, exceptionDetails } = await send("Runtime.evaluate", {
@@ -96,6 +97,13 @@ before(async () => {
         name: "Focus timer",
         html: "<p>Timer</p>",
     })) as unknown as { thing: { id: string } };
+
+    ({
+        thing: { id: notes },
+    } = (await app.things.create(owner(app), {
+        name: "Notes",
+        html: "<p>Notes</p>",
+    })) as unknown as { thing: { id: string } });
 
     server = createServer(
         createHandler({ app, listen: { host: "127.0.0.1", port: 0 }, restart: () => {} }),
@@ -205,6 +213,53 @@ test("each size has its layout, and the session, its place, and its draft stay",
         assert.equal(await run("document.documentElement.scrollWidth"), at[0]);
     }
 });
+
+test(
+    "an open widget shows after the phone unfolds, and one closed there does not",
+    real,
+    async () => {
+        const box = `.widget-box[data-id="${notes}"]`;
+        const is = (place: string) =>
+            see(`document.querySelector('${box}').dataset.place === "${place}"`, `Notes: ${place}`);
+        const pill = `.widget-pill[data-id="${notes}"]`;
+
+        await size(FOLDED);
+        await run(`(await import("/widget-target.js")).openWidget("${notes}")`);
+        await is("sheet");
+
+        for (const at of [UNFOLDED, TURNED]) {
+            await size(at);
+            await is("float");
+            assert.equal(await run(shows(box)), true);
+        }
+
+        // The menu offers no dock without room.
+        await tap(`${box} [aria-label="More"]`);
+        await see(shows(".widget-where [aria-label]"), "the places");
+        assert.equal(await run(shows('.widget-where [aria-label="Right"]')), false);
+        await size(FOLDED);
+        await is("sheet");
+        await tap(`${box} [aria-label="Fold"]`);
+        await see(shows(pill), "its pill");
+        await size(UNFOLDED);
+        await is("pill");
+        // Folded there too, it is no sheet when the phone folds.
+        await tap(`.desktop-rail [data-pin="widget:${notes}"]`);
+        await is("float");
+        await tap(`${box} [aria-label="Fold"]`);
+        await size(FOLDED);
+        await is("pill");
+        await tap(pill);
+        await is("sheet");
+        // A computer keeps its dock, and its pill in a narrow window.
+        await size(UNFOLDED, false);
+        await is("right");
+        await size(TURNED, false);
+        await is("pill");
+        assert.equal(await run(shows(pill)), true);
+        await run(`(await import("/widget-target.js")).closeWidget("${notes}")`);
+    },
+);
 
 test("Sessions hides the list, and shows it over the conversation when turned", real, async () => {
     await size(UNFOLDED);

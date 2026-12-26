@@ -106,7 +106,17 @@ let dragging = null;
 /** The room that the app makes for a widget held over a dock, before the person lets go. */
 const PEEK = 28;
 
-const openSheetOf = (id) => store.set({ widgetSheet: id });
+/** Open a widget as the phone's sheet, or close that with null: a phone that unfolds shows it only while it is open. */
+function openSheetOf(id) {
+    const shown = id ?? store.state.widgetSheet;
+
+    if (shown !== null) {
+        changeWidget(shown, { folded: id === null });
+    }
+
+    store.set({ widgetSheet: id });
+}
+
 const redraw = () => store.set({});
 const still = () => motionLevel() === "reduced";
 
@@ -270,7 +280,12 @@ function shownNow(layout) {
                 return place;
             }
 
-            return each.folded || (DOCKS.includes(place) && !docks.has(place)) ? "pill" : place;
+            if (each.folded || (DOCKS.includes(place) && !docks.has(place))) {
+                // A large touch screen has no pills: the one in front of a dock with no room floats.
+                return TOUCH_WIDE.matches && activeIn(place, layout) === each.id ? "float" : "pill";
+            }
+
+            return place;
         },
     };
 }
@@ -912,6 +927,12 @@ function Menu({ id, place, close, reload, change }) {
     const { detail } = saidOf(id);
     const phone = PHONE.matches;
 
+    // On a large touch screen, not a dock that has no room.
+    const offers = (each) =>
+        !TOUCH_WIDE.matches ||
+        each === "window" ||
+        placeWith({ ...widgetOf(id), place: each, folded: false }) === each;
+
     useLayoutEffect(() => {
         const before = document.activeElement;
         const menu = ref.current;
@@ -987,8 +1008,10 @@ function Menu({ id, place, close, reload, change }) {
         ${
             !phone &&
             html`<div class="widget-where">
-            ${Object.keys(PICTURES).map(
-                (each) => html`<button
+            ${Object.keys(PICTURES)
+                .filter(offers)
+                .map(
+                    (each) => html`<button
                     key=${each}
                     role="menuitemradio"
                     aria-checked=${place === each}
@@ -996,7 +1019,7 @@ function Menu({ id, place, close, reload, change }) {
                     title=${NAMES[each]}
                     onClick=${run(() => (each === "window" ? detach(id) : move(id, each)))}
                 ><${PlacePicture} place=${each} /></button>`,
-            )}
+                )}
         </div>`
         }
         ${
@@ -1473,6 +1496,7 @@ function fold(id) {
         openSheetOf(null);
     } else {
         foldWidget(id, true);
+        store.set({ widgetSheet: null });
         requestAnimationFrame(() =>
             document
                 .querySelector(`.widget-pill[data-id="${id}"], [data-pin="widget:${id}"]`)
@@ -1517,19 +1541,18 @@ function startSwipe(event, id, tabs) {
     });
 }
 
-/** Whether a widget would still be a pill when it unfolds, as its dock has no room. */
-function staysPill(entry) {
+/** Where a widget would show with this entry, as its dock may have no room. */
+function placeWith(next) {
     const layout = widgets();
-    const next = { ...entry, folded: false };
-    const others = layout.widgets.map((each) => (each.id === entry.id ? next : each));
+    const others = layout.widgets.map((each) => (each.id === next.id ? next : each));
 
-    return shownNow({ ...layout, widgets: others }).place(next) === "pill";
+    return shownNow({ ...layout, widgets: others }).place(next);
 }
 
 function unfold(entry) {
     if (PHONE.matches) {
         openSheetOf(entry.id);
-    } else if (staysPill(entry)) {
+    } else if (placeWith({ ...entry, folded: false }) === "pill") {
         // Its dock has no room: it opens over the app.
         changeWidget(entry.id, { place: "float", folded: false });
     } else {
