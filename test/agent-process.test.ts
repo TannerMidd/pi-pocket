@@ -389,33 +389,46 @@ test("a file stays held while the system does not end its process, and others re
     await processes.env("stays", folder).exec("true", undefined, context);
     const before = new Set(processes.pids);
     const { kill } = ChildProcess.prototype;
+    let pid = 0;
 
+    const free = () => {
+        ChildProcess.prototype.kill = kill;
+
+        if (pid !== 0 && alive(pid)) {
+            process.kill(pid, "SIGKILL");
+        }
+    };
+
+    t.after(free);
     AGENT_LIMITS.exitMs = 400;
+    // As one in a call to a disk that does not answer: it hangs once it has the file, and the signal does nothing.
+    t.mock.method(
+        processes,
+        "lock",
+        async (key: string) => {
+            const release = await AgentProcesses.prototype.lock.call(processes, key);
+
+            pid = processes.pids.find((each) => !before.has(each))!;
+            process.kill(pid, "SIGSTOP");
+
+            return release;
+        },
+        { times: 1 },
+    );
     const held = assert.rejects(run("fresh", edit(file, text.join("\n"), changed)), /not known/);
 
-    await until(() => processes.pids.some((pid) => !before.has(pid)), "its process");
-    const pid = processes.pids.find((each) => !before.has(each))!;
+    await until(() => pid !== 0, "it to hold the file");
+    ChildProcess.prototype.kill = () => true;
+    const waits = assert.rejects(run("stays", edit(file, "line 1 ", "x")), /may still write/);
 
-    await delay(900);
-
-    try {
-        // As one in a call to a disk that does not answer: it hangs, and the signal does nothing.
-        process.kill(pid, "SIGSTOP");
-        ChildProcess.prototype.kill = () => true;
-        const waits = assert.rejects(run("stays", edit(file, "line 1 ", "x")), /may still write/);
-
-        await delay(300);
-        await processes.end("fresh");
-        await held;
-        await waits;
-        assert.equal(alive(pid), true);
-        await assert.rejects(run("stays", edit(file, "line 1 ", "x")), /may still write/);
-        assert.match(lines.join("\n"), /does not end the process \d+ of agent fresh, which holds/);
-    } finally {
-        ChildProcess.prototype.kill = kill;
-        process.kill(pid, "SIGKILL");
-    }
-
+    await delay(300);
+    await processes.end("fresh");
+    await held;
+    await waits;
+    assert.equal(alive(pid), true);
+    await assert.rejects(run("stays", edit(file, "line 1 ", "x")), /may still write/);
+    assert.match(lines.join("\n"), /does not end the process \d+ of agent fresh, which holds/);
+    free();
     await until(() => !alive(pid), "it to end");
     await delay(1200);
     await run("stays", edit(file, "line 1 of", "x of"));
