@@ -16,12 +16,17 @@
     .app { position: absolute; }
     .app[hidden] { display: none; }
 
-    #views { top: 6px; left: calc((100% - var(--side, 0px)) / 2); translate: -50% 0; transition: left 320ms var(--ease); }
-    #facts { top: 13px; left: 14px; color: var(--muted); font-size: 12.5px; font-variant-numeric: tabular-nums; pointer-events: none; white-space: pre; }
+    #views { top: 6px; left: calc((100% - var(--side, 0px)) / 2); translate: -50% 0; transition: left 320ms var(--ease), translate 320ms var(--ease); }
+    #facts { top: 13px; left: 14px; color: var(--muted); font-size: 12.5px; font-variant-numeric: tabular-nums; pointer-events: none; white-space: pre; transition: visibility 0s 320ms; }
     #tools { top: 6px; right: calc(var(--side, 0px) + 6px); display: flex; gap: 6px; transition: right 320ms var(--ease); }
     #needs { background: var(--card); box-shadow: 0 0 0 1px var(--edge); white-space: nowrap; }
     #needs::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--warn); margin-right: 8px; display: inline-block; }
     #needs[data-tone="err"]::before { background: var(--err); }
+
+    /* The top row has no room for all: what goes first is in `aside`. */
+    :where(main.brief) #facts { visibility: hidden; transition: none; }
+    :where(main.tight) #needs { position: fixed; left: calc((100% - var(--side, 0px)) / 2); translate: -50% 0; bottom: 58px; }
+    :where(main.close) #views { left: 6px; translate: none; }
 
     #play { left: 6px; bottom: calc(var(--low, 0px) + 6px); }
     #scrub { left: 50px; right: calc(var(--side, 0px) + 74px); bottom: calc(var(--low, 0px) + 4px); height: 44px; border-radius: var(--radius); }
@@ -1814,6 +1819,12 @@ function makeScene(world) {
         }
 
         // ── The agents ──
+        // 1 or 2 that failed must be seen from far. Of many, each keeps to its own space.
+        let down = 0;
+
+        for (let i = 0; i < N; i++) down += F.alive[i] * lerp(F.before[i] === S.fail ? 1 : 0, F.state[i] === S.fail ? 1 : 0, F.turn[i]);
+        const mob = v.mob = step01(2, 8, down);
+
         for (let i = 0; i < N; i++) {
             const alive = F.alive[i];
 
@@ -1834,8 +1845,10 @@ function makeScene(world) {
             if (s === S.fail && alive > 0) { // it must be seen from far
                 const seg = a.segs[F.seg[i]], fresh = 1 - step01(9000, 11000, t - (seg.since ?? seg.t));
 
-                r = lerp(r, Math.max(r * 1.3, 17 / (scale / 1.2) * Math.min(1, fit / 0.7)), F.turn[i]);
-                for (let j = 0; j < (still ? 0 : 2); j++) { const e = ((t - agents[i].segs[F.seg[i]].t) / 1500 + j / 2) % 1; mark(heads, F.x[i], F.y[i], F.z[i], r * lerp(1.3, lerp(2.5, 4.6, fresh), easeOut(e)), colors.err, (1 - e) * lerp(0.55, 0.9, fresh) * alive * F.turn[i], 6, 6, 1, 0, 0, 0, 0, 0); }
+                const lone = Math.max(r * 1.3, 17 / (scale / 1.2) * Math.min(1, fit / 0.7)), among = Math.max(r, Math.min(r * 1.25, L.s * 0.5));
+
+                r = lerp(r, lerp(lone, among, mob), F.turn[i]);
+                for (let j = 0; j < (still || mob >= 1 ? 0 : 2); j++) { const e = ((t - agents[i].segs[F.seg[i]].t) / 1500 + j / 2) % 1; mark(heads, F.x[i], F.y[i], F.z[i], r * lerp(1.3, lerp(lerp(2.5, 4.6, fresh), 1.3, mob), easeOut(e)), colors.err, (1 - mob) * (1 - e) * lerp(0.55, 0.9, fresh) * alive * F.turn[i], 6, 6, 1, 0, 0, 0, 0, 0); }
             } else if (hurt) r = Math.max(r, 5.4 * L.unit * hurt);
             const rings = (1 - quiet * 0.85) * (view === "map" ? F.inn[i] : from === "map" ? F.gone[i] : 0) * (s === S.fail ? 1 - F.turn[i] : 1);
 
@@ -2252,7 +2265,7 @@ function makeWriter(world, scene) {
 
     /** The place of a mark, with its rings. */
     function markBox(i) {
-        const failed = F.state[i] === S.fail, r = Math.max(F.sr[i] * (agents[i].needs ? 2.3 : i === v.chosen ? 2.2 : agents[i].lead ? 2 : 1.75), failed ? 24 : 0);
+        const failed = F.state[i] === S.fail, r = Math.max(F.sr[i] * (agents[i].needs ? 2.3 : i === v.chosen ? 2.2 : agents[i].lead ? 2 : 1.75), failed ? lerp(24, F.sr[i] * 1.25, v.mob) : 0);
 
         return box(F.sx[i] - r, F.sy[i] - r, r * 2, r * 2);
     }
@@ -3102,12 +3115,14 @@ function startTool() {
         const need = wants(), questions = need.filter((a) => a.needs).length, failed = need.length - questions, button = $("needs");
         const text = [questions ? questions + (questions === 1 ? " needs you" : " need you") : "", failed ? failed + " failed" : ""].filter(Boolean).join(", ");
 
-        if (button.textContent !== text) { button.textContent = text; button.hidden = !text; button.dataset.tone = questions ? "warn" : "err"; }
+        const other = button.textContent !== text;
+
+        if (other) { button.textContent = text; button.hidden = !text; button.dataset.tone = questions ? "warn" : "err"; }
         const s = statsOf(world, scene, t), atWork = s.agents - s.idle;
 
         const facts = [count(s.agents) + (s.agents === 1 ? " agent" : " agents"), s.blocked ? s.blocked + " blocked" : "", count(s.messages) + (s.messages === 1 ? " message" : " messages"), s.cost ? "est. $" + (s.cost < 100 ? s.cost.toFixed(2) : count(s.cost)) : ""].filter(Boolean).join("   ");
 
-        if ($("facts").textContent !== facts) $("facts").textContent = facts;
+        if (other || $("facts").textContent !== facts) { $("facts").textContent = facts; aside(); }
         $("tiny").querySelector("b").textContent = questions || count(s.agents);
         $("tiny").querySelector("small").textContent = questions ? (questions === 1 ? "needs you" : "need you") : s.agents === 1 ? "agent" : "agents";
         canvas.setAttribute("aria-label", (world.title || "Swarm") + ": " + facts.replaceAll("   ", ", ") + (text ? ", " + text : ""));
@@ -3169,7 +3184,17 @@ function startTool() {
 
         return { right: open && !small() ? 304 : 0, bottom: open && small() ? Math.round(clamp(size.h * 0.46, 170, size.h - 120)) : 0 };
     };
-    const aside = () => { const s = sideOf(); tabs = $("views").offsetHeight || 34; main.style.setProperty("--side", s.right + "px"); main.style.setProperty("--low", s.bottom + "px"); };
+    const aside = () => {
+        const s = sideOf(), wide = (id) => $(id).offsetWidth, views = wide("views"), gap = 12;
+        // The views are in the middle. What has no room beside them goes: the facts, then the button of who needs a person.
+        const beside = (size.w - s.right - views) / 2 - gap, tools = 6 + wide("look") + (wide("all") && wide("all") + 6), needs = wide("needs");
+
+        tabs = $("views").offsetHeight || 34;
+        main.style.setProperty("--side", s.right + "px"); main.style.setProperty("--low", s.bottom + "px");
+        main.classList.toggle("brief", 14 + wide("facts") > beside);
+        main.classList.toggle("tight", needs > 0 && tools + needs + 6 > beside);
+        main.classList.toggle("close", tools > beside);
+    };
 
     // ── The panel ──
     let panelKey = "";
@@ -3489,7 +3514,7 @@ function startTool() {
             if (p >= 1) flight = null;
         } else if (slide && !press) { cam.x -= slide.x; cam.y -= slide.y; slide.x *= 0.92; slide.y *= 0.92; limit(); dirty = true; if (Math.hypot(slide.x, slide.y) * (shown?.scale ?? 1) < 0.15) slide = null; }
 
-        if (now - heard > 250) { heard = now; if (playing) { tell(); panel(); } $("all").hidden = cam.zoom < 1.06; }
+        if (now - heard > 250) { heard = now; if (playing) { tell(); panel(); } if ($("all").hidden !== cam.zoom < 1.06) { $("all").hidden = cam.zoom < 1.06; aside(); } }
 
         // A calm swarm needs no picture for each beat of the screen.
         const flying = playing && shown?.flights.length > 0, busy = dirty || flying || blastOn && now - blastAt < 4000;
@@ -3511,7 +3536,7 @@ function startTool() {
         shown = stage.draw(scene, writer, {
             t, view, from, mix, camera: cam, size: { w, h, dpr: quality }, aspect, pad, cover: want, bars: { top, low: bottom }, chrome: none ? 0 : 1, labels: none || w < 260 ? 0 : 1,
             scrub: { l: 54, r: w - pad.right - 80, low: flat ? h + 200 : h - pad.bottom - 12, top, word }, rate, still: still(), colors, face, index, world,
-            select: pick?.agent !== undefined ? world.agents[pick.agent]?.id : null, res: pick?.res, lit: pick?.res !== undefined ? (lit ?? []) : null, focus, deal: { now, off: blastOn || pick?.res !== undefined, frozen: !playing, rate, recent: 180000, window: !playing || !follow ? Infinity : 180000, most: w < 480 ? 3 : w < 720 ? 4 : 5, foot: small() && !chosen && !$("needs").hidden ? 58 : 18 },
+            select: pick?.agent !== undefined ? world.agents[pick.agent]?.id : null, res: pick?.res, lit: pick?.res !== undefined ? (lit ?? []) : null, focus, deal: { now, off: blastOn || pick?.res !== undefined, frozen: !playing, rate, recent: 180000, window: !playing || !follow ? Infinity : 180000, most: w < 480 ? 3 : w < 720 ? 4 : 5, foot: (small() ? !chosen : main.classList.contains("tight")) && !$("needs").hidden ? 58 : 18 },
             blast: blastOn && blast ? Object.assign(blast, { age: now - blastAt }) : null,
         });
         if (shown.opening) dirty = true;
@@ -3532,7 +3557,7 @@ function startTool() {
     if (pi?.theme) pi.theme.watch(({ mode, vars }) => look(mode, vars)); else { ownLook(); matchMedia("(prefers-color-scheme: light)").addEventListener("change", ownLook); }
     pi?.view?.watch(({ visible }) => { seen = visible; dirty = true; });
     new ResizeObserver(([{ contentRect: r }]) => { if (r.width < 2 || r.height < 2) return; size = { w: r.width, h: r.height }; dpr = Math.min(2, devicePixelRatio || 1); quality = Math.min(quality, dpr); aside(); if (scene) limit(); dirty = true; }).observe(main);
-    document.fonts?.ready.then(() => { if (scene) writer = makeWriter(world, scene); dirty = true; });
+    document.fonts?.ready.then(() => { if (scene) writer = makeWriter(world, scene); aside(); dirty = true; });
     // The graphics card can go away (a phone that slept): make the painter again.
     const guard = () => stage.painter.canvas.addEventListener("webglcontextlost", (e) => { e.preventDefault(); setTimeout(() => { const next = makeStage(canvas); if (!next.painter) return; stage = next; guard(); dirty = true; }, 300); }, { once: true });
 
