@@ -125,7 +125,7 @@ test("tiled windows: off for a new person until they turn them on, as before for
 
     const reload = async () => {
         await page.evaluate(`window.beforeReload = true`);
-        await page.evaluate(`setTimeout(() => location.reload())`);
+        await page.reload();
         await ready(`!window.beforeReload`);
     };
 

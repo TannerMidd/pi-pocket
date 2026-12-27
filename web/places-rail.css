@@ -171,7 +171,7 @@
 }
 
 @media (min-width: 960px),
-    (min-width: 600px) and (min-device-width: 600px) and (min-device-height: 600px) and (pointer: coarse) {
+    (min-width: 600px) and (pointer: coarse) and ((min-height: 501px) or ((min-device-width: 600px) and (min-device-height: 600px))) {
     /* Reserve room for a conversation and a dock at laptop widths, even before the dock opens. */
     .layout {
         --sidebar-limit: clamp(336px, 100vw - 816px, 40vw);

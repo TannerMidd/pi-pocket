@@ -245,7 +245,7 @@
 /* ───────────────────────────── The rail and the session list ───────────────────────────── */
 
 @media (min-width: 960px),
-    (min-width: 600px) and (min-device-width: 600px) and (min-device-height: 600px) and (pointer: coarse) {
+    (min-width: 600px) and (pointer: coarse) and ((min-height: 501px) or ((min-device-width: 600px) and (min-device-height: 600px))) {
     :root[data-tiling="on"] .layout {
         --gap-out: 8px;
         --window-border: color-mix(in srgb, var(--body) 6%, transparent);
@@ -2306,7 +2306,7 @@ a.list-item {
     }
 }
 
-@media (min-width: 600px) and (min-device-width: 600px) and (min-device-height: 600px) and (pointer: coarse) {
+@media (min-width: 600px) and (pointer: coarse) and ((min-height: 501px) or ((min-device-width: 600px) and (min-device-height: 600px))) {
     .layout > .sidebar {
         border-right: 0;
     }

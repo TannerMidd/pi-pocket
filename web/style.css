@@ -918,7 +918,7 @@ kbd {
 }
 
 @media (min-width: 960px),
-    (min-width: 600px) and (min-device-width: 600px) and (min-device-height: 600px) and (pointer: coarse) {
+    (min-width: 600px) and (pointer: coarse) and ((min-height: 501px) or ((min-device-width: 600px) and (min-device-height: 600px))) {
     :root {
         --inset-l: 0px;
     }
@@ -1055,7 +1055,7 @@ kbd {
 }
 
 @media (min-width: 960px),
-    (min-width: 600px) and (min-device-width: 600px) and (min-device-height: 600px) and (pointer: coarse) {
+    (min-width: 600px) and (pointer: coarse) and ((min-height: 501px) or ((min-device-width: 600px) and (min-device-height: 600px))) {
     .sidebar {
         display: flex;
     }
@@ -1321,7 +1321,7 @@ kbd {
 }
 
 @media (min-width: 960px),
-    (min-width: 600px) and (min-device-width: 600px) and (min-device-height: 600px) and (pointer: coarse) {
+    (min-width: 600px) and (pointer: coarse) and ((min-height: 501px) or ((min-device-width: 600px) and (min-device-height: 600px))) {
     :root {
         --panel-bar-h: var(--bar-h);
     }
@@ -1636,8 +1636,7 @@ kbd {
 /* Below the sidebar's width the top bar leads back to the session list. */
 @media not ((min-width: 960px) or
         (
-            (min-width: 600px) and (min-device-width: 600px) and (min-device-height: 600px) and
-                (pointer: coarse)
+            (min-width: 600px) and (pointer: coarse) and ((min-height: 501px) or ((min-device-width: 600px) and (min-device-height: 600px)))
         )) {
     .topbar > :first-child {
         margin-left: 4px;
