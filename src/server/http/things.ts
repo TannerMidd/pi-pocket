@@ -373,6 +373,19 @@ export async function thingsRoutes(api: ApiRequest, parts: string[]): Promise<vo
         throw new HttpError(405, "That route takes GET or POST");
     }
 
+    // Only a person in the app allows a widget to read live data: no tool, page, or public link comes here.
+    if (sub === "live" && detail === undefined) {
+        if (method === "PUT") {
+            await app.widgetLive.allow(user, thingId, await readJson(request));
+        } else if (method === "DELETE") {
+            await app.widgetLive.refuse(user, thingId);
+        } else {
+            throw new HttpError(405, "That route takes PUT or DELETE");
+        }
+
+        return json(response, 200, { ok: true });
+    }
+
     if (sub === "stream" && detail === undefined && method === "GET") {
         return thingStream(api, thingId);
     }

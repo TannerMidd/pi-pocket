@@ -84,6 +84,7 @@ function delivery(kind: Delivery) {
         spend: { check: () => {}, onLimitsChanged: () => () => {} },
         endedBy: () => undefined,
         pip: { ownerOf: () => undefined },
+        widgetLive: { handoff: () => {} },
         config: { subagentModels: [], users: [user], userById: () => undefined },
         agentState: () => ({ model: { provider: "fixture", modelId: "fixture" } }),
         models: { getModel: () => ({ input: ["text"] }) },

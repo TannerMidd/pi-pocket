@@ -91,6 +91,7 @@ const isPair = (each) => Array.isArray(each) && each.length === 2 && isText(each
 const leftOf = (drafts) => ({ ...drafts, scrolled: [], x: 0, y: 0 });
 const NO_DRAFTS = Object.freeze({ drafts: [], aside: [] });
 const KINDS = ["text", "html"];
+const TOPICS = ["agents", "usage", "jobs", "events"];
 
 /** The texts of the person that nothing saved, rebuilt from the fields they may have (`thing-frame.ts`, "Drafts"). */
 export function readDrafts(raw) {
@@ -159,6 +160,9 @@ export function attachWidget(
         memory,
         drafts,
         key,
+        /** The page asked for live data (`pocket-live`): it shares nothing, and leaves nothing for another page. */
+        offline = false,
+        live: wish,
     },
 ) {
     // The page posts to the window it is in: the app's, or a detached one.
@@ -432,12 +436,37 @@ export function attachWidget(
             return;
         }
 
+        // Such a page can hold what one person allowed one version to read. Shared data, presence, and errors reach other
+        // people, and drafts another version. The page's own script asks for none of them, but it can be made to.
+        if (offline && ["change", "presence-set", "drafts"].includes(data.kind)) {
+            if (data.kind === "change" && typeof data.id === "string") {
+                reply({
+                    kind: "changed",
+                    id: data.id,
+                    ok: false,
+                    error: "A widget that asks for live data shares nothing.",
+                });
+            }
+
+            return;
+        }
+
         const text = typeof data.text === "string" ? data.text.replace(/\s+/g, " ").trim() : "";
 
         if (data.kind === "drawn") {
             drawn?.();
         } else if (data.kind === "left") {
-            left?.(carried(data.carry) ?? { ...leftOf(kept), held: false, lost: true });
+            const carry = carried(data.carry) ?? { ...leftOf(kept), held: false, lost: true };
+
+            left?.(offline ? { ...carry, ...leftOf(NO_DRAFTS) } : carry);
+        } else if (data.kind === "live") {
+            if (
+                offline &&
+                Array.isArray(data.topics) &&
+                data.topics.every((each) => TOPICS.includes(each))
+            ) {
+                wish?.(data.topics.length > 0 ? { version, topics: [...data.topics] } : null);
+            }
         } else if (data.kind === "drafts") {
             kept = readDrafts(data.value);
             drafts?.(kept);
@@ -481,6 +510,11 @@ export function attachWidget(
             if (text && errors.size < 20 && !errors.has(text)) {
                 errors.add(text);
                 report(text);
+
+                if (offline) {
+                    return;
+                }
+
                 batch.push({ kind: data.source, text });
                 errorTimer ??= setTimeout(() => {
                     errorTimer = undefined;
@@ -587,6 +621,8 @@ export function attachWidget(
         show,
         theme,
         fonts,
+        /** What the server says about the live data that this page asked for. */
+        live: (now) => reply({ kind: "live", now }),
         leave,
         picture,
         arrive,
