@@ -28,6 +28,8 @@ const UNFOLDED = [932, 704] as const;
 const TURNED = [704, 932] as const;
 const FOLDED = [370, 850] as const;
 const KEYBOARD = 320;
+/** Representative Android cover screen. The window changes first on unfolding. */
+const ANDROID_COVER = [416, 657] as const;
 /** The screen that an iPhone Duo reports, closed and open: a size that no open window has. */
 const DUO_SCREEN = [466, 678] as const;
 
@@ -128,7 +130,7 @@ before(async () => {
     const { sessionId } = await cdp.send("Target.attachToTarget", { targetId, flatten: true });
 
     send = (method, params = {}) => cdp.send(method, params, sessionId);
-    await size(UNFOLDED);
+    await size(ANDROID_COVER);
     await send("Page.navigate", {
         url: `${base}/login?token=${encodeURIComponent(app.config.ownerToken)}`,
     });
@@ -144,7 +146,7 @@ before(async () => {
     );
     await see("store.state.me && document.querySelector('.rail')", "the app");
     await run(
-        `(await import("/widget-target.js")).openWidget(${JSON.stringify(thing.id)}, null, { place: "float", folded: true })`,
+        `(await import("/widget-target.js")).openWidget(${JSON.stringify(thing.id)}, null, { folded: true, focus: false })`,
     );
 });
 
@@ -177,6 +179,40 @@ test("the stylesheets ask for a large touch screen in wide.js's words", () => {
     }
 });
 
+/** Start on the cover screen. A stored draft alone would also survive a page reload. */
+async function startFolded(screen: readonly [number, number]) {
+    const session = Number(await newSession(app));
+    const loaded = await run("performance.timeOrigin");
+    const draft = "Keep this while unfolding";
+
+    await run(`navigate(${session})`);
+    await see(shows(".mobile-rail"), "the bottom bar while closed");
+    await tap(".composer textarea");
+    await send("Input.insertText", { text: draft });
+
+    return async (at: readonly [number, number], layout: "bottom" | "rail" | "rail and list") => {
+        await size(at, true, 0, screen);
+        await see(`${shows(".mobile-rail")} === ${layout === "bottom"}`, `the bottom bar at ${at}`);
+        await see(`${shows(".desktop-rail")} === ${layout !== "bottom"}`, `the side rail at ${at}`);
+        await see(
+            `${shows(".sidebar .session-row")} === ${layout === "rail and list"}`,
+            `the list at ${at}`,
+        );
+        assert.equal(await run("document.documentElement.scrollWidth"), at[0]);
+        assert.equal(await run("performance.timeOrigin"), loaded);
+        assert.equal(await run("store.state.conversationId"), session);
+        assert.equal(await run(`document.querySelector(".composer textarea").value`), draft);
+    };
+}
+
+test("an Android foldable opens before its reported screen changes", real, async () => {
+    const resize = await startFolded(ANDROID_COVER);
+
+    await resize([616, 816], "rail");
+    await resize([816, 616], "rail");
+    await resize(ANDROID_COVER, "bottom");
+});
+
 test("each size has its layout, and the session, its place, and its draft stay", real, async () => {
     const draft = "Do not lose this";
     // How far under the pane's top the reader's paragraph starts.
@@ -186,6 +222,7 @@ test("each size has its layout, and the session, its place, and its draft stay",
     })()`;
     const kept = `Math.abs(${place} + 30) < 4`;
 
+    await size(UNFOLDED);
     await run(`navigate(${Number(lead)})`);
     await see(shows(".topbar .family-context"), "the linked sessions in the top bar");
     await tap(".composer textarea");
@@ -380,7 +417,9 @@ test("a phone on its side and a computer's narrow window keep their layout", rea
     await run(`navigate(${Number(lead)})`);
 
     for (const [at, touch] of [
+        [[385, 850], true],
         [[850, 385], true],
+        [[385, 850], true],
         [UNFOLDED, false],
     ] as const) {
         await size(at, touch);
@@ -395,21 +434,17 @@ test(
     "a phone that reports its closed screen while open has the layout of its window",
     real,
     async () => {
-        await run(`navigate(${Number(lead)})`);
+        const closed = [382, 678] as const;
 
-        for (const [at, side, list] of [
-            [[382, 678], false, false],
-            [[867, 669], true, true],
-            [[594, 368], false, false],
-            [[951, 585], true, true],
-            [[669, 867], true, false],
-        ] as const) {
-            await size(at, true, 0, DUO_SCREEN);
-            await see(`${shows(".mobile-rail")} === ${!side}`, `the bottom bar at ${at}`);
-            await see(`${shows(".desktop-rail")} === ${side}`, `the rail at the side at ${at}`);
-            await see(`${shows(".sidebar .session-row")} === ${list}`, `the list at ${at}`);
-            assert.equal(await run("document.documentElement.scrollWidth"), at[0]);
-        }
+        await size(closed, true, 0, DUO_SCREEN);
+
+        const resize = await startFolded(DUO_SCREEN);
+
+        await resize([867, 669], "rail and list");
+        await resize([594, 368], "bottom");
+        await resize([951, 585], "rail and list");
+        await resize(closed, "bottom");
+        await resize([669, 867], "rail");
 
         await tap(".rail-sessions");
         await see(shows(".drawer .session-row"), "the list over the conversation");
