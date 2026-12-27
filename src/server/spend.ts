@@ -21,6 +21,29 @@ const COUNT_AFTER_MS = 250;
 
 export const dollars = (amount: number) => `$${amount.toFixed(2)}`;
 
+/** What one conversation used: tokens as the providers counted them, and the estimated cost in dollars. */
+export type Used = {
+    input: number;
+    output: number;
+    cacheRead: number;
+    cacheWrite: number;
+    cost: number;
+};
+
+function usedOf(usage: UsageState | null | undefined): Used {
+    const used = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+
+    for (const bucket of [usage?.models ?? {}, usage?.tools ?? {}]) {
+        for (const each of Object.values(bucket)) {
+            for (const field of ["input", "output", "cacheRead", "cacheWrite"] as const) {
+                used[field] += each[field] ?? 0;
+            }
+        }
+    }
+
+    return { ...used, cost: usageCost(usage ?? undefined) };
+}
+
 type SessionSpend = { id: number; title: string; spent: number };
 
 export type SpendSummary = {
@@ -36,6 +59,8 @@ export class Spend {
     readonly #app: PocketApp;
     /** Each conversation's spend so far. */
     readonly #costs = new Map<ConversationId, number>();
+    /** Each conversation's tokens and cost, for widgets that may read them (`widget-live.ts`). */
+    readonly #used = new Map<ConversationId, Used>();
     /** Spend added to people but not stored yet, per conversation and person. */
     readonly #owed = new Map<ConversationId, Map<string, number>>();
     /** What `SpendDoc` says each person spent, as of the last count. */
@@ -58,7 +83,10 @@ export class Spend {
         const harness = this.#app.harness;
 
         for (const id of ids) {
-            this.#costs.set(id, usageCost(await harness.snapshot(UsageDoc, id, context)));
+            const used = usedOf(await harness.snapshot(UsageDoc, id, context));
+
+            this.#used.set(id, used);
+            this.#costs.set(id, used.cost);
         }
 
         if ((await harness.snapshot(SpendDoc, context)) === undefined) {
@@ -105,10 +133,12 @@ export class Spend {
      * work. Storing it waits for a moment.
      */
     usageChanged(id: ConversationId, usage: UsageState | null, alreadyPaid = false): void {
-        const cost = usageCost(usage ?? undefined);
+        const used = usedOf(usage);
+        const { cost } = used;
         // An auxiliary request pays all its usage in this commit. Do not infer another debt from rounded totals.
         const added = alreadyPaid ? 0 : cost - (this.#costs.get(id) ?? 0);
 
+        this.#used.set(id, used);
         this.#costs.set(id, cost);
 
         if (added > 0) {
@@ -231,6 +261,15 @@ export class Spend {
     /** What one conversation spent, its subagents not counted: a subagent's own cost. */
     conversationSpent(id: ConversationId): number {
         return this.#costs.get(id) ?? 0;
+    }
+
+    /** What one conversation used, its subagents not counted; undefined before it used anything. */
+    used(id: ConversationId): Used | undefined {
+        const used = this.#used.get(id);
+
+        return used !== undefined && Object.values(used).some((each) => each > 0)
+            ? { ...used }
+            : undefined;
     }
 
     /** What a session spent: itself and its subagents. */

@@ -1,0 +1,3570 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="pocket-kit" content="1">
+<meta name="pocket-live" content="1">
+<title>Swarm</title>
+<style>
+    html, body { height: 100%; overflow: hidden; }
+    body { padding: 0; }
+    main { position: relative; overflow: hidden; min-height: 0; }
+    #map { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; cursor: grab; outline: none; }
+    #map.over { cursor: pointer; }
+    #map.held { cursor: grabbing; }
+    #map:focus-visible { box-shadow: inset 0 0 0 2px var(--focus); }
+    .app { position: absolute; }
+    .app[hidden] { display: none; }
+
+    #views { top: 6px; left: calc((100% - var(--side, 0px)) / 2); translate: -50% 0; transition: left 320ms var(--ease); }
+    #facts { top: 13px; left: 14px; color: var(--muted); font-size: 12.5px; font-variant-numeric: tabular-nums; pointer-events: none; white-space: pre; }
+    #tools { top: 6px; right: calc(var(--side, 0px) + 6px); display: flex; gap: 6px; transition: right 320ms var(--ease); }
+    #needs { background: var(--card); box-shadow: 0 0 0 1px var(--edge); white-space: nowrap; }
+    #needs::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--warn); margin-right: 8px; display: inline-block; }
+    #needs[data-tone="err"]::before { background: var(--err); }
+
+    #play { left: 6px; bottom: calc(var(--low, 0px) + 6px); }
+    #scrub { left: 50px; right: calc(var(--side, 0px) + 74px); bottom: calc(var(--low, 0px) + 4px); height: 44px; border-radius: var(--radius); }
+    #scrub:focus-within:has(:focus-visible) { box-shadow: 0 0 0 2px var(--focus); }
+    #scrub input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: ew-resize; touch-action: none; }
+    #live { right: calc(var(--side, 0px) + 8px); bottom: calc(var(--low, 0px) + 6px); min-width: 58px; }
+    #offline { right: calc(var(--side, 0px) + 76px); bottom: calc(var(--low, 0px) + 13px); }
+
+    #find { inset: 48px 8px auto auto; width: min(330px, calc(100% - 16px)); max-height: min(420px, calc(100% - 60px)); overflow: auto; }
+    #find ul { list-style: none; padding: 0; margin-top: 8px; }
+    .hit { display: flex; width: 100%; justify-content: flex-start; align-items: baseline; gap: 10px; text-align: left; white-space: nowrap; min-width: 0; }
+    .hit b, .hit span { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+    .hit b { flex: none; max-width: 60%; font-weight: 500; color: var(--text); }
+    .hit span { color: var(--muted); }
+
+    #panel { top: 0; right: 0; bottom: 0; width: 304px; background: var(--card); box-shadow: -1px 0 0 var(--line); overflow: auto; overscroll-behavior: contain; padding: 14px 16px 18px; display: flex; flex-direction: column; gap: 12px; }
+    #panel > * { flex: none; }
+    #panel header { display: flex; align-items: flex-start; gap: 8px; }
+    #panel h2 { flex: 1; font-size: 17px; line-height: 1.3; font-weight: 600; color: var(--text); }
+    #close { margin: -5px -8px -5px 0; }
+    #state { display: flex; align-items: center; gap: 7px; font-size: 13px; color: var(--muted); }
+    #state i { flex: none; width: 9px; height: 9px; border-radius: 50%; background: var(--dot, var(--muted)); }
+    #panel dl { display: grid; grid-template-columns: auto 1fr; gap: 5px 16px; font-size: 13px; }
+    #panel dt { color: var(--muted); }
+    #panel dd { margin: 0; text-align: right; color: var(--body); font-variant-numeric: tabular-nums; }
+    .link { all: unset; cursor: pointer; color: var(--text); text-decoration: underline; text-decoration-color: var(--edge); text-underline-offset: 3px; border-radius: 3px; }
+    .link:hover { text-decoration-color: currentColor; }
+    .link:focus-visible { box-shadow: 0 0 0 2px var(--focus); }
+    #ask { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+    #query { width: 100%; min-width: 0; flex: none; }
+    #ask p { color: var(--text); }
+    #ask small { color: var(--warn); }
+    #talk { list-style: none; padding: 0; display: grid; gap: 12px; font-size: 13.5px; }
+    #talk li { display: grid; gap: 1px; }
+    #talk small { color: var(--muted); font-size: 12px; }
+    #talk li[data-lit] { box-shadow: -10px 0 0 var(--card), -12px 0 0 var(--accent); }
+    #talk p { color: var(--body); }
+    #tiny { inset: auto auto 10px 12px; pointer-events: none; }
+    #tiny b { display: block; font-size: 40px; line-height: 1; font-weight: 600; color: var(--text); letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
+    #tiny small { color: var(--muted); }
+    #none { inset: 0; display: grid; place-content: center; pointer-events: none; }
+    /* No live data: nothing of an earlier picture stays. */
+    main.off #map { visibility: hidden; }
+    main.off .app:not(#none) { display: none !important; }
+    .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+
+    @media (max-width: 719px) {
+        #panel { top: auto; left: 0; width: auto; height: var(--low, 46%); border-radius: var(--radius-card) var(--radius-card) 0 0; box-shadow: 0 -1px 0 var(--edge); }
+        #facts { display: none; }
+        #needs { position: fixed; left: 50%; translate: -50% 0; bottom: 58px; }
+        main:has(#panel:not([hidden])) #needs { display: none; }
+    }
+    @media (max-width: 419px) { #views { left: 6px; translate: none; } }
+    @media (max-height: 259px) { #play, #scrub, #live, #offline { display: none; } #needs { bottom: 8px; } }
+    @media (max-height: 259px) and (min-width: 420px) { #offline:not([hidden]) { display: inline-flex; bottom: 10px; } }
+    @media (max-height: 190px), (max-width: 230px) { .app:not(#tiny, #none) { display: none !important; } }
+    @media (min-height: 191px) and (min-width: 231px) { #tiny { display: none; } }
+</style>
+<main class="off">
+    <canvas id="map" tabindex="0" role="img" aria-label="Map of the swarm"></canvas>
+    <p id="facts" class="app"></p>
+    <pi-tabs id="views" class="app" aria-label="View"><button value="map">Map</button><button value="traffic">Traffic</button><button value="time">Time</button><button value="cost">Cost</button></pi-tabs>
+    <div id="tools" class="app"><button id="needs" hidden></button><button id="all" class="quiet" hidden>Show all</button><button id="look" class="quiet" popovertarget="find" data-icon="search" aria-label="Search"></button></div>
+    <button id="play" class="app quiet" data-icon="pause" aria-label="Pause"></button>
+    <div id="scrub" class="app"><input type="range" min="0" max="1000" value="0" aria-label="Time"></div>
+    <button id="live" class="app quiet" hidden aria-pressed="true">Live</button>
+    <span id="offline" class="app tag" hidden>Disconnected</span>
+    <aside id="panel" class="app" aria-label="Details" hidden></aside>
+    <p id="tiny" class="app"><b></b><small></small></p>
+    <p id="none" class="app empty" hidden></p>
+    <p id="say" class="sr" aria-live="polite"></p>
+</main>
+<div id="find" popover><input type="search" id="query" placeholder="Agent, task, message" aria-label="Search the swarm" autocomplete="off"><ul id="hits"></ul></div>
+<script>
+(() => {
+"use strict";
+// ─── Small parts ────────────────────────────────────────────────────────────────
+
+const TAU = Math.PI * 2;
+const clamp = (v, a = 0, b = 1) => (v < a ? a : v > b ? b : v);
+const lerp = (a, b, m) => a + (b - a) * m;
+const step01 = (a, b, v) => { const x = clamp((v - a) / (b - a || 1)); return x * x * (3 - 2 * x); };
+const easeOut = (x) => 1 - Math.pow(1 - clamp(x), 3);
+const easeIn = (x) => Math.pow(clamp(x), 3);
+const easeInOut = (x) => { x = clamp(x); return x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2; };
+const softInOut = (x) => { x = clamp(x); return x * x * x * (x * (x * 6 - 15) + 10); };
+const easeBack = (x) => { x = clamp(x); const c = 1.35; return 1 + (c + 1) * Math.pow(x - 1, 3) + c * Math.pow(x - 1, 2); };
+
+/** A seeded random generator (mulberry32). All chance in the widget comes from here. */
+function rng(seed) {
+    let a = seed >>> 0;
+    const next = () => {
+        a = (a + 0x6d2b79f5) | 0;
+        let t = Math.imul(a ^ (a >>> 15), 1 | a);
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+
+    next.range = (lo, hi) => lo + (hi - lo) * next();
+    next.int = (n) => Math.floor(next() * n);
+    next.pick = (list) => list[Math.floor(next() * list.length)];
+    next.norm = () => (next() + next() + next() + next() - 2) / 0.577 / 2;
+    return next;
+}
+
+const hash = (n) => { const x = Math.sin(n * 127.1 + 311.7) * 43758.5453; return x - Math.floor(x); };
+const hashText = (text) => {
+    let h = 2166136261;
+
+    for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 16777619);
+    return h >>> 0;
+};
+
+/** The last index with `list[i].t <= t`, or -1. */
+function lastAt(list, t) {
+    let lo = 0, hi = list.length;
+
+    while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+
+        if (list[mid].t <= t) lo = mid + 1; else hi = mid;
+    }
+
+    return lo - 1;
+}
+
+/** Keys as [t, value, t, value, …], with smooth steps between them. */
+function keyed(keys, t) {
+    if (t <= keys[0]) return keys[1];
+
+    for (let i = 2; i < keys.length; i += 2) {
+        if (t <= keys[i]) return lerp(keys[i - 1], keys[i + 1], step01(keys[i - 2], keys[i], t));
+    }
+
+    return keys[keys.length - 1];
+}
+
+/**
+ * The path of a line or a message: a uniform cubic B-spline through 6 control points, with both ends held.
+ * The same function runs in the vertex shader (PATH in 04-gl.js).
+ */
+function pathAt(c, u, out) {
+    const x = clamp(u) * 5, i = Math.min(4, Math.floor(x)), f = x - i, g = 1 - f;
+    const b0 = (g * g * g) / 6, b1 = (3 * f * f * f - 6 * f * f + 4) / 6, b2 = (-3 * f * f * f + 3 * f * f + 3 * f + 1) / 6, b3 = (f * f * f) / 6;
+    const px = (k) => (k < 0 ? 2 * c[0] - c[2] : k > 5 ? 2 * c[10] - c[8] : c[k * 2]);
+    const py = (k) => (k < 0 ? 2 * c[1] - c[3] : k > 5 ? 2 * c[11] - c[9] : c[k * 2 + 1]);
+
+    out[0] = b0 * px(i - 1) + b1 * px(i) + b2 * px(i + 1) + b3 * px(i + 2);
+    out[1] = b0 * py(i - 1) + b1 * py(i) + b2 * py(i + 1) + b3 * py(i + 2);
+    return out;
+}
+
+const S = { think: 0, work: 1, wait: 2, block: 3, fail: 4, done: 5 };
+const STATE_NAMES = ["Thinking", "Working", "Waiting", "Blocked", "Failed", "Idle"];
+const KIND = { brief: 0, question: 1, answer: 2, report: 3, message: 4 };
+const KIND_NAMES = ["Brief", "Question", "Answer", "Report", "Message"];
+
+// ─── The atlas: where each agent lives ──────────────────────────────────────────
+
+/** World size. The area is always the same, so that sizes and speeds feel the same in each shape. */
+function worldSize(aspect) {
+    const a = clamp(aspect, 0.5, 3.4);
+    const hh = Math.sqrt((800 * 450) / a);
+
+    return { hw: hh * a, hh };
+}
+
+/** The frame of the map: a rounded rectangle. `at(d)` is the point at a distance, clockwise from the top left. */
+function makeRim(hw, hh) {
+    const x = hw - 30, y = hh - 30, r = 46;
+    const w = 2 * (x - r), h = 2 * (y - r), q = (Math.PI / 2) * r;
+    const parts = [
+        [w, (d) => [-x + r + d, -y, 0, 1]],
+        [q, (d) => corner(x - r, -y + r, -Math.PI / 2 + d / r)],
+        [h, (d) => [x, -y + r + d, -1, 0]],
+        [q, (d) => corner(x - r, y - r, d / r)],
+        [w, (d) => [x - r - d, y, 0, -1]],
+        [q, (d) => corner(-x + r, y - r, Math.PI / 2 + d / r)],
+        [h, (d) => [-x, y - r - d, 1, 0]],
+        [q, (d) => corner(-x + r, -y + r, Math.PI + d / r)],
+    ];
+    const corner = (cx, cy, a) => [cx + Math.cos(a) * r, cy + Math.sin(a) * r, -Math.cos(a), -Math.sin(a)];
+    const length = 2 * (w + h) + 4 * q;
+
+    return {
+        length, x, y, r,
+        top: (px) => px + x - r,
+        right: (py) => w + q + py + y - r,
+        bottom: (px) => w + 2 * q + h + (x - r - px),
+        left: (py) => 2 * w + 3 * q + h + (y - r - py),
+        at(d) {
+            d = ((d % length) + length) % length;
+            for (const [size, give] of parts) {
+                if (d <= size) return give(d);
+                d -= size;
+            }
+            return parts[0][1](0);
+        },
+    };
+}
+
+function placeResources(world, rim, hw, hh) {
+    const put = (r, d) => {
+        const [x, y, nx, ny] = rim.at(d);
+
+        r.d = d; r.x = x; r.y = y; r.nx = nx; r.ny = ny;
+    };
+    const spread = (list, from, to, side) => list.forEach((r, i) => put(r, rim[side](lerp(from, to, list.length === 1 ? 0.5 : i / (list.length - 1)))));
+    const of = (...types) => world.res.filter((r) => types.includes(r.type));
+    const [first, ...models] = of("model");
+
+    if (first) put(first, rim.top(-hw * 0.79));
+    spread(models, -hh * 0.5, hh * 0.5, "right");
+    spread(of("tool", "memory"), hw * 0.62, -hw * 0.62, "bottom");
+    spread(of("file"), hh * 0.56, -hh * 0.5, "left");
+    spread(of("worktree"), hw * 0.44, hw * 0.86, "top");
+}
+
+/** `n` points in square cells: `near(x, y)` gives those that can be less than `size` away, so a large swarm stays quick. */
+function gridOf(n, xOf, yOf, size) {
+    const cells = new Map(), key = (x, y) => Math.floor(x / size) * 65536 + Math.floor(y / size);
+
+    for (let i = 0; i < n; i++) { const k = key(xOf(i), yOf(i)), list = cells.get(k); if (list) list.push(i); else cells.set(k, [i]); }
+    return {
+        near(x, y) {
+            const found = [], k = key(x, y);
+
+            for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) { const list = cells.get(k + a * 65536 + b); if (list) found.push(...list); }
+            return found;
+        },
+    };
+}
+
+/** `prior`: agent -> its place from the centre of its team, in spaces. Those who have one stay near it. */
+function layoutMap(world, aspect, prior) {
+    const { hw, hh } = worldSize(aspect);
+    const R = rng(77);
+    const { agents, teams } = world;
+    const count = agents.filter((a) => !a.replaces).length;
+    const s = clamp(Math.sqrt((hw * hh * 4 * 0.215) / Math.max(12, count)), 20, 74); // the space for 1 agent
+    const unit = s / 26;
+    const rim = makeRim(hw, hh);
+    const home = agents.map(() => [0, 0]);
+    const inX = hw - 118, inY = hh - 92;
+
+    placeResources(world, rim, hw, hh);
+
+    // Teams stand on an ellipse around the lead. The gaps between them are equal.
+    const size = teams.map((team) => Math.sqrt(((team.members.length + 3) * s * s * 0.95) / Math.PI));
+    const ax = hw * 0.565, ay = hh * 0.52;
+    const around = [];
+    let long = 0;
+
+    for (let i = 0; i <= 720; i++) {
+        const a = (i / 720) * TAU, p = [Math.cos(a) * ax, Math.sin(a) * ay];
+
+        if (i) long += Math.hypot(p[0] - around[i - 1][0], p[1] - around[i - 1][1]);
+        around.push([p[0], p[1], long]);
+    }
+
+    const gap = (long - size.reduce((x, y) => x + 2 * y, 0)) / Math.max(1, teams.length);
+    let at = long * (teams.length === 8 ? 0.505 : 0.62);
+
+    teams.forEach((team, k) => {
+        at += size[k] + gap / 2;
+        const d = ((at % long) + long) % long;
+        const p = around.find((q) => q[2] >= d) ?? around[0];
+
+        team.x = teams.length === 1 ? 0 : p[0]; team.y = teams.length === 1 ? 0 : p[1]; team.r = size[k];
+        at += size[k] + gap / 2;
+    });
+
+    // Slots, not yet with names. Each team has some squads, which make the shape of its land.
+    const px = [], py = [], tk = [], sx = [], sy = [];
+    const lone = teams.length === 0;
+
+    teams.forEach((team, k) => {
+        const n = team.members.filter((i) => !agents[i].lead && !agents[i].replaces).length;
+        const squads = Math.max(1, Math.round(n / 13));
+        const turn = R() * TAU;
+        const centres = Array.from({ length: squads }, (_, i) => {
+            const a = turn + (i / squads) * TAU + R.range(-0.35, 0.35), d = squads === 1 ? 0 : team.r * R.range(0.42, 0.86);
+
+            return [team.x + Math.cos(a) * d * 1.16, team.y + Math.sin(a) * d * 0.94];
+        });
+
+        const mine = prior ? team.members.filter((i) => !agents[i].lead && !agents[i].replaces) : [];
+
+        for (let i = 0; i < n; i++) {
+            const c = centres[i % squads], old = prior?.get(mine[i]);
+
+            if (old) { px.push(team.x + old[0] * s); py.push(team.y + old[1] * s); sx.push(px[px.length - 1]); sy.push(py[py.length - 1]); tk.push(k); continue; }
+            px.push(c[0] + R.norm() * s * 1.3); py.push(c[1] + R.norm() * s * 1.3); sx.push(c[0]); sy.push(c[1]); tk.push(k);
+        }
+    });
+
+    const n = px.length, leadRoom = s * 1.7, rootRoom = Math.min(hw, hh) * 0.2;
+
+    for (let round = 0; round < (prior ? 60 : 190); round++) {
+        const cool = 1 - round / 230, pull = 0.045 * cool;
+
+        for (let i = 0; i < n; i++) {
+            const team = teams[tk[i]];
+
+            px[i] += (sx[i] - px[i]) * pull + (team.x - px[i]) * pull * 0.35;
+            py[i] += (sy[i] - py[i]) * pull + (team.y - py[i]) * pull * 0.35;
+        }
+
+        const cells = gridOf(n, (i) => px[i], (i) => py[i], s * 2.5);
+
+        for (let i = 0; i < n; i++) {
+            for (const j of cells.near(px[i], py[i])) {
+                if (j <= i) continue;
+                const min = tk[i] === tk[j] ? s * 0.98 : s * 2.5;
+                const dx = px[j] - px[i];
+
+                if (dx > min || dx < -min) continue;
+                const dy = py[j] - py[i];
+
+                if (dy > min || dy < -min) continue;
+                const d = Math.hypot(dx, dy) || 0.01;
+
+                if (d < min) {
+                    const f = ((min - d) / d) * 0.36;
+
+                    px[i] -= dx * f; py[i] -= dy * f; px[j] += dx * f; py[j] += dy * f;
+                }
+            }
+        }
+
+        for (let i = 0; i < n; i++) {
+            const team = teams[tk[i]];
+            // Room for the lead and, under it, for the name of the team.
+            let dx = px[i] - team.x, dy = py[i] - team.y, d = Math.hypot(dx, dy) || 0.01;
+
+            if (d < leadRoom) { px[i] += (dx / d) * (leadRoom - d); py[i] += (dy / d) * (leadRoom - d); }
+            const nx = (px[i] - team.x) / (s * 2.7), ny = (py[i] - (team.y + s * 1.45)) / (s * 1.05);
+
+            d = Math.hypot(nx, ny) || 0.01;
+            if (d < 1) { px[i] += (nx / d) * (1 - d) * s * 2.7 * 0.5; py[i] += (ny / d) * (1 - d) * s * 1.05; }
+            dx = px[i] / 1.5; dy = py[i]; d = Math.hypot(dx, dy) || 0.01;
+            if (d < rootRoom && teams.length > 1) { px[i] += (dx / d) * (rootRoom - d) * 1.2; py[i] += (dy / d) * (rootRoom - d); }
+            px[i] = clamp(px[i], -inX, inX); py[i] = clamp(py[i], -inY, inY);
+        }
+    }
+
+    // Names for the slots: a low rank lives near the lead.
+    teams.forEach((team, k) => {
+        const slots = [];
+
+        for (let i = 0; i < n; i++) if (tk[i] === k) slots.push([i, Math.hypot(px[i] - team.x, py[i] - team.y) + R() * s * 1.5]);
+        if (!prior) slots.sort((a, b) => a[1] - b[1]);
+        const mine = team.members.map((i) => agents[i]).filter((a) => !a.lead && !a.replaces);
+
+        if (!prior) mine.sort((a, b) => (a.rank ?? 0) - (b.rank ?? 0) || a.i - b.i);
+
+        mine.forEach((a, j) => { home[a.i] = [px[slots[j][0]], py[slots[j][0]]]; });
+        if (team.lead >= 0) home[team.lead] = [team.x, team.y];
+    });
+
+    // The pair of the scenario lives at the border, face to face.
+    for (const a of agents) if (a.replaces !== undefined) home[a.i] = home[a.replaces].slice();
+
+    // The land of each team, for gates and labels.
+    teams.forEach((team) => {
+        const own = team.members.map((i) => home[i]);
+
+        team.cx = own.reduce((x, p) => x + p[0], 0) / own.length;
+        team.cy = own.reduce((x, p) => x + p[1], 0) / own.length;
+        team.r = Math.max(s * 1.6, Math.sqrt(own.reduce((x, p) => x + (p[0] - team.cx) ** 2 + (p[1] - team.cy) ** 2, 0) / own.length) * 1.42);
+    });
+
+    // 1 team only: the lead of all stands above it.
+    const root = agents.find((a) => a.root);
+
+    if (root && teams.length === 1) home[root.i] = [teams[0].cx, teams[0].cy - teams[0].r - s * 1.5];
+    return { hw, hh, s, unit, rimUnit: Math.min(unit, 1.4), rim, home, aspect };
+}
+
+/**
+ * The atlas for each shape of place. The islands keep their form; only their places change. They are found for some
+ * shapes, each from the one before it, and between those they glide. So a slow change of the shape never makes a jump.
+ */
+function makeAtlas(world, prior) {
+    const base = layoutMap(world, 16 / 9, prior), { agents, teams } = world, { s, unit } = base;
+    const own = teams.map(({ x, y, r, cx, cy }) => ({ x, y, r, cx, cy }));
+    const points = teams.map((team, k) => team.members.map((i) => [base.home[i][0] - own[k].cx, base.home[i][1] - own[k].cy]));
+    const cells = points.map((list) => gridOf(list.length, (i) => list[i][0], (i) => list[i][1], s * 2.35));
+    const sizeOf = own.map(({ r }) => r);
+    const start = 0.505;
+    const ring = (hw, hh) => {
+        if (teams.length === 1) return [[0, 0]];
+        // Where each team wants to be: on an ellipse, with equal gaps, always in the same order.
+        const ax = hw * 0.565, ay = hh * 0.55, around = [];
+        let long = 0;
+
+        for (let i = 0; i <= 720; i++) {
+            const a = (i / 720) * TAU, p = [Math.cos(a) * ax, Math.sin(a) * ay];
+
+            if (i) long += Math.hypot(p[0] - around[i - 1][0], p[1] - around[i - 1][1]);
+            around.push([p[0], p[1], long]);
+        }
+
+        const gap = (long - sizeOf.reduce((x, y) => x + 2 * y, 0)) / Math.max(1, teams.length);
+        let at = long * start;
+
+        return teams.map((_, k) => {
+            at += sizeOf[k] + gap / 2;
+            const d = ((at % long) + long) % long, p = around.find((q) => q[2] >= d) ?? around[0];
+
+            at += sizeOf[k] + gap / 2;
+            return [p[0], p[1]];
+        });
+    };
+    const solve = (aspect, from) => {
+        const { hw, hh } = worldSize(aspect), want = ring(hw, hh), at = from.map((p) => p.slice());
+        const inX = hw - 104, inY = hh - 84, room = Math.min(hw, hh) * 0.19;
+
+        for (let round = 0; round < 110; round++) {
+            const pull = 0.09 * (1 - round / 125);
+
+            at.forEach((p, k) => { p[0] += (want[k][0] - p[0]) * pull; p[1] += (want[k][1] - p[1]) * pull; });
+            for (let a = 0; a < at.length; a++) for (let b = a + 1; b < at.length; b++) {
+                const dx = at[b][0] - at[a][0], dy = at[b][1] - at[a][1];
+                let near = Infinity, nx = 0, ny = 0;
+
+                for (const p of points[a]) for (const i of cells[b].near(p[0] - dx, p[1] - dy)) {
+                    const q = points[b][i], x = dx + q[0] - p[0], y = dy + q[1] - p[1], d = x * x + y * y;
+
+                    if (d < near) { near = d; nx = x; ny = y; }
+                }
+
+                const d = Math.sqrt(near) || 1, min = s * 2.35;
+
+                if (d < min) {
+                    const f = ((min - d) / d) * 0.42;
+
+                    at[a][0] -= nx * f; at[a][1] -= ny * f; at[b][0] += nx * f; at[b][1] += ny * f;
+                }
+            }
+
+            at.forEach((p, k) => {
+                let px = 0, py = 0;
+
+                for (const [x, y] of points[k]) {
+                    const X = p[0] + x, Y = p[1] + y, d = Math.hypot(X / 1.3, Y) || 1;
+
+                    px = Math.abs(clamp(X, -inX, inX) - X) > Math.abs(px) ? clamp(X, -inX, inX) - X : px;
+                    py = Math.abs(clamp(Y, -inY, inY) - Y) > Math.abs(py) ? clamp(Y, -inY, inY) - Y : py;
+                    if (d < room && teams.length > 1) { const f = (room - d) / d; p[0] += X * f * 0.1; p[1] += Y * f * 0.1; }
+                }
+
+                p[0] += px * 0.7; p[1] += py * 0.7;
+            });
+        }
+
+        return at;
+    };
+    const shapes = [16 / 9], places = [own.map(({ cx, cy }) => [cx, cy])];
+
+    for (const a of [2.35, 3.4]) { places.push(solve(a, places[places.length - 1])); shapes.push(a); }
+    for (const a of [1.42, 1.12, 0.88, 0.68, 0.5]) { places.unshift(solve(a, places[0])); shapes.unshift(a); }
+
+    const logs = shapes.map(Math.log);
+    const between = (x, get) => { // through all the shapes, with no corner on the way
+        let k = 0;
+
+        while (k < logs.length - 2 && x > logs[k + 1]) k++;
+        const h = logs[k + 1] - logs[k], f = (x - logs[k]) / h;
+        const slope = (i) => (i <= 0 || i >= logs.length - 1 ? 0 : (get(i + 1) - get(i - 1)) / (logs[i + 1] - logs[i - 1]));
+        const f2 = f * f, f3 = f2 * f;
+
+        return get(k) * (2 * f3 - 3 * f2 + 1) + slope(k) * h * (f3 - 2 * f2 + f) + get(k + 1) * (3 * f2 - 2 * f3) + slope(k + 1) * h * (f3 - f2);
+    };
+    const kept = new Map();
+
+    return {
+        base,
+        at(shape) {
+            const key = clamp(shape, 0.5, 3.4).toFixed(5), aspect = Number(key);
+
+            if (!kept.has(key)) {
+                const { hw, hh } = worldSize(aspect), x = Math.log(aspect);
+                const moved = teams.map((_, k) => [between(x, (i) => places[i][k][0]), between(x, (i) => places[i][k][1])]);
+                const home = agents.map((a) => (a.team < 0 ? base.home[a.i].slice() : [base.home[a.i][0] - own[a.team].cx + moved[a.team][0], base.home[a.i][1] - own[a.team].cy + moved[a.team][1]]));
+                const root = agents.find((a) => a.root);
+
+                if (root) {
+                    // The lead of all stands in the open, near the middle: no team may lie under it.
+                    const p = home[root.i], need = unit * 17 * 1.25 + s * 0.6;
+
+                    for (let round = 0; round < 90; round++) {
+                        let x = 0, y = 0;
+
+                        for (const a of agents) {
+                            if (a.team < 0) continue;
+                            const dx = p[0] - home[a.i][0], dy = p[1] - home[a.i][1], d = Math.hypot(dx, dy) || 1;
+
+                            if (d < need) { x += (dx / d) * (need - d); y += (dy / d || 0.01) * (need - d); }
+                        }
+
+                        if (!x && !y) break;
+                        p[0] = clamp(p[0] + x * 0.2, -hw + 90, hw - 90); p[1] = clamp(p[1] + y * 0.2, -hh + 90, hh - 90);
+                    }
+                }
+
+                const rim = makeRim(hw, hh), spots = { res: world.res.map(({ type }) => ({ type })) };
+
+                placeResources(spots, rim, hw, hh);
+                if (kept.size > 6) kept.delete(kept.keys().next().value);
+                const L = { hw, hh, s, unit, rimUnit: base.rimUnit, rim, home, aspect };
+
+                // The world has the numbers of 1 shape at a time.
+                L.use = () => {
+                    if (world.shape === L) return;
+                    world.shape = L;
+                    teams.forEach((team, k) => { team.cx = moved[k][0]; team.cy = moved[k][1]; team.x = own[k].x - own[k].cx + team.cx; team.y = own[k].y - own[k].cy + team.cy; team.r = own[k].r; });
+                    world.res.forEach((r, k) => { const p = spots.res[k]; r.x = p.x; r.y = p.y; r.nx = p.nx; r.ny = p.ny; r.d = p.d; });
+                };
+                kept.set(key, L);
+            }
+
+            return kept.get(key);
+        },
+    };
+}
+
+/** Where a road leaves the land of `team` in the direction of a point. */
+function gate(team, x, y, out, more = 0.86) {
+    const dx = x - team.cx, dy = y - team.cy, d = Math.hypot(dx, dy) || 1;
+    const go = Math.min(team.r * more, d * 0.45);
+
+    out[0] = team.cx + (dx / d) * go;
+    out[1] = team.cy + (dy / d) * go;
+    return out;
+}
+
+// ─── The painter: WebGL 2, all marks and lines as instances ─────────────────────
+
+const PROJECT = `
+uniform vec4 uCam;   // x, y, px for 1 unit, distance of the eye (units)
+uniform vec4 uRot;   // cos turn, sin turn, cos tilt, sin tilt
+uniform vec4 uRes;   // w, h (css px), centre x, y
+uniform float uTime;
+vec3 lift(vec3 p) {  // to css px, and the depth
+    vec2 d = p.xy - uCam.xy;
+    vec2 q = vec2(uRot.x * d.x - uRot.y * d.y, uRot.y * d.x + uRot.x * d.y);
+    float w = max(0.05, 1.0 - (q.y * uRot.w + p.z * uRot.z) / uCam.w);
+    return vec3(uRes.zw + uCam.z * vec2(q.x, q.y * uRot.z - p.z * uRot.w) / w, w);
+}
+vec4 clip(vec2 px, float w) {
+    return vec4((px.x / uRes.x * 2.0 - 1.0) * w, (1.0 - px.y / uRes.y * 2.0) * w, 0.0, w);
+}`;
+
+const SHADERS = {
+    // The height field of the land: 8 teams in 8 channels, and what lights it.
+    field: [`
+layout(location=0) in vec2 aQ;
+layout(location=1) in vec4 a; // x, y, radius, weight
+layout(location=2) in vec4 b; // channel, amber, red, light
+out vec2 q; flat out vec4 w1; flat out vec4 w2; flat out vec4 w3;
+void main() {
+    q = aQ;
+    int c = int(b.x + 0.5);
+    w1 = vec4(c == 0, c == 1, c == 2, c == 3) * a.w;
+    w2 = vec4(c == 4, c == 5, c == 6, c == 7) * a.w;
+    w3 = vec4(b.yzw, 0.0);
+    vec3 p = lift(vec3(a.xy + aQ * a.z, 0.0));
+    gl_Position = clip(p.xy, p.z);
+}`, `
+in vec2 q; flat in vec4 w1; flat in vec4 w2; flat in vec4 w3;
+layout(location=0) out vec4 o1; layout(location=1) out vec4 o2; layout(location=2) out vec4 o3;
+void main() {
+    float k = max(0.0, 1.0 - dot(q, q));
+    k = k * k * k;
+    o1 = w1 * k; o2 = w2 * k; o3 = w3 * k;
+}`],
+
+    land: [`
+layout(location=0) in vec2 aQ;
+out vec2 uv;
+void main() { uv = aQ * 0.5 + 0.5; gl_Position = vec4(aQ, 0.0, 1.0); }`, `
+in vec2 uv; out vec4 o;
+uniform sampler2D tA, tB, tC;
+uniform vec4 uRes; uniform mat3 uBack; uniform float uTime, uUnit, uPx, uDim, uLight, uLand;
+uniform vec2 uScale;  // the part of the textures in use
+uniform vec2 uTex;
+uniform vec3 cBg, cLand, cHigh, cInk, cWarn, cErr, cGlow;
+
+float n2(vec2 p) {
+    vec2 i = floor(p), f = fract(p); f = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+    vec4 h = fract(sin(vec4(dot(i, vec2(127.1, 311.7)), dot(i + vec2(1, 0), vec2(127.1, 311.7)), dot(i + vec2(0, 1), vec2(127.1, 311.7)), dot(i + vec2(1, 1), vec2(127.1, 311.7)))) * 43758.5453);
+    return mix(mix(h.x, h.y, f.x), mix(h.z, h.w, f.x), f.y) * 2.0 - 1.0;
+}
+vec4 smoothTex(sampler2D t, vec2 p) { // cubic, so that the lines stay round
+    vec2 x = p * uTex - 0.5, f = fract(x); x -= f;
+    vec2 f2 = f * f, f3 = f2 * f;
+    vec2 a = (1.0 - 3.0 * f + 3.0 * f2 - f3) / 6.0, b = (4.0 - 6.0 * f2 + 3.0 * f3) / 6.0, d = f3 / 6.0, c = 1.0 - a - b - d;
+    vec2 g0 = a + b, g1 = c + d;
+    vec2 h0 = (x - 0.5 + b / g0) / uTex, h1 = (x + 1.5 + d / g1) / uTex;
+    return (texture(t, h0) * g0.x + texture(t, vec2(h1.x, h0.y)) * g1.x) * g0.y + (texture(t, vec2(h0.x, h1.y)) * g0.x + texture(t, h1) * g1.x) * g1.y;
+}
+float isoLine(float v, float w, float width) {
+    float d = abs(fract(v + 0.5) - 0.5) / w;
+    return (1.0 - smoothstep(width * 0.5 - 0.5, width * 0.5 + 0.7, d)) * smoothstep(0.55, 0.22, w);
+}
+void main() {
+    vec2 px = vec2(uv.x, 1.0 - uv.y) * uRes.xy - uRes.zw;
+    vec3 back = uBack * vec3(px, 1.0);
+    vec2 at = back.xy / back.z;
+    vec2 p = clamp(uv * uScale, 1.5 / uTex, uScale - 1.5 / uTex);
+    vec4 a = smoothTex(tA, p), b = smoothTex(tB, p), light = smoothTex(tC, p);
+    float sum = dot(a, vec4(1.0)) + dot(b, vec4(1.0));
+    float top = max(max(max(a.x, a.y), max(a.z, a.w)), max(max(b.x, b.y), max(b.z, b.w)));
+    float own = a.y * 1.7 + a.z * 2.3 + a.w * 3.1 + b.x * 4.7 + b.y * 5.9 + b.z * 6.7 + b.w * 7.3;
+    float phase = own / max(sum, 0.001);
+
+    float h = top - 0.9 * (sum - top);
+    float near = smoothstep(0.02, 0.35, sum);
+    vec2 q = at / uUnit;
+    float rough = n2(q * 0.021 + phase) * 0.6 + n2(q * 0.052 + 9.0) * 0.3 + n2(q * 0.13 + 3.0 + uTime * 0.02) * 0.11;
+    h += rough * 0.2 * near + sin(uTime * 0.7 + phase * 2.4) * 0.018 * near;
+
+    float coast = 0.34, stepH = 0.19;
+    float v = (h - coast) / stepH;
+    float w = max(fwidth(v), 0.0001);
+    float land = smoothstep(-0.5, 0.5, v / w) * uLand;
+    float high = clamp(v / 11.0, 0.0, 1.0);
+
+    // The tint of the height, in thin layers like paper.
+    vec3 col = mix(cBg, cLand, land * (0.55 + 0.45 * smoothstep(0.0, 5.0, floor(max(v, 0.0)))));
+    col = mix(col, cHigh, land * floor(max(v, 0.0)) / 13.0);
+
+    // Contours. More of them come with the zoom.
+    float fine = clamp(log2(max(uPx, 0.01)) - 0.4, 0.0, 3.0);
+    float line = isoLine(v, w, 1.0) * step(0.5, v) * (0.13 + 0.12 * high);
+    line = max(line, isoLine(v / 4.0, w / 4.0, 1.5) * step(2.0, v) * 0.23);
+    line = max(line, isoLine(v * 2.0, w * 2.0, 0.8) * step(0.25, v) * 0.1 * clamp(fine, 0.0, 1.0));
+    line = max(line, isoLine(v * 4.0, w * 4.0, 0.7) * step(0.2, v) * 0.065 * clamp(fine - 1.0, 0.0, 1.0));
+    float shore = 1.0 - smoothstep(0.2, 1.3, abs(v) / w);
+    line = max(line, shore * 0.5);
+    // Water lines outside the coast.
+    float sea = isoLine(v * 1.6, w * 1.6, 0.8) * step(v, -0.2) * smoothstep(-2.1, -0.3, v);
+    line = max(line, sea * 0.13);
+    line *= uLand * near;
+
+    float amber = clamp(light.x, 0.0, 1.0), red = clamp(light.y, 0.0, 1.0);
+    float glow = clamp(light.z, 0.0, 1.6);
+    vec3 ink = mix(cInk, cWarn, amber);
+    ink = mix(ink, cErr, red);
+    line *= 1.0 + amber * 0.9 + red * 1.6;
+    col = mix(col, cWarn, land * amber * 0.055);
+    col = mix(col, cErr, red * 0.09);
+    // A message that passes lights the lines under it, and only them.
+    ink = mix(ink, cGlow, clamp(glow * 0.75, 0.0, 0.85) * (1.0 - amber));
+    line *= 1.0 + glow * 0.9;
+    col = mix(col, ink, clamp(line, 0.0, 0.92) * mix(uDim, 1.0, clamp(amber * 1.6 + red, 0.0, 1.0)));
+    col += (fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) - 0.5) / 255.0;
+    o = vec4(col, 1.0);
+}`],
+
+    // Lines and comets: a strip along the same spline as pathAt().
+    path: [`
+layout(location=0) in vec2 aQ;     // along (0 to 1), side
+layout(location=1) in vec4 c01; layout(location=2) in vec4 c23; layout(location=3) in vec4 c45;
+layout(location=4) in vec4 aU;     // from, to, width there
+layout(location=5) in vec4 aC;     // colour, how much it adds light
+layout(location=6) in vec4 aA;     // alpha there, height, style: 0 line, -1 comet, >0 dashes
+uniform float uDpr;
+out float side, along, run; flat out float halfW, style; out vec4 col; flat out float add;
+vec2 path(float u) {
+    vec2 c[8];
+    c[1] = c01.xy; c[2] = c01.zw; c[3] = c23.xy; c[4] = c23.zw; c[5] = c45.xy; c[6] = c45.zw;
+    c[0] = 2.0 * c[1] - c[2]; c[7] = 2.0 * c[6] - c[5];
+    float x = clamp(u, 0.0, 1.0) * 5.0; int i = int(min(4.0, floor(x)));
+    float f = x - float(i), g = 1.0 - f;
+    return (c[i] * g * g * g + c[i + 1] * (3.0 * f * f * f - 6.0 * f * f + 4.0) + c[i + 2] * (-3.0 * f * f * f + 3.0 * f * f + 3.0 * f + 1.0) + c[i + 3] * f * f * f) / 6.0;
+}
+vec3 spot(float u) { return lift(vec3(path(u), aA.z * sin(3.14159 * clamp(u, 0.0, 1.0)))); }
+void main() {
+    float u = mix(aU.x, aU.y, aQ.x);
+    vec3 p = spot(u), n = spot(min(1.0, u + 0.004)), b = spot(max(0.0, u - 0.004));
+    vec2 d = n.xy - b.xy;
+    d = length(d) > 0.0001 ? normalize(d) : vec2(1.0, 0.0);
+    style = aA.w; add = aC.w;
+    float comet = step(style, -0.5), halo = comet * step(-1.5, style);
+    float w = mix(aU.z, aU.w, mix(aQ.x, aQ.x * aQ.x, comet)) / mix(1.0, p.z, 0.8);
+    halfW = max(w, 0.9 / uDpr) * 0.5;
+    float thin = min(1.0, w * uDpr / 0.9);
+    float reach = halfW * mix(1.0, 7.0, halo) + 1.0 / uDpr;
+    side = aQ.y * reach; along = aQ.x; run = u * length(c45.zw - c01.xy);
+    float k = mix(aQ.x, pow(aQ.x, 1.7), comet);
+    col = vec4(aC.rgb, mix(aA.x, aA.y, k) * thin);
+    gl_Position = clip(p.xy + vec2(-d.y, d.x) * side, 1.0);
+}`, `
+in float side, along, run; flat in float halfW, style; in vec4 col; flat in float add;
+uniform float uDpr, uTime; out vec4 o;
+void main() {
+    float d = abs(side), f = 0.5 / uDpr;
+    float a = 1.0 - smoothstep(halfW - f, halfW + f, d);
+    if (style < -0.5 && style > -1.5) { float g = max(0.0, 1.0 - d / (halfW * 7.0)); a = max(a, 0.0) + 0.34 * g * g * g * add; }
+    if (style > 0.5) a *= smoothstep(0.42, 0.5, abs(fract(run / style - uTime * 1.6) - 0.5) + 0.2);
+    a *= col.a;
+    o = vec4(col.rgb * a, a * (1.0 - add * 0.45));
+}`],
+
+    mark: [`
+layout(location=0) in vec2 aQ;
+layout(location=1) in vec4 aP;  // x, y, z, radius
+layout(location=2) in vec4 aC;  // colour, alpha
+layout(location=3) in vec4 aF;  // form before, form now, mix, context
+layout(location=4) in vec4 aX;  // phase, ring alpha, lead, adds light
+layout(location=5) in vec4 aY;  // how full the body is, lead's wall
+out vec2 q; flat out vec4 c, f, x, y; flat out float px;
+void main() {
+    q = aQ * 2.45; c = aC; f = aF; x = aX; y = aY;
+    vec3 m = lift(aP.xyz);
+    px = aP.w * uCam.z / m.z;
+    vec3 p = lift(aP.xyz + vec3(q * aP.w, 0.0));
+    gl_Position = clip(p.xy, p.z);
+}`, `
+in vec2 q; flat in vec4 c, f, x, y; flat in float px;
+uniform float uDpr, uTime; uniform vec3 cBg, cInk; uniform float uLight;
+out vec4 o;
+float box(vec2 p, vec2 b, float r) { vec2 d = abs(p) - b + r; return length(max(d, 0.0)) + min(max(d.x, d.y), 0.0) - r; }
+float form(float k, vec2 p) {
+    float l = length(p);
+    if (k < 0.5) { // thinking: a small core, and 3 arcs that turn
+        float a = atan(p.y, p.x) + x.x * 1.9;
+        float arc = max(abs(l - 0.88) - 0.105, (abs(fract(a / 6.28318 * 3.0) - 0.5) - 0.31) * 2.0 * l);
+        return min(l - 0.47 - 0.05 * sin(x.x * 3.0), arc);
+    }
+    if (k < 1.5) return l - 1.0;                                        // working: full
+    if (k < 2.5) return abs(l - 0.84) - 0.13;                           // waiting: empty
+    if (k < 3.5) return abs(p.x) * 0.7071 + abs(p.y) * 0.7071 - 0.93;    // blocked: a diamond
+    if (k < 4.5) { vec2 r = mat2(0.7071, 0.7071, -0.7071, 0.7071) * p; return min(box(r, vec2(1.42, 0.3), 0.1), box(r, vec2(0.3, 1.42), 0.1)); }
+    if (k < 5.5) return l - 0.4;                                        // done: a point
+    if (k < 6.5) return abs(l - 1.0) - 0.035;                           // a ripple
+    if (k < 7.5) return l - 0.9;                                        // brief: a full point
+    if (k < 8.5) return abs(l - 0.95) - 0.24;                           // question: an open ring
+    if (k < 9.5) return min(l - 0.55, abs(l - 1.15) - 0.13);            // answer: the ring is filled
+    if (k < 10.5) return box(p, vec2(0.78), 0.12);                      // report: a square
+    if (k < 11.5) return min(length(p - vec2(0.72, 0.0)) - 0.52, length(p + vec2(0.72, 0.0)) - 0.52); // handoff: 2 points
+    if (k < 12.5) return l - 2.2;                                       // a plate behind a station
+    return l - 1.0;
+}
+void main() {
+    float aa = 0.62 / (px * uDpr);
+    float d = f.z >= 1.0 ? form(f.y, q) : mix(form(f.x, q), form(f.y, q), f.z);
+    float l = length(q);
+    float body = 1.0 - smoothstep(-aa, aa, d);
+    vec3 col = c.rgb;
+    float a = body;
+
+    // The body is dark, with a coloured edge. A small one is all edge.
+    float close = smoothstep(9.0, 26.0, px);
+    float edgeW = max(mix(0.24, 0.1, close), 1.25 / px);
+    float inner = smoothstep(edgeW - aa, edgeW + aa, -d);
+    float light = y.x;
+    if (close > 0.0 && f.y < 1.5) { // close: the rings of a tree, 1 for each part of its tokens
+        float ring = l * (4.0 + 5.0 * fract(x.z)) - x.x * 0.16;
+        float e = fwidth(ring);
+        float g = 1.0 - smoothstep(0.03, 0.03 + e * 1.5, abs(fract(ring) - 0.5) - 0.05);
+        light = mix(light, light * mix(1.0, 0.45, g) + g * 0.05, close);
+        light *= mix(1.0, smoothstep(0.17 - aa, 0.17 + aa, l), close);
+    }
+    col = mix(col, mix(cBg, col, light), inner);
+
+    // The ring: how full the context is. A close shot shows its scale.
+    if (x.y > 0.0) {
+        float at = fract(atan(q.x, -q.y) / 6.28318 + 1.0);
+        float r = 1.0 - smoothstep(0.075 - aa * 0.4, 0.075 + aa, abs(l - 1.42));
+        float edge = max(0.004, aa * 0.2);
+        float full = 1.0 - smoothstep(f.w - edge, f.w + edge, at);
+        float scale = close * (1.0 - smoothstep(0.02, 0.02 + aa * 2.0, abs(l - 1.62) - 0.03)) * (1.0 - smoothstep(0.02, 0.05, abs(fract(at * 20.0 + 0.5) - 0.5)));
+        float s = max(r * mix(0.16, 0.85, full), scale * 0.4) * x.y;
+        col = mix(col, mix(c.rgb, cInk, 0.25), step(1.2, l));
+        a = max(a, s);
+    }
+    if (x.z >= 1.0 && y.y > 0.0) { // a lead: the nucleus has a second wall
+        float r = 1.0 - smoothstep(0.03 - aa * 0.3, 0.03 + aa, abs(l - 1.95));
+        a = max(a, r * 0.6 * x.y * y.y);
+        col = mix(col, cInk, y.y * (1.0 - smoothstep(0.46 - aa, 0.46 + aa, l)));
+    }
+    a *= c.a;
+    if (a < 0.002) discard;
+    o = vec4(col * a, a * (1.0 - x.w * 0.6));
+}`],
+
+    // Flat boxes: ticks, bars, cells, spans.
+    box: [`
+layout(location=0) in vec2 aQ;
+layout(location=1) in vec4 aP;  // x, y, half width, half height
+layout(location=2) in vec4 aC;
+layout(location=3) in vec4 aR;  // cos, sin, corner, smallest half size in px
+out vec2 q; flat out vec4 c; flat out vec3 b;
+uniform float uDpr;
+void main() {
+    vec2 h = max(aP.zw, vec2(aR.w / uCam.z));
+    float grow = 1.0 / uCam.z;
+    q = aQ * (h + grow); c = aC; b = vec3(h, min(aR.z, min(h.x, h.y)));
+    c.a *= min(1.0, min(aP.z, aP.w) / min(h.x, h.y) + 0.0);
+    vec3 p = lift(vec3(aP.xy + vec2(q.x * aR.x - q.y * aR.y, q.x * aR.y + q.y * aR.x), 0.0));
+    gl_Position = clip(p.xy, p.z);
+}`, `
+in vec2 q; flat in vec4 c; flat in vec3 b; out vec4 o;
+void main() {
+    vec2 d = abs(q) - b.xy + b.z;
+    float s = length(max(d, 0.0)) + min(max(d.x, d.y), 0.0) - b.z;
+    float w = max(fwidth(q.x), fwidth(q.y)) * 0.6;
+    float a = (1.0 - smoothstep(-w, w, s)) * c.a;
+    o = vec4(c.rgb * a, a);
+}`],
+};
+
+class Batch {
+    constructor(sizes) { this.sizes = sizes; this.stride = sizes.reduce((a, b) => a + b, 0); this.data = new Float32Array(this.stride * 256); this.n = 0; }
+    clear() { this.n = 0; }
+    /** The place for the next one, in `data`. */
+    next() {
+        const at = this.n * this.stride;
+
+        if (at + this.stride > this.data.length) {
+            const more = new Float32Array(this.data.length * 2);
+
+            more.set(this.data);
+            this.data = more;
+        }
+
+        this.n++;
+        return at;
+    }
+}
+
+function makePainter() {
+    const canvas = document.createElement("canvas");
+    const gl = canvas.getContext("webgl2", { antialias: false, alpha: false, premultipliedAlpha: true, preserveDrawingBuffer: true, powerPreference: "high-performance" });
+
+    if (!gl) return null;
+    const half = gl.getExtension("EXT_color_buffer_float") || gl.getExtension("EXT_color_buffer_half_float");
+    const programs = {};
+
+    for (const [name, [vertex, fragment]] of Object.entries(SHADERS)) {
+        const program = gl.createProgram();
+        const quality = "#version 300 es\nprecision highp float; precision highp int;\n";
+
+        for (const [type, source] of [[gl.VERTEX_SHADER, quality + (name === "land" ? "" : PROJECT) + vertex], [gl.FRAGMENT_SHADER, quality + fragment]]) {
+            const shader = gl.createShader(type);
+
+            gl.shaderSource(shader, source);
+            gl.compileShader(shader);
+            if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS) && !gl.isContextLost()) throw new Error(name + ": " + gl.getShaderInfoLog(shader));
+            gl.attachShader(program, shader);
+        }
+
+        gl.linkProgram(program);
+        const uniforms = {};
+        const count = gl.getProgramParameter(program, gl.ACTIVE_UNIFORMS) || 0;
+
+        for (let i = 0; i < count; i++) { const { name: each } = gl.getActiveUniform(program, i); uniforms[each] = gl.getUniformLocation(program, each); }
+        programs[name] = { program, uniforms };
+    }
+
+    // The shapes that the instances repeat: a square, and a long strip.
+    const LONG = 64;
+    const strip = [];
+
+    for (let i = 0; i <= LONG; i++) strip.push(i / LONG, -1, i / LONG, 1);
+    const shape = (list) => { const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(list), gl.STATIC_DRAW); return b; };
+    const square = shape([-1, -1, 1, -1, -1, 1, 1, 1]), ribbon = shape(strip);
+    const kinds = { field: [4, 4], path: [4, 4, 4, 4, 4, 4], mark: [4, 4, 4, 4, 4], box: [4, 4, 4] };
+    const stores = new Map();
+    const store = (batch, kind) => {
+        if (!stores.has(batch)) {
+            const vao = gl.createVertexArray(), buffer = gl.createBuffer();
+
+            gl.bindVertexArray(vao);
+            gl.bindBuffer(gl.ARRAY_BUFFER, kind === "path" ? ribbon : square);
+            gl.enableVertexAttribArray(0);
+            gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+            gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+            let at = 0;
+
+            batch.sizes.forEach((size, i) => {
+                gl.enableVertexAttribArray(i + 1);
+                gl.vertexAttribPointer(i + 1, size, gl.FLOAT, false, batch.stride * 4, at * 4);
+                gl.vertexAttribDivisor(i + 1, 1);
+                at += size;
+            });
+            stores.set(batch, { vao, buffer });
+        }
+
+        return stores.get(batch);
+    };
+    const plain = gl.createVertexArray();
+
+    gl.bindVertexArray(plain);
+    gl.bindBuffer(gl.ARRAY_BUFFER, square);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+
+    // The size of the field is fixed: with another size, the same place would get other rounding, and other pixels.
+    const FIELD = 640, texCap = [FIELD, FIELD];
+    let cap = [0, 0], textures = [], frame = null;
+
+    // Only ever larger: a change of size between 2 pictures costs nothing.
+    const room = (w, h) => {
+        if (w > cap[0] || h > cap[1]) {
+            cap = [Math.max(w, cap[0]), Math.max(h, cap[1])];
+            canvas.width = cap[0]; canvas.height = cap[1];
+        }
+
+        if (!frame) {
+            frame = gl.createFramebuffer();
+            gl.bindFramebuffer(gl.FRAMEBUFFER, frame);
+            textures = [0, 1, 2].map((i) => {
+                const t = gl.createTexture();
+
+                gl.bindTexture(gl.TEXTURE_2D, t);
+                if (half) gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, texCap[0], texCap[1], 0, gl.RGBA, gl.HALF_FLOAT, null);
+                else gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, texCap[0], texCap[1], 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+                for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, v);
+                gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0 + i, gl.TEXTURE_2D, t, 0);
+                return t;
+            });
+            gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1, gl.COLOR_ATTACHMENT2]);
+        }
+    };
+    const use = (name, v) => {
+        const { program, uniforms: u } = programs[name];
+
+        gl.useProgram(program);
+        if (u.uCam) gl.uniform4f(u.uCam, v.x, v.y, v.scale, v.eye);
+        if (u.uRot) gl.uniform4f(u.uRot, v.ct, v.st, v.cl, v.sl);
+        if (u.uRes) gl.uniform4f(u.uRes, v.w, v.h, v.cx, v.cy);
+        if (u.uTime) gl.uniform1f(u.uTime, v.time);
+        if (u.uDpr) gl.uniform1f(u.uDpr, v.dpr);
+        if (u.uLight) gl.uniform1f(u.uLight, v.colors.light ? 1 : 0);
+        for (const [key, name] of [["cBg", "bg"], ["cLand", "land"], ["cHigh", "high"], ["cInk", "body"], ["cWarn", "warn"], ["cErr", "err"], ["cGlow", "accent"]]) if (u[key]) gl.uniform3fv(u[key], v.colors[name]);
+        return u;
+    };
+    const draw = (kind, batch, v) => {
+        if (!batch.n) return;
+        const { vao, buffer } = store(batch, kind);
+
+        use(kind, v);
+        gl.bindVertexArray(vao);
+        gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+        gl.bufferData(gl.ARRAY_BUFFER, batch.data.subarray(0, batch.n * batch.stride), gl.DYNAMIC_DRAW);
+        gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, kind === "path" ? (LONG + 1) * 2 : 4, batch.n);
+    };
+
+    return {
+        canvas, gl, kinds,
+        /** A new scene has its own batches: the buffers of the old one go. */
+        forget() { for (const { vao, buffer } of stores.values()) { gl.deleteVertexArray(vao); gl.deleteBuffer(buffer); } stores.clear(); },
+        /** `list`: [kind, batch] in the order of drawing. The picture is at the bottom left of the canvas. */
+        paint(v, field, list) {
+            const w = Math.round(v.w * v.dpr), h = Math.round(v.h * v.dpr);
+            const f = Math.min(1, FIELD / Math.max(w, h)), tw = Math.max(8, Math.round(w * f)), th = Math.max(8, Math.round(h * f));
+
+            room(w, h);
+            gl.bindFramebuffer(gl.FRAMEBUFFER, frame);
+            gl.viewport(0, 0, tw, th);
+            gl.disable(gl.SCISSOR_TEST);
+            gl.clearColor(0, 0, 0, 0);
+            gl.clear(gl.COLOR_BUFFER_BIT);
+            gl.enable(gl.BLEND);
+            gl.blendFunc(gl.ONE, gl.ONE);
+            draw("field", field, v);
+
+            gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+            gl.viewport(0, 0, w, h);
+            gl.disable(gl.BLEND);
+            const u = use("land", v);
+
+            [["tA", 0], ["tB", 1], ["tC", 2]].forEach(([key, i]) => { gl.activeTexture(gl.TEXTURE0 + i); gl.bindTexture(gl.TEXTURE_2D, textures[i]); gl.uniform1i(u[key], i); });
+            gl.uniform2f(u.uScale, tw / texCap[0], th / texCap[1]);
+            gl.uniform2f(u.uTex, texCap[0], texCap[1]);
+            gl.uniformMatrix3fv(u.uBack, false, v.back);
+            gl.uniform1f(u.uUnit, v.unit);
+            gl.uniform1f(u.uPx, v.scale * v.unit);
+            gl.uniform1f(u.uDim, v.dim);
+            gl.uniform1f(u.uLand, v.land);
+            gl.bindVertexArray(plain);
+            gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+            gl.enable(gl.BLEND);
+            gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+            for (const [kind, batch] of list) draw(kind, batch, v);
+            gl.bindVertexArray(null);
+            return [w, h, cap[1] - h];
+        },
+    };
+}
+
+// ─── Where the marks stand in each view ─────────────────────────────────────────
+
+function makeViews(world, F, atlas) {
+    const { agents, teams } = world, N = agents.length, K = teams.length;
+    // 1 order for all: the lead, then the teams, and in each team from its lead outwards.
+    const pos = new Float32Array(N), out = new Float32Array(N), nth = new Int32Array(N), span = teams.map(() => [0, 0]);
+    const home = atlas.base.home, gap = Math.max(1, N * 0.018);
+    let at = 0;
+    const root = agents.find((a) => a.root);
+
+    if (root) { pos[root.i] = 0.5; at = 1 + gap; }
+    const orders = teams.map((team) => {
+        const lead = team.lead >= 0 ? home[team.lead] : [team.cx, team.cy];
+
+        return team.members.slice().sort((a, b) => (agents[b].lead ? 1 : 0) - (agents[a].lead ? 1 : 0) || Math.hypot(home[a][0] - lead[0], home[a][1] - lead[1]) - Math.hypot(home[b][0] - lead[0], home[b][1] - lead[1]) || a - b);
+    });
+
+    orders.forEach((order, k) => {
+        span[k][0] = at;
+        order.forEach((i, j) => { pos[i] = at + 0.5; out[i] = j / Math.max(1, order.length - 1); nth[i] = j; at++; });
+        span[k][1] = at;
+        at += gap;
+    });
+    const total = Math.max(1, at - gap);
+
+    for (let i = 0; i < N; i++) pos[i] /= total;
+    span.forEach((s) => { s[0] /= total; s[1] /= total; });
+
+    /** The place of the matrix and of the lanes: they have the same rows. */
+    const area = (L) => ({ x0: -L.hw + 118 + L.hw * 0.13, x1: L.hw - 44, y0: -L.hh + 88, y1: L.hh - 58 });
+    const row = (L, i) => { const a = L.area; return lerp(a.y0, a.y1, pos[i]); };
+    const column = (L, i) => { const a = L.area; return lerp(a.x0, a.x1, pos[i]); };
+    const timeX = (L, t) => { const a = L.area; return lerp(a.x0, a.x1 - 34, clamp((t - world.start) / (world.end - world.start || 1))); };
+
+    // ── Cost: circles that press together, 1 heap for each team ──
+    // The heaps are found from the start to the end, each from the one before it, so that they only grow.
+    const KEYS = 30, WIDE = 1.2, TALL = 1.13;
+    let heaps = null, scale = 1, softX = null, softY = null, wide = teams.map(() => 0);
+    const costAt = (a, t) => {
+        const seg = a.segs[Math.max(0, lastAt(a.segs, t))];
+
+        return t < a.born ? 0 : seg.cost + (seg.gain * Math.max(0, Math.min(t, seg.to) - seg.t) / 1000) * seg.price;
+    };
+    const pack = () => {
+        const until = world.now ?? world.end;
+        const end = teams.map((team) => team.members.reduce((x, i) => x + costAt(agents[i], until), 0));
+
+        scale = (Math.sqrt(0.8) * Math.min(121, 342 / Math.sqrt(K))) / Math.sqrt(Math.max(0.01, ...end));
+        const x = new Float32Array(N), y = new Float32Array(N);
+
+        // The best heap, at the end: the largest first, and each next one in the free corner that is nearest to the middle.
+        const last = agents.map((a) => scale * Math.sqrt(costAt(a, until)) + 0.7);
+
+        orders.forEach((order) => {
+            const done = [];
+
+            for (const i of order.slice().sort((a, b) => last[b] - last[a] || a - b)) {
+                const r = last[i];
+                let best = Infinity, bx = 0, by = 0;
+                const test = (px, py) => {
+                    const d = px * px + py * py;
+
+                    if (d >= best) return;
+                    for (const j of done) { const dx = x[j] - px, dy = y[j] - py, min = last[j] + r - 0.01; if (dx * dx + dy * dy < min * min) return; }
+                    best = d; bx = px; by = py;
+                };
+
+                if (!done.length) best = 0;
+                else if (done.length === 1) { best = 0; bx = x[done[0]] + last[done[0]] + r; by = y[done[0]]; }
+                else for (let a = 0; a < done.length; a++) for (let b = a + 1; b < done.length; b++) {
+                    const p = done[a], q = done[b], dx = x[q] - x[p], dy = y[q] - y[p], d = Math.hypot(dx, dy), A = last[p] + r, B = last[q] + r;
+
+                    if (d > A + B) continue;
+                    const u = (A * A - B * B + d * d) / (2 * d), h = Math.sqrt(Math.max(0, A * A - u * u)), mx = x[p] + (dx * u) / d, my = y[p] + (dy * u) / d;
+
+                    test(mx - (dy * h) / d, my + (dx * h) / d);
+                    test(mx + (dy * h) / d, my - (dx * h) / d);
+                }
+
+                x[i] = bx; y[i] = by;
+                done.push(i);
+            }
+        });
+        heaps = [];
+        const wide = teams.map((_, k) => Math.max(0, ...orders[k].map((i) => y[i] + last[i]))); // 1 heap, that of now
+
+        for (let key = 0; key <= KEYS; key++) heaps[key] = { x, y, wide };
+    };
+
+    return {
+        WIDE, TALL, pos, out, nth, span, orders, area, row, column, timeX, costAt, total, gap,
+        place: {
+            traffic(t, L, A) {
+                const pitch = (L.area.y1 - L.area.y0) / total;
+
+                for (let i = 0; i < N; i++) {
+                    A.x[i] = agents[i].root ? L.area.x0 - 30 : L.area.x0 - 13 - (nth[i] % 6) * 8.6;
+                    A.y[i] = row(L, i);
+                    A.r[i] = agents[i].root ? 9 : agents[i].lead ? 5 : clamp(1.6 + 2.6 * Math.sqrt(F.tokens[i] / 700000), 1.6, Math.min(5, 1.2 + pitch * 2));
+                }
+            },
+            time(t, L, A) {
+                const pitch = (L.area.y1 - L.area.y0) / total;
+
+                for (let i = 0; i < N; i++) {
+                    const a = agents[i], stop = a.gone ?? a.end;
+
+                    A.x[i] = timeX(L, Math.max(a.born, Math.min(t, stop))) + (a.lead ? 5 : 5 + (nth[i] % 6) * 4.6);
+                    A.y[i] = row(L, i);
+                    A.r[i] = a.root ? 8 : a.lead ? 4.6 : clamp(1.5 + 2.2 * Math.sqrt(F.tokens[i] / 700000), 1.5, Math.min(5, 1.1 + pitch * 1.8));
+                }
+            },
+            cost(t, L, A) {
+                if (!heaps) pack();
+                const f = clamp((t - world.start) / (world.end - world.start || 1)) * KEYS, k = Math.min(KEYS - 1, Math.floor(f)), m = f - k, p = heaps[k], q = heaps[k + 1];
+
+                for (let i = 0; i < N; i++) {
+                    const a = agents[i], team = teams[a.team];
+
+                    A.r[i] = Math.max(0.6, scale * Math.sqrt(F.cost[i]));
+                    if (!team) { A.x[i] = 0; A.y[i] = K === 1 ? -L.hh + 60 : -88; continue; }
+                    A.x[i] = team.cx * WIDE + lerp(p.x[i], q.x[i], m); A.y[i] = team.cy * TALL - 27 + lerp(p.y[i], q.y[i], m);
+                }
+
+                wide = p.wide.map((w, i) => lerp(w, q.wide[i], m));
+                // A new heap: each mark goes to its new place.
+                const first = !softX;
+
+                softX ??= A.x.slice(); softY ??= A.y.slice();
+                for (let i = 0; i < N; i++) { const k = first || world.still ? 1 : 0.14; A.x[i] = softX[i] += (A.x[i] - softX[i]) * k; A.y[i] = softY[i] += (A.y[i] - softY[i]) * k; }
+            },
+        },
+        get wide() { return wide; },
+        /** The money changed: pack the heaps again. */
+        repack(from) { heaps = null; if (from) { softX = from.soft[0]; softY = from.soft[1]; } },
+        get soft() { return [softX, softY]; },
+    };
+}
+
+// ─── One picture: a pure function of the data, the time, and the camera ─────────
+
+const VIEWS = ["map", "traffic", "time", "cost"];
+const pt = [0, 0], pt2 = [0, 0];
+
+function makeScene(world) {
+    const { agents, teams, msgs, res } = world;
+    const N = agents.length;
+    const atlas = world.atlas ??= makeAtlas(world);
+    const F = {
+        n: N, alive: new Float32Array(N), grow: new Float32Array(N), state: new Uint8Array(N), before: new Uint8Array(N), turn: new Float32Array(N), seg: new Int32Array(N),
+        tokens: new Float32Array(N), cost: new Float32Array(N), move: new Float32Array(N), inn: new Float32Array(N), gone: new Float32Array(N), part: new Float32Array(N), context: new Float32Array(N), tier: new Uint8Array(N), color: new Float32Array(N * 3),
+        x: new Float32Array(N), y: new Float32Array(N), z: new Float32Array(N), r: new Float32Array(N), land: new Float32Array(N), sx: new Float32Array(N), sy: new Float32Array(N), sr: new Float32Array(N), show: new Float32Array(N),
+    };
+    const A = { x: new Float32Array(N), y: new Float32Array(N), r: new Float32Array(N) }, B = { x: new Float32Array(N), y: new Float32Array(N), r: new Float32Array(N) };
+    const sizes = { field: [4, 4], path: [4, 4, 4, 4, 4, 4], mark: [4, 4, 4, 4, 4], box: [4, 4, 4] };
+    const views = makeViews(world, F, atlas);
+    const field = new Batch(sizes.field), roads = new Batch(sizes.path), comets = new Batch(sizes.path), boxes = new Batch(sizes.box), grid0 = new Batch(sizes.box), marks = new Batch(sizes.mark), heads = new Batch(sizes.mark), trails = new Batch(sizes.path), dots = new Batch(sizes.box), plates = new Batch(sizes.mark);
+    const queues = [];
+    const requeue = () => res.forEach((r) => { queues[r.i] = agents.filter((a) => a.queue?.res === r.i).sort((p, q) => p.queue.a - q.queue.a); });
+
+    requeue();
+    const cp = new Float32Array(12), cp2 = new Float32Array(12);
+
+    const mark = (batch, x, y, z, r, c, alpha, f0, f1, mix, ctx, phase, ring, lead, add, fill = 1, wall = 1) => {
+        const at = batch.next(), d = batch.data;
+
+        d[at] = x; d[at + 1] = y; d[at + 2] = z; d[at + 3] = r; d[at + 4] = c[0]; d[at + 5] = c[1]; d[at + 6] = c[2]; d[at + 7] = alpha;
+        d[at + 8] = f0; d[at + 9] = f1; d[at + 10] = mix; d[at + 11] = ctx; d[at + 12] = phase; d[at + 13] = ring; d[at + 14] = lead; d[at + 15] = add;
+        d[at + 16] = fill; d[at + 17] = wall; d[at + 18] = 0; d[at + 19] = 0;
+    };
+    let into = boxes;
+    const box = (x, y, hw, hh, c, alpha, corner = 0, cos = 1, sin = 0, least = 0.5) => {
+        const at = into.next(), d = into.data;
+
+        d[at] = x; d[at + 1] = y; d[at + 2] = hw; d[at + 3] = hh; d[at + 4] = c[0]; d[at + 5] = c[1]; d[at + 6] = c[2]; d[at + 7] = alpha;
+        d[at + 8] = cos; d[at + 9] = sin; d[at + 10] = corner; d[at + 11] = least;
+    };
+    const path = (batch, c, u0, u1, w0, w1, col, add, a0, a1, height, style) => {
+        const at = batch.next(), d = batch.data;
+
+        d.set(c, at);
+        d[at + 12] = u0; d[at + 13] = u1; d[at + 14] = w0; d[at + 15] = w1; d[at + 16] = col[0]; d[at + 17] = col[1]; d[at + 18] = col[2]; d[at + 19] = add;
+        d[at + 20] = a0; d[at + 21] = a1; d[at + 22] = height; d[at + 23] = style;
+    };
+
+    /** The state of all agents at `t`, without a place. */
+    function sample(t, colors) {
+        for (let i = 0; i < N; i++) {
+            const a = agents[i];
+            const g = clamp((t - a.born) / 950);
+            const leave = a.gone ? 1 - step01(a.gone, a.gone + 700, t) : 1;
+
+            F.grow[i] = g; F.alive[i] = (t >= a.born ? 1 : 0) * leave;
+            const k = Math.max(0, lastAt(a.segs, t)), seg = a.segs[k];
+
+            F.seg[i] = k; F.state[i] = seg.s;
+            F.before[i] = k > 0 ? a.segs[k - 1].s : seg.s;
+            F.turn[i] = k > 0 ? step01(seg.t, seg.t + 280, t) : 1;
+            F.tokens[i] = Math.max(0, seg.n + (seg.gain * Math.max(0, Math.min(t, seg.to) - seg.t)) / 1000);
+            F.cost[i] = t < a.born ? 0 : seg.cost + (F.tokens[i] - seg.n) * seg.price;
+            // The context fills, and a compaction empties it to a third.
+            const full = F.tokens[i] / a.room;
+
+            F.context[i] = a.contextAt ? a.contextAt(t) : full < 0.94 ? 0.04 + full : 0.34 + ((full - 0.94) % 0.6);
+            const q = lastAt(a.tiers, t), now = a.tiers[Math.max(0, q)];
+
+            F.tier[i] = now.tier;
+            const c = colors.tiers[now.tier], m = q > 0 ? step01(now.t, now.t + 500, t) : 1;
+            const b = q > 0 ? colors.tiers[a.tiers[q - 1].tier] : c;
+            // Blocked and failed have the colours of trouble.
+            const bad = (s) => (s === S.block ? colors.warn : s === S.fail ? colors.err : null);
+            const n1 = bad(F.state[i]), n0 = bad(F.before[i]), k1 = F.turn[i];
+
+            for (let j = 0; j < 3; j++) {
+                const own = lerp(b[j], c[j], m);
+
+                F.color[i * 3 + j] = lerp(n0 ? n0[j] : own, n1 ? n1[j] : own, k1);
+            }
+        }
+    }
+
+    const mapRadius = (i, L) => {
+        const a = agents[i];
+
+        if (a.root) return L.unit * 17;
+        if (a.lead) return L.unit * 10.5;
+        const done = F.state[i] === S.done ? 1 - 0.28 * F.turn[i] : 1;
+
+        return L.unit * ((world.least ?? 2) + 7.6 * Math.pow(Math.min(1, F.tokens[i] / (world.heavy ?? 1400000)), 0.82)) * done;
+    };
+    let still = false; // no movement that says nothing
+    const drift = (i, t, L) => {
+        if (still) { pt[0] = pt[1] = 0; return pt; }
+        const p = hash(i) * TAU, k = L.s * (agents[i].lead ? 0.03 : 0.075);
+
+        pt[0] = Math.sin(t * 0.00052 + p) * k + Math.sin(t * 0.00121 + p * 3) * k * 0.4;
+        pt[1] = Math.cos(t * 0.00047 + p * 2) * k + Math.sin(t * 0.00133 + p * 5) * k * 0.4;
+        return pt;
+    };
+    const place = {
+        map(t, L, out) {
+            const rootHome = [0, 0], glide = world.glide; // real data: the way from the place in the map before this one
+
+            for (let i = 0; i < N; i++) {
+                const a = agents[i], h = glide?.k > 0 ? [L.home[i][0] + glide.x[i] * glide.k, L.home[i][1] + glide.y[i] * glide.k] : L.home[i];
+                const from = a.parent < 0 ? rootHome : L.home[a.parent];
+                const g = a.lead ? 1 : easeOut(F.grow[i]), [dx, dy] = drift(i, t, L); // a team begins where its brief lands
+
+                // It comes out of its lead in a light curve.
+                const bend = Math.sin(Math.PI * g) * 0.16 * (hash(i + 9) - 0.5);
+
+                out.x[i] = lerp(from[0], h[0], g) - (h[1] - from[1]) * bend + dx * g;
+                out.y[i] = lerp(from[1], h[1], g) + (h[0] - from[0]) * bend + dy * g;
+                out.r[i] = mapRadius(i, L) * (a.root ? 1 : lerp(0.25, 1, easeBack(F.grow[i])));
+            }
+        },
+        ...views.place,
+    };
+
+    /** The way of a message or a line between 2 agents that live in the atlas. */
+    function road(L, i, j, x0, y0, x1, y1, seed, out, direct) {
+        const a = agents[i], b = agents[j], ka = a.team, kb = b.team;
+        const dx = x1 - x0, dy = y1 - y0, d = Math.hypot(dx, dy) || 1;
+
+        out[0] = x0; out[1] = y0; out[10] = x1; out[11] = y1;
+
+        if (direct || ka === kb || ka < 0 || kb < 0 || !teams[ka] || !teams[kb]) {
+            const bow = (direct ? 0.14 : (ka === kb ? 0.2 : 0.1) * (hash(seed) > 0.5 ? 1 : -1)) * d, nx = -dy / d, ny = dx / d;
+
+            for (let k = 1; k < 5; k++) {
+                const f = k / 5, w = Math.sin(Math.PI * f) * bow;
+
+                out[k * 2] = x0 + dx * f + nx * w; out[k * 2 + 1] = y0 + dy * f + ny * w;
+            }
+            return;
+        }
+
+        const A1 = teams[ka], B1 = teams[kb];
+
+        // Roads bend to the middle of the map, and each direction has its own side.
+        const mx = (A1.cx + B1.cx) * 0.5 * 0.62, my = (A1.cy + B1.cy) * 0.5 * 0.62;
+
+        gate(A1, mx, my, pt); gate(B1, mx, my, pt2);
+        const ex = pt2[0] - pt[0], ey = pt2[1] - pt[1], e = Math.hypot(ex, ey) || 1, side = L.unit * (5 + 5 * hash(seed));
+        const ox = (-ey / e) * side, oy = (ex / e) * side;
+
+        out[2] = lerp(x0, pt[0], 0.6); out[3] = lerp(y0, pt[1], 0.6);
+        out[4] = lerp(pt[0], mx, 0.18) + ox; out[5] = lerp(pt[1], my, 0.18) + oy;
+        out[6] = lerp(pt2[0], mx, 0.18) + ox; out[7] = lerp(pt2[1], my, 0.18) + oy;
+        out[8] = lerp(x1, pt2[0], 0.6); out[9] = lerp(y1, pt2[1], 0.6);
+    }
+
+    /** The way from an agent to a resource on the rim. */
+    function wire(L, i, r, x, y, out) {
+        const k = agents[i].team, rx = r.x + r.nx * 13 * L.rimUnit, ry = r.y + r.ny * 13 * L.rimUnit;
+        const inX = r.x + r.nx * L.hh * 0.17, inY = r.y + r.ny * L.hh * 0.17;
+
+        if (k < 0 || !teams[k]) { pt[0] = lerp(x, inX, 0.35); pt[1] = lerp(y, inY, 0.35); } else gate(teams[k], inX, inY, pt, 1.0);
+        out[0] = x; out[1] = y; out[2] = lerp(x, pt[0], 0.62); out[3] = lerp(y, pt[1], 0.62);
+        out[4] = pt[0]; out[5] = pt[1]; out[6] = lerp(pt[0], inX, 0.55); out[7] = lerp(pt[1], inY, 0.55);
+        out[8] = inX; out[9] = inY; out[10] = rx; out[11] = ry;
+    }
+
+    /** The way of a message in the view of now, or between 2 views. */
+    function way(L, v, a, b, seed, out, direct) {
+        const x0 = F.x[a], y0 = F.y[a], x1 = F.x[b], y1 = F.y[b];
+
+        one(v.view, out);
+        if (v.moving) { one(v.from, cp2); const k = step01(0.25, 0.75, v.mix); for (let j = 0; j < 12; j++) out[j] = lerp(cp2[j], out[j], k); }
+
+        function one(name, to) {
+            if (name === "map" || name === "cost") { road(L, a, b, x0, y0, x1, y1, seed, to, direct || name === "cost"); return; }
+
+            if (name === "traffic") { // along the row, then up the column
+                const x = views.column(L, b), top = L.area.y0 - 9;
+
+                to[0] = x0; to[1] = y0; to[2] = lerp(x0, x, 0.985); to[3] = y0; to[4] = x; to[5] = y0; to[6] = x; to[7] = y0; to[8] = x; to[9] = lerp(y0, top, 0.02); to[10] = x; to[11] = top;
+                return;
+            }
+
+            const far = Math.abs(y1 - y0), bow = Math.min(far * 0.55, 300) + 14 + 10 * hash(seed); // over the time to come
+
+            to[0] = x0; to[1] = y0; to[2] = x0 + bow * 0.62; to[3] = lerp(y0, y1, 0.06); to[4] = x0 + bow; to[5] = lerp(y0, y1, 0.32);
+            to[6] = x1 + bow; to[7] = lerp(y0, y1, 0.68); to[8] = x1 + bow * 0.62; to[9] = lerp(y0, y1, 0.94); to[10] = x1; to[11] = y1;
+        }
+    }
+
+    // ── Traffic: a matrix. Row: who sends. Column: who receives. Each message leaves a point. ──
+    const pairs = new Float32Array(64 * 64), wordPairs = new Float32Array(64 * 64);
+
+    function matrix(t, L, v) {
+        const { area } = L, c = v.colors, K = Math.min(64, teams.length), W = area.x1 - area.x0, H = area.y1 - area.y0, all = v.open("traffic");
+        const px = (W / views.total) * 0.5, py = (H / views.total) * 0.5, dot = clamp(Math.min(px, py) * 1.25, 1.05, 5);
+
+        pairs.fill(0);
+        into = dots;
+        let last = lastAt(msgs, t);
+
+        for (let k = 0; k <= last; k++) {
+            const m = msgs[k], age = t - m.t - m.dur * 0.5;
+
+            if (age < 0) continue;
+            const a = agents[m.from].team, b = agents[m.to].team;
+
+            if (a >= 0 && b >= 0) pairs[a * 64 + b]++;
+            const there = v.here("traffic", m.from);
+
+            if (there < 0.02) continue;
+            const hot = 1 - step01(200, 2600, age), show = v.calm > 0 ? lerp(1, F.part[m.from] || F.part[m.to] ? 0.8 : 0.35, v.calm) : 1;
+            const e = shades.hot;
+
+            for (let j = 0; j < 3; j++) e[j] = lerp(c.body[j], c.accent[j], hot);
+            box(views.column(L, m.to), views.row(L, m.from), dot * (1 + hot * 1.1), dot * (1 + hot * 1.1), e, there * show * lerp(a === b ? 0.24 : 0.5, 0.95, hot), dot * 2, 1, 0, 0.45);
+        }
+
+        let most = 1;
+
+        for (let a = 0; a < K; a++) for (let b = 0; b < K; b++) if (a !== b) most = Math.max(most, pairs[a * 64 + b]);
+        v.most = most; v.pairs = pairs;
+        if (v.textT !== t) { // the numbers are those of the time for words
+            v.pairs = wordPairs.fill(0);
+            for (let k = 0; k < msgs.length && msgs[k].t <= v.textT; k++) {
+                const m = msgs[k], a = agents[m.from].team, b = agents[m.to].team;
+
+                if (a >= 0 && b >= 0 && v.textT - m.t >= m.dur * 0.5) wordPairs[a * 64 + b]++;
+            }
+
+            v.most = 1;
+            for (let a = 0; a < K; a++) for (let b = 0; b < K; b++) if (a !== b) v.most = Math.max(v.most, wordPairs[a * 64 + b]);
+        }
+
+        into = grid0;
+        for (let a = 0; a < K; a++) for (let b = 0; b < K; b++) {
+            const [r0, r1] = views.span[a], [c0, c1] = views.span[b], row = v.moving ? v.here("traffic", teams[a].lead) : 1, g = step01(0, 1, row * 1.7 - 0.7 * (b / K));
+
+            if (g <= 0) continue;
+            const heat = a === b ? 0.16 : Math.pow(pairs[a * 64 + b] / most, 1.35);
+
+            box(area.x0 + (c0 + ((c1 - c0) / 2) * g) * W, area.y0 + ((r0 + r1) / 2) * H, ((c1 - c0) / 2) * W * g, ((r1 - r0) / 2) * H, c.body, 0.028 + 0.17 * heat * step01(0, 12000, t - world.start), 3);
+        }
+
+        // The receivers, along the top.
+        for (let i = 0; i < N; i++) {
+            const there = v.here("traffic", i) * F.alive[i];
+
+            if (there < 0.02) continue;
+            const e = shades.hot;
+
+            for (let j = 0; j < 3; j++) e[j] = F.color[i * 3 + j];
+            const long = (agents[i].lead ? 6 : 1.8 + 3 * Math.sqrt(F.tokens[i] / 900000)) * there;
+
+            box(views.column(L, i), area.y0 - 7 - long, Math.max(0.6, px * 0.62), long, e, 0.75 * F.show[i], 0, 1, 0, 0.4);
+        }
+
+        into = boxes;
+    }
+
+    // ── Time: a lane for each team, a line for each agent. ──
+    function lanes(t, L, v) {
+        const { area } = L, c = v.colors, H = area.y1 - area.y0, all = v.open("time"), pitch = H / views.total, thin = clamp(pitch * 0.27, 0.3, 2.2), full = clamp(pitch * 0.46, 0.5, 4);
+
+        into = grid0;
+        teams.forEach((_, k) => {
+            const [a, b] = views.span[k], g = v.moving ? softInOut(v.here("time", teams[k].lead)) : 1, wide = (area.x1 - area.x0) * g;
+
+            box(area.x0 + wide / 2, area.y0 + ((a + b) / 2) * H, wide / 2, ((b - a) / 2) * H + 1.5, c.body, 0.03, 3);
+        });
+
+        // Messages between lanes: thin threads that stay for a time.
+        for (let k = lastAt(msgs, t); k >= 0 && msgs[k].t > t - 7000; k--) {
+            const m = msgs[k], a = m.from, b = m.to;
+
+            if (agents[a].team === agents[b].team) continue;
+            const age = t - m.t - m.dur, there = Math.min(v.here("time", a), v.here("time", b));
+
+            if (age < 0 || there < 0.02) continue;
+            const x0 = views.timeX(L, m.t), x1 = views.timeX(L, m.t + m.dur), y0 = views.row(L, a), y1 = views.row(L, b);
+
+            for (let j = 0; j < 6; j++) { const f = j / 5; cp[j * 2] = lerp(x0, x1, softInOut(f)); cp[j * 2 + 1] = lerp(y0, y1, f); }
+            const s0 = 0.075 * there * (1 - step01(300, 7000, age)) * Math.min(F.show[a], F.show[b]);
+
+            path(roads, cp, 0, 1, 1, 1, c.accent, 0, s0, s0, 0, 0);
+        }
+
+        into = dots;
+        for (let i = 0; i < N; i++) {
+            const a = agents[i], there = v.here("time", i);
+
+            if (!F.alive[i] && !a.gone || t < a.born || there < 0.01) continue;
+            const y = views.row(L, i), stop = Math.min(t, a.gone ?? a.end), x1 = views.timeX(L, stop) + 3, x0 = lerp(x1, views.timeX(L, a.born), there);
+            const e = shades.hot, f = shades.cold, h = a.lead ? thin * 1.7 : thin;
+
+            for (let j = 0; j < 3; j++) { e[j] = lerp(lerp(c.bg[j], c.body[j], 0.36), c.tiers[a.tiers[0].tier][j], 0.22); f[j] = c.bg[j]; }
+            box((x0 + x1) / 2, y, Math.max(0, (x1 - x0) / 2), h, e, lerp(1, 0.45, v.calm * (1 - F.part[i])), 0, 1, 0, 0.35);
+            // On the line: where it waited, where it was stopped.
+            for (let k = 0; k <= F.seg[i]; k++) {
+                const seg = a.segs[k], queue = seg.s === S.wait && seg.use >= 0, bad = seg.s === S.block || seg.s === S.fail;
+
+                if (seg.s !== S.wait && !bad) continue;
+                const from = Math.max(x0, views.timeX(L, seg.t)), to = Math.min(x1, views.timeX(L, Math.min(seg.to, stop)));
+
+                if (to <= from) continue;
+                const col = seg.s === S.fail ? c.err : bad ? c.warn : queue ? c.tiers[res[seg.use].tier ?? 0] : f;
+
+                box((from + to) / 2, y, (to - from) / 2, bad ? full : queue ? full * 0.9 : h * 1.1, col, bad ? 1 : queue ? 0.72 * lerp(1, 0.4, v.calm) : 0.72, 0, 1, 0, bad || queue ? 0.45 : 0.35);
+            }
+        }
+
+        // Now.
+        const x = views.timeX(L, t) + 2.6;
+
+        box(x, (area.y0 + area.y1) / 2, 0.4, (H / 2 + 10) * all, c.body, 0.4, 0);
+        // The moments that all should know.
+        for (const mark of world.marks ?? []) {
+            if (t < mark.a) continue;
+            const g = step01(mark.a, mark.a + 600, t) * all, x = views.timeX(L, mark.a);
+
+            box(x, area.y0 - 14 * g, 0.6, 14 * g, mark.kind === "fail" ? c.err : c.tiers[0], 0.9, 0);
+        }
+
+        into = boxes;
+    }
+
+    //          think work wait block fail done
+    const FILL = [0.2, 0.62, 0, 1, 1, 0.6], EDGE = [0.78, 1, 0.62, 1, 1, 0.6];
+
+    const loadOf = (r, t) => {
+        if (r.type !== "model") return 0;
+        if (r.load) return r.load(t);
+        const wave = Math.sin(t * 0.0011 + r.i * 2) * 0.02 + Math.sin(t * 0.0031 + r.i) * 0.012;
+
+        if (world.load?.[r.i]) { const v = keyed(world.load[r.i], t); return clamp(v >= 0.999 ? 1 : v + wave * step01(0, 0.2, v) * (1 - step01(0.85, 1, v))); }
+        let busy = 0;
+
+        for (let i = 0; i < N; i++) if (F.alive[i] && F.tier[i] === r.tier && F.state[i] < S.wait) busy++;
+        return clamp((busy / (r.limit || 100)) * 0.8 + wave * (busy ? 1 : 0));
+    };
+
+    const shades = { hot: [0, 0, 0], cold: [0, 0, 0] };
+    // It speeds up at once, and it settles for a long time.
+    const flight = (x) => { x = clamp(x); return x < 0.32 ? 0.5 * Math.pow(x / 0.32, 2.4) * 0.72 : 1 - 0.64 * Math.pow(1 - (x - 0.32) / 0.68, 2.9); };
+    let lastView = null;
+
+    function frame(o) {
+        const { t, colors } = o;
+        const { w, h, dpr } = o.size;
+        const chrome = o.chrome ?? 0, labels = o.labels ?? 1;
+        const padR = o.pad?.right ?? 0, padB = o.pad?.bottom ?? 0, rate = o.rate ?? 1; // room that a panel takes; how fast the time goes
+        const L = atlas.at(o.aspect ?? w / h);
+
+        still = o.still === true;
+        L.use();
+        let view = o.view ?? "map", from = o.from ?? view, mix = from === view ? 1 : clamp(o.mix ?? 1);
+
+        // At the end of a morph only the new view counts, at its start only the old one.
+        if (mix >= 1) from = view; else if (mix <= 0) { view = from; mix = 1; }
+        const cam = o.camera ?? {};
+        const zoom = clamp(cam.zoom ?? 1, 0.05, 60);
+
+        // ── The camera ──
+        const topBar = (o.bars?.top ?? 52) * chrome, lowBar = (o.bars?.low ?? 66) * chrome;
+        const fit = Math.min((w - padR) / (2 * L.hw), (h - padB - topBar - lowBar) / (2 * L.hh));
+        const scale = fit * zoom, tilt = ((cam.tilt ?? 0) * Math.PI) / 180, turn = ((cam.turn ?? 0) * Math.PI) / 180;
+        const v = {
+            x: cam.x ?? 0, y: cam.y ?? 0, scale, zoom, fit, w, h, dpr, cx: (w - padR) / 2, cy: (h - padB + topBar - lowBar) / 2, eye: (Math.max(h, w * 0.5) * 1.45) / scale,
+            ct: Math.cos(turn), st: Math.sin(turn), cl: Math.cos(tilt), sl: Math.sin(tilt), time: still ? 0 : t / 1000, unit: L.unit, colors, L, t, textT: o.textT ?? t, chrome, labels, view, from, mix,
+        };
+
+        v.back = inverse(v);
+        v.lift = (x, y, z, out) => {
+            const dx = x - v.x, dy = y - v.y, qx = v.ct * dx - v.st * dy, qy = v.st * dx + v.ct * dy;
+            const d = Math.max(0.05, 1 - (qy * v.sl + z * v.cl) / v.eye);
+
+            out[0] = v.cx + (scale * qx) / d; out[1] = v.cy + (scale * (qy * v.cl - z * v.sl)) / d; out[2] = d;
+            return out;
+        };
+
+        // ── Where each agent is ──
+        sample(t, colors);
+        L.area ??= views.area(L);
+        place[view](t, L, A);
+        const small = clamp(Math.pow(0.85 / fit, 0.42), 1, 1.7); // a small place needs larger marks
+        const moving = mix < 1;
+
+        if (moving) place[from](t, L, B);
+
+        const K = Math.max(1, teams.length - 1);
+
+        trails.clear();
+        for (let i = 0; i < N; i++) {
+            const a = agents[i];
+            let x = A.x[i], y = A.y[i], r = A.r[i], z = 0;
+
+            F.move[i] = F.inn[i] = 1; F.gone[i] = 0;
+            if (moving) {
+                // The wave: team after team, and in each team from its lead outwards.
+                const start = a.team < 0 ? 0 : 0.015 + 0.4 * (a.team / K) + 0.17 * views.out[i] + 0.02 * hash(i + 3), long = 0.32;
+                const m = flight((mix - start) / long), before = flight((mix - start - 0.05) / long);
+
+                F.move[i] = m;
+                F.inn[i] = step01(start + long * 0.72, start + long + 0.07, mix);
+                F.gone[i] = 1 - step01(start - 0.015, start + 0.12, mix);
+                const bx = B.x[i], by = B.y[i], dx = x - bx, dy = y - by, far = Math.hypot(dx, dy), bend = 0.24 * Math.min(1, 420 / (far + 1));
+                const go = (k, out, j) => { const up = Math.sin(Math.PI * k) * bend; out[j] = bx + dx * k - dy * up; out[j + 1] = by + dy * k + dx * up; };
+
+                r = lerp(B.r[i], r, m) * (1 + 0.35 * Math.sin(Math.PI * m)); z = Math.sin(Math.PI * m) * 60 * L.unit * v.sl;
+                if (m > before + 0.002 && F.alive[i]) {
+                    for (let j = 0; j < 6; j++) go(lerp(before, m, j / 5), cp, j * 2);
+                    const c = shades.hot;
+
+                    for (let j = 0; j < 3; j++) c[j] = F.color[i * 3 + j];
+                    path(trails, cp, 0, 1, 0.3, Math.max(1, r * scale * 1.5), c, 0, 0, 0.5 * F.alive[i], 0, -2);
+                }
+                go(m, pt, 0);
+                x = pt[0]; y = pt[1];
+            }
+
+            F.x[i] = x; F.y[i] = y; F.z[i] = z; F.r[i] = r * small;
+            F.land[i] = view === "map" ? F.inn[i] : from === "map" ? F.gone[i] : 0;
+            v.lift(x, y, z, spot);
+            F.sx[i] = spot[0]; F.sy[i] = spot[1]; F.sr[i] = (F.r[i] * scale) / spot[2];
+        }
+
+        /** How much of view `name` is there: for the row of 1 agent, or for all of it. */
+        const here = (name, i) => (name === view ? F.inn[i] : name === from ? F.gone[i] : 0);
+        const open = (name) => (name === view ? (moving ? step01(0.3, 0.95, mix) : 1) : name === from ? 1 - step01(0, 0.42, mix) : 0);
+
+        v.open = open; v.here = here; v.moving = moving; v.views = views;
+
+        // ── What is in the light: all, or the conversation of 1 agent ──
+        const chosen = o.select == null ? -1 : (o.index?.get(o.select) ?? -1), lit = o.lit ?? null, focus = chosen < 0 && !lit ? 0 : (o.focus ?? 1), rimFocus = o.res === undefined ? focus : 0;
+
+        F.show.fill(1 - 0.82 * focus);
+        if (chosen >= 0) {
+            F.show[chosen] = 1;
+            for (const m of o.thread ?? threadOf(chosen, t)) { F.show[m.from] = 1; F.show[m.to] = 1; }
+            // What waits for it.
+            for (let i = 0; i < N; i++) if (agents[i].segs[F.seg[i]].on === chosen) F.show[i] = 1;
+        }
+        if (lit) for (const i of lit) F.show[i] = 1;
+        // What stops when it stops: from near to far.
+        const blast = o.blast ?? null, reached = (i) => (blast.depth[i] < 0 ? 0 : still ? 1 : step01((blast.depth[i] - 1) * 320 + (blast.late?.[i] ?? 0), (blast.depth[i] - 1) * 320 + 340 + (blast.late?.[i] ?? 0), blast.age));
+
+        if (blast) for (let i = 0; i < N; i++) if (i !== chosen) F.show[i] = lerp(1 - 0.86 * focus, 1, reached(i));
+        // ── Attention: when an agent fails, all that is no part of the problem steps back ──
+        let trouble = 0, waits = 0;
+
+        F.part.fill(0);
+        for (let i = 0; i < N; i++) if (F.state[i] === S.fail && F.alive[i] > 0) {
+            const seg = agents[i].segs[F.seg[i]], left = agents[i].gone ? F.alive[i] : 1 - step01(9000, 11000, t - (seg.since ?? seg.t));
+
+            trouble = Math.max(trouble, F.turn[i] * left); F.part[i] = F.turn[i];
+            if (agents[i].parent >= 0) F.part[agents[i].parent] = Math.max(F.part[agents[i].parent], left);
+        }
+        for (let i = 0; i < N; i++) {
+            const a = agents[i], k = F.seg[i], now = a.segs[k].on, was = k > 0 ? a.segs[k - 1].on : -1;
+            const failedOne = (j) => { const s = j >= 0 ? agents[j].segs[F.seg[j]] : null; return s?.s === S.fail && t - (s.since ?? s.t) < 11000; };
+            const w = failedOne(now) ? F.turn[i] : failedOne(was) ? 1 - F.turn[i] : 0;
+
+            if (w > 0) { waits += w; F.part[i] = Math.max(F.part[i], w); }
+            if (a.replaces !== undefined && agents[a.replaces].segs[F.seg[a.replaces]].s === S.fail) F.part[i] = 1;
+        }
+
+        const calm = Math.max(trouble, Math.min(1, waits / 12)) * (o.attention ?? 1) * (1 - focus);
+
+        if (calm > 0) for (let i = 0; i < N; i++) F.show[i] *= lerp(1, lerp(0.3, 1, F.part[i]), calm);
+        v.calm = calm; v.dim = (1 - 0.55 * focus) * (1 - 0.45 * calm); v.land = 1; v.chosen = chosen; v.focus = focus; v.rimFocus = rimFocus; v.flights = []; v.cover = o.cover ?? null; v.deal = o.deal ?? null; v.quick = still; v.topBar = topBar; v.lowBar = lowBar; v.padR = padR; v.padB = padB;
+
+        dots.clear(); field.clear(); roads.clear(); comets.clear(); boxes.clear(); grid0.clear(); marks.clear(); heads.clear(); plates.clear();
+        const zs = Math.pow(zoom, 0.62) * clamp(fit / 1.2, 0.5, 1.3), seen = (x, y, pad) => x > -pad && x < w + pad && y > -pad && y < h + pad;
+
+        // ── The land ──
+        for (let i = 0; i < N; i++) {
+            const a = agents[i], alive = F.alive[i];
+
+            if (!alive || F.land[i] <= 0.001 || a.root) continue;
+            const quiet = F.state[i] === S.done ? lerp(1, 0.62, F.turn[i]) : 1;
+            const live = 1 + (still ? 0 : 0.07) * Math.sin(t * 0.0013 + hash(i) * TAU) * quiet;
+            const g = easeOut(F.grow[i]);
+            const reach = a.lead ? teams[a.team].r * 1.18 : L.s * 1.95;
+            const amber = F.state[i] === S.block ? F.turn[i] : F.before[i] === S.block ? 1 - F.turn[i] : 0;
+            const red = F.state[i] === S.fail ? F.turn[i] * alive : 0;
+            const at = field.next(), d = field.data;
+
+            d[at] = F.x[i]; d[at + 1] = F.y[i]; d[at + 2] = reach * (0.45 + 0.55 * g) * live * (red ? 1 + 0.25 * red : 1); d[at + 3] = (a.lead ? 0.95 * lerp(0.75, 1, quiet) : 0.36) * alive * F.land[i] * quiet * g;
+            d[at + 4] = a.team % 8; d[at + 5] = amber * 0.62; d[at + 6] = red * 1.3; d[at + 7] = 0;
+        }
+
+        // ── The rim and its resources ──
+        const mapNow = open("map");
+
+        if (mapNow > 0.001) {
+            const rimAlpha = mapNow * (1 - 0.6 * rimFocus) * (1 - 0.5 * calm), R = L.rim, u = L.rimUnit, away = (1 - mapNow) * 90 * u;
+            const first = res.find((r) => r.type === "worktree"), space = first ? first.d - res[0].d - 118 * u : Infinity, pitch = Math.min(6.1 * u, space / Math.max(1, queues[0]?.length ?? 0));
+
+            into = grid0;
+            drawRim(R, u, colors, rimAlpha, mapNow, away);
+            into = boxes;
+            res.forEach((r) => {
+                const big = r.type === "model", size = (big ? 12 : r.type === "worktree" ? 4 : 6.5) * u;
+                const load = loadOf(r, t);
+
+                r.now = load; r.waiting = 0; r.nowText = v.textT === t ? load : loadOf(r, v.textT); r.waitingText = queues[r.i].filter((a) => a.queue.a + 150 <= v.textT && v.textT < a.queue.b + 170).length; r.users = 0;
+                r.here = r.since === undefined ? 1 : step01(r.since, r.since + 700, t);
+                if (r.x === undefined) return;
+                r.px = r.x - r.nx * away; r.py = r.y - r.ny * away;
+                mark(plates, r.px, r.py, 0, size, colors.bg, rimAlpha * r.here, 12, 12, 1, 0, 0, 0, 0, 0);
+                const own = big ? colors.tiers[r.tier] : colors.muted;
+                let idx = 0, hot = 0;
+
+                for (const a of queues[r.i]) {
+                    if (t < a.queue.a) break;
+                    const inside = step01(a.queue.a, a.queue.a + 300, t) * (1 - step01(a.queue.b, a.queue.b + 340, t));
+
+                    if (inside <= 0) continue;
+                    const [x, y, nx, ny] = R.at(r.d + 92 * u + idx * (r.i === 0 ? pitch : 6.1 * u));
+                    const long = (13 + 5 * hash(a.i)) * u * inside;
+
+                    box(x + nx * (long - away), y + ny * (long - away), long, 1.55 * u * Math.min(1, pitch / (5 * u)), colors.warn, rimAlpha * (0.5 + 0.5 * inside), 1.5 * u, nx, ny, 0.6);
+                    idx += inside; r.waiting += inside > 0.5 ? 1 : 0; hot = Math.max(hot, inside);
+                }
+
+                // Amber: agents wait. Between the 2 colours it gets dark for a moment, as a mix of blue and amber is grey.
+                r.tint = mixed(hot < 0.5 ? own : colors.warn, colors.bg, 0.6 * (1 - Math.abs(hot * 2 - 1)));
+            });
+
+            // ── Lines to what an agent uses now ──
+            for (let i = 0; i < N; i++) {
+                if (!F.alive[i] || F.land[i] < 0.02) continue;
+                const a = agents[i], k = F.seg[i];
+
+                for (let back = 0; back < 2; back++) {
+                    const seg = a.segs[k - back];
+
+                    if (!seg || seg.use < 0 || t < a.born + 700) continue;
+                    if (back && a.segs[k].use === seg.use) continue;
+                    const u1 = easeInOut((t - Math.max(seg.t, a.born + 700)) / 520), u0 = back ? easeInOut((t - seg.to) / 420) : 0;
+
+                    if (u0 >= 1 || u1 <= 0) continue;
+                    const r = res[seg.use];
+
+                    if (!r || r.x === undefined) continue;
+                    wire(L, i, r, F.x[i], F.y[i], cp);
+                    const queue = seg.s === S.wait, model = r.type === "model", c = queue ? colors.warn : model ? colors.tiers[r.tier] : colors.body;
+
+                    const alpha = (queue ? 0.2 : model ? 0.085 : 0.04) * F.show[i] * (colors.light ? (model || queue ? 1.6 : 0.9) : 1) * lerp(1, 1.8, step01(2, 7, zoom)) * (i === chosen || (o.res === seg.use && F.show[i] === 1) ? 1 + 2.5 * focus : 1);
+
+                    if (!queue) r.users += back ? 1 - u0 : u1;
+                    path(roads, cp, Math.max(u0, 1 - F.land[i]), u1, 1 * lerp(1, 1.6, step01(1, 8, zoom)), 1, c, 0, alpha, alpha * 1.15, 0, 0);
+                }
+            }
+        }
+
+        for (const r of res) if (r.counted) { r.mine = 0; for (let i = 0; i < N; i++) if (agents[i].model === r.i && F.alive[i] > 0.5 && F.state[i] !== S.done) r.mine++; }
+        // Now the count of users is known: more users, a larger sign.
+        if (open("map") > 0.001) for (const r of res) {
+            if (r.x === undefined) continue;
+            const big = r.type === "model", tree = r.type === "worktree", k = Math.sqrt(r.users), u = L.rimUnit;
+            const size = (big ? 12 : tree ? 2.6 + Math.min(4, k * 1.6) : 3.4 + Math.min(9, k * 1.35)) * u;
+
+            mark(marks, r.px, r.py, 0, size, r.tint, mapNow * r.here * (1 - 0.6 * rimFocus) * (1 - 0.5 * calm) * (big ? 1 : 0.9), 1, r.type === "file" ? 10 : S.work, 1, r.now, t * 0.001, big ? 1 : 0, 0, 0);
+        }
+
+        // ── Roads: where many messages went a moment ago ──
+        drawRoads(t, L, colors, zs, open("map") * (1 - 0.8 * focus) * (1 - 0.75 * calm));
+        for (const name of [view, from]) if (name === "traffic") { matrix(t, L, v); break; }
+        for (const name of [view, from]) if (name === "time") { lanes(t, L, v); break; }
+
+        // ── Who waits for whom ──
+        for (let i = 0; i < N; i++) {
+            const a = agents[i], k = F.seg[i];
+
+            for (let back = 0; back < 2; back++) {
+                const seg = a.segs[k - back];
+
+                if (!seg || seg.on < 0) continue;
+                const u1 = easeInOut((t - seg.t + 380) / 620), u0 = back ? easeInOut((t - seg.to) / 400) : 0;
+
+                if (u0 >= 1) continue;
+                const b = seg.on;
+
+                way(L, v, b, i, b, cp);
+                path(roads, cp, u0, u1, 1.5 * zs, 1.5 * zs, colors.warn, 0, 0.62 * F.show[i], 0.62 * F.show[i], 0, 0);
+            }
+        }
+
+        if (blast) {
+            const quietly = Math.min(0.6, 0.1 + 9 / Math.max(1, blast.count));
+
+            for (let i = 0; i < N; i++) {
+                const from = blast.from[i];
+
+                if (blast.depth[i] < 1 || from < 0 || !F.alive[i]) continue;
+                way(L, v, from, i, i, cp);
+                path(roads, cp, 0, reached(i), 1.3 * zs, 1.3 * zs, colors.warn, 0, quietly * focus, quietly * focus, 0, 0);
+            }
+        }
+
+        // ── Messages ──
+        let k = lastAt(msgs, t);
+        const money = open("cost"), hurry = moving ? Math.sin(Math.PI * mix) : 0;
+
+        v.flying = 0;
+        for (; k >= 0 && msgs[k].t > t - (world.longest + 700) * rate; k--) {
+            const m = msgs[k], dur = m.dur * rate, p = (t - m.t) / dur;
+
+            if (t > m.t + dur + 640 * rate) continue;
+            const a = m.from, b = m.to;
+
+            if (!F.alive[a] && !m.birth) continue;
+            const x0 = F.x[a], y0 = F.y[a];
+            const near = seen(F.sx[a], F.sy[a], 500) || seen(F.sx[b], F.sy[b], 500) || zoom < 4;
+
+            if (!near) continue;
+            const cross = agents[a].team !== agents[b].team, big = agents[a].root || agents[b].root;
+            const own = F.state[a] === S.fail || agents[a].replaces !== undefined || agents[b].replaces !== undefined ? 1 : 0.3;
+            const show = (calm > 0 ? lerp(1, own, calm) : Math.min(F.show[a], F.show[b])) * lerp(1, 0.26, hurry) * lerp(1, 0.16, money) * (focus && a !== chosen && b !== chosen ? 1 - focus : 1);
+
+            if (show < 0.02) continue;
+            way(L, v, a, b, m.i, cp, false);
+            const x1 = cp[10], y1 = cp[11];
+            const lag = [620, 560, 560, 420, 600][m.kind], u1 = easeInOut(p), u0 = easeInOut((t - lag * rate - m.t) / dur);
+            const strong = big ? 1 : cross ? 0.92 : 0.6, width = (big ? 3.4 : cross ? 2.7 : 1.7) * zs * (view === "traffic" || view === "time" ? clamp(fit / 0.8, 0.42, 1) : 1);
+            const high = Math.min(Math.hypot(x1 - x0, y1 - y0) * 0.16, 70 * L.unit) * (0.15 + 0.85 * v.sl);
+
+            if (still) { // the whole way at once; it comes and it goes
+                const k = step01(0, 0.25, p) * (1 - step01(0.8, 1.35, p));
+
+                path(comets, cp, 0, 1, 0.3 * width, width, colors.accent, colors.light ? 0 : 1, 0.1 * k * show, 0.75 * strong * k * show, 0, 0);
+                continue;
+            }
+
+            if (u0 < 1) {
+                path(comets, cp, u0, u1, 0.25 * width, width, colors.accent, colors.light ? 0 : 1, 0, strong * show, high, -1);
+                v.flying++;
+            }
+
+            if (p < 1) {
+                pathAt(cp, u1, pt);
+                const z = high * Math.sin(Math.PI * u1);
+
+                v.lift(pt[0], pt[1], z, spot); v.flights.push(m.i, spot[0], spot[1]);
+                const r = ((big ? 4.6 : cross ? 3.3 : 2.4) * Math.pow(zoom, 0.72) * clamp(fit / 1.2, 0.55, 1.3)) / scale, end = Math.min(1, p * 9, (1 - p) * 14);
+
+                mark(heads, pt[0], pt[1], z, r * end, colors.spark, show * Math.min(1, strong + 0.2), 7, 7 + m.kind, step01(1.3, 2.4, zoom), 0, 0, 0, 0, colors.light ? 0 : 0.35);
+                const at = field.next(), d = field.data;
+
+                d[at] = pt[0]; d[at + 1] = pt[1]; d[at + 2] = 34 * L.unit * (strong + 0.2); d[at + 3] = 0; d[at + 4] = 0; d[at + 5] = 0; d[at + 6] = 0; d[at + 7] = 0.85 * strong * show * end;
+            } else {
+                // It arrives: 1 ring goes out.
+                const e = (p - 1) / 0.42;
+
+                if (e < 1) mark(heads, x1, y1, 0, (view === "traffic" && !moving ? 2.4 : view === "cost" ? F.r[b] * 0.55 : F.r[b]) * lerp(1.1, agents[b].lead ? 1.95 : 2.9, easeOut(e)), colors.accent, (1 - e) * (agents[b].lead ? 0.4 : 0.75) * strong * show, 6, 6, 1, 0, 0, 0, 0, 0);
+            }
+        }
+
+        // ── The agents ──
+        for (let i = 0; i < N; i++) {
+            const alive = F.alive[i];
+
+            if (!alive || !seen(F.sx[i], F.sy[i], F.sr[i] * 3 + 20)) continue;
+            const a = agents[i], s = F.state[i], quiet = s === S.done ? F.turn[i] : 0;
+            const c = shades.hot;
+
+            // Far away the hue is softer, so that the messages lead. Close, it is full.
+            const hurt = s === S.block || s === S.fail ? F.turn[i] : F.before[i] === S.block ? 1 - F.turn[i] : 0;
+            const pure = Math.max(lerp(0.74, 1, step01(8, 20, F.sr[i])), hurt), k1 = F.turn[i], was = F.before[i];
+
+            for (let j = 0; j < 3; j++) c[j] = lerp(lerp(colors.body[j], colors.bg[j], 0.42), F.color[i * 3 + j], pure);
+            // Only a mark that works is bright. The rest is an edge in the dark.
+            const alpha = alive * F.show[i] * clamp(F.grow[i] * 5) * lerp(EDGE[was], EDGE[s], k1), money = here("cost", i);
+            const fill = Math.max(lerp(FILL[was], FILL[s], k1), money * 0.42);
+            let r = F.r[i] * (s === S.block ? 1.12 + (still ? 0 : 0.07) * Math.sin(t * 0.006 + i) * hurt : 1);
+
+            if (s === S.fail && alive > 0) { // it must be seen from far
+                const seg = a.segs[F.seg[i]], fresh = 1 - step01(9000, 11000, t - (seg.since ?? seg.t));
+
+                r = lerp(r, Math.max(r * 1.3, 17 / (scale / 1.2) * Math.min(1, fit / 0.7)), F.turn[i]);
+                for (let j = 0; j < (still ? 0 : 2); j++) { const e = ((t - agents[i].segs[F.seg[i]].t) / 1500 + j / 2) % 1; mark(heads, F.x[i], F.y[i], F.z[i], r * lerp(1.3, lerp(2.5, 4.6, fresh), easeOut(e)), colors.err, (1 - e) * lerp(0.55, 0.9, fresh) * alive * F.turn[i], 6, 6, 1, 0, 0, 0, 0, 0); }
+            } else if (hurt) r = Math.max(r, 5.4 * L.unit * hurt);
+            const rings = (1 - quiet * 0.85) * (view === "map" ? F.inn[i] : from === "map" ? F.gone[i] : 0) * (s === S.fail ? 1 - F.turn[i] : 1);
+
+            mark(s === S.fail ? heads : marks, F.x[i], F.y[i], F.z[i], r, c, Math.max(alpha, money * 0.8 * F.show[i] * alive), money > 0.5 ? S.work : was, money > 0.5 ? S.work : s, money > 0.5 ? 1 : k1, clamp(F.context[i]), t * 0.001 + hash(i) * 20, rings * (agents[i].lead ? 1 : 0.8), a.lead ? 1 : hash(i) * 0.98, 0, fill, a.lead ? (1 - quiet * 0.6) * (1 - money) : 0);
+            // It asks a person: an amber ring that breathes.
+            if (a.needs && t >= a.needsAt && i !== chosen) mark(heads, F.x[i], F.y[i], F.z[i], Math.max(F.r[i] * 2, 9 / scale) * (1 + (still ? 0 : 0.12) * Math.sin(t * 0.004)), colors.warn, alive * Math.max(0.35, F.show[i]), 6, 6, 1, 0, 0, 0, 0, 0);
+            if (blast && i !== chosen && blast.depth[i] > 0) { const k = reached(i); mark(heads, F.x[i], F.y[i], F.z[i], F.r[i] * lerp(3.2, 1.75, k), colors.warn, k * focus, 6, 6, 1, 0, 0, 0, 0, 0); }
+            if (i === chosen) mark(heads, F.x[i], F.y[i], F.z[i], F.r[i] * 2.15, colors.accent, focus, 6, 6, 1, 0, 0, 0, 0, 0);
+        }
+
+        lastView = v;
+        v.field = field;
+        v.list = [["box", grid0], ["path", roads], ["box", dots], ["mark", plates], ["box", boxes], ["path", trails], ["mark", marks], ["path", comets], ["mark", heads]];
+        return v;
+    }
+
+    const spot = [0, 0, 0];
+    const K = teams.length, traffic = new Float32Array(K * K);
+
+    function drawRoads(t, L, colors, zs, alpha) {
+        if (alpha <= 0.01 || K < 2) return;
+        traffic.fill(0);
+        for (let k = lastAt(msgs, t); k >= 0 && msgs[k].t > t - 5000; k--) {
+            const a = agents[msgs[k].from].team, b = agents[msgs[k].to].team;
+
+            if (a >= 0 && b >= 0 && a !== b) traffic[a * K + b] += step01(0, 700, t - msgs[k].t) * (1 - step01(1500, 5000, t - msgs[k].t));
+        }
+
+        for (let a = 0; a < K; a++) for (let b = 0; b < K; b++) {
+            const n = traffic[a * K + b];
+
+            if (n < 0.05) continue;
+            const A1 = teams[a], B1 = teams[b];
+
+            road(L, A1.lead, B1.lead, A1.cx, A1.cy, B1.cx, B1.cy, 0.5, cp);
+            path(roads, cp, 0.1, 0.9, Math.min(6, 0.8 + n * 0.36) * Math.min(zs, 1.3), Math.min(6, 0.8 + n * 0.36) * Math.min(zs, 1.3), colors.accent, 0, alpha * Math.min(0.2, 0.035 + n * 0.012), alpha * Math.min(0.2, 0.035 + n * 0.012), 0, 0);
+        }
+    }
+
+    function drawRim(R, u, colors, alpha, open, away) {
+        const c = colors.body, x = R.x + away, y = R.y + away, r = R.r;
+
+        // It closes to its corners.
+        for (const s of [-1, 1]) for (const q of [-1, 1]) {
+            const w = ((x - r) / 2) * open, h = ((y - r) / 2) * open;
+
+            box(q * (x - r - w), s * y, w, 0.35, c, alpha * 0.3);
+            box(s * x, q * (y - r - h), 0.35, h, c, alpha * 0.3);
+            const cx = s * (x - r), cy = q * (y - r);
+
+            for (let i = 0; i < 6; i++) { const a = (i / 5) * (Math.PI / 2), k = i % 5 ? 1.004 : 1; cp[i * 2] = cx + s * Math.sin(a) * r * k; cp[i * 2 + 1] = cy + q * Math.cos(a) * r * k; }
+            path(roads, cp, 0, 1, 0.8, 0.8, c, 0, alpha * 0.3, alpha * 0.3, 0, 0);
+        }
+
+        // The scale of the frame, as on a map: from the middle of each side, so that a new shape only adds to its ends.
+        const step = 12 * u, tick = (px, py, nx, ny, i, k) => {
+            const long = (i % 5 ? 2 : 4) * u * open;
+
+            box(px - nx * (long + away), py - ny * (long + away), long, 0.35, c, alpha * k * (i % 5 ? 0.16 : 0.3), 0, nx, ny, 0.4);
+        };
+
+        for (const [half, across] of [[R.x - r, true], [R.y - r, false]]) for (let i = 0; i * step < half; i++) for (const q of i ? [-1, 1] : [1]) for (const side of [-1, 1]) {
+            const k = clamp((half - i * step) / step);
+
+            if (across) tick(q * i * step, side * R.y, 0, -side, i, k); else tick(side * R.x, q * i * step, -side, 0, i, k);
+        }
+    }
+
+    const threads = new Map();
+    /** All messages from and to 1 agent, until `t`. */
+    function threadOf(i, t) {
+        if (!threads.has(i)) threads.set(i, msgs.filter((m) => m.from === i || m.to === i));
+        const all = threads.get(i);
+
+        return all.slice(0, lastAt(all, t) + 1);
+    }
+
+    return { F, A, B, views, atlas, frame, threadOf, loadOf, queues, refresh() { threads.clear(); requeue(); }, get last() { return lastView; } };
+}
+
+/** From css px (from the centre) back to the map. Column by column, for WebGL. */
+function inverse(v) {
+    const { ct: c, st: s, cl, sl, scale: S1, eye: D } = v;
+    const m = [S1 * c, -S1 * s, 0, S1 * cl * s, S1 * cl * c, 0, (-s * sl) / D, (-c * sl) / D, 1];
+    const [a, b, e, d, f, g, h, i, j] = m;
+    const A = f * j - g * i, B = g * h - d * j, C = d * i - f * h, det = a * A + b * B + e * C;
+    const n = [A, e * i - b * j, b * g - e * f, B, a * j - e * h, e * d - a * g, C, b * h - a * i, a * f - b * d].map((x) => x / det);
+
+    // Then the place of the camera.
+    for (let k = 0; k < 3; k++) { n[k] += v.x * n[6 + k]; n[3 + k] += v.y * n[6 + k]; }
+    return new Float32Array([n[0], n[3], n[6], n[1], n[4], n[7], n[2], n[5], n[8]]);
+}
+
+// ─── Words, over the picture ────────────────────────────────────────────────────
+
+const rgba = (c, a) => `rgba(${Math.round(c[0] * 255)},${Math.round(c[1] * 255)},${Math.round(c[2] * 255)},${a})`;
+const mixed = (a, b, m) => [lerp(a[0], b[0], m), lerp(a[1], b[1], m), lerp(a[2], b[2], m)];
+const count = (n) => Math.round(n).toLocaleString("en-US");
+const short = (n) => (n >= 1e6 ? (n / 1e6).toFixed(n >= 1e7 ? 0 : 1) + "M" : n >= 1000 ? Math.round(n / 1000) + "k" : String(Math.round(n)));
+const STEPS = [5e3, 1e4, 3e4, 6e4, 3e5, 6e5, 18e5, 36e5, 108e5, 216e5, 864e5, 6048e5];
+/** A length of time in words. `unit`: the size of a step, so that all the words of 1 scale agree. */
+const span = (ms, unit = ms) => (ms < 1 ? "0" : unit < 6e4 && ms < 6e5 ? Math.round(ms / 1e3) + " s" : unit < 36e5 ? Math.round(ms / 6e4) + " min" : unit < 864e5 ? Math.round(ms / 36e5) + " h" : Math.round(ms / 864e5) + " d");
+const money = (n) => "$" + (n >= 100 ? count(n) : n.toFixed(2));
+
+function makeWriter(world, scene) {
+    const { agents, teams, msgs, res } = world, { F } = scene;
+    const widths = new Map(), wraps = new Map();
+    const p = [0, 0, 0];
+    let ctx, face, v;
+    const font = (size, weight = 450) => { ctx.font = `${weight} ${size.toFixed(2)}px ${face}`; };
+    const wide = (text, size, weight) => {
+        // Measured one time at 100 px: the width goes with the size.
+        const key = weight + text;
+        let w = widths.get(key);
+
+        if (w === undefined) {
+            if (widths.size > 6000) widths.clear();
+            font(100, weight);
+            w = ctx.measureText(text).width / 100;
+            widths.set(key, w);
+        }
+
+        return w * size;
+    };
+    const cut = (text, size, weight, max) => {
+        if (wide(text, size, weight) <= max) return text;
+        let n = Math.max(1, Math.floor((text.length * max) / wide(text, size, weight)));
+
+        while (n > 1 && wide(text.slice(0, n) + "…", size, weight) > max) n--;
+        return text.slice(0, n).trimEnd() + "…";
+    };
+    const wrap = (text, em, weight) => {
+        const key = em + "|" + weight + "|" + text;
+
+        if (!wraps.has(key)) {
+            const lines = [""];
+
+            for (const word of text.split(" ")) {
+                const next = lines[lines.length - 1] ? lines[lines.length - 1] + " " + word : word;
+
+                if (wide(next, 1, weight) > em && lines[lines.length - 1]) lines.push(word); else lines[lines.length - 1] = next;
+            }
+
+            if (wraps.size > 2000) wraps.clear();
+            wraps.set(key, lines);
+        }
+
+        return wraps.get(key);
+    };
+    /** Lines of about the same length: no single word on the last one. */
+    const even = (text, em, weight) => {
+        const lines = wrap(text, em, weight);
+
+        if (lines.length < 2) return lines;
+        for (let e = em * 0.55; e < em; e += 0.3) { const other = wrap(text, e, weight); if (other.length <= lines.length) return other; }
+        return lines;
+    };
+    /** The ground, where words will stand: no message may cross them. */
+    const clear = (x, y, w, h, alpha) => {
+        if (alpha <= 0.01) return;
+        ctx.fillStyle = rgba(v.colors.bg, alpha);
+        ctx.beginPath(); ctx.roundRect(x - w / 2, y - h / 2, w, h, h * 0.25); ctx.fill();
+    };
+    /** Text with the ground behind it, so that no line runs through a letter. */
+    const write = (text, x, y, size, weight, color, alpha, align = "center", halo = 0) => {
+        if (alpha <= 0.01 || !text) return;
+        font(size, weight);
+        ctx.textAlign = align; ctx.textBaseline = "middle";
+        if (halo > 0) { ctx.strokeStyle = rgba(v.colors.land, alpha * halo); ctx.lineWidth = size * 0.32; ctx.lineJoin = "round"; ctx.strokeText(text, x, y); }
+        ctx.fillStyle = rgba(color, alpha);
+        ctx.fillText(text, x, y);
+    };
+
+    // Numbers that change: each digit has a place of the same width, so that no other letter moves.
+    const digit = (size, weight) => { let w = 0; for (let i = 0; i < 10; i++) w = Math.max(w, wide(String(i), size, weight)); return w; };
+    const wideFigures = (text, size, weight) => { const d = digit(size, weight); return text.split(/(\d)/).reduce((w, part) => w + (part === "" ? 0 : /^\d$/.test(part) ? d : wide(part, size, weight)), 0); };
+    const figures = (text, x, y, size, weight, color, alpha, align = "center", halo = 0) => {
+        if (alpha <= 0.01 || !text) return;
+        const d = digit(size, weight), left = x - wideFigures(text, size, weight) * (align === "center" ? 0.5 : align === "right" ? 1 : 0), parts = [];
+        let at = left;
+
+        for (const part of text.split(/(\d)/)) {
+            if (part === "") continue;
+            const w = wide(part, size, weight), cell = /^\d$/.test(part) ? d : w;
+
+            parts.push([part, at + (cell - w) / 2]); at += cell;
+        }
+
+        font(size, weight);
+        ctx.textAlign = "left"; ctx.textBaseline = "middle";
+        if (halo > 0) { ctx.strokeStyle = rgba(v.colors.land, alpha * halo); ctx.lineWidth = size * 0.32; ctx.lineJoin = "round"; for (const [part, px] of parts) ctx.strokeText(part, px, y); }
+        ctx.fillStyle = rgba(color, alpha);
+        for (const [part, px] of parts) ctx.fillText(part, px, y);
+    };
+
+    // The name of a team goes with its team: 1 word that flies, in all views.
+    const spot = [{}, {}];
+    function nameAt(view, team, base, out) {
+        const { L, zoom, views } = v, a = L.area;
+        const lead = team.lead;
+        let x, y;
+
+        out.size = base; out.dy = 0; out.ax = 0.5;
+        if (view === "map") {
+            x = L.home[lead][0]; y = L.home[lead][1] + L.s * 1.42;
+            if (!v.moving || v.view === "map" && F.inn[lead] > 0.99) { x = F.x[lead]; y = F.y[lead] + L.s * 1.42; }
+            out.size = Math.min(base * 1.12 * lerp(0.84, 1, step01(400, 700, v.w)) * Math.pow(zoom, 0.4), base * 2.1);
+        } else if (view === "cost") {
+            x = team.cx * views.WIDE; y = team.cy * views.TALL - 27 + views.wide[team.i]; out.dy = base * 0.95; out.size = base;
+        } else {
+            const [r0, r1] = views.span[team.i];
+
+            x = a.x0 - (view === "time" ? 14 : 72); y = lerp(a.y0, a.y1, (r0 + r1) / 2); out.ax = 1; out.size = base;
+        }
+
+        v.lift(x, y, 0, p);
+        out.x = p[0]; out.y = p[1] + out.dy;
+        return out;
+    }
+
+    const costOf = (i) => (v.textT === v.t ? F.cost[i] : v.views.costAt(agents[i], v.textT));
+
+    function names(base, alpha) {
+        const { colors: c, zoom, t } = v, close = step01(3.2, 5.2, zoom);
+        const cost = v.open("cost"), traffic = v.open("traffic");
+
+        for (const team of teams) {
+            const a = agents[team.lead], title = cut(team.name, 1, 560, 8.5);
+
+            if (!a) continue;
+            const here = step01(a.born + 700, a.born + 1300, t), i = a.i, m = v.moving ? clamp(F.move[i]) : 1;
+            const to = nameAt(v.view, team, base, spot[0]), from = v.moving ? nameAt(v.from, team, base, spot[1]) : to;
+            const full = lerp(from.size, to.size, m), ax = lerp(from.ax, to.ax, m), room = lerp(from.x, to.x, m) - 6;
+            // At the left of the rows, a long name gets smaller letters before it leaves the picture.
+            const size = ax > 0.99 && wide(title, full, 560) > room ? Math.max(full * 0.6, (full * room) / wide(title, full, 560)) : full, width = wide(title, size, 560);
+            const up = v.moving ? Math.sin(Math.PI * m) * 0.24 : 0, dx = to.x - from.x, dy = to.y - from.y, bend = up * Math.min(1, 500 / (Math.hypot(dx, dy) + 1));
+            const x = lerp(from.x, to.x, m) - dy * bend + (0.5 - lerp(from.ax, to.ax, m)) * width, y = lerp(from.y, to.y, m) + dx * bend;
+            const under = covered ? covered.k * step01(size, 0, Math.max(covered.x0 - x - width / 2, x - width / 2 - covered.x1)) * step01(size * 0.6, 0, Math.max(covered.y0 - y - size / 2, y - size / 2 - covered.y1)) : 0;
+            const show = Math.max(F.show[i], 0.45) * (1 - under) * (v.deal && plates.length && !v.moving && v.view === "map" ? 1 - hidden(x, y, width, size) : 1);
+
+            // Cost: what the team spent, in large words.
+            const money = cost * (v.view === "cost" ? step01(0.72, 1, F.inn[i]) : 1);
+
+            if (money > 0.01) clear(x, y, width + size * 0.7, size * 1.3, money);
+            write(title, x, y, size, 560, c.text, alpha * here * lerp(0.92, 1, close) * show, "center", 0.9);
+
+            if (money > 0.01) {
+                let sum = 0;
+
+                for (const j of team.members) sum += costOf(j);
+                const text = "$" + (sum < 10 ? sum.toFixed(1) : count(sum));
+
+                clear(x, y + base * 1.42, wideFigures(text, base * 1.7, 600) + base * 0.7, base * 1.7, money);
+                figures(text, x, y + base * 1.42, base * 1.7, 600, c.text, alpha * money * here, "center", 0.6);
+            }
+
+            if (traffic > 0.01) {
+                const [c0, c1] = v.views.span[team.i], area = v.L.area;
+
+                v.lift(lerp(area.x0, area.x1, (c0 + c1) / 2), area.y0, 0, p);
+                const s = base * 0.94, room = (c1 - c0) * (area.x1 - area.x0) * v.scale;
+
+                if (wide(title, s, 480) < room * 1.12) write(title, p[0], p[1] - 24 * v.scale - s * 0.75, s, 480, c.muted, alpha * traffic * here * show, "center", 0.6);
+            }
+        }
+
+        if (traffic > 0.01 && v.pairs && v.w > 480) {
+            // The 2 teams that talk most: how many messages.
+            const { area } = v.L, k = step01(0.7, 1, traffic);
+
+            for (const one of teams) for (const two of teams) {
+                const n = v.pairs[one.i * 64 + two.i];
+
+                if (one === two || n < v.most * 0.72 || n < 20) continue;
+                const [r0, r1] = v.views.span[one.i], [c0, c1] = v.views.span[two.i];
+
+                v.lift(lerp(area.x0, area.x1, (c0 + c1) / 2), lerp(area.y0, area.y1, (r0 + r1) / 2), 0, p);
+                figures(count(n), p[0], p[1], base * 1.9, 600, c.text, alpha * k, "center", 0.55);
+            }
+        }
+
+        if (cost > 0.01 && teams.length !== 1) {
+            let sum = 0;
+
+            for (let i = 0; i < agents.length; i++) sum += costOf(i);
+            v.lift(0, 14, 0, p);
+            clear(p[0], p[1], wideFigures("$" + count(sum), base * 4.1, 600) + base * 1.6, base * 4.2, step01(0.5, 1, cost));
+            figures("$" + count(sum), p[0], p[1], base * 4.1, 600, c.text, alpha * step01(0.5, 1, cost), "center", 0.25);
+            write("estimated", p[0], p[1] + base * 2.9, base, 520, c.muted, alpha * step01(0.5, 1, cost), "center", 0.9);
+        }
+
+        const time = v.open("time");
+
+        if (time > 0.01) {
+            const { area } = v.L, small = v.w > 480;
+
+            let free = -Infinity;
+
+            for (const mark of world.marks ?? []) {
+                if (v.textT < mark.a || !small) continue;
+                { const x = v.views.timeX(v.L, mark.a) * scale0(); if (x < free) continue; free = x + wide(mark.text, base, 520) + base; }
+                v.lift(v.views.timeX(v.L, mark.a), area.y0 - 20, 0, p);
+                write(mark.text, p[0], p[1] - base * 0.55, base, 520, mark.kind === "fail" ? c.err : c.tiers[0], alpha * time * step01(mark.a, mark.a + 500, v.textT), mark.kind === "fail" ? "left" : "right", 0.6);
+            }
+
+            const long = (world.end - world.start) * (world.clock ?? 1), step = STEPS.find((s) => long / s <= 7) ?? long;
+
+            for (let at = 0; at <= long; at += step) {
+                const when = world.start + at / (world.clock ?? 1);
+
+                v.lift(v.views.timeX(v.L, when), area.y1 + 9, 0, p);
+                write(span(at, step), p[0], p[1] + base * 0.75, base * 0.92, 430, c.muted, alpha * time * (when <= v.textT ? 1 : 0.5), "center", 0.4);
+            }
+        }
+    }
+
+    const scale0 = () => v.scale;
+    let soon = 0; // the same for the cards: they go before the talk begins
+    let quiet = 0; // how much the words of a talk ask the rest to be quiet
+
+    /** The middle of the name of an agent: under its mark. */
+    const nameY = (i, base) => F.sy[i] + F.sr[i] * 1.62 + base * 0.95;
+
+    function details(base, alpha) {
+        const { L, colors: c, scale } = v, space = L.s * scale;
+        const name = step01(base * 5.4, base * 7.4, space), task = step01(base * 7.4, base * 9.6, space);
+
+        if (name <= 0 && quiet <= 0 && !carded.size) return;
+        for (let i = 0; i < agents.length; i++) {
+            const a = agents[i];
+
+            if (!F.alive[i] || a.lead || F.sx[i] < -200 || F.sx[i] > v.w + 200 || F.sy[i] < -100 || F.sy[i] > v.h + 100) continue;
+            const speaks = speaking.has(i), named = Math.max(speaks ? Math.max(name, quiet) : name, carded.get(i) ?? 0); // the 2 who talk have their names in full light
+
+            if (named <= 0) continue;
+            const y = nameY(i, base), k = alpha * named * F.land[i] * F.show[i] * F.alive[i] * step01(0.6, 1, F.grow[i]) * (1 - 0.72 * quiet * (speaks ? 0 : 1)) * (speaks || carded.has(i) || !plates.length ? 1 : 1 - hidden(F.sx[i], y + base * 0.9 * task, wide(a.name, base, 560), base * (1.2 + 1.9 * task)));
+
+            write(a.name, F.sx[i], y, base, 560, c.text, k, "center", 0.9);
+            if (speaks) v.boxes.push({ who: a.id, what: "name", alpha: k, x: F.sx[i] - wide(a.name, base, 560) / 2, y: y - base * 0.6, w: wide(a.name, base, 560), h: base * 1.2 }, { who: a.id, what: "mark", x: F.sx[i] - F.sr[i] * 1.72, y: F.sy[i] - F.sr[i] * 1.72, w: F.sr[i] * 3.44, h: F.sr[i] * 3.44 });
+            if (task > 0) {
+                const now = a.tasks[Math.max(0, lastAt(a.tasks, v.textT))]?.text ?? "";
+
+                // All of it, on as many lines as it needs. Only a very long one is cut.
+                const lines = even(now, 8.4, 420); // the same lines at each zoom
+
+                lines.slice(0, 3).forEach((line, j) => write(j === 2 && lines.length > 3 ? line + "…" : line, F.sx[i], y + base * (1.28 + j * 1.2), base, 420, c.muted, k * task, "center", 0.9));
+            }
+        }
+    }
+
+    function stations(base, alpha) {
+        const { L, colors: c } = v, u = L.rimUnit, land = step01(0.55, 1, v.open("map"));
+        // A small place keeps the models only.
+        const roomy = step01(400, 560, v.w), beside = roomy * step01(0.95, 1.3, L.hw / L.hh);
+        const small = Math.min(base, base * Math.pow(v.zoom, 0.3)), trees = res.filter((r) => r.type === "worktree");
+
+        if (land <= 0) return;
+        const all = alpha * land * (1 - 0.6 * v.rimFocus) * (1 - 0.4 * v.calm);
+
+        for (const r of res) {
+            if (r.x === undefined || r.type === "worktree") continue;
+            const big = r.type === "model", off = (big ? 30 : 18) * u, k = all * (r.here ?? 1) * (r.type === "model" && Math.abs(r.nx) > 0.5 ? Math.max(beside, step01(0.9, 1, r.nowText), r.waitingText ? 1 : 0) : 1);
+
+            v.lift(r.x + r.nx * off, r.y + r.ny * off, 0, p);
+            const align = r.nx > 0.5 ? "left" : r.nx < -0.5 ? "right" : big ? "left" : "center";
+
+            if (big && r.ny > 0.5) { v.lift(r.x + 24 * u, r.y + 22 * u, 0, p); p[1] += small * 0.2; } else if (r.ny > 0.5) p[1] += small * 0.6;
+            else if (r.ny < -0.5) p[1] -= small * 0.35;
+            if (!big) { write(r.name, p[0], p[1], small, 450, c.muted, k * (Math.abs(r.nx) > 0.5 ? beside : roomy), align, 0.7); continue; }
+            const hot = step01(0.97, 1, r.nowText);
+            const line = r.counted ? count(r.mine ?? 0) + (r.mine === 1 ? " agent" : " agents") : r.waitingText > 0 ? r.waitingText + " waiting" : hot > 0.5 ? "at its limit" : Math.round(r.nowText * 100) + "%";
+
+            write(r.name, p[0], p[1] - (r.ny > 0.5 ? 0 : small * 0.6), small * 1.08, 560, c.text, k, align, 0.7);
+            figures(line, p[0], p[1] + small * (r.ny > 0.5 ? 1.25 : 0.65), small, r.waitingText ? 560 : 450, r.waitingText ? c.warn : c.muted, k, align, 0.7);
+        }
+
+        if (trees.length) {
+            const mid = trees[Math.floor(trees.length / 2)], one = trees[0];
+
+            v.lift((mid.x + one.x) / 2 + (mid.x - one.x) / 2, mid.y + 18 * u, 0, p);
+            write("Worktrees", p[0], p[1] + small * 0.6, small, 450, c.muted, all * roomy * (one.here ?? 1), "center", 0.7);
+        }
+    }
+
+    function glyph(kind, x, y, r, color, alpha) {
+        ctx.fillStyle = ctx.strokeStyle = rgba(color, alpha);
+        ctx.lineWidth = r * 0.42;
+        ctx.beginPath();
+        if (kind === 0) { ctx.arc(x, y, r * 0.85, 0, TAU); ctx.fill(); }
+        else if (kind === 1) { ctx.arc(x, y, r * 0.8, 0, TAU); ctx.stroke(); }
+        else if (kind === 2) { ctx.lineWidth = r * 0.24; ctx.arc(x, y, r * 0.98, 0, TAU); ctx.stroke(); ctx.beginPath(); ctx.arc(x, y, r * 0.5, 0, TAU); ctx.fill(); }
+        else if (kind === 3) { ctx.roundRect(x - r * 0.72, y - r * 0.72, r * 1.44, r * 1.44, r * 0.2); ctx.fill(); }
+        else { ctx.arc(x - r * 0.58, y, r * 0.44, 0, TAU); ctx.arc(x + r * 0.58, y, r * 0.44, 0, TAU); ctx.fill(); }
+    }
+
+    let plates = [];
+    /** 0 to 1: how much a plate lies over a word. No half of a name may look out from under it. */
+    const hidden = (x, y, w, h) => plates.reduce((most, p) => { const dx = Math.max(p.x - x - w / 2, x - w / 2 - p.x - p.w), dy = Math.max(p.y - y - h / 2, y - h / 2 - p.y - p.h); return Math.max(most, p.alpha * (1 - step01(0, h * 0.7, Math.max(dx, dy)))); }, 0);
+    const speaking = new Set();
+    let covered = null; // the plate of the last message: no name may look out from under it
+    function hush() {
+        quiet = 0; covered = null; soon = 0;
+        speaking.clear();
+    }
+
+    // ── The tool only: the words of any agents, near them ──
+    // A card is chosen one time. It then keeps its side of its agent until it goes.
+    const CARD = { in: 200, out: 260, gap: 140 };
+    const carded = new Map(); // agent -> how much its name must be there
+    const sizes = new Map(), resting = new Map(); // the size of each text; until when a card that went must not come again
+    let stamp = "", calm = false, lastOpen = 0;
+    const touches = (a, b, more = 0) => a.x < b.x + b.w + more && b.x < a.x + a.w + more && a.y < b.y + b.h + more && b.y < a.y + a.h + more;
+    const box = (x, y, w, h) => ({ x, y, w, h });
+
+    /** The place of a mark, with its rings. */
+    function markBox(i) {
+        const failed = F.state[i] === S.fail, r = Math.max(F.sr[i] * (agents[i].needs ? 2.3 : i === v.chosen ? 2.2 : agents[i].lead ? 2 : 1.75), failed ? 24 : 0);
+
+        return box(F.sx[i] - r, F.sy[i] - r, r * 2, r * 2);
+    }
+
+    /** The place of a name and its task. The lead of a team has the name of the team; the lead of all has none. */
+    function nameBox(i, base) {
+        const a = agents[i];
+
+        if (a.root) return null;
+        if (a.lead) {
+            const size = nameAt("map", teams[a.team], base, spot[0]).size, w = wide(teams[a.team].name, size, 560);
+
+            return box(spot[0].x - w / 2, spot[0].y - size * 0.65, w, size * 1.3);
+        }
+
+        const task = step01(base * 7.4, base * 9.6, v.L.s * v.scale), w = wide(a.name, base, 560);
+
+        return box(F.sx[i] - w / 2, nameY(i, base) - base * 0.6, w, base * (1.2 + 2.5 * task));
+    }
+
+    /** How large a card is, and its lines: 3 at most. */
+    function cardSize(card, base, room) {
+        const size = Math.max(base, Math.min(15, v.w * 0.038)), em = clamp((room * 0.5) / size, 10, 17), head = size * 0.84, pad = size * 0.6;
+        const all = wrap(card.text, em, 470), lines = all.slice(0, 3).map((line, k) => (k === 2 && all.length > 3 ? cut(line + "…", 1, 470, em).replace(/…+$/, "") + "…" : cut(line, 1, 470, em)));
+        const title = cut(agents[card.i].name, 1, 560, (em * size) / head * 0.62), kind = card.m ? KIND_NAMES[card.m.kind] : "Needs you", to = card.m ? " to " + agents[card.j].name : "";
+        const used = size * 0.86 + wide(title, head, 560) + head * 0.5 + wide(kind, head, 430), whole = used + wide(to, head, 430), max = em * size;
+        const w = Math.max(...lines.map((l) => wide(l, size, 470)), whole <= max ? whole : used) + pad * 2;
+
+        return { size, head, pad, lines, title, kind: whole <= max ? kind + to : kind, w, h: lines.length * size * 1.3 + head * 1.5 + pad * 1.6 };
+    }
+
+    /**
+     * Where a card stands: at the right (1) or the left (-1) of the mark and over the name; the same, but higher (3, -3) or
+     * at the side of the name (4, -4); over the mark (0); or under the name (2).
+     */
+    function cardAt(card, side, base, d) {
+        const mark = markBox(card.i), name = nameBox(card.i, base), gap = d.size * 0.4;
+        if (side === 2) return box(F.sx[card.i] - d.w / 2, Math.max(mark.y + mark.h, name && !agents[card.i].lead ? name.y + name.h : 0) + gap, d.w, d.h);
+        if (Math.abs(side) === 4) { const half = Math.max(mark.w, name && !agents[card.i].lead ? name.w : 0) / 2 + gap; return box(side > 0 ? F.sx[card.i] + half : F.sx[card.i] - half - d.w, F.sy[card.i] - d.head, d.w, d.h); }
+        const foot = !side ? mark.y - gap : Math.abs(side) === 3 ? F.sy[card.i] - mark.h * 0.2 : Math.min(F.sy[card.i] + d.size * 2.4, name ? name.y - gap : Infinity);
+
+        return box(side > 0 ? mark.x + mark.w + gap : side < 0 ? mark.x - gap - d.w : F.sx[card.i] - d.w / 2, foot - d.h, d.w, d.h);
+    }
+
+    /** Its own 2 agents, and the agent that a person chose: no card lies on them. */
+    const onAgents = (rect, ids, base, more) => { for (const i of ids) { if (i < 0 || !F.alive[i]) continue; const name = nameBox(i, base); if (touches(rect, markBox(i), more) || (name && touches(rect, name, more))) return true; } return false; };
+
+    /** What else a card at this place would hide: how many agents. A lead, or one with a problem, must stay in sight: 1000 and more. */
+    function hides(rect) {
+        let n = 0;
+
+        for (let i = 0; i < agents.length; i++) {
+            if (!F.alive[i] || F.show[i] < 0.6) continue; // away, or faded for the one that a person chose
+            if (F.sx[i] < rect.x || F.sx[i] > rect.x + rect.w || F.sy[i] < rect.y - F.sr[i] || F.sy[i] > rect.y + rect.h + F.sr[i]) { if (!(agents[i].lead || agents[i].needs || F.state[i] === S.fail) || !touches(rect, markBox(i))) continue; }
+            if (agents[i].lead || agents[i].needs || F.state[i] === S.fail || F.state[i] === S.block) { const b = markBox(i); n += 1000 + Math.max(0, Math.min(b.x + b.w, rect.x + rect.w) - Math.max(b.x, rect.x)) * Math.max(0, Math.min(b.y + b.h, rect.y + rect.h) - Math.max(b.y, rect.y)); } else n++;
+        }
+
+        return n;
+    }
+
+    /** Which cards are there now. Every rule for a card is in this function. */
+    function deal(base, taken) {
+        const o = v.deal, cards = (world.cards ??= new Map()), now = o.now, t = v.t, ratio = (v.L.s * v.scale) / base;
+
+        carded.clear(); v.cards = [];
+        // The same nearness as in the demo. A small swarm has large marks, so it is near at a lower zoom.
+        const close0 = v.w < 320 || o.off ? 0 : Math.max(step01(2.6, 4.2, v.zoom), step01(3.3, 5.3, ratio)), near = v.open("map") * (1 - soon); // a card is there or not: never half, only because of the zoom
+        const right = v.cover?.right ?? 0, below = v.cover?.bottom ?? 0, free = box(8, v.topBar + 6, v.w - right - 16, v.h - below - v.lowBar - (o.foot ?? 16) - v.topBar - 6);
+        const outside = (r) => Math.min(r.x - free.x, free.x + free.w - r.x - r.w, r.y - free.y, free.y + free.h - r.y - r.h);
+        const seen = (i) => F.alive[i] > 0.5 && F.sx[i] > 0 && F.sx[i] < v.w - right && F.sy[i] > v.topBar && F.sy[i] < v.h - below - v.lowBar;
+        const chosen = v.focus > 0 ? v.chosen : -1, span = o.window * (chosen >= 0 ? 5 : 1), sameTalk = (card) => !card.m || chosen < 0 || card.m.from === chosen || card.m.to === chosen;
+        const ids = (card) => (card.j >= 0 ? [card.i, card.j, chosen] : [card.i, chosen]);
+        const valid = (card) => (card.m ? card.m.t <= t && (t - card.m.t < span * 1.25 || now - card.since < 3000) && t - card.dealt < Math.max(o.recent, o.frozen ? 0 : o.rate * 3000) : agents[card.i].needs === card.text && t >= agents[card.i].needsAt) && seen(card.i) && sameTalk(card);
+        const close = (card, read) => { if (!card.gone) { card.gone = now; card.read = read; card.level = card.k; calm = false; } };
+
+        const sizeOf = (card) => {
+            const key = [card.i, card.j, card.m?.kind, base, free.w, card.text].join("|");
+
+            if (!sizes.has(key)) { if (sizes.size > 400) sizes.clear(); sizes.set(key, cardSize(card, base, free.w)); }
+
+            return sizes.get(key);
+        };
+
+        // ── Those that are there ──
+        const live = [...cards.values()].sort((a, b) => a.rank - b.rank || a.since - b.since);
+
+        for (const card of live) {
+            card.d = sizeOf(card); card.rect = cardAt(card, card.side, base, card.d);
+            const out = outside(card.rect), soonOut = out + (card.at < now && now - card.at < 100 ? ((out - card.out) / (now - card.at)) * CARD.out : 0);
+
+            card.out = out; card.at = now;
+
+            // It goes before something cuts it. When there is no time for that, it goes at once.
+            if (out < 0 || taken.some((r) => touches(card.rect, r)) || onAgents(card.rect, ids(card), base, 0) || live.some((c) => c !== card && c.rect && cards.has(c.key) && c.rank <= card.rank && c.shown && touches(card.rect, c.rect))) { cards.delete(card.key); resting.set(card.key, now + 500); calm = false; continue; }
+            if (out < 5 || soonOut < 0 || close0 < 0.25 || near < 0.02 || !valid(card) || onAgents(card.rect, ids(card), base, 2) || live.some((c) => c !== card && c.shown && !c.gone && cards.has(c.key) && c.rank <= card.rank && c.since <= card.since && touches(card.rect, c.rect, 2))) close(card);
+            card.shown = true;
+            card.k = v.quick ? (card.gone ? 0 : 1) : card.gone ? card.level * (1 - clamp((now - card.gone) / CARD.out)) : clamp((now - card.since) / CARD.in);
+            if (card.gone && card.k <= 0) { cards.delete(card.key); resting.set(card.key, now + (card.read && !o.frozen ? 5000 : 200)); calm = false; }
+        }
+
+        // ── New ones: 1 at a time ──
+        const mark = [v.x, v.y, v.scale, v.w, v.h, right, below, chosen, world.version ?? 0, o.frozen ? t : Math.floor(now / 250)].join();
+
+        if (mark !== stamp) { stamp = mark; calm = false; }
+        for (const [key, until] of resting) if (now >= until) { resting.delete(key); calm = false; }
+        if (close0 > 0.45 && near > 0.15 && !calm && now - lastOpen >= (v.quick ? 0 : CARD.gap)) {
+            const list = [], used = new Set(), here = [...cards.values()];
+
+            calm = true;
+            for (const card of here) used.add(card.key);
+            for (const a of agents) if (a.needs && t >= a.needsAt && seen(a.i)) list.push({ key: "needs:" + a.i + ":" + a.needsAt, rank: 0, i: a.i, j: -1, m: null, text: a.needs });
+            for (let k = lastAt(msgs, t), n = 0; k >= 0 && n < 24 && t - msgs[k].t < span; k--) {
+                const m = msgs[k], own = chosen >= 0 && (m.from === chosen || m.to === chosen);
+
+                // The scene has the words of a story message while it is told.
+                if (!m.text || !seen(m.from) || (chosen >= 0 ? !own : !seen(m.to))) continue;
+                n++; list.push({ key: m, rank: 1, i: m.from, j: m.to, m, text: m.text });
+            }
+
+            const senders = new Set();
+
+            for (const card of list) {
+                if (here.length > o.most) { calm = false; break; } // one still fades out
+                // Only the newest message of each agent.
+                if (card.m) { if (senders.has(card.i)) continue; senders.add(card.i); }
+                if (used.has(card.key) || resting.has(card.key)) continue;
+                const before = here.filter((c) => c.i === card.i && c.m && card.m), full = here.filter((c) => !c.gone).length >= o.most;
+                // A person must have the time to read it. While the time stands still, nothing goes for a new one.
+                const old = (c) => !c.gone && !o.frozen && now - c.since > Math.min(6500, 2400 + c.text.length * 38);
+                const weak = (c) => c.rank > card.rank || old(c);
+
+                if (before.some((c) => c.gone)) { calm = false; continue; }
+                if (before.length) { if (before.every(old)) { before.forEach((c) => close(c, true)); break; } continue; }
+                if (full) { const c = here.filter((x) => !x.gone && weak(x)).sort((x, y) => y.rank - x.rank || x.since - y.since)[0]; if (c) { close(c, true); break; } if (card.rank) break; continue; }
+                card.d = sizeOf(card);
+                const dx = card.j >= 0 ? F.sx[card.i] - F.sx[card.j] : 1, first = dx >= 0 ? 1 : -1;
+                let found = null, blocked = null, least = Infinity;
+
+                for (const side of [first, -first, first * 3, -first * 3, first * 4, -first * 4, 0, 2]) {
+                    const rect = cardAt(card, side, base, card.d);
+
+                    if (outside(rect) < 12 || taken.some((r) => touches(rect, r, 8)) || onAgents(rect, ids(card), base, 4)) continue;
+                    // The agents of the other cards must stay in sight too.
+                    if (here.some((c) => !c.gone && c.rank <= card.rank && onAgents(rect, [c.i, c.j], base, 3))) continue;
+                    const hits = here.filter((c) => touches(rect, c.rect, 8) || onAgents(c.rect, [card.i, card.j], base, 3));
+
+                    const cost = hides(rect);
+
+                    if (cost >= 1000 && card.rank) continue; // only a question to a person may do that
+                    // The side that hides the fewest others.
+                    if (!hits.length) { if (!found || cost < least) { found = { side, rect }; least = cost; } if (!cost) break; continue; }
+                    if (!blocked && hits.every((c) => c.gone || c.rank > card.rank)) blocked = hits;
+                }
+
+                if (found) { cards.set(card.key, Object.assign(card, found, { since: now, dealt: t, k: v.quick ? 1 : 0, gone: 0, shown: true })); lastOpen = now; calm = false; break; }
+                if (blocked) { blocked.forEach((c) => close(c)); calm = false; break; }
+            }
+        }
+
+        for (const card of cards.values()) {
+            const alpha = card.k * near;
+
+            if (card.gone || card.k < 1) v.opening = true;
+            v.cards.push(Object.assign(card, { alpha }));
+            for (const i of [card.i, card.j]) if (i >= 0) carded.set(i, Math.max(carded.get(i) ?? 0, alpha));
+        }
+
+        if ((!calm && close0 > 0.45 && near > 0.15) || (o.frozen && resting.size)) v.opening = true;
+    }
+
+    function drawCards(alpha) {
+        const c = v.colors;
+
+        for (const card of v.cards) {
+            const { size, head, pad, lines, title, kind, w, h } = card.d, { x, y } = card.rect, k = alpha * card.alpha;
+
+            if (k <= 0.01) continue;
+            ctx.globalAlpha = k;
+            ctx.beginPath(); ctx.roundRect(x, y, w, h, size * 0.45);
+            ctx.fillStyle = rgba(c.card, 1); ctx.fill();
+            ctx.lineWidth = 1; ctx.strokeStyle = rgba(card.m ? mixed(c.bg, c.body, 0.2) : mixed(c.bg, c.warn, 0.6), 1); ctx.stroke();
+            glyph(card.m ? card.m.kind : 0, x + pad + size * 0.27, y + pad + head * 0.42, size * 0.28, card.m ? c.accent : c.warn, 1);
+            write(title, x + pad + size * 0.86, y + pad + head * 0.44, head, 560, c.text, 1, "left");
+            write(kind, x + pad + size * 0.86 + wide(title, head, 560) + head * 0.5, y + pad + head * 0.44, head, 430, card.m ? c.muted : c.warn, 1, "left");
+            lines.forEach((line, j) => write(line, x + pad, y + pad + head * 1.5 + size * (0.5 + j * 1.3), size, 470, c.text, 1, "left"));
+            ctx.globalAlpha = 1;
+        }
+    }
+
+    return {
+        glyph, write: (...a) => write(...a), wide: (...a) => wide(...a), cut: (...a) => cut(...a), font,
+        begin(context, family, view) { ctx = context; face = family; v = view; },
+        base(view) { return clamp(Math.min(view.w * 0.0165, view.h * 0.0222) + 2, 11, 34); },
+        draw(alpha) {
+            if (alpha <= 0) return;
+            const base = this.base(v);
+
+            v.boxes = [];
+            hush();
+            plates = v.boxes; v.boxes = [];
+            if (v.deal) { deal(base, plates); plates = plates.concat(v.cards.map((card) => ({ ...card.rect, alpha: card.alpha }))); }
+            stations(base, alpha);
+            names(base, alpha);
+            details(base, alpha);
+            if (v.deal) drawCards(alpha);
+        },
+    };
+}
+
+// ─── Real data: from what the app says (pi.live) to a world ─────────────────────
+// Names come from other people and programs. They are text only: nothing here becomes HTML or a key of an object.
+
+/**
+ * What was seen since the watch began, as the world takes it: `swarm`, `agent:<id>`, and `msg:<id>`. The first answer is
+ * where it starts from, not a change. It has each team in which an agent works, needs a person, or did something since.
+ */
+function makeHistory() {
+    const known = new Map(), msgs = {};
+    let epoch = null, start = 0, late = 0;
+    const leader = (row) => row.parentId ?? row.linkedFromId;
+    const wait = (row) => (row.needsAttention ? "blocked" : { working: "working", waiting: "waiting", failed: "failed" }[row.state] ?? "done");
+
+    /** Gives the state, and whether it starts anew. */
+    return ({ epoch: now, observedFrom, data }) => {
+        const anew = now !== epoch, time = Date.now(), used = new Map(data.usage.map((each) => [each.id, each])), here = new Set();
+
+        if (anew) {
+            epoch = now; start = time; late = time - observedFrom; // the clock of this device can be another one
+            known.clear();
+            for (const key of Object.keys(msgs)) delete msgs[key];
+        }
+
+        const at = (when) => Math.min(time, Math.max(start, when + late));
+
+        for (const row of data.agents) {
+            const u = used.get(row.id), tokens = u ? u.input + u.output + u.cacheRead + u.cacheWrite : 0, cost = u?.cost ?? 0, state = wait(row);
+            const old = known.get(row.id), last = old?.log[old.log.length - 1];
+
+            here.add(row.id);
+            if (!old) {
+                const born = anew ? start : at(row.createdAt ?? row.updatedAt ?? time - late);
+
+                known.set(row.id, { row, born, since: born, log: [[born, state, "", tokens, cost]], active: !anew || row.needsAttention || row.state === "working" || row.state === "waiting" });
+                continue;
+            }
+
+            if (last[1] !== state || last[3] !== tokens || last[4] !== cost) {
+                if (last[1] !== state) old.since = time;
+                old.log.push([time, state, "", tokens, cost]); old.active = true;
+            } else if (row.updatedAt !== old.row.updatedAt) old.active = true;
+            old.row = row;
+        }
+
+        for (const id of [...known.keys()]) if (!here.has(id)) known.delete(id);
+        for (const e of data.events) {
+            msgs["msg:" + e.id] = { from: String(e.from), to: String(e.to), at: at(e.at), kind: e.kind };
+            for (const id of [e.from, e.to]) if (known.has(id)) known.get(id).active = true;
+        }
+
+        const shown = new Map(), top = new Map();
+        const topOf = (id) => {
+            const way = new Set();
+
+            while (!top.has(id) && !way.has(id)) { way.add(id); const up = leader(known.get(id).row); if (known.has(up)) id = up; }
+            for (const each of way) top.set(each, top.get(id) ?? id);
+            return top.get(id);
+        };
+        const live = new Set([...known].filter(([id, one]) => topOf(id) !== undefined && one.active).map(([id]) => top.get(id)));
+
+        for (const [id, one] of known) if (live.has(top.get(id))) shown.set(id, one);
+
+        // Two teams with the same name must not become one.
+        const names = new Map(), taken = new Set();
+
+        for (const id of live) {
+            const title = words(known.get(id).row.title, 24) || "Untitled session";
+            const name = taken.has(title) ? title.slice(0, 23 - String(id).length).trim() + " #" + id : title;
+
+            names.set(id, name); taken.add(name);
+        }
+
+        const state = { swarm: { start } };
+
+        for (const [id, { row, born, since, log }] of shown) {
+            const [, now, , tokens, cost] = log[log.length - 1], up = leader(row);
+
+            state["agent:" + id] = {
+                name: row.title || "Untitled session", team: names.get(top.get(id)), lead: top.get(id) === id, parent: shown.has(up) ? String(up) : "",
+                born, state: now, since, log, model: row.model, ...(used.has(id) ? { tokens, cost } : {}), ...(row.needsAttention ? { needs: "Waits for a person in Pi Pocket." } : {}),
+            };
+        }
+
+        return { state: Object.assign(state, msgs), anew };
+    };
+}
+
+const MOST = { res: { model: Infinity, tool: 8, file: 8, memory: 2, worktree: 14 } };
+const HIDDEN = /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]+/g;
+const words = (value, max) => (typeof value === "string" || typeof value === "number" ? String(value).slice(0, max * 4).replace(HIDDEN, " ").trim().slice(0, max) : "");
+const amount = (value, lo, hi) => (typeof value === "number" && Number.isFinite(value) ? clamp(value, lo, hi) : undefined);
+const moment = (value) => { const at = typeof value === "string" ? Date.parse(value) : value; return typeof at === "number" && Number.isFinite(at) && at > 0 ? at : undefined; };
+const thing = (value) => (value && typeof value === "object" && !Array.isArray(value) ? value : null);
+const STATES = { thinking: S.think, working: S.work, waiting: S.wait, blocked: S.block, failed: S.fail, done: S.done };
+const stateOf = (value) => (Object.hasOwn(STATES, value) ? STATES[value] : S.work);
+const kindOf = (value) => (Object.hasOwn(KIND, value) ? KIND[value] : KIND.report);
+
+function makeLive() {
+    const agents = [], teams = [], msgs = [], res = [], marks = [];
+    const world = { agents, teams, msgs, res, marks, beats: [], start: 0, end: 60000, now: 0, longest: 2200, least: 3.4, heavy: 300000, title: "", goal: "", version: 0 };
+    const byId = new Map(), resById = new Map(), teamByName = new Map(), said = new Map(), late = new Map();
+    let base = 0, opened = false;
+
+    world.clockAt = (t) => base + t;
+    world.tick = () => { world.now = Math.max(1, Date.now() - base); world.end = Math.max(60000, world.now * 1.13); return world.now; };
+
+    const put = (a, seg) => {
+        const last = a.segs[a.segs.length - 1];
+
+        if (last) {
+            const n = last.n + (last.gain * Math.max(0, Math.min(seg.t, last.to) - last.t)) / 1000;
+
+            seg.n ??= n; seg.cost ??= last.cost + (n - last.n) * last.price; last.to = Math.min(last.to, seg.t);
+        }
+
+        const same = last && last.s === seg.s && last.on === (seg.on ?? -1);
+
+        a.segs.push({ since: same ? last.since : seg.t, use: -1, on: -1, wants: -1, n: 0, cost: 0, gain: 0, price: 0, to: Infinity, ...seg });
+    };
+    const target = (id) => { const key = words(id, 80); return { agent: byId.get(key)?.i ?? -1, res: resById.get(key)?.i ?? -1 }; };
+    /** What `state`, `uses` and `waitsFor` of an agent mean for the picture. */
+    const doing = (a, raw) => {
+        const s = stateOf(raw.state), use = target(raw.uses), wait = target(raw.waitsFor), out = { s, use: -1, on: -1, wants: -1 };
+
+        if (s === S.wait || s === S.block) {
+            if (wait.agent >= 0 && wait.agent !== a.i) { if (s === S.block) out.on = wait.agent; else out.wants = wait.agent; } else if (wait.res >= 0) out.use = wait.res;
+        } else if (s <= S.work) out.use = use.res >= 0 ? use.res : s === S.think ? a.model : -1;
+
+        return out;
+    };
+
+    function setResource(id, raw, t) {
+        let r = resById.get(id);
+        const type = Object.hasOwn(MOST.res, raw.type) ? raw.type : "tool", fresh = !r;
+
+        if (!r) {
+            const same = res.filter((each) => each.kind === type).length;
+
+            r = { i: res.length, id, kind: type, type: same < MOST.res[type] ? type : "hidden", loads: [] };
+            if (type === "model") { const free = [0, 1, 2, 3].find((k) => !res.some((each) => each.tier === k)); r.tier = tierOf(raw.tier) ?? free ?? 3; }
+            r.load = (at) => { const k = lastAt(r.loads, at); return k < 0 ? 0 : lerp(r.loads[k - 1]?.v ?? 0, r.loads[k].v, step01(r.loads[k].t, r.loads[k].t + 900, at)); };
+            res.push(r); resById.set(id, r);
+        }
+
+        r.name = words(raw.name, 22) || words(id, 22);
+        const load = amount(raw.load, 0, 1);
+
+        r.counted = type === "model" && load === undefined && !r.loads.length;
+        if (load !== undefined && r.loads[r.loads.length - 1]?.v !== load) {
+            if (load >= 0.999 && type === "model" && (r.loads[r.loads.length - 1]?.v ?? 0) < 0.999) marks.push({ a: t, b: t + 1, kind: "limit", text: r.name + " at its limit" });
+            r.loads.push({ t: r.loads.length ? t : 0, v: load });
+        }
+
+        return fresh;
+    }
+
+    const tierOf = (value) => { const k = ["large", "medium", "small", "vision"].indexOf(value); return k < 0 ? undefined : k; };
+
+    /** The model of an agent: an id of a resource, or only a name. */
+    const modelOf = (raw) => {
+        const name = words(raw.model, 60), known = resById.get(name) ?? res.find((r) => r.kind === "model" && r.name === name);
+
+        if (known) return known.kind === "model" ? known.i : -1;
+        if (!name) return -1;
+        setResource(name, { type: "model", name, tier: raw.tier }, 0);
+        world.reshape = true;
+        return resById.get(name).i;
+    };
+
+    function setAgent(id, raw, t) {
+        let a = byId.get(id);
+        const fresh = !a, sign = JSON.stringify({ ...raw, log: null });
+
+        if (fresh) {
+            const born = moment(raw.born);
+
+            a = { i: agents.length, id, segs: [], tiers: [], tasks: [], files: [], queue: null, room: 1e9, rank: 0, parent: -1, team: -1, end: Infinity, born: born === undefined ? (opened ? t : 0) : clamp(born - base, 0, t), teamName: null };
+            a.contextAt = () => a.context ?? 0;
+            agents.push(a); byId.set(id, a);
+            world.reshape = true;
+        } else if (a.sign === sign && !a.gone) return;
+
+        if (a.gone && a.sign !== undefined) { a.gone = undefined; }
+        a.sign = sign; a.raw = raw;
+        a.name = words(raw.name, 28) || words(id, 28); a.title = words(raw.name, 400) || a.name;
+        const teamName = words(raw.team, 24), leads = raw.lead === true;
+
+        if (a.teamName !== teamName || a.leads !== leads || a.parentId !== words(raw.parent, 80)) { a.teamName = teamName; a.leads = leads; a.parentId = words(raw.parent, 80); world.reshape = true; }
+        a.context = amount(raw.context, 0, 1) ?? 0;
+        a.known = { tokens: amount(raw.tokens, 0, 1e12), cost: amount(raw.cost, 0, 1e9), context: amount(raw.context, 0, 1) };
+        a.files = (Array.isArray(raw.files) ? raw.files : []).slice(0, 12).map((f) => words(f, 60)).filter(Boolean);
+        const needs = words(raw.needs, 400);
+
+        if (needs !== a.needs) { a.needs = needs; a.needsAt = t; }
+        a.model = modelOf(raw);
+        const tier = tierOf(raw.tier) ?? res[a.model]?.tier ?? 1, last = a.tiers[a.tiers.length - 1];
+
+        if (!last) a.tiers.push({ t: 0, tier }); else if (last.tier !== tier) a.tiers.push({ t, tier });
+        const task = words(raw.task, 160), task0 = a.tasks[a.tasks.length - 1];
+
+        if (!task0 || task0.text !== task) a.tasks.push({ t: task0 ? t : 0, text: task });
+        a.fresh = fresh;
+        world.touched.push(a);
+    }
+
+    /** After all agents have a number: what each one does, and for whom it waits. */
+    function follow(a, t) {
+        const raw = a.raw, now = doing(a, raw), tokens = a.known.tokens ?? 0, cost = a.known.cost ?? 0;
+
+        if (a.fresh) {
+            // What the app saw: [[time, state, "", tokens, cost], …]. Each count stands until the next one.
+            const log = (Array.isArray(raw.log) ? raw.log : []).filter(Array.isArray)
+                .map(([at, state, , n, paid]) => ({ t: moment(at), d: doing(a, { state }), n: amount(n, 0, 1e12) ?? 0, cost: amount(paid, 0, 1e9) ?? 0 }))
+                .filter((x) => x.t !== undefined).map((x) => ({ ...x, t: clamp(x.t - base, a.born, t) })).sort((x, y) => x.t - y.t);
+
+            for (const each of log) { put(a, { t: each.t, ...each.d, n: each.n, cost: each.cost }); queueOf(a, each.d, each.t); }
+            const since = moment(raw.since), from = log.length ? log[log.length - 1].t : since === undefined ? a.born : clamp(since - base, a.born, t);
+
+            if (!log.length) put(a, { t: from, ...now, n: tokens, cost });
+            put(a, { t, ...now, n: tokens, cost });
+            a.fresh = false;
+        } else {
+            const last = a.segs[a.segs.length - 1], n = last.n + (last.gain * Math.max(0, Math.min(t, last.to) - last.t)) / 1000, paid = last.cost + (n - last.n) * last.price;
+            const more = Math.max(0, tokens - n), dear = more ? (cost - paid) / more : 0;
+
+            if (last.s === now.s && last.use === now.use && last.on === now.on && last.wants === now.wants && !more && Math.abs(cost - paid) < 1e-9) return;
+            put(a, { t, ...now, n: more ? n : tokens, cost: more ? paid : cost, gain: more / 1.2, price: dear });
+            a.segs[a.segs.length - 1].to = t + 1200;
+            // After the count has gone up, it stands.
+            if (last.s !== now.s && now.s === S.fail) marks.push({ a: t, b: t + 1, kind: "fail", text: a.name + " failed" });
+        }
+
+        queueOf(a, now, t);
+        a.end = now.s === S.done ? (moment(raw.since) === undefined ? Math.min(a.end, t) : clamp(moment(raw.since) - base, a.born, t)) : Infinity;
+    }
+
+    const queueOf = (a, d, t) => {
+        const at = (d.s === S.wait || d.s === S.block) && d.use >= 0 ? d.use : -1;
+
+        if ((a.queue && a.queue.b === Infinity ? a.queue.res : -1) === at) return;
+        if (a.queue?.b === Infinity) a.queue.b = t;
+        if (at >= 0) a.queue = { a: t, b: Infinity, res: at };
+    };
+
+    /** Teams, leads and parents, from what the agents say. */
+    function group() {
+        const root = agents.find((a) => a.leads && !a.teamName);
+
+        for (const team of teams) { team.members = []; team.lead = -1; }
+        for (const a of agents) {
+            a.root = a === root; a.lead = a.root; a.parent = -1; a.replaces = undefined; a.team = -1;
+            if (a.root) continue;
+            const name = a.teamName || "Agents";
+
+            if (!teamByName.has(name)) { const team = { i: teams.length, id: "team:" + name, name, members: [], lead: -1 }; teams.push(team); teamByName.set(name, team); }
+            const team = teamByName.get(name);
+
+            a.team = team.i; team.members.push(a.i);
+            if (a.leads && team.lead < 0) { team.lead = a.i; a.lead = true; }
+        }
+
+        // A team with nobody in it goes away.
+        const full = teams.filter((team) => team.members.length);
+
+        teams.splice(0, teams.length, ...full);
+        teamByName.clear();
+        teams.forEach((team, k) => { team.i = k; teamByName.set(team.name, team); for (const i of team.members) agents[i].team = k; });
+        for (const team of teams) if (team.lead < 0) team.lead = team.members[0]; // its middle, but no lead
+        for (const a of agents) {
+            if (a.root) continue;
+            const said = byId.get(a.parentId), own = agents[teams[a.team].lead];
+
+            a.parent = said && said !== a ? said.i : a.lead ? (root?.i ?? -1) : own.lead ? own.i : (root?.i ?? -1);
+            const old = byId.get(words(a.raw.replaces, 80));
+
+            // It takes the place of the one that failed.
+            if (old && old.i < a.i && old.team === a.team && !old.lead && !a.lead && old.replaces === undefined) { a.replaces = old.i; old.gone ??= a.born + 600; }
+        }
+    }
+
+    function setMessage(id, raw, t, nth) {
+        const from = byId.get(words(raw.from, 80)), to = byId.get(words(raw.to, 80));
+
+        if (!from || !to || from === to) { late.set(id, raw); return nth; }
+        late.delete(id);
+        const at = moment(raw.at), was = at === undefined ? t : clamp(at - base, 0, t), cross = from.team !== to.team;
+        // A new message flies when it comes here. When many come at once, they go one after the other.
+        const m = { id, at: was, t: opened ? t + Math.min(1800, nth * 55) : was, dur: cross ? 1250 + 600 * hash(hashText(id) % 997) : 700 + 300 * hash(hashText(id) % 997), from: from.i, to: to.i, kind: kindOf(raw.kind), text: words(raw.text, 600) };
+
+        said.set(id, m); msgs.push(m);
+        return nth + 1;
+    }
+
+    /** Take a new state. `world.reshape`: the map needs a new layout. */
+    world.apply = (state) => {
+        const list = { "agent:": [], "msg:": [], "res:": [] }, swarm = thing(state.swarm) ?? {};
+
+        for (const [key, value] of Object.entries(state)) for (const kind of Object.keys(list)) if (key.startsWith(kind) && thing(value)) list[kind].push([key.slice(kind.length, 80 + kind.length), value]);
+        if (!opened) {
+            const times = [moment(swarm.start), ...list["agent:"].map(([, a]) => moment(a.born) ?? moment(a.since)), ...list["msg:"].map(([, m]) => moment(m.at))].filter((x) => x !== undefined && x <= Date.now());
+
+            base = moment(swarm.start) <= Date.now() ? moment(swarm.start) : times.reduce((a, b) => Math.min(a, b), Date.now() - 1000);
+        }
+
+        const t = world.tick(), dt = (a, b) => (moment(a[1].born) ?? 0) - (moment(b[1].born) ?? 0);
+
+        world.touched = [];
+        world.title = words(swarm.title, 60); world.goal = words(swarm.goal, 300);
+        for (const [id, raw] of list["res:"]) if (setResource(id, raw, t)) world.reshape = true;
+        if (!opened) list["agent:"].sort((a, b) => dt(a, b) || (a[0] < b[0] ? -1 : 1));
+        for (const [id, raw] of list["agent:"]) setAgent(id, raw, t);
+        const here = new Set(list["agent:"].map(([id]) => id));
+
+        for (const a of agents) if (!here.has(a.id) && !a.gone) a.gone = t; // it left
+        if (world.reshape) group();
+        for (const a of world.touched) follow(a, t);
+
+        let nth = 0;
+        const fresh = list["msg:"].filter(([id]) => !said.has(id)).sort((a, b) => (moment(a[1].at) ?? Infinity) - (moment(b[1].at) ?? Infinity) || 0);
+
+        for (const [id, raw] of fresh) nth = setMessage(id, raw, t, nth);
+        if (nth) {
+            msgs.sort((a, b) => a.t - b.t);
+            msgs.forEach((m, i) => { m.i = i; });
+        }
+
+        marks.sort((a, b) => a.a - b.a);
+        if (marks.length > 40) marks.splice(0, marks.length - 40);
+        world.heavy = Math.max(300000, ...agents.map((a) => (a.known.tokens ?? 0) * 1.25));
+        world.version++;
+        opened = true;
+    };
+    world.reshape = false;
+    return world;
+}
+
+// ─── Who needs whom ─────────────────────────────────────────────────────────────
+
+/** All that stops when an agent, or a resource, stops: `depth` (1 is at once), and by whom each one is hit. */
+function blastOf(world, scene, t, { agent = -1, res = -1 }) {
+    const { agents, msgs } = world, N = agents.length, depth = new Int16Array(N).fill(-1), from = new Int32Array(N).fill(-1), needs = agents.map(() => []);
+    const here = (a) => t >= a.born && !(a.gone && t > a.gone), segOf = (a) => a.segs[Math.max(0, lastAt(a.segs, t))];
+
+    // An open question: the one who waits needs the one who has to answer.
+    const open = new Map();
+
+    for (let k = lastAt(msgs, t); k >= 0 && msgs[k].t > t - 36e5; k--) { const m = msgs[k]; if (m.kind === KIND.question && !open.has(m.from)) open.set(m.from, m.to); }
+    for (const a of agents) {
+        if (!here(a)) continue;
+        const seg = segOf(a);
+
+        if (seg.s === S.done) continue;
+        const on = seg.on >= 0 ? seg.on : seg.wants >= 0 ? seg.wants : seg.s === S.wait && seg.use < 0 ? (open.get(a.i) ?? -1) : -1;
+
+        if (on >= 0) needs[on].push(a.i);
+        if (a.parent >= 0 && a.parent !== on && agents[a.parent].lead) needs[a.parent].push(a.i);
+    }
+
+    const next = [];
+    const hit = (i, d, by) => { if (depth[i] >= 0) return; depth[i] = d; from[i] = by; next.push(i); };
+
+    if (agent >= 0) hit(agent, 0, -1);
+    if (res >= 0) for (const a of agents) if (here(a)) { const seg = segOf(a); if (seg.s !== S.done && (seg.use === res || (world.res[res].tier !== undefined && a.model === res))) hit(a.i, 1, -1); }
+    for (let k = 0; k < next.length; k++) for (const i of needs[next[k]]) hit(i, depth[next[k]] + 1, next[k]);
+    // The wave goes from near to far.
+    const late = new Float32Array(N), { F } = scene, x0 = agent >= 0 ? F.x[agent] : (world.res[res]?.x ?? 0), y0 = agent >= 0 ? F.y[agent] : (world.res[res]?.y ?? 0);
+
+    for (const i of next) late[i] = Math.min(900, Math.hypot(F.x[i] - x0, F.y[i] - y0) * 1.1);
+    return { depth, from, late, count: next.length - (agent >= 0 ? 1 : 0), first: next.filter((i) => depth[i] === 1).length };
+}
+
+// ─── Colours ────────────────────────────────────────────────────────────────────
+
+const probe = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
+
+probe.canvas.width = probe.canvas.height = 1;
+/** Any CSS colour as [r, g, b], 0 to 1, over `ground`. */
+function parse(color, ground) {
+    probe.fillStyle = ground ? rgba(ground, 1) : "#000";
+    probe.fillRect(0, 0, 1, 1);
+    probe.fillStyle = color;
+    probe.fillRect(0, 0, 1, 1);
+    const [r, g, b] = probe.getImageData(0, 0, 1, 1).data;
+
+    return [r / 255, g / 255, b / 255];
+}
+
+const DARK = { bg: "#14161b", card: "#1d1f24", raised: "#25272d", text: "#f6f8fc", body: "#dce1ea", muted: "#9599a1", line: "#e3e3f112", accent: "#ff795a", ok: "#7ed39e", warn: "#f1be63", err: "#fb659d", blue: "#7aa6e0", green: "#78c896", violet: "#b896e8", yellow: "#e5b869" };
+
+function palette(vars, light = false) {
+    const get = (name) => vars[name] || DARK[name];
+    const bg = parse(get("bg")), c = { light, bg };
+
+    for (const name of ["card", "raised", "text", "body", "muted", "line", "accent", "ok", "warn", "err", "blue", "green", "violet", "yellow"]) c[name] = parse(get(name), bg);
+    c.land = mixed(bg, c.body, light ? 0.035 : 0.042);
+    c.high = mixed(bg, c.body, light ? 0.16 : 0.2);
+    c.spark = light ? c.accent : mixed(c.accent, [1, 1, 1], 0.42);
+    // Large, Medium, Small, Vision. The yellow of a model stays away from the amber of trouble.
+    // The colours of text in a light theme are dark. As marks they need more colour, or all look black.
+    const vivid = (x) => { if (!light) return x; const m = (x[0] + x[1] + x[2]) / 3; return x.map((v) => clamp(m + (v - m) * 1.75 + 0.15)); };
+
+    c.tiers = [vivid(c.blue), vivid(c.violet), vivid(c.green), mixed(c.yellow, light ? [0.72, 0.66, 0.05] : [0.93, 0.95, 0.6], light ? 0.75 : 0.6)];
+    return c;
+}
+
+// ─── The picture: WebGL and words in 1 canvas ───────────────────────────────────
+
+function makeStage(canvas) {
+    const ctx = canvas.getContext("2d", { alpha: false });
+    const painter = makePainter();
+
+    return {
+        canvas, ctx, painter,
+        draw(scene, writer, o) {
+            const { w, h, dpr } = o.size, W = Math.round(w * dpr), H = Math.round(h * dpr);
+
+            if (canvas.width !== W || canvas.height !== H) { canvas.width = W; canvas.height = H; }
+            const v = scene.frame(o);
+            const [pw, ph, top] = painter.paint(v, v.field, v.list);
+
+            ctx.setTransform(1, 0, 0, 1, 0, 0);
+            ctx.imageSmoothingEnabled = false; ctx.lineCap = "butt"; ctx.globalAlpha = 1;
+            ctx.drawImage(painter.canvas, 0, top, pw, ph, 0, 0, W, H);
+            ctx.setTransform(W / w, 0, 0, H / h, 0, 0);
+            writer.begin(ctx, o.face, v);
+            writer.draw(o.labels ?? 1);
+            if (o.chrome > 0) drawChrome(ctx, writer, v, o);
+            return v;
+        },
+    };
+}
+
+// ─── The controls, as they look in the picture ──────────────────────────────────
+
+const density = new WeakMap();
+function densityOf(world, parts = 240) {
+    const key = world.now === undefined ? 0 : world.msgs.length + "|" + Math.floor(world.now / Math.max(1000, world.now / 400));
+
+    if (density.get(world)?.key !== key) {
+        const bins = new Float32Array(parts), long = (world.now ?? world.end) - world.start || 1;
+
+        for (const m of world.msgs) bins[clamp(Math.floor(((m.t - world.start) / long) * parts), 0, parts - 1)]++;
+        const soft = bins.map((_, i) => { let s = 0, n = 0; for (let j = -2; j <= 2; j++) if (bins[i + j] !== undefined) { const k = 3 - Math.abs(j); s += bins[i + j] * k; n += k; } return s / n; });
+        const max = Math.max(1, ...soft);
+
+        density.set(world, { key, bins: soft.map((x) => Math.sqrt(x / max)) }); // bursts stay readable
+    }
+
+    return density.get(world).bins;
+}
+
+function drawChrome(ctx, writer, v, o) {
+    const c = v.colors, k = o.chrome, f = clamp(Math.min(v.w / 60, v.h / 46), 12, 22), world = o.world;
+    const names = ["Map", "Traffic", "Time", "Cost"], gap = f * 0.75, high = f * 2.1;
+    const widths = names.map((n) => writer.wide(n, f, 520) + gap * 2), total = widths.reduce((a, b) => a + b, 0);
+    let x = (v.w - total) / 2;
+    const y = f * 0.7, at = VIEWS.indexOf(v.view), was = VIEWS.indexOf(v.from), m = easeInOut(v.mix);
+    const left = (i) => x + widths.slice(0, i).reduce((a, b) => a + b, 0);
+
+    ctx.globalAlpha = k;
+    if (!o.scrub) {
+    ctx.beginPath(); ctx.roundRect(x - 3, y - 3, total + 6, high + 6, f * 0.62); ctx.fillStyle = rgba(c.card, 1); ctx.fill();
+    ctx.beginPath(); ctx.roundRect(lerp(left(was), left(at), m), y, lerp(widths[was], widths[at], m), high, f * 0.45); ctx.fillStyle = rgba(c.raised, 1); ctx.fill();
+    names.forEach((n, i) => { const on = i === at ? m : i === was ? 1 - m : 0; writer.write(n, x + widths[i] / 2, y + high / 2, f, 520, mixed(c.muted, c.text, v.from === v.view && i === at ? 1 : on), 1); x += widths[i]; });
+    }
+
+    if (o.scrub && v.zoom > 1.02) {
+        // The land goes under the controls: a ground for them.
+        const some = step01(1.02, 1.3, v.zoom) * 0.92, below = v.h - v.padB;
+
+        for (const [y0, y1] of [[o.scrub.top + 16, 0], [below - 78, below]]) {
+            const g = ctx.createLinearGradient(0, y0, 0, y1);
+
+            g.addColorStop(0, rgba(c.bg, 0)); g.addColorStop(0.45, rgba(c.bg, some)); g.addColorStop(1, rgba(c.bg, some));
+            ctx.fillStyle = g; ctx.fillRect(0, Math.min(y0, y1), v.w, Math.abs(y1 - y0));
+        }
+    }
+
+    // The scrubber: how many messages there are over time.
+    const end = world.now ?? world.end, bins = densityOf(world), l = o.scrub?.l ?? f * 1.4, r = o.scrub?.r ?? v.w - f * 1.4, low = o.scrub?.low ?? v.h - f * 1.1, tall = f * 1.55, now = (v.t - world.start) / (end - world.start || 1), step = (r - l) / bins.length;
+
+    for (let i = 0; i < bins.length; i++) {
+        const past = i / bins.length <= now, b = Math.max(1.2, bins[i] * tall);
+
+        const when = world.start + ((i + 0.5) / bins.length) * (end - world.start), mark = (world.marks ?? []).find((m) => when >= m.a && when < m.b);
+
+        ctx.fillStyle = rgba(mixed(c.bg, mark ? c.warn : c.body, past ? (mark ? 1 : 0.55) : mark ? 0.42 : 0.18), 1);
+        ctx.fillRect(l + i * step, low - b, Math.max(0.7, step * 0.62), b);
+    }
+
+    for (const mark of world.marks ?? []) if (mark.kind === "fail") {
+        const x = l + (r - l) * ((mark.a - world.start) / (end - world.start || 1)), y = low - tall - f * 0.1, s = f * 0.2;
+
+        ctx.strokeStyle = rgba(c.err, 1); ctx.lineWidth = Math.max(1.5, f * 0.13); ctx.lineCap = "round";
+        ctx.beginPath(); ctx.moveTo(x - s, y - s); ctx.lineTo(x + s, y + s); ctx.moveTo(x + s, y - s); ctx.lineTo(x - s, y + s); ctx.stroke();
+    }
+
+    ctx.fillStyle = rgba(c.accent, 1);
+    ctx.beginPath(); ctx.roundRect(l + (r - l) * clamp(now) - 1, low - tall - f * 0.3, 2, tall + f * 0.5, 1); ctx.fill();
+    if (o.scrub?.word) { const s = f * 0.92, half = writer.wide(o.scrub.word, s, 520) / 2 + 4; writer.write(o.scrub.word, clamp(l + (r - l) * clamp(now), l + half, r - half), low - tall - f * 1.05, s, 520, c.text, 1, "center", 0.9); }
+    ctx.globalAlpha = 1;
+}
+
+// ─── Counts ────
+
+function statsOf(world, scene, t) {
+    const by = Object.fromEntries(STATE_NAMES.map((n) => [n.toLowerCase(), 0]));
+    let agents = 0, tokens = 0, cost = 0;
+
+    for (const a of world.agents) {
+        if (t < a.born) continue;
+        const seg = a.segs[Math.max(0, lastAt(a.segs, t))], n = Math.max(0, seg.n + (seg.gain * Math.max(0, Math.min(t, seg.to) - seg.t)) / 1000);
+
+        tokens += n; cost += seg.cost + (n - seg.n) * seg.price;
+        if (a.gone && t >= a.gone) continue;
+        agents++; by[STATE_NAMES[seg.s].toLowerCase()]++;
+    }
+
+    return { agents, ...by, messages: lastAt(world.msgs, t) + 1, flying: world.msgs.filter((m) => m.t <= t && t < m.t + m.dur).length, waitingForLarge: scene.queues[0]?.filter((a) => a.queue.a <= t && t < a.queue.b).length ?? 0, tokens: Math.round(tokens), cost };
+}
+
+// ─── The tool: the map in the app, with hands on it ─────────────────────────────
+
+const $ = (id) => document.getElementById(id);
+const el = (tag, props = {}, ...children) => { const e = Object.assign(document.createElement(tag), props); e.append(...children.filter((c) => c !== null && c !== undefined && c !== "")); return e; };
+const DOTS = ["body", "accent", "muted", "warn", "err", "ok"];
+
+function startTool() {
+    const { pi, kit } = window, canvas = $("map"), main = canvas.parentElement;
+    let stage = makeStage(canvas);
+
+    if (!stage.painter) {
+        for (const each of document.querySelectorAll(".app")) each.hidden = true;
+        $("none").hidden = false; $("none").textContent = "This browser has no WebGL 2";
+        return;
+    }
+
+    let world, scene, writer, index, colors = palette({}), face = getComputedStyle(document.body).fontFamily || "sans-serif";
+    let t = 0, playing = true, follow = true, offline = false; // `follow`: the picture is that of now
+    let view = "map", from = "map", mixAt = 0, pending = null;
+    let size = { w: innerWidth, h: innerHeight }, dpr = Math.min(2, devicePixelRatio || 1), quality = dpr;
+    let dirty = true, shown = null, last = null, seen = true;
+    let chosen = null, blastOn = false, blast = null, blastAt = 0, focus = 0, lit = null, message = null; // chosen: { agent } or { res }
+    const cam = { x: 0, y: 0, zoom: 1 }, pad = { right: 0, bottom: 0 };
+    let flight = null, hold = null;
+    const still = () => kit?.still === true;
+    const memory = thing(pi?.memory?.value) ?? {};
+    const small = () => size.w < 720, tiny = () => size.h <= 190 || size.w <= 230, low = () => size.h < 260;
+    const MIX = 1700;
+
+    // ── The data ──
+    let history = makeHistory();
+
+    function build(prior) {
+        const soft = scene?.views.soft ? scene.views : null;
+
+        world.atlas = makeAtlas(world, prior);
+        stage.painter.forget();
+        scene = makeScene(world); writer = makeWriter(world, scene);
+        if (soft && soft.soft[0]?.length === world.agents.length) scene.views.repack(soft);
+        index = new Map(world.agents.map((a) => [a.id, a.i]));
+        dirty = true;
+    }
+
+    let livePacked = 0;
+
+    /** Nothing may be known here now: what was, goes from the screen and from memory. */
+    function forget() {
+        choose(null);
+        world = scene = writer = index = last = lit = blast = shown = flight = slide = null;
+        history = makeHistory(); asked = 0; dirty = true;
+        main.classList.add("off");
+        for (const id of ["facts", "needs", "say"]) $(id).textContent = "";
+        for (const id of ["hits", "panel"]) $(id).replaceChildren();
+        for (const each of $("tiny").children) each.textContent = "";
+        $("query").value = ""; $("find").hidePopover();
+        canvas.setAttribute("aria-label", "Map of the swarm");
+    }
+
+    function take(state, anew) {
+        // An agent the person no longer sees must leave nothing behind: then all is made anew.
+        const first = anew || !world || world.agents.some((a) => !Object.hasOwn(state, "agent:" + a.id));
+
+        main.classList.remove("off");
+        if (first) { world = makeLive(); scene = null; follow = playing = true; choose(null); }
+        const before = scene && world.agents.length ? { L: world.atlas.base, teams: world.teams.map((team) => team.name), at: world.agents.map((a) => a.team), shape: world.shape } : null;
+
+        world.apply(state);
+        if (world.reshape || !scene) {
+            let prior = null, old = null;
+
+            if (before && world.shape) {
+                // Each one stays near its place in its team; then the map glides to the new shape.
+                old = before.shape.home.map((p) => p.slice());
+                prior = new Map();
+                const { L } = before, middle = new Map();
+
+                before.at.forEach((k, i) => { if (k >= 0) { const m = middle.get(k) ?? middle.set(k, [0, 0, 0]).get(k); m[0] += L.home[i][0]; m[1] += L.home[i][1]; m[2]++; } });
+                before.at.forEach((k, i) => { if (k >= 0 && before.teams[k] === world.teams[world.agents[i].team]?.name) { const m = middle.get(k); prior.set(i, [(L.home[i][0] - m[0] / m[2]) / L.s, (L.home[i][1] - m[1] / m[2]) / L.s]); } });
+            }
+
+            const aspect = before?.shape?.aspect;
+
+            world.reshape = false;
+            build(prior);
+            if (old && !still()) {
+                const now = world.atlas.at(aspect).home, N = world.agents.length;
+
+                world.glide = { x: new Float32Array(N), y: new Float32Array(N), k: 1, since: performance.now() };
+                old.forEach((p, i) => { world.glide.x[i] = p[0] - now[i][0]; world.glide.y[i] = p[1] - now[i][1]; });
+            }
+        } else { scene.refresh(); if (performance.now() - livePacked > 4000) { livePacked = performance.now(); scene.views.repack(); } }
+
+        if (first) { t = world.now; choose(null); home(); runs(); }
+        if (chosen?.agent !== undefined && !world.agents[chosen.agent]) choose(null);
+        $("live").hidden = world.agents.length === 0;
+        $("none").hidden = world.agents.length > 0; $("none").textContent = "No agents at work";
+        dirty = true; tell();
+    }
+
+    // ── What needs a person ──
+    let asked = 0;
+    const nowOf = (a) => a.segs[Math.max(0, lastAt(a.segs, t))];
+    const isHere = (a) => t >= a.born && !(a.gone && t >= a.gone);
+
+    function wants() {
+        const list = [];
+
+        for (const a of world.agents) {
+            if (!isHere(a)) continue;
+            if (a.needs && t >= a.needsAt) list.push(a); else if (nowOf(a)?.s === S.fail) list.push(a);
+        }
+
+        return list.sort((a, b) => (b.needs ? 1 : 0) - (a.needs ? 1 : 0) || a.i - b.i);
+    }
+
+    function tell() {
+        const need = wants(), questions = need.filter((a) => a.needs).length, failed = need.length - questions, button = $("needs");
+        const text = [questions ? questions + (questions === 1 ? " needs you" : " need you") : "", failed ? failed + " failed" : ""].filter(Boolean).join(", ");
+
+        if (button.textContent !== text) { button.textContent = text; button.hidden = !text; button.dataset.tone = questions ? "warn" : "err"; }
+        const s = statsOf(world, scene, t), atWork = s.agents - s.idle;
+
+        const facts = [count(s.agents) + (s.agents === 1 ? " agent" : " agents"), s.blocked ? s.blocked + " blocked" : "", count(s.messages) + (s.messages === 1 ? " message" : " messages"), s.cost ? "est. $" + (s.cost < 100 ? s.cost.toFixed(2) : count(s.cost)) : ""].filter(Boolean).join("   ");
+
+        if ($("facts").textContent !== facts) $("facts").textContent = facts;
+        $("tiny").querySelector("b").textContent = questions || count(s.agents);
+        $("tiny").querySelector("small").textContent = questions ? (questions === 1 ? "needs you" : "need you") : s.agents === 1 ? "agent" : "agents";
+        canvas.setAttribute("aria-label", (world.title || "Swarm") + ": " + facts.replaceAll("   ", ", ") + (text ? ", " + text : ""));
+        if (follow) {
+            pi?.short(questions ? { text: text.slice(0, 16), tone: "warn" } : failed ? { text: failed + " failed", tone: "warn" } : atWork ? { text: count(atWork) + " at work", tone: "accent" } : { text: s.agents ? "All idle" : "No agents", tone: "ok" });
+            if (questions > asked) pi?.needs?.(true);
+            asked = questions;
+        }
+    }
+
+    // ── The camera ──
+    const reach = () => { const L = world.shape ?? world.atlas.base; return L; };
+    const limit = () => {
+        cam.zoom = clamp(cam.zoom, 1, 22);
+        if (!world) return;
+        const L = reach(), k = 1 - 1 / cam.zoom;
+
+        cam.x = clamp(cam.x, -L.hw * k * 1.08, L.hw * k * 1.08); cam.y = clamp(cam.y, -L.hh * k * 1.08, L.hh * k * 1.08);
+    };
+    const go = (goal, long = 750) => { flight = still() ? null : { x: cam.x, y: cam.y, zoom: cam.zoom, goal, at: performance.now(), long }; hold = null; if (!flight) { Object.assign(cam, goal()); limit(); } dirty = true; };
+    const home = () => go(() => ({ x: 0, y: 0, zoom: 1 }));
+    const zoomAt = (px, py, k) => {
+        if (!shown) return;
+        const before = cam.zoom, S0 = shown.scale;
+
+        flight = null;
+        cam.zoom = clamp(before * k, 1, 22);
+        const S1 = (S0 / before) * cam.zoom, dx = px - shown.cx, dy = py - shown.cy;
+
+        cam.x += dx / S0 - dx / S1; cam.y += dy / S0 - dy / S1;
+        shown.scale = S1;
+        limit(); dirty = true;
+    };
+    const closeUp = () => { const L = reach(), base = writer.base({ w: size.w, h: size.h }), fit = shown?.fit ?? 1; return clamp((base * 9.8) / (L.s * fit), 1.4, 12); };
+    const flyTo = (what, zoom) => go(() => {
+        const { F } = scene;
+
+        // Near enough to read, but never so near that 1 mark fills the picture.
+        if (what.agent !== undefined) return { x: F.x[what.agent], y: F.y[what.agent], zoom: Math.min(zoom, Math.max(1.3, 40 / (F.r[what.agent] * (shown?.fit ?? 1)))) };
+        return { x: 0, y: 0, zoom: 1 }; // the users of a resource are everywhere
+    });
+
+    // ── What a person chose ──
+    function choose(what, { fly = false, msg = null } = {}) {
+        const same = what && chosen && what.agent === chosen.agent && what.res === chosen.res;
+
+        chosen = what; message = msg;
+        if (!same) { blastOn = false; blast = null; panelKey = ""; $("panel").scrollTop = 0; }
+        if (what) { $("panel").hidden = false; if (!same) $("say").textContent = what.agent !== undefined ? world.agents[what.agent].name : world.res[what.res].name; } else $("panel").hidden = true;
+        aside();
+        if (what && fly) flyTo(what, Math.max(cam.zoom, view === "map" ? closeUp() : view === "cost" ? 2 : 1));
+        dirty = true;
+        if (scene) panel();
+    }
+
+    let tabs = 34; // how high the row of controls is: more for a finger
+    const sideOf = () => {
+        const open = !$("panel").hidden && !tiny();
+
+        return { right: open && !small() ? 304 : 0, bottom: open && small() ? Math.round(clamp(size.h * 0.46, 170, size.h - 120)) : 0 };
+    };
+    const aside = () => { const s = sideOf(); tabs = $("views").offsetHeight || 34; main.style.setProperty("--side", s.right + "px"); main.style.setProperty("--low", s.bottom + "px"); };
+
+    // ── The panel ──
+    let panelKey = "";
+    const agentLink = (i) => { const b = el("button", { className: "link", type: "button", textContent: world.agents[i].name }); b.dataset.agent = i; return b; };
+    const resLink = (i) => { const b = el("button", { className: "link", type: "button", textContent: world.res[i].name }); b.dataset.res = i; return b; };
+    const clock = (at) => span(Math.max(0, at) * (world.clock ?? 1));
+
+    function panel() {
+        if (!chosen) return;
+        const box = $("panel"), a = chosen.agent === undefined ? null : world.agents[chosen.agent], r = a ? null : world.res[chosen.res], { F } = scene;
+        const bang = blastOf(world, scene, t, chosen);
+
+        lit = null;
+        if (r) lit = bang.depth.reduce((all, d, i) => { if (d === 1) all.push(i); return all; }, []);
+        if (blastOn) { const old = blast; blast = bang; if (!old) blastAt = performance.now(); }
+        const seg = a && nowOf(a), talk = a ? scene.threadOf(a.i, t).slice(-40).reverse() : [];
+        const key = [JSON.stringify(chosen), a ? [a.name, seg.s, seg.use, seg.on, seg.wants, a.tasks[Math.max(0, lastAt(a.tasks, t))]?.text, short(F.tokens[a.i]), F.cost[a.i].toFixed(2), Math.round(F.context[a.i] * 100), a.needs, talk.length, talk[0]?.id ?? talk[0]?.i, isHere(a)] : [r.name, Math.round(scene.loadOf(r, t) * 100), lit.join()], bang.count, blastOn, message, seg && clock(t - (seg.since ?? seg.t))].join("|");
+
+        if (key === panelKey) return;
+        panelKey = key;
+        const on = document.activeElement, inside = box.contains(on), mark = inside ? on.dataset.agent ?? on.dataset.res ?? on.id : null;
+        const close = el("button", { id: "close", className: "quiet", type: "button", ariaLabel: "Close" });
+
+        close.dataset.icon = "close";
+        const parts = [el("header", {}, el("h2", { textContent: a ? a.title : r.name }), close)];
+
+        if (a) {
+            const dot = el("i"), team = world.teams[a.team], model = world.res[a.model]?.name ?? "";
+            dot.style.setProperty("--dot", `var(--${DOTS[seg.s]})`);
+            parts.push(el("div", { id: "state" }, dot, el("span", { textContent: !isHere(a) ? "Gone" : STATE_NAMES[seg.s] + (seg.s === S.done ? "" : ", " + clock(t - Math.max(seg.since ?? seg.t, a.born))) })));
+            const task = a.tasks[Math.max(0, lastAt(a.tasks, t))]?.text;
+
+            if (a.needs && isHere(a)) parts.push(el("div", { id: "ask" }, el("small", { textContent: "Needs you" }), el("p", { textContent: a.needs })));
+
+            if (task) parts.push(el("p", { textContent: task }));
+
+            const list = el("dl"), row = (name, value) => value && list.append(el("dt", { textContent: name }), el("dd", {}, value));
+            const wait = seg.on >= 0 ? seg.on : (seg.wants ?? -1), tokens = F.tokens[a.i], told = a.known;
+
+            row("Team", team && !a.root ? team.name : "");
+            row("Model", model);
+            if (wait >= 0) row("Waits for", agentLink(wait));
+            if (seg.use >= 0 && world.res[seg.use] && (seg.use !== a.model || seg.s === S.wait)) row(seg.s === S.wait || seg.s === S.block ? "Waits for" : "Uses", resLink(seg.use));
+            if (told.tokens !== undefined) row("Tokens", short(tokens));
+            if (told.cost !== undefined) row("Est. cost", money(F.cost[a.i]));
+            if (told.context !== undefined) row("Context", Math.round(clamp(F.context[a.i]) * 100) + "%");
+            row("Files", a.files.join(", "));
+            parts.push(list);
+        } else {
+            const load = scene.loadOf(r, t), list = el("dl"), row = (name, value) => list.append(el("dt", { textContent: name }), el("dd", { textContent: value }));
+
+            if (r.type === "model" && !r.counted) row("Load", Math.round(load * 100) + "%");
+            row("Agents", count(lit.length));
+            const waiting = scene.queues[r.i].filter((x) => x.queue.a <= t && t < x.queue.b).length;
+
+            if (waiting) row("Waiting", count(waiting));
+            parts.push(list);
+        }
+
+        if (bang.count) {
+            const b = el("button", { id: "blast", type: "button", textContent: "If it stops: " + count(bang.count) + (bang.count === 1 ? " agent" : " agents") });
+
+            b.setAttribute("aria-pressed", String(blastOn));
+            parts.push(b);
+        }
+
+        if (r && lit.length) { const list = el("ul", { id: "talk" }); for (const i of lit.slice(0, 40)) list.append(el("li", {}, el("span", {}, agentLink(i)), el("small", { textContent: STATE_NAMES[nowOf(world.agents[i]).s] }))); parts.push(list); }
+        if (talk.length) {
+            const list = el("ul", { id: "talk" });
+
+            for (const m of talk) {
+                const out = m.from === a.i, li = el("li", {}, el("small", {}, KIND_NAMES[m.kind] + (out ? " to " : " from "), agentLink(out ? m.to : m.from), ", " + clock(t - (m.at ?? m.t)) + " ago"), m.text ? el("p", { textContent: m.text }) : "");
+
+                if (m.i === message) li.dataset.lit = "";
+                list.append(li);
+            }
+
+            parts.push(list);
+        }
+
+        box.replaceChildren(...parts);
+        if (inside) (box.querySelector(mark === "" || mark === null ? "#close" : `#${CSS.escape(mark)}, [data-agent="${CSS.escape(mark)}"], [data-res="${CSS.escape(mark)}"]`) ?? $("close")).focus({ preventScroll: true });
+    }
+
+    $("panel").addEventListener("click", ({ target }) => {
+        const b = target.closest("button");
+
+        if (!b) return;
+        if (b.id === "close") { choose(null); canvas.focus({ preventScroll: true }); } else if (b.id === "blast") {
+            blastOn = !blastOn; blast = null; panelKey = "";
+            if (blastOn) home();
+            panel(); dirty = true;
+        } else if (b.dataset.agent) choose({ agent: Number(b.dataset.agent) }, { fly: true });
+        else if (b.dataset.res) choose({ res: Number(b.dataset.res) }, { fly: true });
+    });
+
+    // ── Search ──
+    function search() {
+        const q = $("query").value.trim().toLowerCase(), found = [];
+        const add = (rank, title, more, run) => found.push({ rank, title, more, run });
+
+        if (q) {
+            for (const a of world.agents) {
+                if (!isHere(a)) continue;
+                const name = a.title.toLowerCase(), task = a.tasks[Math.max(0, lastAt(a.tasks, t))]?.text ?? "";
+                const rank = name === q || a.id.toLowerCase() === q ? 0 : name.startsWith(q) ? 1 : name.includes(q) ? 2 : task.toLowerCase().includes(q) ? 4 : a.files.some((f) => f.toLowerCase().includes(q)) ? 5 : -1;
+
+                if (rank >= 0) add(rank + (a.lead ? -0.5 : 0), a.name, task || STATE_NAMES[nowOf(a).s], () => choose({ agent: a.i }, { fly: true }));
+            }
+
+            for (const r of world.res) if (r.name.toLowerCase().includes(q) && r.type !== "worktree") add(1.5, r.name, r.type === "model" ? "Model" : r.type === "hidden" ? "" : r.type[0].toUpperCase() + r.type.slice(1), () => choose({ res: r.i }, { fly: true }));
+            for (let k = lastAt(world.msgs, t), n = 0; k >= 0 && n < 6; k--) { const m = world.msgs[k]; if (m.text.toLowerCase().includes(q)) { n++; add(6 + n / 100, world.agents[m.from].name, m.text, () => choose({ agent: m.from }, { fly: true, msg: m.i })); } }
+        } else for (const a of wants()) add(0, a.name, a.needs || "Failed", () => choose({ agent: a.i }, { fly: true }));
+
+        const rows = found.sort((a, b) => a.rank - b.rank).slice(0, 9).map(({ title, more, run }) => {
+            const b = el("button", { className: "hit quiet", type: "button" }, el("b", { textContent: title }), el("span", { textContent: more }));
+
+            b.onclick = () => { $("find").hidePopover(); run(); };
+            return el("li", {}, b);
+        });
+
+        $("hits").replaceChildren(...(rows.length || !q ? rows : [el("li", { className: "muted", textContent: "Nothing found" })]));
+    }
+
+    $("query").addEventListener("input", search);
+    $("find").addEventListener("toggle", (e) => { if (e.newState === "open") { search(); $("query").focus(); $("query").select(); } });
+    $("find").addEventListener("keydown", (e) => {
+        const rows = [...document.querySelectorAll(".hit")], at = rows.indexOf(document.activeElement);
+
+        if (e.key === "Enter" && at < 0) { e.preventDefault(); rows[0]?.click(); }
+        if (e.key === "ArrowDown") { e.preventDefault(); rows[Math.min(rows.length - 1, at + 1)]?.focus(); }
+        if (e.key === "ArrowUp") { e.preventDefault(); (at <= 0 ? $("query") : rows[at - 1]).focus(); }
+    });
+
+    let turn = -1;
+
+    $("needs").onclick = () => {
+        const list = wants();
+
+        if (!list.length) return;
+        turn = chosen?.agent !== undefined && list.some((a) => a.i === chosen.agent) ? (list.findIndex((a) => a.i === chosen.agent) + 1) % list.length : 0;
+        if (view !== "map") show("map");
+        choose({ agent: list[turn].i }, { fly: true });
+    };
+    $("all").onclick = () => home();
+
+    // ── Time ──
+    const range = $("scrub").firstElementChild;
+    const until = () => world.now;
+    const runs = () => {
+        $("play").dataset.icon = playing ? "pause" : "play"; $("play").ariaLabel = playing ? "Pause" : "Play";
+        $("live").setAttribute("aria-pressed", String(follow && playing));
+    };
+
+    range.addEventListener("input", () => {
+        const x = Number(range.value) / 1000;
+
+        t = world.start + (until() - world.start) * x; playing = false; follow = false;
+        if (x >= 0.995) { playing = follow = true; }
+        blast = null; runs(); tell(); panel(); dirty = true;
+    });
+    $("play").onclick = () => {
+        playing = !playing;
+        follow = false;
+        if (playing && t >= until() - 50) t = Math.max(0, until() * 0.02);
+        runs(); dirty = true;
+    };
+    $("live").onclick = () => { follow = playing = true; t = world.tick(); blast = null; runs(); tell(); dirty = true; };
+
+    // ── Views ──
+    function show(name) {
+        if (name === view || !VIEWS.includes(name)) return;
+        if (from !== view) { pending = name; return; }
+        from = view; view = name; mixAt = performance.now();
+        $("views").value = name;
+        if (still()) from = view;
+        home(); pi?.memory?.set({ ...memory, view: name }); dirty = true;
+    }
+
+    $("views").addEventListener("change", () => show($("views").value));
+
+    // ── Hands: drag, pinch, wheel, keys ──
+    const fingers = new Map();
+    let press = null, slide = null;
+    const spotOf = (e) => { const b = canvas.getBoundingClientRect(); return [e.clientX - b.left, e.clientY - b.top]; };
+
+    function under(x, y, touch) {
+        if (!shown || !scene) return null;
+        const { F } = scene, more = touch ? 20 : 9;
+        let best = null, near = Infinity;
+
+        for (let i = 0; i < world.agents.length; i++) {
+            if (F.alive[i] < 0.5) continue;
+            const d = Math.hypot(F.sx[i] - x, F.sy[i] - y) - F.sr[i];
+
+            if (d < more && d < near) { near = d; best = { agent: i }; }
+        }
+
+        if (view === "map") {
+            const p = [0, 0, 0];
+
+            for (const r of world.res) {
+                if (r.x === undefined || r.type === "hidden") continue;
+                shown.lift(r.x, r.y, 0, p);
+                const d = Math.hypot(p[0] - x, p[1] - y) - (r.type === "model" ? 14 : 6) * shown.scale * reach().rimUnit;
+
+                if (d < more * 1.3 && d < near) { near = d; best = { res: r.i }; }
+            }
+        }
+
+        for (const card of shown.cards ?? []) if (card.alpha > 0.5 && x > card.rect.x && x < card.rect.x + card.rect.w && y > card.rect.y && y < card.rect.y + card.rect.h) return { agent: card.i, msg: card.m?.i };
+
+        // A message on its way, when nothing else is as near.
+        const f = shown.flights;
+
+        for (let k = 0; k < f.length; k += 3) { const d = Math.hypot(f[k + 1] - x, f[k + 2] - y) + 3; if (d < more + 3 && d < near) { near = d; best = { agent: world.msgs[f[k]].from, msg: f[k] }; } }
+        return best;
+    }
+
+    canvas.addEventListener("pointerdown", (e) => {
+        const p = spotOf(e);
+
+        try { canvas.setPointerCapture(e.pointerId); } catch { /* it ended already */ }
+        fingers.set(e.pointerId, p);
+        press = fingers.size === 1 ? { x: p[0], y: p[1], far: 0, touch: e.pointerType !== "mouse" } : null;
+        slide = null; flight = null;
+    });
+    canvas.addEventListener("pointermove", (e) => {
+        const p = spotOf(e), was = fingers.get(e.pointerId);
+
+        if (!was) { if (e.pointerType === "mouse") canvas.classList.toggle("over", under(p[0], p[1]) !== null); return; }
+        if (!shown) return;
+        if (fingers.size === 2) {
+            const other = [...fingers].find(([id]) => id !== e.pointerId)[1], d0 = Math.hypot(was[0] - other[0], was[1] - other[1]), d1 = Math.hypot(p[0] - other[0], p[1] - other[1]);
+
+            cam.x -= (p[0] - was[0]) / 2 / shown.scale; cam.y -= (p[1] - was[1]) / 2 / shown.scale;
+            if (d0 > 8) zoomAt((p[0] + other[0]) / 2, (p[1] + other[1]) / 2, d1 / d0);
+        } else if (press) {
+            press.far = Math.max(press.far, Math.hypot(p[0] - press.x, p[1] - press.y));
+            if (press.far > (press.touch ? 9 : 4)) {
+                const dx = (p[0] - was[0]) / shown.scale, dy = (p[1] - was[1]) / shown.scale;
+
+                canvas.classList.add("held"); cam.x -= dx; cam.y -= dy; slide = { x: dx, y: dy, at: performance.now() }; limit(); dirty = true;
+            } else { return; }
+        }
+
+        fingers.set(e.pointerId, p);
+    });
+    const lift = (e) => {
+        fingers.delete(e.pointerId); canvas.classList.remove("held");
+        if (press && e.type === "pointerup" && press.far <= (press.touch ? 9 : 4) && !tiny()) {
+            const hit = under(press.x, press.y, press.touch);
+
+            if (hit) choose(hit.agent !== undefined ? { agent: hit.agent } : { res: hit.res }, { msg: hit.msg ?? null, fly: hit.agent !== undefined && small() && cam.zoom < 1.5 }); else if (chosen) choose(null);
+        }
+
+        if (still() || !slide || performance.now() - slide.at > 60) slide = null;
+        press = null;
+    };
+
+    canvas.addEventListener("pointerup", lift);
+    canvas.addEventListener("pointercancel", lift);
+    canvas.addEventListener("dblclick", (e) => { const [x, y] = spotOf(e); if (cam.zoom > 6) home(); else { const w = [(x - shown.cx) / shown.scale + cam.x, (y - shown.cy) / shown.scale + cam.y], z = cam.zoom * 2.4; go(() => ({ x: w[0], y: w[1], zoom: z }), 450); } });
+    canvas.addEventListener("wheel", (e) => { e.preventDefault(); const [x, y] = spotOf(e); zoomAt(x, y, Math.exp(-e.deltaY * (e.deltaMode ? 0.05 : e.ctrlKey ? 0.012 : 0.0022))); }, { passive: false });
+    addEventListener("keydown", (e) => {
+        if (!world || e.target.closest?.("input, textarea, [popover]") || e.metaKey || e.ctrlKey || e.altKey) return;
+        const step = 70 / (shown?.scale ?? 1), on = e.target === canvas || e.target === document.body;
+
+        if (e.key === "Escape") { if (chosen || cam.zoom > 1.02) e.preventDefault(); if (chosen) choose(null); else if (cam.zoom > 1.02) home(); } else if (e.key === "/") { e.preventDefault(); $("find").showPopover(); $("query").focus(); } else if ("1234".includes(e.key)) show(VIEWS[Number(e.key) - 1]);
+        else if (!on) return;
+        else if (e.key === " ") { e.preventDefault(); $("play").click(); } else if (e.key === "+" || e.key === "=") zoomAt(shown.cx, shown.cy, 1.35); else if (e.key === "-") zoomAt(shown.cx, shown.cy, 1 / 1.35);
+        else if (e.key === "0") home();
+        else if (e.key.startsWith("Arrow")) { e.preventDefault(); flight = null; cam.x += { ArrowLeft: -step, ArrowRight: step }[e.key] ?? 0; cam.y += { ArrowUp: -step, ArrowDown: step }[e.key] ?? 0; limit(); dirty = true; }
+    }, true); // before the app, which takes an Escape that nobody used
+
+    // ── The picture ──
+    let began = Infinity, slow = 0, frames = 0, skip = false, heard = 0;
+
+    function draw(now, passed) {
+        if (!world || !seen) return;
+
+        if (began === Infinity) began = now; // the start is never smooth: do not judge it
+
+        // Time.
+        let rate = 1;
+
+        // With no connection the clock stops: nothing is known of the time after the last answer.
+        if (!offline) world.tick();
+        if (follow && playing) t = world.now;
+        else {
+            rate = Math.max(1, world.now / 45000);
+            if (playing) { t += passed * rate; if (t >= world.now) { t = world.now; follow = true; runs(); } }
+        }
+
+        const want = sideOf(), k = still() ? 1 : 1 - Math.exp(-passed / 85), move = Math.abs(want.right - pad.right) + Math.abs(want.bottom - pad.bottom);
+
+        if (move > 0.4) { pad.right += (want.right - pad.right) * k; pad.bottom += (want.bottom - pad.bottom) * k; dirty = true; } else if (move) { Object.assign(pad, want); dirty = true; }
+        const goal = chosen ? 1 : 0;
+
+        if (Math.abs(focus - goal) > 0.005) { focus = still() ? goal : focus + (goal - focus) * (1 - Math.exp(-passed / 90)); dirty = true; } else focus = goal;
+        if (chosen) last = chosen;
+        const glide = world.glide;
+
+        if (glide) { glide.k = 1 - easeInOut((now - glide.since) / 1100); dirty = true; if (glide.k <= 0) world.glide = null; }
+        const mix = from === view ? 1 : clamp((now - mixAt) / MIX);
+
+        if (from !== view) { dirty = true; if (mix >= 1) { from = view; if (pending) { const next = pending; pending = null; show(next); } } }
+        if (flight) {
+            const p = clamp((now - flight.at) / flight.long), m = softInOut(p), g = flight.goal();
+
+            cam.zoom = Math.exp(lerp(Math.log(flight.zoom), Math.log(g.zoom), m));
+            // The place goes with the zoom, so that the way is straight on the screen.
+            const f = Math.abs(g.zoom - flight.zoom) < 0.01 ? m : (1 / flight.zoom - 1 / cam.zoom) / (1 / flight.zoom - 1 / g.zoom);
+
+            cam.x = lerp(flight.x, g.x, clamp(f)); cam.y = lerp(flight.y, g.y, clamp(f));
+            limit(); dirty = true;
+            if (p >= 1) flight = null;
+        } else if (slide && !press) { cam.x -= slide.x; cam.y -= slide.y; slide.x *= 0.92; slide.y *= 0.92; limit(); dirty = true; if (Math.hypot(slide.x, slide.y) * (shown?.scale ?? 1) < 0.15) slide = null; }
+
+        if (now - heard > 250) { heard = now; if (playing) { tell(); panel(); } $("all").hidden = cam.zoom < 1.06; }
+
+        // A calm swarm needs no picture for each beat of the screen.
+        const flying = playing && shown?.flights.length > 0, busy = dirty || flying || blastOn && now - blastAt < 4000;
+
+        if (!busy && (!playing || still())) { if (!(still() && playing && now - (draw.at ?? 0) > 500)) return; }
+        if (!busy && now - (draw.at ?? 0) < 40) return;
+        if (skip && !press && now - (draw.at ?? 0) < 30) return;
+        const gap = now - (draw.at ?? now);
+
+        draw.at = now; dirty = false;
+        // Is it fast enough? If not: fewer pixels, then fewer pictures.
+        if (busy && gap < 200 && now - began > 3500) { frames++; slow += gap > 24 ? 1 : 0; if (frames >= 50) { if (slow > 22) { if (quality > 1) { quality = Math.max(1, quality - 0.5); } else skip = true; } frames = slow = 0; } }
+
+        const flat = low(), none = tiny(), top = none ? 0 : tabs + 9, bottom = none || flat ? 0 : 54, w = size.w, h = size.h;
+        const aspect = clamp((w - pad.right) / Math.max(60, h - pad.bottom - top - bottom), 0.5, 3.4);
+        const pick = chosen ?? (focus > 0 ? last : null), word = follow ? "" : span(t * (world.clock ?? 1));
+
+        world.still = still();
+        shown = stage.draw(scene, writer, {
+            t, view, from, mix, camera: cam, size: { w, h, dpr: quality }, aspect, pad, cover: want, bars: { top, low: bottom }, chrome: none ? 0 : 1, labels: none || w < 260 ? 0 : 1,
+            scrub: { l: 54, r: w - pad.right - 80, low: flat ? h + 200 : h - pad.bottom - 12, top, word }, rate, still: still(), colors, face, index, world,
+            select: pick?.agent !== undefined ? world.agents[pick.agent]?.id : null, res: pick?.res, lit: pick?.res !== undefined ? (lit ?? []) : null, focus, deal: { now, off: blastOn || pick?.res !== undefined, frozen: !playing, rate, recent: 180000, window: !playing || !follow ? Infinity : 180000, most: w < 480 ? 3 : w < 720 ? 4 : 5, foot: small() && !chosen && !$("needs").hidden ? 58 : 18 },
+            blast: blastOn && blast ? Object.assign(blast, { age: now - blastAt }) : null,
+        });
+        if (shown.opening) dirty = true;
+        range.value = Math.round(clamp((t - world.start) / (until() - world.start || 1)) * 1000);
+        range.setAttribute("aria-valuetext", span(t * (world.clock ?? 1)));
+    }
+
+    // ── The place, the look ──
+    const look = (mode, vars) => { colors = palette(vars, mode === "light"); face = getComputedStyle(document.body).fontFamily; dirty = true; };
+    const ownLook = () => {
+        const probe = document.body.appendChild(el("i")), vars = {};
+
+        for (const name of ["bg", "card", "raised", "text", "body", "muted", "accent", "ok", "warn", "err", "blue", "green", "violet", "yellow"]) { probe.style.color = `var(--${name})`; vars[name] = getComputedStyle(probe).color; }
+        probe.remove();
+        look(matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark", vars);
+    };
+
+    if (pi?.theme) pi.theme.watch(({ mode, vars }) => look(mode, vars)); else { ownLook(); matchMedia("(prefers-color-scheme: light)").addEventListener("change", ownLook); }
+    pi?.view?.watch(({ visible }) => { seen = visible; dirty = true; });
+    new ResizeObserver(([{ contentRect: r }]) => { if (r.width < 2 || r.height < 2) return; size = { w: r.width, h: r.height }; dpr = Math.min(2, devicePixelRatio || 1); quality = Math.min(quality, dpr); aside(); if (scene) limit(); dirty = true; }).observe(main);
+    document.fonts?.ready.then(() => { if (scene) writer = makeWriter(world, scene); dirty = true; });
+    // The graphics card can go away (a phone that slept): make the painter again.
+    const guard = () => stage.painter.canvas.addEventListener("webglcontextlost", (e) => { e.preventDefault(); setTimeout(() => { const next = makeStage(canvas); if (!next.painter) return; stage = next; guard(); dirty = true; }, 300); }, { once: true });
+
+    guard();
+    if (VIEWS.includes(memory.view)) { view = from = memory.view; }
+    kit.parsed.then(() => {
+        $("views").value = view;
+        const nothing = (words) => { $("none").hidden = false; $("none").textContent = words; pi?.short(null); };
+
+        const SAID = {
+            offline: "Disconnected",
+            permission: "Allow live data to see your agents",
+            denied: "Live data is off for this widget",
+            unsupported: "Live agents need a newer Pi Pocket",
+        };
+
+        if (!pi?.live) nothing(pi ? SAID.unsupported : "Live agents are not available here");
+        else {
+            nothing("Connecting");
+            pi.live.watch({ version: 1, topics: ["agents", "usage", "events"] }, (now) => {
+                offline = now.status !== "online";
+                // With no connection the last picture stays, and says so. Without permission nothing stays.
+                if (offline && now.status !== "offline") forget();
+                $("offline").hidden = !offline || !world;
+                if (!offline) { const { state, anew } = history(now); take(state, anew); } else if (!world) nothing(SAID[now.status]);
+            });
+        }
+        kit.frame(draw);
+    });
+}
+
+startTool();
+
+})();
+</script>

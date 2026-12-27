@@ -7,3 +7,6 @@ flake.lock
 
 *.png
 *.woff2
+
+# Laid out by hand: dense drawing code.
+docs/examples/widgets/swarm.html

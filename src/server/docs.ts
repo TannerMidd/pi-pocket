@@ -645,6 +645,25 @@ export const ThingFrameTicketsDoc = defineDoc<{ items: Record<string, ThingFrame
     initial: () => ({ items: {} }),
 });
 
+/** What one person allows one version of a widget to read live (`widget-live.ts`), and nothing else. */
+export type ThingLiveGrant = {
+    thingId: string;
+    userId: string;
+    version: number;
+    sha256: string;
+    topics: string[];
+    grantedAt: number;
+};
+
+/** What people allow widgets to read live: one for each widget and person, by `<thingId>:<userId>`. */
+export const ThingLiveGrantsDoc = defineDoc<{ items: Record<string, ThingLiveGrant> }>({
+    kind: "pocket.thing-live-grants",
+    version: 1,
+    ...rebasedOnDelete,
+    scope: "session",
+    initial: () => ({ items: {} }),
+});
+
 /**
  * A page that an extension module shows to anyone with its address (`/l/<token>`, `public-links.ts`), under a token
  * that is the whole of the access: no sign-in. The module's own page handler draws it.
