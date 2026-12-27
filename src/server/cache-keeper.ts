@@ -479,9 +479,13 @@ export class CacheKeeper {
             return this.#drop(key);
         }
 
+        // The run's signal, telemetry, and `onPayload` belong to the task that made the request. That task ended before
+        // its tools started, and Pi Durable rejects its callbacks. A hook that changed the body through `onPayload`
+        // leaves the warm with another hash, so no warm goes out.
         const {
             signal: _signal,
             telemetry: _telemetry,
+            onPayload: _onPayload,
             ...rest
         } = entry.options as SimpleStreamOptions & {
             telemetry?: unknown;
@@ -538,6 +542,13 @@ export class CacheKeeper {
                 noWait(options),
             );
             const message = await stream.result();
+
+            // A new request or Stop aborts a warm, which is no failure.
+            if (message.stopReason === "error" && this.#entries.get(key) === entry) {
+                this.#deps.log(
+                    `Cache keeper: a warm failed: ${message.errorMessage ?? "no reason"}`,
+                );
+            }
 
             if (rejected) {
                 if (this.#entries.get(key) === entry) {
