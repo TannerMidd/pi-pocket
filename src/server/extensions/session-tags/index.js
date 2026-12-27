@@ -333,18 +333,16 @@ export default function setup(pocket) {
         }
 
         const name = tagName(text);
-        const suggestions =
-            text.trim() === ""
-                ? []
-                : vocabulary()
-                      .map(([each]) => each)
-                      .filter(
-                          (each) =>
-                              each.includes(text.trim().toLowerCase()) &&
-                              !adding.includes(each) &&
-                              (present.get(each) ?? 0) < ids.length,
-                      )
-                      .slice(0, SUGGESTIONS);
+        const query = text.trim().toLowerCase();
+        const suggestions = vocabulary()
+            .map(([each]) => each)
+            .filter(
+                (each) =>
+                    each.includes(query) &&
+                    !adding.includes(each) &&
+                    (present.get(each) ?? 0) < ids.length,
+            )
+            .slice(0, SUGGESTIONS);
 
         const add = (value) => {
             const next = tagName(value);
