@@ -2,9 +2,11 @@
 
 Pi Pocket ships a stable release every Friday. Between two Fridays, the next release comes out as betas that people can choose to run.
 
-**Latest release: [0.37.2](https://github.com/TannerMidd/pi-pocket/releases/tag/v0.37.2) · Live data for widgets.** In the web app, a widget can show what your sessions and agents do now, once you allow it. It can only read. The app asks you for each version of a widget: allow it only if you trust its scripts, as they could send what they read to others ([guide](widgets.md#live-data-your-sessions-and-agents)).
+**Latest release: [0.37.3](https://github.com/TannerMidd/pi-pocket/releases/tag/v0.37.3) · Prompt cache and iPhone keyboard fixes.** While a long tool call runs, Pi Pocket now really keeps the prompt cache warm. These small requests count in your usage and spend ([#665](https://github.com/TannerMidd/pi-pocket/pull/665), by [@peyloride](https://github.com/peyloride)). On an iPhone, no empty band shows over the app when the keyboard opens ([#670](https://github.com/TannerMidd/pi-pocket/pull/670), by [@aramkaplanian](https://github.com/aramkaplanian)). You can name a thinking level when you ask PiP to start a session ([#653](https://github.com/TannerMidd/pi-pocket/pull/653), by [@roneill2000](https://github.com/roneill2000)). The conversation shows which skills Pi loaded, also while its activity is folded ([#655](https://github.com/TannerMidd/pi-pocket/pull/655), by [@KShivendu](https://github.com/KShivendu)).
 
 **If you skipped 0.37.0, read the warning below and [back up your data](running.md#updates-and-backups) before you update.**
+
+**[0.37.2](https://github.com/TannerMidd/pi-pocket/releases/tag/v0.37.2) · Live data for widgets.** In the web app, a widget can show what your sessions and agents do now, once you allow it. It can only read. The app asks you for each version of a widget: allow it only if you trust its scripts, as they could send what they read to others ([guide](widgets.md#live-data-your-sessions-and-agents)).
 
 **[0.37.1](https://github.com/TannerMidd/pi-pocket/releases/tag/v0.37.1) · Unfolded phones.** The bar moves from the bottom to the left when you unfold your phone, even if it still reports the size of its cover screen. On smaller tablets with enough room, the bar moves to the left too ([#666](https://github.com/TannerMidd/pi-pocket/issues/666), reported by [@aramkaplanian](https://github.com/aramkaplanian); [#669](https://github.com/TannerMidd/pi-pocket/pull/669), by @aramkaplanian).
 
