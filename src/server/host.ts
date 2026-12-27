@@ -1004,6 +1004,7 @@ export interface PocketHost {
         | "sessions"
         | "read"
         | "start"
+        | "startedOn"
         | "send"
         | "stop"
         | "archive"
