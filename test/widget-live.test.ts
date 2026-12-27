@@ -150,6 +150,8 @@ test("nothing goes out before the person allows this version and these topics", 
     const guest = app.config.addUser("Guest", "guest").user;
 
     await assert.rejects(allow(id, 1, ALL, guest), { status: 404 });
+    // Nor does a widget that is not theirs tell them whether it asks for live data.
+    await assert.rejects(allow(plain, 1, ALL, guest), { status: 404 });
 
     // Other topics than the page asks for are no permission for it.
     await allow(id, 1, ["usage"]);

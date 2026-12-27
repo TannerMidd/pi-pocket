@@ -116,10 +116,6 @@ export class WidgetLive {
             ? await this.#app.harness.snapshot(ThingBodyDoc, `${thingId}@${input.version}`, context)
             : undefined;
 
-        if (page !== undefined && !asksLive(page.html)) {
-            throw new HttpError(400, "This version does not ask for live data");
-        }
-
         await this.#app.harness.commit(async (tx) => {
             const { items: things } = await tx.doc(ThingsDoc);
             const record = Object.hasOwn(things, thingId) ? things[thingId] : undefined;
@@ -131,6 +127,10 @@ export class WidgetLive {
                 this.#app.things.liveAccess(thingId, user.id) === undefined
             ) {
                 throw new HttpError(404, "No such version");
+            }
+
+            if (!asksLive(page.html)) {
+                throw new HttpError(400, "This version does not ask for live data");
             }
 
             (await tx.doc(ThingLiveGrantsDoc)).items[keyOf(thingId, user.id)] = {
