@@ -2,11 +2,9 @@
 
 Pi Pocket ships a stable release every Friday. Between two Fridays, the next release comes out as betas that people can choose to run.
 
-**Latest release: [0.37.2](https://github.com/TannerMidd/pi-pocket/releases/tag/v0.37.2) · Live data for widgets.** A widget can show what your sessions and agents do now: their state, tokens and estimated cost, how many background jobs they have, and who hands work to whom. It can only read. The app asks you before each new version of a widget reads this data. Allow it only for a widget whose scripts you trust ([guide](widgets.md#live-data-your-sessions-and-agents)). The docs have an example, [Swarm](examples/widgets/swarm.html), a live map of your agents.
+**Latest release: [0.37.1](https://github.com/TannerMidd/pi-pocket/releases/tag/v0.37.1) · Unfolded phones.** The bar moves from the bottom to the left when you unfold your phone, even if it still reports the size of its cover screen. On smaller tablets with enough room, the bar moves to the left too ([#666](https://github.com/TannerMidd/pi-pocket/issues/666), reported by [@aramkaplanian](https://github.com/aramkaplanian); [#669](https://github.com/TannerMidd/pi-pocket/pull/669), by @aramkaplanian).
 
 **If you skipped 0.37.0, read the warning below and [back up your data](running.md#updates-and-backups) before you update.**
-
-**[0.37.1](https://github.com/TannerMidd/pi-pocket/releases/tag/v0.37.1) · Unfolded phones.** The bar moves from the bottom to the left when you unfold your phone, even if it still reports the size of its cover screen. On smaller tablets with enough room, the bar moves to the left too ([#666](https://github.com/TannerMidd/pi-pocket/issues/666), reported by [@aramkaplanian](https://github.com/aramkaplanian); [#669](https://github.com/TannerMidd/pi-pocket/pull/669), by @aramkaplanian).
 
 **[0.37.0](https://github.com/TannerMidd/pi-pocket/releases/tag/v0.37.0) · Workspaces, widgets, and your Claude plan.** Give one or more folders a name and group your sessions by it, in **Appearance → Group sessions by → Workspace**. Ask Pi for a small tool: it stays open when you change sessions, and **Tools → Widgets** has it again later ([guide](widgets.md), [#649](https://github.com/TannerMidd/pi-pocket/pull/649)). Pi can work with the Claude models of your Claude plan, through the Claude Code that you installed: run `claude auth login` on the computer that runs Pi Pocket, then open **Providers** ([features](features.md)).
 

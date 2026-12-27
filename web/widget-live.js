@@ -10,8 +10,6 @@ const open = new Map();
 /** Those that need their state again: opened just now, or the connection was away. */
 const fresh = new Set();
 let seq = 0;
-/** Each page that asks for live data gets a number: what the server says to an earlier one is dropped. */
-let pages = 0;
 let sent = null;
 let timer = 0;
 let failures = 0;
@@ -40,16 +38,7 @@ function sendOpen() {
 
     const ids = [...open.keys()];
     const again = ids.filter((id) => fresh.has(id));
-    const live = Object.fromEntries(
-        ids.flatMap((id) => {
-            const { wish } = open.get(id);
-
-            return wish
-                ? [[id, { version: wish.version, topics: wish.topics, page: wish.page }]]
-                : [];
-        }),
-    );
-    const key = `${streamId}:${ids.join()}:${Object.values(live).map((each) => each.page)}`;
+    const key = `${streamId}:${ids.join()}`;
 
     // A person with no widget sends nothing.
     if (again.length === 0 && (key === sent || (ids.length === 0 && sent === null))) {
@@ -58,7 +47,7 @@ function sendOpen() {
 
     sent = key;
     fresh.clear();
-    api("widgets/open", { connection: streamId, ids, fresh: again, live, seq: ++seq }).then(
+    api("widgets/open", { connection: streamId, ids, fresh: again, seq: ++seq }).then(
         () => {
             failures = 0;
         },
@@ -84,13 +73,6 @@ store.subscribe((state) => {
     for (const id of open.keys()) {
         fresh.add(id);
         update(id, { online: false, people: [] });
-
-        const { wish } = open.get(id);
-
-        if (wish) {
-            wish.page = ++pages;
-            wish.tell({ status: "offline" });
-        }
     }
 
     if (now) {
@@ -146,7 +128,6 @@ async function read(id) {
 
 function gone(id) {
     dismiss(id, null);
-    open.get(id).wish?.tell({ status: "denied" });
     update(id, { online: false, detail: null, snapshot: null, people: [], gone: true });
 }
 
@@ -154,13 +135,6 @@ const heard = {
     ready(id, { state, presence }) {
         update(id, { online: true, snapshot: state, people: presence });
         void read(id);
-    },
-    live(id, now) {
-        const { wish } = open.get(id);
-
-        if (wish?.page === now.page) {
-            wish.tell(now);
-        }
     },
     state: (id, { revision, value, requestId, by }) =>
         update(id, { snapshot: { revision, value, requestId, by } }),
@@ -192,26 +166,6 @@ onWidget(({ thing, event, data }) => {
         heard[event]?.(thing, data);
     }
 });
-
-/**
- * The page of the open widget `id` that shows asks for live data (`{ version, topics }`), or for none (null). `tell`
- * hears what the server says: `{ status, … }`, as `src/server/widget-live.ts` writes it.
- */
-export function followLive(id, wish, tell) {
-    const one = open.get(id);
-
-    if (!one || (!wish && !one.wish)) {
-        return;
-    }
-
-    one.wish = wish && { ...wish, page: ++pages, tell };
-
-    if (wish && !one.view.online) {
-        tell({ status: "offline" });
-    }
-
-    settle();
-}
 
 /**
  * Follow the widget `id`, one that no one follows yet: `draw` gets `{ online, people, snapshot, detail }` at each change,

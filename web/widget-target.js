@@ -330,13 +330,10 @@ export function closeWidget(id) {
     }
 }
 
-/** The memory of a page with live data is its own, by its hash: another version must not read what this one was allowed. */
-const memoryName = (id, own) => (own === null ? id : `${id}@${own}`);
-
 /** What a widget's page keeps on this device: it survives a reload and a move to a different window. */
-export function widgetMemory(id, own = null) {
+export function widgetMemory(id) {
     try {
-        return JSON.parse(personStorage.get(memoryKey(memoryName(id, own))));
+        return JSON.parse(personStorage.get(memoryKey(id)));
     } catch {
         return null;
     }
@@ -347,14 +344,12 @@ const MEMORIES = "widget-memories";
 const MEMORIES_MAX = 100;
 
 /** It stays when the widget closes, as another tab can have it open. The one not written for longest goes first. */
-export function keepWidgetMemory(id, json, own = null) {
+export function keepWidgetMemory(id, json) {
     if (typeof json !== "string" || json.length > MEMORY_MAX || !widgetOf(id)) {
         return;
     }
 
-    const name = memoryName(id, own);
-
-    personStorage.set(memoryKey(name), json === "null" ? null : json);
+    personStorage.set(memoryKey(id), json === "null" ? null : json);
 
     let known;
 
@@ -364,11 +359,11 @@ export function keepWidgetMemory(id, json, own = null) {
         known = [];
     }
 
-    if (known.at?.(-1) === name) {
+    if (known.at?.(-1) === id) {
         return;
     }
 
-    const all = [...(Array.isArray(known) ? known : []).filter((each) => each !== name), name];
+    const all = [...(Array.isArray(known) ? known : []).filter((each) => each !== id), id];
 
     for (const old of all.splice(0, Math.max(0, all.length - MEMORIES_MAX))) {
         personStorage.set(memoryKey(old), null);

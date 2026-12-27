@@ -17,7 +17,6 @@ import type { User } from "./config.ts";
 import {
     ThingBodyDoc,
     ThingFrameTicketsDoc,
-    ThingLiveGrantsDoc,
     ThingSharesDoc,
     ThingStateDoc,
     ThingsDoc,
@@ -33,7 +32,6 @@ import {
 } from "./docs.ts";
 import { describe, HttpError } from "./errors.ts";
 import { type HubConnection, type PresencePerson, ThingHub, PRESENCE_MAX } from "./thing-hub.ts";
-import { asksLive } from "./widget-live.ts";
 
 const context = BACKGROUND_CONTEXT;
 
@@ -1014,14 +1012,6 @@ export class Things {
                 }
             }
 
-            const { items: grants } = await tx.doc(ThingLiveGrantsDoc);
-
-            for (const [key, grant] of Object.entries(grants)) {
-                if (grant.thingId === thingId) {
-                    delete grants[key];
-                }
-            }
-
             return count;
         }, context);
 
@@ -1437,19 +1427,18 @@ export class Things {
         user: User,
         thingId: string,
         rawVersion?: unknown,
-    ): Promise<{ version: number; url: string; expiresAt: number; live?: string }> {
+    ): Promise<{ version: number; url: string; expiresAt: number }> {
         const requested = checkedVersion(rawVersion);
         const now = this.#app.now();
         const expiresAt = now + FRAME_TICKET_TTL_MS;
         const token = randomBytes(32).toString("hex");
         const hash = sha256(token);
 
-        const { version, sha256: page } = await this.#app.harness.commit(async (tx) => {
+        const version = await this.#app.harness.commit(async (tx) => {
             const { record, user: fresh } = await this.#inside(tx, thingId, user.id, "viewer");
             const shown = requested ?? record.newestVersion;
-            const meta = record.versions.find((each) => each.version === shown);
 
-            if (meta === undefined) {
+            if (!record.versions.some((each) => each.version === shown)) {
                 throw new HttpError(404, "No such version");
             }
 
@@ -1475,14 +1464,13 @@ export class Things {
 
             doc.items[hash] = ticket;
 
-            return { version: shown, sha256: meta.sha256 };
+            return shown;
         }, context);
 
         return {
             version,
             url: `/widget/frame/${thingId}/${version}?t=${token}`,
             expiresAt,
-            ...((await this.#asksLive(thingId, version)) ? { live: page } : {}),
         };
     }
 
@@ -1670,17 +1658,6 @@ export class Things {
             : { version: errors.version, items: errors.items.map((each) => ({ ...each })) };
     }
 
-    /** Whether the page of this version may ask for live data: it runs offline then, and shares nothing. */
-    async #asksLive(thingId: string, version: number): Promise<boolean> {
-        const body = await this.#app.harness.snapshot(
-            ThingBodyDoc,
-            `${thingId}@${version}`,
-            context,
-        );
-
-        return body !== undefined && asksLive(body.html);
-    }
-
     async reportErrors(
         user: User,
         thingId: string,
@@ -1713,9 +1690,6 @@ export class Things {
             return { kind: kind as ThingErrorKind, text: entry.text.slice(0, ERROR_MAX) };
         });
 
-        // An error can hold what the page read, and everyone with the widget reads the errors.
-        const offline = await this.#asksLive(thingId, version);
-
         const changed = await this.#app.harness.commit(async (tx) => {
             const {
                 record,
@@ -1723,7 +1697,7 @@ export class Things {
                 access,
             } = await this.#inside(tx, thingId, user.id, "viewer");
 
-            if (offline || record.newestVersion !== version) {
+            if (record.newestVersion !== version) {
                 return { added: 0, errors: this.#plainErrors(record.errors) };
             }
 
@@ -1960,8 +1934,6 @@ export class Things {
         for (const thingId of this.#hub.activeThings()) {
             this.#publishThing(thingId);
         }
-
-        this.#app.widgetLive.recheck();
     }
 
     /**

@@ -6,7 +6,6 @@
 import type { PocketApp } from "./app.ts";
 import type { Client } from "./room.ts";
 import type { HubConnection } from "./thing-hub.ts";
-import type { LiveWish } from "./widget-live.ts";
 
 /** The most widgets one tab hears of: as many as a layout holds (`widget-layouts.ts`). */
 export const MAX_WATCHED = 32;
@@ -17,8 +16,6 @@ type Watch = {
     connection?: HubConnection;
     /** Events that came before the first state: the newest of each kind, as each one has all of its kind. */
     held?: Map<string, unknown>;
-    /** What its page reads live (`widget-live.ts`), and how that stops. */
-    live?: { page: number; stop: () => void };
 };
 
 export class WidgetWatch {
@@ -34,13 +31,7 @@ export class WidgetWatch {
      * The widgets that a connection has open now, whole: those it had and does not name end. One the person may not see
      * is answered with `closed`. Those in `fresh` start again from their state: the tab missed something. A list numbered `seq` below one already taken arrived late, and is dropped.
      */
-    set(
-        client: Client,
-        ids: readonly string[],
-        seq: number,
-        fresh: readonly string[] = [],
-        live: Readonly<Record<string, LiveWish>> = {},
-    ): void {
+    set(client: Client, ids: readonly string[], seq: number, fresh: readonly string[] = []): void {
         const tab = this.#tabs.get(client) ?? { seq: -Infinity, watches: new Map() };
 
         if (seq <= tab.seq) {
@@ -61,34 +52,9 @@ export class WidgetWatch {
             if (!tab.watches.has(id)) {
                 void this.#open(client, id);
             }
-
-            this.#follow(client, id, Object.hasOwn(live, id) ? live[id] : undefined);
         }
 
         this.#timer ??= setInterval(() => this.#recheck(), RECHECK_MS).unref();
-    }
-
-    /** What the page of a widget that is open here reads live: another page of it, or none, ends what was there. */
-    #follow(client: Client, id: string, wish: LiveWish | undefined): void {
-        const watches = this.#tabs.get(client)?.watches;
-        const watch = watches?.get(id);
-
-        if (watch === undefined || watch.live?.page === wish?.page) {
-            return;
-        }
-
-        watch.live?.stop();
-        watch.live = undefined;
-
-        if (wish !== undefined) {
-            const stop = this.#app.widgetLive.follow(client.user.id, id, wish, (data) => {
-                if (watches?.get(id) === watch) {
-                    client.send("widget", { thing: id, event: "live", data });
-                }
-            });
-
-            watch.live = { page: wish.page, stop };
-        }
     }
 
     /** The tab went. */
@@ -109,7 +75,6 @@ export class WidgetWatch {
         const watches = this.#tabs.get(client)?.watches;
         const connection = watches?.get(id)?.connection;
 
-        watches?.get(id)?.live?.stop();
         watches?.delete(id);
 
         if (connection !== undefined) {
@@ -151,8 +116,6 @@ export class WidgetWatch {
                 return true;
             },
             close: () => {
-                watch.live?.stop();
-
                 if (watches.get(id) === watch) {
                     watches.delete(id);
                 }

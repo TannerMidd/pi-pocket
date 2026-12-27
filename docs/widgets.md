@@ -63,40 +63,6 @@ Use a single HTML document (up to 2 MiB) with inline CSS and JavaScript. Pi read
 </script>
 ```
 
-### Live data: your sessions and agents
-
-A widget can show what your sessions and agents do now, with no extension and no change on the server. It asks for it with a line in its head, before the first `<style>` or `<script>`:
-
-```html
-<meta name="pocket-live" content="1" />
-<p>…</p>
-<script>
-    const stop = pi.live.watch({ version: 1, topics: ["agents", "jobs"] }, ({ status, data }) => {
-        document.querySelector("p").textContent = data ? data.agents.length + " agents" : status;
-    });
-</script>
-```
-
-The callback gets `{ status, epoch, seq, observedFrom, data }`: all rows of the topics at the start, and again after each change. Changes that come close together come as one.
-
-| Topic    | A row of `data.<topic>`                                                                                                                                                                                                                                   |
-| -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `agents` | `id`, `kind` (`session` or `subagent`), `parentId?`, `linkedFromId?`, `linkedOrigin?`, `title`, `state` (`working`, `waiting` for a provider's limit, `failed`, `stopped`, or `idle`), `needsAttention`, `archived`, `model?`, `createdAt?`, `updatedAt?` |
-| `usage`  | `id`, `input`, `output`, `cacheRead`, `cacheWrite` (tokens), and `cost` (dollars, an estimate): of that conversation alone. One that used nothing has no row                                                                                              |
-| `jobs`   | `id` and `active`, how many background jobs run or wait for their turn. A conversation with none has no row                                                                                                                                               |
-| `events` | `id`, `kind` (`brief`, `report`, or `message`), `from`, `to`, and `at`: who handed work to whom. Each event comes 1 time, so keep what you need                                                                                                           |
-
-- `status` is `online`; `permission` while you did not answer yet; `denied` after a no, or once the permission ended; `offline` while there is no connection; or `unsupported`, when the app does not have it, or the page did not ask in its head. `data` is `null` in all but `online`.
-- **There is no history.** `observedFrom` says since when the page sees all changes. A new connection, or a new permission, starts again with a new `epoch`. What came between is not known.
-- Each person gets only what they can see in the app. An agent that was linked from a session you cannot see has `linkedOrigin: true`, and not which one. There is no text of messages, no path, command, or error, and not what an approval is about. PiP is left out.
-- The Mac app of Pi Pocket Desktop does not give it yet: use the web app.
-
-**You allow it.** The app asks each person, for this version and these topics. Neither Pi nor a page can answer. A new version asks again. **⋯ → Live data** takes the permission back, in all your tabs at once. Allow it only for a widget whose scripts you trust: they can send what they read to others.
-
-To make that harder, a page with this line runs without the network from its start: no address, library, or image from another site loads, also after you allow it. It also shares nothing. `pi.state.change` and `pi.presence.set` refuse, its errors show only to you, and the library keeps no picture of it. Its `pi.memory` is for that version alone, and what you typed in it does not go to another page. `pi.send` works as always. These are more locks, not a proof: a hostile script can still get data out, for example with WebRTC, or by sending its own frame to another address.
-
-[swarm.html](examples/widgets/swarm.html) is a full example: a map of the teams at work, who hands work to whom, their time, and their cost.
-
 ### The kit
 
 `<meta name="pocket-kit" content="1">` in the head gives a widget the app's look: its colors, font, corners, and motion, which change with the theme at once, and plain HTML elements drawn as the app draws its own. Write it before the first `<style>` or `<script>`. A widget without this line gets nothing from the kit, and looks as its author wrote it. Rules of your own always win over the kit's. The `1` is the kit's version, so that a later kit does not change a widget that exists.

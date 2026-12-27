@@ -11,8 +11,7 @@ const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 /**
  * Put the widget `id` in `holder`, an element with `class="widget-stage"`. `kept()` gives its device memory at each
  * start; `ready()` says that a page shows; `failed(message)` that none could start; `report(message)` a problem of a
- * page that runs. `kept` and `memory` also get the hash of a page that asked for live data, which keeps its own, or
- * null. The other options are those of `attachWidget`; only the page that shows is heard. `carry` is what
+ * page that runs. The other options are those of `attachWidget`; only the page that shows is heard. `carry` is what
  * `leave()` of an earlier mount gave: a widget that goes to another window starts again there.
  */
 export function mountWidget(holder, { id, name, kept, carry, ready, failed, ...options }) {
@@ -80,12 +79,6 @@ export function mountWidget(holder, { id, name, kept, carry, ready, failed, ...o
         carry = null;
         front = one;
         next = null;
-
-        // What the page before it read live ends now.
-        if (!one.said.has("live")) {
-            options.live?.(null);
-        }
-
         one.said.forEach((tell) => tell());
         one.frame.dataset.ready = "";
         ready?.(one.version);
@@ -157,11 +150,8 @@ export function mountWidget(holder, { id, name, kept, carry, ready, failed, ...o
             }
 
             const frame = page.createElement("iframe");
-            const offline = typeof signed.live === "string";
-            const own = offline ? signed.live : null;
 
             one.frame = frame;
-            one.offline = offline;
             frame.className = "widget-frame";
             frame.title = `${name?.() ?? "Widget"} · v${version}`;
             frame.setAttribute("sandbox", "allow-scripts allow-modals");
@@ -173,17 +163,16 @@ export function mountWidget(holder, { id, name, kept, carry, ready, failed, ...o
                 channel: "pocket-html-widget",
                 theme,
                 view,
-                kept: kept?.(own) ?? null,
-                ...(offline && { live: true }),
+                kept: kept?.() ?? null,
             });
             frame.src = url.href;
 
             // What a page says before it shows counts from then on: the newest of each kind.
-            const heard = (kind, more) => (value) => {
+            const heard = (kind) => (value) => {
                 if (front === one) {
-                    options[kind]?.(value, more);
+                    options[kind]?.(value);
                 } else {
-                    one.said.set(kind, () => options[kind]?.(value, more));
+                    one.said.set(kind, () => options[kind]?.(value));
                 }
             };
 
@@ -205,9 +194,7 @@ export function mountWidget(holder, { id, name, kept, carry, ready, failed, ...o
                 title: heard("title"),
                 short: heard("short"),
                 needs: heard("needs"),
-                memory: heard("memory", own),
-                live: heard("live"),
-                offline,
+                memory: heard("memory"),
                 drafts: heard("drafts"),
                 alert: (text) => front === one && options.alert?.(text),
                 // Only the page that shows can ask: another one's question comes when it shows.
@@ -279,7 +266,6 @@ export function mountWidget(holder, { id, name, kept, carry, ready, failed, ...o
 
             return left && busy ? { ...left, held: true, lost: true } : left;
         },
-        live: (now) => front?.bridge.live(now),
         putBack: () => front?.bridge.putBack(),
         forget: () => front?.bridge.forget(),
         /** The person wants the new version now. */
@@ -289,12 +275,9 @@ export function mountWidget(holder, { id, name, kept, carry, ready, failed, ...o
                 next.go?.();
             }
         },
-        /**
-         * `{ html, width, version }`: the page as it looks now (`widget-picture.js`). null while none shows, and for a
-         * page with live data: no copy of that stays.
-         */
+        /** `{ html, width, version }`: the page as it looks now (`widget-picture.js`). null while none shows. */
         async picture() {
-            const one = front?.offline ? null : front;
+            const one = front;
             const width = one?.frame.clientWidth;
             const html = width > 0 ? await one.bridge.picture() : null;
 
