@@ -46,6 +46,7 @@ import {
 } from "./io.ts";
 import { pushRoutes } from "./push-routes.ts";
 import { isThingId } from "../things.ts";
+import { checkedTopics, type LiveWish } from "../widget-live.ts";
 import { previewStyle } from "./thing-kit.ts";
 import { thingsRoutes } from "./things.ts";
 
@@ -313,6 +314,29 @@ async function windowsDrives(): Promise<string[]> {
     return cachedDrives.roots;
 }
 
+/** What the open pages of a tab ask to read live (`pi.live`), by widget. */
+function liveWishes(value: unknown): Record<string, LiveWish> {
+    const wishes: Record<string, LiveWish> = {};
+
+    for (const [id, wish] of Object.entries(value ?? {})) {
+        const { version, page, topics: raw } = (wish ?? {}) as Record<string, unknown>;
+        const topics = checkedTopics(raw);
+
+        if (
+            !isThingId(id) ||
+            !Number.isSafeInteger(version) ||
+            !Number.isSafeInteger(page) ||
+            topics === undefined
+        ) {
+            throw new HttpError(400, "live must be { version, page, topics } by widget id");
+        }
+
+        wishes[id] = { version: version as number, page: page as number, topics };
+    }
+
+    return wishes;
+}
+
 /** The `/api` routes. Each HTTP handler makes its own, and its event streams live as long as it does. */
 export function createApi(options: HttpOptions, auth: Auth) {
     const { app } = options;
@@ -566,6 +590,7 @@ export function createApi(options: HttpOptions, auth: Auth) {
                 connection?: unknown;
                 ids?: unknown;
                 fresh?: unknown;
+                live?: unknown;
                 seq?: unknown;
             }>(request);
             const isList = (value: unknown): value is string[] =>
@@ -585,6 +610,7 @@ export function createApi(options: HttpOptions, auth: Auth) {
                 body.ids,
                 body.seq as number,
                 (body.fresh ?? []) as string[],
+                liveWishes(body.live),
             );
 
             return json(response, 200, { ok: true });

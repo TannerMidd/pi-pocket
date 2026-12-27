@@ -8,6 +8,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import type { PocketApp } from "../app.ts";
 import { HttpError } from "../errors.ts";
 import { send } from "./io.ts";
+import { asksLive } from "../widget-live.ts";
 import { type Kit, kitFor } from "./thing-kit.ts";
 
 /** What a widget's frame may load: inline code and HTTPS resources, never the app's origin, forms, frames or plugins. */
@@ -33,6 +34,28 @@ export const THING_FRAME_CSP = [
     "frame-ancestors 'self'",
 ].join("; ");
 
+/**
+ * The CSP of a page that asks for live data (`pocket-live`), allowed or not: nothing comes from the network, and nothing
+ * goes there by a request. It is a second lock only: no policy covers WebRTC, or a page that sends its own frame to
+ * another address. The person's permission is the first.
+ */
+export const THING_LIVE_CSP = [
+    "default-src 'none'",
+    "script-src 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval'",
+    "style-src 'unsafe-inline'",
+    "img-src data: blob:",
+    "font-src data:",
+    "media-src data: blob:",
+    "connect-src 'none'",
+    "worker-src blob:",
+    "frame-src 'none'",
+    "object-src 'none'",
+    "base-uri 'none'",
+    "form-action 'none'",
+    "sandbox allow-scripts allow-modals",
+    "frame-ancestors 'self'",
+].join("; ");
+
 /** The CSP of a public share: standalone sandboxed document, no bridge, same resource rules. */
 export const THING_SHARE_CSP = [
     ...FRAME_RESOURCES,
@@ -42,7 +65,7 @@ export const THING_SHARE_CSP = [
 
 /**
  * The bridge injected before a widget's own scripts: creates `window.pi` (`state`, `presence`, `send`, `view`, `theme`, `memory`, `title`, `short`,
- * `needs`, `alert`, `hold`) and one
+ * `needs`, `alert`, `hold`, `live`) and one
  * `MessageChannel`, posts `ready` with the frame ticket and transfers `port2`, and uses only that port afterwards.
  * The parent accepts `ready` only from this iframe's window, with an opaque origin and the ticket it granted, so a
  * second document loaded in the same iframe later receives neither the port nor any state. The script has no network
@@ -50,6 +73,9 @@ export const THING_SHARE_CSP = [
  */
 export const THING_BRIDGE_SCRIPT = `(() => {
     const channelName = "pocket-html-widget";
+    // The server writes true here for a page that asks for live data (framedThingPage).
+    const asksLive = false;
+    const noSharing = (name) => new Error(name + ": a widget that asks for live data shares nothing");
     const parentWindow = window.parent;
 
     if (parentWindow === window) {
@@ -385,6 +411,10 @@ export const THING_BRIDGE_SCRIPT = `(() => {
             };
         },
         change: (change) => {
+            if (asksLive) {
+                return Promise.reject(noSharing("pi.state.change"));
+            }
+
             if (!loaded) {
                 return state.get().then(() => state.change(change));
             }
@@ -469,6 +499,10 @@ export const THING_BRIDGE_SCRIPT = `(() => {
             };
         },
         set: (value) => {
+            if (asksLive) {
+                throw noSharing("pi.presence.set");
+            }
+
             const json = JSON.stringify(value === undefined ? null : value);
 
             if (json === undefined) {
@@ -1017,6 +1051,120 @@ export const THING_BRIDGE_SCRIPT = `(() => {
         scrollTo(from.x, from.y);
     };
 
+    // The live data (pi.live): read only, and only what the person allowed. The app sends the rows that changed, and each
+    // callback gets all rows of its topics, and each event once.
+    const liveTopics = ["agents", "usage", "jobs", "events"];
+    const livePort = asksLive && start.live === true;
+    const liveWatchers = new Set();
+    const liveRows = {};
+    let liveNow;
+    let liveAsked = "";
+    let liveAsks = false;
+
+    const tellLive = (watcher, changed, events) => {
+        if (!liveNow || (changed && liveNow.data && !watcher.topics.some((topic) => changed.includes(topic)))) {
+            return;
+        }
+
+        const data = liveNow.data && Object.fromEntries(watcher.topics.map((topic) =>
+            [topic, topic === "events" ? events : Array.from(liveRows[topic].values())]));
+
+        try {
+            watcher.callback(Object.assign({}, liveNow, { data: data || null }));
+        } catch (error) {
+            console.error(error);
+        }
+    };
+    // Once for all that a script asks for in one go.
+    const askLive = () => {
+        if (liveAsks) {
+            return;
+        }
+
+        liveAsks = true;
+        queueMicrotask(() => {
+            liveAsks = false;
+            const wanted = liveTopics.filter((topic) => Array.from(liveWatchers).some((watcher) => watcher.topics.includes(topic)));
+
+            if (wanted.join() !== liveAsked) {
+                liveAsked = wanted.join();
+                liveNow = undefined;
+                post({ channel: channelName, kind: "live", topics: wanted });
+            }
+        });
+    };
+    const hearLive = (now) => {
+        if (liveAsked === "") {
+            return;
+        }
+
+        const online = now.status === "online";
+        const events = online ? now.events.map(Object.freeze) : [];
+        const changed = online && !now.full ? Object.keys(now.set).concat(Object.keys(now.drop), events.length > 0 ? "events" : []) : null;
+
+        if (changed && (!liveNow || liveNow.epoch !== now.epoch || now.seq !== liveNow.seq + 1)) {
+            // Something is missing: start again from the whole.
+            liveAsked = "";
+            askLive();
+            return;
+        }
+
+        for (const topic of liveTopics) {
+            if (!changed) {
+                liveRows[topic] = new Map();
+            }
+
+            if (online) {
+                (now.set[topic] || []).forEach((row) => liveRows[topic].set(row.id, Object.freeze(row)));
+                (now.drop[topic] || []).forEach((id) => liveRows[topic].delete(id));
+            }
+        }
+
+        liveNow = { status: now.status, epoch: online ? now.epoch : null, seq: online ? now.seq : 0,
+            observedFrom: online ? now.observedFrom : null, data: online };
+
+        for (const watcher of Array.from(liveWatchers)) {
+            tellLive(watcher, changed, events);
+        }
+    };
+    const pocketLive = Object.freeze({
+        watch: (options, callback) => {
+            const { version: wanted, topics } = Object(options);
+
+            if (typeof callback !== "function" || !Array.isArray(topics) || topics.length === 0) {
+                throw new TypeError('pi.live.watch({ version: 1, topics: ["agents"] }, callback)');
+            }
+
+            const watcher = { topics: liveTopics.filter((topic) => topics.includes(topic)), callback: callback };
+            let on = true;
+
+            // An app that does not know pi.live, a page that did not ask in its head, or a topic of a later version.
+            if (!livePort || wanted !== 1 || !topics.every((topic) => liveTopics.includes(topic))) {
+                queueMicrotask(() => {
+                    if (on) {
+                        callback({ status: "unsupported", epoch: null, seq: 0, observedFrom: null, data: null });
+                    }
+                });
+
+                return () => { on = false; };
+            }
+
+            liveWatchers.add(watcher);
+            askLive();
+            queueMicrotask(() => {
+                if (liveWatchers.has(watcher)) {
+                    tellLive(watcher, null, []);
+                }
+            });
+
+            return () => {
+                if (liveWatchers.delete(watcher)) {
+                    askLive();
+                }
+            };
+        },
+    });
+
     addEventListener("keydown", (event) => {
         if (event.key === "Escape" && !event.defaultPrevented) {
             post({ channel: channelName, kind: "key", key: "Escape" });
@@ -1034,6 +1182,14 @@ export const THING_BRIDGE_SCRIPT = `(() => {
         if (message.kind === "view" || message.kind === "theme") {
             if (isObject(message.value)) {
                 (message.kind === "view" ? views : themes).set(message.value);
+            }
+
+            return;
+        }
+
+        if (message.kind === "live") {
+            if (isObject(message.now)) {
+                hearLive(message.now);
             }
 
             return;
@@ -1189,7 +1345,8 @@ export const THING_BRIDGE_SCRIPT = `(() => {
     port.start();
     Object.defineProperty(globalThis, "pi", {
         value: Object.freeze({ send: send, state: state, presence: presence, view: view, theme: theme,
-            memory: memory, title: title, short: short, needs: needs, alert: alertPerson, hold: hold }),
+            memory: memory, title: title, short: short, needs: needs, alert: alertPerson, hold: hold,
+            live: pocketLive }),
         enumerable: false,
     });
     postWindow({ channel: channelName, kind: "ready", ticket: ticket, thing: thing, version: version,
@@ -1201,7 +1358,10 @@ export const THING_BRIDGE_SCRIPT = `(() => {
  * (`thing-kit.ts`) when the page asks for it. A page that does not ask gets no byte of the kit.
  */
 export function framedThingPage(html: string): string {
-    const bridge = `<script>${THING_BRIDGE_SCRIPT.replace(/<\/script/gi, "<\\/script")}</script>`;
+    const script = asksLive(html)
+        ? THING_BRIDGE_SCRIPT.replace("const asksLive = false;", "const asksLive = true;")
+        : THING_BRIDGE_SCRIPT;
+    const bridge = `<script>${script.replace(/<\/script/gi, "<\\/script")}</script>`;
 
     return withHead(html, kitFor(html), bridge);
 }
@@ -1270,7 +1430,7 @@ export async function thingRoute(
         );
 
         return send(response, 200, framedThingPage(shown.html), "text/html; charset=utf-8", {
-            "content-security-policy": THING_FRAME_CSP,
+            "content-security-policy": asksLive(shown.html) ? THING_LIVE_CSP : THING_FRAME_CSP,
             "x-frame-options": "SAMEORIGIN",
             "x-content-type-options": "nosniff",
             "referrer-policy": "no-referrer",

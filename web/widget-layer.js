@@ -4,7 +4,7 @@
 import { render } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { useBack } from "./back.js";
-import { canSteer, notify, openSheet, store } from "./store.js";
+import { api, canSteer, notify, openSheet, store } from "./store.js";
 import { motionLevel } from "./theme.js";
 import { copyText, html, Icon } from "./ui.js";
 import { alertWidget, allowAlerts, mayAlert, ringAt, stopAlerts } from "./widget-alert.js";
@@ -12,7 +12,7 @@ import { ChangeWidget } from "./widget-card.js";
 import { carryOf } from "./widget-bridge.js";
 import { keepDrafts, keptDrafts } from "./widget-copies.js";
 import { mountWidget } from "./widget-frame.js";
-import { watchWidget } from "./widget-live.js";
+import { followLive, watchWidget } from "./widget-live.js";
 import { openCamera, takePicture } from "./widget-picture.js";
 import { say, saidOf, Short, unsay, wants } from "./widget-said.js";
 import { isFavorite, toggleFavorite } from "./widget-open.js";
@@ -464,6 +464,50 @@ function AskMove({ id }) {
     </section>`;
 }
 
+const LIVE_WORDS = {
+    agents: "session and agent names, models and states",
+    usage: "tokens and cost",
+    jobs: "running jobs",
+    events: "who hands work to whom",
+};
+
+/** Before a version of a widget reads the person's agents: what it reads, and what its scripts can do with it. */
+function AskLive({ id, wish, refused }) {
+    const [busy, setBusy] = useState(false);
+    const close = () => say(id, { asksLive: false });
+
+    // The page starts when the server says so, here and in the person's other tabs.
+    const allow = async () => {
+        setBusy(true);
+
+        try {
+            await api(
+                `things/${id}/live`,
+                { version: wish.version, topics: wish.topics },
+                { method: "PUT" },
+            );
+            close();
+        } catch (reason) {
+            notify("error", reason.message);
+            setBusy(false);
+        }
+    };
+
+    const refuse = () => {
+        close();
+        refused();
+    };
+
+    return html`<section class="widget-review" role="alertdialog" aria-label="Let it read live data?">
+        <p>Let version ${wish.version} read all you can see here, live: ${wish.topics.map((each) => LIVE_WORDS[each]).join(", ")}?</p>
+        <p class="warn">Its scripts could send this to others. Allow it only if you trust them.</p>
+        <div class="widget-row">
+            <button class="button grow" disabled=${busy} onClick=${refuse}>Not now</button>
+            <button class="button primary" disabled=${busy} onClick=${allow}>Allow</button>
+        </div>
+    </section>`;
+}
+
 /** One widget's page. It lives as long as the widget is awake in this window, wherever it is. */
 function Page({ id, version, live, view, front, attempt }) {
     const holder = useRef(null);
@@ -479,7 +523,7 @@ function Page({ id, version, live, view, front, attempt }) {
     const [newer, setNewer] = useState(false);
     const shown = version ?? live.detail?.thing.newestVersion;
     const ready = Boolean(live.snapshot && shown);
-    const { asksAlert, asksMove } = saidOf(id);
+    const { asksAlert, asksLive, asksMove, live: wish } = saidOf(id);
 
     const inFront = useRef(front);
 
@@ -494,7 +538,7 @@ function Page({ id, version, live, view, front, attempt }) {
         const mounted = mountWidget(holder.current, {
             id,
             name: () => nameOf(id),
-            kept: () => widgetMemory(id),
+            kept: (own) => widgetMemory(id, own),
             carry: carries.get(id) ?? draftsOnDevice(id),
             current: () => widgetOf(id) !== undefined,
             ready() {
@@ -521,8 +565,25 @@ function Page({ id, version, live, view, front, attempt }) {
                 ringAt(id, value?.until, () => ring(id, String(value.alert ?? "")));
             },
             needs: (on) => say(id, { needs: on }),
+            live(wish) {
+                if (!wish && !saidOf(id).live) {
+                    return;
+                }
+
+                say(id, { live: wish, asksLive: false });
+                followLive(id, wish, (now) => {
+                    const on = now.status === "online";
+
+                    // Refused here, or taken back anywhere: only the menu asks again. Most news changes nothing here.
+                    if (!on || !saidOf(id).live?.on) {
+                        say(id, { live: { ...wish, on }, asksLive: now.status === "permission" });
+                    }
+
+                    mounted.live(now);
+                });
+            },
             alert: (text) => ring(id, text),
-            memory: (json) => keepWidgetMemory(id, json),
+            memory: (json, own) => keepWidgetMemory(id, json, own),
             drafts(value) {
                 if (!widgetOf(id)) {
                     return;
@@ -554,6 +615,12 @@ function Page({ id, version, live, view, front, attempt }) {
             clearTimeout(later.current);
             later.current = 0;
             mounted.dispose();
+            followLive(id, null);
+
+            if (saidOf(id).live) {
+                say(id, { live: null, asksLive: false });
+            }
+
             widget.current = null;
             setMessage(null);
             setNewer(false);
@@ -640,6 +707,15 @@ function Page({ id, version, live, view, front, attempt }) {
             html`<div class="widget-stage" key="stage" ref=${holder}></div>`
         }
         ${error && html`<p class="widget-error" role="alert">${error}</p>`}
+        ${
+            asksLive &&
+            html`<${AskLive}
+                key=${wish.topics.join()}
+                id=${id}
+                wish=${wish}
+                refused=${() => widget.current?.live({ status: "denied" })}
+            />`
+        }
         ${message && html`<${ConfirmSend} message=${message} online=${live.online} />`}
         ${asksMove && html`<${AskMove} id=${id} />`}
     </div>`;
@@ -924,7 +1000,7 @@ const clampTo = (n, low, high) => Math.min(Math.max(n, low), Math.max(low, high)
 
 function Menu({ id, place, close, reload, change }) {
     const ref = useRef(null);
-    const { detail } = saidOf(id);
+    const { detail, live: wish } = saidOf(id);
     const phone = PHONE.matches;
 
     // On a large touch screen, not a dock that has no room.
@@ -1052,10 +1128,24 @@ function Menu({ id, place, close, reload, change }) {
                 onClick=${run(() => allowAlerts(id, !mayAlert(id)))}
             >Alerts<${Icon} name=${mayAlert(id) ? "check" : "close"} size=${14} /></button>`
         }
+        ${
+            wish &&
+            html`<button
+                role="menuitemcheckbox"
+                aria-checked=${wish.on === true}
+                onClick=${run(() => (wish.on ? stopLive(id) : say(id, { asksLive: true })))}
+            >Live data<${Icon} name=${wish.on ? "check" : "close"} size=${14} /></button>`
+        }
         ${item("Reload", reload)}
         ${item("Close", () => closeWidget(id))}
     </div>`;
 }
+
+/** The person takes back what they allowed: each of their pages of it ends, once the server hears of it. */
+const stopLive = (id) =>
+    api(`things/${id}/live`, undefined, { method: "DELETE" }).catch((reason) =>
+        notify("error", reason.message),
+    );
 
 /** Say a move aloud, for a screen reader. */
 let announced = "";

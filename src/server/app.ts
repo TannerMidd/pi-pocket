@@ -96,7 +96,9 @@ import {
     type SubagentRecord,
     SubagentsDoc,
     SurfacesDoc,
+    ThingLiveGrantsDoc,
     ThingsDoc,
+    type ThingLiveGrant,
     type ThingRecord,
     TurnsDoc,
     WorkspaceNamesDoc,
@@ -111,6 +113,7 @@ import { ExtensionCommands } from "./extension-commands.ts";
 import { ExtensionWebs, mayUse } from "./extension-web.ts";
 import { FolderFavorites } from "./folder-favorites.ts";
 import { WidgetLayouts } from "./widget-layouts.ts";
+import { type LiveRow, type LiveWish, WidgetLive } from "./widget-live.ts";
 import { WidgetWatch } from "./widget-watch.ts";
 import { WorkspaceNames } from "./workspace-names.ts";
 import { Gallery } from "./gallery.ts";
@@ -610,6 +613,8 @@ export class PocketApp {
     readonly workspaceNames = new WorkspaceNames(this);
     readonly widgetLayouts = new WidgetLayouts(this);
     readonly widgetWatch = new WidgetWatch(this);
+    /** What a widget may read of a person's agents, when they allow it (`pi.live`, `widget-live.ts`). */
+    readonly widgetLive = new WidgetLive(this);
     /** When each person last looked at each session, shared by their devices, in memory (`seen.ts`). */
     readonly seen = new SeenLooks(this);
     /** Artifacts published to anyone with their address (`share.ts`), which needs no sign-in. */
@@ -1441,6 +1446,9 @@ export class PocketApp {
         this.background.startSweeping();
         await this.spend.load(conversations);
         this.things.indexCommitted((await this.harness.snapshot(ThingsDoc, context))?.items);
+        this.widgetLive.indexCommitted(
+            (await this.harness.snapshot(ThingLiveGrantsDoc, context))?.items,
+        );
 
         // An observer that throws is detached for good: one commit's error must not stop the app hearing of the rest.
         const commits = this.harness.observeCommits({
@@ -1716,6 +1724,7 @@ export class PocketApp {
                     change.kind === "change" ? (change.value as UsageState) : null,
                     alreadyPaid,
                 );
+                this.widgetLive.changed();
 
                 // A team's top session with a limit shows the team's spend: it follows a linked session's too.
                 const root = this.rootOf(change.conversationId);
@@ -1867,6 +1876,12 @@ export class PocketApp {
         if (kind === ThingsDoc.definition.kind) {
             this.things.indexCommitted(
                 (value as { items: Record<string, ThingRecord> } | null)?.items,
+            );
+        }
+
+        if (kind === ThingLiveGrantsDoc.definition.kind) {
+            this.widgetLive.indexCommitted(
+                (value as { items: Record<string, ThingLiveGrant> } | null)?.items,
             );
         }
 
@@ -2873,10 +2888,11 @@ export class PocketApp {
         ids: readonly string[],
         seq: number,
         fresh: readonly string[] = [],
+        live: Readonly<Record<string, LiveWish>> = {},
     ): void {
         for (const client of this.#clients) {
             if (client.user.id === user.id && client.connection === connection) {
-                this.widgetWatch.set(client, ids, seq, fresh);
+                this.widgetWatch.set(client, ids, seq, fresh, live);
             }
         }
     }
@@ -3786,6 +3802,18 @@ export class PocketApp {
         } else {
             this.#subagents.set(id, { agents: { ...agents }, reporting: reportingOf(doc) });
         }
+
+        for (const [name, { conversationId, askedAt, answeredAt }] of Object.entries(agents)) {
+            const before = previous?.[name];
+
+            if (askedAt !== undefined && askedAt !== before?.askedAt) {
+                this.widgetLive.handoff(id, conversationId, "brief", askedAt);
+            }
+
+            if (answeredAt !== undefined && answeredAt !== before?.answeredAt) {
+                this.widgetLive.handoff(conversationId, id, "report", answeredAt);
+            }
+        }
     }
 
     /**
@@ -4081,6 +4109,8 @@ export class PocketApp {
     }
 
     #scheduleSessions(): void {
+        this.widgetLive.changed();
+
         if (this.#closing !== undefined || this.#sessionsTimer !== undefined) {
             return;
         }
@@ -4349,6 +4379,88 @@ export class PocketApp {
                 };
             })
             .sort((a, b) => b.updatedAt - a.updatedAt);
+    }
+
+    /**
+     * Each session and subagent as it is now, for widgets that people allowed to read them: `widget-live.ts` decides who
+     * gets what of it. From memory only.
+     */
+    liveRows(): LiveRow[] {
+        const asks = new Map<ConversationId, "all" | "owner">();
+
+        for (const { conversationId, ownerOnly } of this.approvals.all()) {
+            if (asks.get(conversationId) !== "all") {
+                asks.set(conversationId, ownerOnly ? "owner" : "all");
+            }
+        }
+
+        for (const conversation of this.#cards.keys()) {
+            asks.set(conversation, "all");
+        }
+
+        const limited = new Set(this.limits.waits().map((wait) => wait.conversationId));
+
+        const facts = (id: ConversationId, failed: boolean, stopped: boolean) => {
+            const ask = asks.get(id);
+            const model = this.#agents.get(id)?.model?.modelId;
+            const state: LiveRow["state"] = this.#busy.has(id)
+                ? limited.has(Number(id))
+                    ? "waiting"
+                    : "working"
+                : stopped
+                  ? "stopped"
+                  : failed
+                    ? "failed"
+                    : "idle";
+
+            return {
+                id,
+                state,
+                ...(ask === undefined ? {} : { ask }),
+                ...(model === undefined ? {} : { model }),
+            };
+        };
+
+        const rows: LiveRow[] = Object.entries(this.#sessions).map(([key, meta]) => {
+            const id = Number(key) as unknown as ConversationId;
+
+            return {
+                ...facts(id, this.#failed.has(id), this.#stopped.has(id)),
+                kind: "session",
+                ...(meta.linkedFrom === undefined
+                    ? {}
+                    : { linkedFrom: meta.linkedFrom.id as unknown as ConversationId }),
+                title: meta.title ?? "",
+                archived: meta.archived === true,
+                createdAt: meta.createdAt,
+                updatedAt: meta.updatedAt,
+            };
+        });
+
+        for (const [parentId, { agents }] of this.#subagents) {
+            const archived = this.#sessions[String(this.rootOf(parentId))]?.archived === true;
+
+            for (const [name, record] of Object.entries(agents)) {
+                const { askedAt, answeredAt, conversationId } = record;
+
+                rows.push({
+                    ...facts(
+                        conversationId,
+                        record.failed === true,
+                        record.stoppedBy !== undefined,
+                    ),
+                    kind: "subagent",
+                    parentId,
+                    title: name,
+                    archived,
+                    ...(askedAt === undefined
+                        ? {}
+                        : { updatedAt: Math.max(askedAt, answeredAt ?? 0) }),
+                });
+            }
+        }
+
+        return rows;
     }
 
     /**
@@ -5025,6 +5137,11 @@ export class PocketApp {
                 this.log(`Cannot delete a removed person's workspaces: ${describe(error)}`),
             );
 
+        void this.widgetLive
+            .forgetPerson(userId)
+            .catch((error: unknown) =>
+                this.log(`Cannot delete what a removed person allowed: ${describe(error)}`),
+            );
         void this.widgetLayouts
             .forget(userId)
             .catch((error: unknown) =>
@@ -5533,6 +5650,7 @@ export class PocketApp {
             this.background.close();
             this.#unsetComponents?.();
             this.thingHub.closeAll();
+            this.widgetLive.close();
             this.#unsubscribeApprovals?.();
             this.#unsubscribeBrowsers?.();
             this.guard.close();

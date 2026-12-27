@@ -4138,6 +4138,12 @@ export class LinkedSessions implements LinkedSessionsApi {
                       }
                     : undefined,
             );
+            app.widgetLive.handoff(
+                source,
+                target,
+                ended !== undefined ? "report" : this.#leads(source, target) ? "brief" : "message",
+                app.now(),
+            );
         } finally {
             closeAdmission();
         }
