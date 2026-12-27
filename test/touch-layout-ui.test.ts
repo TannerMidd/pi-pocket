@@ -361,6 +361,70 @@ test("the empty message box is one row, and no tap misses as it changes", real, 
     await run(`(await import("/store.js")).closeSheet()`);
 });
 
+test("the app stands where the browser looks when a keyboard moves the page", real, async () => {
+    const off: string[] = [];
+    // A keyboard that shrinks only the visual viewport, as on iOS.
+    const look = (values: Record<string, number>) => `(() => {
+        for (const [key, value] of Object.entries(${JSON.stringify(values)})) {
+            Object.defineProperty(visualViewport, key, { value, configurable: true });
+        }
+
+        visualViewport.dispatchEvent(new Event("resize"));
+    })()`;
+
+    await size([382, 678]);
+    await run(`navigate(${Number(lead)})`);
+    await run(
+        `document.body.append(Object.assign(document.createElement("div"), { id: "below", style: "height: 900px" }))`,
+    );
+    await tap(".composer textarea");
+    await run(look({ height: 306 }));
+    await see(`document.querySelector(".layout").offsetHeight === 306`, "the keyboard's height");
+
+    for (const [scroll, offsetTop, pageTop, what] of [
+        // As measured on an iPhone: it scrolls the page, and `offsetTop` has the scroll in it.
+        [300, 299.7, 299.7, "iOS, as the text gets the focus"],
+        [372, 372, 372, "iOS, at the end of the page"],
+        [164, 163.7, 163.7, "iOS, scrolled back a part"],
+        // As the standard has it: `offsetTop` is from the window's top.
+        [0, 120, 120, "a pan"],
+        [100, 50, 150, "a pan over a scrolled page"],
+    ] as const) {
+        // How far the app is from the top of what shows, a few frames later.
+        const by = await run<number>(`(async () => {
+            scrollTo(0, ${scroll});
+            ${look({ offsetTop, pageTop })};
+
+            for (let frame = 0; frame < 4; frame++) {
+                await new Promise(requestAnimationFrame);
+            }
+
+            const { top } = document.querySelector(".layout").getBoundingClientRect();
+            return scrollY === ${scroll} ? top + scrollY - ${pageTop} : NaN;
+        })()`);
+
+        if (!(Math.abs(by) < 1)) {
+            off.push(`${what}: ${Math.round(by)}px`);
+        }
+    }
+
+    await run(`(() => {
+        for (const key of ["height", "offsetTop", "pageTop"]) {
+            delete visualViewport[key];
+        }
+
+        document.querySelector("#below").remove();
+        document.activeElement.blur();
+        scrollTo(0, 0);
+        visualViewport.dispatchEvent(new Event("resize"));
+    })()`);
+    assert.deepEqual(off, []);
+    await see(
+        `document.querySelector(".layout").getBoundingClientRect().top === 0 && document.querySelector(".layout").offsetHeight === 678`,
+        "the whole app again",
+    );
+});
+
 test(
     "a long model name or an extension's button leaves the empty box room for its words",
     real,

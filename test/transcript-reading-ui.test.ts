@@ -1,6 +1,7 @@
 import {
     cleanUp,
     lastText,
+    loadTools,
     newSession,
     openApp,
     root,
@@ -10,7 +11,7 @@ import {
     work,
 } from "./helpers.ts";
 import assert from "node:assert/strict";
-import { writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { after, test } from "node:test";
@@ -21,6 +22,90 @@ import { VIEWPORTS } from "../src/server/browser/viewport.ts";
 import { createHandler } from "../src/server/http.ts";
 
 after(cleanUp);
+
+test(
+    "skill reads are visible in folded activity and deduplicated within a turn",
+    { skip: findBrowser() === undefined ? "Chromium not installed" : false },
+    async (t) => {
+        const path = (name: string) => join(work, "skills", name, "SKILL.md");
+        const direct = path("visual-explainer");
+        const batched = [direct, path("artifact-design"), path("missing")];
+
+        for (const name of ["visual-explainer", "artifact-design"]) {
+            mkdirSync(join(work, "skills", name), { recursive: true });
+            writeFileSync(path(name), `---\nname: ${name}\ndescription: Test skill.\n---\n`);
+        }
+
+        let round = 0;
+        const model = scriptedModel((request) => {
+            if (lastText(request as never).role === "user") {
+                round = 0;
+
+                return fauxAssistantMessage([fauxToolCall("read", { path: direct })], {
+                    stopReason: "toolUse",
+                });
+            }
+
+            if (round++ === 0) {
+                const code = `await Promise.allSettled(${JSON.stringify(batched)}.map(path => tools.read({path})));`;
+
+                return fauxAssistantMessage(
+                    [fauxText("I'll check one more skill."), fauxToolCall("codemode", { code })],
+                    { stopReason: "toolUse" },
+                );
+            }
+
+            return fauxAssistantMessage([fauxText("Done.")]);
+        });
+        const app = await openApp(model);
+        const host = "127.0.0.1";
+        const server = createServer(
+            createHandler({ app, listen: { host, port: 0 }, restart: () => {} }),
+        );
+        const browsers = new Browsers({
+            dataDir: join(root, "skill-chips"),
+            load: async () => undefined,
+            save: () => {},
+        });
+
+        t.after(async () => {
+            await browsers.closeAll({ final: true });
+            server.closeAllConnections();
+            server.close();
+            await app.close();
+        });
+
+        const id = await newSession(app);
+
+        await loadTools(app, id, "codemode");
+        await say(app, id, "Make a visual explanation.");
+        await say(app, id, "Make another one.");
+        await new Promise<void>((resolve) => server.listen(0, host, resolve));
+        const base = `http://${host}:${(server.address() as { port: number }).port}`;
+        const page = await browsers.open(1);
+
+        await page.setViewport(VIEWPORTS.mobile);
+        await page.navigate(`${base}/login?token=${encodeURIComponent(app.config.ownerToken)}`);
+        assert.ok(await page.waitFor({ selector: ".session-row" }));
+        await page.evaluate(`
+            (await import("/theme.js")).setPrefs({ foldActivity: true, motion: "reduced" });
+            (await import("/store.js")).navigate(${Number(id)});
+        `);
+        assert.ok(await page.waitFor({ selector: ".activity-skills" }));
+        const visible = await page.evaluate(`JSON.stringify(
+            [...document.querySelectorAll('.activity:not(.open) .activity-skills .chip')]
+                .filter(chip => chip.checkVisibility())
+                .map(chip => chip.textContent.trim())
+        )`);
+
+        assert.deepEqual(JSON.parse(visible), [
+            "Loaded skill: visual-explainer",
+            "Loaded skill: artifact-design",
+            "Loaded skill: visual-explainer",
+            "Loaded skill: artifact-design",
+        ]);
+    },
+);
 
 test(
     "tool steps hold position, and a two-finger release restores follow for the next reply",

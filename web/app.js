@@ -1041,7 +1041,7 @@ function startKeyboardViewport(root) {
     function fit() {
         frame = 0;
 
-        const { height, offsetTop, scale } = viewport;
+        const { height, pageTop, scale } = viewport;
         const typing = document.activeElement?.matches(".pane > .composer-wrap .composer textarea");
 
         if (typing && scale === 1 && height > 0) {
@@ -1050,8 +1050,9 @@ function startKeyboardViewport(root) {
             const gap = app.height - height;
 
             if (gap >= 100) {
-                // Follow the browser's pan without scrolling the page or following elastic overscroll.
-                const top = Math.min(gap, Math.max(0, offsetTop - app.top));
+                // Follow the browser's pan without scrolling the page or following elastic overscroll. Both from the
+                // top of the page: iOS scrolls it, and counts that scroll in `offsetTop` too.
+                const top = Math.min(gap, Math.max(0, pageTop - (app.top + window.scrollY)));
 
                 root.style.setProperty("--keyboard-viewport", `${height}px`);
                 root.style.paddingTop = top ? `${top}px` : "";

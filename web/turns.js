@@ -345,6 +345,37 @@ export const isInlineCall = (block) =>
     (block.name === "artifact" && block.args?.inline === true) ||
     (block.name === "ui" && showsCard(block));
 
+const SKILL_FILE = /(?:^|[/\\])skills[/\\]([a-z0-9]+(?:-[a-z0-9]+)*)[/\\]SKILL\.md$/;
+
+export function loadedSkills(steps, results, slots) {
+    const paths = [];
+
+    for (const { block } of steps) {
+        if (block.name === "read") {
+            const result = results.get(block.id);
+
+            if (result && !result.isError && !STOPPED.test(result.text ?? "")) {
+                paths.push(block.args?.path);
+            }
+        } else if (block.name === "codemode") {
+            const calls =
+                results.get(block.id)?.details?.calls ?? slots.get(block.id)?.details?.calls;
+
+            for (const call of Array.isArray(calls) ? calls : []) {
+                if (call?.name === "read" && call.status === "ok") {
+                    paths.push(call.path);
+                }
+            }
+        }
+    }
+
+    return paths.flatMap((path) => {
+        const name = typeof path === "string" && SKILL_FILE.exec(path)?.[1];
+
+        return name ? [name] : [];
+    });
+}
+
 /** Words worth showing: a model can send an empty or blank text block between its calls. */
 export const says = (block) => block.type === "text" && block.text.trim() !== "";
 
