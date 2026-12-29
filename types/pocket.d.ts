@@ -391,9 +391,23 @@ export interface Host {
      * @experimental
      */
     cwdOf(conversationId: ConversationId): string;
-    /** Checked tool calls, sections and provider-local recovery. @experimental */
+    /**
+     * Schedule messages for the caller's session and recover this provider's tasks.
+     * @since 0.38.0
+     * @experimental
+     */
     readonly schedules: import("pi-pocket/api/messages").ScheduleActions;
+    /**
+     * Manage checked pull request and repository watches with provider-local recovery.
+     * @since 0.38.0
+     * @experimental
+     */
     readonly watches: import("pi-pocket/api/messages").WatchActions;
+    /**
+     * Actions for the owner's active PiP and recovery of this provider's tasks.
+     * @since 0.38.0
+     * @experimental
+     */
     readonly pip: import("pi-pocket/api/messages").PipActions;
     /**
      * The role of a person by id: `"owner"`, `"guest"`, or `"viewer"`. It is `undefined` for an id that is not a person here.
