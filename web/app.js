@@ -22,11 +22,11 @@ import {
 import { assistantShortcut } from "./assistant-shortcut.js";
 import { folderColor } from "./avatar.js";
 import { canGoBack, goBack, replaceAddress, startHistory, useBack } from "./back.js";
-import { BrowserButton, BrowserPanel } from "./browser-panel.js";
+import { browserService } from "./browser-service.js";
+import { provideCore } from "./points.js";
 import { nextWidget, WidgetLayer, WidgetSlot } from "./widget-layer.js";
 import { launchWidget } from "./widget-target.js";
 import "./widget-work.js";
-import { browserAvailable, setBrowserOpen, toggleBrowser } from "./browser.js";
 import { PeopleButton, PeoplePanel } from "./chat.js";
 import { Composer, openingByAlt, shortModel, StatusLine } from "./composer.js";
 import { useChanges } from "./diff.js";
@@ -153,6 +153,8 @@ import {
 import { useBarFit } from "./top-bar-fit.js";
 import { toggleDictation, voiceAvailable } from "./voice.js";
 
+provideCore("browser", browserService(() => store.state));
+
 /** What changed in the session's folder: lines added and removed, and how many files. It opens Changes. */
 function ChangesButton() {
     const { changes } = useChanges();
@@ -252,14 +254,6 @@ defineItem("topbar", {
     label: "Files",
     order: 400,
     render: () => html`<${FilesButton} />`,
-});
-defineItem("topbar", {
-    id: "core:browser",
-    ...IN_MENU,
-    label: "Browser",
-    available: browserAvailable,
-    order: 500,
-    render: () => html`<${BrowserButton} />`,
 });
 defineItem("topbar", {
     id: "core:artifacts",
@@ -1365,12 +1359,6 @@ bindActions({
                     toggleList();
                 }
             },
-        },
-        "core:browser": {
-            overPage: true,
-            available: browserAvailable,
-            when: () => store.state.conversationId !== null && besideSession(),
-            run: toggleBrowser,
         },
         "core:files": { available: filesAvailable, when: besideSession, run: toggleFilesByKey },
         // PiP, the assistant over every screen; not under a sheet, where it would open unseen.

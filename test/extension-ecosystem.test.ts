@@ -424,6 +424,10 @@ test("Browser's settings are the owner's, to read, to change, and to hear of", a
     await app.setExtensionEnabled(owner(app), "browser.ts", true);
 
     for (const who of PEOPLE) {
+        const person = app.config.userByToken(tokens[who]!)!;
+        const screen = app.webs.clients(person).find((each) => each.module === "browser");
+
+        assert.equal(screen?.shipped, true, `${who} loads the shipped screen`);
         assert.equal((await call(at, who)).status, who === "owner" ? 200 : 404, who);
 
         if (who !== "owner") {
@@ -431,11 +435,10 @@ test("Browser's settings are the owner's, to read, to change, and to hear of", a
         }
     }
 
-    const others = (
-        await heard("browser", () => call(at, "owner", { triageScreenshots: true }, "PUT"))
-    ).filter((who) => who !== "owner");
-
-    assert.deepEqual(others, []);
+    assert.deepEqual(
+        await heard("browser", () => call(at, "owner", { triageScreenshots: true }, "PUT")),
+        ["owner"],
+    );
     assert.equal(app.config.extensionSettings("browser").triageScreenshots, true);
     await app.setExtensionEnabled(owner(app), "browser.ts", false);
 });

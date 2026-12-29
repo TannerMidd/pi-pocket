@@ -4,7 +4,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/ho
 import { activityOpen } from "./activity-fold.js";
 import { agyRunOfCall, agyViewer, openAgyRun } from "./agy-links.js";
 import { noteRevealed } from "./entry-presentation.js";
-import { browserAvailable, setBrowserOpen } from "./browser.js";
+import { layoutItems } from "./slots.js";
 import { argsText, callFacts, callView, describeCall, describersRevision } from "./calls.js";
 import { jumpToHistoricalEntry } from "./chat.js";
 import { DiffBlock } from "./diff.js";
@@ -568,6 +568,27 @@ function ThoughtStep({ block, streaming, words, arriving }) {
     </div>`;
 }
 
+/** The existing Watch link on a folded step. Check the server's tool owner and the installed panel,
+ * not a service by name. Its normal Places action opens this session without receiving any call data. */
+function browserWatch(id) {
+    const { conversationId, server, browserOpen } = store.state;
+
+    if (!id || id !== conversationId || browserOpen) {
+        return;
+    }
+
+    const installed = server?.ui?.some(
+        (entry) =>
+            entry.shipped === true &&
+            entry.module === "browser" &&
+            entry.tools?.includes("browser"),
+    );
+
+    if (installed) {
+        return layoutItems("places").find(({ item }) => item.id === "core:browser")?.item.open;
+    }
+}
+
 /** One tool call on the timeline: what it did and how it went, and tapped, its input and output. */
 function ToolStep({
     groupId,
@@ -1058,7 +1079,8 @@ function ToolStep({
                   status,
                   approval,
               }));
-    const watch = call.name === "browser" && browserAvailable() && !store.state.browserOpen;
+    const session = conversationId ?? view.conversation?.id;
+    const watch = call.name === "browser" && browserWatch(session);
     // What a call made shows under its line, as on today's cards: what it returned as images, an artifact, the browser.
     // A lesson Pi saved, changed, or forgot: its state, and approving it where it happened.
     const lesson =
@@ -1187,7 +1209,11 @@ function ToolStep({
                 }
                 ${
                     watch &&
-                    html`<button class="artifact-link" onClick=${() => setBrowserOpen(true)}>
+                    html`<button
+                        class="artifact-link"
+                        data-part="watch-browser"
+                        onClick=${() => browserWatch(session) && watch.run()}
+                    >
                         Watch in the browser${details?.address ? ` · ${details.address}` : ""} →
                     </button>`
                 }
@@ -2028,9 +2054,9 @@ export function callDeps(block, results, slots, approvals) {
         );
     }
 
-    // Whether the browser is there to watch (`browserAvailable`), and open already.
+    // Both the installed tools and the active presentation change while a call stays folded.
     if (block.name === "browser") {
-        deps.push(store.state.browserOpen, store.state.server);
+        deps.push(store.state.browserOpen, store.state.server, store.state.extensionsRev);
     }
 
     return deps;

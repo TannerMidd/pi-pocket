@@ -2,7 +2,6 @@
 import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import { assistantEnabled, openAssistant } from "../assistant-mode.js";
 import { recordKey, shortcutKeys, shortcutText } from "../assistant-shortcut.js";
-import { browserAvailable, displayUrl, setBrowserOpen } from "../browser.js";
 import { chatUnread } from "../chat.js";
 import { schedulesAvailable, triggersOn, watchAvailable, watchPr } from "../commands.js";
 import { extensionMenuItems, safeMode, topbarMenuItems } from "../extension-ui.js";
@@ -137,24 +136,6 @@ const PLACES = [
                     run: () => setFilesOpen(true, "changes"),
                 }
             );
-        },
-    },
-    {
-        id: "core:browser",
-        label: "Browser",
-        available: browserAvailable,
-        place() {
-            const { browser, browserOpen } = store.state;
-
-            return {
-                icon: "globe",
-                on: browserOpen,
-                dot: browser?.open && browser.url !== "" && browser.url !== "about:blank",
-                run: () => {
-                    setBrowserOpen(true);
-                    closeSheet();
-                },
-            };
         },
     },
     {
@@ -644,17 +625,6 @@ function workspaceGroups() {
             conversation &&
                 trustAvailable() &&
                 item("Project trust", () => openSheet({ type: "trust" }), trustHint()),
-            conversation &&
-                browserAvailable() &&
-                store.state.browserOpen &&
-                item(
-                    "Close the browser",
-                    () => {
-                        setBrowserOpen(false);
-                        closeSheet();
-                    },
-                    store.state.browser?.open && displayUrl(store.state.browser.url),
-                ),
         ]),
         menuGroup("Collaboration", [
             conversation &&
