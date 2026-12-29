@@ -1,6 +1,7 @@
 // The installed shell parts in one session. A switch in one part must not strand the user in another.
 import { cleanUp, newSession, openApp, owner, root, scriptedModel, until } from "./helpers.ts";
 import assert from "node:assert/strict";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -14,6 +15,25 @@ test(
     "a session on Home reaches the Files dock through Navigation, with independent recovery controls",
     { skip: findBrowser() === undefined ? "no Chromium-based browser on this machine" : false },
     async (t) => {
+        const folder = join(root, "data", "extensions");
+
+        mkdirSync(folder, { recursive: true });
+        writeFileSync(
+            join(folder, "arrange.ts"),
+            `/** Arrange. */\nexport default (_, web) => { web.client("arrange.js", {access:"view"}); };`,
+        );
+        writeFileSync(
+            join(folder, "arrange.js"),
+            `
+            globalThis.arrangeLoaded = true;
+            export default function setup(pocket) {
+                const { h } = pocket;
+                pocket.contribute('workspace', { id: 'windows', title: 'My windows', component: ({ parts, model, BuiltIn }) =>
+                    model.wide ? [h(parts.Main), h(parts.Sidebar), h(parts.Panel)] : h(BuiltIn) });
+                pocket.contribute('topbar', { id: 'header', title: 'My header', component: ({ parts }) =>
+                    [h(parts.Title), h(parts.Items)] });
+            }`,
+        );
         const app = await openApp(scriptedModel(), undefined, undefined, undefined, {
             newProfile: true,
         });
@@ -70,6 +90,23 @@ test(
         const toggle = (file: string, enabled: boolean) =>
             app.setExtensionEnabled(owner(app), file, enabled);
 
+        const editor = ".pane .composer textarea";
+        const draft = "Not sent when the windows change";
+
+        const protectedInput = async () => {
+            await one(editor);
+            await one('.composer [data-part="send-button"]');
+            await one('[data-part="transcript"]');
+            await one(".topbar .navigation-trigger");
+            assert.equal(await page.evaluate(`document.querySelector('${editor}').value`), draft);
+        };
+
+        const choose = (views: Record<string, string>) =>
+            page.evaluate(
+                `(await import('/view-choices.js')).setViewChoices(${JSON.stringify(views)})`,
+            );
+
+        await toggle("arrange.ts", true);
         await page.setViewport(VIEWPORTS.desktop);
         await page.navigate(`${base}/login?token=${encodeURIComponent(app.config.ownerToken)}`);
         await page.navigate(`${base}/`);
@@ -86,7 +123,25 @@ test(
         );
         await toggle("pocket-navigation.ts", true);
         await one(".topbar .navigation-trigger");
-        await one(".composer textarea");
+        await one(".layout > .sidebar > .resize-handle");
+        await one(".pane > .topbar .title-sub");
+        await one(editor);
+        await page.type({ selector: editor }, draft);
+        await page.evaluate(
+            `document.querySelector('${editor}').setSelectionRange(2, 9, 'backward')`,
+        );
+        await choose({ workspace: "ext:arrange:windows", topbar: "ext:arrange:header" });
+        await one(".layout > .pane + .sidebar > .resize-handle");
+        await one(".pane .topbar-view .title-sub");
+        await protectedInput();
+        assert.deepEqual(
+            JSON.parse(
+                await page.evaluate(
+                    `const box = document.querySelector('${editor}'); return JSON.stringify([document.activeElement === box, box.selectionStart, box.selectionEnd, box.selectionDirection])`,
+                ),
+            ),
+            [true, 2, 9, "backward"],
+        );
         await click(".desktop-rail:not([data-recovery]) .rail-tools");
         await click('.sheet-host [data-place="files"]');
         await one(".files-tile");
@@ -94,6 +149,12 @@ test(
             async () => (await count('.sheet-host [data-place="files"]')) === 0,
             "Tools to close",
         );
+        await protectedInput();
+        // Restore the installed workspace under the chosen header, without closing the dock.
+        await choose({ topbar: "ext:arrange:header" });
+        await one(".layout > .sidebar + .pane .topbar-view .title-sub");
+        await one(".files-tile");
+        await protectedInput();
         await click(".rail-brand");
         await one(".splash-row");
         await until(
@@ -109,5 +170,33 @@ test(
         await one(".home-list .sessions");
         await one(".mobile-rail .rail-account");
         assert.equal(await count(".sessions"), 1);
+
+        // A fresh document must not evaluate even the selected drop-in. Core keeps the exits and input.
+        await page.setViewport(VIEWPORTS.desktop);
+        await page.navigate(`${base}/s/${id}?noext=1`);
+        await one('[data-recovery="navigation"] [data-nav="account"]');
+        await protectedInput();
+        assert.equal(
+            await page.evaluate(
+                `(await import('/safe-mode.js')).safeMode() && !globalThis.arrangeLoaded`,
+            ),
+            "true",
+        );
+        assert.equal(await count(".topbar-view, .workspace-view, .resize-handle, .files-tile"), 0);
+        await click(".topbar .navigation-trigger");
+        await one(".sheet-host .nav-menu");
+        await page.press("Escape");
+        await until(async () => (await count(".sheet-host")) === 0, "safe mode menu to close");
+        await page.type({ selector: editor }, "Still editable");
+        assert.equal(
+            await page.evaluate(
+                `document.querySelector('${editor}').value.endsWith('Still editable')`,
+            ),
+            "true",
+        );
+        await page.evaluate(`(await import('/safe-mode.js')).leaveSafeMode()`);
+        await one(".layout > .sidebar > .resize-handle");
+        await one(".pane .topbar-view .title-sub");
+        await one(editor);
     },
 );
