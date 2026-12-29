@@ -261,6 +261,18 @@ test("group current and old steps by file from chat, undo, and recover without t
     await see(
         `!document.querySelector('.activity-head .chev') && document.querySelector('.activity-head')`,
     );
+    // Force a real remount: open a folded call in the plain reader before the installed renderer takes over.
+    await see(`document.querySelector('${current} .output')?.textContent === 'PRIVATE result'`);
+    const other = '[data-call-id="now2"]';
+
+    await page.evaluate(`
+        globalThis.plainStep = document.querySelector('${other} .step-head');
+        plainStep.click();
+    `);
+    await see(`document.querySelector('${other} .step-body')`);
+    await app.setExtensionEnabled(owner(app), "pocket-transcript.ts", true);
+    await see(`!plainStep.isConnected && document.querySelector('${other} .file-card .step-body')`);
+    await see(`document.querySelector('${current} .output')?.textContent === 'PRIVATE result'`);
     await page.navigate(`${base}/s/${id}?noext=1`);
     await see(`document.querySelector('.activity-head') && !document.querySelector('.file-card')`);
     await page.evaluate(

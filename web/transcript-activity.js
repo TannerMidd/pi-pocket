@@ -2,7 +2,7 @@
 // them (`ActivityGroup`). It hears which answer a jump asked to see (`pocket:reveal`).
 import { Fragment } from "preact";
 import { useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
-import { activityOpen } from "./activity-fold.js";
+import { activityOpen, openTools } from "./activity-fold.js";
 import { noteRevealed } from "./entry-presentation.js";
 import { argsText, callFacts, callView, describeCall, describersRevision } from "./calls.js";
 import { jumpToHistoricalEntry } from "./chat.js";
@@ -577,6 +577,8 @@ function ThoughtStep({ block, streaming, words, arriving, conversationId }) {
     </div>`;
 }
 
+const toolDisclosure = openTools(store);
+
 /** One tool call on the timeline: what it did and how it went, and tapped, its input and output. */
 function ToolStep({
     groupId,
@@ -594,9 +596,11 @@ function ToolStep({
     conversationId,
     onUse,
 }) {
-    const [expanded, setOpen] = useState(
+    const disclosure = toolDisclosure(conversationId, entryId, call.id);
+    const [expanded, show] = useState(
         () =>
             compact ||
+            disclosure?.open ||
             (revealingCall.callId === call.id &&
                 (revealingCall.groupId == null || revealingCall.groupId === groupId) &&
                 Date.now() - revealingCall.at < 2000 &&
@@ -605,6 +609,12 @@ function ToolStep({
                     revealingCall.entryId === entryId)),
     );
     const open = compact || expanded;
+
+    const setOpen = (value) => {
+        disclosure?.set(value);
+        show(value);
+    };
+
     const unrolled = useRef(-Infinity);
     const [full, setFull] = useState(null);
     const outputRef = useRef(null);
@@ -636,8 +646,9 @@ function ToolStep({
                     entryId === undefined ||
                     detail.entryId === entryId)
             ) {
+                // A jump opens its target here, not a hand-opened step to remember across renderers.
                 unrolled.current = performance.now();
-                setOpen(true);
+                show(true);
             }
         };
 
