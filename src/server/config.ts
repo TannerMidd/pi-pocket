@@ -2,11 +2,11 @@ import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypt
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { APP_ROOT } from "./api/app-root.ts";
 import { shippedPlugins } from "./plugin-metadata.ts";
 
 /** The repository root: `web/` and `src/` live here, and `node_modules/` too, except in an npx or local install. */
-export const APP_ROOT = fileURLToPath(new URL("../..", import.meta.url));
+export { APP_ROOT };
 
 /**
  * The node_modules folder with the package `name`, as Node looks for it from `from`: Pi Pocket's own, or one above

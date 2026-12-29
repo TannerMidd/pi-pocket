@@ -19,6 +19,8 @@ import {
     type TaskRuntime,
 } from "@earendil-works/pi-durable";
 import type { PocketApp } from "./app.ts";
+import { endedText, MAX_SENT, WATCH_VIA } from "./api/messages.ts";
+import { messageTask, providerOff } from "./app/message-recovery.ts";
 import { addActivity } from "./collab.ts";
 import { ChatDoc, type PrWatch, TurnsDoc, type WatchStatus, WatchDoc } from "./docs.ts";
 import { describe, HttpError } from "./errors.ts";
@@ -49,10 +51,7 @@ const context = BACKGROUND_CONTEXT;
 
 /** The extension with PR watches and webhooks; while it is off, watches wait and webhooks answer 503. */
 export const TRIGGERS_EXTENSION = "pocket-triggers";
-/** What messages from a watch are sent through: they start `[via PR watch]`. */
-export const WATCH_VIA = "PR watch";
-/** The most messages one watch sends to Pi. */
-export const MAX_SENT = 10;
+export { WATCH_VIA, MAX_SENT } from "./api/messages.ts";
 /** How often a watch looks while checks run, or soon after it told Pi something; and while all is quiet. */
 const LOOK_SOON_MS = 60_000;
 const LOOK_MS = 3 * 60_000;
@@ -302,7 +301,7 @@ export class Watches {
 
     /** Whether watches run: the triggers extension is on. */
     get running(): boolean {
-        return this.#app.loader.extensionNames().includes(TRIGGERS_EXTENSION);
+        return messageTask(this.#app, this.task) !== undefined;
     }
 
     /** A session's watch, watching or ended; a subagent's session's. */
@@ -329,10 +328,11 @@ export class Watches {
         request: WatchRequest = {},
         // A tool call's own: stopped while the GitHub checks ran, it saves no watch.
         callContext: Context = context,
+        provider = messageTask(this.#app, this.task),
     ): Promise<PrWatch> {
         const app = this.#app;
 
-        if (!this.running) {
+        if (provider === undefined) {
             throw new HttpError(409, "Triggers are turned off in Extensions.");
         }
 
@@ -524,8 +524,12 @@ export class Watches {
                 );
             }
 
+            if (messageTask(app, this.task, provider.definition.name) !== provider) {
+                throw new HttpError(409, "The watch provider changed. Try again.");
+            }
+
             const taskId = await tx.createTask(
-                this.task,
+                provider,
                 {},
                 { ownership: { kind: "conversation" }, background: true, conversationId: id },
             );
@@ -561,7 +565,11 @@ export class Watches {
     }
 
     /** Stop a session's watch, or clear one that ended (a subagent's session's). Returns it; undefined for none. */
-    async stop(asking: ConversationId): Promise<PrWatch | undefined> {
+    async stop(
+        asking: ConversationId,
+        provider?: string,
+        callContext: Context = context,
+    ): Promise<PrWatch | undefined> {
         const id = this.#app.rootOf(asking);
         const watch = await this.get(id);
 
@@ -569,6 +577,14 @@ export class Watches {
             return undefined;
         }
 
+        if (
+            provider !== undefined &&
+            (await this.#app.harness.getTask(watch.taskId, callContext))?.kind !== provider
+        ) {
+            throw new HttpError(409, "Use the watch's own provider to stop it.");
+        }
+
+        callContext.abortSignal?.throwIfAborted();
         await this.#app.harness.abortTask(watch.taskId, context).catch(() => undefined);
         await this.#app.harness.commit(async (tx) => {
             const doc = await tx.doc(WatchDoc, id);
@@ -768,7 +784,7 @@ export class Watches {
         }
 
         // Triggers are off: the watch waits, and asks GitHub nothing.
-        if (!this.running) {
+        if (providerOff(runtime) || !this.running) {
             return this.#again(runtime, this.timing.quiet, {}, context);
         }
 
@@ -930,7 +946,7 @@ export class Watches {
         // Not sent yet, and now is no time: wait, without counting a failure. Nothing is lost: what the look found is
         // told only once a send commits, so the next look finds it again.
         if (!sent) {
-            if (!this.running) {
+            if (providerOff(runtime) || !this.running) {
                 return this.#again(runtime, this.timing.quiet, {}, context);
             }
 
@@ -1123,22 +1139,4 @@ export class Watches {
     }
 }
 
-/** Why a watch ended, as the rest of a sentence. */
-export function endedText(watch: PrWatch): string {
-    switch (watch.status) {
-        case "merged":
-            return "until it was merged";
-        case "closed":
-            return "until it was closed";
-        case "gave-up":
-            return watch.max === 1 && watch.note !== undefined
-                ? watch.note
-                : `until there was more to tell than its ${watch.max} messages`;
-        case "expired":
-            return "for two weeks with nothing new, then stopped";
-        case "failed":
-            return `until it had to stop: ${watch.note ?? "something went wrong"}`;
-        default:
-            return "";
-    }
-}
+export { endedText } from "./api/messages.ts";

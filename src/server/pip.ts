@@ -36,6 +36,8 @@ import {
     type Tx,
 } from "@earendil-works/pi-durable";
 import type { PocketApp } from "./app.ts";
+import { PIP_NAME, REPORT_HEAD, type PipSession, type PipStatus } from "./api/messages.ts";
+import { messageTask, providerOff } from "./app/message-recovery.ts";
 import { normalCompactionReserve } from "./compaction.ts";
 import type { User } from "./config.ts";
 import { AuthorsDoc, FollowsDoc, PipAskedDoc, SessionsDoc } from "./docs.ts";
@@ -59,7 +61,7 @@ const context = BACKGROUND_CONTEXT;
 /** PiP's extension: its tools, its prompt, and the follow task. Selected in PiP's conversation only. */
 export const PIP_EXTENSION = "pocket-pip";
 /** What PiP is called, in the app and in what it sends. */
-export const PIP_NAME = "PiP";
+export { PIP_NAME } from "./api/messages.ts";
 /**
  * The extensions PiP runs with, in order. Not the system prompt (PiP's extension has its own) nor anything that works
  * on files and commands beyond reading: PiP hands hands-on work to sessions. None has an `afterRun` hook: assistant mode's
@@ -84,7 +86,7 @@ export const PIP_EXTENSIONS = [
  */
 export const PIP_WITHOUT = ["bash", "write", "edit"];
 /** How reports from followed sessions start, so PiP knows what they are. */
-export const REPORT_HEAD = "[report] ";
+export { REPORT_HEAD } from "./api/messages.ts";
 /** Sessions PiP may start in an hour, so a confused loop cannot fill the list. */
 const STARTS_PER_HOUR = 20;
 /**
@@ -130,18 +132,7 @@ type FollowInput = {
 type FollowState = { phase: "wait" } | { phase: "report"; text: string };
 type FollowRuntime = TaskRuntime<FollowInput, FollowState, null, object>;
 
-/** One session as PiP lists it. */
-export type PipSession = {
-    id: number;
-    title: string;
-    state: "working" | "needs approval" | "idle";
-    folder: string;
-    archived: boolean;
-    model?: string;
-    branch?: string;
-    updatedAt: number;
-    subagents?: string;
-};
+export type { PipSession } from "./api/messages.ts";
 
 /** What a tab's PiP button shows: whether PiP works, and when it last answered. */
 export type PipState = { id: number; busy: boolean; endedAt?: number };
@@ -198,22 +189,7 @@ function callLine(name: string, args: Record<string, unknown>): string {
     return first === undefined ? name : `${name} ${snippet(first, 120)}`;
 }
 
-/** How long ago, in a word or two. */
-export function ago(moment: number, now: number): string {
-    const minutes = Math.round((now - moment) / 60_000);
-
-    if (minutes < 1) {
-        return "just now";
-    }
-
-    if (minutes < 60) {
-        return `${minutes}m ago`;
-    }
-
-    const hours = Math.round(minutes / 60);
-
-    return hours < 48 ? `${hours}h ago` : `${Math.round(hours / 24)}d ago`;
-}
+export { ago } from "./api/messages.ts";
 
 export class Pip {
     readonly #app: PocketApp;
@@ -868,7 +844,7 @@ export class Pip {
     }
 
     /** A session's state now, in a few words, for the results of PiP's tools that act on it. */
-    async status(pipId: ConversationId, sessionId: number): Promise<string> {
+    async status(pipId: ConversationId, sessionId: number): Promise<PipStatus> {
         const app = this.#app;
         const user = this.#person(pipId);
         const id = this.#session(pipId, user, sessionId);
@@ -885,7 +861,7 @@ export class Pip {
                 ? "about to start"
                 : "idle";
 
-        return `/s/${String(sessionId)} now: ${state}${waiting > 0 ? `, ${String(waiting)} message${waiting === 1 ? "" : "s"} waiting` : ""}${meta.archived === true ? ", archived" : ""}, last active ${ago(meta.updatedAt, Date.now())}.`;
+        return { state, waiting, archived: meta.archived === true, updatedAt: meta.updatedAt };
     }
 
     // ─── What PiP's tools do ────────────────────────────────────────────────
@@ -1570,6 +1546,7 @@ export class Pip {
         sessionId: number,
         requestId: string | undefined,
         key: string,
+        provider = messageTask(this.#app, this.task, this.task.definition.name),
     ): Promise<{ now?: string }> {
         const app = this.#app;
         const user = this.#person(pipId);
@@ -1635,8 +1612,16 @@ export class Pip {
             }
 
             this.#count(user, "act", ACTIONS_PER_HOUR);
+
+            if (
+                provider === undefined ||
+                messageTask(app, this.task, provider.definition.name) !== provider
+            ) {
+                throw new Error("The follow provider changed. Try again.");
+            }
+
             const taskId = await tx.createTask(
-                this.task,
+                provider,
                 {
                     sessionId: id,
                     userId: user.id,
@@ -1928,7 +1913,7 @@ export class Pip {
             }, context);
         }
 
-        if (!this.available(person)) {
+        if (providerOff(runtime) || !this.available(person)) {
             return runtime.sleepUntil(
                 runtime.now() + this.holdMs,
                 { phase: "report", text },
@@ -1958,7 +1943,7 @@ export class Pip {
                                 return;
                             }
 
-                            if (!this.available(now)) {
+                            if (providerOff(runtime) || !this.available(now)) {
                                 off = true;
 
                                 return;

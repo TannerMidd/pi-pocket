@@ -334,6 +334,10 @@ export interface Host {
      * @experimental
      */
     cwdOf(conversationId: ConversationId): string;
+    /** Checked tool calls, sections and provider-local recovery. @experimental */
+    readonly schedules: import("pi-pocket/api/messages").ScheduleActions;
+    readonly watches: import("pi-pocket/api/messages").WatchActions;
+    readonly pip: import("pi-pocket/api/messages").PipActions;
     /**
      * The role of a person by id: `"owner"`, `"guest"`, or `"viewer"`. It is `undefined` for an id that is not a person here.
      * @since 0.27.0
