@@ -232,7 +232,7 @@ The app's on and off switch. See [`SwitchProps`](#switchprops).
 readonly HtmlPreview: FunctionComponent<{ source: string; title?: string }>;
 ```
 
-Unreleased · Experimental
+Since 0.38.0 · Experimental
 
 HTML drawn as a page, with its scripts off.
 
@@ -242,7 +242,7 @@ HTML drawn as a page, with its scripts off.
 readonly Marked: FunctionComponent<{ text: string; hits?: readonly number[] }>;
 ```
 
-Unreleased · Experimental
+Since 0.38.0 · Experimental
 
 Text with the letters at `hits` (indexes) marked.
 
@@ -252,7 +252,7 @@ Text with the letters at `hits` (indexes) marked.
 readonly PlaceTile: FunctionComponent<PlaceTileProps>;
 ```
 
-Unreleased · Experimental
+Since 0.38.0 · Experimental
 
 A tile of the app's places: an icon with a count or a dot, and a label.
 
@@ -265,7 +265,7 @@ readonly Slide: FunctionComponent<{
 }>;
 ```
 
-Unreleased · Experimental
+Since 0.38.0 · Experimental
 
 The bar that a `useSlide` box draws.
 
@@ -275,7 +275,7 @@ The bar that a `useSlide` box draws.
 useBack(open: boolean, close: () => void): void;
 ```
 
-Unreleased · Experimental
+Since 0.38.0 · Experimental
 
 A hook: while `open` is true, back calls `close`, which must make `open` false.
 
@@ -285,7 +285,7 @@ A hook: while `open` is true, back calls `close`, which must make `open` false.
 usePresence<T>(value: T | null | undefined, ms?: number): [T | null, boolean];
 ```
 
-Unreleased · Experimental
+Since 0.38.0 · Experimental
 
 A hook: keeps a value for `ms` after it goes, so that it can animate out. Gives the value, and whether it leaves.
 
@@ -295,7 +295,7 @@ A hook: keeps a value for `ms` after it goes, so that it can animate out. Gives 
 useScrollMore(): (element: HTMLElement | null) => void;
 ```
 
-Unreleased · Experimental
+Since 0.38.0 · Experimental
 
 A hook: a ref for a vertical scroller. Its `data-more` says `up`, `down` or `both` until it all fits. The ref watches scrolling, size and content changes and stops when the element goes.
 
@@ -310,7 +310,7 @@ useSlide(
 ): { at: number; size: number; instant: boolean } | null;
 ```
 
-Unreleased · Experimental
+Since 0.38.0 · Experimental
 
 A hook: where the element that matches `selector` stands in `ref`, for `Slide`. Measured again when `key` changes.
 
@@ -328,7 +328,7 @@ dragWidth(
 ): void;
 ```
 
-Unreleased · Experimental
+Since 0.38.0 · Experimental
 
 Drags an element's width from a `pointerdown`. `done` gets the width when the pointer lets go.
 
@@ -338,7 +338,7 @@ Drags an element's width from a `pointerdown`. `done` gets the width when the po
 panelsBeside(): boolean;
 ```
 
-Unreleased · Experimental
+Since 0.38.0 · Experimental
 
 Whether panels stand beside the conversation now. In a narrower window they cover it.
 
@@ -348,7 +348,7 @@ Whether panels stand beside the conversation now. In a narrower window they cove
 highlight(lines: readonly string[], lang: string): VNode[];
 ```
 
-Unreleased · Experimental
+Since 0.38.0 · Experimental
 
 Lines of code in the app's colors, one node for each line.
 
@@ -829,7 +829,7 @@ insertText(text: string, options?: { inline?: boolean; mention?: boolean }): voi
 
 Since 0.19.0 · Experimental
 
-Puts text into the message box of the session that the tab shows, after what is there: on a new paragraph, or with `inline: true`, after a space. With `mention: true` (unreleased), it is a file mention, as the Files panel puts one. The person sends it, or not: it never sends. A sheet that shows closes, so the box shows. With no session open, it does nothing. Text past 100,000 characters throws.
+Puts text into the message box of the session that the tab shows, after what is there: on a new paragraph, or with `inline: true`, after a space. With `mention: true` (experimental since 0.38.0), it is a file mention, as the Files panel puts one. The person sends it, or not: it never sends. A sheet that shows closes, so the box shows. With no session open, it does nothing. Text past 100,000 characters throws.
 
 ### `pip`
 
@@ -860,7 +860,7 @@ definePoint<P extends object = object, D = unknown>(
 ): Added<PointSpec<P, D>> & { readonly id: string };
 ```
 
-Unreleased · Experimental
+Since 0.38.0 · Experimental
 
 Defines a place that other modules contribute to. Its full name is `<module>.<id>`. See [Points and services](../points.md).
 
@@ -873,7 +873,7 @@ contribute<P extends object = object, D = unknown, I = unknown>(
 ): Added<ContributionSpec<P, D, I>>;
 ```
 
-Unreleased · Experimental
+Since 0.38.0 · Experimental
 
 Contributes to a point: another module's (`<module>.<id>`), or one of the app's own views (`home`). It waits for a point that is not there yet. See [Points and services](../points.md).
 
@@ -883,7 +883,7 @@ Contributes to a point: another module's (`<module>.<id>`), or one of the app's 
 usePoint<T = unknown>(point: string): T | null;
 ```
 
-Unreleased · Experimental
+Since 0.38.0 · Experimental
 
 A hook: what a point holds now. A component for a `slot`, an array for a `list`, a `KeyedPoint` for a `keyed` one, and null when no module defines it. Give the shape you expect as the type. See [Points and services](../points.md).
 
@@ -893,7 +893,7 @@ A hook: what a point holds now. A component for a `slot`, an array for a `list`,
 provide(service: object): void;
 ```
 
-Unreleased · Experimental
+Since 0.38.0 · Experimental
 
 Offers other modules a service, one for each module. It counts from when the module is set up. See [Points and services](../points.md).
 
@@ -906,7 +906,7 @@ use(service: "core:session-list"): SessionListService;
 use<T extends object = object>(service: string): T | undefined;
 ```
 
-Unreleased · Experimental
+Since 0.38.0 · Experimental
 
 What a module offers now, or the app (`core:sessions`, `core:home`, `core:session-list`). Undefined when it does not run. Do not keep it. See [Points and services](../points.md).
 
@@ -916,7 +916,7 @@ What a module offers now, or the app (`core:sessions`, `core:home`, `core:sessio
 onService(service: string, run: () => void): () => void;
 ```
 
-Unreleased · Experimental
+Since 0.38.0 · Experimental
 
 Calls `run` when a service comes, changes, or goes. Returns how to stop. See [Points and services](../points.md).
 
@@ -1093,7 +1093,7 @@ Since 0.14.0 · Stable
 
 Loads a stylesheet from the browser module's folder, such as `pocket.style("look.css")`, into the app's own cascade layer (a theme's rules win over it). The stylesheet goes with this version. A path out of the folder throws. When the stylesheet does not load, a notice says so. A browser module that is one file has no folder, so it cannot load a stylesheet.
 
-The promise is unreleased and experimental. It gives `true` once the stylesheet applies, and `false` when it does not load, or when this version of the module goes first. It never rejects, so you can ignore it. Wait for it only before you show something that would look broken without its styles. It has no time limit. An `await` in the default export holds back all that the module adds, so do that only when nothing of it should show without its styles. An older Pi Pocket gives `undefined`, so there `await` goes on at once.
+The promise is experimental since 0.38.0. It gives `true` once the stylesheet applies, and `false` when it does not load, or when this version of the module goes first. It never rejects, so you can ignore it. Wait for it only before you show something that would look broken without its styles. It has no time limit. An `await` in the default export holds back all that the module adds, so do that only when nothing of it should show without its styles. An older Pi Pocket gives `undefined`, so there `await` goes on at once.
 
 ### `onDispose`
 
@@ -1398,7 +1398,7 @@ A button in the top bar. `title`, `icon`, `iconPath`, and `badge` are as for a r
 
 ### `ComposerFrame`
 
-Unreleased · Experimental
+Since 0.38.0 · Experimental
 
 The full [message box](../views.md#composer-the-message-box), as opposed to a layout inside it. Pass this type as the first type argument of `pocket.contribute` with `"composer"` and `data: { frame: true }`. It adds display facts, the visible toolbar ids and their parts, suggestion and hint mounts, the individual delivery controls and actions to manage overflow. The draft, suggestion text and file data stay in the actual controls. See [the exact type](../../../types/pocket.d.ts).
 
@@ -1497,7 +1497,7 @@ What a view's component gets: the `model`, `actions`, and `parts` of its slot, a
 type PointMode = "slot" | "list" | "keyed";
 ```
 
-Unreleased · Experimental
+Since 0.38.0 · Experimental
 
 How a point holds what modules contribute: `slot` draws one, `list` all in order, `keyed` one for each key.
 
@@ -1512,7 +1512,7 @@ interface PointSpec<P extends object = object, D = unknown> {
 }
 ```
 
-Unreleased · Experimental
+Since 0.38.0 · Experimental
 
 A place that other modules can contribute to.
 
@@ -1534,7 +1534,7 @@ interface PointCandidate<D = unknown> {
 }
 ```
 
-Unreleased · Experimental
+Since 0.38.0 · Experimental
 
 What `validate` gets of a contribution: its plain data, and whether it draws and runs.
 
@@ -1557,7 +1557,7 @@ interface ContributionSpec<P extends object = object, D = unknown, I = unknown> 
 }
 ```
 
-Unreleased · Experimental
+Since 0.38.0 · Experimental
 
 What a module contributes to a point.
 
@@ -1576,7 +1576,7 @@ type PointProps<P extends object = object> = P & {
 };
 ```
 
-Unreleased · Experimental
+Since 0.38.0 · Experimental
 
 The props of a contribution's component: what the point's owner gives it, and these.
 
@@ -1597,7 +1597,7 @@ interface PointEntry<P extends object = object, D = unknown, I = unknown> {
 }
 ```
 
-Unreleased · Experimental
+Since 0.38.0 · Experimental
 
 A contribution as `usePoint` gives it. `Component` and `run` are safe: a failure stays with the module that has it.
 
@@ -1614,7 +1614,7 @@ interface KeyedPoint<P extends object = object, D = unknown, I = unknown> {
 }
 ```
 
-Unreleased · Experimental
+Since 0.38.0 · Experimental
 
 What `usePoint` gives for a `keyed` point.
 
@@ -1642,7 +1642,7 @@ interface ShownSession {
 }
 ```
 
-Unreleased · Experimental
+Since 0.38.0 · Experimental
 
 What `core:sessions` says of the session that this tab shows. Frozen, and the same object until a fact changes.
 
@@ -1666,7 +1666,7 @@ interface SessionsService {
 }
 ```
 
-Unreleased · Experimental
+Since 0.38.0 · Experimental
 
 The app's service `core:sessions`.
 
@@ -1696,7 +1696,7 @@ interface HomeFacts {
 }
 ```
 
-Unreleased · Experimental
+Since 0.38.0 · Experimental
 
 What Home shows of the app, besides its model. Frozen, and the same object until a fact changes.
 
@@ -1725,7 +1725,7 @@ interface HomeRow {
 }
 ```
 
-Unreleased · Experimental
+Since 0.38.0 · Experimental
 
 How the app's own rows show a session.
 
@@ -1756,7 +1756,7 @@ interface HomeService {
 }
 ```
 
-Unreleased · Experimental
+Since 0.38.0 · Experimental
 
 The app's service `core:home`.
 
@@ -1810,7 +1810,7 @@ interface SessionFacts extends ViewSession {
 }
 ```
 
-Unreleased · Experimental
+Since 0.38.0 · Experimental
 
 A session as `core:session-list` gives it: a [`ViewSession`](#viewsession), and what a row shows of it. Frozen, and the same object until a fact of it changes.
 
@@ -1848,7 +1848,7 @@ interface SessionWorkspace {
 }
 ```
 
-Unreleased · Experimental
+Since 0.38.0 · Experimental
 
 A workspace of the session list. `letter` is null for one that is only a folder.
 
@@ -1871,7 +1871,7 @@ interface SessionListFacts {
 }
 ```
 
-Unreleased · Experimental
+Since 0.38.0 · Experimental
 
 What a session list shows. Frozen, and the same object until a fact changes.
 
@@ -1899,7 +1899,7 @@ interface SessionListAdd {
 }
 ```
 
-Unreleased · Experimental
+Since 0.38.0 · Experimental
 
 What a module added to the session list: a chip, an action (`run(ids)`), or a filter (`run()`).
 
@@ -1916,7 +1916,7 @@ interface SessionSelection {
 }
 ```
 
-Unreleased · Experimental
+Since 0.38.0 · Experimental
 
 The list's own selection, for the Select of a session's menu. `select` adds a session to it, and `count` says how many it has.
 
@@ -1969,7 +1969,7 @@ interface SessionListService {
 }
 ```
 
-Unreleased · Experimental
+Since 0.38.0 · Experimental
 
 The app's service `core:session-list`: what a session list shows, and what it can do.
 
@@ -2007,7 +2007,7 @@ interface PlaceTileProps {
 }
 ```
 
-Unreleased · Experimental
+Since 0.38.0 · Experimental
 
 A tile of the app's places.
 
@@ -2064,7 +2064,7 @@ interface TranscriptRow {
 }
 ```
 
-Unreleased · Experimental
+Since 0.38.0 · Experimental
 
 A row of the conversation, in the `items` of the [`conversation`](../views.md#conversation-the-transcript) view. It stays the same object for as long as what it shows is the same, so a view can skip it.
 
@@ -2718,8 +2718,8 @@ interface IconProps {
 
 Since 0.14.0 · Stable
 
-- `class`, `stroke` (unreleased): an extra CSS class and the stroke width in the 24 × 24 icon.
-- `part` (unreleased): its `data-part`, for themes.
+- `class`, `stroke` (experimental since 0.38.0): an extra CSS class and the stroke width in the 24 × 24 icon.
+- `part` (experimental since 0.38.0): its `data-part`, for themes.
 - `name`: the name of one of the app's icons.
 - `path`: an icon of your own, as for `iconPath`.
 - `size`: its width and height, in pixels.
@@ -2751,10 +2751,10 @@ interface MarkdownProps {
 Since 0.14.0 · Stable
 
 - `text`: the Markdown to show.
-- `breaks` (unreleased, experimental): `false` for a Markdown file, where a single line break is a space.
-- `base` (unreleased, experimental): the folder that the text's relative file links start from.
-- `class` (unreleased, experimental): more classes for its element.
-- `cache` (unreleased, experimental): `false` for text that is still being written. Its pages, images, and diffs show as code until it is whole.
+- `breaks` (experimental since 0.38.0): `false` for a Markdown file, where a single line break is a space.
+- `base` (experimental since 0.38.0): the folder that the text's relative file links start from.
+- `class` (experimental since 0.38.0): more classes for its element.
+- `cache` (experimental since 0.38.0): `false` for text that is still being written. Its pages, images, and diffs show as code until it is whole.
 
 ### `FenceProps`
 

@@ -834,7 +834,7 @@ export interface PocketHost {
     /**
      * Whether a person may steer Pi in a session now, such as the one recorded on deferred work. It gives no access.
      *
-     * @experimental Unreleased: it can change in a minor release (docs/extensions/policies/api-stability.md).
+     * @experimental In 0.38.0: it can change in a minor release (docs/extensions/policies/api-stability.md).
      */
     canSteer(conversationId: ConversationId, personId: string | undefined): boolean;
     /** Internal: recheck the Design renderer creator's app-wide access and turn after the opening request ends. */

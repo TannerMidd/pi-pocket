@@ -248,7 +248,7 @@ The role of a person by id: `"owner"`, `"guest"`, or `"viewer"`. It is `undefine
 canSteer(conversationId: ConversationId, personId: string | undefined): boolean;
 ```
 
-Unreleased · Experimental
+Since 0.38.0 · Experimental
 
 Whether a person may steer Pi in a session now: the owner or a guest, in a session that the person can see. It is `false` for a viewer, and for an id that is not a person here. It only reads, and gives no access. Check it again before work that waited, because access can end. Check that it is there first: `host.canSteer?.(id, personId)`.
 

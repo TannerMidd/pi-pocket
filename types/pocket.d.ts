@@ -329,7 +329,7 @@ export interface Host {
     /**
      * Whether a person may steer Pi in a session now, by core's own rules. Read only: it gives no access. Check it
      * again before work that waited.
-     * @since unreleased
+     * @since 0.38.0
      * @experimental
      */
     canSteer(conversationId: ConversationId, personId: string | undefined): boolean;
@@ -2052,7 +2052,7 @@ export interface Web {
     /**
      * Declares the module's settings, while it loads. Core keeps the owner's values, and shows the settings in the
      * Extensions sheet. Its browser module reads them in the tabs of the people it is for, or of fewer with `access`
-     * (unreleased). Only the owner changes them.
+     * (experimental since 0.38.0). Only the owner changes them.
      * @since 0.22.0
      * @experimental
      */
@@ -3321,7 +3321,7 @@ type ViewData<Model, Actions, Parts extends string> = {
  * A row of the conversation. It stays the same object for as long as what it shows is the same, so a view can skip it.
  * Put `message` and `answer` in a frame of your own with the id `anchor`, where Find and links lead. The app draws the
  * other kinds whole: `activity` (steps), `card`, and `event` (a command, a note, a divider). A `mark` is only its anchor.
- * @since unreleased
+ * @since 0.38.0
  * @experimental
  */
 export interface TranscriptRow {
@@ -3349,7 +3349,7 @@ export type ViewMap = {
             wide: boolean;
             sidebar: "open" | "folded" | "none";
             panel: "files" | "browser" | "extension" | "people" | "peeks" | null;
-            /** A request for one window from the standard workspace, or null for the whole layout. @since unreleased */
+            /** A request for one window from the standard workspace, or null for the whole layout. @since 0.38.0 @experimental */
             part: "Main" | "Sessions" | "Sidebar" | "Panel" | null;
             /** Available layers, including those under a board. No page payload or index parameters. */
             board: "running" | "subagents" | null;
@@ -3746,7 +3746,7 @@ export type ViewMap = {
 /**
  * A complete message box. Use `pocket.contribute<ComposerFrame>("composer", { data: { frame: true }, ... })`.
  * The original ViewMap["composer"] still gets its automatic frame and only the 3 editor actions.
- * @since unreleased
+ * @since 0.38.0
  * @experimental
  */
 export type ComposerFrame = ViewMap["composer"] &
@@ -3823,14 +3823,14 @@ export interface ViewSpec<S extends ViewSlot = ViewSlot> {
 
 /**
  * How a point holds what modules contribute: `slot` draws one, `list` all in order, `keyed` one for each key.
- * @since unreleased
+ * @since 0.38.0
  * @experimental
  */
 export type PointMode = "slot" | "list" | "keyed";
 
 /**
  * What `validate` gets of a contribution: its plain data, and whether it draws and runs.
- * @since unreleased
+ * @since 0.38.0
  * @experimental
  */
 export interface PointCandidate<D = unknown> {
@@ -3848,7 +3848,7 @@ export interface PointCandidate<D = unknown> {
 
 /**
  * A place that other modules can contribute to.
- * @since unreleased
+ * @since 0.38.0
  * @experimental
  */
 export interface PointSpec<P extends object = object, D = unknown> {
@@ -3863,7 +3863,7 @@ export interface PointSpec<P extends object = object, D = unknown> {
 
 /**
  * The props of a contribution's component: what the point's owner gives it, and these.
- * @since unreleased
+ * @since 0.38.0
  * @experimental
  */
 export type PointProps<P extends object = object> = P & {
@@ -3877,7 +3877,7 @@ export type PointProps<P extends object = object> = P & {
 
 /**
  * What a module contributes to a point.
- * @since unreleased
+ * @since 0.38.0
  * @experimental
  */
 export interface ContributionSpec<P extends object = object, D = unknown, I = unknown> {
@@ -3897,7 +3897,7 @@ export interface ContributionSpec<P extends object = object, D = unknown, I = un
 
 /**
  * A contribution as `usePoint` gives it. `Component` and `run` are safe: a failure stays with the module that has it.
- * @since unreleased
+ * @since 0.38.0
  * @experimental
  */
 export interface PointEntry<P extends object = object, D = unknown, I = unknown> {
@@ -3913,7 +3913,7 @@ export interface PointEntry<P extends object = object, D = unknown, I = unknown>
 
 /**
  * What `usePoint` gives for a `keyed` point.
- * @since unreleased
+ * @since 0.38.0
  * @experimental
  */
 export interface KeyedPoint<P extends object = object, D = unknown, I = unknown> {
@@ -3927,7 +3927,7 @@ export interface KeyedPoint<P extends object = object, D = unknown, I = unknown>
 
 /**
  * What `core:sessions` says of the session that this tab shows. Frozen, and the same object until a fact changes.
- * @since unreleased
+ * @since 0.38.0
  * @experimental
  */
 export interface ShownSession {
@@ -3957,7 +3957,7 @@ export interface ShownSession {
 
 /**
  * The app's service `core:sessions`.
- * @since unreleased
+ * @since 0.38.0
  * @experimental
  */
 export interface SessionsService {
@@ -3970,7 +3970,7 @@ export interface SessionsService {
 
 /**
  * What Home shows of the app, besides its model. Frozen, and the same object until a fact changes.
- * @since unreleased
+ * @since 0.38.0
  * @experimental
  */
 export interface HomeFacts {
@@ -4004,7 +4004,7 @@ export interface HomeFacts {
 
 /**
  * How the app's own rows show a session.
- * @since unreleased
+ * @since 0.38.0
  * @experimental
  */
 export interface HomeRow {
@@ -4024,7 +4024,7 @@ export interface HomeRow {
 
 /**
  * The app's service `core:home`.
- * @since unreleased
+ * @since 0.38.0
  * @experimental
  */
 export interface HomeService {
@@ -4054,7 +4054,7 @@ export interface HomeService {
 
 /**
  * A session as `core:session-list` gives it. Frozen, and the same object until a fact of it changes.
- * @since unreleased
+ * @since 0.38.0
  * @experimental
  */
 export interface SessionFacts extends ViewSession {
@@ -4117,7 +4117,7 @@ export interface SessionFacts extends ViewSession {
 
 /**
  * A workspace of the session list.
- * @since unreleased
+ * @since 0.38.0
  * @experimental
  */
 export interface SessionWorkspace {
@@ -4131,7 +4131,7 @@ export interface SessionWorkspace {
 
 /**
  * What a session list shows. Frozen, and the same object until a fact changes.
- * @since unreleased
+ * @since 0.38.0
  * @experimental
  */
 export interface SessionListFacts {
@@ -4158,7 +4158,7 @@ export interface SessionListFacts {
 
 /**
  * What a module added to the session list: a chip, an action (`run(ids)`), or a filter (`run()`).
- * @since unreleased
+ * @since 0.38.0
  * @experimental
  */
 export interface SessionListAdd {
@@ -4177,7 +4177,7 @@ export interface SessionListAdd {
 
 /**
  * The list's own selection, for the Select of a session's menu.
- * @since unreleased
+ * @since 0.38.0
  * @experimental
  */
 export interface SessionSelection {
@@ -4188,7 +4188,7 @@ export interface SessionSelection {
 
 /**
  * The app's service `core:session-list`: what a session list shows, and what it can do.
- * @since unreleased
+ * @since 0.38.0
  * @experimental
  */
 export interface SessionListService {
@@ -4251,7 +4251,7 @@ export interface SessionListService {
 
 /**
  * A tile of the app's places.
- * @since unreleased
+ * @since 0.38.0
  * @experimental
  */
 export interface PlaceTileProps {
@@ -4580,11 +4580,11 @@ export interface Added<S> {
  * @since 0.14.0
  */
 export interface IconProps {
-    /** Extra CSS class on the icon. @since unreleased */
+    /** Extra CSS class on the icon. @since 0.38.0 @experimental */
     class?: string;
-    /** Its `data-part`, for themes. @since unreleased */
+    /** Its `data-part`, for themes. @since 0.38.0 @experimental */
     part?: string;
-    /** Stroke width in the 24 × 24 icon. @since unreleased */
+    /** Stroke width in the 24 × 24 icon. @since 0.38.0 @experimental */
     stroke?: number;
     /**
      * The name of one of the app's icons.
@@ -4627,25 +4627,25 @@ export interface MarkdownProps {
     text: string;
     /**
      * `false` for a Markdown file, where a single line break is a space.
-     * @since unreleased
+     * @since 0.38.0
      * @experimental
      */
     breaks?: boolean;
     /**
      * The folder that the text's relative file links start from.
-     * @since unreleased
+     * @since 0.38.0
      * @experimental
      */
     base?: string | null;
     /**
      * More classes for its element.
-     * @since unreleased
+     * @since 0.38.0
      * @experimental
      */
     class?: string;
     /**
      * `false` for text that is still being written: its pages, images, and diffs show as code until it is whole.
-     * @since unreleased
+     * @since 0.38.0
      * @experimental
      */
     cache?: boolean;
@@ -4820,25 +4820,25 @@ export interface Pocket {
     readonly Switch: FunctionComponent<SwitchProps>;
     /**
      * HTML drawn as a page, with its scripts off.
-     * @since unreleased
+     * @since 0.38.0
      * @experimental
      */
     readonly HtmlPreview: FunctionComponent<{ source: string; title?: string }>;
     /**
      * Text with the letters at `hits` (indexes) marked.
-     * @since unreleased
+     * @since 0.38.0
      * @experimental
      */
     readonly Marked: FunctionComponent<{ text: string; hits?: readonly number[] }>;
     /**
      * A tile of the app's places: an icon with a count or a dot, and a label.
-     * @since unreleased
+     * @since 0.38.0
      * @experimental
      */
     readonly PlaceTile: FunctionComponent<PlaceTileProps>;
     /**
      * The bar that a `useSlide` box draws.
-     * @since unreleased
+     * @since 0.38.0
      * @experimental
      */
     readonly Slide: FunctionComponent<{
@@ -4847,25 +4847,25 @@ export interface Pocket {
     }>;
     /**
      * A hook: while `open` is true, back calls `close`, which must make `open` false.
-     * @since unreleased
+     * @since 0.38.0
      * @experimental
      */
     useBack(open: boolean, close: () => void): void;
     /**
      * A hook: keeps a value for `ms` after it goes, so that it can animate out. Gives the value, and whether it leaves.
-     * @since unreleased
+     * @since 0.38.0
      * @experimental
      */
     usePresence<T>(value: T | null | undefined, ms?: number): [T | null, boolean];
     /**
      * A ref for a vertical scroller. Its `data-more` says `up`, `down` or `both` until it all fits.
-     * @since unreleased
+     * @since 0.38.0
      * @experimental
      */
     useScrollMore(): (element: HTMLElement | null) => void;
     /**
      * A hook: where the element that matches `selector` stands in `ref`, for `Slide`. Measured again when `key` changes.
-     * @since unreleased
+     * @since 0.38.0
      * @experimental
      */
     useSlide(
@@ -4876,7 +4876,7 @@ export interface Pocket {
     ): { at: number; size: number; instant: boolean } | null;
     /**
      * Drags an element's width from a `pointerdown`. `done` gets the width when the pointer lets go.
-     * @since unreleased
+     * @since 0.38.0
      * @experimental
      */
     dragWidth(
@@ -4890,13 +4890,13 @@ export interface Pocket {
     ): void;
     /**
      * Whether panels stand beside the conversation now. In a narrower window they cover it.
-     * @since unreleased
+     * @since 0.38.0
      * @experimental
      */
     panelsBeside(): boolean;
     /**
      * Lines of code in the app's colors, one node for each line.
-     * @since unreleased
+     * @since 0.38.0
      * @experimental
      */
     highlight(lines: readonly string[], lang: string): VNode[];
@@ -5034,7 +5034,7 @@ export interface Pocket {
     rail(spec: RailSpec): Added<RailSpec>;
     /**
      * Defines a place that other modules contribute to. Its full name is `<module>.<id>`.
-     * @since unreleased
+     * @since 0.38.0
      * @experimental
      */
     definePoint<P extends object = object, D = unknown>(
@@ -5044,7 +5044,7 @@ export interface Pocket {
     /**
      * Contributes to a point: another module's (`<module>.<id>`), or one of the app's own views (`home`). It waits for a
      * point that is not there yet.
-     * @since unreleased
+     * @since 0.38.0
      * @experimental
      */
     contribute<P extends object = object, D = unknown, I = unknown>(
@@ -5054,19 +5054,19 @@ export interface Pocket {
     /**
      * A hook: what a point holds now. A component for a `slot`, an array for a `list`, a `KeyedPoint` for a `keyed` one, and
      * null when no module defines it. Give the shape you expect as the type.
-     * @since unreleased
+     * @since 0.38.0
      * @experimental
      */
     usePoint<T = unknown>(point: string): T | null;
     /**
      * Offers other modules a service, one for each module. It counts from when the module is set up.
-     * @since unreleased
+     * @since 0.38.0
      * @experimental
      */
     provide(service: object): void;
     /**
      * What a module offers now, or the app (`core:sessions`, `core:home`, `core:session-list`). Undefined when it does not run. Do not keep it.
-     * @since unreleased
+     * @since 0.38.0
      * @experimental
      */
     use(service: "core:sessions"): SessionsService;
@@ -5075,7 +5075,7 @@ export interface Pocket {
     use<T extends object = object>(service: string): T | undefined;
     /**
      * Calls `run` when a service comes, changes, or goes. Returns how to stop.
-     * @since unreleased
+     * @since 0.38.0
      * @experimental
      */
     onService(service: string, run: () => void): () => void;
@@ -5210,7 +5210,7 @@ export interface Pocket {
     mathInline(spec: MathInlineSpec): Added<MathInlineSpec>;
     /**
      * Puts text into the message box, after what is there, for the person to send. It never sends. With
-     * `mention: true` (unreleased, experimental), the text is a file mention, as the Files panel puts one.
+     * `mention: true` (experimental since 0.38.0), the text is a file mention, as the Files panel puts one.
      * @since 0.19.0
      * @experimental
      */
@@ -5283,7 +5283,7 @@ export interface Pocket {
      */
     reservedKey(event: KeyboardEvent): boolean;
     /**
-     * Loads a stylesheet from the browser module's folder. The promise (unreleased, experimental) is true once the
+     * Loads a stylesheet from the browser module's folder. The promise (experimental since 0.38.0) is true once the
      * stylesheet applies, and false when it does not load or this version of the module goes first. It never rejects.
      * @since 0.14.0
      */

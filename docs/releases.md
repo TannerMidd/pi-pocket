@@ -2,7 +2,11 @@
 
 Pi Pocket ships a stable release every Friday. Between two Fridays, the next release comes out as betas that people can choose to run.
 
-**Latest beta: [0.38.0-beta.1](https://github.com/TannerMidd/pi-pocket/releases/tag/v0.38.0-beta.1) · Your layout and shortcuts.** In the web app, open **Appearance → Layout** to rearrange buttons or choose views from extensions. Owners can [ask Pi for a new layout](extensions/customize.md) in a session, and it changes in the browser where they asked. Press `?` to change keyboard shortcuts. Each person can choose a different setup in each browser.
+**Latest beta: [0.38.0-beta.1](https://github.com/TannerMidd/pi-pocket/releases/tag/v0.38.0-beta.1) · Change the web app as you chat.** As the owner, [ask Pi](extensions/customize.md) in your current local session to move a button or put the session list on the right. You see the change in that browser. Themes, button moves and views already turned on need no approval.
+
+- **New extensions** start off. Tap **Turn on** in the conversation only if you trust the code. It runs on the server with your rights, and later edits go live without another prompt.
+- **Undo** restores your previous choice. It can turn off an extension it just enabled if nothing changed since. To restore an edited file, ask Pi to undo the edit.
+- **Your layout and shortcuts** stay personal to each browser. Choose views in **Appearance → Layout** and press `?` to change shortcuts. Home, the session list, the conversation and the message box now come from installed extensions. Pi Pocket Desktop draws its own interface.
 
 **Latest release: [0.37.4](https://github.com/TannerMidd/pi-pocket/releases/tag/v0.37.4) · Crisp corners for widgets.** Minimized widgets and the widget sheet on phones now have the same crisp corners as the rest of the app. The Pocket theme's description and the docs agree ([#677](https://github.com/TannerMidd/pi-pocket/pull/677)).
 

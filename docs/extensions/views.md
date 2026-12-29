@@ -72,7 +72,7 @@ The output goes into a flex row, or a column on a phone. `Sidebar` is `Navigatio
 
 What you leave out, the app gives in another way: without `Sessions`, the rail's Sessions button and Ctrl+B or ⌘+B open the list over the window; without `Navigation`, Account stays in a corner; without `Panel`, an open panel shows after your output.
 
-#### Arrange a window yourself (unreleased)
+#### Arrange a window yourself
 
 `pocket-workspace` is the standard workspace. It makes the windows from these same pieces. Each piece mounts only the current target and keeps the person's choice of its view. Use a whole window or its pieces, not both.
 
@@ -91,7 +91,7 @@ What you leave out, the app gives in another way: without `Sessions`, the rail's
 | `actions` | `open(itemId)`, `home()`                                                                                                                                               |
 | `parts`   | `Items`, or the single ones: `Sessions`, `Activity`, `Tools`, `Assistant`, `Pins`, `Tiles`                                                                             |
 
-The built-in navigation is the `pocket-navigation` module. Like any view, it gets these additional facts (unreleased):
+The built-in navigation is the `pocket-navigation` module. Like any view, it gets these additional facts:
 
 - `entries`, the visible navigation slot in the person's order, includes the fixed `core:account`, the folded-list controls and the available pins on a wide screen. Each has `id`, `label` and `pin`. A pin also has `active`, `badge`, and a control in `parts[id]` with its own gesture and current target. `parts.Avatar` shows the signed-in person's mark. `Items` and `BuiltIn` leave Account to the app when nested in another navigation.
 - `conversationId` and `activeId` (the session marked open). `shortcuts` follows the keyboard's workspace order: `id`, `title`, `busy`, `waiting`, `failed`, `background` and `unread`. `actions.session(id)` opens a current shortcut. `actions.newSession?()` opens the folder picker.
@@ -107,7 +107,7 @@ The original `items` summaries stay available. The app asks the standard provide
 | `actions` | `open(id)`, `openMenu(id)`, `search(text)`, `newSession?()`, `show(tab)`, `keep(patch)`, `find?()`                                                                                                             |
 | `parts`   | `Header`, `Search`, `Tabs`, `List`                                                                                                                                                                             |
 
-`tab`, `kept`, `show`, `keep`, and `find` are unreleased. `keep` keeps plain data of yours, up to 20 kB, while the list is closed, and gives it back in `kept`. What each row shows, and what the list does with sessions, is in the service [`core:session-list`](reference/pocket.md#sessionlistservice). The app's own list has [points of its own](points.md#the-session-lists-points).
+`keep` keeps plain data of yours, up to 20 kB, while the list is closed, and gives it back in `kept`. What each row shows, and what the list does with sessions, is in the service [`core:session-list`](reference/pocket.md#sessionlistservice). The app's own list has [points of its own](points.md#the-session-lists-points).
 
 ### `home`: no session open
 
@@ -117,9 +117,9 @@ The original `items` summaries stay available. The app asks the standard provide
 | `actions` | `open(id)`, `openMenu(id)`, `newSession?()`, `launcher()` |
 | `parts`   | `Welcome`, `Sessions`, `Shortcuts`, `List`                |
 
-`List` (unreleased) is the session list without the frame that `Sessions` has. Draw one of the two: the app refuses both. What else home shows, such as where a new session starts, is in the service [`core:home`](reference/pocket.md#homeservice).
+`List` is the session list without the frame that `Sessions` has. Draw one of the two: the app refuses both. What else home shows, such as where a new session starts, is in the service [`core:home`](reference/pocket.md#homeservice).
 
-Pi Pocket's own home is a module too, `pocket-home`. To replace only the welcome that stands beside the session list, contribute to its point (unreleased). Your component gets home's `model` and `actions`, and `BuiltIn`:
+Pi Pocket's own home is a module too, `pocket-home`. To replace only the welcome that stands beside the session list, contribute to its point. Your component gets home's `model` and `actions`, and `BuiltIn`:
 
 ```javascript
 pocket.contribute?.("pocket-home.welcome", {
@@ -162,11 +162,11 @@ pocket.contribute("pocket-topbar.button", {
 
 ### `conversation`: the transcript
 
-|           |                                                                                                                                                                                                                         |
-| --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `model`   | `conversationId`, `title`, `busy`, `hasEarlier`, `rows` (`{ key, id, role, text, at }`: what people and Pi wrote, not tool calls); unreleased: `items`, `history`, `loading`, `arriving`, `empty`, `forkedFrom`, `part` |
-| `actions` | `open(rowId)`, `bottom()`; unreleased: `earlier()`, `current()`, `source()`                                                                                                                                             |
-| `parts`   | `Empty`, `Transcript`; unreleased: `Where`, and `parts[key]` for each of `items`                                                                                                                                        |
+|           |                                                                                                                                                                                                             |
+| --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `model`   | `conversationId`, `title`, `busy`, `hasEarlier`, `rows` (`{ key, id, role, text, at }`: what people and Pi wrote, not tool calls), `items`, `history`, `loading`, `arriving`, `empty`, `forkedFrom`, `part` |
+| `actions` | `open(rowId)`, `bottom()`, `earlier()`, `current()`, `source()`                                                                                                                                             |
+| `parts`   | `Empty`, `Transcript`, `Where`, and `parts[key]` for each of `items`                                                                                                                                        |
 
 `key` stays the same while an answer streams. `id` is text, and null until the answer is stored. `Transcript` draws the chosen `message`, `activity` and `turn` views.
 
@@ -181,11 +181,11 @@ The app keeps the scroller, the reader's place, Find, the approvals, the live li
 
 ### `message`: what a person wrote
 
-|           |                                                                                                                                                                                     |
-| --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `model`   | `conversationId`, `id` (text), `text`, `at`, `author`, `mine`, `attached`; unreleased: `from`, `time`, `color`, `initials`, `picture`, `label`, `via`, `skill`, `multiline`, `part` |
-| `actions` | `open()`; unreleased: `file(path)`, `widget(id)`, for one that the text names                                                                                                       |
-| `parts`   | `Header`, `Body`, or the pieces of `Body` (unreleased): `Skill`, `Words`, `Files`                                                                                                   |
+|           |                                                                                                                                                                         |
+| --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `model`   | `conversationId`, `id` (text), `text`, `at`, `author`, `mine`, `attached`, `from`, `time`, `color`, `initials`, `picture`, `label`, `via`, `skill`, `multiline`, `part` |
+| `actions` | `open()`, `file(path)`, `widget(id)`, for one that the text names                                                                                                       |
+| `parts`   | `Header`, `Body`, or the pieces of `Body`: `Skill`, `Words`, `Files`                                                                                                    |
 
 Render `Body`, or `Files`, when `attached` is true: the files show only there. Only a message that a person wrote reaches a view of yours. What a schedule, a webhook or an agent sent stays in the built-in one.
 
@@ -201,21 +201,21 @@ pocket.contribute?.("pocket-transcript.text", {
 
 ### `turn`: what Pi wrote
 
-|           |                                                                                                                                                                                                       |
-| --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `model`   | `conversationId`, `key`, `id`, `text`, `at`, `streaming`, `latest`, `end`; unreleased: `blocks` (`{ key, text, growing }`), `items`, `reactions` (`{ emoji, count, mine, label }`), `picking`, `part` |
-| `actions` | `open()`; unreleased: `react(emoji)`                                                                                                                                                                  |
-| `parts`   | `Text`, `Actions`, or `parts[id]` (unreleased) for each id in `items`                                                                                                                                 |
+|           |                                                                                                                                                                                           |
+| --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `model`   | `conversationId`, `key`, `id`, `text`, `at`, `streaming`, `latest`, `end`, `blocks` (`{ key, text, growing }`), `items`, `reactions` (`{ emoji, count, mine, label }`), `picking`, `part` |
+| `actions` | `open()`, `react(emoji)`                                                                                                                                                                  |
+| `parts`   | `Text`, `Actions`, or `parts[id]` for each id in `items`                                                                                                                                  |
 
 It draws for each answer in the transcript, and again as one streams. Keep it light. `items` lists the actions under a finished answer, in the person's order. A failure or a stop, with its buttons, shows under any view.
 
 ### `activity`: Pi's work between answers
 
-|           |                                                                                                                                                                                   |
-| --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `model`   | `conversationId`, `key`, `summary`, `open`, `live`, `thinking`, `count`, `failed`, `start`, `end`, `steps`; unreleased: `items`, `hidden`, `opening`, `symbol`, `changes`, `part` |
-| `actions` | `toggle()`, `open(stepId)`; unreleased: `earlier()`                                                                                                                               |
-| `parts`   | `Header`, `Skills`, `Lessons`, `Timeline`; unreleased: `Summary`, `Badge`, and `parts[name]` for each of `items`                                                                  |
+|           |                                                                                                                                                                       |
+| --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `model`   | `conversationId`, `key`, `summary`, `open`, `live`, `thinking`, `count`, `failed`, `start`, `end`, `steps`, `items`, `hidden`, `opening`, `symbol`, `changes`, `part` |
+| `actions` | `toggle()`, `open(stepId)`, `earlier()`                                                                                                                               |
+| `parts`   | `Header`, `Skills`, `Lessons`, `Timeline`, `Summary`, `Badge`, and `parts[name]` for each of `items`                                                                  |
 
 One view draws one group of steps, also in earlier history. Use the group's own `open` state and `toggle()` rather than keeping another copy. `Timeline` draws the real steps when open. Keep it in the view so that `open(step.id)` can open a tool's own details. The action ignores unknown, ambiguous or missing ids. Find and citations open the built-in group; fold it to go back. Groups with pending reviews, unresolved lessons, decisions or interrupted work keep the built-in view.
 
@@ -270,7 +270,7 @@ component: ({ actions, parts }) => html`<${parts.Editor} />
     <${parts.Delivery} />`,
 ```
 
-#### Draw the whole frame (unreleased)
+#### Draw the whole frame
 
 The installed `pocket-composer` module uses `pocket.contribute("composer", { data: { frame: true }, … })`. This is an opt-in, not another choice: without `frame: true`, a view still gets the automatic frame and the 3 actions above. In TypeScript use [`ComposerFrame`](reference/pocket.md#composerframe) as the first type argument of `contribute`.
 

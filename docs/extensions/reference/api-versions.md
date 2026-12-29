@@ -49,9 +49,9 @@ Some members of the host are **internal**: only Pi Pocket's built-in modules use
 
 ## Older and newer Pi Pocket
 
-### Unreleased
+### Customization since 0.38.0
 
-These features are experimental. The extension API version stays at 2. Check each function where you use it, such as `pocket.contribute?.(…)`.
+These features are experimental. They first appear in 0.38.0-beta.1. The extension API version stays at 2.
 
 - [Points and services](../points.md): `definePoint`, `contribute`, `usePoint`, `provide`, `use`, and `onService`.
 - On the server: [`host.canSteer`](host.md#cansteer), and `access` in [`web.settings`](web.md#settings).
@@ -61,16 +61,11 @@ These features are experimental. The extension API version stays at 2. Check eac
 - [Navigation](../views.md#navigation-the-rail-and-a-phones-bottom-bar) has ordered entries and session shortcuts. [`useScrollMore`](pocket.md#usescrollmore) tracks vertical scrolling.
 - [Workspace](../views.md#workspace-the-whole-window) has checked pieces for arranging a window, including the selected session list, conversation and message box.
 - Pieces for panels: [`HtmlPreview`](pocket.md#htmlpreview) and the ones after it.
-
-### Customization since 0.38.0
-
-These features are experimental. They first appear in 0.38.0-beta.1. The extension API version stays at 2.
-
 - In the web app: [views](../views.md), the navigation rail slot, [`openHome`](pocket.md#openhome), [file viewers](../file-viewers.md), and [mention sources](../mentions.md).
 - In the server and browser modules: [personal preferences](../services-settings.md#personal-preferences).
 - On existing registrations: [action keys](../action-keys.md) and [tool results](../tool-calls.md#draw-the-result). Older apps ignore those optional fields.
 
-Check each function where you use it. For example, `pocket.view?.(spec)` leaves the built-in view in place if the browser has no `view`. Test `web.preferences` separately on the server. If a feature is essential, tell the owner when it is missing. If a gallery entry needs one of these features, set `minPocket` to `0.38.0`.
+Check each function where you use it, such as `pocket.contribute?.(…)`. For example, `pocket.view?.(spec)` leaves the built-in view in place if the browser has no `view`. Test `web.preferences` separately on the server. If a feature is essential, tell the owner when it is missing. If a gallery entry needs one of these features, set `minPocket` to `0.38.0`.
 
 ### Members that are new
 
