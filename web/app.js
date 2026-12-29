@@ -1,13 +1,6 @@
 // Pi Pocket web app. No build step: edit a file under web/ and every open browser reloads.
 import { render } from "preact";
-import {
-    useEffect,
-    useImperativeHandle,
-    useLayoutEffect,
-    useMemo,
-    useRef,
-    useState,
-} from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import {
     AssistantHost,
     assistantEnabled,
@@ -20,15 +13,14 @@ import {
     openAssistant,
 } from "./assistant-mode.js";
 import { assistantShortcut } from "./assistant-shortcut.js";
-import { folderColor } from "./avatar.js";
 import { canGoBack, goBack, replaceAddress, startHistory, useBack } from "./back.js";
 import { browserService } from "./browser-service.js";
 import { provideCore } from "./points.js";
 import { nextWidget, WidgetLayer, WidgetSlot } from "./widget-layer.js";
 import { launchWidget } from "./widget-target.js";
 import "./widget-work.js";
-import { PeopleButton, PeoplePanel } from "./chat.js";
-import { Composer, openingByAlt, shortModel, StatusLine } from "./composer.js";
+import { PeoplePanel } from "./chat.js";
+import { Composer, openingByAlt, StatusLine } from "./composer.js";
 import "./files-service.js";
 import {
     closeExtPanel,
@@ -39,7 +31,7 @@ import {
 } from "./extension-ui.js";
 import { startEdgeBack, startSwipes, useDragToClose } from "./gestures.js";
 import { listBesideHome, startSession } from "./home-service.js";
-import { bindActions, keyHint, runKey } from "./keys.js";
+import { bindActions, runKey } from "./keys.js";
 import { Launcher, launchSession } from "./launcher.js";
 import { walkthroughShown } from "./onboarding.js";
 import { Walkthrough } from "./onboarding-screen.js";
@@ -47,15 +39,7 @@ import { OldWorktreesBar } from "./old-worktrees.js";
 import "./embedder.js";
 import "./window-controls.js";
 import { registerWorker, syncPushSubscription, updateBadge } from "./notify.js";
-import {
-    PEEK_WIDE,
-    PeekHost,
-    PeeksButton,
-    PeekStrip,
-    peekTiles,
-    peeksWanted,
-    togglePeeks,
-} from "./peeks.js";
+import { PEEK_WIDE, PeekHost, PeekStrip, peekTiles, peeksWanted, togglePeeks } from "./peeks.js";
 import {
     closePip,
     openPip,
@@ -73,7 +57,6 @@ import {
     RailNav,
     ResizeHandle,
     SessionList,
-    sessionMark,
     toggleSessions,
     viewSessions,
 } from "./sessions.js";
@@ -84,12 +67,9 @@ import { takeShare } from "./share.js";
 import { QuoteReplyButton } from "./quote-reply.js";
 import { PinStrip } from "./rail-pins.js";
 import { isRailNavigation, sheetScrimState, Sheets, SidebarNavigation } from "./sheets.js";
-import { artifactsAvailable, subagentsAvailable, widgetsAvailable } from "./features.js";
-import { defineItem, layoutItems, slotItems } from "./slots.js";
-import { headLabel } from "./sheets/branch.js";
-import { nameOf } from "./sheets/paths.js";
+import { widgetsAvailable } from "./features.js";
+import { layoutItems } from "./slots.js";
 import { SignIn } from "./signin.js";
-import { openSubagents } from "./subagents.js";
 import { RunningBoard } from "./running-board.js";
 import { SubagentsBoard } from "./subagents-board.js";
 import {
@@ -100,7 +80,6 @@ import {
     filesShown,
     holdNotice,
     navigate,
-    navigateUp,
     notify,
     openId,
     openSheet,
@@ -109,11 +88,9 @@ import {
     scoped,
     start,
     store,
-    toggleNavigation,
     toSessions,
     viewSynced,
     workspaceOrder,
-    worktreeReleasedOf,
 } from "./store.js";
 import {
     listFolded,
@@ -131,324 +108,14 @@ import { TOUCH, TOUCH_WIDE, WIDE } from "./wide.js";
 import { Drawn, drawn, onDrawn } from "./workspace-parts.js";
 import { Transcript } from "./transcript.js";
 import { useOpeningAsk } from "./transcript-approvals.js";
-import {
-    APPLE,
-    Boot,
-    BOTTOM_SHEETS,
-    html,
-    Icon,
-    iconPath,
-    modelLabel,
-    shortPath,
-    useEdge,
-    usePresence,
-} from "./ui.js";
-import { useBarFit } from "./top-bar-fit.js";
+import { APPLE, Boot, BOTTOM_SHEETS, html, Icon, iconPath, usePresence } from "./ui.js";
+import { Topbar } from "./topbar.js";
 import { toggleDictation, voiceAvailable } from "./voice.js";
 
 provideCore(
     "browser",
     browserService(() => store.state),
 );
-
-// The top bar's buttons after the title: the app's own items of the `topbar` slot (slots.js), which a person can hide
-// and reorder in Appearance, with extensions' between them. The menu stays last. It is quiet: find, files and changes,
-// people while others are here, and the menu. The rest is in the menu (`IN_MENU`), and shows here for who turns it on.
-const IN_MENU = { optional: true, note: "In the menu" };
-
-defineItem("topbar", {
-    id: "core:subagents",
-    ...IN_MENU,
-    label: "Subagents working",
-    // The list leaves out PiP and quiet archived sessions, and the open session can be one.
-    available: () => subagentsAvailable() || (store.state.view.subagents?.length ?? 0) > 0,
-    order: 100,
-    render() {
-        const subagents = store.state.view.subagents ?? [];
-        const waiting = subagents.filter((agent) => agent.waiting).length;
-        const busy = subagents.filter((agent) => agent.busy || agent.waiting).length;
-
-        return (
-            busy > 0 &&
-            html`<button
-                class=${`icon-button badge-host ${waiting > 0 ? "subagents-waiting" : ""}`}
-                aria-label=${
-                    waiting > 0
-                        ? `Subagents: ${waiting} needs approval, ${busy} active`
-                        : `Subagents: ${busy} working`
-                }
-                title=${waiting > 0 ? "Subagents waiting for approval" : "Subagents working"}
-                onClick=${openSubagents}
-            >
-                <span class=${`pulse ${waiting > 0 ? "warn" : ""}`}></span>
-                <span class="count">${busy}</span>
-                ${waiting > 0 && html`<span class="badge warn">${waiting}</span>`}
-            </button>`
-        );
-    },
-});
-defineItem("topbar", {
-    id: "core:find",
-    label: "Find",
-    order: 150,
-    render: () =>
-        html`<button
-            class="icon-button top-toggle find-toggle"
-            aria-label="Find in this session"
-            aria-expanded=${store.state.sheet?.type === "find"}
-            title=${`Find in this session${keyHint("core:find")}`}
-            disabled=${!store.state.view.conversation}
-            onClick=${() => openSheet({ type: "find" })}
-        >
-            <${Icon} name="search" size=${17} />
-        </button>`,
-});
-defineItem("topbar", {
-    id: "core:peeks",
-    ...IN_MENU,
-    label: "Peek tiles",
-    order: 300,
-    render: () => html`<${PeeksButton} />`,
-});
-defineItem("topbar", {
-    id: "core:artifacts",
-    ...IN_MENU,
-    label: "Artifacts",
-    available: artifactsAvailable,
-    order: 600,
-    render() {
-        const artifacts = store.state.view.artifacts?.length ?? 0;
-
-        return html`<button
-            class=${`icon-button badge-host ${artifacts > 0 ? "top-toggle" : "quiet"}`}
-            aria-label="Artifacts"
-            title="Artifacts"
-            onClick=${() => openSheet({ type: "artifacts" })}
-        >
-            <${Icon} name="artifact" />
-            ${artifacts > 0 && html`<span class="badge">${artifacts}</span>`}
-        </button>`;
-    },
-});
-defineItem("topbar", {
-    id: "core:people",
-    label: "People",
-    order: 700,
-    render: () => html`<${PeopleButton} />`,
-});
-defineItem("topbar", {
-    id: "core:menu",
-    label: "Menu",
-    order: 1000,
-    fixed: true,
-    render: () =>
-        html`<button
-            class="icon-button navigation-trigger"
-            aria-label="Menu"
-            title="Menu"
-            aria-expanded=${store.state.sheet?.type === "menu" && !store.state.sheet.section}
-            onClick=${() => toggleNavigation({ type: "menu" })}
-        >
-            <${Icon} name="more" size=${18} />
-        </button>`,
-});
-
-// PiP opened as a board (Appearance → PiP → Board): its × closes it, back to what was in the session's place.
-defineItem("topbar", {
-    id: "core:pip-close",
-    label: "Close PiP",
-    available: pipAvailable,
-    order: 1100,
-    fixed: true,
-    render: () =>
-        pipBoard() &&
-        html`<button
-            class="icon-button pip-close"
-            aria-label="Close PiP"
-            title="Close PiP"
-            onClick=${closePip}
-        >
-            <${Icon} name="close" />
-        </button>`,
-});
-
-/** After a subagent's name: the session it works for, which a tap opens, and its model. */
-function SubagentPlace({ conversation, agent }) {
-    const { parent } = conversation;
-    const of = `subagent of ${parent?.title ?? "?"}`;
-
-    return html`${
-        parent?.id
-            ? html`<button
-                      class="title-parent"
-                      title=${`Back to ${parent.title ?? "parent session"}`}
-                      onClick=${() => navigateUp(parent.id)}
-                  >
-                      ${of}
-                  </button>`
-            : html`<span class="title-parent">${of}</span>`
-    }
-        <button
-            class="title-model"
-            aria-label=${`Model: ${modelLabel(agent)}: change it`}
-            title=${`Model: ${modelLabel(agent)}`}
-            onClick=${() => openSheet({ type: "model" })}
-        >
-            ${shortModel(agent)}
-        </button>`;
-}
-
-/** The top bar's items that stay the app's own when a person's view draws the bar. */
-const BAR_KEPT = new Set(["core:menu", "core:pip-close"]);
-
-function Topbar({ jumpSlot, essential = false }) {
-    const [jump, setJump] = useState(null);
-
-    useImperativeHandle(jumpSlot, () => setJump, []);
-
-    const { view, server, me, sessions, conversationId, fromIndex } = store.state;
-    const conversation = view.conversation;
-    const cwd = view.agent?.cwd ?? conversation?.cwd;
-    const sandboxMatch = String(cwd ?? "").match(/^gondolin:\/\/([^/]+)(?:\/(.*))?$/);
-    const folder = sandboxMatch ? `sandbox · ${sandboxMatch[1]}` : cwd && nameOf(cwd, server?.home);
-    const releasedWorktree = worktreeReleasedOf(conversationId);
-    const activeWorktree = releasedWorktree ? null : conversation?.worktree;
-    const source = me?.role === "owner" && activeWorktree?.source;
-    const branch = headLabel(view.branch) || activeWorktree?.branch;
-    // The top bar draws with each update of the conversation, as an answer streams: the session list is looked
-    // through again only when it changes.
-    const { listed, waiting, forYou } = useMemo(() => {
-        const others = sessions.filter(
-            (session) => session.waiting && !session.archived && session.id !== conversationId,
-        );
-
-        return {
-            listed: sessions.find((session) => session.id === conversationId),
-            waiting: others.length,
-            // Questions are personal. The list does not say which calls are owner-only or who can act on a card.
-            forYou:
-                me &&
-                canSteer() &&
-                others.every(
-                    ({ approval }) =>
-                        approval?.requestedBy !== undefined &&
-                        (approval.form ? approval.requestedBy === me.id : me.role === "owner"),
-                ),
-        };
-    }, [sessions, conversationId, me]);
-    const back = waiting
-        ? `Back to sessions, ${waiting} waiting${forYou ? " for you" : ""}`
-        : "Back to sessions";
-    const title =
-        conversation?.title ?? listed?.title ?? (store.state.missing ? "Not found" : "Loading…");
-    const label = listed?.strictDelegation ? `Strict lead · ${title}` : title;
-    const place = folder ? `, in ${folder}${branch ? ` on ${branch}` : ""}` : "";
-    const path = [cwd && shortPath(cwd, server?.home), branch && `Branch ${branch}`];
-    // Only a state with something to say: what is open is read.
-    const mark = listed && sessionMark(listed);
-    const state = mark && !["seen", "fresh"].includes(mark.shape) ? mark : null;
-    // How far down it reaches: PiP's window on a short wide screen stops below its buttons.
-    const edge = useEdge("--topbar-h", (rect) => rect.bottom);
-
-    // The back button is always there, whatever draws the rest.
-    const backRef = useRef(null);
-
-    useBarFit(backRef);
-
-    const items = slotItems("topbar");
-    // A person's view of the bar holds every item but the app's own two, which follow it. Without one, each item keeps
-    // its place, also after the menu (`after: "core:menu"`).
-    const viewed = hasView("topbar");
-    const kept = ({ id }) => BAR_KEPT.has(id);
-    const firstKept = items.findIndex(kept);
-    const inside = items.filter((item, index) =>
-        viewed ? !kept(item) : firstKept === -1 || index < firstKept,
-    );
-    const following = items.filter((item) => !inside.includes(item));
-    const titleBox = () => html`
-        <div class="title">
-            <button
-                class="title-open"
-                aria-label=${`${label}${place}: session menu`}
-                title=${[...(cwd ? [label, ...path] : []), "Session menu"].filter(Boolean).join("\n")}
-                disabled=${!conversation || store.state.me == null}
-                onClick=${() => toggleNavigation({ type: "menu" })}
-            ></button>
-            ${
-                state &&
-                html`<span
-                    class=${`state-mark ${state.shape}`}
-                    style=${`--folder:${folderColor(cwd)}`}
-                    role="img"
-                    aria-label=${state.label}
-                ></span>`
-            }
-            <span class="title-main" data-part="topbar-title" aria-hidden="true">${label}</span>
-            <span class="title-sub" data-part="topbar-sub">
-                ${
-                    conversation?.kind === "subagent"
-                        ? html`<${SubagentPlace} conversation=${conversation} agent=${view.agent} />`
-                        : activeWorktree
-                          ? html`<button
-                                class="title-worktree"
-                                aria-label=${`Worktree${branch ? ` on ${branch}` : ""}: inspect or remove it`}
-                                title=${`Git worktree${source ? ` of ${shortPath(source, server?.home)}` : ""}${branch ? `\nBranch ${branch}` : ""}\nInspect or remove it`}
-                                onClick=${() => openSheet({ type: "worktree" })}
-                            >
-                                <${Icon} name="fork" size=${11} />${branch || "worktree"}
-                            </button>`
-                          : folder &&
-                            html`<span class="title-folder" aria-hidden="true">${folder}</span>`
-                }
-            </span>
-        </div>
-    `;
-    const own = () => inside.map(({ node }) => node);
-    const linked = TOUCH.matches && html`<${LinkedSessions} />`;
-    const parent = conversation?.kind === "subagent" ? conversation.parent?.id : undefined;
-
-    return html`<header class="topbar" data-part="topbar" ref=${edge}>
-        <button
-            ref=${backRef}
-            class=${`icon-button badge-host topbar-back ${fromIndex ? "index-back" : ""}`}
-            aria-label=${fromIndex ? "Back to results" : back}
-            title=${fromIndex ? "Back to results" : "Sessions"}
-            onClick=${fromIndex ? goBack : toSessions}
-        >
-            <${Icon} name="back" size=${22} />
-            ${!fromIndex && waiting > 0 && html`<span class="badge warn">${waiting}</span>`}
-        </button>
-        ${renderView(
-            "topbar",
-            () => html`${titleBox()}${linked}${jump}${own()}`,
-            () => ({
-                model: {
-                    conversationId,
-                    title,
-                    folder: folder || null,
-                    branch: branch || null,
-                    state:
-                        viewSessions().find((each) => each.id === conversationId)?.state ?? "idle",
-                    subagentOf: parent ?? null,
-                    wide: WIDE.matches,
-                },
-                actions: {
-                    menu: () => conversation && me && toggleNavigation({ type: "menu" }),
-                    find: () => conversation && openSheet({ type: "find" }),
-                    model: () => conversation && openSheet({ type: "model" }),
-                    parent: () => parent && navigateUp(parent),
-                },
-                parts: { Title: titleBox, Items: own },
-            }),
-            (node) => html`
-                <div class="topbar-view" data-part="topbar-view">${node}</div>
-                ${linked}${jump}
-            `,
-        )}
-        ${essential && html`<${EssentialNav} />`}
-        ${following.map(({ node }) => node)}
-    </header>`;
-}
 
 const NOTICE_SIGNS = {
     error: { word: "Error", path: "M12 3a9 9 0 1 1 0 18a9 9 0 1 1 0-18zM12 8v5M12 16.5v.01" },

@@ -3469,7 +3469,7 @@ const inMenu = (id) => (IN_MENU.has(id) ? { optional: true, note: "In the menu" 
 
 /**
  * The menu's rows for extensions' top bar buttons that are not in the bar: those that wait there for a person
- * (`IN_MENU`), and those without room (`barLeft`, from `top-bar-fit.js`), but not one whose module has a row that does the same.
+ * (`IN_MENU`), and those without room (`barLeft`, from `pocket-topbar/fit.js`), but not one whose module has a row that does the same.
  */
 export function topbarMenuItems() {
     const left = new Set(store.state.barLeft);

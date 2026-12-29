@@ -8,6 +8,7 @@ export const DEFAULTS = Object.freeze({
     "core:navigation-menu": "ext:pocket-navigation:menus",
     "core:open-file": "ext:pocket-files:open",
     home: "ext:pocket-home:page",
+    topbar: "ext:pocket-topbar:bar",
 });
 
 /** The points that draw a part of the app that views had before it was a point: `parts.Welcome` of `home`. */

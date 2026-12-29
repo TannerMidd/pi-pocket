@@ -3436,14 +3436,52 @@ export type ViewMap = {
         {
             conversationId: number;
             title: string;
+            /** The title as announced by the real menu target, including Strict lead where applicable. */
+            heading: string;
+            ready: boolean;
             folder: string | null;
             branch: string | null;
+            worktree: boolean;
+            color: string;
             state: ViewSession["state"];
+            stateLabel: string;
+            failureSeen: boolean;
+            subagent: boolean;
             subagentOf: number | null;
+            parentTitle: string | null;
+            model: string;
+            shortModel: string;
             wide: boolean;
+            touch: boolean;
+            /** Movable controls here, in saved order. Mount parts[id] for an id in this list. */
+            items: readonly (`core:${string}` | `ext:${string}`)[];
+            /** Counts of subagents at work, including those waiting, and those waiting. */
+            busy: number;
+            waiting: number;
+            artifacts: number;
+            findOpen: boolean;
+            findHint: string;
         },
-        { menu(): void; find(): void; model(): void; parent(): void },
-        "Title" | "Items"
+        {
+            menu(): void;
+            find(): void;
+            model(): void;
+            parent(): void;
+            worktree(): void;
+            artifacts(): void;
+            subagents(): void;
+            /** Report the extension buttons without room, after measuring the row. */
+            overflow(ids: readonly string[]): void;
+        },
+        | "Title"
+        | "Items"
+        | "Open"
+        | "Worktree"
+        | "Label"
+        | "Linked"
+        | "Jump"
+        | `core:${string}`
+        | `ext:${string}`
     >;
     home: ViewData<
         { sessions: readonly ViewSession[]; loaded: boolean; wide: boolean; user: string | null },

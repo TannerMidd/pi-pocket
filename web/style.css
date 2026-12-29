@@ -1792,7 +1792,7 @@ kbd {
     white-space: nowrap;
 }
 
-/* A button without room, which `top-bar-fit.js` marks: the menu has it. After every button above, to win. */
+/* A button the top bar marks as without room: the menu has it. After every button above, to win. */
 .topbar > [data-no-room] {
     display: none;
 }
