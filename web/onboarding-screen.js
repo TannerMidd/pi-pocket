@@ -77,8 +77,8 @@ function Provider({ listed, signedIn }) {
     const [adding, setAdding] = useState(false);
     const done = signedIn.length > 0 && !adding && !store.state.auth;
 
-    // One more signed in: the list has done its work.
-    useEffect(() => setAdding(false), [signedIn.length]);
+    // One more signed in: close the list before a click on the new button can open it again.
+    useLayoutEffect(() => setAdding(false), [signedIn.length]);
     // The button just used went with the list, or brought it: the keys go on from the top of the screen.
     useLayoutEffect(() => {
         if (focusLost()) {
