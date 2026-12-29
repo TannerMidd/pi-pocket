@@ -2056,6 +2056,12 @@ export function Composer({ focusOnOpen = true }) {
         </footer>`;
     }
 
+    // A local update can draw the outgoing composer after navigation cleared the view, before the
+    // workspace unmounts it. Do not mount a writable layout without the selected session's view.
+    if (view.conversation == null || view.conversation.id !== conversationId) {
+        return null;
+    }
+
     const turns = view.turns;
     const blocked = collab() && turns?.on && turns.driver !== me?.id;
     const level =

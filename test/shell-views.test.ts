@@ -161,9 +161,13 @@ before(async () => {
     const owner = app.config.users.find((user) => user.role === "owner")!;
 
     await app.setExtensionEnabled(owner, "frame.ts", true);
-    first = Number(await newSession(app));
+    const session = await newSession(app);
+
+    first = Number(session);
     second = Number(await newSession(app));
-    await say(app, first as never, "First light");
+    // The custom list searches titles, not messages or the automatic name of a session.
+    await app.commands.updateSession(session, owner, { title: "First light" });
+    await say(app, session, "First light");
     server = createServer(
         createHandler({ app, listen: { host: "127.0.0.1", port: 0 }, restart: () => {} }),
     );
@@ -444,6 +448,10 @@ test(
         input.dispatchEvent(new Event("input", { bubbles: true }));
     `);
         await see('document.querySelectorAll("[data-short]").length === 1');
+        assert.equal(
+            await read('return document.querySelector("[data-short]").innerText'),
+            "First light",
+        );
         assert.ok(
             await read(
                 'return document.activeElement === document.querySelector(".sidebar .search input")',
