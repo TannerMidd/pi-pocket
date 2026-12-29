@@ -228,6 +228,14 @@ export const featureDetails = new Map([
 
     // Creation & display
     [
+        "pocket-sessions.ts",
+        {
+            does: "Shows your sessions in groups, with search, tabs, and what needs you first.",
+            helps: "Useful for finding a session, and answering a call without opening it.",
+            note: "Without it, the app shows a plain list with search and New session.",
+        },
+    ],
+    [
         "pocket-home.ts",
         {
             does: "Shows your latest sessions, what needs you, and the ways to begin when no session is open.",

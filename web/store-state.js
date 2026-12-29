@@ -125,6 +125,8 @@ export const store = {
         sessionsLoaded: false,
         /** Sessions on their way into the archive (true) or out of it (false), by id, until the list catches up (`sessions.js`). */
         moving: {},
+        /** Calls answered from a session list, by id, until the list says so (`session-ask.js`). */
+        answeredAsks: {},
         /** Sessions marked unread in this browser: an id each, until opened again. */
         unread: unreadOf(),
         conversationId: routeConversation(),

@@ -9384,7 +9384,7 @@ button.session-chip {
 }
 
 /* While taps select rows (after Select), a tap on a chip selects its row too. */
-.sessions.tap-selecting .session-chip {
+.session-items.tap-selecting .session-chip {
     pointer-events: none;
 }
 

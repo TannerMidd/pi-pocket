@@ -326,6 +326,7 @@ test("a browser module loads for the people it is for, and its folder serves onl
         "pocket-files",
         "pocket-home",
         "pocket-navigation",
+        "pocket-sessions",
         "pocket-topbar",
         "pocket-workspace",
     ]);

@@ -11,10 +11,20 @@ export const DEFAULTS = Object.freeze({
     home: "ext:pocket-home:page",
     workspace: "ext:pocket-workspace:windows",
     topbar: "ext:pocket-topbar:bar",
+    sessions: "ext:pocket-sessions:list",
 });
 
 /** The points that draw a part of the app that views had before it was a point: `parts.Welcome` of `home`. */
 export const PARTS = Object.freeze({ Welcome: "pocket-home.welcome" });
+
+/** The points that draw the parts of the session list that views had before they were points, and its index. */
+export const SESSION_PARTS = Object.freeze({
+    Header: "pocket-sessions.header",
+    Search: "pocket-sessions.search",
+    Tabs: "pocket-sessions.tabs",
+    List: "pocket-sessions.rows",
+    index: "pocket-sessions.index",
+});
 
 /** The point that takes what an older member of `pocket` adds, from every module. */
 export const ADAPTERS = Object.freeze({ fileViewer: "pocket-files.viewer" });

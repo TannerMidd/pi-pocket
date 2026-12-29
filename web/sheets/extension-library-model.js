@@ -40,6 +40,7 @@ const GROUPS = {
             "Arrange the session list, conversation, and panels to fit the screen.",
         ],
         "pocket-topbar": ["more", "Show the session title, status and buttons that fit."],
+        "pocket-sessions": ["chat", "Find, group and sort your sessions."],
         artifacts: ["artifact", "Publish pages, slides and other artifacts."],
         things: ["widget", "Make small tools you can reopen anywhere."],
         design: ["palette", "Design and check screens in the canvas."],
