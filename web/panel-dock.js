@@ -33,7 +33,7 @@ export function checkDock(kind, spec) {
     const fields = {
         panel: ["button", "place", "available", "news"],
         topbar: ["button", "place", "available", "news"],
-        launcher: ["available", "getLabel", "runKey"],
+        launcher: ["available", "getLabel", "getHint", "runKey"],
         menu: ["available", "getHint"],
         composerButton: ["button", "available", "pressed"],
     };
@@ -128,6 +128,7 @@ export function launcherAction(record, spec, name, activate) {
         keys: spec.keys,
         label: dockValue(spec.getLabel, spec.label),
         keyLabel: spec.keyLabel,
+        hint: dockValue(spec.getHint, ""),
         overPage: spec.overPage === true,
         listed: spec.listed !== false,
         run: () => current() && activate(record, spec),

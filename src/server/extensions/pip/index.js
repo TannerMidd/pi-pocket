@@ -47,6 +47,54 @@ export default function setup(pocket) {
 
     const pip = () => pocket.use("core:pip");
 
+    const assistant = () => pip()?.get().assistant === true;
+    const open = () => pip()?.assistant();
+    const shortcut = () => pip()?.get().shortcut ?? "";
+
+    pocket.contribute("core:assistant-home", {
+        id: "home",
+        title: "Assistant home-screen shortcut",
+        data: { hold: true },
+        run() {
+            if (assistant()) {
+                open();
+            } else {
+                pocket.notify("info", pip()?.get().available
+                    ? "Assistant mode is turned off in App settings."
+                    : "Assistant mode needs PiP.");
+            }
+        },
+    });
+    pocket.launcher({
+        id: "assistant",
+        label: "Assistant",
+        detail: "voice assistant",
+        keywords: ["voice", "assistant", "mode", "speak", "talk", "hush"],
+        icon: "mic",
+        available: assistant,
+        getHint: shortcut,
+        run: open,
+    });
+    pocket.launcher({
+        id: "assistant-setup",
+        label: "Set up Assistant",
+        detail: "dictation and spoken replies, in Pocket Models",
+        keywords: ["assistant", "voice", "hush", "pippen", "setup", "dictation"],
+        icon: "mic",
+        available: () => pip()?.get().available && !pip().get().dictation,
+        run: () => pip()?.setup(),
+    });
+    pocket.menu({
+        id: "assistant",
+        label: "Assistant",
+        icon: "mic",
+        available: assistant,
+        getHint: () => matchMedia("(pointer: coarse)").matches
+            ? "Tap or hold to talk to PiP"
+            : `Hold ${shortcut().replaceAll(" ", "+")}`,
+        run: open,
+    });
+
     // The app never runs an extension's key under a sheet, where PiP would open unseen.
     pocket.launcher({
         id: "pip",

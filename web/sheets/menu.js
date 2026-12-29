@@ -1,7 +1,5 @@
 // The menu: what can be done in this session and in the app.
 import { useLayoutEffect, useRef } from "preact/hooks";
-import { assistantEnabled, openAssistant } from "../assistant-mode.js";
-import { shortcutText } from "../assistant-shortcut.js";
 import { chatUnread } from "../chat.js";
 import { extensionMenuItems, safeMode, topbarMenuItems } from "../extension-ui.js";
 import { hostMenu } from "../embedder.js";
@@ -452,6 +450,12 @@ function quickRows() {
 
 function overview(places) {
     const { conversation } = store.state.view;
+    const app = extensionMenuItems();
+    const row = (each) => menuRow(each.label, each.run, {
+        icon: each.icon ?? "grid",
+        iconPath: each.iconPath,
+        hint: each.hint,
+    });
     const all = html`<button class="menu-all" onClick=${() => openSection("all")}>
         All places <${Icon} name="chevron" size=${16} />
     </button>`;
@@ -482,18 +486,7 @@ function overview(places) {
                 sectionRow("commands", "more", "More session commands"),
             ]),
         menuGroup("Application", [
-            assistantEnabled() &&
-                menuRow(
-                    "Assistant",
-                    () => {
-                        closeSheet();
-                        openAssistant();
-                    },
-                    {
-                        icon: "mic",
-                        hint: touch ? "Tap or hold to talk to PiP" : `Hold ${shortcutText()}`,
-                    },
-                ),
+            ...app.filter(({ id }) => id === "core:assistant").map(row),
             menuRow("Appearance", () => openSheet({ type: "appearance" }), {
                 icon: "palette",
                 next: true,
@@ -510,13 +503,7 @@ function overview(places) {
                 next: true,
             }),
             // A module's app rows (`pocket.menu`), one tap from the menu, with or without a session.
-            ...extensionMenuItems().map((each) =>
-                menuRow(each.label, each.run, {
-                    icon: "grid",
-                    iconPath: each.iconPath,
-                    hint: each.hint,
-                }),
-            ),
+            ...app.filter(({ id }) => id !== "core:assistant").map(row),
         ]),
     ];
 }
@@ -735,7 +722,7 @@ function settings() {
 function extensionGroup() {
     return menuGroup("Application", [
         item("Extensions", () => openSheet({ type: "extensions" }), extensionsHint()),
-        extensionMenuItems().map((each) => item(each.label, each.run, each.hint)),
+        extensionMenuItems().filter(({ id }) => id !== "core:assistant").map((each) => item(each.label, each.run, each.hint)),
     ]);
 }
 

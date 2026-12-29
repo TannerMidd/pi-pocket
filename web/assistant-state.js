@@ -1064,7 +1064,7 @@ export function isAssistantShortcut(event, apple = onApple(), shortcut = assista
  * Handle the shortcut's keydown everywhere (including text fields, sheets, launcher, and macOS Option+Space). Also
  * treats any later key event without the shortcut's modifiers as release if a keyboard keyup was lost.
  */
-export function handleAssistantKeyDown(event) {
+export function handleAssistantKeyDown(event, available = assistantEnabled) {
     const shortcut = assistantShortcut();
     const apple = onApple();
 
@@ -1114,8 +1114,8 @@ export function handleAssistantKeyDown(event) {
         return false;
     }
 
-    if (prefs().assistantMode === false) {
-        console.debug("Assistant shortcut ignored: disabled in App settings.");
+    if (!available()) {
+        console.debug("Assistant shortcut ignored: no active shortcut.");
 
         return false;
     }

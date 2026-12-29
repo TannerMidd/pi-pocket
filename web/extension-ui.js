@@ -3010,6 +3010,7 @@ export function extensionMenuItems(group = "app") {
     return added("menu")
         .filter(({ spec }) => (spec.group ?? "app") === group && dockAvailable(spec))
         .map(({ record, spec }) => ({
+            id: itemId(record, spec),
             key: `${record.module}:${spec.id}`,
             label: spec.label,
             hint: dockValue(spec.getHint, spec.hint ?? ""),

@@ -1,5 +1,7 @@
 // What modules can know of PiP and do with it (`core:pip`): where it is, and to open and close it. Never the conversation,
 // the draft, or a way to send. Its panel's view gets those as its own `model` and `parts`.
+import { assistantEnabled, openAssistant } from "./assistant-state.js";
+import { shortcutKeys } from "./assistant-shortcut.js";
 import {
     closePip,
     openPip,
@@ -11,10 +13,13 @@ import {
     togglePip,
 } from "./pip.js";
 import { provideCore } from "./points.js";
-import { store } from "./store.js";
+import { openSheet, store } from "./store.js";
+import { moduleDictationAvailable } from "./voice.js";
+
+const here = () => pipAvailable() && store.state.me?.role === "owner";
 
 const read = () => {
-    const available = pipAvailable();
+    const available = here();
 
     return {
         /** This person has a PiP: it is the owner's, while its module runs. What it said before stays readable without. */
@@ -24,6 +29,9 @@ const read = () => {
         board: available && pipBoard(),
         busy: available && store.state.pip?.busy === true,
         news: available && Boolean(pipUnread()),
+        assistant: available && assistantEnabled(),
+        shortcut: available ? shortcutKeys().join(" ") : "",
+        dictation: available && moduleDictationAvailable(),
     };
 };
 
@@ -57,8 +65,10 @@ provideCore(
                 }
             });
         },
-        open: () => pipAvailable() && openPip(),
-        toggle: () => pipAvailable() && togglePip(),
+        open: () => here() && openPip(),
+        toggle: () => here() && togglePip(),
+        assistant: () => here() && assistantEnabled() && openAssistant(),
+        setup: () => here() && openSheet({ type: "models", focus: "assistant" }),
         close: closePip,
         say: sayToPip,
     }),

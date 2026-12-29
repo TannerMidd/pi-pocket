@@ -12,6 +12,7 @@ import { html } from "./ui.js";
 const plan = () => serviceOf("core:plan");
 const goals = () => serviceOf("core:goals");
 const memory = () => serviceOf("core:memory");
+const pip = () => serviceOf("core:pip");
 
 const planHere = () => safeMode() && plan().get().available;
 const goalsHere = () => safeMode() && goals().available();
@@ -22,6 +23,23 @@ const togglePlan = () => attempt(() => plan().set(!plan().get().on));
 /** The actions and commands, as `extensionLauncherItems` gives the modules' own. */
 export function plainLauncherItems() {
     return [
+        safeMode() && pip()?.get().assistant && {
+            id: "core:assistant",
+            label: "Assistant",
+            detail: "voice assistant",
+            icon: "mic",
+            listed: true,
+            hint: pip().get().shortcut,
+            run: () => pip().assistant(),
+        },
+        safeMode() && pip()?.get().available && !pip().get().dictation && {
+            id: "core:assistant-setup",
+            label: "Set up Assistant",
+            detail: "dictation and spoken replies, in Pocket Models",
+            icon: "mic",
+            listed: true,
+            run: () => pip().setup(),
+        },
         planHere() && {
             id: "core:plan",
             label: plan().get().on ? "Turn plan mode off" : "Turn plan mode on",
@@ -101,7 +119,16 @@ export function plainLauncherItems() {
 
 /** The rows of the session menu's group `group`, as `extensionMenuItems` gives the modules' own. */
 export const plainMenuItems = (group) =>
-    group === "agent" && memoryHere()
+    group === "app" && safeMode() && pip()?.get().assistant
+        ? [{
+              id: "core:assistant",
+              key: "core:assistant",
+              label: "Assistant",
+              icon: "mic",
+              hint: `Hold ${pip().get().shortcut.replaceAll(" ", "+")}`,
+              run: () => pip().assistant(),
+          }]
+        : group === "agent" && memoryHere()
         ? [
               {
                   key: "core:memory",

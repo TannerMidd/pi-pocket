@@ -15,7 +15,7 @@ import {
 import { assistantShortcut } from "./assistant-shortcut.js";
 import { canGoBack, goBack, replaceAddress, startHistory, useBack } from "./back.js";
 import { browserService } from "./browser-service.js";
-import { provideCore } from "./points.js";
+import { provideCore, runPoint } from "./points.js";
 import { automationService } from "./automations.js";
 import { nextWidget, WidgetLayer, WidgetSlot } from "./widget-layer.js";
 import { launchWidget } from "./widget-target.js";
@@ -1073,13 +1073,17 @@ function step(by) {
 /** The panels are not beside a board, nor an extension's page. */
 const besideSession = () => !store.state.board && !store.state.page;
 
+// Only the host reads the keys or starts a hold. A provider supplies the entry, not a keyboard listener.
+const heldShortcut = () =>
+    assistantEnabled() && (safeMode() || viewData("core:assistant-home")?.hold === true);
+
 // How each action of the app's runs from its key. `available` says whether this person has it here at all, `when` whether
 // it can run now, and `overPage` that its key stays the app's while the built-in browser's page has the keyboard. A `run`
 // that gives false leaves the key to the browser.
 bindActions({
     choices: () => prefs().keys,
     extensions: extensionLauncherItems,
-    assistant: () => (assistantEnabled() ? assistantShortcut() : null),
+    assistant: () => (heldShortcut() ? assistantShortcut() : null),
     actions: {
         "core:previous-session": { overPage: true, run: () => step(-1) },
         "core:next-session": { overPage: true, run: () => step(1) },
@@ -1138,7 +1142,7 @@ addEventListener(
             return;
         }
 
-        if (handleAssistantKeyDown(event)) {
+        if (handleAssistantKeyDown(event, heldShortcut)) {
             event.stopPropagation();
         }
     },
@@ -1552,15 +1556,32 @@ if (new URLSearchParams(location.search).has("pip")) {
         replaceAddress(location.pathname + (nextSearch ? `?${nextSearch}` : "") + location.hash);
 
         const openWhenReady = () => {
-            if (store.state.me && store.state.server) {
-                stop();
+            const { me, server } = store.state;
 
-                if (assistantEnabled()) {
-                    openAssistant();
-                } else if (pipAvailable()) {
+            if (!me || !server) {
+                return;
+            }
+
+            // Wait for this entry only, not for all the modules in the tab. Never delay the shell itself.
+            const name = "core:assistant-home";
+            const owner = DEFAULTS[name].split(":")[1];
+            const entry = server.ui?.find(({ shipped, module }) => shipped && module === owner);
+            const status = entry && browserModuleState(owner, entry.url)?.status;
+
+            if (!safeMode() && entry && (!status || status === "loading")) {
+                return;
+            }
+
+            stop();
+
+            // A tab without a browser provider can still explain an unavailable route, or open plain recovery.
+            if (!runPoint(name)) {
+                if (!pipAvailable()) {
+                    notify("info", "Assistant mode needs PiP.");
+                } else if (!assistantEnabled()) {
                     notify("info", "Assistant mode is turned off in App settings.");
                 } else {
-                    notify("info", "Assistant mode needs PiP.");
+                    openAssistant();
                 }
             }
         };
