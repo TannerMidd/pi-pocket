@@ -32,14 +32,11 @@ const EXAMPLES = fileURLToPath(new URL("../docs/examples/", import.meta.url));
 const dropIns = join(root, "data", "extensions");
 const next = join(dropIns, "workbench-next", "index.js");
 
-/** An example's file as Pi writes it in the drop-in folder: the types are beside it there. */
+/** An example's file as Pi writes it in the drop-in folder: an unchanged copy. */
 const example = (file: string) =>
     fauxToolCall("write", {
         path: join(dropIns, file),
-        content: readFileSync(join(EXAMPLES, file), "utf8").replace(
-            "../../types/pocket.d.ts",
-            "./_pocket.d.ts",
-        ),
+        content: readFileSync(join(EXAMPLES, file), "utf8"),
     });
 const apply = (file: string, summary: string) =>
     fauxToolCall("apply_customization", { kind: "extension", file, summary });
