@@ -43,7 +43,7 @@ A drop-in extension stays when Pi Pocket updates, and the owner can turn it off 
 - [extensions.md](extensions.md): how to write extensions: tools, prompt sections, hooks, and pages, buttons, and routes in the app. It is an index: read it, then the guides in [extensions/](extensions/) that your task needs.
     - The members of `host`, `web`, and `pocket` are in [extensions/reference/](extensions/reference/host.md).
     - The exact types are in [types/pocket.d.ts](../types/pocket.d.ts).
-    - Working examples are in [examples/](examples/).
+    - Working examples are in [examples/](examples/). Try [Agent Board](extensions.md#built-in-starter-agent-board), an optional built-in with a tool and a private sheet.
 - [extensions/customize.md](extensions/customize.md): the steps from a wish to a change that the person sees in the open app: build it, show it, read how it loaded, and undo it.
 - [extensions/views.md](extensions/views.md): how to replace, wrap, or rearrange a part of the app or its whole window, with the model, actions, and parts of each.
 - [extensions/services-settings.md](extensions/services-settings.md#personal-preferences): choices that each person makes in an extension, and that follow them to each device.

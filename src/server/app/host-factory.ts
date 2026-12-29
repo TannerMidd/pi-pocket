@@ -170,6 +170,15 @@ export function createPocketHost(
         fetchPublic,
         requesterOf: (conversationId) => app.attribution.requesterOf(conversationId),
         roleOf: (personId) => app.config.userById(personId)?.role,
+        ownerOnlySession: (id) => {
+            if (!Number.isSafeInteger(id) || app.sessionMeta(app.rootOf(id)) === undefined) {
+                return false;
+            }
+
+            const audience = app.config.users.filter((user) => app.canSee(user, id));
+
+            return audience.length > 0 && audience.every((user) => user.role === "owner");
+        },
         canSteer: (id, personId) => app.steeringUser(id, personId) !== undefined,
         canDrive: async (tx, id, personId) => {
             const turns = await tx.doc(TurnsDoc, app.rootOf(id));

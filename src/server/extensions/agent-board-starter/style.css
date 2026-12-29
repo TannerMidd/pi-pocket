@@ -1,0 +1,37 @@
+.agent-board-starter {
+    overflow-wrap: anywhere;
+}
+.agent-board-starter .ab-line {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-block: 8px;
+}
+.agent-board-starter :is(input, select, textarea) {
+    flex: 1;
+    min-width: 0;
+    width: 100%;
+    min-height: 40px;
+    padding: 8px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    color: var(--text);
+    background: var(--bg);
+    font: inherit;
+}
+.agent-board-starter textarea {
+    resize: vertical;
+}
+.agent-board-starter summary {
+    cursor: pointer;
+    border-top: 1px solid var(--line);
+    padding-block: 12px;
+    white-space: pre-wrap;
+}
+.agent-board-starter .small {
+    margin-top: 4px;
+}
+.agent-board-starter .ab-body {
+    white-space: pre-wrap;
+    margin-block: 4px 12px;
+}
