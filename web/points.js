@@ -28,6 +28,12 @@ export const CORE_POINTS = Object.freeze({
         title: "Open a file",
         runs: true,
     }),
+    "core:suggest-mentions": Object.freeze({
+        id: "core:suggest-mentions",
+        mode: "slot",
+        title: "Suggest what @ can mean",
+        runs: true,
+    }),
 });
 
 export const pointName = (module, id) => `${module}.${id}`;

@@ -256,6 +256,40 @@ test(
 );
 
 test(
+    "its look comes and goes with it, and a sheet keeps the file's buttons in sight",
+    real,
+    async () => {
+        const styled = (expected: boolean) =>
+            until(
+                () =>
+                    evaluate<boolean>(`
+                    const probe = document.body.appendChild(Object.assign(document.createElement("div"), { className: "ft-row" }));
+                    const { display } = getComputedStyle(probe);
+                    probe.remove();
+                    return JSON.stringify((display === "flex") === ${expected});
+                `),
+                expected ? "the look to come" : "the look to go",
+            );
+
+        await styled(true);
+        await tap("notes.log");
+        await has('.sheet .file-line[data-line="3"]');
+        assert.equal(
+            await evaluate(
+                'return JSON.stringify(getComputedStyle(document.querySelector(".sheet .file-tools")).position)',
+            ),
+            "sticky",
+        );
+        await page.evaluate('(await import("/store.js")).closeSheet()');
+        await gone(".sheet");
+        await app.setExtensionEnabled(owner(app), "pocket-files.ts", false);
+        await styled(false);
+        await app.setExtensionEnabled(owner(app), "pocket-files.ts", true);
+        await styled(true);
+    },
+);
+
+test(
     "turned off, all its ways in go and a path says so; turned on again, it is back as it was",
     real,
     async () => {

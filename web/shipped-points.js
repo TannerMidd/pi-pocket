@@ -7,6 +7,7 @@ export const DEFAULTS = Object.freeze({
     navigation: "ext:pocket-navigation:rail",
     "core:navigation-menu": "ext:pocket-navigation:menus",
     "core:open-file": "ext:pocket-files:open",
+    "core:suggest-mentions": "ext:pocket-files:mentions",
     home: "ext:pocket-home:page",
     topbar: "ext:pocket-topbar:bar",
 });

@@ -1,5 +1,5 @@
-// The message box: send, steer or queue while busy, attach files, mention files with @, run commands with !, recall
-// what was sent before (↑, Ctrl+R), fold long pastes, pick the model, stop.
+// The message box: send, steer or queue while busy, attach files, mention files and more with @, run commands with !,
+// recall what was sent before (↑, Ctrl+R), fold long pastes, pick the model, stop.
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { boxKey, keyBox } from "./box-keys.js";
 import { chatUnread, TypingLine } from "./chat.js";
@@ -26,10 +26,10 @@ import {
     withoutQuote,
     withQuotes,
 } from "./quote-text.js";
-import { loadFiles, mentionAt, mentionText, suggestFiles } from "./files.js";
 import { widgetsAvailable } from "./features.js";
 import { mentionSources } from "./extension-ui.js";
-import { chosenIndex, searchMentions } from "./mention-search.js";
+import { readyMentions, useMentionRows } from "./mention-rows.js";
+import { chosenIndex, mentionAt, searchMentions } from "./mention-search.js";
 import { loadWidgets, widgetList, widgetMention } from "./widget-open.js";
 import { remember, searchHistory, sentHistory } from "./history.js";
 import { personStorage } from "./person-storage.js";
@@ -263,8 +263,8 @@ function wordHits(line, query) {
 const REMEMBER_CHARS = 20_000;
 
 /**
- * The saved widgets an @ offers, shaped as the file rows are: only ones with a word that starts as typed, so that a
- * bare @ or a path stays about files.
+ * The saved widgets an @ offers, shaped as the other rows are: only ones with a word that starts as typed, so that a
+ * bare @ or a path stays about what else it suggests.
  */
 function suggestWidgets(query) {
     const needle = query.toLowerCase();
@@ -436,7 +436,7 @@ export function Composer({ focusOnOpen = true }) {
     // Slash command suggestions: the highlighted one, and whether Escape hid the list.
     const [pick, setPick] = useState(0);
     const [hideCommands, setHideCommands] = useState(false);
-    // File mentions: where the caret is, and the mention Escape hid (by where it starts).
+    // Mentions: where the caret is, and the mention Escape hid (by where it starts).
     const [caret, setCaret] = useState(() => drafts.get(conversationId).length);
     const [hiddenMention, setHiddenMention] = useState(null);
     const [pastes, setPastes] = useState(() => loadPastes(conversationId));
@@ -1026,7 +1026,7 @@ export function Composer({ focusOnOpen = true }) {
     const pasted = !searching && PASTED.test(text);
 
     PASTED.lastIndex = 0;
-    // The @path being typed at the caret, and the files that match it. Slash command names come first.
+    // The @ being typed at the caret, and what a module suggests for it. Slash command names come first.
     // The quotes of the box that are pieces: drawn under its text, and each kept whole. An @ in one is the passage's.
     const quoted = searching ? [] : piecesIn(text, pieces);
     const inQuote = quoted.some((block) => caret > block.start && caret <= block.end);
@@ -1035,7 +1035,7 @@ export function Composer({ focusOnOpen = true }) {
             ? mentionAt(text, caret)
             : null;
     const mention = typed && typed.start !== hiddenMention ? typed : null;
-    const found = mention ? suggestFiles(mention.query) : null;
+    const found = useMentionRows(mention);
     // Extensions' sources get only the words after this @, and not while ↑ shows an older message.
     const asked = mention && browsing === null && !sending ? mention.query : "";
     const sources = asked.trim() ? mentionSources() : [];
@@ -1057,41 +1057,37 @@ export function Composer({ focusOnOpen = true }) {
             };
         }
     }, [askKey]);
-    // Saved widgets come before files: at most 3, by name. Sources' rows go below both, once the files are listed.
+    // Saved widgets come first: at most 3, by name. Sources' rows go below the module's, once those are there.
     const matches = [
         ...(mention ? suggestWidgets(mention.query) : []),
-        ...(found?.items ?? []),
+        ...(found?.rows ?? []),
         ...(answers.key === askKey && !found?.loading ? answers.rows : []),
     ];
     const heldRow = useRef(null);
-    const fileAt = chosenIndex(matches, heldRow.current, pick);
-    const chosenFile = matches[fileAt];
+    const rowAt = chosenIndex(matches, heldRow.current, pick);
+    const chosenRow = matches[rowAt];
     const optionCount = recalled.length || suggestions.length || matches.length;
     const optionKind = searching
         ? "history"
         : suggestions.length
           ? "slash"
           : matches.length || found?.loading
-            ? "file"
+            ? "mention"
             : null;
-    const chosenAt = optionKind === "file" ? fileAt : Math.min(pick, optionCount - 1);
+    const chosenAt = optionKind === "mention" ? rowAt : Math.min(pick, optionCount - 1);
 
     useLayoutEffect(() => {
-        heldRow.current = chosenFile?.source ? chosenFile : null;
+        heldRow.current = chosenRow?.source ? chosenRow : null;
 
-        if (heldRow.current && fileAt !== pick) {
-            setPick(fileAt);
+        if (heldRow.current && rowAt !== pick) {
+            setPick(rowAt);
         }
     });
 
-    // A new mention checks the folder's list again, in the background; a hidden one shows again once it is gone.
+    // A new mention checks the saved widgets again, in the background; a hidden one shows again once it is gone.
     useEffect(() => {
-        if (mention) {
-            loadFiles();
-
-            if (widgetsAvailable()) {
-                loadWidgets()?.catch(() => {});
-            }
+        if (mention && widgetsAvailable()) {
+            loadWidgets()?.catch(() => {});
         }
     }, [mention?.start, conversationId]);
     useEffect(() => {
@@ -1135,15 +1131,14 @@ export function Composer({ focusOnOpen = true }) {
     };
 
     /**
-     * A picked file goes into the box in place of what was typed, with a space after it. A folder goes in with its "/",
-     * and its own files show next.
+     * A picked row goes into the box in place of what was typed, with a space after it. One that has more, such as a
+     * folder, goes in with no space, and its own rows show next.
      */
-    const chooseFile = (item) => {
-        const written =
-            item.text ?? (item.widget ? widgetMention(item.widget) : mentionText(item.path));
+    const chooseMention = (item) => {
+        const written = item.text ?? widgetMention(item.widget);
         const rest = text.slice(mention.end);
-        const space = item.dir || /^\s/.test(rest) ? "" : " ";
-        const at = mention.start + written.length + (item.dir ? 0 : 1);
+        const space = item.more || /^\s/.test(rest) ? "" : " ";
+        const at = mention.start + written.length + (item.more ? 0 : 1);
 
         edit(`${text.slice(0, mention.start)}${written}${space}${rest}`, at);
         requestAnimationFrame(() => {
@@ -1676,7 +1671,7 @@ export function Composer({ focusOnOpen = true }) {
             }
         }
 
-        // A source can still be searching when no files match. Escape must also dismiss its late answer.
+        // A source can still be searching when nothing else matches. Escape must also dismiss its late answer.
         if (event.key === "Escape" && (matches.length > 0 || askKey)) {
             event.preventDefault();
             setHiddenMention(mention.start);
@@ -1690,20 +1685,20 @@ export function Composer({ focusOnOpen = true }) {
             if (move !== undefined) {
                 event.preventDefault();
                 heldRow.current = null;
-                setPick((fileAt + move + matches.length) % matches.length);
+                setPick((rowAt + move + matches.length) % matches.length);
 
                 return;
             }
 
-            // Tab completes; Enter completes too, unless the file's path is typed out already, which sends.
-            const typedOut = !chosenFile.dir && mention.query === chosenFile.path;
+            // Tab completes; Enter completes too, unless the row is typed out already, which sends.
+            const typedOut = !chosenRow.more && mention.query === chosenRow.typed;
 
             if (
                 event.key === "Tab" ||
                 (event.key === "Enter" && !event.shiftKey && !coarse && !typedOut)
             ) {
                 event.preventDefault();
-                chooseFile(chosenFile);
+                chooseMention(chosenRow);
 
                 return;
             }
@@ -2448,7 +2443,7 @@ export function Composer({ focusOnOpen = true }) {
                     onCancel=${() => {
                         if (optionKind === "slash") {
                             setHideCommands(true);
-                        } else if (optionKind === "file") {
+                        } else if (optionKind === "mention") {
                             setHiddenMention(mention.start);
                         }
                     }}
@@ -2489,42 +2484,36 @@ export function Composer({ focusOnOpen = true }) {
                     `
                     }
                     ${
-                        optionKind === "file" &&
+                        optionKind === "mention" &&
                         html`
                         ${matches.map(
                             (item, index) => html`<button
                                 key=${item.path}
                                 id=${`composer-option-${index}`}
-                                class=${`command file-option ${item === chosenFile ? "on" : ""}`}
+                                class=${`command file-option ${item === chosenRow ? "on" : ""}`}
                                 data-widget=${item.widget?.id}
                                 title=${item.title}
                                 role="option"
-                                aria-selected=${item === chosenFile}
+                                aria-selected=${item === chosenRow}
                                 onMouseDown=${(event) => event.preventDefault()}
-                                onClick=${() => chooseFile(item)}
+                                onClick=${() => chooseMention(item)}
                             >
                                 <${Icon}
-                                    name=${item.widget ? "widget" : item.dir ? "folder" : "file"}
+                                    name=${item.widget ? "widget" : (item.icon ?? "file")}
                                     path=${item.iconPath}
                                     size=${14}
                                     class="file-icon"
                                 />
                                 <span class="file-name">
                                     <${Marked} text=${item.name} hits=${item.nameHits} />
-                                    ${item.dir ? "/" : ""}
                                 </span>
                                 <span class="command-description">
                                     <${Marked} text=${item.parent} hits=${item.parentHits} />
                                 </span>
                             </button>`,
                         )}
-                        ${matches.length === 0 && html`<div class="file-note">Finding files…</div>`}
-                        ${
-                            found.truncated &&
-                            html`<div class="file-note">
-                                Large folder — incomplete list, favoring files nearer the project root.
-                            </div>`
-                        }
+                        ${matches.length === 0 && html`<div class="file-note">${found.loading}</div>`}
+                        ${found?.note && html`<div class="file-note">${found.note}</div>`}
                     `
                     }
                     ${
@@ -2614,16 +2603,10 @@ export function Composer({ focusOnOpen = true }) {
                     </div>`
                 }
                 ${
-                    mention &&
                     matches.length === 0 &&
-                    !found.loading &&
-                    html`<div class="command-hint wraps muted" role="status">
-                        ${
-                            mention.query
-                                ? `No file matches “${mention.query}”: the @ goes as typed.`
-                                : "No files here: the @ goes as typed."
-                        }
-                    </div>`
+                    !found?.loading &&
+                    found?.empty &&
+                    html`<div class="command-hint wraps muted" role="status">${found.empty}</div>`
                 }
                 ${
                     suggestions.length === 0 &&
@@ -2918,7 +2901,7 @@ export function Composer({ focusOnOpen = true }) {
                             setCaret(event.currentTarget.selectionStart);
                             setMarked(null);
                         }}
-                        onFocus=${() => loadFiles({ ifMissing: true })}
+                        onFocus=${readyMentions}
                         onPaste=${onPaste}
                         enterkeyhint=${coarse ? "enter" : "send"}
                     ></textarea>

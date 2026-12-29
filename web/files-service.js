@@ -74,8 +74,8 @@ export const filesService = Object.freeze({
         bound(id, () => fileBytes(downloadUrl(path, id), size, signal)),
     /** The address of an image, or with `download` of any file to save. */
     url: (id, path, { download = false } = {}) => (download ? downloadUrl : fileUrl)(path, id),
-    /** Get the list that `suggest` searches, unless a recent one is here. */
-    list: () => loadFiles(),
+    /** Get the list that `suggest` searches, unless a recent one is here; with `ifMissing`, unless any is. */
+    list: ({ ifMissing = false } = {}) => loadFiles({ ifMissing }),
     /** Files and folders for what was typed, as the message box's @ list finds them. */
     suggest: (text) => suggestFiles(text),
     /** Hear when a list for `suggest` arrives. Returns how to stop. */

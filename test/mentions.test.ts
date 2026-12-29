@@ -1,5 +1,5 @@
-// The search behind extensions' `@` sources (web/mention-search.js): when they are asked, what they get, the order of
-// their rows, and which row stays chosen.
+// What @ in the message box asks (web/mention-search.js): the module that suggests rows, and extensions' sources: when
+// they are asked, what they get, the order of their rows, and which row stays chosen.
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { mock, test } from "node:test";
@@ -13,9 +13,23 @@ type Source = {
     search(query: string, signal: AbortSignal): Promise<Item[]>;
 };
 
-const { searchMentions, chosenIndex } = (await import(
+type Asked = {
+    query: string | null;
+    fresh: boolean;
+    signal: AbortSignal;
+    show(answer: unknown): void;
+};
+type Found = { rows: Record<string, unknown>[]; loading: unknown; note: unknown; empty: unknown };
+
+const { mentionAt, searchMentions, suggestMentions, chosenIndex } = (await import(
     join(APP_ROOT, "web", "mention-search.js")
 )) as {
+    mentionAt(text: string, caret: number): { start: number; end: number; query: string } | null;
+    suggestMentions(
+        run: (input: Asked) => unknown,
+        ask: { query: string | null; fresh: boolean },
+        changed: () => void,
+    ): { found: Found | null; stop(): void };
     searchMentions(sources: Source[], query: string, show: (rows: Row[]) => void): () => void;
     chosenIndex(rows: unknown[], held: unknown, pick: number): number;
 };
@@ -55,6 +69,74 @@ function search(sources: Source[], query = "iss") {
 
     return { shown, stop };
 }
+
+test("an @ starts a word, and its query ends at the caret", () => {
+    assert.deepEqual(mentionAt("see @src/a.ts now", 8), { start: 4, end: 13, query: "src" });
+    assert.deepEqual(mentionAt('see (@"a b" now', 9), { start: 5, end: 11, query: "a " });
+    assert.equal(mentionAt("me@example.com", 10), null);
+    assert.equal(mentionAt("@a b", 4), null);
+});
+
+test("the module that suggests gets the words after @ alone, and shows its rows until the stop", () => {
+    let asked!: Asked;
+    let changes = 0;
+    const suggested = suggestMentions(
+        (input) => {
+            asked = input;
+            input.show({ loading: "Finding…", items: "none yet" });
+        },
+        { query: "ma", fresh: true },
+        () => changes++,
+    );
+
+    assert.deepEqual(Object.keys(asked), ["query", "fresh", "signal", "show"]);
+    assert.ok(Object.isFrozen(asked));
+    assert.equal(asked.query, "ma");
+    // What it shows at once is there with the words typed: nothing draws twice.
+    assert.deepEqual(suggested.found, { rows: [], loading: "Finding…", note: null, empty: null });
+    assert.equal(changes, 0);
+
+    asked.show({
+        items: [
+            { label: "main.ts", labelHits: [0, 1, "x"], text: "@main.ts", typed: "main.ts" },
+            { label: "maps/", hint: "src/", text: "@src/maps/", icon: "folder", more: true },
+            { label: "no text" },
+            null,
+        ],
+        empty: "None",
+    });
+    assert.equal(changes, 1);
+    assert.deepEqual(
+        suggested.found!.rows.map(({ name, nameHits, parent, text, icon, typed, more }) => [
+            name,
+            nameHits,
+            parent,
+            text,
+            icon,
+            typed,
+            more,
+        ]),
+        [
+            ["main.ts", [0, 1], "", "@main.ts", "file", "main.ts", false],
+            ["maps/", [], "src/", "@src/maps/", "folder", null, true],
+        ],
+    );
+    suggested.stop();
+    assert.ok(asked.signal.aborted);
+    asked.show({ items: [] });
+    assert.equal(changes, 1);
+    assert.equal(suggested.found!.rows.length, 2);
+
+    // With no such module there is nothing to show, not even that nothing matches.
+    assert.equal(
+        suggestMentions(
+            () => false,
+            { query: "ma", fresh: true },
+            () => {},
+        ).found,
+        null,
+    );
+});
 
 test("a source is asked after a pause, with the words after @ and a signal alone", () => {
     const one = source("one");

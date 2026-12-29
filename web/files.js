@@ -1,9 +1,9 @@
-// Files to mention with @ in the message box ("look at @src/app.ts"). The session folder's list comes from the server
-// once and is checked again in the background (an unchanged list costs one short reply); matching happens here as
-// people type, so suggestions never wait on the network. Pi gets the text as written and reads what it names.
+// The files of the session's folder, for `core:files` (`files-service.js`): what @ in the message box and Go to file
+// search. The list comes from the server once and is checked again in the background (an unchanged list costs one short
+// reply); matching happens here as people type, so suggestions never wait on the network.
 import { api, store } from "./store.js";
 
-/** How old a list may be before a new mention checks it again. */
+/** How old a list may be before the next look checks it again. */
 const RECHECK_MS = 5_000;
 /** How many suggestions show. */
 const SHOWN = 50;
@@ -101,26 +101,6 @@ export function loadFiles({ ifMissing = false } = {}) {
 
         done();
     }, done);
-}
-
-/** The `@path` being typed at the caret: where it starts and ends (past the caret, to the end of the word), and the query. */
-export function mentionAt(text, caret) {
-    const match = /(?:^|[\s([{])@(?:"([^"\n]*)|([^\s"]*))$/.exec(text.slice(0, caret));
-
-    if (!match) {
-        return null;
-    }
-
-    const quoted = match[1] !== undefined;
-    const query = quoted ? match[1] : match[2];
-    const rest = (quoted ? /^[^"\n]*"?/ : /^\S*/).exec(text.slice(caret))[0];
-
-    return { start: caret - query.length - (quoted ? 2 : 1), end: caret + rest.length, query };
-}
-
-/** How a path goes into a message: quoted when it has spaces. */
-export function mentionText(path) {
-    return /[\s"]/.test(path) ? `@"${path}"` : `@${path}`;
 }
 
 const isBreak = (code) => code === 47 || code === 95 || code === 45 || code === 46 || code === 32; // / _ - . space
@@ -258,7 +238,7 @@ const byKind = (list) => (a, b) => {
 };
 
 /**
- * Suggestions for an @ query: `{ items, loading, truncated }`, where each item is `{ path, dir, name, parent,
+ * Suggestions for what was typed: `{ items, loading, truncated }`, where each item is `{ path, dir, name, parent,
  * nameHits, parentHits }`. An empty query, or one ending in "/", lists that folder; any other matches the whole list.
  */
 export function suggestFiles(query) {

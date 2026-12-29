@@ -2,6 +2,7 @@
 // (`viewer.js`), or call `pocket.use("pocket-files")`.
 import { createChanges, totalsOf } from "./changes.js";
 import { createKit } from "./kit.js";
+import { createMentions } from "./mentions.js";
 import { nameOf } from "./paths.js";
 import { createFocus, createPanel } from "./panel.js";
 import { createReview } from "./review.js";
@@ -11,7 +12,10 @@ import { createViewer } from "./viewer.js";
 
 export const pocketApi = 2;
 
-export default function setup(pocket) {
+export default async function setup(pocket) {
+    // The panel, the buttons, and the sheet come once their look is there, so none draws without it.
+    await pocket.style("style.css");
+
     const { html, Icon, PlaceTile } = pocket;
     const files = () => pocket.use("core:files");
     const state = createState({
@@ -239,6 +243,11 @@ export default function setup(pocket) {
     });
 
     pocket.contribute("core:open-file", { id: "open", title: "Files", run: open });
+    pocket.contribute("core:suggest-mentions", {
+        id: "mentions",
+        title: "Files",
+        run: createMentions(files),
+    });
     pocket.provide(
         Object.freeze({ available: () => available(), open, show, hide, toggle, browse }),
     );
