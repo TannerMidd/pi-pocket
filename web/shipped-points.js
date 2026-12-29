@@ -5,6 +5,7 @@
 /** What draws, or runs, in one of the app's places when the person chose nothing: `ext:<module>:<contribution>`. */
 export const DEFAULTS = Object.freeze({
     "core:open-file": "ext:pocket-files:open",
+    topbar: "ext:pocket-topbar:bar",
 });
 
 /** The point that takes what an older member of `pocket` adds, from every module. */

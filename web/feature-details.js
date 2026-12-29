@@ -220,6 +220,14 @@ export const featureDetails = new Map([
 
     // Creation & display
     [
+        "pocket-topbar.ts",
+        {
+            does: "Shows the session's title, status, folder and buttons above the conversation. Buttons that do not fit move to the menu.",
+            helps: "Useful for checking which session you are in or opening its tools.",
+            note: "Without it, the title and menu still work.",
+        },
+    ],
+    [
         "artifacts.ts",
         {
             does: "Pi can make web pages, documents, and images that open inside the app. Each change is kept as a new version.",

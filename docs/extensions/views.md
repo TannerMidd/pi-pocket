@@ -4,7 +4,7 @@ A view is an extension's own version of a part of the app: the session list, hom
 
 A view changes nothing by itself. Each person chooses, for each part, the built-in one or an extension's, in Appearance → **Layout**. When Pi makes a view that the owner asked for, the owner's tap in the conversation chooses it, in that browser ([Changing the app with Pi](customize.md)). A module with views for 2 or more parts also shows there as a whole layout, which one tap chooses. The choice is the person's, in that browser.
 
-Views work in the web app, in any browser and as an installed app. The native Pi Pocket Desktop does not run browser modules: it draws its own parts. A person who was invited to one session loads no extensions, and sees the built-in parts.
+Views work in the web app, in any browser and as an installed app. The native Pi Pocket Desktop does not run browser modules: it draws its own parts. A person invited to one session can load the app's verified screens for that session, but no drop-ins.
 
 To change the look alone, make a [theme](themes.md). To hide or move single buttons, use Appearance → Layout, or [`pocket.arrange`](reference/pocket.md#arrange). To add something new beside what is there, use a page, a panel, or a button ([Browser modules](browser-modules.md)).
 
@@ -96,11 +96,29 @@ What you leave out, the app gives in another way: without `Sessions`, the rail's
 
 ### `topbar`: over a session
 
-|           |                                                                              |
-| --------- | ---------------------------------------------------------------------------- |
-| `model`   | `conversationId`, `title`, `folder`, `branch`, `state`, `subagentOf`, `wide` |
-| `actions` | `menu()`, `find()`, `model()`, `parent()`                                    |
-| `parts`   | `Title`, `Items`                                                             |
+|           |                                                                                                                                                                                                                                                                                |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `model`   | `conversationId`, `title`, `heading`, `ready`, `folder`, `branch`, `worktree`, `color`, `state`, `stateLabel`, `failureSeen`, `subagent`, `subagentOf`, `parentTitle`, `model`, `shortModel`, `wide`, `touch`, `items`, `busy`, `waiting`, `artifacts`, `findOpen`, `findHint` |
+| `actions` | `menu()`, `find()`, `model()`, `parent()`, `worktree()`, `artifacts()`, `subagents()`, `overflow(ids)`                                                                                                                                                                         |
+| `parts`   | `Title` or its `Open` and `Worktree` controls or `Label`; `Items` or `parts[id]` for each id in `model.items`; `Linked`, `Jump`                                                                                                                                                |
+
+`heading` includes a Strict lead label when applicable. `folder` is a display name. The real `Open` (session menu) and `Worktree` buttons keep paths in their tooltips, out of the model. `busy` and `waiting` count this session's subagents, not other sessions. `worktree()` opens the inspector; no action removes a worktree or changes a model.
+
+`items` lists the movable buttons in their saved order. Use the components, not copies of their callbacks. A custom frame keeps Back, the linked sessions and transcript jump, Menu and PiP's exit outside it (`Linked` and `Jump` then draw nothing). After measuring a row of your own, `overflow(ids)` can report the ids of extension buttons that did not fit so the menu can list them. It adds no actions.
+
+The shipped `pocket-topbar` module defines 2 [points](points.md): `pocket-topbar.title` for the title and `pocket-topbar.button` for Find, Subagents and Artifacts. Both receive the bar's `model` and `actions`. The title has `parts.Open`, `parts.Worktree` and `parts.Label`. A button gets its id as `model.button`. Render `BuiltIn` to keep the real title and its fitting. A missing or failed bar leaves a working session label, Back and Menu.
+
+```js
+pocket.contribute("pocket-topbar.button", {
+    id: "search",
+    title: "Search by name",
+    component({ model, actions, BuiltIn }) {
+        return model.button === "core:find"
+            ? pocket.html`<button onClick=${actions.find}>Search</button>`
+            : pocket.html`<${BuiltIn} />`;
+    },
+});
+```
 
 ### `conversation`: the transcript
 
