@@ -15,7 +15,7 @@ import {
     varOf,
     variants,
 } from "./docsite-core.ts";
-import type { ResolvedToken } from "./system-types.ts";
+import type { ResolvedToken } from "pi-pocket/api/design";
 
 // The System view groups by the same words (`SPACE_ROOT` and `SIZE_ROOT` in extensions/design/system.js).
 const SPACE_ROOT = /^(space|spacing|gap|gaps|sp|spaces)$/;

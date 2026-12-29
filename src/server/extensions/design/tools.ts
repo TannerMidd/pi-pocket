@@ -2,10 +2,10 @@
 import { StringEnum } from "@earendil-works/pi-ai";
 import { arr, bool, int, num, obj, opt, str, union } from "@earendil-works/pi-schema";
 import { defineTool, type ToolRegistration } from "@earendil-works/pi-durable";
-import type { ExtensionWeb, PocketHost } from "../host.ts";
-import { readBundle } from "./bundle.ts";
+import type { Web, Host } from "pi-pocket";
+
 import { EXPORT_TYPES, type ExportFormat, saveDesignExport } from "./export.ts";
-import { localFolder, REMOTE_DESIGN } from "./files.ts";
+import { localFolder, REMOTE_DESIGN } from "pi-pocket/api/design";
 import {
     checkPage,
     mergeFindings,
@@ -20,13 +20,12 @@ import {
     tweakValues,
     VIEWPORTS,
     viewportOf,
-    withRender,
     type DesignPage,
-} from "./render.ts";
+} from "pi-pocket/api/design-render";
 import { designSystemTool } from "./system.ts";
-import type { CheckFinding, CheckReport, DesignSystem } from "./system-types.ts";
-import { folders } from "../folders.ts";
-import { literal, record } from "../tool-schema.ts";
+import type { CheckFinding, CheckReport, DesignSystem } from "pi-pocket/api/design";
+
+import { literal, record } from "pi-pocket/api/tool-schema";
 
 export { designGuide } from "./guide.ts";
 
@@ -167,8 +166,7 @@ function renderNotes(
 
 const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`;
 
-export function designTools(host: PocketHost, deps: DesignToolDeps = {}): ToolRegistration[] {
-    const loadSystem = deps.loadSystem ?? ((cwd) => folders.read(cwd, "designSystem", cwd));
+export function designTools(host: Host, deps: DesignToolDeps = {}): ToolRegistration[] {
     const preview = Object.assign(
         defineTool({
             name: "design_preview",
@@ -212,14 +210,11 @@ export function designTools(host: PocketHost, deps: DesignToolDeps = {}): ToolRe
             ),
             replay: "safe",
             execute: async (args, api, context) => {
-                const bundle = await readBundle(
-                    host,
-                    api.snapshot,
-                    api.conversationId,
-                    args.id,
-                    args.version,
-                    context,
-                );
+                const bundle = await host.artifacts
+                    .tool(api, context)
+                    .bundle(args.id, args.version);
+                const project = host.design.tool(api, context);
+                const loadSystem = deps.loadSystem ?? (() => project.read());
                 const views = args.viewports ?? ["mobile", "desktop"];
                 const tweaks = tweakValues(args.tweaks);
                 const actions = designActions(args.actions);
@@ -269,7 +264,7 @@ export function designTools(host: PocketHost, deps: DesignToolDeps = {}): ToolRe
 
                 const scheme = picked?.scheme ?? colorScheme;
 
-                return withRender(bundle, host, context.abortSignal, async (page) => {
+                return project.render(bundle, context.abortSignal, async (page) => {
                     let checked = picked?.mode;
                     const output: Output = [];
                     const reports: { view: string; report: CheckReport }[] = [];
@@ -417,14 +412,9 @@ export function designTools(host: PocketHost, deps: DesignToolDeps = {}): ToolRe
             { open: true },
         ),
         execute: async (args, api, context) => {
-            const bundle = await readBundle(
-                host,
-                api.snapshot,
-                api.conversationId,
-                args.id,
-                args.version,
-                context,
-            );
+            const bundle = await host.artifacts.tool(api, context).bundle(args.id, args.version);
+            const project = host.design.tool(api, context);
+            const loadSystem = deps.loadSystem ?? (() => project.read());
             const cwd = (await api.agent(context)).cwd;
 
             if (cwd === undefined) {
@@ -448,7 +438,7 @@ export function designTools(host: PocketHost, deps: DesignToolDeps = {}): ToolRe
                     ...(await exportMode(loadSystem, cwd, args.mode)),
                     signal: context.abortSignal,
                 },
-                host,
+                project,
             );
 
             return {
@@ -469,7 +459,7 @@ export function designTools(host: PocketHost, deps: DesignToolDeps = {}): ToolRe
         },
     });
 
-    return [preview, exportTool, designSystemTool()];
+    return [preview, exportTool, designSystemTool(host)];
 }
 
 async function exportMode(
@@ -515,15 +505,13 @@ function slideOf(value: unknown): number | "all" | undefined {
  * `POST c/:conversation/export` for the workspace: the same export as `design_export`, written in the session folder at its default
  * path. It answers `{ path, name, size }`; the browser downloads the file through the core file route.
  */
-export function designRoutes(web: ExtensionWeb, host: PocketHost, deps: DesignToolDeps = {}): void {
-    const loadSystem = deps.loadSystem ?? ((cwd) => folders.read(cwd, "designSystem", cwd));
-
+export function designRoutes(web: Web, host: Host, deps: DesignToolDeps = {}): void {
     web.conversationRoute(
         "POST",
         "c/:conversation/export",
         async (request) => {
             const body = request.body;
-            const conversation = request.conversation.id;
+
             const cwd = request.conversation.cwd;
 
             const id = typeof body.id === "string" ? body.id : "";
@@ -554,14 +542,9 @@ export function designRoutes(web: ExtensionWeb, host: PocketHost, deps: DesignTo
                 viewportOf(viewport);
                 const tweaks = tweakValues(body.tweaks);
                 const slide = slideOf(body.slide);
-                const bundle = await readBundle(
-                    host,
-                    request.snapshot,
-                    conversation,
-                    id,
-                    selectedVersion,
-                    request.context,
-                );
+                const bundle = await host.artifacts.route(request).bundle(id, selectedVersion);
+                const project = host.design.route(request);
+                const loadSystem = deps.loadSystem ?? (() => project.read());
                 const saved = await saveDesignExport(
                     bundle,
                     {
@@ -574,7 +557,7 @@ export function designRoutes(web: ExtensionWeb, host: PocketHost, deps: DesignTo
                         ...(await exportMode(loadSystem, cwd, body.mode)),
                         signal: request.signal,
                     },
-                    host,
+                    project,
                 );
 
                 return { ...saved, relative: `exports/${saved.name}` };

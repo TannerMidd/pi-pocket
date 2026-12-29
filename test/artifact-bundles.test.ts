@@ -11,6 +11,7 @@ import {
     until,
     work,
 } from "./helpers.ts";
+import { creationHost } from "./creation-host.ts";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
@@ -25,7 +26,6 @@ import createArtifacts, {
     MAX_ASSET_BYTES,
     MAX_ASSETS_BYTES,
 } from "../src/server/extensions/artifacts.ts";
-import type { PocketHost } from "../src/server/host.ts";
 import { assetName, assetType, assetRoot, assetUser } from "../src/server/http/artifact-assets.ts";
 import { createHandler } from "../src/server/http.ts";
 
@@ -35,7 +35,7 @@ let base: string;
 let session: ConversationId;
 let calls = 0;
 let clock = Date.now();
-const tools = createArtifacts({} as PocketHost).tools!;
+const tools = createArtifacts(creationHost()).tools!;
 const PAGE =
     '<!doctype html><html><head><link rel="stylesheet" href="assets/style.css"></head><body><img src="assets/pixel.png"><a href="nested/about.html">About</a></body></html>';
 

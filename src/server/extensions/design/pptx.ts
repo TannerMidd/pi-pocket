@@ -1,5 +1,5 @@
 /** Image-backed PowerPoint decks with searchable speaker notes; widescreen by default. */
-import { zip } from "../zip.ts";
+import { zip } from "pi-pocket/api/zip";
 
 const XML = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
 const P = "http://schemas.openxmlformats.org/presentationml/2006/main";

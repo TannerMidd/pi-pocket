@@ -10,7 +10,7 @@ import {
     idOf,
     textToken,
 } from "./docsite-core.ts";
-import type { ComponentSpec } from "./system-types.ts";
+import type { ComponentSpec } from "pi-pocket/api/design";
 
 export const snippet = (id: string, text: string, label: string, kind = "") =>
     `<div class="snip"${kind === "" ? "" : ` data-kind="${kind}" data-panel="${esc(label)}"`}><div class="snip-head"><span>${esc(label)}</span><button class="mini" type="button" data-copy-from="${esc(id)}">Copy</button></div><pre id="${esc(id)}"><code>${esc(text)}</code></pre></div>`;

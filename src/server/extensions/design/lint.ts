@@ -1,8 +1,8 @@
 // Precision matters more than recall: a finding is reported only when the page's own values prove it.
 // The page is untrusted: everything that comes back from it is shape-checked and bounded before it is used.
 import { createHash } from "node:crypto";
-import type { PocketHost } from "../host.ts";
-import type { DesignBundle } from "./bundle.ts";
+import type { DesignProject } from "pi-pocket/api/design";
+import type { DesignBundle } from "pi-pocket/api/artifacts";
 import { contrastFindings } from "./lint-analyze-contrast.ts";
 import {
     type AnalyzeContext,
@@ -32,9 +32,8 @@ import {
     type TweakValues,
     type ViewportName,
     viewportOf,
-    withRender,
-} from "./render.ts";
-import type { CheckFinding, CheckReport, CheckRule, DesignSystem } from "./system-types.ts";
+} from "pi-pocket/api/design-render";
+import type { CheckFinding, CheckReport, CheckRule, DesignSystem } from "pi-pocket/api/design";
 
 export interface CheckOptions {
     viewport?: ViewportName | DesignViewport;
@@ -423,7 +422,7 @@ export async function checkDesign(
     bundle: DesignBundle,
     system: DesignSystem | undefined,
     options: CheckOptions,
-    host: PocketHost,
+    project: DesignProject,
     signal?: AbortSignal,
 ): Promise<CheckReport> {
     const viewport = viewportOf(options.viewport ?? "desktop");
@@ -438,7 +437,7 @@ export async function checkDesign(
             : modeFor(system, options.colorScheme ?? "light", options.mode);
     const colorScheme = picked?.scheme ?? options.colorScheme ?? "light";
 
-    return withRender(bundle, host, signal, async (page) => {
+    return project.render(bundle, signal, async (page) => {
         await page.load(viewport, { page: options.page });
         await page.applyView({
             colorScheme,

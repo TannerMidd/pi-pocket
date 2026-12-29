@@ -3,7 +3,7 @@
  * Uses the inspector target shape and the interactive renderer’s editable text blocks
  * without mutating the page DOM. All data returned from the page is treated as untrusted and bounded server-side.
  */
-import type { DesignPage } from "./render.ts";
+import type { DesignPage } from "pi-pocket/api/design-render";
 
 export interface DesignRect {
     x: number;

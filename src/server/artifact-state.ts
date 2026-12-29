@@ -6,6 +6,7 @@
 import type { JsonValue } from "@earendil-works/chord/json";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { ConversationId } from "@earendil-works/pi-durable";
+import type { ConversationWebRequest } from "pi-pocket";
 import type { PocketApp } from "./app.ts";
 import type { User } from "./config.ts";
 import { ArtifactStateDoc, ArtifactsDoc } from "./docs.ts";
@@ -128,6 +129,29 @@ export async function writeState(
     artifact: string,
     body: { state?: unknown; schema?: unknown },
 ): Promise<{ at: number | null }> {
+    return saveState(
+        (fn) => app.harness.commit(fn, BACKGROUND_CONTEXT),
+        id,
+        user.id,
+        artifact,
+        body,
+        1,
+        () => {},
+        () => requireArtifact(app, id, artifact),
+    );
+}
+
+/** The web bridge and a design interaction share validation, quotas, and the same transactional deletion check. */
+export async function saveState(
+    commit: ConversationWebRequest["commit"],
+    id: ConversationId,
+    userId: string,
+    artifact: string,
+    body: { state?: unknown; schema?: unknown },
+    saves: number,
+    check: () => void,
+    requireExists?: () => Promise<void>,
+): Promise<{ at: number | null }> {
     const schema = schemaOf(body.schema);
     const value = (body.state ?? null) as JsonValue;
 
@@ -135,27 +159,37 @@ export async function writeState(
         throw new HttpError(413, `A page may save up to ${STATE_BYTES / 1024} KB`);
     }
 
-    await requireArtifact(app, id, artifact);
-
+    await requireExists?.();
+    check();
     const now = Date.now();
 
-    if (!recordArtifactStateSave(id, user.id, artifact, now)) {
+    if (!Number.isSafeInteger(saves) || saves < 1 || saves > SAVES) {
         throw new HttpError(429, "The page saves too often: wait a moment");
     }
 
-    return app.harness.commit(async (tx) => {
+    for (let i = 0; i < saves; i++) {
+        if (!recordArtifactStateSave(id, userId, artifact, now)) {
+            throw new HttpError(429, "The page saves too often: wait a moment");
+        }
+    }
+
+    return commit(async (tx) => {
+        check();
+
         // Deleted since the check above (`artifacts.ts`): its state went with it, and must not come back.
         if (!Object.hasOwn((await tx.doc(ArtifactsDoc, id)).items, artifact)) {
             throw new HttpError(404, "No such artifact");
         }
 
         const doc = await tx.doc(ArtifactStateDoc, id);
+
+        check();
         const own = Object.hasOwn(doc.items, artifact);
 
         // The artifact's entry stays, empty: deleting it stores the whole document again (`rebasedOnDelete`).
         if (value === null) {
             if (own) {
-                delete doc.items[artifact]![user.id];
+                delete doc.items[artifact]![userId];
             }
 
             return { at: null };
@@ -165,7 +199,7 @@ export async function writeState(
             (sum, people) => sum + Object.keys(people).length,
             0,
         );
-        const fresh = !own || doc.items[artifact]![user.id] === undefined;
+        const fresh = !own || doc.items[artifact]![userId] === undefined;
 
         if (fresh && count >= MAX_VALUES) {
             throw new HttpError(409, "This session keeps no more saved pages");
@@ -175,12 +209,12 @@ export async function writeState(
             doc.items[artifact] = {};
         }
 
-        doc.items[artifact]![user.id] = {
+        doc.items[artifact]![userId] = {
             value,
             ...(schema === undefined ? {} : { schema }),
             at: now,
         };
 
         return { at: now };
-    }, BACKGROUND_CONTEXT);
+    });
 }

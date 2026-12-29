@@ -26,7 +26,7 @@ import {
     DesignCommentsDoc,
     type ArtifactMeta,
 } from "../src/server/docs.ts";
-import { SESSION_BRIDGE_BINDING } from "../src/server/design/session-dom.ts";
+import { SESSION_BRIDGE_BINDING } from "../src/server/extensions/design/session-dom.ts";
 import type { DesignBundle } from "../src/server/design/bundle.ts";
 import { type DesignBrowserHandle, openDesignBrowser } from "../src/server/design/render.ts";
 import { cleanTarget } from "../src/server/extensions/design.ts";
@@ -43,12 +43,13 @@ let session: ConversationId;
 let other: ConversationId;
 const people: Record<string, { token: string; id: string }> = {};
 
-const fakeHost = {
+import { creationHost } from "./creation-host.ts";
+const fakeHost = creationHost({
     canDriveDesign: (id: ConversationId, person: string) => canDriveDesign(app, id, person),
     fetchPublic: async () => {
         throw new Error("blocked");
     },
-} as unknown as PocketHost;
+});
 
 const INTERACTIVE_PAGE = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">

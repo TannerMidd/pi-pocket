@@ -15,7 +15,7 @@ import {
     sanitizeTextBlock,
     TEXT_BLOCK_WALKER,
 } from "./probe.ts";
-import type { DesignPage } from "./render.ts";
+import type { DesignPage } from "pi-pocket/api/design-render";
 
 export const SESSION_BRIDGE_BINDING = "__pocketDesignBridge";
 

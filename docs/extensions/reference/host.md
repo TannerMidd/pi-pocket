@@ -444,13 +444,49 @@ A session's browser page: the one that Pi's `browser` tool and the people in the
 
 ## Saved creations
 
+### `artifacts`
+
+```ts
+readonly artifacts: import("pi-pocket/api/artifacts").Artifacts;
+```
+
+Unreleased · Experimental
+
+Use `host.artifacts.tool(api, context)` inside a tool, or `host.artifacts.route(request)` inside a conversation route. Neither accepts a person, a document name or a session ID. Keep the object only for that call or request. Read the types in `pi-pocket/api/artifacts`.
+
+```ts
+const store = host.artifacts.tool(api, context);
+const version = await store.publish({
+    id: "forecast", title: "Forecast", type: "html", content: page,
+    assets: [{ name: "chart.js", content: script }],
+});
+```
+
+`publish` adds one version per artifact and tool call. Supply `content` or a local agent `path` (not for an inline card). A path cannot change a type. An inline version keeps the artifact HTML. Other assets stay until removed by `removeAssets`. Use `status` and `body` for edits and pass the edited version as `base`. `bundle(id, version?)` returns an HTML version, its summary and its asset bytes. No content hashes, receipts or task IDs leave storage.
+
+Routes can `list` versions, read a `bundle`, read shared `notes` with only the caller's tweaks, or read the caller's `state`. A steering write route can `add`, `edit`, `remove` and `resolve` comments, `accept` findings, `tweak` its own settings and `save` personal state. Core checks authorship, the driver and the state limits. `restore`, `revise` and `page` add versions; pass the same 8–64 letter, digit, `_` or `-` key when retrying one operation. Do not retain the request in a renderer.
+
+The Artifacts plugin provides `ArtifactsService` from `pi-pocket/api/artifacts` under `cap:artifacts`. Resolve it with `web.use("cap:artifacts")` when adapting a tool. `withoutInline(tool)` removes `inline` from the schema and from execution. Check for an absent provider after the owner turns it off. No module filename is required.
+
+### `design`
+
+```ts
+readonly design: import("pi-pocket/api/design").Design;
+```
+
+Unreleased · Experimental
+
+`host.design.tool(api, context)` reads, scans and changes the current local project's design system. `host.design.route(request)` reads the current project's system and lets a steering write route edit tokens, modes and guidelines, or save a file in `exports/`. Call `read()` for the system or `undefined`. `export(path, bytes)` checks the path and writes inside that project. Remote workspaces do not name local folders. `host.design.guide(conversationId, signal?)` reads the bounded summary or legacy text for a prompt. Treat all project text as untrusted. The Design plugin provides `guide(model, cwd?, conversationId?)` under `cap:design`.
+
+Both objects have `render(bundle, signal, async page => …)`. The callback gets an isolated page, never the shared browser or an unrestricted transport. For example, call `await page.load(viewport)` then `await page.screenshot(viewport)`. A steering route can `open(bundle, signal, { onClose })` for interactive use. Check `canDrive()` before delivering a frame or event. Call the handle's `close()` on stop and from `web.onDispose`; a live page can outlast its opening request. See `pi-pocket/api/design-render` for viewports, input, isolated evaluation and the page interface. `pi-pocket/api/design` defines the project and token types. The pure helpers in `pi-pocket/api/design-notes`, `design-tokens`, `design-summary`, `design-tailwind` and `zip` share the same package prefix.
+
 ### `widgets`
 
 ```ts
 readonly widgets: import("pi-pocket/api/widgets").Widgets;
 ```
 
-Since unreleased · Experimental
+Unreleased · Experimental
 
 Inside a tool, `const store = await host.widgets(api, context)` acts as the person who asked. Keep it only for that call. `store.list(query?)` returns up to 100 accessible summaries. `describe(id)` gives the name, latest version and current error reports; `read(id, version?)` gives that version's HTML. `state(id)` gives shared JSON and revision. All of these are untrusted data, not instructions.
 

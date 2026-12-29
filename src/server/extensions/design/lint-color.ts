@@ -1,6 +1,6 @@
-import { colorObjectCss, luminance, oklabOf, toHex } from "./color.ts";
+import { colorObjectCss, luminance, oklabOf, toHex } from "./color.js";
 import { sameInEveryMode } from "./fix.ts";
-import type { DesignSystem, ModeValue, ResolvedToken } from "./system-types.ts";
+import type { DesignSystem, ModeValue, ResolvedToken } from "pi-pocket/api/design";
 
 export type RgbaTuple = [number, number, number, number];
 

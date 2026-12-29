@@ -1,3 +1,4 @@
+import { creationHost } from "./creation-host.ts";
 // The design_system tool and its file core: bounded UTF-8 text, no symlink followed at the file, and an atomic write.
 import assert from "node:assert/strict";
 import {
@@ -17,7 +18,6 @@ import {
     MAX_BYTES,
     SYSTEM_FILE,
     boundedText,
-    designSystemTool,
     readDesignSystemText,
     utf8Cut,
 } from "../src/server/design/system.ts";
@@ -40,7 +40,8 @@ function folder(): string {
     return dir;
 }
 
-const tool = designSystemTool();
+import { designSystemTool } from "../src/server/extensions/design/system.ts";
+const tool = designSystemTool(creationHost());
 
 /** A execute call with just what the tool asks for: `api.agent` gives the session's folder, `context` is unused. */
 const run = (dir: string, args: { action: "read" | "write"; content?: string }) =>

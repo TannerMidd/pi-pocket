@@ -1,4 +1,4 @@
-import { contrastRatio } from "./color.ts";
+import { contrastRatio } from "./color.js";
 import { escapeHtml as esc, plural } from "./docsite-markdown.ts";
 import {
     type Ctx,
@@ -17,7 +17,7 @@ import {
     varOf,
     variants,
 } from "./docsite-core.ts";
-import type { ResolvedToken } from "./system-types.ts";
+import type { ResolvedToken } from "pi-pocket/api/design";
 
 const MAX_ROLES = 240;
 const MAX_PALETTE = 480;

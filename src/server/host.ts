@@ -837,8 +837,6 @@ export interface PocketHost {
      * @experimental In 0.38.0: it can change in a minor release (docs/extensions/policies/api-stability.md).
      */
     canSteer(conversationId: ConversationId, personId: string | undefined): boolean;
-    /** Internal: recheck the Design renderer creator's app-wide access and turn after the opening request ends. */
-    canDriveDesign(conversationId: ConversationId, personId: string): Promise<boolean>;
     /** Internal: a session that can keep a plan draft, never a worker or subagent. */
     canDraftPlan?(conversationId: ConversationId): boolean;
     /**
@@ -958,6 +956,8 @@ export interface PocketHost {
     readonly schedules: Pick<Schedules, "add" | "cancel" | "limits" | "list" | "relevant" | "task">;
     /** Widget operations act only for the requester of the current tool call. */
     readonly widgets: Widgets;
+    readonly artifacts: import("./api/artifacts.ts").Artifacts;
+    readonly design: import("./api/design.ts").Design;
     /** Archived sessions cleaned up and removed from the app. */
     readonly sessionCleanup: Pick<
         SessionCleanup,

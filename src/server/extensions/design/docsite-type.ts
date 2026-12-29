@@ -16,7 +16,7 @@ import {
     valueIn,
     varOf,
 } from "./docsite-core.ts";
-import type { ResolvedToken } from "./system-types.ts";
+import type { ResolvedToken } from "pi-pocket/api/design";
 
 const FONT_ROOTS = /^(fonts?|type|typography|text)$/i;
 const PANGRAM = "The quick brown fox jumps over the lazy dog";

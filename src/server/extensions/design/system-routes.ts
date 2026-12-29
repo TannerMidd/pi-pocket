@@ -3,15 +3,9 @@
  * it, check a design against it, publish its documentation page as an artifact, and export it for code.
  */
 import { createHash } from "node:crypto";
-import { join } from "node:path";
-import type { ConversationId, Tx } from "@earendil-works/pi-durable";
-import { keepAssets, nextVersion } from "../../artifacts.ts";
-import { readBundle } from "../../design/bundle.ts";
-import { localFolder, REMOTE_DESIGN } from "../../design/files.ts";
-import { applyExactFixes } from "../../design/fix.ts";
-import { VIEWPORTS } from "../../design/render.ts";
-import { derived } from "../../design/tokens-cache.ts";
-import { folders } from "../../folders.ts";
+import { localFolder, REMOTE_DESIGN } from "pi-pocket/api/design";
+import { applyExactFixes } from "./fix.ts";
+import { VIEWPORTS } from "pi-pocket/api/design-render";
 import type {
     CheckFinding,
     CheckReport,
@@ -19,27 +13,17 @@ import type {
     DesignSystem,
     SystemChange,
     SystemProblem,
-} from "../../design/system-types.ts";
-import { assetName, assetType } from "../../http/artifact-assets.ts";
-import { zip } from "../../zip.ts";
+} from "pi-pocket/api/design";
+import { zip } from "pi-pocket/api/zip";
+import type { ConversationWebRequest, Web, Host } from "pi-pocket";
 import {
-    ArtifactAssetDoc,
-    ArtifactBodyDoc,
-    type ArtifactAsset,
-    ArtifactsDoc,
-    type ArtifactVersion,
-    DesignCommentsDoc,
-} from "../../docs.ts";
-import type { ConversationWebRequest, ExtensionWeb, PocketHost } from "../../host.ts";
-import { MAX_ASSET_BYTES, MAX_ASSETS, MAX_ASSETS_BYTES, MAX_BYTES } from "../artifacts.ts";
-import {
-    type CheckOptions,
-    checkDesign,
-    fixExactMatches,
-    loadDesignSystem,
-    renderSystemDoc,
-    writeDesignSystem,
-} from "./system-api.ts";
+    MAX_ASSET_BYTES,
+    MAX_ASSETS,
+    MAX_ASSETS_BYTES,
+    MAX_BYTES,
+    assetName,
+} from "pi-pocket/api/artifacts";
+import { type CheckOptions, checkDesign, fixExactMatches, renderSystemDoc } from "./system-api.ts";
 
 export const LIMITS = {
     set: 500,
@@ -82,9 +66,8 @@ const RULES: readonly CheckRule[] = [
     "input-zoom",
 ];
 
-type Errors = Pick<ExtensionWeb, "error">;
+type Errors = Pick<Web, "error">;
 type Rect = { x: number; y: number; width: number; height: number };
-type Prepared = { asset: ArtifactAsset; bytes: Buffer };
 
 const tokenName = (name: string): boolean =>
     TOKEN_NAME.test(name) && !name.split(".").some((part) => INHERITED.has(part));
@@ -108,9 +91,6 @@ const rectOf = (rect: Rect | undefined): { rect?: Rect } =>
               },
           }
         : {};
-
-const own = <T>(items: Record<string, T> | undefined, id: string): T | undefined =>
-    items !== undefined && Object.hasOwn(items, id) ? items[id] : undefined;
 
 const present = (files: (readonly [string, string | undefined])[]) =>
     files.filter((file): file is readonly [string, string] => file[1] !== undefined);
@@ -311,12 +291,10 @@ function refuseUnknown(web: Errors, system: DesignSystem, change: SystemChange) 
 export function revisionOf(system: DesignSystem): string {
     const { modes, schemes, tokens, components, guidelines } = system;
 
-    return derived(system, "revision", () =>
-        createHash("sha256")
-            .update(JSON.stringify([modes, schemes, tokens, components, guidelines]))
-            .digest("hex")
-            .slice(0, 16),
-    );
+    return createHash("sha256")
+        .update(JSON.stringify([modes, schemes, tokens, components, guidelines]))
+        .digest("hex")
+        .slice(0, 16);
 }
 
 function viewOf(system: DesignSystem) {
@@ -499,21 +477,6 @@ function cleanFinding(each: CheckFinding): CheckFinding | undefined {
     };
 }
 
-async function legacySize(cwd: string): Promise<number | null> {
-    try {
-        // Links are refused: only a plain folder and file count.
-        const folder = await folders.read(cwd, "lstat", join(cwd, ".pi"));
-        const info =
-            folder?.kind === "folder"
-                ? await folders.read(cwd, "lstat", join(cwd, ".pi", "design-system.md"))
-                : undefined;
-
-        return info?.kind === "file" ? info.size : null;
-    } catch {
-        return null;
-    }
-}
-
 // The engine's own message is written for Pi ("Fix them and call again"), so the problems are shown instead.
 function refusal(error: unknown): { failed: string; problems: SystemProblem[] } {
     const list = (error as { problems?: unknown } | null)?.problems;
@@ -541,27 +504,7 @@ function refusal(error: unknown): { failed: string; problems: SystemProblem[] } 
     return { failed: failed.slice(0, 900), problems };
 }
 
-function prepare(name: string, text: string): Prepared {
-    const bytes = Buffer.from(text, "utf8");
-    const hash = createHash("sha256").update(bytes).digest("hex");
-
-    return { asset: { hash, size: bytes.length, type: assetType(name) }, bytes };
-}
-
-async function storeAsset(tx: Tx, { asset, bytes }: Prepared): Promise<void> {
-    await tx.doc(ArtifactAssetDoc, asset.hash, { base64: bytes.toString("base64") });
-    await keepAssets(tx, [asset.hash]);
-}
-
-async function storeBody(tx: Tx, conversation: ConversationId, name: string, content: string) {
-    const body = await tx.doc(ArtifactBodyDoc, conversation, name, { content });
-
-    if (body.content !== content) {
-        body.content = content;
-    }
-}
-
-export function systemRoutes(web: ExtensionWeb, host: PocketHost): void {
+export function systemRoutes(web: Web, host: Host): void {
     const steer = { conversation: "conversation", access: "steer" } as const;
 
     // One save at a time for each folder: a save reads the revision and writes, and no other may come between.
@@ -592,9 +535,11 @@ export function systemRoutes(web: ExtensionWeb, host: PocketHost): void {
         return cwd;
     };
 
-    const load = async (cwd: string): Promise<DesignSystem | undefined> => {
+    const load = async (request: ConversationWebRequest): Promise<DesignSystem | undefined> => {
         try {
-            return await loadDesignSystem(cwd);
+            folderOf(request);
+
+            return await host.design.route(request).read();
         } catch (error) {
             throw web.error(
                 400,
@@ -636,11 +581,10 @@ export function systemRoutes(web: ExtensionWeb, host: PocketHost): void {
         "GET",
         "c/:conversation/system",
         async (request) => {
-            const cwd = folderOf(request);
-            const system = await load(cwd);
+            const system = await load(request);
 
             if (system === undefined) {
-                return { system: null, legacy: await legacySize(cwd) };
+                return { system: null, legacy: await host.design.route(request).legacySize() };
             }
 
             const revision = revisionOf(system);
@@ -660,7 +604,7 @@ export function systemRoutes(web: ExtensionWeb, host: PocketHost): void {
             const cwd = folderOf(request);
 
             const result = await exclusive(cwd, async () => {
-                const current = existing(await load(cwd));
+                const current = existing(await load(request));
 
                 if (baseRevision !== undefined && baseRevision !== revisionOf(current)) {
                     throw web.error(
@@ -672,7 +616,7 @@ export function systemRoutes(web: ExtensionWeb, host: PocketHost): void {
                 refuseUnknown(web, current, change);
 
                 try {
-                    return { saved: await writeDesignSystem(cwd, change) };
+                    return { saved: await host.design.route(request).write(change) };
                 } catch (error) {
                     return refusal(error);
                 }
@@ -713,7 +657,7 @@ export function systemRoutes(web: ExtensionWeb, host: PocketHost): void {
         // A remote session's designs are checked as design_preview checks them there: with no system.
         const remote =
             request.conversation.cwd && localFolder(request.conversation.cwd) === undefined;
-        const system = remote ? undefined : await load(folderOf(request));
+        const system = remote ? undefined : await load(request);
 
         if (mode !== undefined && system !== undefined && !system.modes.includes(mode)) {
             throw web.error(
@@ -738,20 +682,17 @@ export function systemRoutes(web: ExtensionWeb, host: PocketHost): void {
         request: ConversationWebRequest,
         { id, version, options, system }: Awaited<ReturnType<typeof checkTarget>>,
     ) => {
-        const conversation = request.conversation.id;
-        const bundle = await readBundle(
-            host,
-            request.snapshot,
-            conversation,
-            id,
-            version,
-            request.context,
-        );
-        const doc = await request.snapshot(DesignCommentsDoc, conversation, request.context);
-        const item = own(doc?.items, id);
-        const accepted = new Set(Object.keys(item?.accepted ?? {}));
+        const store = host.artifacts.route(request);
+        const bundle = await store.bundle(id, version);
+        const accepted = new Set(Object.keys((await store.notes(id)).accepted));
         const asked = { ...options, ...(accepted.size > 0 ? { accepted: [...accepted] } : {}) };
-        const report = await checkDesign(bundle, system, asked, host, request.signal);
+        const report = await checkDesign(
+            bundle,
+            system,
+            asked,
+            host.design.route(request),
+            request.signal,
+        );
 
         return { bundle, accepted, report };
     };
@@ -789,19 +730,14 @@ export function systemRoutes(web: ExtensionWeb, host: PocketHost): void {
         "POST",
         "c/:conversation/system/fix",
         async (request) => {
-            const callId = `design-fix:${keyOf(request, "A fix needs a key.")}`;
+            const key = keyOf(request, "A fix needs a key.");
             const target = await checkTarget(request);
             const { id } = target;
             const system = existing(target.system);
-            const index = await request.snapshot(
-                ArtifactsDoc,
-                request.conversation.id,
-                request.context,
-            );
-            const again = own(index?.items, id)?.versions.find((each) => each.callId === callId);
+            const again = await host.artifacts.route(request).previousFix(id, key);
 
             if (again !== undefined) {
-                return { id, version: again.version, fixed: 0, again: true };
+                return { id, version: again, fixed: 0, again: true };
             }
 
             withoutErrors(system);
@@ -836,53 +772,10 @@ export function systemRoutes(web: ExtensionWeb, host: PocketHost): void {
 
             const { content, from } = result;
             // The version's `ds/` files are a snapshot and may not define these tokens yet: the new version gets the current ones.
-            const fresh = Object.entries(DESIGN_FILES).map(
-                ([name, key]) => [name, prepare(name, system.compiled[key])] as const,
+            const fresh = Object.fromEntries(
+                Object.entries(DESIGN_FILES).map(([name, part]) => [name, system.compiled[part]]),
             );
-
-            const made = await request.commit(async (tx) => {
-                const items = await tx.doc(ArtifactsDoc, request.conversation.id);
-                const current = own(items.items, id);
-
-                if (current === undefined || current.type !== "html") {
-                    throw web.error(404, "No such design.");
-                }
-
-                const done = current.versions.find((each) => each.callId === callId);
-
-                if (done !== undefined) {
-                    return done.version;
-                }
-
-                const original = current.versions.find((each) => each.version === from);
-
-                if (original === undefined) {
-                    throw web.error(404, "That version is not there.");
-                }
-
-                const next = current.versions.at(-1)!.version + 1;
-                const { inline: _inline, ...copy } = original;
-                const assets = { ...copy.assets };
-
-                for (const [name, each] of fresh) {
-                    if (Object.hasOwn(assets, name)) {
-                        await storeAsset(tx, each);
-                        assets[name] = each.asset;
-                    }
-                }
-
-                current.versions.push({
-                    ...copy,
-                    ...(copy.assets === undefined ? {} : { assets }),
-                    version: next,
-                    callId,
-                    size: Buffer.byteLength(content),
-                    createdAt: Date.now(),
-                });
-                await storeBody(tx, request.conversation.id, `${id}@${next}`, content);
-
-                return next;
-            });
+            const made = await host.artifacts.route(request).revise(id, from, key, content, fresh);
 
             return { id, version: made, fixed: result.fixed, fixes: result.fixes.slice(0, 20) };
         },
@@ -894,10 +787,10 @@ export function systemRoutes(web: ExtensionWeb, host: PocketHost): void {
         "POST",
         "c/:conversation/system/docs",
         async (request) => {
-            const callId = `design-system-docs:${keyOf(request, "Publishing needs a key.")}`;
-            const system = withoutErrors(existing(await load(folderOf(request))));
+            const key = keyOf(request, "Publishing needs a key.");
+            const system = withoutErrors(existing(await load(request)));
             const doc = renderSystemDoc(system);
-            const prepared = new Map<string, Prepared>();
+            const prepared = new Map<string, string>();
             let total = 0;
 
             if (Buffer.byteLength(doc.html) > MAX_BYTES) {
@@ -909,65 +802,26 @@ export function systemRoutes(web: ExtensionWeb, host: PocketHost): void {
             }
 
             for (const entry of doc.assets) {
-                const each = prepare(entry.name, entry.content);
+                const size = Buffer.byteLength(entry.content);
 
-                total += each.bytes.length;
+                total += size;
 
                 if (
                     !assetName(entry.name) ||
                     prepared.has(entry.name) ||
-                    each.bytes.length > MAX_ASSET_BYTES ||
+                    size > MAX_ASSET_BYTES ||
                     total > MAX_ASSETS_BYTES
                 ) {
                     throw web.error(400, "A file of the documentation page is not valid.");
                 }
 
-                prepared.set(entry.name, each);
+                prepared.set(entry.name, entry.content);
             }
 
-            const version = await request.commit(async (tx) => {
-                const index = await tx.doc(ArtifactsDoc, request.conversation.id);
-                const current = own(index.items, DOCS_ID);
-
-                if (current !== undefined && current.type !== "html") {
-                    throw web.error(409, `The artifact ${DOCS_ID} is not a page.`);
-                }
-
-                const again = current?.versions.find((each) => each.callId === callId);
-
-                if (again !== undefined) {
-                    return again.version;
-                }
-
-                for (const each of prepared.values()) {
-                    await storeAsset(tx, each);
-                }
-
-                const next = nextVersion(index, DOCS_ID);
-                const assets = Object.fromEntries(
-                    [...prepared].map(([name, each]) => [name, each.asset]),
-                );
-                const record = {
-                    version: next,
-                    taskId: 0,
-                    callId,
-                    size: Buffer.byteLength(doc.html),
-                    createdAt: Date.now(),
-                    ...(prepared.size > 0 ? { assets } : {}),
-                } as unknown as ArtifactVersion;
-                const title = `${system.name} design system`.slice(0, 100);
-
-                if (current === undefined) {
-                    index.items[DOCS_ID] = { title, type: "html", versions: [record] };
-                } else {
-                    current.title = title;
-                    current.versions.push(record);
-                }
-
-                await storeBody(tx, request.conversation.id, `${DOCS_ID}@${next}`, doc.html);
-
-                return next;
-            });
+            const title = `${system.name} design system`.slice(0, 100);
+            const version = await host.artifacts
+                .route(request)
+                .page(DOCS_ID, key, title, doc.html, Object.fromEntries(prepared));
 
             return { id: DOCS_ID, version };
         },
@@ -978,8 +832,7 @@ export function systemRoutes(web: ExtensionWeb, host: PocketHost): void {
         "POST",
         "c/:conversation/system/export",
         async (request) => {
-            const cwd = folderOf(request);
-            const system = withoutErrors(existing(await load(cwd)));
+            const system = withoutErrors(existing(await load(request)));
             const { compiled } = system;
             const slug =
                 system.name
@@ -1004,7 +857,7 @@ export function systemRoutes(web: ExtensionWeb, host: PocketHost): void {
                 const bytes = zip(
                     files.map(([file, text]) => ({ name: file, bytes: Buffer.from(text) })),
                 );
-                const path = await folders.read(cwd, "writeExport", cwd, `exports/${name}`, bytes);
+                const path = await host.design.route(request).export(`exports/${name}`, bytes);
 
                 return { path, relative: `exports/${name}`, name, size: bytes.length };
             } catch (error) {
