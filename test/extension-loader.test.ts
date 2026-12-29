@@ -331,6 +331,93 @@ export default (_host, web) => { web.route("GET", "v", () => ({ v: snapshot }));
     }
 });
 
+test("renamed service providers switch atomically without acquiring identities or grants", async () => {
+    const { webs, loader, dropIn, off } = setUp();
+    const subscriber = webs.stage("listener.ts", dropIn, "Listener");
+    const events: unknown[] = [];
+    const reasons: string[] = [];
+    const read = () => subscriber.web.use("cap:goals");
+
+    subscriber.web.onService("cap:goals", () => events.push(read()));
+    webs.commit(subscriber.part);
+    const service = (name: string, capability: string, fail = false) => {
+        mkdirSync(join(dropIn, name), { recursive: true });
+        writeFileSync(
+            join(dropIn, name + ".ts"),
+            `
+import { version } from "./${name}/helper.ts";
+export default (_host, web) => {
+    web.provide({ version }, { capability: "${capability}" });
+    ${fail ? 'throw new Error("not ready");' : ""}
+};`,
+        );
+        writeFileSync(
+            join(dropIn, name, "helper.ts"),
+            `import { quoted } from "pi-pocket/api/fence"; export const version = quoted("${name}", 80);`,
+        );
+    };
+
+    try {
+        const rejected = webs.stage("rejected.ts", dropIn, "Rejected");
+        assert.equal(webs.identity(rejected.web), "rejected");
+        assert.throws(() => webs.identity({ ...rejected.web }));
+        assert.throws(() => new ExtensionWebs().identity(rejected.web));
+        assert.throws(() => rejected.web.provide({}, { capability: "../invalid" }));
+        rejected.web.onDispose((why) => reasons.push(why));
+        webs.discard(rejected.part);
+        assert.throws(() => webs.identity(rejected.web));
+        rejected.web.onDispose((why) => reasons.push(why));
+        service("mine", "goals", true);
+        await assert.rejects(loader.reload("mine.ts"), /not ready/);
+        assert.deepEqual(webs.clientExtensions([]), []);
+        service("mine", "goals");
+        await loader.reload("mine.ts");
+        const selected = read();
+
+        assert.ok(selected);
+        assert.equal(webs.provider("cap:goals"), "mine");
+        assert.equal(webs.serviceOf("mine"), selected);
+        assert.equal(webs.serviceOf("goals"), undefined);
+        assert.deepEqual(loader.extensionNames(), []);
+        assert.deepEqual(webs.clientExtensions(["pocket-goals"]), ["pocket-goals"]);
+        assert.deepEqual(webs.clientExtensions([]), ["pocket-goals"]);
+        for (const protectedRole of ["plan", "guard", "freehand", "core", "schedules"]) {
+            const staged = webs.stage(protectedRole + "-copy.ts", dropIn, "Copy");
+
+            staged.web.provide({ copied: true }, { capability: protectedRole });
+            webs.commit(staged.part);
+            assert.deepEqual(webs.clientExtensions([]), ["pocket-goals"]);
+        }
+
+        const second = webs.stage("alternate.ts", dropIn, "Alternate");
+        second.web.onDispose((why) => reasons.push(why));
+        second.web.provide({ version: 3 }, { capability: "goals" });
+        webs.commit(second.part);
+        assert.deepEqual(events, [selected]);
+        writeFileSync(
+            join(dropIn, "mine", "helper.ts"),
+            'throw new Error("bad edit"); export const version=2;',
+        );
+        await assert.rejects(loader.reload("mine.ts"), /bad edit/);
+        assert.equal(read(), selected);
+        writeFileSync(join(dropIn, "mine", "helper.ts"), "export const version=2;");
+        await loader.reload("mine.ts");
+        assert.deepEqual(read(), { version: 2 });
+        off.add("mine.ts");
+        await loader.apply("mine.ts");
+        assert.equal(webs.provider("cap:goals"), "alternate");
+        webs.remove("alternate.ts");
+        assert.deepEqual(events, [selected, { version: 2 }, { version: 3 }, undefined]);
+        assert.deepEqual(webs.clientExtensions([]), []);
+        assert.throws(() => webs.identity(second.web));
+        subscriber.web.onDispose((why) => reasons.push(why));
+    } finally {
+        await loader.close();
+    }
+
+    assert.deepEqual(reasons, ["reload", "reload", "off", "stop"]);
+});
+
 test("legacy drop-in documents write through frozen helper definitions, reload, and restart", async () => {
     const data = join(root, "legacy-documents");
     const dropIn = join(data, "extensions");
