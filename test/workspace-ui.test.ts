@@ -3,6 +3,8 @@
 import {
     cleanUp,
     context,
+    lastText,
+    loadTools,
     loopback,
     newSession,
     openApp,
@@ -18,10 +20,12 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { after, test } from "node:test";
+import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { Browsers } from "../src/server/browser.ts";
 import { findBrowser } from "../src/server/browser/discovery.ts";
 import type { BrowserPage } from "../src/server/browser/page.ts";
 import { VIEWPORTS } from "../src/server/browser/viewport.ts";
+import { SurfacesDoc } from "../src/server/docs.ts";
 import { createHandler } from "../src/server/http.ts";
 
 const serverModule = `/** A reading desk with the session index on the right. */
@@ -45,7 +49,6 @@ export default function (pocket) {
         }, "Read " + s.id))));
     view("conversation", ({ model }) => h("article", { class: "desk-feed", "data-session": model.conversationId },
         model.rows.map(row => h("p", { key: row.key }, row.text)),
-        h("button", { class: "checklist", onClick: () => pocket.preferences({ checklist: true }) }, "Use checklist"),
         h("button", { class: "omit-main", onClick: () => frame.update({ component: () => h("p", null, "No Main") }) }, "Omit Main")));
     view("composer", ({ actions, parts }) => {
         const [label, setLabel] = useState("");
@@ -66,12 +69,13 @@ const deny = '[data-part="approval"] .deny';
 const draft = "Keep my notes for later";
 const subject = "Review the private proof";
 
+const openLayout = (page: BrowserPage) =>
+    page.evaluate(`(await import('/store.js')).openSheet({ type: 'appearance', tab: 'layout' })`);
+
 async function layout(page: BrowserPage, title: string) {
     const group = '[role="radiogroup"][aria-label="Whole layout"]';
 
-    await page.evaluate(
-        `(await import('/store.js')).openSheet({ type: 'appearance', tab: 'layout' })`,
-    );
+    await openLayout(page);
     assert.ok(await page.waitFor({ selector: group }), "Appearance offers a whole layout");
     const index = await page.evaluate(`
         const labels = [...document.querySelectorAll('${group} label.layout-choice')];
@@ -123,6 +127,7 @@ async function session(
         const count = selector => document.querySelectorAll(selector).length;
         return JSON.stringify({
             frames: count('.desk-frame'), draft: document.querySelector('${box}').value,
+            files: [...document.querySelectorAll('.composer .chip-name')].map(chip => chip.textContent),
             boxes: count('${box}'), sends: count('${send}'), transcripts: count('[data-part="transcript"]'),
             replies: count('[data-part="reply"]'), feeds: count('.desk-feed'), inserts: count('.desk-insert'),
             reviews: count('${deny}'), privateText: document.body.textContent.includes('${subject}'),
@@ -134,6 +139,7 @@ async function session(
     assert.deepEqual(state, {
         frames: appearance === "desk" ? 1 : 0,
         draft: text,
+        files: text === draft ? ["notes.txt"] : [],
         boxes: 1,
         sends: 1,
         transcripts: 1,
@@ -160,7 +166,34 @@ test("a personal workspace keeps one composer and one owner review through recov
     mkdirSync(folder, { recursive: true });
     writeFileSync(join(folder, "desk.ts"), serverModule);
     writeFileSync(join(folder, "desk.js"), clientModule);
-    const app = await openApp(scriptedModel());
+    // A real parked input card keeps the second run live until the person presses Stop.
+    const model = scriptedModel((request) => {
+        const { role, text } = lastText(request as never);
+
+        if (role !== "user" || text !== "Ask before editing") {
+            return fauxAssistantMessage([fauxText(`echo: ${text}`)]);
+        }
+
+        return fauxAssistantMessage(
+            [
+                fauxToolCall("ui", {
+                    action: "show",
+                    title: "Edit proof",
+                    wait: { minutes: 5 },
+                    components: [
+                        {
+                            type: "Button",
+                            id: "edit",
+                            label: "Edit proof",
+                            action: { event: { name: "edit" } },
+                        },
+                    ],
+                }),
+            ],
+            { stopReason: "toolUse" },
+        );
+    });
+    const app = await openApp(model);
     const listen = { host: loopback, port: 0 };
     const server = createServer(createHandler({ app, listen, restart: () => {} }));
     const browsers = new Browsers({
@@ -199,6 +232,15 @@ test("a personal workspace keeps one composer and one owner review through recov
     await session(page, "built-in", "");
     await moduleState(page, "absent");
     await page.type({ selector: box }, draft);
+    await page.evaluate(`
+        const files = new DataTransfer();
+        files.items.add(new File(["Notes"], "notes.txt", { type: "text/plain" }));
+        document.querySelector('.composer').dispatchEvent(new DragEvent('drop', { dataTransfer: files, bubbles: true }));
+    `);
+    assert.ok(
+        await page.waitFor({ selector: '.composer .files[aria-busy="false"] .chip:not(.failed)' }),
+        await page.evaluate(`document.querySelector('.composer .chip')?.outerHTML`),
+    );
     await session(page, "built-in", draft);
     await enable(true);
     await moduleState(page, "ready");
@@ -215,8 +257,26 @@ test("a personal workspace keeps one composer and one owner review through recov
         "true",
         "the session index moved to the right",
     );
-    await click(".desk-feed .checklist");
+    // A save in the real preferences form updates the mounted composer without a reload.
+    await openLayout(page);
+    await click(".appearance-sheet .ext-inspector-details > summary");
+    const field = '[role="switch"][aria-label="Use a checklist"]';
+
+    assert.ok(await page.waitFor({ selector: field }));
+    await click(field);
+    await clickNavigation(page, { label: "Save preferences" });
     await template(page, "Checklist");
+    await page.press("Escape");
+
+    // Find reveals a row the replacement has not drawn. Returning keeps the draft and file.
+    await page.evaluate(
+        `(await import('/store.js')).openSheet({ type: 'find', query: 'First proof' })`,
+    );
+    assert.ok(await page.waitFor({ selector: ".find-result" }));
+    await click(".find-result");
+    assert.ok(await page.waitFor({ selector: ".transcript .flash" }));
+    await clickNavigation(page, { label: "Back to custom view" });
+    await session(page, "desk", draft);
     await click(`[data-open="${second}"]`);
     assert.ok(await page.waitFor({ selector: `.desk-feed[data-session="${second}"]` }));
     await template(page, "Checklist");
@@ -235,6 +295,27 @@ test("a personal workspace keeps one composer and one owner review through recov
         "only one sent draft and one reply in the custom feed",
     );
     await session(page, "desk", "");
+    await loadTools(app, second, "ui");
+    await app.commands.submit(second, owner(app), {
+        text: "Ask before editing",
+        requestId: "proof-card",
+    });
+    assert.ok(
+        await page.waitFor({ selector: ".transcript .surf-btn:enabled" }),
+        "core reveals the waiting card",
+    );
+    assert.equal(
+        await page.evaluate(
+            `!!document.querySelector('.desk-insert') && !document.querySelector('.desk-feed')`,
+        ),
+        "true",
+    );
+    await click(".composer .stop-button");
+    await until(async () => {
+        const cards = (await app.harness.snapshot(SurfacesDoc, second, context))?.items ?? {};
+
+        return Object.values(cards).some((card) => card.status === "cancelled");
+    }, "Stop cancels the parked card");
     await click(`[data-open="${first}"]`);
     assert.ok(await page.waitFor({ selector: `.desk-feed[data-session="${first}"]` }));
     await session(page, "desk", draft);
