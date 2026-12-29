@@ -330,10 +330,12 @@ test("a browser module loads for the people it is for, and its folder serves onl
     assert.deepEqual(sidUi.map((each) => each.module).sort(), [
         "browser",
         "diagrams",
+        "memory",
         "pocket-composer",
         "pocket-files",
         "pocket-home",
         "pocket-navigation",
+        "pocket-progress",
         "pocket-sessions",
         "pocket-topbar",
         "pocket-transcript",
