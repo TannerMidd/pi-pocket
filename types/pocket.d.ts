@@ -3276,6 +3276,31 @@ export type ViewMap = {
         { open(): void },
         "Text" | "Actions"
     >;
+    activity: ViewData<
+        {
+            conversationId: number;
+            key: string;
+            summary: string;
+            live: boolean;
+            thinking: boolean;
+            open: boolean;
+            count: number;
+            failed: number;
+            start: number | null;
+            end: number | null;
+            steps: readonly Readonly<{
+                key: string;
+                id: string | null;
+                kind: "tool" | "thinking";
+                tool: string | null;
+                label: string;
+                subject: string | null;
+                state: "running" | "done" | "error";
+            }>[];
+        },
+        { toggle(): void; open(stepId: string): void },
+        "Header" | "Timeline" | "Skills" | "Lessons"
+    >;
     composer: ViewData<
         {
             conversationId: number;

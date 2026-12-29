@@ -1153,7 +1153,7 @@ type ViewSlot = keyof ViewMap;
 
 Unreleased · Experimental
 
-A part of the app that a view can draw: `"workspace"`, `"sessions"`, `"navigation"`, `"topbar"`, `"home"`, `"conversation"`, `"message"`, `"turn"`, or `"composer"`.
+A part of the app that a view can draw: `"workspace"`, `"sessions"`, `"navigation"`, `"topbar"`, `"home"`, `"conversation"`, `"message"`, `"turn"`, `"activity"`, or `"composer"`.
 
 ### `ViewSpec`
 

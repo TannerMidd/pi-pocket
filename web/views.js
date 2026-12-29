@@ -13,6 +13,7 @@ export const VIEW_SLOTS = Object.freeze({
     conversation: "Conversation",
     message: "Messages",
     turn: "Turns",
+    activity: "Activity groups",
     composer: "Message box",
 });
 

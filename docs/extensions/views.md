@@ -110,7 +110,7 @@ What you leave out, the app gives in another way: without `Sessions`, the rail's
 | `actions` | `open(rowId)`, `bottom()`                                                                                                         |
 | `parts`   | `Empty`, `Transcript`                                                                                                             |
 
-`key` stays the same while an answer streams. `id` is text, and null until the answer is stored. `Transcript` draws the chosen `message` and `turn` views.
+`key` stays the same while an answer streams. `id` is text, and null until the answer is stored. `Transcript` draws the chosen `message`, `activity` and `turn` views.
 
 ### `message`: what a person wrote
 
@@ -131,6 +131,48 @@ Render `Body` when `attached` is true: the files show only there.
 | `parts`   | `Text`, `Actions`                                                         |
 
 It draws for each answer in the transcript, and again as one streams. Keep it light.
+
+### `activity`: Pi's work between answers
+
+|           |                                                                                                            |
+| --------- | ---------------------------------------------------------------------------------------------------------- |
+| `model`   | `conversationId`, `key`, `summary`, `open`, `live`, `thinking`, `count`, `failed`, `start`, `end`, `steps` |
+| `actions` | `toggle()`, `open(stepId)`                                                                                 |
+| `parts`   | `Header`, `Skills`, `Lessons`, `Timeline`                                                                  |
+
+One view draws one group of steps, also in earlier history. Use the group's own `open` state and `toggle()` rather than keeping another copy. `Timeline` draws the real steps when open. Keep it in the view so that `open(step.id)` can open a tool's own details. The action ignores unknown, ambiguous or missing ids. Find and citations open the built-in group; fold it to go back. The app draws groups with pending reviews, unresolved lessons, decisions or interrupted work itself.
+
+`summary` uses the app's own vocabulary. `count` includes earlier steps in the group; `steps` covers the current window of its timeline. `failed` counts failed calls. `thinking` is true while Pi is writing a thought. `start` and `end` are times in milliseconds since the epoch, or null when unknown. `end` is null while live.
+
+Each step has a text `key`, `kind` (`tool` or `thinking`), `state` (`running`, `done` or `error`), and `label`. `id` is the tool call's text id, or null. `tool` is a recognized built-in name. `subject` is the kind of thing the summary counts, such as `file`, not a file name. Both are null for thoughts and unknown tools. The model gives no thought text, commands, arguments, paths or output. Do not parse the summary or infer test results from a failed command.
+
+For example, show only the failures next to the summary. A tap opens the real step:
+
+```javascript
+pocket.view({
+    slot: "activity",
+    id: "checks",
+    title: "Failed steps first",
+    component({ model, actions, parts }) {
+        const { html } = pocket;
+        return html`
+            <button aria-expanded=${model.open} onClick=${actions.toggle}>${model.summary}</button>
+            ${model.steps
+                .filter((step) => step.id && step.state === "error")
+                .map(
+                    (step) => html`
+                        <button key=${step.key} onClick=${() => actions.open(step.id)}>
+                            ${step.label} failed
+                        </button>
+                    `,
+                )}
+            <${parts.Skills} />
+            <${parts.Lessons} />
+            <${parts.Timeline} />
+        `;
+    },
+});
+```
 
 ### `composer`: the message box
 

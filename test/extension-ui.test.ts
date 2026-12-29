@@ -3,6 +3,7 @@
 import {
     type App,
     cleanUp,
+    context,
     newSession,
     openApp,
     owner,
@@ -12,6 +13,13 @@ import {
     until,
 } from "./helpers.ts";
 import { clickNavigation } from "./navigation-click.ts";
+import {
+    appendTurns,
+    assistantTurn,
+    compactionTurn,
+    toolResultTurn,
+    userTurn,
+} from "./recall-helpers.ts";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
@@ -527,6 +535,140 @@ test(
         assert.deepEqual(result.threw, ["original", true, "ext:meter:test:home"]);
         assert.deepEqual(result.recovered, ["<section>replacement</section>", false]);
         assert.deepEqual(result.removed, ["original", true, "ext:meter:test:home"]);
+    },
+);
+
+test(
+    "activity views open real steps, protect reviews, and restore history and defaults",
+    real,
+    async (t) => {
+        const id = await newSession(app);
+        const older = await appendTurns(app, id, [
+            userTurn("Before"),
+            assistantTurn([
+                { type: "thinking", thinking: "PRIVATE reasoning" },
+                { type: "toolCall", id: "old", name: "read", arguments: { path: "/PRIVATE/path" } },
+            ]),
+            toolResultTurn("old", "read", "PRIVATE result"),
+            assistantTurn("Read it"),
+        ]);
+
+        await appendTurns(app, id, [
+            compactionTurn(older.at(-1)!, "Continue"),
+            userTurn("Stop"),
+            assistantTurn([{ type: "toolCall", id: "stop", name: "bash", arguments: {} }]),
+            toolResultTurn("stop", "bash", "Operation aborted", { isError: true }),
+            userTurn("Now"),
+            assistantTurn([
+                {
+                    type: "toolCall",
+                    id: "new",
+                    name: "bash",
+                    arguments: { command: "PRIVATE command" },
+                },
+            ]),
+            toolResultTurn("new", "bash", "PRIVATE output", { isError: true }),
+            assistantTurn("Done"),
+        ]);
+        await visit(`${base}/s/${id}`);
+        await meterReady();
+        const check = (expression: string) =>
+            until(
+                () => inPage<boolean>(`return JSON.stringify(Boolean(${expression}))`),
+                expression,
+            );
+
+        await check(`document.querySelectorAll('.activity-head').length === 2`);
+        await withMeter(`
+        const { h } = pocket;
+        const { viewChoice, setViewChoice } = await import('/view-choices.js');
+        const saved = viewChoice('activity');
+        const snapshots = window.snapshots = {};
+        const handle = window.compact = pocket.view({ slot: 'activity', id: 'compact', title: 'Compact',
+            component({ model, actions, parts }) {
+                const call = model.steps.find(s => s.kind === 'tool');
+                snapshots[call.id] = { model, actions };
+                return [h('button', { class: 'compact-' + call.id, onClick: () => actions.open(call.id) }, model.summary),
+                    h(parts.Timeline)];
+            }
+        });
+        window.restoreViews = () => { handle.remove(); setViewChoice('activity', saved); };
+        setViewChoice('activity', 'ext:meter:compact');
+        return 'null';
+    `);
+        t.after(async () => {
+            await page.evaluate("window.restoreViews()");
+        });
+        await check(
+            `document.querySelector('.compact-new') && document.querySelectorAll('.activity-head').length === 1`,
+        );
+        await page.evaluate(`document.querySelector('.transcript .divider button').click()`);
+        await check(`document.querySelector('.history .compact-old')`);
+        assert.deepEqual(
+            await inPage(`
+        const old = snapshots.old.model, current = snapshots.new.model;
+        return JSON.stringify([old.steps.map(s => [s.id, s.kind, s.tool, s.state]), current.failed,
+            current.steps[0].state, JSON.stringify(snapshots).includes('PRIVATE'),
+            [old, old.steps, ...old.steps, current].every(Object.isFrozen)]);
+    `),
+            [
+                [
+                    [null, "thinking", null, "done"],
+                    ["old", "tool", "read", "done"],
+                ],
+                1,
+                "error",
+                false,
+                true,
+            ],
+        );
+        await page.evaluate(`snapshots.old.actions.open('new'); snapshots.old.actions.open(null)`);
+        assert.equal(await has(".step.open"), false);
+        await page.evaluate(`document.querySelector('.compact-old').click()`);
+        await check(`document.querySelector('.history .step.open[data-call-id="old"] .step-body')`);
+        await page.evaluate(`document.querySelector('.compact-new').click()`);
+        await check(`document.querySelector('.step.open[data-call-id="new"] .step-body')`);
+        await page.evaluate(`snapshots.old.actions.toggle()`);
+        await check(`!document.querySelector('.history .timeline')`);
+        assert.equal(
+            await inPage(
+                `return JSON.stringify(await (await import('/chat.js')).jumpToHistoricalEntry(${older[2]}))`,
+            ),
+            true,
+        );
+        await check(
+            `document.querySelector('.history .activity-head') && document.querySelector('.history .step.open[data-call-id="old"]')`,
+        );
+        await page.evaluate(`document.querySelector('.history .activity-head').click()`);
+        await check(`document.querySelector('.history .compact-old')`);
+
+        const answer = app.approvals.request(
+            {
+                id: "activity-review",
+                conversationId: id,
+                taskId: 1 as never,
+                tool: "bash",
+                ownerOnly: true,
+                subject: "PRIVATE command",
+                reason: "Allow once",
+                createdAt: Date.now(),
+            },
+            context,
+        );
+
+        await check(
+            `document.querySelector('[data-part="approval"] .deny') && !document.querySelector('.compact-new')`,
+        );
+        await page.evaluate(`document.querySelector('[data-part="approval"] .deny').click()`);
+        await until(() => app.approvals.forConversation(id).length === 0, "denied review");
+        assert.equal((await answer).allow, false);
+        await check(`document.querySelector('.compact-new')`);
+        await page.evaluate(
+            `window.oldActions = snapshots.new.actions; compact.update({ component() { throw Error('broken'); } })`,
+        );
+        await check(`document.querySelectorAll('.activity-head').length === 3`);
+        await page.evaluate(`compact.remove(); oldActions.open('new')`);
+        assert.equal(await has('.step.open[data-call-id="new"]'), false);
     },
 );
 

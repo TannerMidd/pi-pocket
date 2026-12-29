@@ -426,6 +426,7 @@ function Items({ items, results, slots, approvals, busy, past = false, conversat
     const actions = slotKey("reply");
     const messageView = viewKey("message");
     const turnView = viewKey("turn");
+    const activityView = viewKey("activity");
 
     items.forEach((item, index) => {
         if (item.type === "row" && item.entry.kind === "user") {
@@ -512,6 +513,8 @@ function Items({ items, results, slots, approvals, busy, past = false, conversat
 
         const deps = [
             skills.join(),
+            activityView,
+            Boolean(activityView && newest && approvals.length),
             item.steps.length,
             item.before.length,
             item.before[0]?.block,
@@ -532,7 +535,11 @@ function Items({ items, results, slots, approvals, busy, past = false, conversat
         // The calls before the rows shown count in the group's line: their results, for its time.
         for (const step of item.before) {
             if (step.block.type === "toolCall") {
-                deps.push(results.get(step.block.id));
+                if (activityView) {
+                    deps.push(...callDeps(step.block, results, slots, approvals));
+                } else {
+                    deps.push(results.get(step.block.id));
+                }
             }
         }
 

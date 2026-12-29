@@ -164,6 +164,24 @@ const DID = {
     repo_watch: { verb: "set up", noun: "repository watch", by: "repo" },
 };
 
+const knownTool = (name) => typeof name === "string" && Object.hasOwn(DID, name);
+
+/** For activity views use only our vocabulary. A tool's own name, label or subject can include private input. */
+export function activityStep(block, key, state) {
+    const thought = block.type === "thinking";
+    const tool = !thought && knownTool(block.name) ? block.name : null;
+
+    return Object.freeze({
+        key,
+        id: !thought && typeof block.id === "string" && block.id ? block.id : null,
+        kind: thought ? "thinking" : "tool",
+        tool,
+        label: thought ? (state === "running" ? "Thinking" : "Thought") : (tool ?? "Tool"),
+        subject: tool ? (DID[tool].noun ?? null) : null,
+        state,
+    });
+}
+
 /** Nouns said with "a" when there is one. */
 const ONE = {
     subagent: "a subagent",
@@ -250,7 +268,7 @@ const sentence = (parts) =>
  * A group's calls in a line, in the order Pi first did each kind: "Thought, searched, read 2 files, ran 1 command", or
  * "Edited 1 file, wrote 1, ran a subagent and 2 commands".
  */
-export function summarize(steps, thinking) {
+export function summarize(steps, thinking, safe = false) {
     /** verb → noun → the things counted. */
     const did = new Map();
 
@@ -270,11 +288,15 @@ export function summarize(steps, thinking) {
             args.action !== undefined &&
             args.action !== "spawn" &&
             args.action !== "send";
-        const kind = checking
-            ? { verb: "checked on subagents" }
-            : (byAction(call.name, args) ??
-              DID[call.name] ??
-              ownSummary(call.name, args) ?? { verb: `used ${call.name}` });
+        // A public summary counts distinct subjects but never quotes one, even via a module's own summary.
+        const kind =
+            safe && !knownTool(call.name)
+                ? { verb: "used", noun: "tool" }
+                : checking
+                  ? { verb: "checked on subagents" }
+                  : (byAction(call.name, args) ??
+                    DID[call.name] ??
+                    ownSummary(call.name, args) ?? { verb: `used ${call.name}` });
         const nouns = did.get(kind.verb) ?? new Map();
 
         did.set(kind.verb, nouns);
