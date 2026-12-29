@@ -4,7 +4,7 @@
  */
 import { arr, obj, str } from "@earendil-works/pi-schema";
 import { defineExtension, defineTool } from "@earendil-works/pi-durable";
-// A type import is gone when the module runs. In the drop-in folder, import the types from "./_pocket.d.ts".
+// A type import is gone when the module runs. In the drop-in folder, import these types from "pi-pocket".
 import type { Host, Web } from "../../types/pocket.d.ts";
 
 const MAX = 100;

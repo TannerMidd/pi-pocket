@@ -4,7 +4,7 @@
  * turn it on in Menu → Extensions.
  */
 import { cpus, freemem, hostname, loadavg, totalmem, uptime } from "node:os";
-// A type import is gone when the module runs. In the drop-in folder, import the types from "./_pocket.d.ts".
+// A type import is gone when the module runs. In the drop-in folder, import these types from "pi-pocket".
 import type { Web } from "../../types/pocket.d.ts";
 
 /** What the page shows. Read here, on the server: nothing the browser could not be trusted with. */
