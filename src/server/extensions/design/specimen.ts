@@ -4,9 +4,9 @@
  * carries a strict no-script, no-network CSP and strips unsafe tags and inline event handlers.
  */
 import { createHash } from "node:crypto";
-import { colorObjectCss } from "./color.ts";
+import { colorObjectCss } from "./color.js";
 import { modeFor } from "./lint.ts";
-import type { ComponentSpec, DesignSystem, ResolvedToken } from "./system-types.ts";
+import type { ComponentSpec, DesignSystem, ResolvedToken } from "pi-pocket/api/design";
 
 /** Tags that could execute script, load external resources, navigate, or break out of the specimen stage. */
 const UNSAFE_TAGS =

@@ -478,6 +478,24 @@ export interface Host {
      */
     readonly compaction: Compaction;
     /**
+     * Widget versions, reports and shared state, as the requester of a tool call.
+     * @since unreleased
+     * @experimental
+     */
+    readonly widgets: import("pi-pocket/api/widgets").Widgets;
+    /**
+     * Versioned pages and assets for this tool or conversation request, including personal state and design notes.
+     * @since unreleased
+     * @experimental
+     */
+    readonly artifacts: import("pi-pocket/api/artifacts").Artifacts;
+    /**
+     * Local design system operations and isolated renderers. No browser transport or arbitrary folder access.
+     * @since unreleased
+     * @experimental
+     */
+    readonly design: import("pi-pocket/api/design").Design;
+    /**
      * Makes text from other places safe for Pi to read.
      * @since 0.14.0
      */

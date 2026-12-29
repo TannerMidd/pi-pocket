@@ -9,23 +9,23 @@
  * (Fetch SSRF guard, no app cookies or credentials) and perform zero document or filesystem writes.
  */
 import { createHash } from "node:crypto";
-import { readBundle, type DesignBundle } from "../../design/bundle.ts";
-import { SLUG } from "../../design/components.ts";
-import { localFolder, REMOTE_DESIGN } from "../../design/files.ts";
-import { checkPage, modeFor, renderedMode } from "../../design/lint.ts";
-import { probeHitTest, probeSnapshot } from "../../design/probe.ts";
+import { type DesignBundle } from "pi-pocket/api/artifacts";
+import { SLUG } from "pi-pocket/api/design-tokens";
+import { localFolder, REMOTE_DESIGN } from "pi-pocket/api/design";
+import { checkPage, modeFor, renderedMode } from "./lint.ts";
+import { probeHitTest, probeSnapshot } from "./probe.ts";
 import {
     type DesignViewport,
     type TweakValues,
     tweakValues,
     viewportOf,
-    withRender,
-} from "../../design/render.ts";
-import { buildSpecimenDocument, type RenderedSpecimen } from "../../design/specimen.ts";
-import type { ComponentSpec, DesignSystem } from "../../design/system-types.ts";
-import { ArtifactsDoc, DesignCommentsDoc } from "../../docs.ts";
-import type { ConversationWebRequest, ExtensionWeb, PocketHost } from "../../host.ts";
-import { loadDesignSystem } from "./system-api.ts";
+    type DesignPage,
+} from "pi-pocket/api/design-render";
+import { buildSpecimenDocument, type RenderedSpecimen } from "./specimen.ts";
+import type { ComponentSpec, DesignSystem } from "pi-pocket/api/design";
+
+import type { ConversationWebRequest, Web, Host } from "pi-pocket";
+
 import { cleanReport, onlyFixable, revisionOf } from "./system-routes.ts";
 
 export const ARTIFACT_ID = /^[a-z0-9][a-z0-9-]{0,63}$/;
@@ -52,7 +52,7 @@ const MAX_LOG_CHARS = 500;
 const MIN_SCALE = 0.5;
 const MAX_SCALE = 2;
 
-export type RenderErrors = Pick<ExtensionWeb, "error">;
+export type RenderErrors = Pick<Web, "error">;
 
 interface CommonRenderInput {
     viewport: DesignViewport;
@@ -705,13 +705,13 @@ export function renderFailure(web: RenderErrors, error: unknown, fallback: strin
 
 export async function resolveTarget(
     web: RenderErrors,
-    host: PocketHost,
+    host: Host,
     request: ConversationWebRequest,
     input: RenderInput,
 ): Promise<ResolvedTarget> {
-    const loadSystem = async (cwd: string): Promise<DesignSystem | undefined> => {
+    const loadSystem = async (): Promise<DesignSystem | undefined> => {
         try {
-            return await loadDesignSystem(cwd);
+            return await host.design.route(request).read();
         } catch (error) {
             throw web.error(
                 400,
@@ -731,7 +731,7 @@ export async function resolveTarget(
             throw web.error(400, REMOTE_DESIGN);
         }
 
-        const system = await loadSystem(cwd);
+        const system = await loadSystem();
 
         if (system === undefined) {
             throw web.error(404, "There is no design system yet.");
@@ -789,9 +789,8 @@ export async function resolveTarget(
         };
     }
 
-    const conversation = request.conversation.id;
-    const index = await request.snapshot(ArtifactsDoc, conversation, request.context);
-    const meta = own(index?.items, input.id);
+    const store = host.artifacts.route(request);
+    const meta = own(await store.list(), input.id);
 
     if (meta === undefined || meta.type !== "html" || !ARTIFACT_ID.test(input.id)) {
         throw web.error(404, "No such design.");
@@ -804,14 +803,7 @@ export async function resolveTarget(
         throw web.error(404, "That version is not there.");
     }
 
-    const bundle = await readBundle(
-        host,
-        request.snapshot,
-        conversation,
-        input.id,
-        input.version,
-        request.context,
-    );
+    const bundle = await store.bundle(input.id, input.version);
 
     if (input.page !== undefined) {
         const asset = bundle.assets.find((item) => item.name === input.page);
@@ -829,7 +821,7 @@ export async function resolveTarget(
         const folder = localFolder(cwd);
 
         if (folder !== undefined) {
-            system = await loadSystem(folder);
+            system = await loadSystem();
         }
 
         if (input.mode !== undefined) {
@@ -858,10 +850,7 @@ export async function resolveTarget(
     let acceptedIds: string[] = [];
 
     if (input.check) {
-        const notes = await request.snapshot(DesignCommentsDoc, conversation, request.context);
-        const item = own(notes?.items, input.id);
-
-        acceptedIds = Object.keys(item?.accepted ?? {}).sort();
+        acceptedIds = Object.keys((await store.notes(input.id)).accepted).sort();
     }
 
     return {
@@ -884,14 +873,14 @@ export async function resolveTarget(
     };
 }
 
-export function renderRoutes(web: ExtensionWeb, host: PocketHost): void {
+export function renderRoutes(web: Web, host: Host): void {
     const viewAccess = { conversation: "conversation", access: "view" } as const;
 
     const executeRender = async <T>(
         request: ConversationWebRequest,
         target: ResolvedTarget,
         action: (context: {
-            page: Parameters<Parameters<typeof withRender>[3]>[0];
+            page: DesignPage;
             resolvedMode: string | null;
             colorScheme: "light" | "dark";
             isDeck: boolean;
@@ -900,7 +889,7 @@ export function renderRoutes(web: ExtensionWeb, host: PocketHost): void {
             renderKey: string;
         }) => Promise<T>,
     ): Promise<T> =>
-        withRender(target.bundle, host, request.signal, async (page) => {
+        host.design.route(request).render(target.bundle, request.signal, async (page) => {
             if (target.kind === "component") {
                 await page.load(target.viewport, { scale: target.scale });
                 await page.applyView({ colorScheme: target.specimen.scheme });

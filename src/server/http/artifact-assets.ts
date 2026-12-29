@@ -1,7 +1,7 @@
 /** Bundle path validation, safe MIME types, the sandbox policy, and signed asset addresses. */
 import { createHmac, timingSafeEqual } from "node:crypto";
 import type { User } from "../config.ts";
-import { posix } from "node:path";
+export { assetName, assetType, ASSET_TYPES } from "../api/artifacts.ts";
 import type { PocketApp } from "../app.ts";
 
 /** Artifacts must keep an opaque origin, including assets opened in their own tabs. */
@@ -73,49 +73,4 @@ export function assetUser(
     }
 
     return { user, version: Number(version) };
-}
-
-export function assetName(name: string): boolean {
-    return (
-        name.length > 0 &&
-        name.length <= 200 &&
-        name
-            .split("/")
-            .every((part) => /^[A-Za-z0-9._-]+$/.test(part) && part !== "." && part !== "..")
-    );
-}
-
-/** Safe bundle MIME types, shared with isolated design rendering. Unknown extensions must remain binary. */
-export const ASSET_TYPES: Readonly<Record<string, string>> = Object.freeze({
-    ".html": "text/html; charset=utf-8",
-    ".htm": "text/html; charset=utf-8",
-    ".css": "text/css; charset=utf-8",
-    ".js": "text/javascript; charset=utf-8",
-    ".mjs": "text/javascript; charset=utf-8",
-    ".json": "application/json",
-    ".txt": "text/plain; charset=utf-8",
-    ".csv": "text/csv; charset=utf-8",
-    ".svg": "image/svg+xml",
-    ".png": "image/png",
-    ".jpg": "image/jpeg",
-    ".jpeg": "image/jpeg",
-    ".gif": "image/gif",
-    ".webp": "image/webp",
-    ".avif": "image/avif",
-    ".ico": "image/x-icon",
-    ".woff": "font/woff",
-    ".woff2": "font/woff2",
-    ".ttf": "font/ttf",
-    ".otf": "font/otf",
-    ".mp3": "audio/mpeg",
-    ".wav": "audio/wav",
-    ".mp4": "video/mp4",
-    ".webm": "video/webm",
-    ".pdf": "application/pdf",
-    ".wasm": "application/wasm",
-});
-
-/** The extension, never file bytes or model input, decides the response type. */
-export function assetType(name: string): string {
-    return ASSET_TYPES[posix.extname(name).toLowerCase()] ?? "application/octet-stream";
 }

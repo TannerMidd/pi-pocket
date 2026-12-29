@@ -1,14 +1,14 @@
 // The page is untrusted text and a wrong rewrite breaks a design, so the scanner skips comments, scripts, strings, and `url()`.
 // Only `<style>` elements and `style` attributes are edited, only a whole value token (a color, a `px` length, a `font-family` list) in a declaration the finding names,
 // and never a `var()`, a custom property, `@font-face`, or `@keyframes`.
-import { colorObjectCss, parseColor } from "./color.ts";
+import { colorObjectCss, parseColor } from "./color.js";
 import type {
     CheckFinding,
     CheckFix,
     DesignSystem,
     ModeValue,
     ResolvedToken,
-} from "./system-types.ts";
+} from "pi-pocket/api/design";
 
 export interface FixResult {
     content: string;

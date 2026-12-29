@@ -44,7 +44,7 @@ import type { ApprovalTransition, PendingApprovalsApi } from "./pending-approval
 import type { CardsApi } from "./api/cards.ts";
 import type { SurfaceComponentSpec } from "./surfaces/components.ts";
 import type { SurfacesRelayApi } from "./surfaces/relay.ts";
-import type { Things } from "./things.ts";
+import type { Widgets } from "./api/widgets.ts";
 
 export type { SettingField, SettingValue } from "./extension-settings.ts";
 
@@ -822,8 +822,6 @@ export interface PocketHost {
      * @experimental In 0.38.0: it can change in a minor release (docs/extensions/policies/api-stability.md).
      */
     canSteer(conversationId: ConversationId, personId: string | undefined): boolean;
-    /** Internal: recheck the Design renderer creator's app-wide access and turn after the opening request ends. */
-    canDriveDesign(conversationId: ConversationId, personId: string): Promise<boolean>;
     /** Internal: a session that can keep a plan draft, never a worker or subagent. */
     canDraftPlan?(conversationId: ConversationId): boolean;
     /**
@@ -924,8 +922,10 @@ export interface PocketHost {
     readonly schedules: import("pi-pocket/api/messages").ScheduleActions;
     readonly watches: import("pi-pocket/api/messages").WatchActions;
     readonly pip: import("pi-pocket/api/messages").PipActions;
-    /** Saved Widget Things: the built-in widget tool runs its actions through `things.ts`. */
-    readonly things: Pick<Things, "tool">;
+    /** Widget operations act only for the requester of the current tool call. */
+    readonly widgets: Widgets;
+    readonly artifacts: import("./api/artifacts.ts").Artifacts;
+    readonly design: import("./api/design.ts").Design;
     /** Archived sessions cleaned up and removed from the app. */
     readonly sessionCleanup: Pick<
         SessionCleanup,

@@ -1,18 +1,8 @@
-import type { DesignBundle } from "../../design/bundle.ts";
-import { applyExactFixes } from "../../design/fix.ts";
-import type {
-    CheckFinding,
-    CheckReport,
-    DesignSystem,
-    SystemChange,
-} from "../../design/system-types.ts";
-import { folders } from "../../folders.ts";
-
-export const loadDesignSystem = (cwd: string) => folders.read(cwd, "designSystem", cwd);
-export const writeDesignSystem = (cwd: string, change: SystemChange) =>
-    folders.read(cwd, "writeDesignSystem", cwd, change);
-export { type CheckOptions, checkDesign } from "../../design/lint.ts";
-export { renderSystemDoc } from "../../design/docsite.ts";
+import type { DesignBundle } from "pi-pocket/api/artifacts";
+import { applyExactFixes } from "./fix.ts";
+import type { CheckFinding, CheckReport, DesignSystem } from "pi-pocket/api/design";
+export { type CheckOptions, checkDesign } from "./lint.ts";
+export { renderSystemDoc } from "./docsite.ts";
 
 type Fix = { rule: CheckFinding["rule"]; from: string; to: string; count: number };
 

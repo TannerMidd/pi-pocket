@@ -1,17 +1,16 @@
 /** Portable bundle, screenshot, print, and image-slide presentation exports. */
 import { basename } from "node:path";
-import type { PocketHost } from "../host.ts";
-import { folders } from "../folders.ts";
-import type { DesignBundle } from "./bundle.ts";
+import type { DesignProject } from "pi-pocket/api/design";
+
+import type { DesignBundle } from "pi-pocket/api/artifacts";
 import { pptx } from "./pptx.ts";
 import {
     type DesignViewport,
     SLIDE_SIZE,
     type TweakValues,
     viewportOf,
-    withRender,
-} from "./render.ts";
-import { zip } from "../zip.ts";
+} from "pi-pocket/api/design-render";
+import { zip } from "pi-pocket/api/zip";
 
 export type ExportFormat = "png" | "pdf" | "pptx" | "html";
 export const EXPORT_TYPES = {
@@ -54,14 +53,14 @@ function pptxScale(slide: DesignViewport): number {
 export async function saveDesignExport(
     bundle: DesignBundle,
     options: SaveDesignOptions,
-    host: PocketHost,
+    project: DesignProject,
 ): Promise<{ path: string; name: string; size: number }> {
     const slides = options.format === "png" && options.slide === "all";
     const bytes = await exportDesign(
         bundle,
         options.format,
         options.viewport,
-        host,
+        project,
         options.signal,
         {
             tweaks: options.tweaks,
@@ -77,7 +76,7 @@ export async function saveDesignExport(
         (slides
             ? `exports/${options.id}-v${bundle.version}-slides.zip`
             : `exports/${options.id}-v${bundle.version}.${EXPORT_TYPES[options.format].extension}`);
-    const path = await folders.read(options.cwd, "writeExport", options.cwd, target, bytes);
+    const path = await project.export(target, bytes);
 
     return { path, name: basename(path), size: bytes.length };
 }
@@ -86,7 +85,7 @@ export async function exportDesign(
     bundle: DesignBundle,
     format: ExportFormat,
     viewport: string | DesignViewport | undefined,
-    host: PocketHost,
+    project: DesignProject,
     signal?: AbortSignal,
     view: ExportView = {},
 ): Promise<Buffer> {
@@ -109,7 +108,7 @@ export async function exportDesign(
         return zip([{ name: entry, bytes: Buffer.from(bundle.content) }, ...bundle.assets]);
     }
 
-    return withRender(bundle, host, signal, async (page) => {
+    return project.render(bundle, signal, async (page) => {
         const size = format === "pptx" ? SLIDE_SIZE : viewportOf(viewport);
 
         await page.load(size);

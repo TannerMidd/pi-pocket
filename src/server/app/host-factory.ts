@@ -31,6 +31,10 @@ import {
     type RelayReceipt,
     type SurfaceWhere,
 } from "../surfaces/relay.ts";
+import { artifactsFor } from "./artifacts-api.ts";
+import { creationAccess } from "./creation-access.ts";
+import { designFor, guideFor } from "./design-api.ts";
+import { widgetsFor } from "./widgets-api.ts";
 import { pocketVersion } from "../versions.ts";
 import { installOnnxRuntime } from "./local-models-api.ts";
 import { messageActions } from "./messages-api.ts";
@@ -81,6 +85,9 @@ export function createPocketHost(
     registry: Registry,
     internal: HostAccess,
 ): PocketHost {
+    const creation = creationAccess(app);
+    const fetchPublic = createPublicFetch();
+
     return {
         guard: app.guard,
         approvals: toolApprovalsFor(app),
@@ -131,11 +138,10 @@ export function createPocketHost(
                 }
             };
         },
-        fetchPublic: createPublicFetch(),
+        fetchPublic,
         requesterOf: (conversationId) => app.attribution.requesterOf(conversationId),
         roleOf: (personId) => app.config.userById(personId)?.role,
         canSteer: (id, personId) => app.steeringUser(id, personId) !== undefined,
-        canDriveDesign: (id, personId) => canDriveDesign(app, id, personId),
         canDraftPlan: (id) => {
             const session = app.sessionMeta(id);
 
@@ -179,7 +185,14 @@ export function createPocketHost(
         compaction: app.extensionCompaction,
         cwdOf: (conversationId) => app.cwdOf(conversationId),
         ...messageActions(app, registry),
-        things: app.things,
+        widgets: widgetsFor(app),
+        artifacts: artifactsFor(creation),
+        design: designFor(
+            creation,
+            { fetchPublic },
+            (id, by) => canDriveDesign(app, id, by),
+            guideFor(app),
+        ),
         sessionCleanup: app.sessionCleanup,
         background: app.background,
         jobSupervision: (id, after) => readJobSupervision(app, id, undefined, after),

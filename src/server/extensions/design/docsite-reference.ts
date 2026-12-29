@@ -9,7 +9,7 @@ import {
     modeLabel,
     tableRows,
 } from "./docsite-core.ts";
-import type { SystemProblem } from "./system-types.ts";
+import type { SystemProblem } from "pi-pocket/api/design";
 
 export function referenceSection(ctx: Ctx, max: number): string {
     const all = ctx.system.tokens;

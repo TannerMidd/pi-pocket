@@ -1,8 +1,8 @@
-import { colorObjectCss, contrastRatio, parseColor, toHex, type Rgba } from "./color.ts";
+import { colorObjectCss, contrastRatio, parseColor, toHex, type Rgba } from "./color.js";
 import { dimensionParts } from "./lint-color.ts";
 import { escapeHtml as esc, plural, slugify } from "./docsite-markdown.ts";
-import type { DesignSystem, ModeValue, ResolvedToken, TokenType } from "./system-types.ts";
-import { tailwindNames } from "./tokens-compile.ts";
+import type { DesignSystem, ModeValue, ResolvedToken, TokenType } from "pi-pocket/api/design";
+import { tailwindNames } from "pi-pocket/api/design-tailwind";
 
 export interface SystemDoc {
     html: string;

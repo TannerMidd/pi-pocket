@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { SANITIZER_JS } from "../src/server/design/docsite-sanitize.ts";
+import { SANITIZER_JS } from "../src/server/extensions/design/docsite-sanitize.ts";
 
 // The script is the page's own text; its CSS functions need no browser, so they run here as they are.
 const { cleanCss, cleanDeclarations } = new Function(

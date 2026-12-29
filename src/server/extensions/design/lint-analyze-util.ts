@@ -1,6 +1,6 @@
 import type { LengthKind, RgbaTuple, TokenSet } from "./lint-color.ts";
 import type { RawElement } from "./lint-page.ts";
-import type { CheckFinding } from "./system-types.ts";
+import type { CheckFinding } from "pi-pocket/api/design";
 
 export type WeightedFinding = CheckFinding & { weight: number };
 

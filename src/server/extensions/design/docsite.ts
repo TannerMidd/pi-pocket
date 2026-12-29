@@ -2,7 +2,7 @@
 // reach a style are checked first, and component markup and CSS show in a shadow root only after the page's script has
 // rebuilt them from an allowlist, under a policy that blocks every request.
 import { randomBytes } from "node:crypto";
-import { contrastRatio, parseColor, toHex } from "./color.ts";
+import { contrastRatio, parseColor, toHex } from "./color.js";
 import { colorSection, pairRows } from "./docsite-color-section.ts";
 import { componentsSection } from "./docsite-components.ts";
 import {
@@ -36,7 +36,7 @@ import { escapeHtml as esc, plural, renderMarkdown } from "./docsite-markdown.ts
 import { codeSection, problemsHtml, referenceSection } from "./docsite-reference.ts";
 import { otherSection, radiiSection, shadowSection, spacingSection } from "./docsite-space.ts";
 import { motionSection, typographySection } from "./docsite-type.ts";
-import type { DesignSystem, ResolvedToken } from "./system-types.ts";
+import type { DesignSystem, ResolvedToken } from "pi-pocket/api/design";
 
 export type { SystemDoc } from "./docsite-core.ts";
 
