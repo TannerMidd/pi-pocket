@@ -67,8 +67,46 @@ const isText = (value) => typeof value === "string" && value.trim() !== "";
 const optional = (value, is) => value === undefined || is(value);
 const isFunction = (value) => typeof value === "function";
 const isKey = (key) => typeof key === "string" && KEY.test(key);
-/** The keys a contribution is for: one, or a list. */
-const keysOf = (spec) => (spec.key === undefined ? [] : [spec.key].flat());
+/** The keys a contribution is for, as they were checked. An update makes a new spec. */
+const checkedKeys = new WeakMap();
+
+export function keysOf(spec) {
+    if (!checkedKeys.has(spec)) {
+        checkedKeys.set(spec, Object.freeze(spec.key === undefined ? [] : [spec.key].flat()));
+    }
+
+    return checkedKeys.get(spec);
+}
+
+/**
+ * Tool cards alone accept a fallback key. A saved id must still be offered for that very key. Return only exact
+ * candidates as choices: applying a module that offers `*` must never write a choice for every tool on the machine.
+ */
+export function toolCards(entries, key, owner, choice, fallback, failed) {
+    const options = entries.filter(({ spec }) => keysOf(spec).includes(key));
+    const general = entries.filter(({ spec }) => keysOf(spec).includes("*"));
+    const selected = (list, id) =>
+        id &&
+        list.find(
+            ({ record, spec }) =>
+                !failed.has(spec) && contributionId(record.module, spec.id) === id,
+        );
+
+    const first = (accept) => {
+        const fits = ({ record, spec }) => !failed.has(spec) && accept(record);
+
+        return options.find(fits) ?? general.find(fits);
+    };
+
+    return {
+        options,
+        chosen:
+            selected(options, choice) ||
+            selected(general, fallback) ||
+            first((record) => record.tools?.includes(key)),
+        standard: first((record) => record === owner && record.shipped),
+    };
+}
 
 /** Throws, in words for its author, when a definition does not hold. */
 export function checkPoint(spec) {
@@ -204,7 +242,7 @@ export function createPoints({ records, record, added, rejected }) {
                 id: contributionId(module, spec.id),
                 module,
                 title: spec.title,
-                keys: Object.freeze(keysOf(spec)),
+                keys: keysOf(spec),
                 data: dataOf(spec),
                 draws: spec.component !== undefined,
                 runs: spec.run !== undefined,

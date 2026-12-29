@@ -1561,7 +1561,7 @@ Since 0.38.0 · Experimental
 
 What a module contributes to a point.
 
-- `key`: for a `keyed` point: the key it is for, or up to 32 of them.
+- `key`: one key or up to 32. For [tool cards](../points.md#tool-cards) and step extras, `*` matches any tool.
 - `before`: Its place in a `list`: before this contribution (`ext:<module>:<id>`).
 - `after`: Its place in a `list`: after this contribution.
 - `data`: plain data for the point's owner, who gets a copy.
@@ -1581,7 +1581,7 @@ Since 0.38.0 · Experimental
 The props of a contribution's component: what the point's owner gives it, and these.
 
 - `pocket`: the `pocket` of the module that contributed it.
-- `slot`: the point's full name.
+- `slot`: the point's full name. On a transcript tool card this includes `/<tool>`, even for a `*` card.
 - `BuiltIn`: what would draw without this one.
 
 ### `PointEntry`
@@ -1618,7 +1618,7 @@ Since 0.38.0 · Experimental
 
 What `usePoint` gives for a `keyed` point.
 
-- `get`: what the person chose for `key`, else what the point's own module contributes, else null.
+- `get`: what the person chose for `key`, else what the point's own module contributes, else null. [Tool cards](../points.md#tool-cards) also check `*` and the tool owner. The caller supplies its own props, not the contents of a live step.
 - `all`: all contributions for `key`.
 - `choose`: saves this person's choice, or forgets it with null. Only the point's own module has it.
 

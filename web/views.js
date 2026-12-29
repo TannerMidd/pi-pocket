@@ -37,9 +37,10 @@ export function setViewSource(next) {
  * them: no choice at all gives it.
  */
 export function viewOptions(slot) {
-    const usual = source?.standard(slot)?.spec;
+    const keyed = source?.keyed?.(slot, failed);
+    const usual = (keyed ? keyed.standard : source?.standard(slot))?.spec;
 
-    return (source?.list(slot) ?? [])
+    return (keyed?.options ?? source?.list(slot) ?? [])
         .filter(({ spec }) => spec !== usual)
         .map(({ id, spec, pocket }) => ({
             id,
@@ -61,6 +62,12 @@ const GOES_WITH = Object.freeze({
 });
 
 function active(slot) {
+    const keyed = source?.keyed?.(slot, failed);
+
+    if (keyed) {
+        return keyed.chosen ?? null;
+    }
+
     const id = viewChoice(slot);
     const view = id && source?.find(id);
 
@@ -76,7 +83,8 @@ function active(slot) {
 
 /** A place's default from a module, unless it failed: the source knows which one that is. */
 function standard(slot) {
-    const view = source?.standard(slot);
+    const keyed = source?.keyed?.(slot, failed);
+    const view = keyed ? keyed.standard : source?.standard(slot);
 
     return view && !failed.has(view.spec) ? view : null;
 }
@@ -88,6 +96,9 @@ export const hasView = (slot) => {
 };
 
 export const viewKey = (slot) => (active(slot) ?? standard(slot))?.key ?? "";
+
+/** A keyed point can give the same drawing to `usePoint`, never the model or parts of a core mount. */
+export const viewId = (slot) => (active(slot) ?? standard(slot))?.id;
 
 /** Read the effective contribution's metadata, for places with an opt-in layout contract. */
 export const viewData = (slot) => (active(slot) ?? standard(slot))?.spec.data;
@@ -334,13 +345,52 @@ function place(Boundary, view, find, original, describe, wrap) {
     );
 }
 
+/**
+ * List drawings used inside a core view. Keep the component and its module private, and the parts local to each
+ * actual mount. A retained entry cannot draw or run after a change of provider, version, or tool ownership.
+ */
+const contributions = new WeakMap();
+
+export function listViews(point, tool) {
+    return (source?.drawings?.(point, tool) ?? [])
+        .filter(({ spec }) => !failed.has(spec))
+        .map(({ id, key, data, ownsTool }) => {
+            const entry = Object.freeze({ id, key, data, ownsTool });
+
+            contributions.set(entry, () =>
+                source
+                    .drawings(point, tool)
+                    .find(
+                        (view) =>
+                            view.key === key &&
+                            view.ownsTool === ownsTool &&
+                            !failed.has(view.spec),
+                    ),
+            );
+
+            return entry;
+        });
+}
+
+export function renderContribution(entry, original, describe) {
+    const find = contributions.get(entry);
+    const view = find?.();
+
+    return view ? place(source.Guard, view, find, original, describe) : original();
+}
+
 /** The same guarded default as BuiltIn for an individual part, never the surrounding override. */
 export function renderDefault(slot, original, describe) {
     const base = standard(slot);
 
-    return base
-        ? place(source.Boundary, base, () => standard(slot), original, describe)
-        : original();
+    if (!base) {
+        return original();
+    }
+
+    // A keyed card draws inside a step, not around a whole screen. Guard the default too.
+    const boundary = slot.includes("/") ? source.Guard : source.Boundary;
+
+    return place(boundary, base, () => standard(slot), original, describe);
 }
 
 /**
