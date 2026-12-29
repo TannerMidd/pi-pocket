@@ -1,7 +1,7 @@
 // A widget in the chat: its preview where Pi made or opened it, growing while Pi writes it, and a line where Pi changed
 // it. A click opens it in the place the person had it.
 import { renderView } from "./views.js";
-import { featureOn } from "./features.js";
+import { featureOn } from "./store-state.js";
 import { canAskForWidget } from "./media.js";
 import { actions } from "./actions.js";
 import { navigate, store } from "./store.js";

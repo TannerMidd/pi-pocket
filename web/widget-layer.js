@@ -4,7 +4,7 @@
 import { render } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { useBack } from "./back.js";
-import { featureOn } from "./features.js";
+import { featureOn } from "./store-state.js";
 import { canAskForWidget } from "./media.js";
 import { renderView } from "./views.js";
 import { api, canSteer, notify, openSheet, store } from "./store.js";

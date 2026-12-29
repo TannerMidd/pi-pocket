@@ -2,7 +2,7 @@
 import { useEffect, useState } from "preact/hooks";
 import { folderColor } from "../avatar.js";
 import { shownArtifacts } from "../artifact-service.js";
-import { featureOn } from "../features.js";
+import { featureOn } from "../store-state.js";
 import { api, closeSheet, navigate, notify, openSheet, store } from "../store.js";
 import { formatBytes, html, Icon, Loader, Sheet, timeAgo } from "../ui.js";
 import { renderView } from "../views.js";
