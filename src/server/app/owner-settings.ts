@@ -103,6 +103,7 @@ export async function setExtensionEnabled(
     user: User,
     file: string,
     enabled: boolean,
+    source?: "customization",
 ): Promise<void> {
     const module = app.loader.list().find((each) => each.file === file);
 
@@ -160,9 +161,12 @@ export async function setExtensionEnabled(
         app.sessionCleanup.autoWorktreeCleanup.onExtensionEnabled();
     }
 
+    // The owner who tapped the card gets a notice with Undo in that tab instead.
     app.notice(
         enabled ? "info" : "warning",
         `${user.name} turned ${module.title} ${enabled ? "on" : "off"}.`,
+        undefined,
+        enabled && source === "customization" ? user.id : undefined,
     );
 }
 

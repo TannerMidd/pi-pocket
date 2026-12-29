@@ -479,7 +479,7 @@ export class Customizations {
         let error: string | undefined;
 
         try {
-            await app.setExtensionEnabled(user, file, true);
+            await app.setExtensionEnabled(user, file, true, "customization");
         } catch (failure) {
             error = describe(failure);
         }
