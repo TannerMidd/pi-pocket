@@ -3,8 +3,8 @@ export function createGoal({ html }) {
     return function GoalBar({ model, actions }) {
         const { status, tries, max, paused } = model;
         const command = html`<span class="mono">${model.command}</span>`;
-        let text = html`<strong>Until</strong> ${command}
-            passes${tries > 0 ? ` · check ${tries} of ${max} failed` : ""}.`;
+        const failed = tries > 0 ? ` · check ${tries} of ${max} failed` : "";
+        let text = html`<strong>Until</strong> ${command} passes${failed}.`;
 
         if (status === "met") {
             text = html`<strong>Done:</strong> ${command} passes (check ${tries} of ${max}).`;

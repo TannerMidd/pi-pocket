@@ -39,6 +39,11 @@ export const CORE_POINTS = Object.freeze({
         title: "Suggest what @ can mean",
         runs: true,
     }),
+    "core:pip-strip": Object.freeze({
+        id: "core:pip-strip",
+        mode: "list",
+        title: "PiP strips",
+    }),
     // Drawings of saved work and of what waits: they stay when the feature that made it is off. A person can choose
     // another one for each (`selectable`). What decides (Approve) is a part that each must show.
     "core:plan-bar": Object.freeze({
