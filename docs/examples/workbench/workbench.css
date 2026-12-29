@@ -1,34 +1,11 @@
 /* Workbench. The app's own tokens only, so it follows every theme, palette, and density. */
+/* Where the window's pieces stand is in index.js, for each client that draws them. Here is what only a browser has. */
 .workbench,
 .workbench-split,
 .workbench-front,
 .workbench-pane,
 .workbench-side {
-    display: flex;
-    flex: 1;
-    min-width: 0;
-    min-height: 0;
     gap: inherit;
-}
-
-.workbench,
-.workbench-side {
-    flex-direction: column;
-}
-
-.workbench-side {
-    flex: none;
-    width: var(--workbench-side);
-    border-inline-start: 1px solid var(--hair, var(--line));
-    background: var(--bg);
-}
-
-.workbench-pane {
-    flex: 1 1 0;
-}
-
-.workbench-side > section + section {
-    border-top: 1px solid var(--hair, var(--line));
 }
 
 /* ─── What a person can press or write in ─────────────────────────────── */
@@ -61,7 +38,7 @@
     outline-offset: -2px;
 }
 
-:is(.workbench-name, .workbench-row, .workbench-resume) > span:not(.workbench-mark) {
+.workbench-resume > span {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -91,22 +68,13 @@
 /* ─── Tabs: the front one has the accent, those beside it a line, the rest nothing ─── */
 
 .workbench-tabs {
-    display: flex;
-    flex: none;
-    align-items: stretch;
     height: 36px;
-    padding: 0 8px;
-    border-bottom: 1px solid var(--hair, var(--line));
     background: var(--bg);
     font-size: 13px;
 }
 
 .workbench-tab {
     position: relative;
-    display: flex;
-    flex: 0 1 220px;
-    align-items: center;
-    min-width: 0;
     padding-inline-end: 4px;
     color: var(--muted);
 }
@@ -133,16 +101,6 @@
     background: var(--line-strong, var(--muted));
 }
 
-.workbench-name {
-    display: flex;
-    flex: 1;
-    align-items: center;
-    align-self: stretch;
-    gap: 8px;
-    min-width: 0;
-    padding: 0 8px;
-}
-
 /* The tab's own tools show with the mouse or the keyboard on it, so that titles keep the room. */
 .workbench-tab > .workbench-tool {
     display: none;
@@ -152,41 +110,14 @@
     display: grid;
 }
 
-.workbench-toggle {
-    align-self: center;
-    margin-inline-start: auto;
-}
-
 /* A state is a shape first, then a color. */
 .workbench-mark {
-    flex: none;
     box-sizing: border-box;
-    width: 8px;
-    height: 8px;
     border-radius: var(--r-mark, 1.5px);
 }
 
-.workbench-mark[data-state="waiting"] {
-    background: var(--warn);
-}
-
 .workbench-mark[data-state="failed"] {
-    background: var(--err);
     transform: rotate(45deg);
-}
-
-.workbench-mark[data-state="done"] {
-    border-radius: 50%;
-    background: var(--ok);
-}
-
-.workbench-mark:is([data-state="working"], [data-state="limited"]) {
-    border: 2px solid var(--accent);
-    border-radius: 50%;
-}
-
-.workbench-tab .workbench-mark[data-state="idle"] {
-    display: none;
 }
 
 /* ─── The grip lies over the line, wider than it looks ─────────────────── */
@@ -215,51 +146,24 @@
 
 /* ─── Beside: what can stand here, and the panels under it ─────────────── */
 
-.workbench-choose {
-    padding: 14px 8px;
-}
-
 .workbench-choose h2 {
     margin: 0 0 4px;
-    padding: 0 8px;
     color: var(--muted);
     font-size: 12px;
     font-weight: 500;
 }
 
 .workbench-row {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    width: 100%;
     min-height: 32px;
-    padding: 0 8px;
     font-size: 13px;
 }
 
-.workbench-panel {
-    display: flex;
-    flex: 0 1 auto;
-    flex-direction: column;
-    min-height: 120px;
-    max-height: 50%;
-}
-
-.workbench-choose + .workbench-panel {
-    max-height: none;
-}
-
 .workbench-panel > header {
-    display: flex;
-    flex: none;
-    gap: 4px;
-    padding: 8px 8px 0;
     font-size: 12px;
     font-weight: 500;
 }
 
 .workbench-panel > header button {
-    padding: 4px 8px;
     color: var(--muted);
 }
 
@@ -268,9 +172,6 @@
 }
 
 .workbench-scroll {
-    min-height: 0;
-    overflow-y: auto;
-    padding: 4px 8px 16px;
     overscroll-behavior: contain;
 }
 

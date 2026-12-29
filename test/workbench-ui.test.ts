@@ -345,6 +345,18 @@ test(
         await whole();
         await say(app, seeds, "Garlic first, then onions.");
         await see(`document.querySelector(".workbench-side").innerText.includes("Garlic first")`);
+        // From under the tabs to the end of the window: the session in front, its message box, and the side.
+        assert.deepEqual(
+            await read(`(() => {
+                const box = (selector) => document.querySelector(selector).getBoundingClientRect();
+                const split = box(".workbench-split");
+                const { bottom } = box(".workbench");
+                const fills = (selector) => Math.abs(box(selector).top - split.top) <= 1 && Math.abs(box(selector).bottom - split.bottom) <= 1;
+
+                return [fills(".workbench-front"), fills(".workbench-side"), split.bottom - box("${box}").bottom < 120, Math.abs(split.bottom - bottom) <= 1 && bottom > innerHeight - 24];
+            })()`),
+            [true, true, true, true],
+        );
         await shot("panes");
 
         // Open in a pane: that session comes to the front, with the one message box, and this one takes its place.
@@ -392,6 +404,20 @@ test(
         await page.evaluate(`document.querySelector(".workbench-grip").focus()`);
         await page.press("ArrowRight");
         await see(`${width} === ${before - 24}`);
+        // The mouse drags the edge away and back to where it was: the width stays.
+        await page.evaluate(`(() => {
+            const grip = document.querySelector(".workbench-grip");
+            const { x, y } = grip.getBoundingClientRect();
+            const at = (type, clientX, buttons) =>
+                grip.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerId: 1, clientX, clientY: y + 9, buttons }));
+
+            at("pointerdown", x, 1);
+            at("pointermove", x - 40, 1);
+            window.dragged = ${width};
+            at("pointermove", document.querySelector(".workbench-split").getBoundingClientRect().right - ${before - 24}, 1);
+            at("pointerup", x, 0);
+        })()`);
+        await see(`dragged > ${before} && ${width} === ${before - 24}`);
         await page.navigate(`${base}/s/${id}`);
         await see(`document.querySelector(".workbench-grip") && ${width} === ${before - 24}`);
         // The earlier call of the tool, from the stored session: its group, its line, and what the module draws of it.
