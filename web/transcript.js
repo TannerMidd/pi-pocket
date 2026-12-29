@@ -361,7 +361,7 @@ function rowsOf(
     const replyActions = slotKey("reply");
     const messageView = `${viewKey("message")} ${viewKey(MESSAGE_TEXT)}`;
     const turnView = viewKey("turn");
-    const activityView = viewKey("activity");
+    const activityView = `${viewKey("activity")} ${viewKey("pocket-transcript.thought")}`;
     const activityChosen = hasView("activity");
     const me = store.state.me?.id;
 
@@ -1190,11 +1190,19 @@ export function Transcript({ jumpSlot }) {
     const rows = useMemo(() => entries.filter(isRow), [entries]);
     const start = useMemo(() => windowStart(rows, transcriptFrom), [rows, transcriptFrom]);
     const talk = collab();
-    const from = useMemo(() => rowsBefore(rows, start, talk), [rows, start, talk]);
+    // The current projection, not a tool's name or arguments, tells us which public calls have a surface.
+    const surfaceCalls = useMemo(
+        () => new Set(Object.values(view.surfaces ?? {}).map((each) => each.callId)),
+        [view.surfaces],
+    );
+    const from = useMemo(
+        () => rowsBefore(rows, start, talk, surfaceCalls),
+        [rows, start, talk, surfaceCalls],
+    );
     const partial = partialEntry(view.live.generation?.message?.blocks ?? []);
     const items = useMemo(
-        () => itemsOf(rows.slice(start), partial, { from, talk }),
-        [rows, start, partial, from, talk],
+        () => itemsOf(rows.slice(start), partial, { from, talk, surfaceCalls }),
+        [rows, start, partial, from, talk, surfaceCalls],
     );
     const first = entries[0];
     const early = start > 0 || unloaded > 0;
@@ -1208,9 +1216,9 @@ export function Transcript({ jumpSlot }) {
                 : itemsOf(
                       history.filter((entry) => isRow(entry) && !view.entries.has(entry.id)),
                       null,
-                      { prefix: "h", talk },
+                      { prefix: "h", talk, surfaceCalls },
                   ),
-        [history, begun, view.entries, talk],
+        [history, begun, view.entries, talk, surfaceCalls],
     );
     const custom = hasView("conversation");
     const visible = useMemo(

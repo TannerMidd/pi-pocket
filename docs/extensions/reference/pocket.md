@@ -2053,6 +2053,24 @@ Since 0.38.0 · Experimental
 
 The props of `pocket-workspace.pane`: a [visible session beside the active one](../views.md#workspace-the-whole-window). The model gives its `conversationId`, `session` ([`ViewSession`](#viewsession)), public prose `rows`, `busy`, `hasEarlier` and `status` (`loading`, `ready`, `missing`, `earlier` or `retry`). `actions.earlier()` loads earlier prose in this context; `actions.open()` opens this session in `Main`. No draft, delivery or review controls. See [the exact type](../../../types/pocket.d.ts).
 
+### `TranscriptTool`
+
+Since 0.38.0 · Experimental
+
+A [tool card](../views.md#individual-steps) for `pocket-transcript.tool`. The model names the call and its display state. `toggle()` and `open()` change its disclosure. Parts include the header, extras, body, raw display and their smaller mounts. Use `pocket.contribute<TranscriptTool>(...)`.
+
+### `TranscriptThought`
+
+Since 0.38.0 · Experimental
+
+A visible [thought](../views.md#individual-steps) for `pocket-transcript.thought`. The model distinguishes a step, a lone thought and the live line. Only a step has `toggle()` and `Label`; only an open thought has `Words`. No thought text in the model.
+
+### `TranscriptExtra`
+
+Since 0.38.0 · Experimental
+
+An addition to one [tool step](../views.md#individual-steps), for `pocket-transcript.step-extra`. Its model carries the call identity, tool, state and disclosure. `parts` and `actions.open` depend on the display requested with `data`.
+
 ### `ViewSession`
 
 ```ts

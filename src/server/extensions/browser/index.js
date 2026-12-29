@@ -80,6 +80,17 @@ export default function setup(pocket) {
         place: Place,
         news: live,
     });
+    // This module owns this tool. The app checks ownership and the live panel again at the tap.
+    pocket.contribute("pocket-transcript.step-extra", {
+        id: "watch",
+        title: "Watch in the browser",
+        key: "browser",
+        data: { panel: id },
+        component: ({ parts, actions }) =>
+            html`<button class="artifact-link" data-part="watch-browser" onClick=${actions.open}>
+                Watch in the browser${parts.Address && html` · <${parts.Address} />`} →
+            </button>`,
+    });
     pocket.launcher({
         id,
         label: "Open the browser",

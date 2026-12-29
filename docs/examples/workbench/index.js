@@ -129,8 +129,8 @@ function setupDesktop(pocket) {
                             ({ id, title }) =>
                                 html`<${ui.Button}
                                     key=${id}
+                                    class=${id === front ? "button primary" : "button"}
                                     aria-current=${id === front ? "page" : undefined}
-                                    disabled=${id === front}
                                     onClick=${() => actions.open(id)}
                                 >
                                     ${title}
