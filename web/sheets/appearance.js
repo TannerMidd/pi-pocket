@@ -32,7 +32,6 @@ import { QUOTE_STYLES, quoteStyleOf } from "../quote-box.js";
 import { galleryAvailable } from "./gallery.js";
 import { LayoutParts, SettingRow } from "./layout.js";
 import { settingsRows } from "../settings-rows.js";
-import { memoryAvailable } from "./memory.js";
 
 // Key hints are for people with a keyboard: a touch screen has none.
 const touch = matchMedia("(pointer: coarse)").matches;
@@ -858,29 +857,7 @@ function AppearanceConversation({ p }) {
                     onChange=${() => setPrefs({ foldActivity: !p.foldActivity })}
                 />
             <//>
-            ${
-                memoryAvailable() &&
-                html`<${SettingRow}
-                    title="Lessons in folded activity"
-                    detail="Pending lessons: show Approve card or count badge"
-                >
-                    <div class="segmented">
-                        ${[
-                            ["card", "Card"],
-                            ["badge", "Badge"],
-                        ].map(
-                            ([value, label]) =>
-                                html`<button
-                                    class=${(p.foldedLessons ?? "card") === value ? "on" : ""}
-                                    aria-pressed=${(p.foldedLessons ?? "card") === value}
-                                    onClick=${() => setPrefs({ foldedLessons: value })}
-                                >
-                                    ${label}
-                                </button>`,
-                        )}
-                    </div>
-                <//>`
-            }
+            ${settingsRows("conversation")}
             <${SettingRow}
                 title="Reply to a passage"
                 detail="Show a Reply button when selecting text in Pi's replies"

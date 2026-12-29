@@ -7,7 +7,7 @@ import { layoutItems } from "./slots.js";
 import { openSheet, store } from "./store.js";
 import { openSubagent } from "./subagents.js";
 import { html } from "./ui.js";
-import { LessonCall, memoryAvailable } from "./sheets/memory.js";
+import { LessonCall, LessonState, memoryAvailable } from "./sheets/memory.js";
 import { listViews, renderContribution } from "./views.js";
 import { inSession } from "./transcript-shared.js";
 import { EntryImages } from "./transcript-messages.js";
@@ -108,9 +108,12 @@ export function stepExtras({
         lessonCardAt(details.lesson, call.id) &&
         memoryAvailable(conversationId)
     ) {
-        below.push(
-            html`<${LessonCall} lessonId=${details.lesson} conversationId=${conversationId} />`,
-        );
+        const props = { lessonId: details.lesson, conversationId };
+        const Lesson = () => html`<${LessonState} ...${props} />`;
+
+        // The decision is the app's alone. Only what became of the lesson is an extra.
+        below.push(html`<${LessonCall} ...${props} />`);
+        add("Lesson", { Lesson }, Lesson);
     }
 
     if (tool === "subagent") {

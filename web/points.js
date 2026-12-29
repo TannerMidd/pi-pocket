@@ -73,6 +73,12 @@ export const CORE_POINTS = Object.freeze({
             (draws && keys.length > 0 && !keys.includes("*")) ||
             "give a component and name the section in key",
     }),
+    "core:message": Object.freeze({
+        id: "core:message",
+        mode: "list",
+        title: "A message's menu",
+        validate: ({ draws }) => draws || "a message's row needs a component",
+    }),
     "core:pip-strip": Object.freeze({
         id: "core:pip-strip",
         mode: "list",

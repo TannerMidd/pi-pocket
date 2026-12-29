@@ -14,6 +14,7 @@ import {
     openSheet,
     store,
 } from "../store.js";
+import { prefs, setPrefs } from "../theme.js";
 import { focusLost, html, Loader, Sheet, timeAgo } from "../ui.js";
 import { renderView } from "../views.js";
 
@@ -228,6 +229,15 @@ function queue(id) {
         : { count: 0, restart: true };
 }
 
+const canRemember = () => memoryAvailable() && canSteer();
+
+/** A message as the start of a lesson. */
+function lessonFrom(text) {
+    const flat = text.replace(/\s+/g, " ").trim();
+
+    return flat.length > 300 ? `${flat.slice(0, 299)}…` : flat;
+}
+
 // What a module's own controls for memory use (`pocket.use("core:memory")`). The server checks each call.
 provideCore(
     "memory",
@@ -237,12 +247,17 @@ provideCore(
         /** How many lessons apply here, in words, such as "2 here · 1 everywhere": "" until they are known. */
         hint: () =>
             memoryAvailable() ? memoryHint(current(store.state.conversationId, false)) : "",
-        /** Open the sheet of lessons. */
-        open() {
+        /** Open the sheet of lessons, with `draft` as the start of a new one: one line, cut to a lesson's length. */
+        open(draft) {
             if (memoryAvailable()) {
-                openSheet({ type: "memory" });
+                openSheet({
+                    type: "memory",
+                    ...(typeof draft === "string" && { draft: lessonFrom(draft) }),
+                });
             }
         },
+        /** This person can save a lesson here. It may have to wait for the owner. */
+        canRemember,
         /**
          * What waits for the owner across every project and session: `count`, and `restart` when the server must restart
          * to list it. Null for everyone else, and until it is known. `id` names the session to ask from.
@@ -256,13 +271,20 @@ provideCore(
         },
         /** Save a lesson for this project, as its person wrote it. Says whether it waits for the owner. */
         async remember(text) {
-            if (!memoryAvailable() || !canSteer()) {
+            if (!canRemember()) {
                 throw new Error("You cannot save a lesson here.");
             }
 
             const { pending } = await remember(String(text));
 
             return { pending: pending === true };
+        },
+        /** How this browser shows a lesson that waits, in activity that is folded: `"card"` or `"badge"`. */
+        folded: () => (prefs().foldedLessons === "badge" ? "badge" : "card"),
+        setFolded(as) {
+            if (as === "card" || as === "badge") {
+                setPrefs({ foldedLessons: as });
+            }
         },
     }),
 );
@@ -910,35 +932,38 @@ export function FoldedLessons({ lessonIds, conversationId, badge = false }) {
     </div>`;
 }
 
+/** Under Pi's memory call: what became of the lesson it saved, changed, or forgot, once nothing of it waits. */
+export function LessonState({ lessonId, conversationId }) {
+    const data = useMemory(conversationId ?? store.state.conversationId);
+    const lesson = data?.lessons.find((each) => each.id === lessonId);
+
+    // One waiting for the owner is hidden from others: say nothing rather than that it is gone.
+    if (!data || (lesson ? waits(lesson) : !data.owner)) {
+        return null;
+    }
+
+    return html`<div class="lesson-call muted small">
+        ${lesson ? "In memory." : "No longer in memory."}
+    </div>`;
+}
+
 /**
- * Under Pi's memory call: what became of the lesson it saved, changed, or forgot, in conversation `conversationId` (the
- * one open when absent). While it waits, the owner reads it and approves or discards it right here, without opening
- * the sheet.
+ * Under Pi's memory call, while the lesson it saved, changed, or forgot waits, in conversation `conversationId` (the one
+ * open when absent): the owner reads it and approves or discards it right here, without opening the sheet.
  */
 export function LessonCall({ lessonId, conversationId, folded = false }) {
     const id = conversationId ?? store.state.conversationId;
     const data = useMemory(id);
 
-    if (!data) {
-        return null;
-    }
-
-    const lesson = data.lessons.find((each) => each.id === lessonId);
+    const lesson = data?.lessons.find((each) => each.id === lessonId);
     const act = (rest, body, done) =>
         attempt(async () => {
             await change(id, lessonId, rest, body);
             notify("info", done);
         });
 
-    // One waiting for the owner is hidden from others: say nothing rather than that it is gone.
-    if (!lesson) {
-        return data.owner
-            ? html`<div class="lesson-call muted small">No longer in memory.</div>`
-            : null;
-    }
-
-    if (!lesson.pending && !lesson.proposal) {
-        return html`<div class="lesson-call muted small">In memory.</div>`;
+    if (!waits(lesson)) {
+        return null;
     }
 
     const what = lesson.pending
