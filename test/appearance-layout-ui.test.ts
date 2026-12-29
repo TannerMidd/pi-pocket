@@ -411,6 +411,114 @@ test("each person in a browser has their own layout", real, async () => {
     assert.deepEqual(await mine(), ["ext:atlas:map", true, ["core:widgets", "core:running"]]);
 });
 
+test(
+    "the owner starts changing the whole app from Layout, before any view is there",
+    real,
+    async () => {
+        const whole = ".layout-whole-actions button";
+        const sizes = {
+            ...SCREENS,
+            narrow: { width: 340, height: 740, scale: 2, mobile: true },
+        };
+
+        for (const views of ["none", "some"]) {
+            if (views === "none") {
+                await page.evaluate(`
+                window.views = [];
+                const { store } = await import("/store.js");
+                store.set((state) => ({ extensionsRev: state.extensionsRev + 1 }));
+            `);
+            } else {
+                await page.evaluate(VIEWS);
+            }
+
+            for (const [name, viewport] of Object.entries(sizes)) {
+                await page.setViewport(viewport);
+                await open({ area: "places" });
+                // A change, so that Undo and Reset all show too.
+                await click('[data-slot="places"] [role="switch"]');
+                await see('document.querySelectorAll(".layout-label button").length === 2');
+                await open({ tab: "layout" });
+                await page.evaluate("await new Promise((done) => setTimeout(done, 400))");
+                const { heads, out, small, texts } = await read<{
+                    heads: number;
+                    out: string[];
+                    small: string[];
+                    texts: string[];
+                }>(`
+                const body = document.querySelector(".sheet-body").getBoundingClientRect();
+                const buttons = [...document.querySelectorAll(".layout-label button, ${whole}")];
+                const box = (each) => each.getBoundingClientRect();
+                const label = (each) => each.innerText.trim();
+
+                return {
+                    heads: new Set(buttons.slice(0, 2).map((each) => box(each).top)).size,
+                    out: buttons.filter((each) => box(each).left < body.left || box(each).right > body.right || box(each).top < body.top || box(each).bottom > body.bottom).map(label),
+                    small: matchMedia("(pointer: coarse)").matches ? buttons.filter((each) => box(each).height < 39.5).map(label) : [],
+                    texts: buttons.map(label),
+                };
+            `);
+
+                await shot(`change-${views}-${name}`);
+                assert.deepEqual(
+                    texts,
+                    ["Undo", "Reset all", "Change with Pi"],
+                    `${views} ${name}`,
+                );
+                assert.equal(heads, 1, `${views} ${name}: one line`);
+                assert.deepEqual(out, [], `${views} ${name}`);
+                assert.deepEqual(small, [], `${views} ${name}`);
+                await click(".layout-label button", "Reset all");
+            }
+        }
+
+        // A part still has its own, about that part.
+        await page.setViewport(SCREENS.wide);
+        await open({ area: "home" });
+        assert.equal(
+            await read(
+                `return document.querySelectorAll('[data-area="home"] .layout-actions button').length`,
+            ),
+            1,
+        );
+
+        const asked = async (selector: string) => {
+            await click(selector, "Change with Pi");
+            await see(
+                '!document.querySelector(".sheet-host") && document.querySelector(".composer textarea")?.value',
+            );
+
+            return read<{ draft: string; sent: number }>(`
+            const { store } = await import("/store.js");
+            return {
+                draft: document.querySelector(".composer textarea").value,
+                sent: [...store.state.view.entries.values()].filter((each) => each.kind === "user").length,
+            };
+        `);
+        };
+
+        const part = await asked('[data-area="home"] .layout-actions button');
+
+        assert.match(part.draft, /“home” slot/);
+        await open({ tab: "layout" });
+        const any = await asked(whole);
+
+        assert.notEqual(any.draft, "");
+        assert.doesNotMatch(any.draft, /” slot/);
+        assert.deepEqual([part.sent, any.sent], [0, 0], "nothing is sent");
+
+        await signIn(guest);
+        await open({ tab: "layout", area: "home" });
+        assert.equal(
+            await read(
+                'return document.querySelector(".appearance-layout").innerText.includes("Change with Pi")',
+            ),
+            false,
+        );
+        await signIn(app.config.ownerToken);
+    },
+);
+
 test("Layout fits a phone, a Fold, and a wide screen", real, async () => {
     for (const [name, viewport] of Object.entries(SCREENS)) {
         await page.setViewport(viewport);
