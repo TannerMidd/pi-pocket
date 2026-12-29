@@ -134,6 +134,7 @@ test("a new profile starts only what is declared on, and a choice from before wi
         "pocket-files.ts",
         "pocket-home.ts",
         "pocket-navigation.ts",
+        "pocket-workspace.ts",
         "updates.ts",
     ]);
     assert.equal(config.extensionChoice("somebodys.ts"), false);
@@ -145,6 +146,7 @@ test("a new profile starts only what is declared on, and a choice from before wi
         "pocket-files.ts",
         "pocket-home.ts",
         "pocket-navigation.ts",
+        "pocket-workspace.ts",
         "updates.ts",
     ]);
 });

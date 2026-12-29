@@ -75,7 +75,7 @@ async function serve(t: TestContext, app: App) {
     };
 }
 
-test("a new profile starts with only the required modules, app changes, Home, Navigation, Files, and updates on, and choices survive a restart", async () => {
+test("a new profile starts with only the required modules, app changes, Home, Navigation, Workspace, Files, and updates on, and choices survive a restart", async () => {
     const data = join(root, "new");
     let app = await openNew(data);
 
@@ -84,6 +84,7 @@ test("a new profile starts with only the required modules, app changes, Home, Na
             "prompt.ts",
             "pocket-home.ts",
             "pocket-navigation.ts",
+            "pocket-workspace.ts",
             "pocket-files.ts",
             "claude-code.ts",
             "customization.ts",
@@ -112,6 +113,7 @@ test("a new profile starts with only the required modules, app changes, Home, Na
             "prompt.ts",
             "pocket-home.ts",
             "pocket-navigation.ts",
+            "pocket-workspace.ts",
             "pocket-files.ts",
             "claude-code.ts",
             "memory.ts",
@@ -143,6 +145,7 @@ test("a clean profile from before app changes has them too, and a choice against
             "prompt.ts",
             "pocket-home.ts",
             "pocket-navigation.ts",
+            "pocket-workspace.ts",
             "pocket-files.ts",
             "claude-code.ts",
             "updates.ts",
@@ -293,6 +296,7 @@ test("only the owner sees and finishes the walkthrough, and it closes in all of 
             "prompt.ts",
             "pocket-home.ts",
             "pocket-navigation.ts",
+            "pocket-workspace.ts",
             "pocket-files.ts",
             "claude-code.ts",
             "customization.ts",
@@ -321,6 +325,7 @@ test("a choice that cannot be saved is not made, and trying again makes it", asy
         "prompt.ts",
         "pocket-home.ts",
         "pocket-navigation.ts",
+        "pocket-workspace.ts",
         "pocket-files.ts",
         "claude-code.ts",
         "customization.ts",
