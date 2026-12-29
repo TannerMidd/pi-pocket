@@ -2550,20 +2550,42 @@ export function fileViewers(file) {
                 (spec.reads === "bytes" || file.kind === "text") &&
                 spec.extensions.some((each) => each.toLowerCase() === extension),
         )
-        .map(({ record, spec }) => ({
-            id: itemId(record, spec),
-            title: spec.title,
-            module: record.title,
-            draw: ({ file: shown, line, bytes }, original) =>
-                inPlaceOf(original, {
-                    record,
-                    spec,
-                    name: spec.title,
-                    reset: shown,
-                    props: { file: shownFile(shown, line) },
-                    asks: { bytes },
-                }),
-        }));
+        .map(({ record, spec }) => {
+            const current = () =>
+                liveRecord(record) && record.adds.fileViewer.get(spec.id) === spec;
+
+            const check = () => {
+                if (!current()) {
+                    throw new Error(`This version of ${spec.title} is not loaded`);
+                }
+            };
+
+            return {
+                id: itemId(record, spec),
+                title: spec.title,
+                module: record.title,
+                draw: ({ file: shown, line, bytes }, original) =>
+                    inPlaceOf(original, {
+                        record,
+                        spec,
+                        current,
+                        name: spec.title,
+                        reset: shown,
+                        props: { file: shownFile(shown, line) },
+                        asks: {
+                            // The viewer can be replaced or taken away while the file comes: it then gets nothing.
+                            async bytes() {
+                                check();
+                                const whole = await bytes();
+
+                                check();
+
+                                return whole;
+                            },
+                        },
+                    }),
+            };
+        });
 }
 
 /** The most a source gives the @ list for one search, and the longest of each part. */
@@ -3252,16 +3274,7 @@ function InPlace({ record, component, props, asks, original }) {
             pocket: record.pocket,
             BuiltIn: () => latest.current.original(),
             ...Object.fromEntries(
-                Object.keys(asks).map((name) => [
-                    name,
-                    async () => {
-                        if (!liveRecord(record)) {
-                            throw new Error("This version of the module is not loaded");
-                        }
-
-                        return latest.current.asks[name]();
-                    },
-                ]),
+                Object.keys(asks).map((name) => [name, () => latest.current.asks[name]()]),
             ),
         }),
         [record],
@@ -3272,10 +3285,11 @@ function InPlace({ record, component, props, asks, original }) {
 
 /**
  * What a module draws in the place of `original()`, which its `BuiltIn` draws, and which shows when it fails, with a
- * notice. It gets `props`, and the functions `asks`. It draws again after a failure when `reset` changes.
+ * notice, or when it was replaced or taken away since (`current`). It gets `props`, and the functions `asks`. It draws
+ * again after a failure when `reset` changes.
  */
-function inPlaceOf(original, { record, spec, name, reset, props, asks }) {
-    if (!liveRecord(record)) {
+function inPlaceOf(original, { record, spec, current, name, reset, props, asks }) {
+    if (!current()) {
         return original();
     }
 
