@@ -86,6 +86,7 @@ const MEMBERS = [
     "panel",
     "status",
     "topbar",
+    "place",
     "composerButton",
     "replyAction",
     "sessionChips",

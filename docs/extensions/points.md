@@ -69,7 +69,9 @@ Choose a contribution to `core:navigation-menu` in Appearance → Layout → **N
 
 `core:navigation-menu` is a `slot` in the sheet that already handles Back, focus, and arrow keys. `pocket-navigation` contributes the bodies of Activity, Tools and Account here. Its `model` gives `type`, `conversationId`, available `routes`, hidden and pinned ids (`hidden`, `pinned`), whether the workspace or navigation is `custom`, and, for Activity, `working`, `waiting` and `agents` counts. `actions.open(id)` accepts only a route of this menu. `actions.pin(id)` toggles an available shortcut. `actions.prefetch()` can start loading Running now on pointer down.
 
-In Tools, `model.places` has the visible place ids in order. `model.buttons` has `{ id, title, panelPlace }` for the available rail buttons. Render `parts["place:" + id]` or `parts[id]` for their controls. `parts.Pip` and `parts.Peeks` are present when available. Account has `parts.SignOut`, never a sign-out action. A menu does not get a sheet payload, a list of people or the app's routing functions.
+`model.rows` has the rows that modules give Activity and Tools, in order, as `{ id, title, panelPlace, here }`. They come from [`pocket.rail`](reference/pocket.md#railspec), and with `here: true` from `pocket.menu` with `group: "activity"`. Render `parts[id]` for each. It has its label, its count and its action. In this list are also the app's own: `core:running`, `core:subagents`, `core:widgets`, `core:all-artifacts`, `core:pip` and `core:peeks`.
+
+In Tools, `model.places` has the visible place ids in order. Render `parts["place:" + id]` for them. A menu from before `rows` still works: `model.buttons` has only the rows of installed modules, and the app's own are the `routes` `running`, `subagents`, `background`, `schedules`, `widgets` and `all-artifacts`, and `parts.Pip` and `parts.Peeks`. Account has `parts.SignOut`, never a sign-out action. A menu does not get a sheet payload, a list of people or the app's routing functions.
 
 ## Tool cards
 
@@ -112,7 +114,7 @@ These are `slot`s of the app that the person can choose another view for. Pi Poc
 
 A view that leaves out one of the parts to mount does not show: the app's plain one does. Their data outlives the feature: a plan, a check or a summary from before still shows with the feature off.
 
-The buttons, menu rows and commands that start this work are not in these views. They belong to the module that does the work, and go when it is off. In safe mode, which loads no browser module, the app has a plain menu row, actions and commands of its own while the feature is on. A module of yours that does the work instead adds its own, with the services `core:plan`, `core:goals` and `core:memory`:
+The buttons, menu rows and commands that start this work are not in these views. They belong to the module that does the work, and go when it is off. In safe mode, which loads no browser module, the app has a plain menu row, actions and commands of its own while the feature is on. [What stays without a module](#what-stays-without-a-module) says what else is there. A module of yours that does the work instead adds its own, with the services `core:plan`, `core:goals` and `core:memory`:
 
 ```js
 const goals = () => pocket.use("core:goals");
@@ -124,6 +126,46 @@ pocket.launcher({
     run: () => goals().set("npm test"),
 });
 ```
+
+### How folded activity shows lessons
+
+The module `memory` adds the row **Lessons in folded activity** to Appearance, in the section `conversation` of `core:settings`. The service `core:memory` has what it reads and changes (`folded`, `setFolded`), so the section itself gives only `model.section`. The row for peek tiles is in the section `window`, and uses `core:peeks`.
+
+A lesson that waits for the owner always shows in the app's own card or badge, with Approve. No contribution can take its place or hide it. What became of a lesson that no longer waits is an extra on its step (`pocket-transcript.step-extra`, `needs: "Lesson"`).
+
+## A message's menu
+
+`core:message` is a `list`: a row for a message's text, before **Copy text**. The component gets `model` ([`MessageRow`](reference/pocket.md#messagerow)). The row shows only for a message with words, once its whole text is here. Draw a `button` with the class `list-item`:
+
+```js
+pocket.contribute("core:message", {
+    id: "count",
+    title: "Count words",
+    component: ({ model }) =>
+        html`<button
+            class="list-item"
+            disabled=${model.busy}
+            onClick=${() => pocket.notify("info", `${model.text.trim().split(/\s+/).length} words`)}
+        >
+            <span>Count words</span>
+        </button>`,
+});
+```
+
+## What stays without a module
+
+The buttons for widgets, artifacts, background commands, schedules, the boards, peek tiles and lessons come from the modules `pocket-widget-views`, `pocket-artifact-views`, `pocket-automations`, `pocket-running`, `pocket-peeks` and `memory`. Each module's go when it is off. Another module can add its own with `pocket.rail`, `pocket.place`, `pocket.topbar`, `pocket.menu` and `pocket.launcher`, and the services `core:media`, `core:automations`, `core:boards`, `core:peeks` and `core:memory`.
+
+The app gives a plain button only for what would be out of reach:
+
+- **Running now**, always: what runs is found and stopped there.
+- Commands that run, schedules, and subagents that sessions have, while there are some.
+- The lists of saved widgets and artifacts, unless the app knows that they are empty. A tool that is on, or was turned off, can have left some.
+- Peek tiles, while they are on, to turn them off.
+
+A plain button goes when a module gives one with the same name. It never brings back a feature that was turned off.
+
+These are the app's alone, with no place for a module: every approval and its card, Lancet Guard in the status line, Extensions, Account and Sign out, and the settings of the server.
 
 ## Add to Files
 

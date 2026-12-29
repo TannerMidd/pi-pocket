@@ -83,6 +83,8 @@ const panels = [
     { id: "core:browser", keyLabel: "Open or close the browser", keys: "Alt+B", overPage: true },
     // The shipped `pip` module's, with the id that saved choices have.
     { id: "core:pip", keyLabel: "Toggle PiP", keys: "Alt+A", overPage: true },
+    // `pocket-peeks` has it now.
+    { id: "core:peeks", keyLabel: "Show or hide peek tiles", keys: "Alt+P" },
 ];
 
 beforeEach(() => {
@@ -279,6 +281,7 @@ test("the key a person gives Done when starts its command, and is free while it 
 
     const spec = adds.get("until")!;
     const record = { title: "Done when", gone: false, adds: { launcher: adds } };
+
     // As `extension-ui.js` gives the module's action, with the name that people's choices are saved under.
     const offered = () => {
         extensions = [

@@ -2,6 +2,7 @@
 // at work in its session, a row each with what it does this moment, and counts the rest. The app says which sessions are
 // tiles and draws a call that waits with its answer; an element with `data-peek` keeps that session's words live.
 import { createAgentTile } from "./agent.js";
+import { addButtons } from "./buttons.js";
 
 export const pocketApi = 2;
 
@@ -11,6 +12,8 @@ const AGENT_ROWS = 3;
 const AGENT_ROWS_COMPACT = 1;
 
 export default function setup(pocket) {
+    addButtons(pocket);
+
     const { html, Icon, useEffect, useMemo, useRef, useState } = pocket;
     const AgentTile = createAgentTile(pocket);
 

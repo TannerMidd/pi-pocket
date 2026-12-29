@@ -2,7 +2,7 @@
 import { useContext, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { useArtifactBridge } from "../artifact-bridge.js";
 import { artifactFacts, shownArtifacts } from "../artifact-service.js";
-import { featureOn } from "../features.js";
+import { featureOn } from "../store-state.js";
 import { browserModuleState, openExtPanel } from "../extension-ui.js";
 import { api, attempt, closeSheet, notify, openSheet, store } from "../store.js";
 import { renderView } from "../views.js";

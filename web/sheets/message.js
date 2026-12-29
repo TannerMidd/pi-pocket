@@ -7,7 +7,6 @@ import {
     closeSheet,
     navigate,
     notify,
-    openSheet,
     scoped,
     store,
     worktreeReleasedOf,
@@ -33,8 +32,10 @@ import {
     resendable,
 } from "../entry-presentation.js";
 import { parseAgentMessage } from "../agent-messages.js";
+import { serviceOf } from "../points.js";
+import { safeMode } from "../safe-mode.js";
+import { listViews, renderContribution } from "../views.js";
 import { useWorktreePreview, WorktreePreview } from "../worktree-preview.js";
-import { memoryAvailable } from "./memory.js";
 
 // A session switch can unmount the editor without its close handler: keep the change at input time.
 const edits = new Map();
@@ -84,19 +85,32 @@ function PresentationChoice({ presentation }) {
     </div>`;
 }
 
-/** A message as the start of a lesson: one line, cut to a lesson's length. */
-function lessonFrom(text) {
-    const flat = text.replace(/\s+/g, " ").trim();
-
-    return flat.length > 300 ? `${flat.slice(0, 299)}…` : flat;
-}
-
 /** A fork or send-again row that disables while a branch request is in flight. */
 function actionItem(label, run, hint, disabled = false) {
     return html`<button class="list-item" disabled=${disabled} onClick=${run}>
         <span>${label}</span>
         ${hint && html`<span class="muted small">${hint}</span>`}
     </button>`;
+}
+
+/** What modules do with a message's text, a row each (`core:message`). In safe mode, the app's plain way to keep a lesson. */
+function textRows(model) {
+    if (safeMode()) {
+        const memory = serviceOf("core:memory");
+
+        return (
+            memory.canRemember() &&
+            actionItem("Remember…", () => memory.open(model.text), undefined, model.busy)
+        );
+    }
+
+    return listViews("core:message").map((entry) =>
+        renderContribution(
+            entry,
+            () => null,
+            () => ({ model }),
+        ),
+    );
 }
 
 /**
@@ -507,17 +521,16 @@ export function MessageSheet({ entryId }) {
             ${canBranch && again && prompt && html`<${SendAgain} prompt=${prompt} worktree=${worktree} branching=${branching} blocked=${worktreeBlocked} onBranch=${openBranch} />`}
             ${!filesAlone && !noWords && !waiting && html`<div class="group-title">This text</div>`}
             ${
-                memoryAvailable() &&
-                canSteer() &&
                 !filesAlone &&
                 !noWords &&
                 !waiting &&
-                actionItem(
-                    "Remember…",
-                    () => openSheet({ type: "memory", draft: lessonFrom(text) }),
-                    undefined,
-                    branching,
-                )
+                textRows({
+                    conversationId,
+                    id: entry.id,
+                    from: toPi ? "person" : "pi",
+                    text,
+                    busy: branching,
+                })
             }
             ${!filesAlone && !noWords && !waiting && actionItem("Copy text", copy, undefined, branching)}
         </div>

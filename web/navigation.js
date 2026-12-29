@@ -89,6 +89,12 @@ function shortcuts() {
     );
 }
 
+/** Where a module's own place would show: `pocket.rail` with `group: "navigation"` decides by it (`shows`). */
+const whereOf = (mobile) => ({
+    location: mobile ? "bar" : "rail",
+    touchWide: TOUCH_WIDE.matches,
+});
+
 // As in the drawer, ask the slot for each visible pin. Keep a widget's live mark and third-party controls opaque.
 function ordered(mobile, parts) {
     const entries = [];
@@ -98,7 +104,16 @@ function ordered(mobile, parts) {
             continue;
         }
 
-        if (!item.pin && item.id !== "core:open-widgets") {
+        if (item.place) {
+            const button = item.place(whereOf(mobile));
+
+            if (button) {
+                const { id, title: label, badge, open: active } = button;
+
+                entries.push(Object.freeze({ id, label, pin: false, badge, active }));
+                parts[id] = () => drawPin(button, { place: true });
+            }
+        } else if (!item.pin && !item.pins) {
             entries.push(Object.freeze({ id: item.id, label: item.label, pin: false }));
         } else if (!mobile) {
             item.render({
@@ -158,14 +173,15 @@ function summaries({
             items.push(Object.freeze({ id, label, badge, active: open }));
         } else if (
             Object.hasOwn(counts, id) ||
+            open !== undefined ||
             (id === "core:assistant" && (location === "bar" || touchWide))
         ) {
             items.push(
                 Object.freeze({
                     id,
                     label,
-                    badge: String(counts[id] || ""),
-                    active: active === id,
+                    badge: badge ?? String(counts[id] || ""),
+                    active: open ?? active === id,
                 }),
             );
         }
@@ -338,10 +354,18 @@ export function Navigation({ mobile, folded, needs, work, agents }) {
                     (mobile || TOUCH_WIDE.matches)
                 ) {
                     openAssistant();
-                } else if (!mobile) {
-                    resolvedRailPins()
-                        .find((item) => item.id === id)
-                        ?.onClick();
+                } else {
+                    const own = layoutItems("rail").find(
+                        ({ item }) => item.id === id && item.place,
+                    );
+
+                    if (own) {
+                        own.item.place(whereOf(mobile))?.onClick();
+                    } else if (!mobile) {
+                        resolvedRailPins()
+                            .find((item) => item.id === id)
+                            ?.onClick();
+                    }
                 }
             },
             session(id) {

@@ -5,10 +5,9 @@ import { folderColor } from "./avatar.js";
 import { goBack } from "./back.js";
 import { PeopleButton } from "./chat.js";
 import { subagentsAvailable } from "./delegation.js";
-import { artifactsAvailable, openMedia } from "./media.js";
+import { openMedia } from "./media.js";
 import { keyHint } from "./keys.js";
 import { LinkedSessions } from "./linked-sessions.js";
-import { PeeksButton } from "./peeks.js";
 import { closePip, pipAvailable, pipBoard } from "./pip.js";
 import { EssentialNav, sessionMark } from "./sessions.js";
 import { headLabel } from "./sheets/branch.js";
@@ -26,37 +25,17 @@ import {
 } from "./store.js";
 import { openSubagents } from "./subagents.js";
 import { html, Icon, modelLabel, shortModelName, shortPath, useEdge } from "./ui.js";
-import { hasView, renderView, viewKey } from "./views.js";
+import { hasView, renderView, useInside, viewKey } from "./views.js";
 import { TOUCH, WIDE } from "./wide.js";
 
-// Keep the saved ids, including those a module names in `before` and `after`. A button without
-// an independent feature control draws through the bar's button point, also in a person's view.
-const IN_MENU = { optional: true, note: "In the menu" };
-const hasAgents = () => subagentsAvailable() || (store.state.view.subagents?.length ?? 0) > 0;
-const sessionButton = (spec) =>
-    defineItem("topbar", { ...spec, render: ({ button }) => button?.(spec.id) });
-
-sessionButton({
-    id: "core:subagents",
-    ...IN_MENU,
-    label: "Subagents working",
-    order: 100,
-    available: hasAgents,
-});
-sessionButton({ id: "core:find", label: "Find", order: 150 });
+// The app's own buttons, with their saved ids: a module names them in `before` and `after`. The buttons of a feature come
+// from its module (`pocket.topbar`).
 defineItem("topbar", {
-    id: "core:peeks",
-    ...IN_MENU,
-    label: "Peek tiles",
-    order: 300,
-    render: () => html`<${PeeksButton} />`,
-});
-sessionButton({
-    id: "core:artifacts",
-    ...IN_MENU,
-    label: "Artifacts",
-    order: 600,
-    available: artifactsAvailable,
+    id: "core:find",
+    label: "Find",
+    order: 150,
+    // The session's own: the bar's button point draws it.
+    render: () => null,
 });
 defineItem("topbar", {
     id: "core:people",
@@ -113,14 +92,17 @@ function overflow(ids) {
     }
 }
 
+const BAR = DEFAULTS.topbar?.split(":")[1];
+/** The buttons that go through the bar's button point, whichever module gives them. */
+const SESSION_BUTTONS = new Set(["core:find", "core:subagents", "core:artifacts"]);
+
 /** The legacy parts resolve the installed provider's public child points, not a second drawing. */
 function child(point, original, describe) {
-    const owner = DEFAULTS.topbar?.split(":")[1];
     const known = store.state.server?.ui?.some(
-        (entry) => entry.module === owner && entry.shipped === true,
+        (entry) => entry.module === BAR && entry.shipped === true,
     );
 
-    return known ? renderView(`${owner}.${point}`, original, describe) : original();
+    return known ? renderView(`${BAR}.${point}`, original, describe) : original();
 }
 
 /** Keep the protected attention count and its audience out of the public model. */
@@ -270,8 +252,11 @@ export function Topbar({ jumpSlot, essential = false }) {
                 openSheet({ type: "worktree" });
             }
         }),
-        artifacts: here(() => artifactsAvailable() && openMedia("artifacts")),
-        subagents: here(() => hasAgents() && openSubagents()),
+        artifacts: here(() => openMedia("artifacts")),
+        subagents: here(
+            () =>
+                (subagentsAvailable() || store.state.view.subagents?.length > 0) && openSubagents(),
+        ),
         overflow: here((ids) => {
             if (Array.isArray(ids)) {
                 overflow(ids);
@@ -349,12 +334,12 @@ export function Topbar({ jumpSlot, essential = false }) {
         };
     };
 
-    const button = (id) =>
-        child(
-            "button",
-            () => null,
-            () => ({ model: { ...snapshot(), button: id }, actions }),
-        );
+    const button = (id, original) =>
+        child("button", original, () => ({
+            model: { ...snapshot(), button: id },
+            actions,
+            parts: { [id]: original },
+        }));
     const control = (item) =>
         html`<${TopbarControl} key=${item.id} item=${item} button=${button} />`;
 
@@ -410,5 +395,8 @@ export function Topbar({ jumpSlot, essential = false }) {
 }
 
 function TopbarControl({ item, button }) {
-    return item.render({ button });
+    const inside = useInside(`${BAR}.button`);
+    const original = () => item.render();
+
+    return SESSION_BUTTONS.has(item.id) && !inside ? button(item.id, original) : original();
 }

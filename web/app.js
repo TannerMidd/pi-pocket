@@ -17,7 +17,7 @@ import { canGoBack, goBack, replaceAddress, startHistory, useBack } from "./back
 import { browserService } from "./browser-service.js";
 import { provideCore } from "./points.js";
 import { automationService } from "./automations.js";
-import { nextWidget, WidgetLayer, WidgetSlot } from "./widget-layer.js";
+import { nextWidget, railWidgets, WidgetLayer, WidgetSlot } from "./widget-layer.js";
 import { launchWidget } from "./widget-target.js";
 import "./widget-work.js";
 import { PeoplePanel } from "./chat.js";
@@ -42,7 +42,7 @@ import { OldWorktreesBar } from "./old-worktrees.js";
 import "./embedder.js";
 import "./window-controls.js";
 import { registerWorker, syncPushSubscription, updateBadge } from "./notify.js";
-import { PEEK_WIDE, PeekHost, PeekStrip, peekTiles, peeksWanted, togglePeeks } from "./peeks.js";
+import { PEEK_WIDE, PeekHost, PeekStrip, peekTiles, peeksWanted } from "./peeks.js";
 import { closePip, openPip, pipAvailable, pipBoard } from "./pip.js";
 import { PipBoardBox, PipHost } from "./pip-view.js";
 import { LinkedSessions } from "./linked-sessions.js";
@@ -56,8 +56,9 @@ import {
     toggleSessions,
     viewSessions,
 } from "./sessions.js";
-// Loaded for what it does: it gives the module that draws the session list its facts and actions.
+// Loaded for what they do: they give modules the facts and actions of the session list, and of the boards.
 import "./session-list-service.js";
+import "./boards-service.js";
 import { SessionTabs } from "./session-tabs.js";
 // Loaded for what it does: it gives replies' Markdown the component for pages, images, and diffs in code blocks.
 import "./rich.js";
@@ -111,7 +112,7 @@ import { APPLE, Boot, BOTTOM_SHEETS, html, Icon, iconPath, usePresence } from ".
 import { Topbar } from "./topbar.js";
 import { toggleDictation, voiceAvailable } from "./voice.js";
 
-provideCore("media", mediaService(nextWidget));
+provideCore("media", mediaService({ nextWidget, railWidgets }));
 provideCore(
     "browser",
     browserService(() => store.state),
@@ -1099,7 +1100,6 @@ bindActions({
                 }
             },
         },
-        "core:peeks": { available: () => store.state.server?.peeks === true, run: togglePeeks },
         "core:thinking": {
             run: () => void notify("info", `Show thinking: ${thinkingName(toggleThinking())}.`),
         },

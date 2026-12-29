@@ -64,10 +64,9 @@ export default function setup(pocket) {
         </div>`;
     }
 
-    function Button({ model, actions }) {
-        const { button: id, waiting, busy, artifacts } = model;
-
-        if (id === "core:find") {
+    /** Find is the bar's own. The others come from the modules of their features. */
+    function Button({ model, actions, parts }) {
+        if (model.button === "core:find") {
             return html`<button
                 class="icon-button top-toggle find-toggle"
                 aria-label="Find in this session"
@@ -80,39 +79,9 @@ export default function setup(pocket) {
             </button>`;
         }
 
-        if (id === "core:subagents") {
-            return (
-                busy > 0 &&
-                html`<button
-                    class=${`icon-button badge-host ${waiting > 0 ? "subagents-waiting" : ""}`}
-                    aria-label=${
-                        waiting > 0
-                            ? `Subagents: ${waiting} needs approval, ${busy} active`
-                            : `Subagents: ${busy} working`
-                    }
-                    title=${waiting > 0 ? "Subagents waiting for approval" : "Subagents working"}
-                    onClick=${actions.subagents}
-                >
-                    <span class=${`pulse ${waiting > 0 ? "warn" : ""}`}></span>
-                    <span class="count">${busy}</span>
-                    ${waiting > 0 && html`<span class="badge warn">${waiting}</span>`}
-                </button>`
-            );
-        }
+        const Own = parts?.[model.button];
 
-        if (id === "core:artifacts") {
-            return html`<button
-                class=${`icon-button badge-host ${artifacts > 0 ? "top-toggle" : "quiet"}`}
-                aria-label="Artifacts"
-                title="Artifacts"
-                onClick=${actions.artifacts}
-            >
-                <${Icon} name="artifact" />
-                ${artifacts > 0 && html`<span class="badge">${artifacts}</span>`}
-            </button>`;
-        }
-
-        return null;
+        return Own ? html`<${Own} />` : null;
     }
 
     function Bar({ model, actions, parts }) {
@@ -134,6 +103,7 @@ export default function setup(pocket) {
                           key=${id}
                           model=${Object.freeze({ ...model, button: id })}
                           actions=${actions}
+                          parts=${Object.freeze({ [id]: parts[id] })}
                       />`
                     : html`<${parts[id]} key=${id} />`,
             )}

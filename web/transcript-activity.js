@@ -699,16 +699,17 @@ function ToolStep({
         !streaming &&
         !call.partial &&
         !result?.partial;
-    // A result that carries a decision, pending question or lesson is never made into a plugin's card.
-    const sealed =
+    const locked =
         !settled ||
         interrupted ||
         Boolean(decision) ||
         slot?.status === "pending" ||
         slot?.status === "waiting" ||
         STOPPED.test(resultText ?? "") ||
-        (call.name === "memory" && typeof details?.lesson === "string") ||
         (call.name === "ask" && Array.isArray(details?.answers));
+    // A result that carries a decision, pending question or lesson is never made into a plugin's card. A lesson's own
+    // step can still have extras: the app draws what waits for approval over them.
+    const sealed = locked || (call.name === "memory" && typeof details?.lesson === "string");
     const point = `pocket-transcript.tool/${call.name}`;
     const custom = !sealed && hasView(point);
     const own = !sealed && !custom ? callView(call.name) : undefined;
@@ -1045,7 +1046,7 @@ function ToolStep({
         status,
         conversationId: session,
         open,
-        sealed,
+        sealed: locked,
     });
     const toggle = inSession(session, () => {
         if (!open && status === "running") {

@@ -152,7 +152,7 @@ pocket.contribute?.("pocket-home.welcome", {
 
 `items` lists the movable buttons in their saved order. Use the components, not copies of their callbacks. A custom frame keeps Back, the linked sessions and transcript jump, Menu and PiP's exit outside it (`Linked` and `Jump` then draw nothing). After measuring a row of your own, `overflow(ids)` can report the ids of extension buttons that did not fit so the menu can list them. It adds no actions.
 
-The shipped `pocket-topbar` module defines 2 [points](points.md): `pocket-topbar.title` for the title and `pocket-topbar.button` for Find, Subagents and Artifacts. Both receive the bar's `model` and `actions`. The title has `parts.Open`, `parts.Worktree` and `parts.Label`. A button gets its id as `model.button`. Render `BuiltIn` to keep the real title and its fitting. A missing or failed bar leaves a working session label, Back and Menu.
+The shipped `pocket-topbar` module defines 2 [points](points.md): `pocket-topbar.title` for the title and `pocket-topbar.button` for Find, Subagents and Artifacts. Both receive the bar's `model` and `actions`. The title has `parts.Open`, `parts.Worktree` and `parts.Label`. A button gets its id as `model.button`, whichever module gives that button. Render `BuiltIn` to keep the real button, or the real title and its fitting. A missing or failed bar leaves a working session label, Back and Menu.
 
 ```js
 pocket.contribute("pocket-topbar.button", {

@@ -3608,10 +3608,49 @@ export type Action =
     | { run: () => unknown; page?: never; sheet?: never; panel?: never };
 
 /**
+ * One of several pins that a rail item gives at once.
+ * @since 0.38.0
+ * @experimental
+ */
+export interface RailPin {
+    /** Its name among the pins. `title` without one. */
+    id?: string;
+    title: string;
+    /** The words under it, when `title` is too long. */
+    label?: string;
+    icon?: string;
+    iconPath?: string;
+    badge?: number | string | null | false;
+    /** It shows as on. */
+    open?: boolean;
+    /** A press turns it on or off. */
+    toggles?: boolean;
+    /** Something behind it needs attention. */
+    alert?: boolean;
+    /** The id of the widget that it opens: while that widget says something short, it shows in the icon's place. */
+    widget?: string;
+    run(): unknown;
+}
+
+/**
  * A button on the rail.
  * @since 0.14.0
  */
-export type RailSpec = Action & {
+export type RailSpec = (
+    | Action
+    | {
+          /**
+           * The pins that show now, for a list that changes, 40 at most. It has no row in Tools.
+           * @since 0.38.0
+           * @experimental
+           */
+          pins: () => readonly RailPin[];
+          page?: never;
+          sheet?: never;
+          panel?: never;
+          run?: never;
+      }
+) & {
     /**
      * The button's id in the module.
      * @since 0.14.0
@@ -3637,6 +3676,122 @@ export type RailSpec = Action & {
      * @since 0.14.0
      */
     badge?: number | string | null | false;
+    /**
+     * The words under its pin in the rail, when `title` is too long for it.
+     * @since 0.38.0
+     * @experimental
+     */
+    label?: string;
+    /**
+     * Where it goes: a row in Tools (the default) or Activity, which the person can pin, or with `"navigation"` a place of its
+     * own in the rail and in a phone's bar.
+     * @since 0.38.0
+     * @experimental
+     */
+    group?: "tools" | "activity" | "navigation";
+    /**
+     * Whether the button is available now. A failed check hides it.
+     * @since 0.38.0
+     * @experimental
+     */
+    available?: () => boolean;
+    /**
+     * With `group: "navigation"`: whether it shows in this place. `touchWide` is a large touch screen. Without it, it shows in
+     * both.
+     * @since 0.38.0
+     * @experimental
+     */
+    shows?: (where: { location: "bar" | "rail"; touchWide: boolean }) => boolean;
+    /**
+     * The pin's tooltip now, instead of `title`.
+     * @since 0.38.0
+     * @experimental
+     */
+    getTitle?: () => string;
+    /**
+     * Short words after the label in the row, instead of the badge.
+     * @since 0.38.0
+     * @experimental
+     */
+    getHint?: () => string;
+    /**
+     * The current badge, instead of a fixed one.
+     * @since 0.38.0
+     * @experimental
+     */
+    getBadge?: () => number | string;
+    /**
+     * Whether it is on now, for a `run` that turns something on and off.
+     * @since 0.38.0
+     * @experimental
+     */
+    pressed?: () => boolean;
+    /**
+     * Whether what it opens shows now, for a `run` that opens one of the app's sheets.
+     * @since 0.38.0
+     * @experimental
+     */
+    current?: () => boolean;
+    /**
+     * Whether something works behind it now.
+     * @since 0.38.0
+     * @experimental
+     */
+    lit?: () => boolean;
+    /**
+     * Whether there is something new behind it: a dot.
+     * @since 0.38.0
+     * @experimental
+     */
+    news?: () => boolean;
+    /**
+     * Whether something behind it needs attention: a mark on the pin.
+     * @since 0.38.0
+     * @experimental
+     */
+    alert?: () => boolean;
+    /**
+     * Runs as the pointer goes down on it, before `run`: to load ahead, or to hear a hold. `leave` closes the sheet or drawer
+     * that the button is in.
+     * @since 0.38.0
+     * @experimental
+     */
+    press?: (event: PointerEvent, leave: () => void) => void;
+    /**
+     * With `true`, `run` leaves the menu open, as in a `MenuSpec`.
+     * @since 0.38.0
+     * @experimental
+     */
+    keepMenu?: boolean;
+};
+
+/**
+ * A tile among the session's places, in the menu and in the sheet beside the message box.
+ * @since 0.38.0
+ * @experimental
+ */
+export type PlaceSpec = Action & {
+    /** The tile's id in the module. */
+    id: string;
+    /** The tile's label. */
+    title: string;
+    /** The name of one of the app's icons. */
+    icon?: string;
+    /** An icon of your own: a stroked path in a 24 × 24 box. */
+    iconPath?: string;
+    badge?: number | string | null | false;
+    /** Whether the tile is available now. A failed check hides it. */
+    available?: () => boolean;
+    /** The current badge, instead of a fixed one. */
+    getBadge?: () => number | string;
+    /** Whether it is on now. */
+    pressed?: () => boolean;
+    /** Whether there is something new behind it: a dot. */
+    news?: () => boolean;
+    /** What the dot means, in words. */
+    newsLabel?: string;
+    /** With `true`, `run` leaves the menu open, as in a `MenuSpec`. */
+    keepMenu?: boolean;
 };
 
 /**
@@ -3684,12 +3839,13 @@ export type MenuSpec = Action & {
      */
     hint?: string;
     /**
-     * The menu group. Defaults to "app". The others show only in a session: "session" in its menu, and "agent" and
-     * "automation" (since 0.38.0) on its Context page. Older apps ignore this field and use the App group.
+     * The menu group. Defaults to "app". The others show only in a session: "session" in its menu, "agent" and
+     * "automation" (since 0.38.0) on its Context page, and "activity" (since 0.38.0) under This session in Activity.
+     * Older apps ignore this field and use the App group.
      * @since 0.21.0
      * @experimental
      */
-    group?: "app" | "session" | "agent" | "automation";
+    group?: "app" | "session" | "agent" | "automation" | "activity";
     /**
      * With `true`, `run` leaves the menu open. Use it for a `run` that opens one of the app's sheets: back from the
      * sheet is then the menu again. A row with `sheet` does this already.
@@ -6030,6 +6186,8 @@ export interface AutomationService {
     get(): Readonly<{
         conversationId: number | null;
         background: boolean;
+        /** There is a list of commands to open, also in a subagent's conversation. */
+        commands: boolean;
         schedules: boolean;
         count: number;
         paused: number;
@@ -6167,9 +6325,7 @@ export type AutomationViews = {
                 to: number;
                 item: AutomationAttempt;
             }>;
-            jobs(
-                after?: string,
-            ): AutomationRead<{
+            jobs(after?: string): AutomationRead<{
                 current: AutomationJob[];
                 failures: AutomationJob[];
                 truncated: boolean;
@@ -6266,9 +6422,91 @@ export type AutomationViews = {
  * @experimental
  */
 export interface MediaService {
+    /** This person has the list, also while no session is open. */
+    offered(place: "artifacts" | "all-artifacts" | "widgets"): boolean;
     available(place: "artifacts" | "all-artifacts" | "widgets"): boolean;
+    /** The list that shows now. */
+    shown(): "artifacts" | "all-artifacts" | "widgets" | null;
     open(place: "artifacts" | "all-artifacts" | "widgets"): void;
     nextWidget(): boolean;
+    /** The favorite widgets, 6 at most, then the open ones that only the rail shows. */
+    widgets(): readonly Readonly<{
+        id: string;
+        name: string;
+        /** The name for a narrow rail. */
+        short: string;
+        icon: string;
+        open: boolean;
+        /** A press folds it or shows it again. */
+        folds: boolean;
+        /** It asks for attention. */
+        alert: boolean;
+    }>[];
+    /** Opens one of `widgets()`. */
+    openWidget(id: string): void;
+}
+
+/**
+ * The boards of what runs: the app's service `core:boards`. The counts are of the sessions this person can see.
+ * @since 0.38.0
+ * @experimental
+ */
+export interface BoardsService {
+    get(): Readonly<{
+        /** The board in the session's place. */
+        board: string | null;
+        /** `sessions` have a turn or a command that runs. `working` and `waiting` are as Activity counts them. */
+        running: Readonly<{ sessions: number; working: number; waiting: number }>;
+        /** `failed`: those that nobody dealt with. */
+        subagents: Readonly<{
+            available: boolean;
+            working: number;
+            waiting: number;
+            failed: number;
+        }>;
+        /** The open session's subagents. `active` includes those that wait. */
+        here: Readonly<{ active: number; waiting: number }>;
+    }>;
+    /** Opens a board, or closes it when it shows. */
+    toggle(board: "running" | "subagents"): void;
+    /** Loads Running now ahead of a press. */
+    prefetch(): void;
+    /** Unfolds the open session's subagents over its message box. */
+    showHere(): void;
+}
+
+/**
+ * Peek tiles, other sessions beside the open one: the app's service `core:peeks`.
+ * @since 0.38.0
+ * @experimental
+ */
+export interface PeeksService {
+    get(): Readonly<{
+        /** The server sends peeks. */
+        available: boolean;
+        on: boolean;
+        /** Another session waits for a person. */
+        waiting: boolean;
+    }>;
+    toggle(): void;
+}
+
+/**
+ * What the point `core:message` gives a row in a message's menu: `pocket.contribute<MessageRow>("core:message", …)`.
+ * @since 0.38.0
+ * @experimental
+ */
+export interface MessageRow {
+    readonly model: Readonly<{
+        conversationId: number;
+        /** The message's id in its session. */
+        id: string;
+        from: "person" | "pi";
+        /** Its whole text. */
+        text: string;
+        /** A fork of it opens now: do not start anything else. */
+        busy: boolean;
+    }>;
 }
 
 /**
@@ -6617,8 +6855,10 @@ export interface MemoryService {
     available(): boolean;
     /** How many lessons apply here, in words. "" until they are known. */
     hint(): string;
-    /** Opens the sheet of lessons, which the point `core:memory` draws. */
-    open(): void;
+    /** Opens the sheet of lessons, which the point `core:memory` draws. `draft`: the start of a new lesson. */
+    open(draft?: string): void;
+    /** This person can save a lesson here. It may have to wait for the owner. */
+    canRemember(): boolean;
     /**
      * What waits for the owner, across every project and session. `restart`: the server must restart to list it. Null
      * for everyone else, and until it is known. `id`: PiP's conversation, else what this tab shows. The server
@@ -6629,6 +6869,9 @@ export interface MemoryService {
     review(id?: number): void;
     /** Saves a lesson for this project. `pending`: it waits for the owner. */
     remember(text: string): Promise<{ pending: boolean }>;
+    /** How this browser shows a lesson that waits in activity that is folded. */
+    folded(): "card" | "badge";
+    setFolded(as: "card" | "badge"): void;
 }
 
 /**
@@ -7972,6 +8215,12 @@ export interface Pocket {
      */
     rail(spec: RailSpec): Added<RailSpec>;
     /**
+     * Adds a tile among the session's places. A panel has one of its own.
+     * @since 0.38.0
+     * @experimental
+     */
+    place(spec: PlaceSpec): Added<PlaceSpec>;
+    /**
      * Defines a place that other modules contribute to. Its full name is `<module>.<id>`.
      * @since 0.38.0
      * @experimental
@@ -8014,6 +8263,8 @@ export interface Pocket {
     use(service: "core:session-list"): SessionListService;
     use(service: "core:automations"): AutomationService;
     use(service: "core:media"): MediaService;
+    use(service: "core:boards"): BoardsService;
+    use(service: "core:peeks"): PeeksService;
     use(service: "core:pip"): PipService;
     use(service: "core:plan"): PlanService;
     use(service: "core:goals"): GoalsService;

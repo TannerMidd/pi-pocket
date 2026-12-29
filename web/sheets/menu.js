@@ -6,13 +6,11 @@ import { chatUnread } from "../chat.js";
 import { extensionMenuItems, safeMode, topbarMenuItems } from "../extension-ui.js";
 import { hostMenu } from "../embedder.js";
 import { workersAvailable } from "../delegation.js";
-import { artifactsAvailable, openMedia, widgetsAvailable } from "../media.js";
-import { peeksOn, togglePeeks } from "../peeks.js";
 import { modelRefreshAvailable, refreshModels } from "../model-refresh.js";
 import { openWalkthrough } from "../onboarding.js";
 import { openPip, pipAvailable, pipUnread } from "../pip.js";
 import { setArchived } from "../sessions.js";
-import { openSubagent, openSubagents } from "../subagents.js";
+import { openSubagent } from "../subagents.js";
 import {
     actions,
     api,
@@ -76,33 +74,14 @@ function Places({ common = false }) {
 }
 
 /**
- * The app's own places, items of the `places` slot (slots.js), which a person can hide and reorder in Appearance, with
- * extensions' panels after them.
+ * The app's own places, items of the `places` slot (slots.js), which a person can hide and reorder in Appearance. Those of
+ * modules (`pocket.place`, `pocket.panel`) come between them, or after them.
  */
 const PLACES = [
     {
-        id: "core:artifacts",
-        label: "Artifacts",
-        available: artifactsAvailable,
-        place: () => ({
-            icon: "artifact",
-            count: store.state.view.artifacts.length,
-            run: () => openMedia("artifacts"),
-        }),
-    },
-    {
-        id: "core:widgets",
-        label: "Widgets",
-        available: widgetsAvailable,
-        place: () => ({
-            icon: "widget",
-            on: store.state.sheet?.type === "widgets",
-            run: () => openMedia("widgets"),
-        }),
-    },
-    {
         id: "core:chat",
         label: "Chat",
+        order: 300,
         place: () =>
             collab() && {
                 icon: "chat",
@@ -114,12 +93,14 @@ const PLACES = [
     {
         id: "core:find",
         label: "Find",
+        order: 400,
         place: () => ({ icon: "search", run: () => openSheet({ type: "find" }) }),
     },
     {
         // Ctrl K's launcher, for touch screens that have no keyboard to open it.
         id: "core:launcher",
         label: "Launcher",
+        order: 500,
         place: () =>
             touch && {
                 icon: "command",
@@ -132,12 +113,14 @@ const PLACES = [
     {
         id: "core:branch",
         label: "Branch",
+        order: 600,
         place: () =>
             branchAvailable() && { icon: "fork", run: () => openSheet({ type: "branch" }) },
     },
     {
         id: "core:pip",
         label: "PiP",
+        order: 700,
         available: pipAvailable,
         place: () => ({
             icon: "pip",
@@ -149,27 +132,14 @@ const PLACES = [
             },
         }),
     },
-    {
-        id: "core:peeks",
-        label: "Peeks",
-        place: () =>
-            store.state.server?.peeks === true && {
-                icon: "tiles",
-                on: peeksOn(),
-                run: () => {
-                    togglePeeks();
-                    closeSheet();
-                },
-            },
-    },
 ];
 
-PLACES.forEach(({ id, label, available, place }, index) =>
+PLACES.forEach(({ id, label, available, order, place }) =>
     defineItem("places", {
         id,
         label,
         available,
-        order: (index + 1) * 100,
+        order,
         render(context) {
             const shown = place(context);
 
@@ -402,19 +372,9 @@ function sessionAccess() {
 
 function quickRows() {
     const { conversation, session, steer } = sessionAccess();
-    const { branch, subagents = [], agent } = store.state.view;
-    const waiting = subagents.filter((each) => each.waiting).length;
-    const active = subagents.filter((each) => each.busy || each.waiting).length;
+    const { branch, agent } = store.state.view;
 
     return [
-        active > 0 &&
-            menuRow("Subagents", openSubagents, {
-                icon: "fork",
-                hint:
-                    waiting > 0
-                        ? `${waiting} needs approval, ${active} active`
-                        : `${active} working`,
-            }),
         conversation &&
             branchAvailable() &&
             menuRow("Branch", () => openSheet({ type: "branch" }), {
@@ -451,8 +411,14 @@ function quickRows() {
     ];
 }
 
+/** A module's row (`pocket.menu`), with its icon. */
+const moduleRow = ({ label, run, iconPath, hint }) =>
+    menuRow(label, run, { icon: "grid", iconPath, hint });
+
 function overview(places) {
     const { conversation } = store.state.view;
+    // A module's session rows (`group: "session"`) show here, one tap from the menu.
+    const own = conversation ? extensionMenuItems("session") : [];
     const all = html`<button class="menu-all" onClick=${() => openSection("all")}>
         All places <${Icon} name="chevron" size=${16} />
     </button>`;
@@ -461,25 +427,14 @@ function overview(places) {
         conversation && places && menuGroup("Places", html`<${Places} common />`, all),
         conversation &&
             menuGroup("This session", [
+                // Also in a subagent's conversation, which can have subagents of its own.
+                ...own.filter(({ first }) => first).map(moduleRow),
                 ...quickRows(),
-                // A module's session rows (`pocket.menu` with `group: "session"`) show here, one tap from the menu.
                 ...(conversation.kind === "session"
-                    ? extensionMenuItems("session").map((each) =>
-                          menuRow(each.label, each.run, {
-                              icon: "grid",
-                              iconPath: each.iconPath,
-                              hint: each.hint,
-                          }),
-                      )
+                    ? own.filter(({ first }) => !first).map(moduleRow)
                     : []),
                 // Extensions' top bar buttons that are not in the bar.
-                ...topbarMenuItems().map((each) =>
-                    menuRow(each.label, each.run, {
-                        icon: "grid",
-                        iconPath: each.iconPath,
-                        hint: each.hint,
-                    }),
-                ),
+                ...topbarMenuItems().map(moduleRow),
                 sectionRow("commands", "more", "More session commands"),
             ]),
         menuGroup("Application", [
@@ -511,13 +466,7 @@ function overview(places) {
                 next: true,
             }),
             // A module's app rows (`pocket.menu`), one tap from the menu, with or without a session.
-            ...extensionMenuItems().map((each) =>
-                menuRow(each.label, each.run, {
-                    icon: "grid",
-                    iconPath: each.iconPath,
-                    hint: each.hint,
-                }),
-            ),
+            ...extensionMenuItems().map(moduleRow),
         ]),
     ];
 }

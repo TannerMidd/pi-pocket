@@ -75,6 +75,8 @@ function get() {
     return Object.freeze({
         conversationId,
         background: here && session() && backgroundAvailable(),
+        /** Also in a subagent's conversation, which can have commands of its own to list. */
+        commands: here && backgroundAvailable(),
         schedules: schedules !== null,
         count: schedules?.length ?? 0,
         paused: schedules?.filter((each) => each.paused !== undefined).length ?? 0,
@@ -93,7 +95,7 @@ function open(id, which) {
     if (
         current.conversationId === id &&
         ["background", "schedules", "webhooks"].includes(which) &&
-        current[which]
+        current[which === "background" ? "commands" : which]
     ) {
         openSheet({ type: which === "webhooks" ? "hooks" : which });
     }
@@ -109,11 +111,13 @@ function check(id, name) {
 
 async function schedule(id, when) {
     check(id, "schedule");
+
     if (typeof when !== "string") {
         throw new Error("Give a time and message.");
     }
 
     const person = store.state.me.id;
+
     try {
         const added = await actions.schedule(when);
 
@@ -127,11 +131,13 @@ async function schedule(id, when) {
 
 async function watch(id, pr) {
     check(id, "watch");
+
     if (pr !== undefined && typeof pr !== "string") {
         throw new Error("Give a PR number or URL.");
     }
 
     const person = store.state.me.id;
+
     try {
         const { number } = await actions.watchPr(pr);
 

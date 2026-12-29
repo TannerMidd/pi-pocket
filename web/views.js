@@ -255,6 +255,17 @@ function composition() {
     return Object.assign(scope, { check, part, refresh, BuiltIn: part("BuiltIn") });
 }
 
+/** Whether this draws inside a view of `point`: what the view goes around must not go through the point again. */
+export function useInside(point) {
+    let around = useContext(Drawing);
+
+    while (around && around.point !== point) {
+        around = around.up;
+    }
+
+    return around !== null;
+}
+
 /** Between the extension error boundary and the provider, including the optional custom-only frame. */
 function Provided({ view, original, describe, wrap, stands, broken }) {
     const { spec, pocket } = view;
@@ -268,7 +279,7 @@ function Provided({ view, original, describe, wrap, stands, broken }) {
     const parts = {};
     const actions = {};
     // The same object for this mount's life: a new one would draw every place inside this one again, at each draw.
-    const here = useMemo(() => ({ scope, spec, up }), [scope, spec, up]);
+    const here = useMemo(() => ({ scope, spec, up, point: view.point }), [scope, spec, up]);
 
     // `at`: this draw, so a part that drew with it does not draw twice.
     Object.assign(scope, { original, data, fail, target, at: {} });
