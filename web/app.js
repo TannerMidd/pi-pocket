@@ -85,6 +85,8 @@ import {
     toggleSessions,
     viewSessions,
 } from "./sessions.js";
+// Loaded for what it does: it gives the module that draws the session list its facts and actions.
+import "./session-list-service.js";
 import { SessionTabs } from "./session-tabs.js";
 // Loaded for what it does: it gives replies' Markdown the component for pages, images, and diffs in code blocks.
 import "./rich.js";

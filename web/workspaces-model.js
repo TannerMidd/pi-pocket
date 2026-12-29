@@ -162,7 +162,7 @@ export function rowCount(sessions, folders) {
     const within = (session) => wanted.has(homes.get(session.id));
     const shown = sessions.filter((session) => !session.archived && within(session));
 
-    return folderRoots(shown, familyIndex(sessions), [], within).length;
+    return folderRoots(shown, familyIndex(sessions), within).length;
 }
 
 /** `ids` with the one at `from` moved to `to`. */

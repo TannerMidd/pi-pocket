@@ -5,6 +5,15 @@
 /** What draws, or runs, in one of the app's places when the person chose nothing: `ext:<module>:<contribution>`. */
 export const DEFAULTS = Object.freeze({});
 
+/** The points that draw the parts of the session list that views had before they were points, and its index. */
+export const SESSION_PARTS = Object.freeze({
+    Header: "pocket-sessions.header",
+    Search: "pocket-sessions.search",
+    Tabs: "pocket-sessions.tabs",
+    List: "pocket-sessions.rows",
+    index: "pocket-sessions.index",
+});
+
 /** The point that takes what an older member of `pocket` adds, from every module. */
 export const ADAPTERS = Object.freeze({ fileViewer: "pocket-files.viewer" });
 
