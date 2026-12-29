@@ -299,13 +299,17 @@ export function Topbar({ jumpSlot, essential = false }) {
             <${Icon} name="fork" size=${11} />${branch || "worktree"}
         </button>`;
     const linked = () => TOUCH.matches && html`<${LinkedSessions} />`;
-    // A legacy custom frame contains all movable controls. Without it, `after: "core:menu"` must still work.
+    // A custom frame gets all movable controls. The installed bar also fits those after Menu.
+    // Without any bar to fit them, give all of them to the recovery menu instead.
+    const key = viewKey("topbar");
     const custom = hasView("topbar");
     const all = layoutItems("topbar")
         .filter(({ hidden }) => !hidden)
         .map(({ item }) => item);
     const first = all.findIndex((item) => item.fixed);
-    const inside = all.filter((item, index) => (custom ? !item.fixed : first < 0 || index < first));
+    const inside = all.filter((item, index) =>
+        custom || !key ? !item.fixed : first < 0 || index < first,
+    );
     const following = all.filter((item) => !inside.includes(item));
     const ids = Object.freeze(inside.map(({ id }) => id));
     const label = () => html`<${Recovery} heading=${heading} open=${open} />`;
@@ -372,12 +376,12 @@ export function Topbar({ jumpSlot, essential = false }) {
             exclusive: [
                 ...ids.map((id) => ["Items", id]),
                 ...Object.keys(titleParts).map((key) => ["Title", key]),
+                ["Label", "Open"],
             ],
         };
     };
 
     const edge = useEdge("--topbar-h", (rect) => rect.bottom);
-    const key = viewKey("topbar");
     const focus = useBarFocus(conversationId);
 
     useLayoutEffect(() => () => overflow([]), [conversationId, key]);

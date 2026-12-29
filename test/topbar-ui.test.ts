@@ -2,7 +2,15 @@
 import { cleanUp, newSession, openApp, owner, root, say, scriptedModel, until } from "./helpers.ts";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import {
+    copyFileSync,
+    cpSync,
+    mkdirSync,
+    mkdtempSync,
+    readdirSync,
+    readFileSync,
+    writeFileSync,
+} from "node:fs";
 import { createServer, type Server } from "node:http";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
@@ -17,6 +25,9 @@ const real = {
     skip: findBrowser() === undefined ? "no Chromium-based browser on this machine" : false,
 };
 const DESKTOP = { ...VIEWPORTS.desktop, width: 1440, height: 900 };
+const dropIns = join(root, "data-topbar", "extensions");
+const copy = join(dropIns, "pocket-topbar");
+const original = join(import.meta.dirname, "../src/server/extensions/pocket-topbar");
 const LONG =
     "Why does the build take eleven minutes on the new runner, and what can we do about it before the release on Thursday, when everyone is away?";
 
@@ -63,7 +74,10 @@ const keep = (script: string, expression: string) =>
 
 const open = async (id: ConversationId, title: string) => {
     await page.navigate(`${base}/s/${id}`);
-    await see(`document.querySelector(".title-main")?.textContent === ${JSON.stringify(title)}`);
+    // The recovery label is present even before the shipped module arrives.
+    await see(
+        `document.querySelector(".title-sub") && document.querySelector(".title-main")?.textContent === ${JSON.stringify(title)}`,
+    );
 };
 
 type Bar = { height: number; items: string[]; boxed: string[]; folder: boolean };
@@ -114,6 +128,9 @@ before(async () => {
         join(data, "extensions", "bar", "index.js"),
         "export default (pocket) => { globalThis.barPocket = pocket; };\n",
     );
+    // Only the server entry changes name, because a shipped module's name is taken.
+    copyFileSync(`${original}.ts`, join(dropIns, "my-bar.ts"));
+    cpSync(original, copy, { recursive: true });
     app = await openApp(scriptedModel(), data);
     await app.setExtensionEnabled(owner(app), "bar.ts", true);
     short = await newSession(app, cwd);
@@ -636,5 +653,256 @@ test(
         } finally {
             await page.setViewport(DESKTOP);
         }
+    },
+);
+
+test("the top bar imports only its own browser files and uses the public host", () => {
+    for (const name of readdirSync(original).filter((file) => file.endsWith(".js"))) {
+        const text = readFileSync(join(original, name), "utf8");
+
+        for (const [, address] of text.matchAll(/(?:from|import\s*\(?)\s*["']([^"']+)["']/g)) {
+            assert.match(address!, /^\.\/[a-z-]+\.js$/, `${name} imports ${address}`);
+        }
+
+        assert.doesNotMatch(text, /\/api\/|\bfetch\(|\bstore\.state\b|\bdocument\./, name);
+    }
+});
+
+const choose = (point: string, id: string | null) =>
+    page.evaluate(
+        `(await import("/view-choices.js")).setViewChoice(${JSON.stringify(point)}, ${JSON.stringify(id)})`,
+    );
+const clickBar = (selector: string) =>
+    page.evaluate(`document.querySelector(${JSON.stringify(`.topbar ${selector}`)}).click()`);
+const count = (selector: string) =>
+    read<number>(
+        `return JSON.stringify(document.querySelectorAll(${JSON.stringify(selector)}).length)`,
+    );
+
+test(
+    "a person's top bar can use individual live controls, either part, or the nested default",
+    real,
+    async () => {
+        await open(short, "Fix the login loop");
+        await see('globalThis.barPocket && document.querySelector(".topbar .files-toggle")');
+        await page.evaluate(`
+        const { h, view, contribute, topbar } = globalThis.barPocket;
+        topbar({ id: "trace", title: "Trace", before: "core:files", run: () => { globalThis.traced = true; } });
+        view({ id: "compact", slot: "topbar", title: "Compact", component({ model, actions, parts }) {
+            globalThis.compact = { model, actions, parts };
+            return [h("button", { class: "compact-name", onClick: actions.find }, model.title),
+                ...model.items.filter(id => ["core:files", "ext:bar:trace"].includes(id)).map(id => h(parts[id], { key: id }))];
+        }});
+        view({ id: "pieces", slot: "topbar", title: "Pieces", component: ({ parts }) =>
+            [h(parts.Title), h(parts.Items)] });
+        view({ id: "whole", slot: "topbar", title: "Whole", component: ({ BuiltIn }) => h(BuiltIn) });
+        view({ id: "bad", slot: "topbar", title: "Bad", component() { throw new Error("bad bar"); } });
+        contribute("pocket-topbar.title", { id: "heading", title: "Heading", component: ({ BuiltIn }) =>
+            [h("span", { class: "heading-marker", hidden: true }), h(BuiltIn)] });
+        contribute("pocket-topbar.button", { id: "search", title: "Search", component: ({ model, actions, BuiltIn }) =>
+            model.button === "core:find" ? h("button", { class: "own-find", onClick: actions.find }, "Search") : h(BuiltIn) });
+        globalThis.editor = document.querySelector(".composer textarea");
+    `);
+        await see('document.querySelector(".topbar [data-item] ~ .files-toggle")');
+        assert.equal(
+            await count(".topbar-view, .heading-marker"),
+            0,
+            "adding a view does not choose it",
+        );
+        await page.evaluate(`document.querySelector(".title-open").focus()`);
+        await choose("topbar", "ext:bar:compact");
+        await see('document.querySelector(".topbar-view .compact-name")');
+        assert.equal(await count(".topbar .title, .topbar .find-toggle"), 0);
+        assert.equal(await count(".topbar > .navigation-trigger"), 1);
+        assert.equal(await count(".topbar-view .files-toggle"), 1);
+        assert.equal(
+            await read(
+                `return JSON.stringify(document.activeElement.matches(".navigation-trigger"))`,
+            ),
+            true,
+        );
+        const facts = await read<{ frozen: boolean; json: string }>(`
+        const { model, actions, parts } = globalThis.compact;
+        globalThis.oldBar = actions;
+        return JSON.stringify({ frozen: [model, model.items, actions, parts].every(Object.isFrozen), json: JSON.stringify(model) });
+    `);
+
+        assert.ok(facts.frozen);
+        assert.ok(!facts.json.includes(root), "a folder name is not a path");
+        assert.doesNotMatch(
+            facts.json,
+            /requestedBy|approval|draft|worktreeSource|cwd|toolCall|\.sqlite/,
+        );
+        await clickBar('[data-item="ext:bar:trace"]');
+        await see("globalThis.traced");
+        await clickBar(".files-toggle");
+        await see('document.querySelector(".files-tile")');
+        await clickBar(".files-toggle");
+        await see('!document.querySelector(".files-tile") && !history.state?.pocket?.layers');
+        await clickBar(".compact-name");
+        await see('(await import("/store.js")).store.state.sheet?.type === "find"');
+        await inStore("closeSheet()");
+        await see('!document.querySelector(".sheet")');
+        await page.setViewport(VIEWPORTS.mobile);
+        await see('document.querySelector(".topbar > .topbar-back").checkVisibility()');
+        await choose("pocket-topbar.title", "ext:bar:heading");
+        await choose("topbar", "ext:bar:pieces");
+        await see('document.querySelector(".topbar-view .heading-marker ~ .title .title-sub")');
+        assert.equal(await count(".topbar-view .find-toggle"), 1);
+        assert.equal(await count(".topbar-view .files-toggle"), 1);
+        await page.evaluate(
+            `globalThis.oldBar.find(); globalThis.oldBar.overflow(["ext:made:up"])`,
+        );
+        assert.equal(
+            await read(
+                `return JSON.stringify((await import("/store.js")).store.state.sheet == null)`,
+            ),
+            true,
+        );
+        await choose("pocket-topbar.button", "ext:bar:search");
+        await see('document.querySelector(".topbar-view .own-find")');
+        await choose("topbar", "ext:bar:whole");
+        await see('document.querySelector(".topbar-view .heading-marker ~ .title .title-sub")');
+        await see('document.querySelector(".topbar-view .own-find")');
+        assert.equal(await count(".topbar .find-toggle"), 0);
+        await clickBar(".own-find");
+        await see('(await import("/store.js")).store.state.sheet?.type === "find"');
+        await inStore("closeSheet()");
+        await choose("pocket-topbar.button", null);
+        await see(
+            'document.querySelector(".topbar-view .find-toggle") && !document.querySelector(".sheet")',
+        );
+        assert.equal(
+            await count(".title-main, .topbar .find-toggle, .topbar > .navigation-trigger"),
+            3,
+        );
+        await choose("topbar", "ext:bar:bad");
+        await see(
+            '!document.querySelector(".topbar-view") && document.querySelector(".topbar > .heading-marker ~ .title")',
+        );
+        assert.ok(await menuInside());
+        await choose("topbar", null);
+        await choose("pocket-topbar.title", null);
+        await see(
+            '!document.querySelector(".heading-marker") && document.querySelector(".topbar > .title .title-sub")',
+        );
+        assert.equal(
+            await read(
+                'return JSON.stringify(globalThis.editor === document.querySelector(".composer textarea"))',
+            ),
+            true,
+        );
+        await page.setViewport(DESKTOP);
+    },
+);
+
+test(
+    "a renamed shipping module reloads in place; missing or disabled modules leave recovery",
+    real,
+    async () => {
+        await open(short, "Fix the login loop");
+        const turn = (file: string, on: boolean) => app.setExtensionEnabled(owner(app), file, on);
+        const child = join(copy, "index.js");
+        const code = readFileSync(child, "utf8");
+        const rescue =
+            '!document.querySelector(".title-sub, .find-toggle") && document.querySelector(".topbar > .title .title-open:enabled")';
+        const originalBar =
+            '!document.querySelector(".topbar-view") && document.querySelector(".topbar > .find-toggle")';
+
+        assert.equal(app.loader.list().find((entry) => entry.file === "my-bar.ts")?.enabled, false);
+        await turn("my-bar.ts", true);
+        await see(
+            '(await import("/views.js")).viewOptions("topbar").some(view => view.id === "ext:my-bar:bar")',
+        );
+        await see(originalBar);
+        const guests = app.webs
+            .clients({ role: "viewer", sessions: [String(short)] })
+            .map((entry) => entry.module);
+
+        assert.ok(
+            guests.includes("pocket-topbar") &&
+                !guests.includes("my-bar") &&
+                !guests.includes("bar"),
+        );
+        await page.evaluate(
+            `globalThis.barPocket.topbar({ id: "tail", after: "core:menu", title: "Tail", run() {} })`,
+        );
+        await see("document.querySelector('.navigation-trigger ~ [data-item=\"ext:bar:tail\"]')");
+        await turn("pocket-topbar.ts", false);
+        await see(rescue);
+        await see('(await import("/store.js")).store.state.barLeft.includes("ext:bar:tail")');
+        assert.equal(await count('[data-item="ext:bar:tail"]'), 0);
+        assert.ok(await menuInside());
+        await choose("topbar", "ext:my-bar:bar");
+        await see(
+            'document.querySelector(".topbar-view .find-toggle") && document.querySelector(".topbar-view .files-toggle")',
+        );
+        await page.evaluate(`
+        globalThis.keptBox = document.querySelector(".composer textarea");
+        keptBox.value = "Keep the unsent text";
+        keptBox.dispatchEvent(new Event("input", { bubbles: true }));
+        document.querySelector(".title-open").focus();
+    `);
+        writeFileSync(child, code.replaceAll("Find in this session", "Find in my copy"));
+        await app.loader.reload("my-bar.ts");
+        await see(
+            'document.querySelector(".topbar-view .find-toggle")?.ariaLabel === "Find in my copy"',
+        );
+        await see('document.activeElement.matches(".title-open")');
+        // A broken revision with no installed provider still leaves a working menu.
+        writeFileSync(
+            child,
+            code.replace("component: Bar", 'component() { throw new Error("bad revision"); }'),
+        );
+        await app.loader.reload("my-bar.ts");
+        await see(rescue);
+        assert.ok(await menuInside());
+        writeFileSync(child, code.replaceAll("Find in this session", "Find in my copy"));
+        await app.loader.reload("my-bar.ts");
+        await see(
+            'document.querySelector(".topbar-view .find-toggle")?.ariaLabel === "Find in my copy"',
+        );
+        await turn("my-bar.ts", false);
+        await see(rescue);
+        await turn("pocket-topbar.ts", true);
+        await see(originalBar);
+        assert.equal(
+            await read(
+                'return JSON.stringify((await import("/view-choices.js")).viewChoice("topbar"))',
+            ),
+            "ext:my-bar:bar",
+        );
+        await turn("my-bar.ts", true);
+        await see(
+            'document.querySelector(".topbar-view .find-toggle")?.ariaLabel === "Find in my copy"',
+        );
+        await choose("topbar", null);
+        await see(originalBar);
+        await turn("my-bar.ts", false);
+        assert.equal(
+            await read(
+                `return JSON.stringify(keptBox === document.querySelector(".composer textarea") && keptBox.value === "Keep the unsent text")`,
+            ),
+            true,
+        );
+        await page.setViewport(VIEWPORTS.mobile);
+        await page.navigate(`${base}/s/${short}?noext=1`);
+        await see(rescue);
+        assert.equal(
+            await count(".title-main, .topbar > .topbar-back, .topbar > .navigation-trigger"),
+            3,
+        );
+        assert.equal(
+            await read('return JSON.stringify((await import("/views.js")).viewKey("topbar"))'),
+            "",
+        );
+        assert.ok(await menuInside());
+        await clickBar(".title-open");
+        await see('document.querySelector(".nav-menu .places")');
+        await page.evaluate(`(await import("/safe-mode.js")).leaveSafeMode()`);
+        await see(originalBar);
+        await page.setViewport(DESKTOP);
+        // The Files module must also have finished reading the fixture before cleanup removes it.
+        await see('document.querySelector(".topbar > .changes-button")');
     },
 );

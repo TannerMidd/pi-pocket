@@ -123,7 +123,7 @@ export default function setup(pocket) {
             <${Heading}
                 model=${model}
                 actions=${actions}
-                parts=${parts}
+                parts=${Object.freeze({ Open: parts.Open, Worktree: parts.Worktree, Label: parts.Label })}
                 fallback=${html`<${parts.Label} />`}
             />
             ${model.touch && html`<${parts.Linked} />`}
