@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * A stand-in for Claude Code, as `src/server/claude-code/` talks to it: it needs no sign-in and asks no model. Its
+ * A stand-in for Claude Code, as `src/server/extensions/claude-code/` talks to it: it needs no sign-in and asks no model. Its
  * lines have the shapes that Claude Code 2.1.358 prints. It answers by the newest text it is given (`answerTo`), and
  * notes each start and each model request in the folder `FAKE_CLAUDE`, whose files `status.json` and `mode` a test sets.
  */

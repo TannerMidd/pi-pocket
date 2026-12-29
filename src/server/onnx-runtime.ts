@@ -1,5 +1,5 @@
-// The staged installer of `onnxruntime-node` (Pulse Nano, LANCET Guard, and, through
-// `extensions/local-models/local-model.ts`, Hush and Pippen voice), and its one loader for the whole process. On Linux
+// The staged installer of `onnxruntime-node` (Pulse Nano, LANCET Guard, and, through `host.installOnnxRuntime`, the
+// models of modules, such as Hush and Pippen voice), and its one loader for the whole process. On Linux
 // and macOS two installs loaded into one process collide on the versioned symbols of `libonnxruntime.so.1` (the
 // dynamic linker keeps the first by SONAME and refuses the second addon), so the first one loaded is shared.
 import { spawn } from "node:child_process";

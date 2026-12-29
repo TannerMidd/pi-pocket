@@ -4,6 +4,7 @@
  * Mirrors `tools/pulse-nano/python/pulse_nano/serialize.py` byte-for-byte so training and Node ONNX
  * inference share exact input framing across all six built-in text classifier tasks.
  */
+import { MAX_RELAY_TEXT } from "../api/local-classifier.ts";
 import type { ClassifyRequest } from "../classify.ts";
 
 export type LocalHeadName =
@@ -50,8 +51,6 @@ interface SessionCandidate {
 const HEAD_CHARS = 1_000;
 const TAIL_CHARS = 3_000;
 const MAX_TEXT = 6_000;
-
-export const MAX_RELAY_TEXT = 24_000;
 
 /** Explicit whitespace class shared byte-for-byte between JS and Python (avoids .trim()/.strip() drift). */
 const TRIM_START_RE =

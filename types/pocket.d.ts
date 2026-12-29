@@ -21,6 +21,7 @@ import type {
     ImageContent,
     Model,
     ModelThinkingLevel,
+    Provider,
 } from "@earendil-works/pi-ai";
 import type { ProviderConfig, Skill } from "@earendil-works/pi-coding-agent";
 import type {
@@ -288,6 +289,37 @@ export interface Host {
      */
     registerModelProvider(provider: string, config: ProviderConfig): () => void;
     /**
+     * Registers a provider that answers model requests itself: pi-ai's `Provider`, as its `createProvider` makes one.
+     * Use it for models that another program on this computer runs. Use `registerModelProvider` for an address with an
+     * API that Pi knows. Registrations of a name replace each other in the same way. The return value removes this one:
+     * pass it to `web.onDispose`.
+     * @since 0.38.0
+     * @experimental
+     */
+    registerNativeProvider(provider: Provider, options?: NativeProviderOptions): () => void;
+    /**
+     * Where a request to a provider comes from, by the `sessionId` in the options of its stream: the conversation whose
+     * run or compaction sends it now. `undefined` for any other request, such as one for a title.
+     * @since 0.38.0
+     * @experimental
+     */
+    requestPlace(sessionId: string): Promise<RequestPlace | undefined>;
+    /**
+     * An environment for a program that a module starts, made from `env` (most often `process.env`): without the
+     * variables that are there for Pi Pocket's own server alone, as the commands of agents have it.
+     * @since 0.38.0
+     * @experimental
+     */
+    agentEnv(env: Record<string, string | undefined>): Record<string, string | undefined>;
+    /**
+     * Installs the version of `onnxruntime-node` that Pi Pocket pins, for a module's local model, and resolves to its
+     * folder: `models/<name>/runtime` in the data folder. No install script runs. `request` is the owner's request to a
+     * route of the module: core checks it again, and nobody else can install.
+     * @since 0.38.0
+     * @experimental
+     */
+    installOnnxRuntime(request: WebRequest, install: OnnxRuntimeInstall): Promise<string>;
+    /**
      * Registers an execution provider for a workspace URI scheme.
      * @since 0.28.0
      * @experimental
@@ -438,6 +470,115 @@ export interface Host {
 }
 
 /**
+ * What a provider of `host.registerNativeProvider` tells about itself.
+ * @since 0.38.0
+ * @experimental
+ */
+export interface NativeProviderOptions {
+    /**
+     * For a provider whose sign-in is in another program on this computer. Pi Pocket then offers no sign-in of its own.
+     * @since 0.38.0
+     * @experimental
+     */
+    readonly signIn?: OutsideSignIn;
+    /**
+     * Ends what the provider holds, such as its processes. `removed`: the module was turned off or replaced, and no
+     * request comes after those on their way. `stop`: the server ends, and the work that goes on is stored. End all of
+     * it then, in 5 seconds at most.
+     * @since 0.38.0
+     * @experimental
+     */
+    close?(reason: "removed" | "stop"): void | Promise<void>;
+}
+
+/**
+ * A provider's sign-in in another program on this computer.
+ * @since 0.38.0
+ * @experimental
+ */
+export interface OutsideSignIn {
+    /**
+     * Asks that program again, as the Providers sheet opens. True when the sign-in changed, so that Pi Pocket loads the
+     * provider's models again and forgets what it knew of the account's limits.
+     * @since 0.38.0
+     * @experimental
+     */
+    check(): Promise<boolean>;
+    /**
+     * The line of the provider's row in Providers, when the usual one would leave something out, such as what to do.
+     * Pi Pocket shows its first 300 characters.
+     * @since 0.38.0
+     * @experimental
+     */
+    about?(): string | undefined;
+    /**
+     * What to do instead, for a person who signs in here.
+     * @since 0.38.0
+     * @experimental
+     */
+    readonly help: string;
+}
+
+/**
+ * Where a request to a provider comes from: what `host.requestPlace` gives.
+ * @since 0.38.0
+ * @experimental
+ */
+export interface RequestPlace {
+    /**
+     * The conversation that sends it: a session's, or a subagent's.
+     * @since 0.38.0
+     * @experimental
+     */
+    readonly conversationId: ConversationId;
+    /**
+     * Its session: itself, or the one that its subagent works for.
+     * @since 0.38.0
+     * @experimental
+     */
+    readonly session: ConversationId;
+    /**
+     * The folder it works in, only when that is on this computer.
+     * @since 0.38.0
+     * @experimental
+     */
+    readonly folder?: string;
+    /**
+     * Whether a run of the conversation goes on now.
+     * @since 0.38.0
+     * @experimental
+     */
+    running(): boolean;
+}
+
+/**
+ * What `host.installOnnxRuntime` installs for a module's local model.
+ * @since 0.38.0
+ * @experimental
+ */
+export interface OnnxRuntimeInstall {
+    /**
+     * The model's folder in `models/` of the data folder: 1 to 40 lowercase letters, digits, and `-`. Pi Pocket's own
+     * models are refused.
+     * @since 0.38.0
+     * @experimental
+     */
+    readonly name: string;
+    /**
+     * What people call the model, for the words of an error.
+     * @since 0.38.0
+     * @experimental
+     */
+    readonly feature: string;
+    /**
+     * Stops the install.
+     * @since 0.38.0
+     * @experimental
+     */
+    readonly signal: AbortSignal;
+}
+
+/**
  * A tool approval or question waiting for a person. Arguments, reasons, fields, and answers are withheld.
  * @since 0.30.0
  * @experimental
@@ -552,6 +693,12 @@ export interface AppEvents {
      * @experimental
      */
     "session.archived": { conversationId: number; archived: boolean };
+    /**
+     * A lead accepted the finished work of a session that it started. More work can still come there, but seldom does.
+     * @since 0.38.0
+     * @experimental
+     */
+    "session.accepted": { conversationId: number };
     /**
      * The owner removed an archived session from the app. Its id is not shown again.
      * @since 0.30.0

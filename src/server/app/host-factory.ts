@@ -2,8 +2,9 @@
  * The `PocketHost` that `PocketApp` gives every extension module: its parts, and functions over the app. `PocketApp.#open`
  * builds it once, after the registry and before the extension loader.
  */
-import { getAgentDir, type ProviderConfig } from "@earendil-works/pi-coding-agent";
+import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import type { ConversationId, Registry } from "@earendil-works/pi-durable";
+import { agentEnvChanges } from "../agent-env.ts";
 import type { PocketApp } from "../app.ts";
 import { classifyThrough } from "../classify.ts";
 import { ask, browserFor } from "../extension-points.ts";
@@ -27,6 +28,7 @@ import {
     type SurfaceWhere,
 } from "../surfaces/relay.ts";
 import { pocketVersion } from "../versions.ts";
+import { installOnnxRuntime } from "./local-models-api.ts";
 
 /** A Design session outlives the route scope. Check its creator again, including after the turn lookup. */
 export async function canDriveDesign(
@@ -63,7 +65,6 @@ export async function canDriveDesign(
 
 /** What the host needs of the app's private state, which `PocketApp` passes in. */
 export type HostAccess = {
-    registerModelProvider: (provider: string, config: ProviderConfig) => () => void;
     /** The app's own list of request shapers: the host adds to it and takes from it. */
     shapers: ModelRequestShaper[];
     /** Read on each `ask`: `#recover` sets it after the host is made. */
@@ -107,8 +108,12 @@ export function createPocketHost(
                 app.localClassifier,
                 signal,
             )) as PocketHost["classify"],
-        registerModelProvider: (provider, config) =>
-            internal.registerModelProvider(provider, config),
+        installOnnxRuntime: (request, install) => installOnnxRuntime(app, request, install),
+        registerModelProvider: (provider, config) => app.modelProviders.register(provider, config),
+        registerNativeProvider: (provider, options) =>
+            app.modelProviders.registerNative(provider, options),
+        requestPlace: (sessionId) => app.modelProviders.place(sessionId),
+        agentEnv: (env) => ({ ...env, ...agentEnvChanges(env) }),
         registerWorkspaceProvider: (scheme, provider) =>
             app.registerWorkspaceProvider(scheme, provider),
         shapeModelRequests: (shape) => {

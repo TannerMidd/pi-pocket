@@ -21,7 +21,6 @@ import {
     getAgentDir,
     ModelRuntime,
     resolveModelScopeWithDiagnostics,
-    type ProviderConfig,
     SettingsManager,
     type Skill,
 } from "@earendil-works/pi-coding-agent";
@@ -173,7 +172,7 @@ import { CacheKeeper } from "./cache-keeper.ts";
 import { measureModelStreams } from "./timing.ts";
 import { createModelRuntime } from "./pi-only-providers.ts";
 import { Providers } from "./providers.ts";
-import { CLAUDE_CODE, ClaudeCode, RESTING } from "./claude-code/provider.ts";
+import { ModelProviders } from "./app/model-providers-api.ts";
 import { CustomProviders } from "./custom-providers.ts";
 import { type EmbedderMessage, PushStore } from "./push.ts";
 import { writeDropInConfig } from "./dropin-config.ts";
@@ -661,8 +660,8 @@ export class PocketApp {
     #websAll = false;
     readonly #clients = new Set<Client>();
     readonly #rooms = new Map<ConversationId, Promise<Room>>();
-    /** The person's own Claude Code, whose plan's models Pi can use (`claude-code/provider.ts`). */
-    readonly claudeCode: ClaudeCode;
+    /** The model providers of extension modules, in Pi's runtime (`app/model-providers-api.ts`). */
+    readonly modelProviders: ModelProviders;
     /** The process of each agent at work (`agent-process.ts`). */
     readonly agentProcesses: AgentProcesses;
     readonly #workspaceProviders = new Map<
@@ -760,11 +759,6 @@ export class PocketApp {
         { models: readonly ReserveModel[]; providers: readonly unknown[]; at: number } | undefined;
     /** Short git HEAD commit of `APP_ROOT` captured at server boot, for live `restart needed` runtime facts. */
     readonly #bootHead: string | undefined;
-    /**
-     * Each provider's registrations by extension modules (`host.registerModelProvider`), newest last: the newest is in
-     * Pi's runtime, and removing it puts back the one before.
-     */
-    readonly #modelProviders = new Map<string, { token: symbol; config: ProviderConfig }[]>();
     readonly #appRoot: string;
     readonly #home: string;
     /** The clock durable work runs by. */
@@ -812,40 +806,14 @@ export class PocketApp {
         this.managedStorage = new ManagedStorage(options.dataDir);
         this.canonicalDataDir = this.managedStorage.canonicalDataDir;
         this.agentProcesses = new AgentProcesses(this.canonicalDataDir, (line) => this.#log(line));
-        this.claudeCode = new ClaudeCode({
-            dir: join(this.canonicalDataDir, "claude-code"),
-            placeOf: async (sessionId) => {
-                const conversation = await this.#conversationOfSession(sessionId);
-
-                if (conversation === undefined) {
-                    return undefined;
-                }
-
-                const cwd = this.cwdOf(conversation as ConversationId);
-
-                return {
-                    conversation,
-                    cwd: this.workspaceScheme(cwd) === undefined ? cwd : undefined,
-                };
+        this.modelProviders = new ModelProviders(this, {
+            log: (line) => this.#log(line),
+            closing: () => this.#closing !== undefined,
+            changed: () => {
+                this.#modelCache = undefined;
             },
-            working: (conversation) => this.isBusy(conversation as unknown as ConversationId),
-            // The setting of `extensions/claude-code.ts`.
-            resting: () => Number(this.config.extensionSettings(CLAUDE_CODE).resting ?? RESTING),
+            conversationOf: (sessionId) => this.#conversationOfSession(sessionId),
         });
-        this.events.on("run.ended", ({ conversationId, session, outcome }) => {
-            // A subagent that answered seldom gets more to do.
-            if (outcome === "aborted" || conversationId !== session) {
-                this.claudeCode.end((id) => id === conversationId);
-            }
-        });
-        this.events.on("session.archived", ({ conversationId, archived }) => {
-            if (archived) {
-                this.endClaudeCode(conversationId);
-            }
-        });
-        this.events.on("session.removed", ({ conversationId }) =>
-            this.endClaudeCode(conversationId),
-        );
         this.agentProcesses.onCommand = (...said) => this.workerPrograms.heard(...said);
         this.commandEnvs.add((run) => this.workerSpace.env(run));
         this.#lockFile = join(options.dataDir, "harness.lock");
@@ -1020,94 +988,6 @@ export class PocketApp {
     }
 
     /**
-     * A module's model provider goes into Pi's runtime in place of the one in force, and stays until its removal. Pi
-     * merges a registration into the one before, so the one before goes first: a new version starts from its own config
-     * alone. When Pi refuses the config, the one before comes back and the registration throws.
-     */
-    #registerModelProvider(provider: string, config: ProviderConfig): () => void {
-        const token = Symbol(provider);
-        const registrations = this.#modelProviders.get(provider) ?? [];
-        const previous = registrations.at(-1);
-
-        if (previous !== undefined) {
-            this.models.unregisterProvider(provider);
-        }
-
-        try {
-            this.models.registerProvider(provider, config);
-        } catch (error) {
-            if (previous !== undefined) {
-                this.models.registerProvider(provider, previous.config);
-            }
-
-            throw error;
-        }
-
-        // Only once Pi took it: a registration that failed has no removal, and must not stand in for the one before.
-        registrations.push({ token, config });
-        this.#modelProviders.set(provider, registrations);
-        this.#modelProviderChanged(provider);
-
-        return () => this.#removeModelProvider(provider, token);
-    }
-
-    /** A registration goes. When it was in force, the one before it (another module's, or an older version's) is back. */
-    #removeModelProvider(provider: string, token: symbol): void {
-        const registrations = this.#modelProviders.get(provider);
-        const index =
-            registrations?.findIndex((registration) => registration.token === token) ?? -1;
-
-        if (registrations === undefined || index < 0) {
-            return;
-        }
-
-        const inForce = index === registrations.length - 1;
-
-        registrations.splice(index, 1);
-
-        if (registrations.length === 0) {
-            this.#modelProviders.delete(provider);
-        }
-
-        if (!inForce) {
-            return;
-        }
-
-        this.models.unregisterProvider(provider);
-        const before = registrations.at(-1);
-
-        if (before !== undefined) {
-            try {
-                this.models.registerProvider(provider, before.config);
-            } catch (error) {
-                this.#log(`Model provider ${provider} could not be put back: ${describe(error)}`);
-            }
-        }
-
-        this.#modelProviderChanged(provider);
-    }
-
-    /** Pi refreshes a provider locally once it changes: tabs get the models it has then, and sessions their state. */
-    #modelProviderChanged(provider: string): void {
-        this.#modelCache = undefined;
-
-        if (this.#closing !== undefined) {
-            return;
-        }
-
-        void this.models
-            .refresh({ allowNetwork: false, providers: [provider] })
-            .catch((error: unknown) => {
-                this.#log(`Model provider ${provider} not refreshed: ${describe(error)}`);
-            })
-            .finally(() => {
-                if (this.#closing === undefined) {
-                    this.providers.modelsChanged();
-                }
-            });
-    }
-
-    /**
      * Browser modules came, went, or changed: the tabs of the people they are for hear which to load, once for changes
      * that come together.
      */
@@ -1249,9 +1129,6 @@ export class PocketApp {
         this.cacheKeeper.installPayloadObserver(this.models);
         installRequestShaping(this.models, this.#shapers, this.#log);
         this.providers.modelRefresh.watch(this.models);
-        this.models.registerNativeProvider(this.claudeCode.provider);
-        // Its models of the last time, for the work that goes on after a restart.
-        await this.models.refresh({ allowNetwork: false, providers: [CLAUDE_CODE] });
         this.#configureModels?.(this.models);
         measureModelStreams(this.models);
         // Outside the timing wrapper: each attempt is timed on its own, not the wait before it.
@@ -1262,10 +1139,6 @@ export class PocketApp {
         this.sessionCompaction.install(this.models);
         await this.models.getAvailable().catch(() => []);
         await this.syncUsageEligibility();
-
-        if (this.models.getModels(CLAUDE_CODE).length > 0) {
-            void this.providers.checkClaudeCode().catch(() => {});
-        }
 
         const registry = createRegistry();
         const cards = workerCardPolicy(this);
@@ -1317,8 +1190,6 @@ export class PocketApp {
             }),
         );
         const host = createPocketHost(this, registry, {
-            registerModelProvider: (provider, config) =>
-                this.#registerModelProvider(provider, config),
             shapers: this.#shapers,
             restoredThrough: () => this.#restoredThrough,
         });
@@ -1401,6 +1272,7 @@ export class PocketApp {
         });
         await this.#themeDefaultStillHere();
         await this.loader.loadAll();
+        await this.modelProviders.loaded();
 
         const dbPath = join(this.dataDir, "pocket.sqlite");
         const db = await openNodeSqliteDatabase(dbPath);
@@ -3390,13 +3262,6 @@ export class PocketApp {
     /** The conversation that spawned a subagent's; undefined for any other conversation. */
     parentOf(id: ConversationId): ConversationId | undefined {
         return this.#parents.get(id);
-    }
-
-    /** Nothing more comes in this session: its Claude Code and its subagents' end, rather than wait for more. */
-    endClaudeCode(session: number): void {
-        this.claudeCode.end(
-            (id) => Number(this.rootOf(id as unknown as ConversationId)) === session,
-        );
     }
 
     /** The session a conversation belongs to: itself, or the session its subagent chain started from. */
@@ -5750,7 +5615,7 @@ export class PocketApp {
 
                 await this.agentProcesses.close();
             } finally {
-                await this.claudeCode.close();
+                await this.modelProviders.close();
                 // After the harness: a browser call cut off by the stop resumes as interrupted, not as failed.
                 await this.browsers.closeAll({ final: true }).catch(() => {});
 

@@ -52,21 +52,29 @@ const OLDEST = "2.1.41";
 const STATUS_MS = 15_000;
 const LIST_MS = 30_000;
 
-/** Where a model request comes from: its conversation, and the folder it works in when that is on this computer. */
-export type Place = { conversation: number; cwd: string | undefined };
+/**
+ * Where a model request comes from: its conversation and that one's session, the folder it works in when that is on this
+ * computer, and whether its run goes on (its tool can take longer than a process may rest).
+ */
+export type Place = {
+    conversation: number;
+    session: number;
+    cwd: string | undefined;
+    running: () => boolean;
+};
 
 type Options = {
-    /** A folder of Pi Pocket's, for the files each process is started with. */
+    /** A folder for this one alone, for the files each process is started with. */
     dir: string;
+    /** The environment for a program that Pi Pocket starts. */
+    env: () => NodeJS.ProcessEnv;
     /** The conversation that sends requests under a provider session id. */
     placeOf: (sessionId: string) => Promise<Place | undefined>;
     /** How many processes may rest at once. */
     resting: () => number;
-    /** Whether a run of the conversation goes on: its tool can take longer than a process may rest. */
-    working: (conversation: number) => boolean;
 };
 
-type Open = { process: ClaudeProcess; idle?: NodeJS.Timeout };
+type Open = { process: ClaudeProcess; place: Place | undefined; idle?: NodeJS.Timeout };
 
 /** A conversation's number, or a symbol for a request of no conversation, whose process ends with its answer. */
 type Key = number | symbol;
@@ -80,13 +88,10 @@ type ModelInfo = {
 };
 
 /** What a short command of Claude Code prints. */
-function output(command: string, args: string[]): Promise<string> {
+function output(command: string, args: string[], env: NodeJS.ProcessEnv): Promise<string> {
     return new Promise((resolve) => {
-        execFile(
-            command,
-            args,
-            { env: claudeEnv(), timeout: STATUS_MS, windowsHide: true },
-            (_error, stdout) => resolve(stdout),
+        execFile(command, args, { env, timeout: STATUS_MS, windowsHide: true }, (_error, stdout) =>
+            resolve(stdout),
         );
     });
 }
@@ -119,7 +124,7 @@ function places(): string[] {
  * The person's `claude`: the first that is new enough, as a computer can have several. `old` is the version of one that
  * is not, or empty when it does not say. Nothing but `--version` runs before that is known.
  */
-async function findClaude(): Promise<{ command?: string; old?: string }> {
+async function findClaude(env: NodeJS.ProcessEnv): Promise<{ command?: string; old?: string }> {
     let old: string | undefined;
 
     for (const command of new Set(places())) {
@@ -129,7 +134,8 @@ async function findClaude(): Promise<{ command?: string; old?: string }> {
         );
 
         if (runs) {
-            const version = /^\d+\.\d+\.\d+/.exec(await output(command, ["--version"]))?.[0] ?? "";
+            const said = await output(command, ["--version"], env);
+            const version = /^\d+\.\d+\.\d+/.exec(said)?.[0] ?? "";
 
             if (version.localeCompare(OLDEST, "en", { numeric: true }) >= 0) {
                 return { command };
@@ -143,11 +149,15 @@ async function findClaude(): Promise<{ command?: string; old?: string }> {
 }
 
 /** The models that the person's plan has, as Claude Code lists them: asked with no request to a model. */
-function listModels(command: string, signal: AbortSignal): Promise<ModelInfo[]> {
+function listModels(
+    command: string,
+    env: NodeJS.ProcessEnv,
+    signal: AbortSignal,
+): Promise<ModelInfo[]> {
     return new Promise((resolve, reject) => {
         const child = spawn(command, BARE_ARGS, {
             cwd: homedir(),
-            env: claudeEnv(),
+            env,
             windowsHide: true,
             stdio: ["pipe", "pipe", "ignore"],
             signal: AbortSignal.any([signal, AbortSignal.timeout(LIST_MS)]),
@@ -478,6 +488,9 @@ export class ClaudeCode {
     #signedIn = false;
     /** What keeps its models from use, and what to do, in one line. */
     #problem: string | undefined;
+    /** The requests that have no answer yet. */
+    #requests = 0;
+    #retired = false;
 
     constructor(options: Options) {
         this.#options = options;
@@ -515,7 +528,7 @@ export class ClaudeCode {
                 }
 
                 try {
-                    const rows = await listModels(command, signal);
+                    const rows = await listModels(command, this.#env(), signal);
 
                     // The default is most often a second name for another row.
                     return rows
@@ -554,12 +567,20 @@ export class ClaudeCode {
         );
     }
 
-    /** Ask Claude Code whether the person is signed in, and how. Returns whether that changed since the last time. */
+    #env(): NodeJS.ProcessEnv {
+        return claudeEnv(this.#options.env());
+    }
+
+    /**
+     * Ask Claude Code whether the person is signed in, and how. Returns whether its models must be listed again: that
+     * changed since the last time, or there are none yet.
+     */
     async check(): Promise<boolean> {
         const kind = () => `${this.#signedIn} ${this.#byKey} ${this.#plan}`;
         const was = kind();
-        const { command, old } = await findClaude();
-        const said = command === undefined ? "" : await output(command, ["auth", "status"]);
+        const env = this.#env();
+        const { command, old } = await findClaude(env);
+        const said = command === undefined ? "" : await output(command, ["auth", "status"], env);
 
         let status:
             { loggedIn?: boolean; authMethod?: string; subscriptionType?: string } | undefined;
@@ -587,15 +608,30 @@ export class ClaudeCode {
                   ? "Not signed in. Run on this computer: claude auth login"
                   : "Claude Code does not say whether you are signed in. Update it: claude update";
 
-        return was !== kind();
+        return was !== kind() || (this.#signedIn && this.provider.getModels().length === 0);
     }
 
     /** End the processes of these conversations: stopped, archived, or gone. */
-    end(which: (conversation: number) => boolean): void {
-        for (const key of [...this.#open.keys()]) {
-            if (typeof key === "number" && which(key)) {
+    end(which: (place: Place) => boolean): void {
+        for (const [key, { place }] of [...this.#open]) {
+            if (typeof key === "number" && place !== undefined && which(place)) {
                 this.#end(key);
             }
+        }
+    }
+
+    /** Another version has the requests from now on: what rests ends, and an answer on its way comes to its end first. */
+    async retire(): Promise<void> {
+        this.#retired = true;
+
+        for (const [key, { process }] of [...this.#open]) {
+            if (!process.busy) {
+                this.#end(key);
+            }
+        }
+
+        if (this.#requests === 0) {
+            await this.close();
         }
     }
 
@@ -622,11 +658,12 @@ export class ClaudeCode {
 
     /** The process for a request: the open one when it has this history, else a new one. */
     async #take(
-        conversation: number | undefined,
+        place: Place | undefined,
         launch: Launch,
         items: readonly Item[],
         signal: AbortSignal | undefined,
     ): Promise<[Key, ClaudeProcess]> {
+        const conversation = place?.conversation;
         const open = conversation === undefined ? undefined : this.#open.get(conversation);
 
         if (
@@ -639,7 +676,8 @@ export class ClaudeCode {
         }
 
         // Before the first `check`, a run can go on after a restart.
-        const command = (this.#command ??= (await findClaude()).command);
+        const env = this.#env();
+        const command = (this.#command ??= (await findClaude(env)).command);
 
         if (command === undefined) {
             throw new Error("Claude Code is not installed on this computer.");
@@ -650,10 +688,10 @@ export class ClaudeCode {
         // A second request of a conversation at the same time gets a process for itself.
         const key =
             conversation === undefined || open?.process.busy === true ? Symbol() : conversation;
-        const process = new ClaudeProcess(launch, this.#server, this.#options.dir);
+        const process = new ClaudeProcess(launch, this.#server, this.#options.dir, env);
 
         this.#end(key);
-        this.#open.set(key, { process });
+        this.#open.set(key, { process, place });
 
         try {
             await process.start(command);
@@ -670,7 +708,7 @@ export class ClaudeCode {
     #rest(key: Key): void {
         const open = this.#open.get(key);
 
-        if (open === undefined || typeof key === "symbol") {
+        if (open === undefined || typeof key === "symbol" || this.#retired) {
             this.#end(key);
 
             return;
@@ -692,7 +730,7 @@ export class ClaudeCode {
 
     #idle(key: number, open: Open): void {
         open.idle = setTimeout(() => {
-            if (open.process.waitsForTools && this.#options.working(key)) {
+            if (open.process.waitsForTools && open.place?.running() === true) {
                 this.#idle(key, open);
             } else {
                 this.#end(key);
@@ -724,6 +762,7 @@ export class ClaudeCode {
             timestamp: Date.now(),
         };
 
+        this.#requests++;
         void this.#answer(model, given, options, answer, stream)
             .then((reason) => {
                 answer.stopReason = reason;
@@ -736,7 +775,14 @@ export class ClaudeCode {
                 answer.errorMessage = error instanceof Error ? error.message : String(error);
                 stream.push({ type: "error", reason, error: answer });
             })
-            .finally(() => stream.end());
+            .finally(() => {
+                stream.end();
+                this.#requests--;
+
+                if (this.#retired && this.#requests === 0) {
+                    void this.close();
+                }
+            });
 
         return stream;
     }
@@ -768,7 +814,7 @@ export class ClaudeCode {
             })),
             cwd: place?.cwd !== undefined && existsSync(place.cwd) ? place.cwd : undefined,
         };
-        const [key, process] = await this.#take(place?.conversation, launch, items, options.signal);
+        const [key, process] = await this.#take(place, launch, items, options.signal);
         let resets = "";
 
         stream.push({ type: "start", partial: answer });

@@ -107,7 +107,10 @@ function fakeHost(fail: () => boolean) {
  * A web that captures what a module registers with it: the hooks its service took, the settings it read, and its
  * status route. `values` is what `web.setting` answers, so a test can turn a setting off.
  */
-function fakeWeb(values: Record<string, unknown> = { classifyModel: "faux/jev" }) {
+function fakeWeb(
+    values: Record<string, unknown> = { classifyModel: "faux/jev" },
+    relay = "pocket-relay",
+) {
     const triage: RelayTriage[] = [];
     const outbound: RelayOutbound[] = [];
     const routes: Record<string, (request: unknown) => unknown> = {};
@@ -117,7 +120,7 @@ function fakeWeb(values: Record<string, unknown> = { classifyModel: "faux/jev" }
     const web = {
         settings: () => {},
         setting: (name: string) => values[name],
-        use: (name: string) => (name === "pocket-relay" ? service : undefined),
+        use: (name: string) => (name === relay ? service : undefined),
         onService: (_name: string, listener: () => void) => {
             watchers.push(listener);
 
@@ -735,6 +738,19 @@ test("a classifier that keeps failing raises one notice, and an answer clears it
     }
 
     assert.equal(notices.length, 2, "an answer in between lets the next run raise its own");
+});
+
+test("any module that offers the relay is screened, by its capability and not by its name", async () => {
+    const { host } = fakeHost(() => false);
+    const { web, offer, triage, outbound } = fakeWeb({ classifyModel: "faux/jev" }, "cap:relay");
+
+    createRelayTriage(host, web);
+    offer();
+    assert.equal(await triage()(seen("BUY now")), "drop");
+    assert.equal(
+        await outbound()({ connector: "Chat", kind: "mock", text: "sk-123", files: [] }),
+        "block",
+    );
 });
 
 // End to end: the app's model runtime answers the classify call, through `host.classify`.

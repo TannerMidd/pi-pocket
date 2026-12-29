@@ -38,7 +38,7 @@ import {
     truncateTokenIds,
     verifyLocalBundle,
 } from "../src/server/local-classifier.ts";
-import { findLikelySecret } from "../src/server/secret-scan.ts";
+import { findLikelySecret } from "../src/server/extensions/relay-triage/secret-scan.ts";
 import { resetSharedOnnxRuntimeForTest } from "../src/server/onnx-runtime.ts";
 import { advanceLoopWatch, LOOP_CHECK, recentWork } from "../src/server/stall-facts.ts";
 

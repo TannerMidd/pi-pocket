@@ -6,18 +6,17 @@
  * That screen is best effort, not a boundary: files are judged by name only, encoded text passes, and a classifier
  * that fails lets the reply go. A reply to an owner is not screened (the relay skips it).
  */
-import { capText, classifierFor, type ClassifyRequest, MAX_CLASSIFY_TEXT } from "../classify.ts";
-import { classifyFor } from "../classifier-activity.ts";
-import type { ExtensionWeb, PocketHost } from "../host.ts";
-import { LOCAL_CLASSIFIER_SPEC } from "../local-classifier.ts";
-import { MAX_RELAY_TEXT } from "../local-classifier/serialize.ts";
-import { findLikelySecret } from "../secret-scan.ts";
+import type { ClassifyRequest, Host, Web } from "pi-pocket";
+import { classifyFor } from "pi-pocket/api/classifier-activity";
+import { capText, classifierFor, MAX_CLASSIFY_TEXT } from "pi-pocket/api/classify";
+import { LOCAL_CLASSIFIER_SPEC, MAX_RELAY_TEXT } from "pi-pocket/api/local-classifier";
 import type {
     RelayOutbound,
     RelayOutboundEvent,
     RelayService,
     RelayTriage,
-} from "./pocket-relay/types.ts";
+} from "pi-pocket/api/relay";
+import { findLikelySecret } from "./relay-triage/secret-scan.ts";
 
 const MODULE = "relay-triage";
 /** How long one classify call may take; past it, the message goes on unlabelled, the reply goes on unscreened. */
@@ -93,7 +92,7 @@ function confidenceOf(answer: { confidence?: unknown }): number {
         : 0;
 }
 
-export default function createRelayTriage(host: PocketHost, web?: ExtensionWeb) {
+export default function createRelayTriage(host: Host, web?: Web) {
     // Without a web part there is nothing to register with and nothing to show.
     if (web === undefined) {
         return;
@@ -322,16 +321,18 @@ export default function createRelayTriage(host: PocketHost, web?: ExtensionWeb) 
         return "block";
     };
 
-    /** Bind to the relay's service whenever it is there: the relay offers it while it is on, and a reload replaces it. */
+    /**
+     * Bind to the relay's service whenever it is there: a relay offers it while it is on, and a reload replaces it. Any
+     * module can be the relay (`cap:relay`); a server from before that has it by the shipped module's name alone.
+     */
     let unbinds: (() => void)[] = [];
-
-    let unbindServiceWatch: () => void = () => {};
 
     const bind = () => {
         unbinds.forEach((unbind) => unbind());
         unbinds = [];
 
-        const service = web.use("pocket-relay") as RelayService | undefined;
+        const service = (web.use("cap:relay") ?? web.use("pocket-relay")) as
+            RelayService | undefined;
 
         // An older relay (api 2) has no outbound slot: only the deliveries are screened there.
         if (typeof service?.triage === "function") {
@@ -345,10 +346,10 @@ export default function createRelayTriage(host: PocketHost, web?: ExtensionWeb) 
 
     bind();
 
-    unbindServiceWatch = web.onService("pocket-relay", bind);
+    const unwatch = ["cap:relay", "pocket-relay"].map((name) => web.onService(name, bind));
 
     web.onDispose(() => {
-        unbindServiceWatch();
+        unwatch.forEach((stop) => stop());
         unbinds.forEach((unbind) => unbind());
     });
 
