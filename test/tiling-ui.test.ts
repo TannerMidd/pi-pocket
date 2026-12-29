@@ -118,10 +118,18 @@ test("tiled windows: off for a new person until they turn them on, as before for
     };
 
     // As the app's Sign out ends it: the server's cookie goes, the browser's appearance stays.
-    const signOut = () =>
-        page
-            .evaluate(`(await import("/store.js")).signOut()`)
-            .then(() => ready(`!!document.querySelector(".signin")`));
+    const signOut = async () => {
+        const since = page.logSeq;
+
+        // Sign out can draw .signin in the old document. Wait for its replacement before querying it.
+        await page.evaluate(`void (await import("/store.js")).signOut()`);
+        await until(
+            () =>
+                page.logs(since).some(({ level }) => level === "nav") && !browsers.state(1).loading,
+            "the new document after sign-out",
+        );
+        await ready(`!!document.querySelector(".signin")`);
+    };
 
     const reload = async () => {
         await page.evaluate(`window.beforeReload = true`);
