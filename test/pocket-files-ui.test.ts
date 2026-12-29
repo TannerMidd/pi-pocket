@@ -11,6 +11,7 @@ import {
     until,
     work,
 } from "./helpers.ts";
+import { waitForModules } from "./browser-modules.ts";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -138,6 +139,7 @@ before(async () => {
     await page.navigate(`${base}/login?token=${encodeURIComponent(app.config.ownerToken)}`);
     await page.navigate(`${base}/s/${id}`);
     await has('.md code[data-path="notes.log"]');
+    await waitForModules(page, "pocket-files");
 });
 
 after(async () => {
@@ -243,6 +245,12 @@ test(
         await page.setViewport(PHONE);
         await tap("main.ts:2");
         await has('.sheet .file-line.on[data-line="2"]');
+        assert.equal(
+            await evaluate(
+                'return JSON.stringify(getComputedStyle(document.querySelector(".sheet .file-tools")).position)',
+            ),
+            "static",
+        );
         await shot("sheet-phone");
         await page.evaluate('(await import("/store.js")).closeSheet()');
         await gone(".sheet");

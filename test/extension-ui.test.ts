@@ -12,6 +12,7 @@ import {
     scriptedModel,
     until,
 } from "./helpers.ts";
+import { waitForModules } from "./browser-modules.ts";
 import { clickNavigation } from "./navigation-click.ts";
 import {
     appendTurns,
@@ -375,7 +376,10 @@ test(
     async () => {
         await visit(`${base}/s/${session}`);
         await meterReady();
-        await page.click({ selector: '.desktop-rail [data-nav="tools"]' });
+        const tools = '.desktop-rail [data-nav="tools"]';
+
+        await until(() => has(tools), "the Tools button");
+        await page.click({ selector: tools });
         await until(() => has(rail("Meter")), "the meter tool");
         assert.deepEqual(
             await withMeter<string[]>(`return JSON.stringify(Object.keys(pocket).sort())`),
@@ -850,6 +854,7 @@ test(
         // A reload keeps it, and one panel shows at a time.
         await page.navigate(`${base}/s/${session}`);
         await until(() => has(".ext-panel .dial"), "the panel after a reload");
+        await waitForModules(page, "pocket-files");
         await inPage(
             `(await import("/points.js")).serviceOf("pocket-files").show(); return "null";`,
         );
