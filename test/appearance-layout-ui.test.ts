@@ -200,6 +200,25 @@ test(
     },
 );
 
+test("a whole layout, Reset all and Undo leave file viewers alone", real, async () => {
+    const file = { "file:csv": "ext:tables:table" };
+
+    await page.evaluate(
+        `(await import("/view-choices.js")).setViewChoices(${JSON.stringify(file)})`,
+    );
+    await open({ tab: "layout" });
+    await click('[aria-label="Whole layout"] .layout-choice', "Atlas");
+    const atlas = { ...file, sessions: "ext:atlas:days", home: "ext:atlas:map" };
+
+    assert.deepEqual(await choices(), atlas);
+    await click(".layout-label button", "Reset all");
+    assert.deepEqual(await choices(), file);
+    await click(".layout-label button", "Undo");
+    assert.deepEqual(await choices(), atlas);
+    await click('[aria-label="Whole layout"] .layout-choice', "Built-in");
+    assert.deepEqual(await choices(), file);
+});
+
 test("a choice waits for a view that is away, and says so", real, async () => {
     await page.evaluate(
         `(await import("/view-choices.js")).setViewChoice("home", "ext:gone:main")`,
