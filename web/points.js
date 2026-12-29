@@ -15,8 +15,16 @@ const CONTRIBUTION = new RegExp(`^ext:${PART}:[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$`
 const KEY = /^\S{1,128}$/;
 const KEYS_MAX = 32;
 
+const selectable = (id, title) => Object.freeze({ id, title, mode: "slot", selectable: true });
+
 /** The app's own points outside the view picker. A `runs` point answers an action instead of drawing. */
 export const CORE_POINTS = Object.freeze({
+    "core:artifacts": selectable("core:artifacts", "Artifact lists"),
+    "core:artifact-viewer": selectable("core:artifact-viewer", "Artifact viewer"),
+    "core:artifact-card": selectable("core:artifact-card", "Artifact cards"),
+    "core:widgets": selectable("core:widgets", "Widget library"),
+    "core:widget-card": selectable("core:widget-card", "Widget cards"),
+    "core:widget-panel": selectable("core:widget-panel", "Widget controls"),
     "core:navigation-menu": Object.freeze({
         id: "core:navigation-menu",
         mode: "slot",
@@ -33,42 +41,12 @@ export const CORE_POINTS = Object.freeze({
         title: "Open a file",
         runs: true,
     }),
-    "core:background": Object.freeze({
-        id: "core:background",
-        mode: "slot",
-        title: "Background commands",
-        selectable: true,
-    }),
-    "core:background-status": Object.freeze({
-        id: "core:background-status",
-        mode: "slot",
-        title: "Background status",
-        selectable: true,
-    }),
-    "core:schedules": Object.freeze({
-        id: "core:schedules",
-        mode: "slot",
-        title: "Scheduled messages",
-        selectable: true,
-    }),
-    "core:schedules-status": Object.freeze({
-        id: "core:schedules-status",
-        mode: "slot",
-        title: "Scheduled messages status",
-        selectable: true,
-    }),
-    "core:webhooks": Object.freeze({
-        id: "core:webhooks",
-        mode: "slot",
-        title: "Webhooks and watches",
-        selectable: true,
-    }),
-    "core:watch-bar": Object.freeze({
-        id: "core:watch-bar",
-        mode: "slot",
-        title: "Pull request watch",
-        selectable: true,
-    }),
+    "core:background": selectable("core:background", "Background commands"),
+    "core:background-status": selectable("core:background-status", "Background status"),
+    "core:schedules": selectable("core:schedules", "Scheduled messages"),
+    "core:schedules-status": selectable("core:schedules-status", "Scheduled messages status"),
+    "core:webhooks": selectable("core:webhooks", "Webhooks and watches"),
+    "core:watch-bar": selectable("core:watch-bar", "Pull request watch"),
     "core:suggest-mentions": Object.freeze({
         id: "core:suggest-mentions",
         mode: "slot",

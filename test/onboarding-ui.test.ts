@@ -645,6 +645,7 @@ test(
                 .sort(),
             [
                 "customization.ts",
+                "pocket-artifact-views.ts",
                 "pocket-automations.ts",
                 "pocket-composer.ts",
                 "pocket-files.ts",
@@ -653,6 +654,7 @@ test(
                 "pocket-sessions.ts",
                 "pocket-topbar.ts",
                 "pocket-transcript.ts",
+                "pocket-widget-views.ts",
                 "pocket-workspace.ts",
                 "updates.ts",
             ],

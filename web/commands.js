@@ -1,5 +1,4 @@
 // Slash commands in the message box ("/compact", "/model sonnet", …). They run here in the app and are never sent to Pi.
-import { artifactsAvailable } from "./features.js";
 import { browserModuleState, extensionLauncherItems } from "./extension-ui.js";
 import { launcherCommands } from "./panel-dock.js";
 import { branchAvailable } from "./sheets/branch.js";
@@ -379,13 +378,7 @@ const COMMANDS = [
         available: () => store.state.server?.peeks === true,
         run: () => togglePeeks(),
     },
-    {
-        name: "artifacts",
-        feature: ["artifacts", "Artifacts"],
-        description: "Show artifacts",
-        available: artifactsAvailable,
-        run: () => openSheet({ type: "artifacts" }),
-    },
+    { item: "core:artifacts" },
     {
         name: "login",
         description: "Sign in to a model provider",

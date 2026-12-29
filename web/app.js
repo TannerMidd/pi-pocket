@@ -72,7 +72,7 @@ import { takeShare } from "./share.js";
 import { QuoteReplyButton } from "./quote-reply.js";
 import { PinStrip } from "./rail-pins.js";
 import { isRailNavigation, sheetScrimState, Sheets, SidebarNavigation } from "./sheets.js";
-import { widgetsAvailable } from "./features.js";
+import { mediaService } from "./media.js";
 import { layoutItems } from "./slots.js";
 import { SignIn } from "./signin.js";
 import { RunningBoard } from "./running-board.js";
@@ -118,6 +118,7 @@ import { APPLE, Boot, BOTTOM_SHEETS, html, Icon, iconPath, usePresence } from ".
 import { Topbar } from "./topbar.js";
 import { toggleDictation, voiceAvailable } from "./voice.js";
 
+provideCore("media", mediaService(nextWidget));
 provideCore(
     "browser",
     browserService(() => store.state),
@@ -1113,7 +1114,6 @@ bindActions({
             run: () => void togglePip(),
         },
         "core:peeks": { available: () => store.state.server?.peeks === true, run: togglePeeks },
-        "core:next-widget": { available: widgetsAvailable, run: () => nextWidget() },
         "core:thinking": {
             run: () => void notify("info", `Show thinking: ${thinkingName(toggleThinking())}.`),
         },

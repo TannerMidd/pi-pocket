@@ -924,6 +924,7 @@ use(service: "core:sessions"): SessionsService;
 use(service: "core:home"): HomeService;
 use(service: "core:session-list"): SessionListService;
 use(service: "core:automations"): AutomationService;
+use(service: "core:media"): MediaService;
 use<T extends object = object>(service: string): T | undefined;
 ```
 
@@ -1655,6 +1656,30 @@ What `usePoint` gives for a `keyed` point.
 - `get`: what the person chose for `key`, else what the point's own module contributes, else null. [Tool cards](../points.md#tool-cards) also check `*` and the tool owner. The caller supplies its own props, not the contents of a live step.
 - `all`: all contributions for `key`.
 - `choose`: saves this person's choice, or forgets it with null. Only the point's own module has it.
+
+### `MediaService`
+
+```ts
+interface MediaService {
+    available(place: "artifacts" | "all-artifacts" | "widgets"): boolean;
+    open(place: "artifacts" | "all-artifacts" | "widgets"): void;
+    nextWidget(): boolean;
+}
+```
+
+Since 0.38.0 · Experimental
+
+The app's service `core:media`. `available` asks if the **destination** is available, not whether Pi can create more. `open` checks again and opens that list. `nextWidget` steps through open widgets or returns false when there are none. See [Artifacts and widgets](../points.md#artifacts-and-widgets).
+
+### `MediaViews`
+
+```ts
+pocket.contribute<MediaViews["core:widgets"]>("core:widgets", spec);
+```
+
+Since 0.38.0 · Experimental
+
+The props of the 6 [media slots](../points.md#artifacts-and-widgets), by point id. Each has a read-only `model`, `actions` for that place and `parts` to mount without props. As with any other contribution, the component also gets [PointProps](#pointprops).
 
 ### `ShownSession`
 

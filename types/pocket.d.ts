@@ -4307,6 +4307,184 @@ export type AutomationViews = {
 };
 
 /**
+ * The app's service `core:media`. These destinations can outlive their creation tools.
+ * @since 0.38.0
+ * @experimental
+ */
+export interface MediaService {
+    available(place: "artifacts" | "all-artifacts" | "widgets"): boolean;
+    open(place: "artifacts" | "all-artifacts" | "widgets"): void;
+    nextWidget(): boolean;
+}
+
+/**
+ * Props for `pocket.contribute<MediaViews["core:widgets"]>("core:widgets", …)` and the other media slots.
+ * A part is a zero-prop component. The controls that grant access never come as actions.
+ * @since 0.38.0
+ * @experimental
+ */
+export interface MediaViews {
+    "core:artifacts": {
+        model: {
+            readonly available: boolean;
+            readonly conversationId: number | null;
+            readonly all: boolean;
+            readonly loading: boolean;
+            readonly items: readonly Readonly<{
+                key: string;
+                session: number;
+                sessionTitle?: string;
+                color?: string;
+                id: string;
+                title: string;
+                type: string;
+                kind: string;
+                version: number;
+                versions: number;
+                at: number;
+                age: string;
+                size: string;
+            }>[];
+        };
+        actions: { open(key: string): void };
+        parts: Partial<Record<"Error" | `delete:${string}`, FunctionComponent>>;
+    };
+    "core:artifact-viewer": {
+        model: {
+            readonly available: boolean;
+            readonly conversationId: number;
+            readonly id: string;
+            readonly title: string;
+            readonly type: "html" | "svg" | "markdown";
+            readonly version: number;
+            readonly shareable: boolean;
+            readonly versions: readonly Readonly<{
+                version: number;
+                size: number;
+                createdAt: number;
+            }>[];
+        };
+        actions: { show(version: number): void; reload(): void; share?(): void; design?(): void };
+        parts: { Close: FunctionComponent; Tab: FunctionComponent; Delete?: FunctionComponent };
+    };
+    "core:artifact-card": {
+        model: {
+            readonly available: boolean;
+            readonly conversationId: number;
+            readonly id: string;
+            readonly title: string;
+            readonly version: number;
+            readonly inline: true;
+            readonly state: "loading" | "ready" | "failed" | "deleted";
+            readonly code?: boolean;
+            readonly running?: boolean;
+        };
+        actions: { open?(): void; showCode?(code: boolean): void };
+        parts: { Run?: FunctionComponent; Copy?: FunctionComponent };
+    };
+    "core:widgets": {
+        model: {
+            readonly available: boolean;
+            readonly conversationId: number | null;
+            readonly saved: boolean;
+            readonly loading: boolean;
+            readonly online: boolean;
+            readonly query: string;
+            readonly items: readonly Readonly<{
+                id: string;
+                name: string;
+                description?: string;
+                version: number;
+                favorite: boolean;
+                removable: boolean;
+            }>[];
+        };
+        actions: {
+            search(text: string): void;
+            open(id: string): void;
+            favorite(id: string): void;
+            share(id: string): void;
+            remove(id: string): void;
+        };
+        parts: Partial<
+            Record<
+                "Error" | "Enable" | "Ask" | `preview:${string}` | `short:${string}`,
+                FunctionComponent
+            >
+        >;
+    };
+    "core:widget-card": {
+        model: {
+            readonly available: boolean;
+            readonly conversationId: number;
+            readonly id: string | null;
+            readonly name: string;
+            readonly making: boolean;
+            readonly changed: boolean;
+        };
+        actions: { open?(): void };
+        parts: { Preview?: FunctionComponent };
+    };
+    "core:widget-panel": {
+        model: Readonly<{ id: string; available: boolean }> &
+            (
+                | { readonly part: "pill" }
+                | {
+                      readonly part: "bar";
+                      readonly place: string;
+                      readonly changing: boolean;
+                      readonly tabs: readonly Readonly<{
+                          id: string;
+                          current: boolean;
+                          wants: boolean;
+                          offline: boolean;
+                      }>[];
+                  }
+                | {
+                      readonly part: "menu";
+                      readonly conversationId: number | null;
+                      readonly place: string;
+                      readonly places: readonly string[];
+                      readonly draft: boolean;
+                      readonly favorite: boolean;
+                      readonly write: boolean;
+                      readonly pinned: number | null;
+                      readonly versions: readonly Readonly<{
+                          version: number;
+                          createdAt: number;
+                      }>[];
+                  }
+            );
+        actions: {
+            tab?(id: string): void;
+            key?(event: KeyboardEvent): void;
+            fold?(): void;
+            change?(): void;
+            move?(place: string): void;
+            pin?(version: number | null): void;
+            reload?(): void;
+            favorite?(): void;
+            share?(): void;
+            edit?(): void;
+        };
+        parts: Partial<
+            Record<
+                | "Title"
+                | "Short"
+                | "More"
+                | "Window"
+                | "Alerts"
+                | "Live"
+                | "Close"
+                | `title:${string}`
+                | `short:${string}`,
+                FunctionComponent
+            >
+        >;
+    };
+}
+
+/**
  * What `core:sessions` says of the session that this tab shows. Frozen, and the same object until a fact changes.
  * @since 0.38.0
  * @experimental
@@ -5502,6 +5680,7 @@ export interface Pocket {
     use(service: "core:home"): HomeService;
     use(service: "core:session-list"): SessionListService;
     use(service: "core:automations"): AutomationService;
+    use(service: "core:media"): MediaService;
     use<T extends object = object>(service: string): T | undefined;
     /**
      * Calls `run` when a service comes, changes, or goes. Returns how to stop.

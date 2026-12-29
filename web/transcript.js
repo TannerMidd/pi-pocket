@@ -414,6 +414,11 @@ function rowsOf(
                     canRun,
                     busy,
                     conversationId,
+                    // A saved card outlives both its tool and its current drawing. Refresh the
+                    // existing row on a new hello or live choice, without changing its key.
+                    store.state.server,
+                    store.state.extensionsRev,
+                    store.state.me,
                     item.anchors.join(),
                     ...callDeps(block, results, slots, approvals),
                 ],

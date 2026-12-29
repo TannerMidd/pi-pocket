@@ -4,6 +4,9 @@
 import { render } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { useBack } from "./back.js";
+import { featureOn } from "./features.js";
+import { canAskForWidget } from "./media.js";
+import { renderView } from "./views.js";
 import { api, canSteer, notify, openSheet, store } from "./store.js";
 import { motionLevel } from "./theme.js";
 import { copyText, html, Icon } from "./ui.js";
@@ -58,14 +61,6 @@ import {
 import { changing } from "./widget-work.js";
 import { TOUCH_WIDE } from "./wide.js";
 
-const NAMES = {
-    left: "Left",
-    right: "Right",
-    bottom: "Bottom",
-    sidebar: "Sidebar",
-    float: "Float",
-    window: "Own window",
-};
 const SAID = {
     left: "docked at the left",
     right: "docked at the right",
@@ -74,16 +69,6 @@ const SAID = {
     float: "floating",
     window: "in its own window",
 };
-/** Little pictures of the app with the place filled in. */
-const PICTURES = {
-    left: ["M4 5h16v14H4z", "M4 5h5v14H4z"],
-    right: ["M4 5h16v14H4z", "M15 5h5v14h-5z"],
-    bottom: ["M4 5h16v14H4z", "M4 14h16v5H4z"],
-    sidebar: ["M4 5h16v14H4zM9 5v14", "M4 13h5v6H4z"],
-    float: ["M4 5h16v14H4z", "M11 10h6v6h-6z"],
-    window: ["M10 6H4v13h13v-6", "M13 4h7v7h-7z"],
-};
-
 /** The pages that run now, by widget: what `mountWidget` gave. */
 const pages = new Map();
 /** What the last page of a widget had that nothing saved, for its next one: after a move to a window, or a sleep. */
@@ -949,8 +934,12 @@ addEventListener("pocket:signedOut", () => {
 
 // ─── The bar and its menu ────────────────────────────────────────────────────────
 
+// A compact replacement need not draw any tabs. More is always mounted and can take focus.
+const barControl = (bar) =>
+    bar?.querySelector('[data-tab][aria-current="true"]') ??
+    bar?.querySelector("[data-widget-more]");
 const barOf = (id) =>
-    document.querySelector(`.widget-box[data-id="${id}"] .widget-tab[aria-current]`);
+    barControl(document.querySelector(`.widget-box[data-id="${id}"] .widget-bar`));
 let cameFrom = null;
 
 function focusBar(id) {
@@ -961,9 +950,11 @@ function focusBar(id) {
 export function nextWidget(from = null) {
     const all = [
         ...document.querySelectorAll(
-            ".widget-box:not([data-place=pill]) .widget-tab[aria-current], .widget-pill",
+            ".widget-box:not([data-place=pill]) .widget-bar, .widget-pill",
         ),
-    ];
+    ]
+        .map((each) => (each.matches(".widget-pill") ? each : barControl(each)))
+        .filter(Boolean);
     const active = document.activeElement;
     const box = from ?? active?.closest?.(".widget-box, .widget-pill")?.dataset.id ?? null;
     const at = all.findIndex((each) => (each.closest(".widget-box") ?? each).dataset.id === box);
@@ -985,15 +976,6 @@ export function nextWidget(from = null) {
     }
 
     return true;
-}
-
-function PlacePicture({ place }) {
-    const [frame, fill] = PICTURES[place];
-
-    return html`<svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true">
-        <path d=${frame} fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" />
-        <path d=${fill} fill="currentColor" />
-    </svg>`;
 }
 
 const clampTo = (n, low, high) => Math.min(Math.max(n, low), Math.max(low, high));
@@ -1024,7 +1006,7 @@ function Menu({ id, place, close, reload, change }) {
         menu.style.left = `${Math.round(clampTo(bar.right - 6 - menu.offsetWidth, 8, innerWidth - 8 - menu.offsetWidth))}px`;
         menu.style[up ? "bottom" : "top"] =
             `${Math.round(up ? innerHeight - bar.top + 2 : bar.bottom - 2)}px`;
-        menu.querySelector("button, select").focus({ preventScroll: true });
+        menu.querySelector("button, select")?.focus({ preventScroll: true });
 
         const outside = (event) => {
             if (!ref.current?.contains(event.target)) {
@@ -1062,82 +1044,138 @@ function Menu({ id, place, close, reload, change }) {
         }
     };
 
-    const run = (action) => () => {
-        close();
-        action();
-    };
-
+    const { me, conversationId } = store.state;
     const thing = detail?.thing;
+    const draft = Boolean(draftOf(id));
     const pinned = widgetOf(id)?.version ?? null;
     const version = pinned ?? thing?.newestVersion;
     const can = detail?.access.capabilities ?? {};
-    const item = (label, action) =>
-        html`<button role="menuitem" onClick=${run(action)}>${label}</button>`;
+    const places = draft || phone ? [] : [...DOCKS, "float"].filter(offers);
+    const versions = (detail?.versions ?? []).map(({ version, createdAt }) =>
+        Object.freeze({ version, createdAt }),
+    );
 
-    if (draftOf(id)) {
-        return html`<div class="widget-moves" popover="manual" role="menu" aria-label=${nameOf(id)} ref=${ref} onKeyDown=${keys}>
-            ${item("Close", () => closeWidget(id))}
-        </div>`;
-    }
-
-    return html`<div class="widget-moves" popover="manual" role="menu" aria-label=${nameOf(id)} ref=${ref} onKeyDown=${keys}>
-        ${
-            !phone &&
-            html`<div class="widget-where">
-            ${Object.keys(PICTURES)
-                .filter(offers)
-                .map(
-                    (each) => html`<button
-                    key=${each}
-                    role="menuitemradio"
-                    aria-checked=${place === each}
-                    aria-label=${NAMES[each]}
-                    title=${NAMES[each]}
-                    onClick=${run(() => (each === "window" ? detach(id) : move(id, each)))}
-                ><${PlacePicture} place=${each} /></button>`,
-                )}
-        </div>`
+    const run = (act) => (input) => {
+        if (
+            !me ||
+            me.id !== store.state.me?.id ||
+            me.role !== store.state.me.role ||
+            !widgetOf(id) ||
+            saidOf(id).detail !== detail ||
+            conversationId !== store.state.conversationId
+        ) {
+            return;
         }
-        ${
-            detail?.versions.length > 1 &&
-            html`<select
-                aria-label="Version"
-                value=${pinned ?? ""}
-                onChange=${(event) => {
-                    changeWidget(id, { version: Number(event.target.value) || null });
-                    close();
-                }}
+
+        close();
+        act(input);
+    };
+
+    const model = {
+        part: "menu",
+        available: featureOn("things"),
+        id,
+        conversationId,
+        place,
+        pinned,
+        draft,
+        versions: Object.freeze(versions),
+        places: Object.freeze(places),
+        favorite: isFavorite(id),
+        write: !!can.write,
+    };
+    const parts = {
+        Close: () =>
+            html`<button role="menuitem" onClick=${run(() => closeWidget(id))}>Close</button>`,
+    };
+    const actions = {};
+
+    if (!draft) {
+        actions.reload = run(reload);
+        actions.move = run((target) => {
+            if (places.includes(target) && offers(target)) {
+                move(id, target);
+            }
+        });
+
+        if (!phone) {
+            parts.Window = () => html`<button
+                role="menuitemradio"
+                aria-checked=${place === "window"}
+                aria-label="Own window"
+                title="Own window"
+                onClick=${run(() => detach(id))}
             >
-                <option value="">Latest version</option>
-                ${[...detail.versions].reverse().map(
-                    (each) => html`<option key=${each.version} value=${each.version}>
-                        Version ${each.version}, ${new Date(each.createdAt).toLocaleDateString()}
-                    </option>`,
-                )}
-            </select>`
+                <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M10 6H4v13h13v-6" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" />
+                    <path d="M13 4h7v7h-7z" fill="currentColor" />
+                </svg>
+            </button>`;
         }
-        ${thing && can.write && canSteer() && item("Change…", change)}
-        ${thing && item(isFavorite(id) ? "Remove favorite" : "Favorite", () => toggleFavorite(thing))}
-        ${thing && item("Share…", () => openSheet({ type: "widget-share", thing, version, admin: can.admin, pinned: pinned !== null }))}
-        ${thing && item(can.write ? "Edit" : "Source", () => openSheet({ type: "widget-edit", thing, version, write: can.write }))}
-        ${
-            mayAlert(id) !== undefined &&
-            html`<button
+
+        if (thing) {
+            actions.pin = run((next) => {
+                if (next === null || versions.some((row) => row.version === next)) {
+                    changeWidget(id, { version: next });
+                }
+            });
+            actions.favorite = run(() => toggleFavorite(thing));
+            actions.share = run(() =>
+                openSheet({
+                    type: "widget-share",
+                    thing,
+                    version,
+                    admin: can.admin,
+                    pinned: pinned !== null,
+                }),
+            );
+            actions.edit = run(() =>
+                openSheet({
+                    type: "widget-edit",
+                    thing,
+                    version,
+                    write: can.write,
+                }),
+            );
+
+            if (can.write && canAskForWidget()) {
+                actions.change = run(() => canAskForWidget() && change());
+            }
+        }
+
+        // Only the person's tap on the original control can change a permission. No grant or
+        // revocation callback, topics or data go to a view. Keep these controls reachable.
+        if (mayAlert(id) !== undefined) {
+            parts.Alerts = () => html`<button
                 role="menuitemcheckbox"
                 aria-checked=${mayAlert(id)}
                 onClick=${run(() => allowAlerts(id, !mayAlert(id)))}
-            >Alerts<${Icon} name=${mayAlert(id) ? "check" : "close"} size=${14} /></button>`
+            >Alerts<${Icon} name=${mayAlert(id) ? "check" : "close"} size=${14} /></button>`;
         }
-        ${
-            wish &&
-            html`<button
+
+        if (wish) {
+            parts.Live = () => html`<button
                 role="menuitemcheckbox"
                 aria-checked=${wish.on === true}
                 onClick=${run(() => (wish.on ? stopLive(id) : say(id, { asksLive: true })))}
-            >Live data<${Icon} name=${wish.on ? "check" : "close"} size=${14} /></button>`
+            >Live data<${Icon} name=${wish.on ? "check" : "close"} size=${14} /></button>`;
         }
-        ${item("Reload", reload)}
-        ${item("Close", () => closeWidget(id))}
+    }
+
+    const required = ["Alerts", "Live", "Close"].filter((key) => parts[key]);
+    const plain =
+        () => html`${actions.share && html`<button role="menuitem" onClick=${actions.share}>Share…</button>`}
+        ${required.map((key) => parts[key]())}`;
+
+    return html`<div
+        class="widget-moves"
+        popover="manual"
+        role="menu"
+        aria-label=${nameOf(id)}
+        ref=${ref}
+        onKeyDown=${keys}
+    >
+        ${renderView("core:widget-panel", plain, () => ({ model, actions, parts, required }))}
     </div>`;
 }
 
@@ -1507,6 +1545,96 @@ function Box({ entry, place, rect, tabs, depth, swap }) {
         }
     };
 
+    // The replaceable controls sit next to Page. They can neither move the frame in the DOM nor
+    // answer a confirmation in it. Even a page's dynamic title and countdown are just mounts.
+    const more = () => html`<button
+        data-widget-more
+        aria-label="More"
+        title="More"
+        aria-haspopup="menu"
+        aria-expanded=${menu}
+        onKeyDown=${(event) => event.key === "Escape" && keys(event)}
+        onClick=${() => setMenu(!menu)}
+    >
+        <${Icon} name="more" size=${15} />
+    </button>`;
+
+    const describe = () => {
+        const { me } = store.state;
+        const parts = { More: more };
+        const list = (tabs.length > 1 ? tabs : [entry]).map((each) => {
+            parts[`title:${each.id}`] = () => nameOf(each.id);
+
+            if (each.id !== id) {
+                parts[`short:${each.id}`] = () => html`<${Short} id=${each.id} />`;
+            }
+
+            return Object.freeze({
+                id: each.id,
+                current: each.id === id,
+                wants: each.id !== id && wants(each.id),
+                offline: !each.draft && saidOf(each.id).online === false,
+            });
+        });
+        const current = () =>
+            me && me.id === store.state.me?.id && me.role === store.state.me.role && widgetOf(id);
+        const actions = {
+            fold: () => current() && fold(id),
+            key: (event) => current() && event instanceof window.KeyboardEvent && keys(event),
+            tab: (target) => {
+                if (
+                    !current() ||
+                    target === id ||
+                    dragged ||
+                    !list.some((each) => each.id === target) ||
+                    !widgetOf(target)
+                ) {
+                    return;
+                }
+
+                if (place === "sheet") {
+                    openSheetOf(target);
+                } else {
+                    changeWidget(target, {});
+                }
+            },
+        };
+
+        if (place !== "sheet" && !draft) {
+            parts.Window = () => html`<button
+                aria-label="Open in its own window"
+                title="Open in its own window"
+                onClick=${() => detach(id)}
+            >
+                <${Icon} path="M14 5h5v5M19 5l-8 8M11 6H5v13h13v-6" size=${15} />
+            </button>`;
+        }
+
+        return {
+            model: {
+                part: "bar",
+                available: featureOn("things"),
+                id,
+                place,
+                changing: changing(id),
+                tabs: Object.freeze(list),
+            },
+            actions,
+            parts,
+            required: ["More"],
+        };
+    };
+
+    const plain = () => html`<div class="widget-names">
+        <button class="widget-tab" aria-current="true" data-tab=${id} onKeyDown=${keys}>
+            <span>${nameOf(id)}</span>
+        </button>
+    </div>
+    <div class="widget-do">
+        <button onClick=${() => fold(id)}>Fold</button>
+        ${more()}
+    </div>`;
+
     return html`<section
         class="widget-box"
         data-id=${id}
@@ -1521,37 +1649,7 @@ function Box({ entry, place, rect, tabs, depth, swap }) {
         onPointerDownCapture=${() => place === "float" && raiseWidget(id)}
     >
         <header class="widget-bar" onPointerDown=${(event) => (place === "sheet" ? startSwipe(event, id, tabs) : startDrag(event, event.target.closest(".widget-tab")?.dataset.tab ?? id, rect))}>
-            <div class="widget-names" role=${tabs.length > 1 ? "tablist" : undefined}>
-                ${(tabs.length > 1 ? tabs : [entry]).map(
-                    (each) => html`<button
-                        key=${each.id}
-                        class="widget-tab"
-                        data-tab=${each.id}
-                        role=${tabs.length > 1 ? "tab" : undefined}
-                        aria-selected=${tabs.length > 1 ? each.id === id : undefined}
-                        aria-current=${each.id === id ? "true" : undefined}
-                        aria-haspopup="menu"
-                        onKeyDown=${keys}
-                        onClick=${() => each.id !== id && !dragged && (place === "sheet" ? openSheetOf(each.id) : changeWidget(each.id, {}))}
-                    >${each.id !== id && wants(each.id) && html`<span class="widget-wants" title="Needs you"></span>`}${!each.draft && saidOf(each.id).online === false && html`<span class="widget-off" title="Not connected"></span>`}<span>${nameOf(each.id)}</span>${each.id !== id && html`<${Short} id=${each.id} />`}</button>`,
-                )}
-            </div>
-            ${changing(id) && html`<span class="widget-busy" role="status">Changing…</span>`}
-            <div class="widget-do">
-                <button aria-label="Fold" title="Fold (F)" onClick=${() => fold(id)}>
-                    <${Icon} path="M6 12h12" size=${15} />
-                </button>
-                ${
-                    place !== "sheet" &&
-                    !draft &&
-                    html`<button aria-label="Open in its own window" title="Open in its own window" onClick=${() => detach(id)}>
-                    <${Icon} path="M14 5h5v5M19 5l-8 8M11 6H5v13h13v-6" size=${15} />
-                </button>`
-                }
-                <button aria-label="More" title="More" aria-haspopup="menu" aria-expanded=${menu} onClick=${() => setMenu(!menu)}>
-                    <${Icon} name="more" size=${15} />
-                </button>
-            </div>
+            ${renderView("core:widget-panel", plain, describe)}
             ${menu && html`<${Menu} id=${id} place=${entry.place} close=${() => setMenu(false)} change=${() => setAsking(true)} reload=${reload} />`}
         </header>
         ${
@@ -1704,7 +1802,16 @@ function Pill({ entry }) {
         onPointerDown=${(event) => startDrag(event, id, boxOf(event.currentTarget))}
         style=${short?.progress === null || !short ? undefined : `--done:${short.progress}`}
         onClick=${open}
-    ><i></i><span>${nameOf(id)}</span><${Short} id=${id} /></button>`;
+    >
+        ${renderView(
+            "core:widget-panel",
+            () => html`<span>${nameOf(id)}</span>`,
+            () => ({
+                model: { part: "pill", id, available: featureOn("things") },
+                parts: { Title: () => nameOf(id), Short: () => html`<${Short} id=${id} />` },
+            }),
+        )}
+    </button>`;
 }
 
 // ─── The layer ───────────────────────────────────────────────────────────────────

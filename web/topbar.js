@@ -4,7 +4,8 @@ import { useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 
 import { folderColor } from "./avatar.js";
 import { goBack } from "./back.js";
 import { PeopleButton } from "./chat.js";
-import { artifactsAvailable, subagentsAvailable } from "./features.js";
+import { subagentsAvailable } from "./features.js";
+import { artifactsAvailable, openMedia } from "./media.js";
 import { keyHint } from "./keys.js";
 import { LinkedSessions } from "./linked-sessions.js";
 import { PeeksButton } from "./peeks.js";
@@ -269,7 +270,7 @@ export function Topbar({ jumpSlot, essential = false }) {
                 openSheet({ type: "worktree" });
             }
         }),
-        artifacts: here(() => artifactsAvailable() && openSheet({ type: "artifacts" })),
+        artifacts: here(() => artifactsAvailable() && openMedia("artifacts")),
         subagents: here(() => hasAgents() && openSubagents()),
         overflow: here((ids) => {
             if (Array.isArray(ids)) {

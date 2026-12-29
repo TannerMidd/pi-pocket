@@ -3,6 +3,8 @@
 // it loads (`setRichBlock`), so ui.js does not import it.
 
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
+import { renderView } from "./views.js";
+import { featureOn } from "./features.js";
 import { DiffBlock } from "./diff.js";
 import { highlight, langOf } from "./highlight.js";
 import { RunFrame, useFitHeight } from "./run-frame.js";
@@ -222,11 +224,32 @@ function RichBlock({ kind, lang, source, streaming, artifact = null }) {
         body = html`<${DiffBlock} text=${source} />`;
     }
 
-    return html`<div class=${`code rich ${kind} ${artifact ? "inline-artifact" : ""}`}>
+    const Run = () => html`<button
+                    type="button"
+                    class=${`rich-run ${running ? "on" : ""}`}
+                    title=${running ? "Stop its scripts" : "Run its scripts in a sandbox, as an artifact runs: it can reach the internet, not the app"}
+                    onClick=${() => setRunning(!running)}
+                >
+                    ${running ? "■ Stop" : "▶ Run"}
+                </button>`;
+    const Copy = () => html`<button type="button" class="copy" onClick=${copy}>Copy</button>`;
+
+    if (artifact) {
+        const controls = inlineControls(
+            { ...artifact, state: "ready", code, running },
+            { showCode: (show) => setView(show === true ? "code" : "shown") },
+            code ? { Copy } : { Copy, Run },
+        );
+
+        return html`<div class="code rich html inline-artifact">
+            ${controls}
+            ${body}
+        </div>`;
+    }
+
+    return html`<div class=${`code rich ${kind}`}>
         <div class="code-head">
-            <span class="code-lang">
-                ${artifact ? `${artifact.title} · v${artifact.version}` : lang || kind}
-            </span>
+            <span class="code-lang">${lang || kind}</span>
             ${
                 !streaming &&
                 html`<span class="rich-tabs" role="tablist">
@@ -251,30 +274,8 @@ function RichBlock({ kind, lang, source, streaming, artifact = null }) {
                 </span>`
             }
             <span class="grow"></span>
-            ${
-                kind === "html" &&
-                !code &&
-                html`<button
-                    type="button"
-                    class=${`rich-run ${running ? "on" : ""}`}
-                    title=${running ? "Stop its scripts" : "Run its scripts in a sandbox, as an artifact runs: it can reach the internet, not the app"}
-                    onClick=${() => setRunning(!running)}
-                >
-                    ${running ? "■ Stop" : "▶ Run"}
-                </button>`
-            }
-            ${
-                artifact &&
-                html`<button
-                    type="button"
-                    class="copy"
-                    title="Open it in the artifact viewer, at this version"
-                    onClick=${() => openSheet({ type: "viewer", id: artifact.id, version: artifact.version })}
-                >
-                    Open
-                </button>`
-            }
-            <button type="button" class="copy" onClick=${copy}>Copy</button>
+            ${kind === "html" && !code && Run()}
+            ${Copy()}
         </div>
         ${body}
     </div>`;
@@ -394,37 +395,45 @@ export function InlineArtifact({ conversationId, id, title, version }) {
         };
     }, [conversationId, id, version, deleted]);
 
-    const artifact = { id, title, version };
+    const artifact = { conversationId, id, title, version };
 
-    if (deleted) {
-        return html`<div class="code rich html inline-artifact">
-            <div class="code-head">
-                <span class="code-lang">${title} · v${version}</span>
-            </div>
-            <p class="muted small rich-note">This artifact was deleted.</p>
-        </div>`;
-    }
-
-    if (page.source !== null) {
+    if (!deleted && page.source !== null) {
         return html`<${RichBlock} kind="html" source=${page.source} artifact=${artifact} />`;
     }
 
+    const state = deleted ? "deleted" : page.failed ? "failed" : "loading";
+
     return html`<div class="code rich html inline-artifact">
-        <div class="code-head">
-            <span class="code-lang">${title} · v${version}</span>
-            <span class="grow"></span>
-            <button
-                type="button"
-                class="copy"
-                onClick=${() => openSheet({ type: "viewer", id, version })}
-            >
-                Open
-            </button>
-        </div>
-        <p class="muted small rich-note">
-            ${page.failed ? "This version could not be loaded." : "Loading…"}
-        </p>
+        ${inlineControls({ ...artifact, state })}
     </div>`;
+}
+
+// The control strip is replaceable; a page that runs is its sibling. It keeps its frame and channel
+// across a replacement. The real buttons own Run and Copy, never passing source to a view.
+function inlineControls(model, actions = {}, parts = {}) {
+    const { id, version, title, conversationId, state } = model;
+
+    const open = () => {
+        if (store.state.conversationId === conversationId) {
+            openSheet({ type: "viewer", id, version });
+        }
+    };
+
+    const plain = () => html`<div class="code-head">
+        <span class="code-lang">${title} · v${version}</span>
+        ${
+            state === "deleted"
+                ? "This artifact was deleted."
+                : html`${parts.Run?.()}<button class="copy" onClick=${open}>Open</button>`
+        }
+    </div>`;
+
+    return renderView("core:artifact-card", plain, () => ({
+        model: { ...model, inline: true, available: featureOn("artifacts") },
+        actions: { ...actions, open: state === "deleted" ? undefined : open },
+        parts,
+        required: model.running && parts.Run ? ["Run"] : [],
+    }));
 }
 
 // ─── Code elsewhere ────────────────────────────────────────────────────────────────────

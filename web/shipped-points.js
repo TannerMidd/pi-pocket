@@ -18,6 +18,12 @@ export const DEFAULTS = Object.freeze({
     turn: "ext:pocket-transcript:answer",
     activity: "ext:pocket-transcript:activity",
     composer: "ext:pocket-composer:box",
+    "core:artifacts": "ext:pocket-artifact-views:lists",
+    "core:artifact-viewer": "ext:pocket-artifact-views:viewer",
+    "core:artifact-card": "ext:pocket-artifact-views:card",
+    "core:widgets": "ext:pocket-widget-views:library",
+    "core:widget-card": "ext:pocket-widget-views:card",
+    "core:widget-panel": "ext:pocket-widget-views:panel",
     "core:background": "ext:pocket-automations:background",
     "core:background-status": "ext:pocket-automations:background-status",
     "core:schedules": "ext:pocket-automations:schedules",
@@ -52,6 +58,9 @@ export const CHOICES = Object.freeze({ "pocket-files.viewer": "file:" });
 /** Items whose name people saved (orders, pins, keys) before a module had them: `<module>:<id>`, and that name. */
 const ITEMS = Object.freeze({
     "browser:browser": "core:browser",
+    "pocket-artifact-views:artifacts": "core:artifacts",
+    "pocket-artifact-views:all-artifacts": "core:all-artifacts",
+    "pocket-widget-views:widgets": "core:next-widget",
     "pocket-automations:background": "core:background",
     "pocket-automations:schedules": "core:schedules",
     "pocket-automations:schedule": "core:schedule",

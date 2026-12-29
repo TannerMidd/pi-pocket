@@ -89,6 +89,7 @@ const SHIPPED = fileURLToPath(new URL("./extensions/", import.meta.url));
 const SHIPPED_SCREENS: ReadonlySet<string> = new Set([
     "browser",
     "diagrams",
+    "pocket-artifact-views",
     "pocket-automations",
     "pocket-composer",
     "pocket-files",
@@ -97,6 +98,7 @@ const SHIPPED_SCREENS: ReadonlySet<string> = new Set([
     "pocket-sessions",
     "pocket-topbar",
     "pocket-transcript",
+    "pocket-widget-views",
     "pocket-workspace",
 ]);
 const SEGMENT = /^(?::[A-Za-z_][A-Za-z0-9_]*|[A-Za-z0-9._~-]+)$/;

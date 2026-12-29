@@ -1,0 +1,11 @@
+{
+    "title": "Widget views",
+    "order": 54,
+    "default": "on",
+    "library": {
+        "group": "Creation & display",
+        "icon": "widget",
+        "line": "Show the widget library, cards and panel controls.",
+        "order": 254
+    }
+}
