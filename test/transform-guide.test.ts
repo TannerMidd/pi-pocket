@@ -33,7 +33,7 @@ test("the playbook is in the package, and its links lead to files that are there
         assert.ok(packed(target.slice(ROOT.length)), `${target} is not in the package`);
     }
 
-    // Sessions get the index's path alone, so the playbook is the first thing in it.
+    // An agent that starts at the index meets the playbook first.
     const [, first] = readFileSync(join(ROOT, "docs/index.md"), "utf8").split("\n## ");
 
     assert.match(first!, /^The playbook[\s\S]*\]\(\.\.\/src\/server\/guides\/transform\.md\)/);
@@ -107,13 +107,9 @@ test("a session and PiP are told of the playbook, in few words, and never get it
     }
 
     assert.equal(prompts.length, 2);
-    const [session, pip] = prompts as [string, string];
-
-    assert.ok(session.includes(join(ROOT, "docs", "index.md")), "a session has the index's path");
-    assert.equal(session.split("read the index's playbook first").length, 2, "said once");
-    assert.equal(pip.split(TRANSFORM_GUIDE).length, 2, "PiP has the path, once");
 
     for (const prompt of prompts) {
-        assert.ok(!prompt.includes("Pick the lightest layer"));
+        assert.equal(prompt.split(TRANSFORM_GUIDE).length, 2, "its path, once");
+        assert.ok(!prompt.includes("Pick the lightest layer"), "and not its text");
     }
 });

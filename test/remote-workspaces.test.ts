@@ -76,7 +76,7 @@ test("a URI cwd runs in its provider, without local AGENTS.md; a local cwd stays
         assert.ok(sections.some(elsewhere));
         sections.length = 0;
         await say(app, await newSession(app), "run");
-        assert.ok(sections.some((text) => text.includes("read the index's playbook first")));
+        assert.ok(sections.some((text) => text.includes("read the playbook")));
         assert.ok(!sections.some(elsewhere));
         // An edit takes a queued message back to the composer: in a remote session too.
         await app.commands.submit(id, owner(app), { text: "WAIT", requestId: "wait-1" });
