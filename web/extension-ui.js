@@ -136,6 +136,13 @@ const SURFACE_TYPE = /^x\.[a-z0-9-]{1,40}\.[A-Za-z][A-Za-z0-9]{0,39}$/;
 /** A file's extension, as a file viewer names it: without the dot. */
 const FILE_EXTENSION = /^[a-z0-9][a-z0-9_+-]{0,23}$/i;
 const FENCE_LANG = /^[\w+#.-]{1,24}$/;
+/** The groups of the menu that take a module's rows, each with where a person finds it. */
+const MENU_GROUPS = {
+    app: { where: "Menu", exact: "the menu" },
+    session: { where: "Session menu", exact: "the session menu" },
+    agent: { where: "Session menu → Agent", exact: "the session menu" },
+    automation: { where: "Session menu → Automation", exact: "the session menu" },
+};
 /** What a rail button, menu row, launcher action, or status item can open: one of the module's own. */
 const OPENS = ["page", "sheet", "panel"];
 /** The event core sends a module's tabs when the owner changes its settings (`app.setExtensionSettings`). */
@@ -1208,8 +1215,12 @@ function check(kind, spec, module) {
         );
     }
 
-    if (kind === "menu" && spec.group !== undefined && !["app", "session"].includes(spec.group)) {
-        throw new Error(`${name} ${spec.id}: group is "app" or "session"`);
+    if (kind === "menu" && spec.group !== undefined && !Object.hasOwn(MENU_GROUPS, spec.group)) {
+        const names = Object.keys(MENU_GROUPS).map((group) => `"${group}"`);
+
+        throw new Error(
+            `${name} ${spec.id}: group is ${names.slice(0, -1).join(", ")} or ${names.at(-1)}`,
+        );
     }
 
     if (spec.before !== undefined && spec.after !== undefined) {
@@ -2730,8 +2741,8 @@ export function moduleEntryPoints(moduleName) {
         points.push({
             kind: "menu",
             label: spec.label,
-            exact: `${spec.label} from the ${spec.group === "session" ? "session menu" : "menu"}`,
-            where: `${spec.group === "session" ? "Session menu" : "Menu"} → ${spec.label}`,
+            exact: `${spec.label} from ${MENU_GROUPS[spec.group ?? "app"].exact}`,
+            where: `${MENU_GROUPS[spec.group ?? "app"].where} → ${spec.label}`,
             open: openerFor(spec),
         });
     }
@@ -2946,8 +2957,9 @@ export function extensionMenuItems(group = "app") {
             hint: dockValue(spec.getHint, spec.hint ?? ""),
             iconPath: pathOf(spec),
             run: () => {
-                // A page or panel shows under the menu, which closes; a sheet takes the menu's place.
-                if (spec.sheet === undefined) {
+                // A page or panel shows under the menu, which closes; a sheet takes the menu's place, and back from it
+                // is the menu again.
+                if (spec.sheet === undefined && spec.keepMenu !== true) {
                     closeSheet();
                 }
 
@@ -3636,39 +3648,68 @@ function placeTile(record, spec, action) {
 /** The buttons that extensions added to the message box's row, after the app's own on its left. In a box up to 480px wide
 they fold into its ⋯ button (`fold`, `more`: `composer-more.js`). */
 function composerItems() {
-    return added("composerButton").map(({ record, spec }) => ({
-        id: itemId(record, spec),
-        label: spec.title,
-        module: record.title,
-        before: spec.before,
-        after: spec.after,
-        // In a box up to 480px wide, in the row's ⋯ menu (`composer-more.js`).
-        fold: 1,
-        more: () => ({
-            name: spec.title,
-            iconPath: pathOf(spec),
-            on: opened(record, spec),
-            badge: badgeFor(spec),
-            run: () => (opened(record, spec) ? closeOf(spec) : activate(record, spec)),
-        }),
-        render: () => {
-            const on = opened(record, spec);
+    return added("composerButton").map(({ record, spec }) => {
+        const id = itemId(record, spec);
+        const here = () => liveRecord(record) && dockAvailable(spec);
+        const on = () =>
+            spec.pressed === undefined ? opened(record, spec) : dockValue(spec.pressed, false);
+
+        const run = () => here() && (opened(record, spec) ? closeOf(spec) : activate(record, spec));
+
+        const plain = () => {
             const badge = badgeFor(spec);
 
             return html`<button
-                class=${`icon-button badge-host ext-composer-button ${on ? "on" : ""}`}
+                class=${`icon-button badge-host ext-composer-button ${on() ? "on" : ""}`}
                 data-part="composer-button"
                 data-module=${record.module}
                 aria-label=${badge === "" ? spec.title : `${spec.title}, ${badge}`}
+                aria-pressed=${spec.pressed && on()}
                 title=${spec.title}
                 onMouseDown=${(event) => event.preventDefault()}
-                onClick=${() => (on ? closeOf(spec) : activate(record, spec))}
+                onClick=${run}
             >
                 <${Icon} path=${pathOf(spec)} size=${17} />
                 ${badge !== "" && html`<span class="badge">${badge}</span>`}
             </button>`;
-        },
-    }));
+        };
+
+        return {
+            id,
+            label: spec.title,
+            module: record.title,
+            order: itemOrder(id, "composer"),
+            before: spec.before,
+            after: spec.after,
+            // Layout lists it for as long as its module runs; the row has it where it is available.
+            shown: here,
+            // In a box up to 480px wide, in the row's ⋯ menu (`composer-more.js`).
+            fold: 1,
+            more: () =>
+                here() && {
+                    name: spec.title,
+                    iconPath: pathOf(spec),
+                    toggle: spec.pressed !== undefined,
+                    on: on(),
+                    badge: badgeFor(spec),
+                    run,
+                },
+            render: () =>
+                spec.button
+                    ? html`<${Guard}
+                          key=${`${record.url}#${componentId(spec.button)}`}
+                          name=${spec.title}
+                          recover=${plain}
+                          onError=${(error) => liveRecord(record) && report(record, "panel", error)}
+                      >
+                          <${Drawn}
+                              component=${spec.button}
+                              props=${{ pocket: record.pocket, active: on(), open: run, close: run }}
+                          />
+                      <//>`
+                    : plain(),
+        };
+    });
 }
 
 /**

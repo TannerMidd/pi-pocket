@@ -875,7 +875,7 @@ test(
             `try { pocket.menu({ id: "invalid-group", label: "Invalid", group: "other", run() {} }); return JSON.stringify("accepted"); } catch (error) { return JSON.stringify(error.message); }`,
         );
 
-        assert.match(invalid, /group is "app" or "session"/);
+        assert.match(invalid, /group is "app", "session", "agent" or "automation"/);
         await withMeter(
             `globalThis.appMenu = pocket.menu({ id: "app-row", label: "App row", hint: "default", icon: "pulse", run: () => { globalThis.menuRan = "app"; } }); globalThis.sessionMenu = pocket.menu({ id: "session-row", label: "Session row", group: "session", run: () => { globalThis.menuRan = "session"; } }); return "null";`,
         );

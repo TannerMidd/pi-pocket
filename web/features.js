@@ -1,11 +1,9 @@
 // Whether the features that the owner turns on in Extensions are on, for the controls that need one. The server's
 // `hello` names the extensions it runs, and sends it again when one comes or goes: a control that asks as it draws
 // comes and goes with its feature. What a feature made before it was turned off stays in reach.
-import { store } from "./store-state.js";
+import { featureOn, store } from "./store-state.js";
 
-/** The feature's extension runs: `featureOn("plan")` for `pocket-plan`. */
-export const featureOn = (name) =>
-    store.state.server?.extensions?.includes(`pocket-${name}`) === true;
+export { featureOn };
 
 /** Pi can publish artifacts, or this session has some from before. */
 export const artifactsAvailable = () =>

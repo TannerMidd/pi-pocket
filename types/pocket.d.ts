@@ -2263,12 +2263,19 @@ export type MenuSpec = Action & {
      */
     hint?: string;
     /**
-     * The menu group. Defaults to "app"; "session" shows only in a session.
-     * Older apps ignore this field and use the App group.
+     * The menu group. Defaults to "app". The others show only in a session: "session" in its menu, and "agent" and
+     * "automation" (since 0.38.0) on its Context page. Older apps ignore this field and use the App group.
      * @since 0.21.0
      * @experimental
      */
-    group?: "app" | "session";
+    group?: "app" | "session" | "agent" | "automation";
+    /**
+     * With `true`, `run` leaves the menu open. Use it for a `run` that opens one of the app's sheets: back from the
+     * sheet is then the menu again. A row with `sheet` does this already.
+     * @since 0.38.0
+     * @experimental
+     */
+    keepMenu?: boolean;
 };
 
 /**
@@ -2282,6 +2289,12 @@ export type LauncherSpec = Action & {
      * @experimental
      */
     available?: () => boolean;
+    /**
+     * With `false`, the launcher has no row for it: it is there for its `slash` command and its key only.
+     * @since 0.38.0
+     * @experimental
+     */
+    listed?: boolean;
     /**
      * The current launcher label, instead of a fixed one.
      * @since 0.38.0
@@ -2680,7 +2693,28 @@ export type TopbarSpec = Action &
  * @since 0.19.0
  * @experimental
  */
-export type ComposerButtonSpec = Action & Omit<TopbarSpec, keyof DockControls | keyof Action>;
+export type ComposerButtonSpec = Action &
+    Omit<TopbarSpec, "place" | "news" | "available" | "button" | keyof Action> & {
+        /**
+         * Whether the button is in the row now. A failed check hides it. Layout still lists it.
+         * @since 0.38.0
+         * @experimental
+         */
+        available?: () => boolean;
+        /**
+         * Draw the button yourself, for example with words. `open` runs the action. In a narrow box the button is in the
+         * row's ⋯ menu instead, by its `title` and icon. When it fails, the app draws its own.
+         * @since 0.38.0
+         * @experimental
+         */
+        button?: ComponentType<DockControlProps>;
+        /**
+         * Whether the button is on now, for one that turns something on and off.
+         * @since 0.38.0
+         * @experimental
+         */
+        pressed?: () => boolean;
+    };
 
 /**
  * One of Pi's answers, as an action under it gets it.

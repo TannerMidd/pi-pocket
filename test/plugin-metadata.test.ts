@@ -124,6 +124,43 @@ test("the loader takes a module's title, place, and first state from its declara
     assert.equal(notices.length, 1, "a declaration is read once, not for each list");
 });
 
+test("declared commands are words for people: they say which module, and whether it runs", () => {
+    const folder = join(root, "commands");
+    const dropIn = join(root, "commands-drop-ins");
+
+    for (const [at, name, commands] of [
+        [folder, "desk", ["desk", "tidy"]],
+        [folder, "plain", undefined],
+        [dropIn, "mine", ["until"]],
+    ] as const) {
+        mkdirSync(join(at, name), { recursive: true });
+        writeFileSync(join(at, `${name}.ts`), "export default () => [];\n");
+        writeFileSync(
+            join(at, name, PLUGIN_FILE),
+            JSON.stringify({ ...valid, order: name === "desk" ? 1 : 2, title: name, commands }),
+        );
+    }
+
+    const loader = new ExtensionLoader(
+        createRegistry(),
+        {} as PocketHost,
+        { builtIn: folder, dropIn },
+        () => true,
+    );
+
+    // None is installed yet. A drop-in's own declaration says nothing.
+    assert.deepEqual(loader.declaredCommands(), [
+        { name: "desk", module: "desk", title: "desk", on: false },
+        { name: "tidy", module: "desk", title: "desk", on: false },
+    ]);
+    assert.throws(() => parsePluginMetadata(JSON.stringify({ ...valid, commands: ["/desk"] })));
+    assert.throws(() =>
+        parsePluginMetadata(
+            JSON.stringify({ ...valid, commands: Array.from({ length: 21 }, (_, at) => `c${at}`) }),
+        ),
+    );
+});
+
 test("a new profile starts only what is declared on, and a choice from before wins", () => {
     const config = new ConfigStore(join(root, "fresh"));
     const on = () => files.filter((file) => config.extensionChoice(file) !== false).sort();

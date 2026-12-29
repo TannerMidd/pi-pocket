@@ -4008,6 +4008,7 @@ export class PocketApp {
                 home: homedir(),
                 defaultCwd: this.defaultCwd,
                 extensions: this.webs.clientExtensions(this.loader.extensionNames()),
+                declaredCommands: this.loader.declaredCommands(),
                 choices: this.#extensionChoices(user),
                 // The shortest repeat, so the Schedules sheet's editor keeps Save off for one the server refuses.
                 scheduleRepeatMinutes: this.schedules.limits.repeatMinutes,

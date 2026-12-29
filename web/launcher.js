@@ -172,6 +172,17 @@ function actionItems() {
     const released = Boolean(releasedWorktree);
     // As the folder picker names them: folders of one name get their parent's too.
     const favoriteNames = recentLabels(folderFavorites, server?.home);
+    // What extensions' browser modules added (`extension-ui.js`), and where the app keeps a place for one of them.
+    const added = extensionLauncherItems().filter((item) => item.listed);
+    const row = (item) => item && { ...item, action: item.id };
+    const placed = new Set();
+
+    const place = (id) => {
+        placed.add(id);
+
+        return row(added.find((item) => item.id === id));
+    };
+
     const list = [
         canStart && {
             label: "New session",
@@ -640,8 +651,8 @@ function actionItems() {
                     }),
             },
         { label: "Sign out", detail: "this browser", icon: "logout", run: signOut },
-        // What extensions' browser modules added (`extension-ui.js`).
-        ...extensionLauncherItems().map((item) => ({ ...item, action: item.id })),
+        // The other modules' actions.
+        ...added.filter(({ id }) => !placed.has(id)).map(row),
         // Last: a list that is cut keeps the actions above, however many favorites there are (up to 100).
         ...(canStart
             ? folderFavorites.map((path, index) => ({

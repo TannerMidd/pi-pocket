@@ -706,6 +706,25 @@ export class ExtensionLoader {
         });
     }
 
+    /**
+     * The message box commands that the app's own modules say they add (`plugin.json`), and whether each module runs.
+     * Hints for people: a command is there only while its browser module adds it.
+     */
+    declaredCommands(): { name: string; module: string; title: string; on: boolean }[] {
+        return this.#modules()
+            .filter(({ source }) => source === "built-in")
+            .flatMap((module) => {
+                const metadata = this.#catalog.get(module.file);
+
+                return (metadata?.commands ?? []).map((name) => ({
+                    name,
+                    module: module.file.replace(/\.ts$/, ""),
+                    title: metadata!.title,
+                    on: this.#installed.has(module.file),
+                }));
+            });
+    }
+
     extensionNames(): string[] {
         return [...this.#installed.values()].flat().map((extension) => extension.name);
     }
