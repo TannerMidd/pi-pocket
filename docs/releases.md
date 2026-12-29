@@ -6,7 +6,12 @@ Pi Pocket ships a stable release every Friday. Between two Fridays, the next rel
 
 - **New extensions** start off. Tap **Turn on** in the conversation only if you trust the code. It runs on the server with your rights, and later edits go live without another prompt.
 - **Undo** restores your previous choice. It can turn off an extension it just enabled if nothing changed since. To restore an edited file, ask Pi to undo the edit.
-- **Your layout and shortcuts** stay personal to each browser. Choose views in **Appearance → Layout** and press `?` to change shortcuts. Home, the session list, the conversation and the message box now come from installed extensions. Pi Pocket Desktop draws its own interface.
+- **Try a different workspace.** The optional [Workbench](examples/workbench.ts) example puts live sessions side by side and gives each one a brief Pi can read. A second extension, [Next up](examples/workbench-next.ts), adds sessions that need you without changing Workbench.
+- **Change one part at a time.** Choose views in **Appearance → Layout** and press `?` to change shortcuts. Your choices stay in this browser. You can change a menu or a tool card without replacing the whole screen.
+- **Keep access to your work.** Installed extensions supply screens and controls, from Home and Files to Running now and scheduled messages. If a control goes away, the app still lets you find and stop running work. It keeps approvals and [safe mode](extensions/browser-modules.md#safe-mode).
+- **For extension authors:** built-in modules and drop-ins share [one public host](extensions/host.md#one-public-host). Connect them through [points and services](extensions/points.md). The [new APIs](extensions/reference/api-versions.md#customization-since-0380) are experimental.
+
+This beta is for the web app. Pi Pocket Desktop draws its own interface.
 
 **Latest release: [0.37.4](https://github.com/TannerMidd/pi-pocket/releases/tag/v0.37.4) · Crisp corners for widgets.** Minimized widgets and the widget sheet on phones now have the same crisp corners as the rest of the app. The Pocket theme's description and the docs agree ([#677](https://github.com/TannerMidd/pi-pocket/pull/677)).
 
