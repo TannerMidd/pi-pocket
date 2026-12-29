@@ -415,3 +415,7 @@ export function worktreeReleasedOf(target, state = store.state) {
 
     return entry?.worktreeReleased ?? null;
 }
+
+/** The feature's extension runs: `featureOn("plan")` for `pocket-plan`. */
+export const featureOn = (name) =>
+    store.state.server?.extensions?.includes(`pocket-${name}`) === true;

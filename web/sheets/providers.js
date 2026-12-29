@@ -10,7 +10,7 @@ import {
     signInAnswered,
     store,
 } from "../store.js";
-import { delegationOn } from "../features.js";
+import { delegationOn } from "../delegation.js";
 import { motionLevel } from "../theme.js";
 import { DESKTOP, html, Icon, Loader, MODEL_SEARCH_AT, Sheet } from "../ui.js";
 import { RefreshModelsButton, RefreshModelsStatus } from "../model-refresh.js";

@@ -10,14 +10,13 @@ import {
     watchAvailable,
     watchPr,
 } from "./commands.js";
+import { subagentsAvailable, workersAvailable } from "./delegation.js";
 import { extensionLauncherItems, sessionWords } from "./extension-ui.js";
 import {
     allArtifactsAvailable,
     artifactsAvailable,
     backgroundAvailable,
-    subagentsAvailable,
     widgetsAvailable,
-    workersAvailable,
 } from "./features.js";
 import { canCustomize, startCustomizing } from "./customize.js";
 import { useDragToClose } from "./gestures.js";

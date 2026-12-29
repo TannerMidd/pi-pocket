@@ -4,7 +4,8 @@ import { useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 
 import { folderColor } from "./avatar.js";
 import { goBack } from "./back.js";
 import { PeopleButton } from "./chat.js";
-import { artifactsAvailable, subagentsAvailable } from "./features.js";
+import { subagentsAvailable } from "./delegation.js";
+import { artifactsAvailable } from "./features.js";
 import { keyHint } from "./keys.js";
 import { LinkedSessions } from "./linked-sessions.js";
 import { PeeksButton } from "./peeks.js";
