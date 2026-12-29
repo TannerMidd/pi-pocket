@@ -11,7 +11,7 @@ const part = (name: string) =>
 
 const paths = await part("paths");
 const { createState } = await part("state");
-const { treeOf, treeOrder } = await part("review-model");
+const { shownCount, treeOf, treeOrder } = await part("review-model");
 const { totalsOf } = await part("changes");
 const { checkAction, checkViewer } = await part("viewer");
 
@@ -160,4 +160,10 @@ test("the module imports only its own files, and asks the app only through pocke
 
         assert.doesNotMatch(text, /\/api\/|\bfetch\(/, `${name} goes around core:files`);
     }
+});
+
+test("the review says how many files show, and of how many", () => {
+    assert.equal(shownCount(1, 1), "1 file");
+    assert.equal(shownCount(3, 3), "3 files");
+    assert.equal(shownCount(1, 3), "1 of 3 files");
 });

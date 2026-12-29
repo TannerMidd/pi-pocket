@@ -21,6 +21,10 @@ export function treeOrder(a, b) {
     return left.length - right.length;
 }
 
+/** How many files show, and of how many: "3 files", or "1 of 3 files" while a filter leaves some out. */
+export const shownCount = (shown, all) =>
+    `${shown === all ? "" : `${shown} of `}${all} ${all === 1 ? "file" : "files"}`;
+
 /** The folders and files of a list of changed paths, as a tree whose single-child folders are joined: `src/server/`. */
 export function treeOf(files) {
     const root = { name: "", dirs: new Map(), files: [] };

@@ -1,7 +1,7 @@
 // Changes: every uncommitted change in the session's folder, as a tree of files beside their diffs. The app draws each
 // diff (`core:diff`), as in the conversation; the list, the marks, the keys, and the place someone reads are the module's.
 import { KIND_LETTERS } from "./kit.js";
-import { restoreLine, reviewLine, treeOf, treeOrder } from "./review-model.js";
+import { restoreLine, reviewLine, shownCount, treeOf, treeOrder } from "./review-model.js";
 
 /** Diffs fetched for each session and file, until the file changes (its version, from the server). */
 const diffs = new Map();
@@ -1041,10 +1041,7 @@ export function createReview(pocket, kit, { changes: { reload, useChanges }, ope
                 ${
                     all.length > 0 &&
                     html`<span class="dr-stats">
-                        <strong
-                            >${files.length !== all.length && `${files.length} of `}${all.length}
-                            ${all.length === 1 ? "file" : "files"}</strong
-                        >
+                        <strong>${shownCount(files.length, all.length)}</strong>
                         <${ChangeCounts} added=${added} removed=${removed} />
                         ${files.length > 0 && html`<span class="dr-viewed">${seen} of ${files.length} viewed</span>`}
                     </span>`

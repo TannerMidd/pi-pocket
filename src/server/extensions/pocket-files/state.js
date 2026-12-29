@@ -1,17 +1,18 @@
 // What the Files panel shows: its tab, kept for each session, and what someone asked it to show. No imports, so Node
 // tests it.
 
-/** This device's tabs, for a browser tab that never showed the session: `[[id, tab], …]`, the newest last. */
-const DEVICE = "pocket.filesTabs";
 const KEPT = 200;
-const own = (id) => `pocket.filesTab.${id}`;
 const isTab = (tab) => tab === "files" || tab === "changes";
 
 /**
- * `session` and `device` give the browser's storages: a refused one costs the memory of a tab, no more. `older(id)`: the
- * tab that the app kept for a session before this module did.
+ * `session` and `device` give the browser's storages: a refused one costs the memory of a tab, no more. `person` is who
+ * uses the browser now: nobody gets another's tabs. `older(id)`: the tab that the app kept for a session before this
+ * module did.
  */
-export function createState({ session, device, older = () => undefined }) {
+export function createState({ session, device, person = () => null, older = () => undefined }) {
+    /** This browser tab's, and this device's for one that never showed the session: `[[id, tab], …]`, the newest last. */
+    const own = (id) => `pocket.filesTab.${person()}.${id}`;
+    const all = () => `pocket.filesTabs.${person()}`;
     let state = Object.freeze({ tab: "files", target: null, ask: null });
     let shown = null;
     const listeners = new Set();
@@ -25,7 +26,7 @@ export function createState({ session, device, older = () => undefined }) {
     };
 
     const pairs = () => {
-        const kept = attempt(() => JSON.parse(device().getItem(DEVICE)));
+        const kept = attempt(() => JSON.parse(device().getItem(all())));
 
         return Array.isArray(kept) ? kept.filter(Array.isArray) : [];
     };
@@ -41,9 +42,7 @@ export function createState({ session, device, older = () => undefined }) {
         const others = pairs().filter(([each]) => each !== id);
 
         attempt(() => session().setItem(own(id), tab));
-        attempt(() =>
-            device().setItem(DEVICE, JSON.stringify([...others, [id, tab]].slice(-KEPT))),
-        );
+        attempt(() => device().setItem(all(), JSON.stringify([...others, [id, tab]].slice(-KEPT))));
     }
 
     function set(patch) {
