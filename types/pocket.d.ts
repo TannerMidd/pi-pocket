@@ -2223,6 +2223,30 @@ export type RailSpec = Action & {
  */
 export type MenuSpec = Action & {
     /**
+     * Whether the action is available now. A failed check hides it.
+     * @since 0.38.0
+     * @experimental
+     */
+    available?: () => boolean;
+    /**
+     * The current hint, instead of a fixed one.
+     * @since 0.38.0
+     * @experimental
+     */
+    getHint?: () => string;
+    /**
+     * An app icon for the menu row.
+     * @since 0.38.0
+     * @experimental
+     */
+    icon?: string;
+    /**
+     * A stroked path in a 24 × 24 box.
+     * @since 0.38.0
+     * @experimental
+     */
+    iconPath?: string;
+    /**
      * The row's id in the module.
      * @since 0.14.0
      */
@@ -2251,6 +2275,47 @@ export type MenuSpec = Action & {
  * @since 0.14.0
  */
 export type LauncherSpec = Action & {
+    /**
+     * Whether the action is available now. A failed check hides it.
+     * @since 0.38.0
+     * @experimental
+     */
+    available?: () => boolean;
+    /**
+     * The current launcher label, instead of a fixed one.
+     * @since 0.38.0
+     * @experimental
+     */
+    getLabel?: () => string;
+    /**
+     * The label in Keyboard shortcuts.
+     * @since 0.38.0
+     * @experimental
+     */
+    keyLabel?: string;
+    /**
+     * What the keyboard runs instead of the launcher action.
+     * @since 0.38.0
+     * @experimental
+     */
+    runKey?: () => void;
+    /**
+     * The app keeps the key while a panel forwards keys to a remote page.
+     * @since 0.38.0
+     * @experimental
+     */
+    overPage?: boolean;
+    /**
+     * A local command. It cannot replace an app command, a template or a server command.
+     * @since 0.38.0
+     * @experimental
+     */
+    slash?: {
+        name: string;
+        description: string;
+        args?: string;
+        run(arg: string): void | Promise<void>;
+    };
     /**
      * The action's id in the module.
      * @since 0.14.0
@@ -2388,12 +2453,91 @@ export interface SheetSpec<P extends object = object> {
 }
 
 /**
+ * Props of a panel, while docked or covering the conversation.
+ * @since 0.38.0
+ * @experimental
+ */
+export interface PanelProps extends PageProps {
+    /**
+     * The panel is beside the conversation, not over it.
+     * @since 0.38.0
+     * @experimental
+     */
+    beside: boolean;
+    /**
+     * The panel is closing. Its controls must no longer take input.
+     * @since 0.38.0
+     * @experimental
+     */
+    leaving: boolean;
+}
+
+/**
+ * Props of a panel or top bar control.
+ * @since 0.38.0
+ * @experimental
+ */
+export interface DockControlProps extends PageProps {
+    /**
+     * The target page or panel is open.
+     * @since 0.38.0
+     * @experimental
+     */
+    active: boolean;
+    /**
+     * Run the action, or open the panel.
+     * @since 0.38.0
+     * @experimental
+     */
+    open(): void;
+}
+
+/**
+ * Controls a panel and a top bar action can both add.
+ * @since 0.38.0
+ * @experimental
+ */
+export interface DockControls {
+    /**
+     * Whether the action is available now. A failed check hides it.
+     * @since 0.38.0
+     * @experimental
+     */
+    available?: () => boolean;
+    /**
+     * A custom top bar button.
+     * @since 0.38.0
+     * @experimental
+     */
+    button?: ComponentType<DockControlProps>;
+    /**
+     * A tile in Places, instead of a panel’s default tile.
+     * @since 0.38.0
+     * @experimental
+     */
+    place?: ComponentType<DockControlProps>;
+    /**
+     * Show a dot on the Places button while the tile has news.
+     * @since 0.38.0
+     * @experimental
+     */
+    news?: () => boolean;
+}
+
+/**
  * A panel beside the conversation, where the Browser and Files panels dock; over the conversation on a narrow screen.
  * The top bar and the places get a button that opens it.
  * @since 0.19.0
  * @experimental
  */
-export interface PanelSpec {
+export interface PanelSpec extends DockControls {
+    /**
+     * Draw the entire frame, including its close button and Back handler. Mark its root with `data-dock`.
+     * @since 0.38.0
+     * @experimental
+     */
+    frame?: "own";
+
     /**
      * The panel's id in the module.
      * @since 0.19.0
@@ -2411,7 +2555,7 @@ export interface PanelSpec {
      * @since 0.19.0
      * @experimental
      */
-    component: ComponentType<PageProps>;
+    component: ComponentType<PanelProps>;
     /**
      * The name of one of the app's icons, for its buttons.
      * @since 0.19.0
@@ -2496,6 +2640,7 @@ export type Placement = { before?: string; after?: never } | { after?: string; b
  * @experimental
  */
 export type TopbarSpec = Action &
+    DockControls &
     Placement & {
         /**
          * The button's id in the module.
@@ -2534,7 +2679,7 @@ export type TopbarSpec = Action &
  * @since 0.19.0
  * @experimental
  */
-export type ComposerButtonSpec = TopbarSpec;
+export type ComposerButtonSpec = Action & Omit<TopbarSpec, keyof DockControls | keyof Action>;
 
 /**
  * One of Pi's answers, as an action under it gets it.
@@ -4501,6 +4646,24 @@ export interface Pocket {
      * @experimental
      */
     closePanel(): void;
+    /**
+     * Whether this module’s panel is selected.
+     * @since 0.38.0
+     * @experimental
+     */
+    isPanelOpen(id: string): boolean;
+    /**
+     * A launcher action’s current key as a tooltip suffix, or an empty string. Give its local id.
+     * @since 0.38.0
+     * @experimental
+     */
+    keyHint(id: string): string;
+    /**
+     * Whether to leave the key to the app instead of forwarding it to a remote page.
+     * @since 0.38.0
+     * @experimental
+     */
+    reservedKey(event: KeyboardEvent): boolean;
     /**
      * Loads a stylesheet from the browser module's folder.
      * @since 0.14.0

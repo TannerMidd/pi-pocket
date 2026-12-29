@@ -130,6 +130,9 @@ const POCKET_MEMBERS: Record<keyof Pocket, true> = {
     closeSheet: true,
     openPanel: true,
     closePanel: true,
+    isPanelOpen: true,
+    keyHint: true,
+    reservedKey: true,
     style: true,
     onDispose: true,
 };

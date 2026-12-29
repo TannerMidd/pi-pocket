@@ -93,7 +93,7 @@ import { QuoteReplyButton } from "./quote-reply.js";
 import { PinStrip } from "./rail-pins.js";
 import { isRailNavigation, sheetScrimState, Sheets, SidebarNavigation } from "./sheets.js";
 import { artifactsAvailable, subagentsAvailable, widgetsAvailable } from "./features.js";
-import { defineItem, slotItems } from "./slots.js";
+import { defineItem, layoutItems, slotItems } from "./slots.js";
 import { headLabel } from "./sheets/branch.js";
 import { nameOf } from "./sheets/paths.js";
 import { SignIn } from "./signin.js";
@@ -814,12 +814,7 @@ function PeopleHost({ shown, replaced }) {
     return html`<${PeoplePanel} leaving=${leaving} />`;
 }
 
-const PANELS = {
-    files: FilesPanel,
-    browser: BrowserPanel,
-    extension: ExtensionPanel,
-};
-const activePanel = ".layout :is(.files-tile, .browser, .ext-panel):not(.leaving)";
+const activePanel = ".layout :is([data-dock], .ext-panel):not(.leaving)";
 
 function PanelHost({ shown }) {
     const [kept, leaving] = usePresence(shown, 240);
@@ -897,7 +892,7 @@ function PanelHost({ shown }) {
         return null;
     }
 
-    return html`<${PANELS[kept]} leaving=${leaving} />`;
+    return html`<${ExtensionPanel} leaving=${leaving} />`;
 }
 
 // `/s/abc`: neither a session (`/s/12`) nor the index (`/s/index/…`).
@@ -1045,11 +1040,11 @@ function App() {
     const board = state.board;
     const page = !board && state.page !== null;
     const placed = board || page || state.family;
-    const browsing =
-        inConversation && !placed && state.browserOpen && browserAvailable() && !state.missing;
-    const filing = !placed && filesShown(state);
-    // An extension's panel, in the same place: one panel at a time, so opening one closes the others.
-    const paneling = !placed && !browsing && !filing && extPanelShown(state);
+    // One mount for all panels. Keep the saved layout names for themes and public workspace props.
+    const shown = !placed && extPanelShown(state);
+    const browsing = shown && state.browserOpen;
+    const filing = shown && state.filesOpen;
+    const paneling = shown && !browsing && !filing;
     const people = !placed && !browsing && !filing && !paneling && peopleDocked(state);
     const peeking = !placed && peeksWanted(state);
     const tiles = peeking ? peekTiles(state) : [];
@@ -1554,20 +1549,12 @@ addEventListener("keydown", (event) => {
         !store.state.sheet &&
         !store.state.launcher &&
         !store.state.drawer &&
-        document.querySelector(
-            '.layout [aria-modal="true"]:is(.files-tile, .browser, .ext-panel):not(.leaving)',
-        );
+        document.querySelector(`${activePanel}[aria-modal="true"]`);
 
     if (cover) {
         event.preventDefault();
 
-        if (cover.classList.contains("files-tile")) {
-            setFilesOpen(false);
-        } else if (cover.classList.contains("browser")) {
-            setBrowserOpen(false);
-        } else {
-            closeExtPanel();
-        }
+        closeExtPanel();
 
         return;
     }
@@ -1659,8 +1646,7 @@ startSwipes((where) => {
             right: {
                 path: iconPath("back"),
                 label: "Back",
-                run: () =>
-                    (history.state?.pocket?.layers ?? 0) > 0 ? goBack() : setFilesOpen(false),
+                run: () => ((history.state?.pocket?.layers ?? 0) > 0 ? goBack() : closeExtPanel()),
             },
         };
     }
@@ -1674,9 +1660,7 @@ startSwipes((where) => {
             label: toList ? "Sessions" : "Back",
             run: () => (canGoBack() ? goBack() : toSessions()),
         },
-        left: filesAvailable()
-            ? { path: iconPath("folder"), label: "Files", run: () => setFilesOpen(true) }
-            : null,
+        left: layoutItems("places").find(({ item }) => item.id === "core:files")?.item.open ?? null,
         up: () => openSheet({ type: "places" }),
     };
 });
