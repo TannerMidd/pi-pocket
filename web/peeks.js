@@ -11,6 +11,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { AgentTile } from "./agent-tile.js";
 import { folderColor } from "./avatar.js";
 import { describeCall } from "./calls.js";
+import { extPanelShown } from "./extension-ui.js";
 import { onPageVisibility, pageVisible } from "./host.js";
 import { actionText, keyHint } from "./keys.js";
 import { messageGist } from "./running-board.js";
@@ -21,7 +22,6 @@ import {
     attempt,
     canSteer,
     closeSheet,
-    filesShown,
     navigate,
     notify,
     openId,
@@ -155,32 +155,14 @@ export function peeksWanted(state = store.state) {
 
 /** Whether the wide peek column renders beside the conversation now (not replaced by another panel or board). */
 function peekColumnShown(state = store.state) {
-    const inConversation = state.conversationId !== null;
     const placed = Boolean(state.board) || state.page !== null || Boolean(state.family);
-    const browsing =
-        inConversation &&
-        !placed &&
-        state.browserOpen &&
-        state.server?.extensions?.includes("pocket-browser") === true &&
-        !state.missing;
-    const filing = !placed && filesShown(state);
-    const paneling =
-        !placed &&
-        !browsing &&
-        !filing &&
-        state.extPanel !== null &&
-        inConversation &&
-        !state.missing;
-    const people = !placed && !browsing && !filing && !paneling && peopleDocked(state);
 
     return (
         !placed &&
         peeksWanted(state) &&
         PEEK_WIDE.matches &&
-        !browsing &&
-        !filing &&
-        !paneling &&
-        !people
+        !extPanelShown(state) &&
+        !peopleDocked(state)
     );
 }
 

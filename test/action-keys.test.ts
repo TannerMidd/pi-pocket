@@ -34,6 +34,7 @@ const {
     keyText,
     pressedAction,
     recordAction,
+    reservedKey,
     resolveKeys,
     runKey,
     withKey,
@@ -52,6 +53,7 @@ const {
         id: string,
         apple?: boolean,
     ): { pending?: true; cancel?: true; reason?: string; key?: Key; taken?: Row };
+    reservedKey(event: unknown): boolean;
     resolveKeys(entries: Record<string, unknown>[]): Row[];
     runKey(event: unknown, where?: Record<string, unknown>): boolean;
     withKey(choices: Choices, id: string, key: Key | null | undefined): Choices;
@@ -74,6 +76,12 @@ const extension = (id: string, keys?: string) => ({
     run: () => ran.push(`ext:${id}`),
 });
 
+// These two actions now arrive through the launcher with the ids of the saved shortcuts.
+const panels = [
+    { id: "core:files", keyLabel: "Toggle Files & Changes panel", keys: "Alt+E" },
+    { id: "core:browser", keyLabel: "Open or close the browser", keys: "Alt+B", overPage: true },
+];
+
 beforeEach(() => {
     choices = {};
     extensions = [];
@@ -84,7 +92,18 @@ beforeEach(() => {
     declines = new Set();
     bindActions({
         choices: () => choices,
-        extensions: () => extensions,
+        extensions: () => [
+            ...extensions,
+            ...panels
+                .filter(({ id }) => !off.has(id))
+                .map((panel) => ({
+                    ...panel,
+                    label: "Launch",
+                    run: () => ran.push("not the keyboard action"),
+                    runKey: () => ran.push(panel.id),
+                    when: () => !blocked.has(panel.id),
+                })),
+        ],
         assistant: () => assistant,
         actions: Object.fromEntries(
             Object.keys(ACTIONS).map((id) => [
@@ -177,6 +196,21 @@ test("the keys that the app starts with are the ones it had", () => {
     assert.equal(run(press("Alt+J")), null);
 });
 
+test("saved panel keys survive unloading, and only global keys stay with the app over a page", () => {
+    choices = { "core:browser": "Alt+L" };
+    assert.equal(reservedKey(press("Alt+E")), false);
+    assert.equal(reservedKey(press("Alt+B")), false);
+    assert.equal(reservedKey(press("Alt+L")), true);
+    assert.equal(reservedKey(press("k", { ctrlKey: true })), true);
+    assert.equal(reservedKey(press("Alt+3", { altKey: true, code: "Digit3" })), true);
+    assert.equal(run(press("Alt+L")), "core:browser");
+    off.add("core:browser");
+    assert.equal(reservedKey(press("Alt+L")), false);
+    assert.equal(run(press("Alt+L")), null);
+    off.delete("core:browser");
+    assert.equal(run(press("Alt+L")), "core:browser");
+});
+
 test("nothing that decides, sends, or spends has a key here", () => {
     assert.doesNotMatch(
         Object.values(ACTIONS)
@@ -194,7 +228,7 @@ test("a person's key comes first, then the app's, then an extension's in the ser
     ];
     assert.equal(run(press("Alt+E")), "core:files");
     assert.equal(row("ext:a").key, null);
-    assert.equal(row("ext:a").taken, ACTIONS["core:files"]!.label);
+    assert.equal(row("ext:a").taken, "Toggle Files & Changes panel");
     assert.equal(run(press("Alt+Shift+D")), "ext:b");
     assert.equal(row("ext:c").taken, "b");
 
