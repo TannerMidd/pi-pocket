@@ -695,7 +695,7 @@ button.widget-card {
 
 .widget-tab:focus-visible {
     outline-offset: -5px;
-    border-radius: 9px;
+    border-radius: var(--r-control);
 }
 
 .widget-page {
@@ -1008,7 +1008,7 @@ button.widget-card {
     color: var(--body);
     background: var(--o-bg-dark);
     border: 1px solid var(--hair-2);
-    border-radius: var(--r-pill);
+    border-radius: var(--r-control);
     pointer-events: auto;
     cursor: pointer;
 }
@@ -1071,7 +1071,7 @@ button.widget-card {
 /* On a phone: a sheet from the bottom edge, over any session. */
 .widget-box[data-place="sheet"] {
     margin-top: var(--pull, 0);
-    border-radius: 14px 14px 0 0;
+    border-radius: var(--r-sheet) var(--r-sheet) 0 0;
     box-shadow: var(--pop);
     padding-bottom: env(safe-area-inset-bottom);
     animation: widget-up var(--t-in) var(--ease-out);
