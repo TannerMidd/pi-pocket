@@ -115,6 +115,7 @@ These examples work. `npm test` runs them (`test/docs-examples.test.ts`):
 - [examples/read-page.ts](examples/read-page.ts): a tool that reads a public web page with `host.fetchPublic`, and fences its text with `host.text`.
 - [examples/server-status.ts](examples/server-status.ts) with [examples/server-status.js](examples/server-status.js): a page on the rail, with a route that reads the machine's load and memory, and events that keep it live.
 - [examples/atlas.ts](examples/atlas.ts) with [its folder](examples/atlas/index.js): 3 views that put projects first (home, the session list, the workspace), and personal preferences.
+- [examples/workbench.ts](examples/workbench.ts) with [its folder](examples/workbench/index.js): sessions side by side under tabs, a brief for each one that Pi reads with a tool, and a point and services of its own. [examples/workbench-next.ts](examples/workbench-next.ts) is a second module that builds on it.
 - [examples/quiet-note.ts](examples/quiet-note.ts) with [examples/quiet-note.js](examples/quiet-note.js): an input the transcript can fold. The model still reads the whole message.
 - [examples/link-check.ts](examples/link-check.ts) with [examples/link-check.js](examples/link-check.js): a tool that checks links, and draws its result as a list.
 
