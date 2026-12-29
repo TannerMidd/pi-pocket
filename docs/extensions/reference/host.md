@@ -1120,28 +1120,6 @@ The page, with what Pi's `browser` tool does, but no script to run in it.
 - `type`, `click`, `select`, `press`, `scroll`, `waitFor`, `navigate`: as the `browser` tool's actions. `navigate` takes an http(s) address, host:port, or a file path.
 - What they return: `type`, `select`, and `scroll` give the description of what they acted on; `click` gives it with whether the page went elsewhere (`navigated`); `waitFor` gives whether what it waited for showed; `navigate` and `press` give nothing.
 
-## Internal members
+## Host boundary
 
-The host has more members, for Pi Pocket's built-in modules only. They are not in the types file, and they can change in any release without notice. Do not use them in a drop-in. [API stability](../policies/api-stability.md) tells you what this means.
-
-- `guard`: Lancet Guard.
-- `schedules`: scheduled messages, for the schedule tool. `schedules.limits` holds the limits in force (`perSession`, `chars`, `repeatMinutes`, `aheadDays`); the schedules module copies the owner's settings into it, so a module should read it and not change it. A server from before 0.24.0 has no `limits`. `schedules.relevant` checks `ScheduleDoc` in O(1) for active schedules or a prior scheduled delivery.
-- `background`: commands Pi runs in the background, for the background tool: `start`, `read`, `head` (the first whole lines of a task's output, moving nothing), `lines` (since 0.32.0: whole lines from a byte on, for a reader that goes through all of the output in order, and how much a sweep removed before them; moving nothing), `stop`, `list`, and `limits` (`running`, which the background module copies from the owner's setting). A server from before 0.24.0 has none.
-- `goals`: Done when, for the goals module.
-- `browsers`: the built-in browser, for the browser tool.
-- `memory`: the lessons that Pi keeps across sessions, for the memory tool.
-- `watches`: the pull request watches of sessions, for the `watch_pr` tool.
-- `repoWatches`: the task of repository watches, for the triggers module.
-- `pip`: what the tools of PiP, the owner's assistant, do.
-- `pipCompaction`: PiP's own summaries when its context is compacted.
-- `gallery`: the extension gallery, for its own routes.
-- `sessionCleanup` (since 0.30.0): archived sessions' plans, worktrees cleaned up, and sessions removed from the app, for the Session cleanup module.
-- `toolNames`: the names of the tools that the modules that are on give now (built-in and drop-in), for codemode's Only mode.
-- `stopToolCall`, `waitsForLimit`, `alertOwner` (since 0.29.0): for the stall watches of Subagents and Agent Teams. They stop one running call, say whether a run waits for a provider's limit, and tell the owner (a notice and a push).
-- `linkedSessions.activity`, `linkedSessions.stopCall`, `linkedSessions.onLedRun` (since 0.29.0): for the stall watch of Agent Teams. They give the led sessions at work, stop a stuck call of a led session, and call back when a led session starts a run. Since 0.33.0, `stopCall` with no `callId` stops the led session's run itself, for one that waits on its model past the stop time, while its task is still the `run` that `activity` gave.
-- `linkedSessions.step` (since 0.33.0): for `team step`. It stores the step a session says it is at (one line, and the minutes left as a time) on its session entry.
-- `linkedSessions.changed` (since 0.33.0): for the same-file note of Agent Teams. It records a change of a file by a team member, and returns the other member that changed it in the last hour, once for each file and pair.
-- `linkedSessions.role` (since 0.33.0): for the prompt of Agent Teams. It says what a session is in its team: `worker` when another session started it, `isolated` in a sandbox (where `team` is refused), else `lead`.
-- `linkedSessions.read`: for `team read`. It returns a bounded slice of a linked peer's latest finished assistant answer without waking it, checking both requester and audience visibility.
-- `linkedSessions.readHistory`: for lead-only `team read` with `history: true`. It pages bounded visible text history (human, linked/automated input, and assistant text only, newest first) of a genuinely released, previously lead-accepted direct worktree worker through its durable accepted ceiling without waking it, enforcing direct-parent, requester, whole-audience, reset, omit/replace, both-session hidden-value, and recipient-provider controls and failing closed when controls are unavailable or capped.
-- `updates`: updates of Pi Pocket itself, for the Updates module's routes. Its status says how the copy was installed (`installKind`: `git`, `npm-global`, `npm-local`, `npx`, or `unknown`) and what stands in the way of an update from the app.
+The server passes one public host contract to every module. There is no additional host for bundled code. The host does not give a module raw approval, session administration or recovery services. Use the [public server imports](types.md#server-imports) and the checked operations above. An installed module is still trusted server code, not a sandbox.

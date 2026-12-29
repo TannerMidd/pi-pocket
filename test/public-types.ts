@@ -67,44 +67,9 @@ import type {
     WebRequest,
 } from "../types/pocket.d.ts";
 
-/**
- * The host's members that only built-in modules use: not public, so not in the types. A new host member goes in the
- * types (with `@since`) or here.
- */
-type Internal =
-    | "projectPrompt"
-    | "pip"
-    | "pipCompaction"
-    | "gallery"
-    | "updates"
-    | "watches"
-    | "repoWatches"
-    | "guard"
-    | "schedules"
-    | "sessionCleanup"
-    | "background"
-    | "jobSupervision"
-    | "goals"
-    | "browsers"
-    | "memory"
-    | "customizations"
-    | "surfaces"
-    | "canDriveDesign"
-    | "canDraftPlan"
-    | "toolNames"
-    | "stopToolCall"
-    | "waitsForLimit"
-    | "alertOwner"
-    | "classifyRunOutcome"
-    | "stopGate"
-    | "runtimeFacts"
-    | "transcriptRecall"
-    | "things";
-
-type PublicHost = Pick<PocketHost, keyof Host>;
-
-export const host = (real: PublicHost): Host => real;
-export const hostBack = (types: Host): PublicHost => types;
+// There is exactly one plugin-facing host. No exception list and no Pick that hides extra members.
+export const host = (real: PocketHost): Host => real;
+export const hostBack = (types: Host): PocketHost => types;
 
 // Approval observations are deliberately not an approval capability, even for code with the public host type.
 export function approvalsAreReadOnly(types: Host, source: ConversationId): void {
@@ -122,9 +87,8 @@ export function approvalsAreReadOnly(types: Host, source: ConversationId): void 
     types.pendingApprovals.list(source)[0]!.state = "resolved";
 }
 
-/** A member of the real host that is neither public nor internal. */
-export const hostMembers = (member: Exclude<keyof PocketHost, keyof Host | Internal>): never =>
-    member;
+/** A member on the actual host that a plugin author cannot see in its contract. */
+export const hostMembers = (member: Exclude<keyof PocketHost, keyof Host>): never => member;
 
 export const toolOptions = (real: RealToolOptions): ToolOptions => real;
 export const toolOptionsBack = (types: ToolOptions): RealToolOptions => types;
