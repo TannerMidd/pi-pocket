@@ -9,7 +9,7 @@ A module is one file that Pi Pocket loads. This page tells what the file must be
 - **A name of its own.** The file name must be different from the name of each built-in module. For example, Pi Pocket does not load a drop-in named `browser.ts`. Give each extension and tool in it a name with a prefix of your own, for example `my-words` and `my_word_count`. Pi Pocket does not load a module that takes a name that Pi Pocket keeps (such as `pocket-…`, or a built-in tool's), or a name that another module has. See [Names](reference/names.md).
 - **A description.** Start the file with a `/** … */` comment. Its first sentence says what the module does. The Extensions sheet shows it.
 
-Files that start with `_`, or end in `.test.ts`, are not modules. Use them for helpers and tests. Pi Pocket does not load a helper again when it changes, even when it loads the module that imports it again: a change to a helper needs a restart. Keep the code that you change often in the module itself.
+Files that start with `_`, or end in `.test.ts`, are not modules. Use them for helpers and tests. For example, `clock.ts` can import `./clock/format.ts`, or `./_format.ts` to share the code with another drop-in. These helpers [load again when you edit them](#loading-it-again).
 
 ## Turning it on and off
 
@@ -44,6 +44,9 @@ PiP works for one person, as that person. Give it only tools that suit an assist
 ## Loading it again
 
 - When you save a module that is on, Pi Pocket loads it again a moment later ([limits](reference/limits.md#loading)).
+- For a **drop-in**, saving an imported server helper also reloads the drop-ins that use it and are on. Use relative ES imports (`./` or `../`) of `.ts` files in the module's own folder, or of `_` files beside the module. This includes imports from those helpers. A missing file can be put back in the same folder. If the folder itself went, save the module again too.
+- Each load gets its own copy of the helpers, even when 2 modules import the same file. Keep lasting state in documents. Do not start work at the top level of a helper: start it in the module and register a [cleanup](cleanups.md).
+- Packages, links, tests, declarations, hidden folders, files elsewhere, and helpers of built-in modules are not part of this reload. A change to one can still need a restart.
 - A tool call that runs at that time finishes with the old version. The next call uses the new version.
 - When you save a file of the browser module, the tabs load its new version ([Browser modules](browser-modules.md)).
 - The latest choice and the latest version win. A load can wait, at the top level of the module or in an `async` default export. When the owner turns the module off, removes it, or saves it again during that wait, the load installs nothing when it ends. Pi Pocket does not report a failure of that load.

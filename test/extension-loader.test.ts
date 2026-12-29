@@ -15,7 +15,7 @@ import {
 } from "./helpers.ts";
 import { noDirectoryWatch } from "./directory-watch.ts";
 import assert from "node:assert/strict";
-import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, renameSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { after, test } from "node:test";
@@ -39,7 +39,7 @@ shared.cleaned = {};
 
 let folders = 0;
 
-/** A loader on fresh folders, with every drop-in on. */
+/** A loader on fresh folders, with every drop-in on unless the test says otherwise. */
 function setUp(loadLimitMs?: number, changed?: () => void) {
     const directory = join(root, `loader-${++folders}`);
     const builtIn = join(directory, "built-in");
@@ -55,7 +55,9 @@ function setUp(loadLimitMs?: number, changed?: () => void) {
             notices.push({ to: "everyone", level, message }),
     } as unknown as PocketHost;
     const webs = new ExtensionWebs(changed === undefined ? {} : { changed });
-    const loader = new ExtensionLoader(registry, host, { builtIn, dropIn }, () => true, {
+    const off = new Set<string>();
+    const choice = (file: string) => !off.has(file);
+    const loader = new ExtensionLoader(registry, host, { builtIn, dropIn }, choice, {
         webs,
         notify: (level, message) => notices.push({ to: "owner", level, message }),
         ...(loadLimitMs === undefined ? {} : { loadLimitMs }),
@@ -67,7 +69,7 @@ function setUp(loadLimitMs?: number, changed?: () => void) {
             .filter((extension) => extension.name.startsWith("t-"))
             .map((extension) => `${extension.name}@${(extension as { v?: number }).v}`);
 
-    return { dropIn, notices, webs, loader, installed };
+    return { dropIn, notices, webs, loader, installed, off };
 }
 
 /** A module that adds a route answering its version, and one extension. */
@@ -96,6 +98,191 @@ const answer = (webs: ExtensionWebs, module: string) => {
         ? (found.route.handle({} as never) as { v?: unknown })
         : undefined;
 };
+
+test("a helper edit reloads just its drop-in, once; a broken edit keeps the old calls and can be fixed", async (t) => {
+    if (noDirectoryWatch) {
+        return t.skip(noDirectoryWatch);
+    }
+
+    let redraws = 0;
+    const { dropIn, loader, notices, webs, off } = setUp(undefined, () => redraws++);
+    const folder = join(dropIn, "count");
+    const helper = join(folder, "parts", "counter.ts");
+    const source = (start: number) => `let count = ${start}; export const next = () => ++count;`;
+
+    mkdirSync(join(folder, "parts"), { recursive: true });
+    writeFileSync(join(folder, "index.js"), "export default () => {};\n");
+    writeFileSync(
+        join(folder, "read.ts"),
+        `
+import { next } from "./parts/counter.ts";
+import { next as same } from "./parts/../parts/counter.ts";
+if (same !== next) throw new Error("2 copies of a helper");
+export { next };`,
+    );
+    writeFileSync(helper, source(0));
+    off.add("off.ts");
+    writeFileSync(join(dropIn, "off.ts"), source(90));
+    writeFileSync(
+        join(dropIn, "count.ts"),
+        `
+import { next } from "./count/read.ts";
+export default (_host, web) => {
+    web.client("count");
+    web.route("GET", "v", () => ({ v: next() }));
+    web.onDispose(() => { globalThis.cleaned.count = (globalThis.cleaned.count ?? 0) + 1; });
+};`,
+    );
+    writeFileSync(join(dropIn, "other.ts"), gated("other", 1));
+    await loader.loadAll();
+    loader.watch();
+
+    try {
+        assert.deepEqual(answer(webs, "count"), { v: 1 });
+        await new Promise((resolve) => setTimeout(resolve, 500)); // Let FSEvents start.
+        writeFileSync(join(folder, "unused.ts"), "throw new Error('never imported');");
+        writeFileSync(helper, "export const next = ;");
+        await until(
+            () => notices.some((n) => n.message.startsWith("Kept the previous count.ts")),
+            "syntax error",
+        );
+        assert.deepEqual(answer(webs, "count"), { v: 2 });
+        assert.equal(shared.cleaned!.count, undefined);
+
+        writeFileSync(`${helper}.new`, source(10));
+        renameSync(`${helper}.new`, helper);
+        await until(
+            () => notices.some((n) => n.message.startsWith("Reloaded count.ts")),
+            "fixed helper",
+        );
+        assert.deepEqual(answer(webs, "count"), { v: 11 });
+        assert.equal(loader.list().find((m) => m.file === "count.ts")?.error, undefined);
+
+        unlinkSync(helper);
+        await until(
+            () => notices.filter((n) => n.level === "error").length === 2,
+            "missing helper",
+        );
+        assert.deepEqual(answer(webs, "count"), { v: 12 });
+        writeFileSync(helper, source(20));
+        await until(() => shared.cleaned!.count === 2, "restored helper");
+        assert.deepEqual(answer(webs, "count"), { v: 21 });
+
+        if (process.platform !== "win32") {
+            symlinkSync(join(dropIn, "off.ts"), `${helper}.link`);
+            renameSync(`${helper}.link`, helper);
+            await new Promise((resolve) => setTimeout(resolve, 600));
+            assert.deepEqual(answer(webs, "count"), { v: 22 }, "a link must not activate off.ts");
+        }
+
+        assert.equal(redraws, 1, "the same browser files and tools need no redraw");
+        assert.equal(notices.length, 4, "1 notice per edit and none for other.ts");
+    } finally {
+        await loader.close();
+    }
+});
+
+test("a shared helper reloads each enabled importer, not a disabled or former importer", async (t) => {
+    if (noDirectoryWatch) {
+        return t.skip(noDirectoryWatch);
+    }
+
+    const { dropIn, loader, installed, notices, off } = setUp();
+    const helper = join(dropIn, "_shared.ts");
+
+    off.add("never.ts");
+    writeFileSync(helper, "export const v = 1;");
+
+    for (const name of ["one", "two", "never"]) {
+        writeFileSync(
+            join(dropIn, `${name}.ts`),
+            `import { v } from "./_shared.ts"; export default () => ({ name: "t-${name}", v });`,
+        );
+    }
+
+    await loader.loadAll();
+    loader.watch();
+
+    try {
+        await new Promise((resolve) => setTimeout(resolve, 500));
+        writeFileSync(helper, "export const v = 22;");
+        await until(() => installed().join() === "t-one@22,t-two@22", "both importers");
+        off.add("two.ts");
+        await loader.apply("two.ts");
+        writeFileSync(join(dropIn, "one.ts"), gated("one", 3));
+        await until(() => installed().join() === "t-one@3", "removed import");
+        writeFileSync(helper, "export const v = 444;");
+        await new Promise((resolve) => setTimeout(resolve, 600));
+        assert.deepEqual(installed(), ["t-one@3"]);
+        assert.equal(notices.length, 3);
+        off.delete("two.ts");
+        await loader.apply("two.ts");
+        assert.deepEqual(installed(), ["t-one@3", "t-two@444"]);
+    } finally {
+        await loader.close();
+    }
+});
+
+test("a helper gets its entry's version, not a package, another folder, or an external file", async () => {
+    const { dropIn, loader, webs } = setUp();
+    const source = "export const url = import.meta.url;";
+
+    mkdirSync(join(dropIn, "scope"));
+    mkdirSync(join(dropIn, "elsewhere"));
+    writeFileSync(join(dropIn, "..", "outside.ts"), source);
+    writeFileSync(join(dropIn, "elsewhere", "remote.ts"), source);
+    writeFileSync(join(dropIn, "_base.ts"), source);
+    writeFileSync(
+        join(dropIn, "scope", "value.ts"),
+        `
+import { entry } from "../scope.ts";
+import { url } from "../_base.ts?flavor=blue#item";
+import { url as outside } from "../../outside.ts";
+import { url as elsewhere } from "../elsewhere/remote.ts";
+import { UsageDoc } from "@earendil-works/pi-durable";
+import * as preact from "preact";
+export const snapshot = { url, outside, elsewhere, UsageDoc, preact, own: import.meta.url, entry: entry() };`,
+    );
+    writeFileSync(
+        join(dropIn, "scope.ts"),
+        `
+import { snapshot } from "./scope/value.ts";
+export function entry() { return import.meta.url; }
+export default (_host, web) => { web.route("GET", "v", () => ({ v: snapshot })); };`,
+    );
+
+    try {
+        let previous: string | null = null;
+
+        for (let n = 0; n < 2; n++) {
+            await loader.reload("scope.ts");
+            const result = answer(webs, "scope")!.v as {
+                entry: string;
+                url: string;
+                own: string;
+                outside: string;
+                elsewhere: string;
+                preact: unknown;
+                UsageDoc: unknown;
+            };
+            const version = new URL(result.entry).searchParams.get("v");
+            const url = new URL(result.url);
+
+            assert.ok(version && version !== previous);
+            previous = version;
+            assert.equal(new URL(result.own).searchParams.get("v"), version);
+            assert.equal(url.searchParams.get("v"), version);
+            assert.equal(url.searchParams.get("flavor"), "blue");
+            assert.equal(url.hash, "#item");
+            assert.equal(new URL(result.outside).search, "");
+            assert.equal(new URL(result.elsewhere).search, "");
+            assert.equal(result.UsageDoc, UsageDoc);
+            assert.equal(result.preact, await import("preact"));
+        }
+    } finally {
+        await loader.close();
+    }
+});
 
 test("legacy drop-in documents write through frozen helper definitions, reload, and restart", async () => {
     const data = join(root, "legacy-documents");
