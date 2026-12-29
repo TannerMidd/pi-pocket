@@ -3702,6 +3702,12 @@ export type LauncherSpec = Action & {
      */
     getLabel?: () => string;
     /**
+     * A display hint when the action has no bound key. It never binds a key.
+     * @since 0.38.0
+     * @experimental
+     */
+    getHint?: () => string;
+    /**
      * The label in Keyboard shortcuts.
      * @since 0.38.0
      * @experimental
@@ -5609,6 +5615,62 @@ export type PipMark = ViewData<
 >;
 
 /**
+ * One row of `core:settings`. Only this row's section, available choices and host controls are supplied.
+ * @since 0.38.0
+ * @experimental
+ */
+export type SettingsRow = {
+    readonly model: Readonly<{
+        section: "app" | "shortcuts" | "window" | "passages" | "conversation";
+        enabled?: boolean;
+        shortcut?: string;
+        keyboard?: boolean;
+        dictation?: boolean;
+        speech?: string | null;
+        place?: "floating" | "board";
+    }>;
+    readonly actions: Readonly<{
+        toggle?(): void;
+        setup?(): void;
+        place?(value: "floating" | "board"): void;
+    }>;
+    readonly parts: Readonly<Partial<Record<"Shortcut" | "Speech" | "Chords", FunctionComponent>>>;
+};
+
+/**
+ * A `core:passage` button for the current selection. No selection text, author or draft.
+ * @since 0.38.0
+ * @experimental
+ */
+export type PassageAction = ViewData<
+    { conversationId: number | null; key: number },
+    { askPip?(): void; dismiss(): void },
+    never
+>;
+
+/**
+ * The owner's `core:assistant-setup` card. Render each offered part except optional `Speech` exactly once.
+ * @since 0.38.0
+ * @experimental
+ */
+export type AssistantSetup = {
+    readonly model: Readonly<{
+        state: "checking" | "unavailable" | "working" | "failed" | "local" | "ready" | "missing";
+        hush: boolean;
+        voice: boolean;
+        percent: number;
+        failed: string | null;
+        update: string | null;
+        speech: boolean;
+        keys: readonly string[];
+    }>;
+    readonly actions: Readonly<{ change?(): void; try?(): void }>;
+    readonly parts: Readonly<
+        Partial<Record<"Setup" | "Steps" | "Issue" | "Speech", FunctionComponent>>
+    >;
+};
+
+/**
  * A strip over PiP's message box: `pocket.contribute<PipStrip>("core:pip-strip", …)`. Draw nothing with nothing to say.
  * @since 0.38.0
  * @experimental
@@ -7015,12 +7077,21 @@ export interface PipService {
         busy: boolean;
         /** It said something that the person did not see. */
         news: boolean;
+        assistant: boolean;
+        shortcut: string;
+        dictation: boolean;
     }>;
     /** Calls `run` when a fact changes. Returns how to stop. */
     subscribe(run: () => void): () => void;
     open(): void;
     toggle(): void;
     close(): void;
+    /** Open the screen without starting dictation. */
+    assistant(): void;
+    /** Open Pocket Models, never start a download. */
+    setup(): void;
+    /** Use only during this rail item's own press. The host handles the gesture. */
+    hold(event: PointerEvent): void;
     /**
      * Sends the words that the person typed after this module's own command, exactly as they are, as the person's message.
      * Call it in the `run` of a launcher action's `slash`, before any `await`.
