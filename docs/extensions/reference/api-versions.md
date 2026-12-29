@@ -45,7 +45,7 @@ Each member in the reference and in [types/pocket.d.ts](../../../types/pocket.d.
 - **Stable**: the member changes only as the stability policy says.
 - **Experimental**: the member can change, or go, in any minor release (`0.15.0`), but never in a patch release (`0.14.1`). See A4 and A14 in [API stability](../policies/api-stability.md#experimental). In the types file, this is `@experimental`. In 0.14.0, `host.linkedSessions` is the only experimental member.
 
-Some members of the host are **internal**: only Pi Pocket's built-in modules use them. They are not in the types file. They can change in any release. [host](host.md#internal-members) lists them.
+**Internal** code, such as the app's private service implementations, is not a module API. Both bundled modules and drop-ins use the [same host](host.md#host-boundary).
 
 ## Older and newer Pi Pocket
 
@@ -54,7 +54,7 @@ Some members of the host are **internal**: only Pi Pocket's built-in modules use
 These features are experimental. They first appear in 0.38.0-beta.1. The extension API version stays at 2.
 
 - [Points and services](../points.md): `definePoint`, `contribute`, `usePoint`, `provide`, `use`, and `onService`.
-- On the server: [`host.canSteer`](host.md#cansteer), and `access` in [`web.settings`](web.md#settings).
+- On the server: [`host.canSteer`](host.md#cansteer), `access` in [`web.settings`](web.md#settings), [tool reviews](host.md#approvals), [shared utilities](types.md#server-imports), [provider lookup](web.md#provide) and [cleanup reasons](web.md#ondispose).
 - For models: [`host.registerNativeProvider`](host.md#registernativeprovider), [`requestPlace`](host.md#requestplace), [`agentEnv`](host.md#agentenv), [`installOnnxRuntime`](host.md#installonnxruntime), and the event `session.accepted`.
 - For the session list: the service [`core:session-list`](pocket.md#sessionlistservice), [its points](../points.md#the-session-lists-points), and `tab`, `kept`, `show`, `keep`, and `find` in the view `sessions`.
 - For home: the part `List`, and the service [`core:home`](pocket.md#homeservice).

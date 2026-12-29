@@ -2263,12 +2263,6 @@ How this copy stands against the newest release.
 - `last`: the last update, and whether it worked.
 - `rollback`: the launcher can go back when the new version does not start.
 
-## Internal members
+## Host boundary
 
-The host has more members, for Pi Pocket's built-in modules only. They are not in the types file, and they can change in any release without notice. Do not use them in a drop-in. [API stability](../policies/api-stability.md) tells you what this means.
-
-- `schedules`: scheduled messages, for the schedule tool. `schedules.limits` holds the limits in force (`perSession`, `chars`, `repeatMinutes`, `aheadDays`); the schedules module copies the owner's settings into it, so a module should read it and not change it. A server from before 0.24.0 has no `limits`. `schedules.relevant` checks `ScheduleDoc` in O(1) for active schedules or a prior scheduled delivery.
-- `watches`: the pull request watches of sessions, for the `watch_pr` tool.
-- `repoWatches`: the task of repository watches, for the triggers module.
-- `pip`: what the tools of PiP, the owner's assistant, do.
-- `pipCompaction`: PiP's own summaries when its context is compacted.
+The server passes one public host contract to every module. There is no additional host for bundled code. The host does not give a module raw approval, session administration or recovery services. Use the [public server imports](types.md#server-imports) and the checked operations above. An installed module is still trusted server code, not a sandbox.

@@ -60,7 +60,7 @@ These members are public:
 - [`annotateTurns(name, annotate)`](../reference/host.md#annotateturns), `Turn`, and `TurnAnnotator`: notes for the model after a person's message (experimental, since 0.30.0: [Turn notes](../turn-notes.md))
 - `on(event, listener)` and the events of `AppEvents` (experimental, since 0.22.0: [Events, services, and settings](../services-settings.md))
 
-An implementation in core is not a module API. Use the [public host](../reference/host.md) or ask for a new extension point ([core-or-extension.md](core-or-extension.md#ask-for-a-new-extension-point)).
+The same [public host](../reference/host.md) goes to drop-ins and built-in extensions. There are no internal host members. The [server utility imports](../reference/types.md#server-imports) are experimental. Private app files are not part of these exports. Ask for a new extension point rather than importing core or another module ([core-or-extension.md](core-or-extension.md#ask-for-a-new-extension-point)).
 
 The host's members do not change while modules reload. A new member comes only after a restart, so a module that uses a new member must check that it is there ([Using the host](../host.md)).
 

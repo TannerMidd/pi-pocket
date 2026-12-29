@@ -1,5 +1,5 @@
 // One contract for Pi Pocket's own modules and people's: a shipped module's files work as a drop-in under a name of
-// their own, and what each shipped module still takes from core outside that contract is written down, by name.
+// their own. Neither server nor browser modules can import private helpers, even indirectly.
 import { cleanUp, newSession, openApp, owner, root, scriptedModel } from "./helpers.ts";
 import assert from "node:assert/strict";
 import {
@@ -9,9 +9,11 @@ import {
     mkdirSync,
     readdirSync,
     readFileSync,
-    statSync,
+    realpathSync,
+    writeFileSync,
 } from "node:fs";
 import { createServer } from "node:http";
+import { isBuiltin } from "node:module";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -157,142 +159,377 @@ test("a module is the app's own by the folder it runs from, not by its name or w
     assert.equal(shipped(folder), undefined);
 });
 
-// ─── What shipped modules still take from outside the contract ───────────────
+// ─── All shipped modules, not just the files imported by today's default profile ───────────────
 
-const files = readdirSync(directory).filter(
-    (file) => file.endsWith(".ts") && !file.endsWith(".test.ts") && !file.startsWith("_"),
-);
-const parse = (path: string) =>
-    ts.createSourceFile(path, readFileSync(path, "utf8"), ts.ScriptTarget.Latest, true);
+const api = join(server, "api");
+const publicTypes = fileURLToPath(new URL("../types/pocket.d.ts", import.meta.url));
+const rootHtml = readFileSync(new URL("../web/index.html", import.meta.url), "utf8");
+const map = JSON.parse(/<script type="importmap">([\s\S]*?)<\/script>/.exec(rootHtml)![1]!) as {
+    imports: Record<string, string>;
+};
 
-/** The members of `Host` in the public types: what a drop-in may use. */
+/** The members of the published Host. No second, internal contract. */
 function publicHost(): Set<string> {
-    const types = parse(fileURLToPath(new URL("../types/pocket.d.ts", import.meta.url)));
+    const types = ts.createSourceFile(
+        publicTypes,
+        readFileSync(publicTypes, "utf8"),
+        ts.ScriptTarget.Latest,
+    );
     const host = types.statements.find(
-        (each): each is ts.InterfaceDeclaration =>
-            ts.isInterfaceDeclaration(each) && each.name.text === "Host",
+        (node): node is ts.InterfaceDeclaration =>
+            ts.isInterfaceDeclaration(node) && node.name.text === "Host",
     );
 
-    assert.ok(host, "types/pocket.d.ts has Host");
+    assert.ok(host);
 
-    return new Set(host.members.map((member) => member.name?.getText() ?? ""));
+    return new Set(host.members.map((member) => member.name!.getText(types)));
 }
 
-/** `host`, under parentheses, casts, and `!`. */
-function isHost(node: ts.Expression): boolean {
-    let at = node;
+test("a drop-in receives the published Host with no extra own or inherited core members", async () => {
+    const data = join(root, "real-host");
+    const extensions = join(data, "extensions");
 
-    while (
-        ts.isParenthesizedExpression(at) ||
-        ts.isAsExpression(at) ||
-        ts.isNonNullExpression(at) ||
-        ts.isSatisfiesExpression(at)
+    mkdirSync(extensions, { recursive: true });
+    writeFileSync(
+        join(extensions, "measure.ts"),
+        `
+export default (host, web) => {
+    web.provide({
+        keys: Reflect.ownKeys(host).sort(),
+        plain: Object.getPrototypeOf(host) === Object.prototype || Object.getPrototypeOf(host) === null,
+        approvals: Reflect.ownKeys(host.approvals).sort(),
+    });
+};`,
+    );
+    const app = await openApp(scriptedModel(), data);
+
+    try {
+        await app.setExtensionEnabled(owner(app), "measure.ts", true);
+        assert.deepEqual(app.webs.serviceOf("measure"), {
+            keys: [...publicHost()].sort(),
+            plain: true,
+            approvals: ["limit", "request", "waits"],
+        });
+    } finally {
+        await app.close();
+    }
+});
+
+/** A program with local bindings only. A string parameter named host is not the module's Host. */
+function sources(paths: string[]) {
+    return ts.createProgram(paths, {
+        noLib: true,
+        noResolve: true,
+        allowJs: true,
+        types: [],
+        target: ts.ScriptTarget.Latest,
+    });
+}
+
+/** Follow a rename of the module parameter, but not a different variable that happens to have the name host. */
+function hostValue(
+    node: ts.Expression,
+    checker: ts.TypeChecker,
+    seen = new Set<ts.Node>(),
+): boolean {
+    if (seen.has(node)) {
+        return false;
+    }
+
+    seen.add(node);
+
+    if (
+        ts.isParenthesizedExpression(node) ||
+        ts.isAsExpression(node) ||
+        ts.isNonNullExpression(node) ||
+        ts.isSatisfiesExpression(node)
     ) {
-        at = at.expression;
+        return hostValue(node.expression, checker, seen);
     }
 
-    return ts.isIdentifier(at) && at.text === "host";
+    if (!ts.isIdentifier(node)) {
+        return false;
+    }
+
+    const declaration = checker.getSymbolAtLocation(node)?.valueDeclaration;
+
+    if (!declaration) {
+        return false;
+    }
+
+    if (ts.isVariableDeclaration(declaration) && declaration.initializer) {
+        return hostValue(declaration.initializer, checker, seen);
+    }
+
+    if (!ts.isParameter(declaration)) {
+        return false;
+    }
+
+    const fn = declaration.parent;
+    const first =
+        ts.isFunctionDeclaration(fn) &&
+        dirname(fn.getSourceFile().fileName) === directory &&
+        fn.parameters[0] === declaration &&
+        fn.modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.DefaultKeyword);
+
+    // A value returned by a Host method (or an options object with a host field) is not a Host.
+    const type = declaration.type?.getText() ?? "";
+
+    return Boolean(
+        first ||
+        /^(?:(?:Pick|Readonly|Partial|Omit)<)?(?:PocketHost|Host)(?:$|[,>]|\s*\|)/.test(type),
+    );
 }
 
-/** What an import or a re-export loads at run time: nothing, when all of it is types. */
-function loaded(node: ts.Node): string | undefined {
+function imported(node: ts.Node): ts.Expression | undefined {
     if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
-        const names = ts.isImportDeclaration(node)
-            ? node.importClause?.namedBindings
-            : node.exportClause;
-        const typeOnly = ts.isImportDeclaration(node)
-            ? node.importClause?.isTypeOnly === true ||
-              (node.importClause !== undefined &&
-                  node.importClause.name === undefined &&
-                  names !== undefined &&
-                  ts.isNamedImports(names) &&
-                  names.elements.length > 0 &&
-                  names.elements.every((each) => each.isTypeOnly))
-            : node.isTypeOnly;
-
-        return !typeOnly && node.moduleSpecifier && ts.isStringLiteral(node.moduleSpecifier)
-            ? node.moduleSpecifier.text
-            : undefined;
+        return node.moduleSpecifier;
     }
 
-    if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) {
-        const [address] = node.arguments;
-
-        return address !== undefined && ts.isStringLiteralLike(address) ? address.text : undefined;
+    if (ts.isExternalModuleReference(node)) {
+        return node.expression;
     }
 
-    return undefined;
+    if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument)) {
+        return node.argument.literal;
+    }
+
+    if (
+        ts.isCallExpression(node) &&
+        (node.expression.kind === ts.SyntaxKind.ImportKeyword ||
+            (ts.isIdentifier(node.expression) && node.expression.text === "require"))
+    ) {
+        return node.arguments[0];
+    }
 }
 
-/**
- * What a module uses that a drop-in cannot: files of core or of another module (`goals.ts`, from `src/server/`), and
- * members of the host that the public types leave out (`host.goals`). Its own folder's server files count as its own.
- */
-function outside(file: string, open: ReadonlySet<string>): string[] {
-    const own = join(directory, file.replace(/\.ts$/, "")) + sep;
+/** Server workers can load a separately installed npm engine from its package folder, not a computed core path. */
+function installedPackage(expr: ts.Expression, checker: ts.TypeChecker): boolean {
+    if (
+        !ts.isPropertyAccessExpression(expr) ||
+        expr.name.text !== "href" ||
+        !ts.isCallExpression(expr.expression) ||
+        expr.expression.expression.getText() !== "pathToFileURL"
+    ) {
+        return false;
+    }
+
+    const address = expr.expression.arguments[0];
+    const variable = address && checker.getSymbolAtLocation(address)?.valueDeclaration;
+    const init = variable && ts.isVariableDeclaration(variable) && variable.initializer;
+
+    if (!init || !ts.isCallExpression(init) || init.expression.getText() !== "join") {
+        return false;
+    }
+
+    const parts = init.arguments.slice(1);
+
+    return (
+        parts.length > 2 &&
+        parts[0]?.getText() === '"node_modules"' &&
+        parts.every(
+            (part) =>
+                ts.isStringLiteralLike(part) && /^[@a-zA-Z0-9_][@a-zA-Z0-9._-]*$/.test(part.text),
+        )
+    );
+}
+
+/** Report imports, including type-only, lazy and CommonJS imports, in every file, even an unused helper. */
+function outside(
+    source: ts.SourceFile,
+    program: ts.Program,
+    own: string,
+    open: ReadonlySet<string>,
+): string[] {
+    const checker = program.getTypeChecker();
     const found = new Set<string>();
-    const seen = new Set<string>();
-    const next = [join(directory, file)];
+    const browser = /\.m?js$/.test(source.fileName);
 
-    const look = (path: string) => {
-        const visit = (node: ts.Node) => {
-            const address = loaded(node);
-
-            if (address !== undefined && /^\.\.?\//.test(address)) {
-                const target = resolve(dirname(path), address);
-
-                if (!target.startsWith(own)) {
-                    found.add(relative(server, target).split(sep).join("/"));
-                } else if (/\.(ts|js|mjs)$/.test(target) && existsSync(target)) {
-                    next.push(target);
-                }
+    const inspect = (expr: ts.Expression) => {
+        if (!ts.isStringLiteralLike(expr)) {
+            if (browser || !installedPackage(expr, checker)) {
+                found.add(`computed import: ${expr.getText()}`);
             }
 
-            const names =
-                ts.isPropertyAccessExpression(node) && isHost(node.expression)
-                    ? [node.name.text]
-                    : ts.isVariableDeclaration(node) &&
-                        ts.isObjectBindingPattern(node.name) &&
-                        node.initializer !== undefined &&
-                        isHost(node.initializer)
-                      ? node.name.elements.map((each) => (each.propertyName ?? each.name).getText())
-                      : [];
+            return;
+        }
 
-            for (const name of names) {
-                if (!open.has(name)) {
-                    found.add(`host.${name}`);
-                }
+        const spec = expr.text;
+
+        if (/^\.{1,2}\//.test(spec)) {
+            const target = resolve(dirname(source.fileName), spec.split(/[?#]/)[0]!);
+
+            if (
+                spec.includes("%") ||
+                !target.startsWith(own + sep) ||
+                !existsSync(target) ||
+                !realpathSync(target).startsWith(realpathSync(own) + sep)
+            ) {
+                found.add(spec);
             }
 
-            ts.forEachChild(node, visit);
-        };
+            return;
+        }
 
-        visit(parse(path));
+        // A file ending in mjs can also be a Node worker, not a browser entry.
+        if (spec.startsWith("node:") && isBuiltin(spec)) {
+            return;
+        }
+
+        if (browser) {
+            if (
+                !Object.hasOwn(map.imports, spec) ||
+                !map.imports[spec]!.startsWith("/vendor/") ||
+                !/^[a-z][a-z0-9/-]*$/.test(spec)
+            ) {
+                found.add(spec);
+            }
+
+            return;
+        }
+
+        if (spec === "pi-pocket") {
+            return;
+        }
+
+        if (spec.startsWith("pi-pocket/")) {
+            const name = /^pi-pocket\/api\/([a-z][a-z0-9-]*)$/.exec(spec)?.[1];
+
+            if (!name || !existsSync(join(api, name + ".ts"))) {
+                found.add(spec);
+            }
+
+            return;
+        }
+
+        if (!/^(@[a-z0-9._-]+\/)?[a-z0-9][a-z0-9._-]*(?:\/[a-z0-9_][a-z0-9._-]*)*$/i.test(spec)) {
+            found.add(spec);
+        }
     };
 
-    for (let path = next.pop(); path !== undefined; path = next.pop()) {
-        if (!seen.has(path) && statSync(path).isFile()) {
-            seen.add(path);
-            look(path);
+    const visit = (node: ts.Node) => {
+        const expr = imported(node);
+
+        if (expr) {
+            inspect(expr);
         }
-    }
+
+        if (!browser) {
+            const member = (key: string) => {
+                if (!open.has(key)) {
+                    found.add(`host.${key}`);
+                }
+            };
+
+            if (ts.isPropertyAccessExpression(node) && hostValue(node.expression, checker)) {
+                member(node.name.text);
+            }
+
+            if (ts.isElementAccessExpression(node) && hostValue(node.expression, checker)) {
+                const arg = node.argumentExpression;
+
+                member(ts.isStringLiteralLike(arg) ? arg.text : `[${arg.getText()}]`);
+            }
+
+            if (
+                ts.isVariableDeclaration(node) &&
+                ts.isObjectBindingPattern(node.name) &&
+                node.initializer &&
+                hostValue(node.initializer, checker)
+            ) {
+                for (const part of node.name.elements) {
+                    const key = part.propertyName ?? part.name;
+
+                    if (!part.dotDotDotToken) {
+                        member(ts.isStringLiteralLike(key) ? key.text : key.getText());
+                    }
+                }
+            }
+        }
+
+        ts.forEachChild(node, visit);
+    };
+
+    visit(source);
 
     return [...found].sort();
 }
 
-test("what each shipped module takes from outside the public contract is as written down, and no more", () => {
-    const written = JSON.parse(
-        readFileSync(new URL("./plugin-boundary.json", import.meta.url), "utf8"),
-    ) as Record<string, string[]>;
+function code(folder: string): string[] {
+    return readdirSync(folder, { recursive: true, encoding: "utf8" })
+        .filter((file) => /\.[cm]?[jt]s$/.test(file) && !file.endsWith(".test.ts"))
+        .map((file) => join(folder, file));
+}
+
+test("the public boundary catches escaped paths, aliases, types, helpers and browser imports, not strings named host", () => {
+    const folder = join(root, "boundary");
+    const own = join(folder, "copy");
+
+    mkdirSync(own, { recursive: true });
+    const fixture = {
+        "helper.ts": `import type { Host } from "pi-pocket";
+        export type { Private } from "../../private.ts";
+        export default function setup(agent: Host) {
+            const h = agent; const { hidden: local } = h;
+            h["other"]; h.notice(); (h as Host).private;
+            ((host: string) => host.replace("", ""))("example");
+            let host = "domain"; host.endsWith(".local");
+            ((row: ReturnType<Host["modelInfo"]>) => row.name)({});
+            ((settings: { provider: Host, timeout: number }) => settings.timeout)({});
+            return import("pi-pocket/api/../config");
+        }`,
+        "client.js": 'import "/store.js"; export * from "./lazy.mjs";',
+        "lazy.mjs": 'import("../other.js"); import(userInput);',
+        "worker.cjs": 'require("../other.cjs");',
+    };
+    const paths = Object.entries(fixture).map(([file, text]) => {
+        const path = join(own, file);
+
+        writeFileSync(path, text);
+
+        return path;
+    });
+    const program = sources(paths);
     const open = publicHost();
-    const now = Object.fromEntries(
-        files
-            .sort()
-            .map((file) => [file, outside(file, open)] as const)
-            .filter(([, uses]) => uses.length > 0),
+    const problems = paths.map((path) => outside(program.getSourceFile(path)!, program, own, open));
+
+    assert.deepEqual(problems, [
+        [
+            "../../private.ts",
+            "host.hidden",
+            "host.other",
+            "host.private",
+            "pi-pocket/api/../config",
+        ],
+        ["/store.js"],
+        ["../other.js", "computed import: userInput"],
+        ["../other.cjs"],
+    ]);
+});
+
+test("all bundled modules, helpers, public utilities and browser files stay inside the supported contract", () => {
+    const paths = [...code(directory), ...code(api)];
+    const program = sources(paths);
+    const open = publicHost();
+    const violations: Record<string, string[]> = {};
+
+    for (const path of paths) {
+        const relativePath = relative(directory, path);
+        const own = path.startsWith(api + sep)
+            ? api
+            : join(directory, relativePath.split(sep)[0]!.replace(/\.[cm]?[jt]s$/, ""));
+        const problems = outside(program.getSourceFile(path)!, program, own, open);
+
+        if (problems.length) {
+            violations[relative(server, path).split(sep).join("/")] = problems;
+        }
+    }
+
+    // An inventory, never an allowlist. Keeping an exception here is itself a failure.
+    const inventory: unknown = JSON.parse(
+        readFileSync(new URL("./plugin-boundary.json", import.meta.url), "utf8"),
     );
 
-    // Something more here is a new private use: ask for a public member instead. Something less is progress: take it
-    // out of `plugin-boundary.json`, so that it does not come back.
-    assert.deepEqual(now, written);
+    assert.deepEqual(inventory, {});
+    assert.deepEqual(violations, inventory);
 });
