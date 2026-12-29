@@ -4576,6 +4576,42 @@ export interface Added<S> {
 }
 
 /**
+ * Props for the portable components. Use layout and theme values that both hosts understand.
+ * @since 0.38.0
+ * @experimental
+ */
+export interface PortableProps {
+    children?: ComponentChildren;
+    class?: string;
+    title?: string;
+    style?: string | Record<string, string | number | undefined>;
+    role?: string;
+    "aria-label"?: string;
+    "aria-hidden"?: boolean;
+    "aria-expanded"?: boolean;
+    "aria-pressed"?: boolean;
+    "aria-current"?: string | boolean;
+}
+
+/**
+ * Components shared by web and Desktop modules. Use `pocket.h` or `pocket.html`.
+ * @since 0.38.0
+ * @experimental
+ */
+export interface PortableUI {
+    readonly Row: FunctionComponent<PortableProps>;
+    readonly Column: FunctionComponent<PortableProps>;
+    readonly Text: FunctionComponent<PortableProps>;
+    readonly Button: FunctionComponent<
+        PortableProps & { disabled?: boolean; onClick?: () => void }
+    >;
+    readonly Icon: FunctionComponent<{ name: string; size?: number }>;
+    readonly Divider: FunctionComponent<PortableProps>;
+    readonly Spacer: FunctionComponent<PortableProps>;
+    readonly Scroll: FunctionComponent<PortableProps>;
+}
+
+/**
  * The props of `pocket.Icon`.
  * @since 0.14.0
  */
@@ -4743,6 +4779,18 @@ export interface Pocket {
      * @since 0.14.0
      */
     readonly title: string;
+    /**
+     * Which host draws this module. This is not the server's `Host` and grants no permissions.
+     * @since 0.38.0
+     * @experimental
+     */
+    readonly host: { readonly runtime: "web" | "desktop" };
+    /**
+     * The portable components.
+     * @since 0.38.0
+     * @experimental
+     */
+    readonly ui: PortableUI;
     /**
      * The app's Preact `h`.
      * @since 0.14.0

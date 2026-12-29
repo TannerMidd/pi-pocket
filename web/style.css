@@ -22733,6 +22733,43 @@ textarea.notes {
     }
 }
 
+/* Portable components (`pocket.ui`). Buttons and icons use the ordinary controls above. */
+.portable-row,
+.portable-column {
+    display: flex;
+    min-width: 0;
+    min-height: 0;
+}
+
+.portable-row {
+    align-items: center;
+}
+
+.portable-column {
+    flex-direction: column;
+}
+
+.portable-text {
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.portable-divider {
+    margin: 0;
+    border: 0;
+    border-top: 1px solid var(--line);
+}
+
+.portable-spacer {
+    flex: 1;
+}
+
+.portable-scroll {
+    min-width: 0;
+    min-height: 0;
+    overflow: auto;
+}
+
 /* ─── Extensions' pages ──────────────────────────────────────── */
 
 /*

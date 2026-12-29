@@ -169,6 +169,8 @@ export const PAGES = {
         "MentionItem",
         "CallSummary",
         "Added",
+        "PortableProps",
+        "PortableUI",
         "IconProps",
         "LoaderProps",
         "MarkdownProps",

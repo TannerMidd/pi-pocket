@@ -233,6 +233,26 @@ Pi Pocket keeps these names. They are part of [the theme surface](reference/them
 
 To load a stylesheet of your own, put it in the module's folder, and call `pocket.style(path)`. The stylesheet goes in the app's own cascade layer: it wins and loses against the app's rules by specificity and order, and a theme's rules win over both. Do not add a `<link>` of your own: it would be outside the layers, and win over the app and the theme alike.
 
+## Portable components
+
+To draw a view that both clients support, use `pocket.ui` (experimental since 0.38.0). It gives you components for the same `h` or `html` call, not another registration API. For example, a heading and a button:
+
+```js
+const { h, ui } = pocket;
+
+function Heading({ label, open }) {
+    return h(
+        ui.Row,
+        { style: { gap: "8px" } },
+        h(ui.Text, {}, label),
+        h(ui.Spacer),
+        h(ui.Button, { "aria-label": "Open", onClick: open }, h(ui.Icon, { name: "folder" })),
+    );
+}
+```
+
+Use `pocket.host?.runtime === "web"` for a part that needs the browser. `"desktop"` means native Desktop. Neither means that every extension point exists in that client. Check for the feature you need. Common props, icon names and the other components are in [`PortableUI`](reference/pocket.md#portableui).
+
 ## When it fails
 
 A browser module fails alone, and the rest of the app continues.

@@ -1337,6 +1337,40 @@ function routeOf(module, path) {
     return `x/${module}/${relative}`;
 }
 
+/** Portable pieces draw with this page's own controls. Only a button takes a handler. */
+const portable = (tag, base) => (props) =>
+    h(
+        tag,
+        {
+            class: props.class ? `${base} ${props.class}` : base,
+            title: props.title,
+            style: props.style,
+            role: props.role,
+            "aria-label": props["aria-label"],
+            "aria-hidden": props["aria-hidden"],
+            "aria-expanded": props["aria-expanded"],
+            "aria-pressed": props["aria-pressed"],
+            "aria-current": props["aria-current"],
+            ...(tag === "button" && {
+                type: "button",
+                disabled: props.disabled,
+                onClick: props.onClick,
+            }),
+        },
+        tag === "hr" ? null : props.children,
+    );
+
+const ui = Object.freeze({
+    Row: portable("div", "portable-row"),
+    Column: portable("div", "portable-column"),
+    Text: portable("span", "portable-text"),
+    Button: portable("button", "button"),
+    Icon,
+    Divider: portable("hr", "portable-divider"),
+    Spacer: portable("span", "portable-spacer"),
+    Scroll: portable("div", "portable-scroll"),
+});
+
 function pocketFor(record) {
     const live = () => liveRecord(record);
 
@@ -1493,6 +1527,8 @@ function pocketFor(record) {
 
     return Object.freeze({
         version: POCKET_API,
+        host: Object.freeze({ runtime: "web" }),
+        ui,
         get pocketVersion() {
             return store.state.server?.pocketVersion;
         },
