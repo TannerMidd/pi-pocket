@@ -622,7 +622,17 @@ rail(spec: RailSpec): Added<RailSpec>;
 
 Since 0.14.0 · Stable
 
-Adds a button under **Tools** in the navigation rail or phone's bottom bar. See [`RailSpec`](#railspec).
+Adds a button under **Tools** in the navigation rail or phone's bottom bar. A person can pin it to the rail. Since 0.38.0, `group` can put it in **Activity**, or in the navigation itself. See [`RailSpec`](#railspec).
+
+### `place`
+
+```ts
+place(spec: PlaceSpec): Added<PlaceSpec>;
+```
+
+Since 0.38.0 · Experimental
+
+Adds a tile among the session's places: in the menu, and in the sheet beside the message box. A [panel](#panel) has a tile without it. A person can hide and move it in Appearance → Layout. See [`PlaceSpec`](#placespec).
 
 ### `menu`
 
@@ -936,6 +946,8 @@ use(service: "core:home"): HomeService;
 use(service: "core:session-list"): SessionListService;
 use(service: "core:automations"): AutomationService;
 use(service: "core:media"): MediaService;
+use(service: "core:boards"): BoardsService;
+use(service: "core:peeks"): PeeksService;
 use(service: "core:pip"): PipService;
 use(service: "core:plan"): PlanService;
 use(service: "core:goals"): GoalsService;
@@ -1170,12 +1182,26 @@ Buttons, rows, and actions of modules show in the order in which the server list
 ### `RailSpec`
 
 ```ts
-type RailSpec = Action & {
+type RailSpec = (Action | { pins: () => readonly RailPin[] }) & {
     id: string;
     title: string;
     icon?: string;
     iconPath?: string;
     badge?: number | string | null | false;
+    label?: string;
+    group?: "tools" | "activity" | "navigation";
+    available?: () => boolean;
+    shows?: (where: { location: "bar" | "rail"; touchWide: boolean }) => boolean;
+    getTitle?: () => string;
+    getHint?: () => string;
+    getBadge?: () => number | string;
+    pressed?: () => boolean;
+    current?: () => boolean;
+    lit?: () => boolean;
+    news?: () => boolean;
+    alert?: () => boolean;
+    press?: (event: PointerEvent, leave: () => void) => void;
+    keepMenu?: boolean;
 };
 ```
 
@@ -1189,7 +1215,66 @@ A button on the rail.
 - `iconPath`: an icon of your own, as the `d` of a stroked SVG path in a 24 × 24 box.
 - `badge`: a short count or word on the button. `0`, `NaN`, `-Infinity`, `""`, `"0"`, `null`, and `false` show no badge, as the app's own counts do at 0. A count that is too large shows a maximum with `+`. Long text is cut, also in the button's label, without cutting a character in two. [Limits](limits.md#browser-modules) gives the numbers.
 
+The rest is since 0.38.0 and experimental. A function that throws, or returns another type, counts as not there.
+
+- `group`: `"tools"` (the default) or `"activity"` for a row in that menu, which the person can pin to the rail. `"navigation"` gives the button a place of its own in the rail and in a phone's bar, with no row and no pin. The person can hide it in Layout.
+- `shows`: for `"navigation"`, whether it shows in the rail or in the bar. `touchWide` is a large touch screen.
+- `available`: whether the button is there now. Use it for a feature that can be off.
+- `label`: the words under its pin, when `title` is too long. `getTitle`: the pin's tooltip now.
+- `getHint`: short words in the row, instead of the badge. `getBadge`: the badge now.
+- `pressed`: whether it is on now, for a `run` that turns something on and off. `current`: whether the sheet that `run` opens shows now.
+- `lit`, `news`, `alert`: something works, something is new, or something needs attention.
+- `press`: runs as the pointer goes down, before `run`. `leave()` closes the sheet or drawer that the button is in.
+- `keepMenu`: with `true`, `run` leaves the menu open, as in [`MenuSpec`](#menuspec).
+- `pins`: instead of an action, a list that changes, such as favorites. See [`RailPin`](#railpin). The person hides or shows them all together in Layout.
+
+A module can leave a row out of Tools and Activity with `pocket.arrange("rail", { hide: ["core:peeks"] })`. A person who pinned that button keeps the pin. Running now (`core:running`) stays: what runs is found and stopped there.
+
 The Tools drawer scrolls to show all the buttons.
+
+### `RailPin`
+
+```ts
+interface RailPin {
+    id?: string;
+    title: string;
+    label?: string;
+    icon?: string;
+    iconPath?: string;
+    badge?: number | string | null | false;
+    open?: boolean;
+    toggles?: boolean;
+    alert?: boolean;
+    widget?: string;
+    run(): unknown;
+}
+```
+
+Since 0.38.0 · Experimental
+
+One of the pins that a rail item with `pins` gives, 40 at most. `open` shows it as on, and `toggles` says that a press turns it on or off. `widget` is the id of the widget that it opens: while that widget says something short, those words show in the icon's place.
+
+### `PlaceSpec`
+
+```ts
+type PlaceSpec = Action & {
+    id: string;
+    title: string;
+    icon?: string;
+    iconPath?: string;
+    badge?: number | string | null | false;
+    available?: () => boolean;
+    getBadge?: () => number | string;
+    pressed?: () => boolean;
+    news?: () => boolean;
+    newsLabel?: string;
+    keepMenu?: boolean;
+};
+```
+
+Since 0.38.0 · Experimental
+
+A tile among the session's places. The fields are as in [`RailSpec`](#railspec). `newsLabel` says in words what the dot of `news` means. A top bar button with the same id in the module gets no second row in the menu.
 
 ### `MenuSpec`
 
@@ -1202,7 +1287,7 @@ type MenuSpec = Action & {
     id: string;
     label: string;
     hint?: string;
-    group?: "app" | "session" | "agent" | "automation";
+    group?: "app" | "session" | "agent" | "automation" | "activity";
     keepMenu?: boolean;
 };
 ```
@@ -1217,7 +1302,7 @@ A row in the menu. It goes in the App group by default.
 - `id`: the row's id in the module.
 - `label`: the row's words.
 - `hint`: short words on the right of the row.
-- `group` (since 0.21.0 · experimental): `"app"` (the default) shows the row in the App group, including without a session. `"session"` shows it in the Session group only when a session is open. Since 0.38.0, `"agent"` and `"automation"` show it in those groups of the session menu's Context page. Older apps ignore the field and use the App group.
+- `group` (since 0.21.0 · experimental): `"app"` (the default) shows the row in the App group, including without a session. `"session"` shows it in the Session group only when a session is open. Since 0.38.0, `"agent"` and `"automation"` show it in those groups of the session menu's Context page, and `"activity"` shows it under **This session** in Activity. Older apps ignore the field and use the App group.
 - `keepMenu` (since 0.38.0 · experimental): with `true`, `run` leaves the menu open. Use it for a `run` that opens one of the app's sheets, so that back from the sheet is the menu again. A row with `sheet` does this already.
 
 ### `LauncherSpec`
@@ -1676,15 +1761,89 @@ What `usePoint` gives for a `keyed` point.
 
 ```ts
 interface MediaService {
+    offered(place: "artifacts" | "all-artifacts" | "widgets"): boolean;
     available(place: "artifacts" | "all-artifacts" | "widgets"): boolean;
+    shown(): "artifacts" | "all-artifacts" | "widgets" | null;
     open(place: "artifacts" | "all-artifacts" | "widgets"): void;
     nextWidget(): boolean;
+    widgets(): readonly Readonly<{
+        id: string;
+        name: string;
+        short: string;
+        icon: string;
+        open: boolean;
+        folds: boolean;
+        alert: boolean;
+    }>[];
+    openWidget(id: string): void;
 }
 ```
 
 Since 0.38.0 · Experimental
 
-The app's service `core:media`. `available` asks if the **destination** is available, not whether Pi can create more. `open` checks again and opens that list. `nextWidget` steps through open widgets or returns false when there are none. See [Artifacts and widgets](../points.md#artifacts-and-widgets).
+The app's service `core:media`. `available` asks if the **destination** is available, not whether Pi can create more. `offered` is the same for a button that Layout names while no session is open. `shown` is the list that shows now. `open` checks again and opens that list. `nextWidget` steps through open widgets or returns false when there are none. See [Artifacts and widgets](../points.md#artifacts-and-widgets).
+
+`widgets` gives the favorites, 6 at most, then the open widgets that only the rail shows, on a large touch screen. `short` is the name for a narrow rail. `folds`: a press folds the widget or shows it again. `openWidget` opens one of them.
+
+### `BoardsService`
+
+```ts
+interface BoardsService {
+    get(): Readonly<{
+        board: string | null;
+        running: Readonly<{ sessions: number; working: number; waiting: number }>;
+        subagents: Readonly<{
+            available: boolean;
+            working: number;
+            waiting: number;
+            failed: number;
+        }>;
+        here: Readonly<{ active: number; waiting: number }>;
+    }>;
+    toggle(board: "running" | "subagents"): void;
+    prefetch(): void;
+    showHere(): void;
+}
+```
+
+Since 0.38.0 · Experimental
+
+The boards of what runs: the app's service `core:boards`. The counts are of the sessions this person can see.
+
+- `get`: the `board` that shows, the sessions that work or wait (`running`), their subagents, and the open session's subagents (`here`). `failed` leaves out those that somebody dealt with.
+- `toggle`: opens a board, or closes it when it shows. `prefetch` loads Running now ahead of a press.
+- `showHere`: unfolds the open session's subagents over its message box.
+
+### `PeeksService`
+
+```ts
+interface PeeksService {
+    get(): Readonly<{ available: boolean; on: boolean; waiting: boolean }>;
+    toggle(): void;
+}
+```
+
+Since 0.38.0 · Experimental
+
+Peek tiles, other sessions beside the open one: the app's service `core:peeks`. `waiting`: another session waits for a person.
+
+### `MessageRow`
+
+```ts
+interface MessageRow {
+    readonly model: Readonly<{
+        conversationId: number;
+        id: string;
+        from: "person" | "pi";
+        text: string;
+        busy: boolean;
+    }>;
+}
+```
+
+Since 0.38.0 · Experimental
+
+What the point [`core:message`](../points.md#a-messages-menu) gives a row in a message's menu. `busy`: a fork of the message opens now, so do not start anything else.
 
 ### `MediaViews`
 
@@ -1900,10 +2059,13 @@ Done when, in the session that this tab shows: the app's service `core:goals`. I
 interface MemoryService {
     available(): boolean;
     hint(): string;
-    open(): void;
+    open(draft?: string): void;
+    canRemember(): boolean;
     queue(id?: number): Readonly<{ count: number; restart: boolean }> | null;
     review(id?: number): void;
     remember(text: string): Promise<{ pending: boolean }>;
+    folded(): "card" | "badge";
+    setFolded(as: "card" | "badge"): void;
 }
 ```
 
@@ -1913,10 +2075,12 @@ The lessons that Pi keeps: the app's service `core:memory`.
 
 - `available`: memory is on, and a session is open.
 - `hint`: how many lessons apply here, in words. "" until they are known.
-- `open`: opens the sheet of lessons, which the point `core:memory` draws.
+- `open`: opens the sheet of lessons, which the point `core:memory` draws. `draft` is the start of a new lesson, cut to a lesson's length.
+- `canRemember`: this person can save a lesson here. It may have to wait for the owner.
 - `queue`: what waits for the owner, across every project and session. `restart`: the server must restart to list it. Null for everyone else, and until it is known. `id`: the session to ask from, else the one this tab shows.
 - `review`: opens the sheet of what waits for the owner.
 - `remember`: saves a lesson for this project. `pending`: it waits for the owner.
+- `folded`, `setFolded`: how this browser shows a lesson that waits, in activity that is folded: its card, or a badge.
 
 ### `PlanBar`
 
