@@ -6,8 +6,9 @@
  * `reload.ts`), who may load a browser module, and who may call a route stay in core, and a declaration that tries to
  * say so is refused. Only the app's own folder is read: a drop-in's `plugin.json` means nothing.
  */
-import { closeSync, constants, fstatSync, readFileSync } from "node:fs";
+import { closeSync, constants, fstatSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { arr, compile, int, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
 import { describe } from "./errors.ts";
 import { openNoFollowSync } from "./no-follow.ts";
@@ -94,16 +95,30 @@ function readDeclaration(path: string): PluginMetadata | undefined {
     }
 }
 
+/** Extension modules in a folder: `.ts` files, except tests and files starting with `_`. A missing folder has none. */
+export function moduleFiles(directory: string): string[] {
+    try {
+        return readdirSync(directory).filter(
+            (file) => file.endsWith(".ts") && !file.endsWith(".test.ts") && !file.startsWith("_"),
+        );
+    } catch {
+        return [];
+    }
+}
+
 const nameOf = (file: string) => file.replace(/\.ts$/, "");
 
 /** The declarations of the app's own modules, read once. */
 export class PluginCatalog {
+    readonly #files: readonly string[];
     readonly #entries = new Map<string, PluginMetadata>();
     /** What is wrong with the declarations, by module file. */
     readonly problems: ReadonlyMap<string, string>;
 
     /** `directory` is the app's own folder of modules, and `files` the modules in it (`goals.ts`). */
     constructor(directory: string, files: readonly string[]) {
+        this.#files = files;
+
         const problems = new Map<string, string>();
         const places = new Map<number, string>();
         const owners = new Map<string, string>();
@@ -171,6 +186,11 @@ export class PluginCatalog {
         return false;
     }
 
+    /** The modules' names, which no drop-in may have: with a declaration that reads or not. */
+    names(): Set<string> {
+        return new Set(this.#files.map(nameOf));
+    }
+
     get(file: string): PluginMetadata | undefined {
         return this.#entries.get(file);
     }
@@ -209,3 +229,8 @@ export class PluginCatalog {
         return new Set([...this.#entries.values()].flatMap((entry) => entry.tools ?? []));
     }
 }
+
+const SHIPPED = fileURLToPath(new URL("./extensions/", import.meta.url));
+
+/** What this Pi Pocket's own modules declare, as it started. */
+export const shippedPlugins = new PluginCatalog(SHIPPED, moduleFiles(SHIPPED));

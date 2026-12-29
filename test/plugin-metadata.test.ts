@@ -1,5 +1,5 @@
-// What Pi Pocket's own modules declare (`extensions/<name>/plugin.json`): that it reads, that it says what the loader
-// and the library say today, that each installed tool is declared, and that a declaration grants nothing.
+// What Pi Pocket's own modules declare (`extensions/<name>/plugin.json`): that it reads, that the loader and
+// the library go by it, that each installed tool is declared, and that a declaration grants nothing.
 import { cleanUp, openApp, owner, root, scriptedModel } from "./helpers.ts";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
@@ -7,9 +7,10 @@ import { join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { createRegistry } from "@earendil-works/pi-durable";
+import { ConfigStore } from "../src/server/config.ts";
 import type { PocketHost } from "../src/server/host.ts";
 import { parsePluginMetadata, PLUGIN_FILE, PluginCatalog } from "../src/server/plugin-metadata.ts";
-import { BUILT_IN_TOOLS, ExtensionLoader } from "../src/server/reload.ts";
+import { BUILT_IN_MODULES, BUILT_IN_TOOLS, ExtensionLoader } from "../src/server/reload.ts";
 // @ts-expect-error: browser module without declarations.
 import * as details from "../web/feature-details.js";
 // @ts-expect-error: browser module without declarations.
@@ -74,26 +75,66 @@ test("each module of the app declares itself, and no declaration is without its 
     assert.deepEqual(declared.map((name) => `${name}.ts`).sort(), [...files].sort());
 });
 
-test("the declarations give the order, titles, and first state that the loader gives", () => {
-    const old = listed(() => undefined);
-    const fresh = listed(() => false);
+test("the loader takes a module's title, place, and first state from its declaration, and a saved choice wins", () => {
+    const folder = join(root, "declared");
+    const dropIn = join(root, "declared-drop-ins");
 
-    assert.deepEqual(
-        catalog.inOrder(files),
-        old.map((module) => module.file),
-    );
+    const declare = (at: string, name: string, entry?: object) => {
+        mkdirSync(join(at, name), { recursive: true });
+        writeFileSync(join(at, `${name}.ts`), `/** ${name}. */\nthrow new Error("${name} ran");\n`);
 
-    for (const [at, module] of old.entries()) {
-        const { file, required } = module;
-
-        assert.equal(catalog.get(file)?.title, module.title, `${file}: title`);
-
-        // What is always on is core's to say, so no declaration decides it.
-        if (!required) {
-            assert.equal(catalog.startsOn(file, false), module.enabled, `${file}: old profile`);
-            assert.equal(catalog.startsOn(file, true), fresh[at]!.enabled, `${file}: new profile`);
+        if (entry !== undefined) {
+            writeFileSync(join(at, name, PLUGIN_FILE), JSON.stringify({ ...valid, ...entry }));
         }
-    }
+    };
+
+    declare(folder, "last", { title: "Last", order: 30, default: "on" });
+    declare(folder, "first", { title: "First", order: 10, default: "off" });
+    declare(folder, "bad", { order: "20" });
+    declare(folder, "bare");
+    // A drop-in says it starts on, and first: nobody reads that.
+    declare(dropIn, "mine", { title: "Theirs", order: 0, default: "on" });
+
+    const choices = new Map<string, boolean>();
+    const notices: string[] = [];
+    const loader = new ExtensionLoader(
+        createRegistry(),
+        {} as PocketHost,
+        { builtIn: folder, dropIn },
+        (file) => choices.get(file),
+        { notify: (_level, message) => notices.push(message) },
+    );
+    const rows = () => loader.list().map(({ title, enabled }) => [title, enabled]);
+
+    assert.deepEqual(rows(), [
+        ["First", false],
+        ["Last", true],
+        ["bad", false],
+        ["bare", true],
+        ["mine", false],
+    ]);
+    assert.equal(notices.length, 1);
+    assert.match(notices[0]!, /bad\.ts/);
+
+    choices.set("first.ts", true).set("last.ts", false).set("bad.ts", true).set("bare.ts", false);
+    assert.deepEqual(
+        rows().map(([, enabled]) => enabled),
+        [true, false, true, false, false],
+    );
+    assert.equal(notices.length, 1, "a declaration is read once, not for each list");
+});
+
+test("a new profile starts only what is declared on, and a choice from before wins", () => {
+    const config = new ConfigStore(join(root, "fresh"));
+    const on = () => files.filter((file) => config.extensionChoice(file) !== false).sort();
+
+    // Always on, or chosen for a new profile (`updates.ts`), or declared on.
+    assert.deepEqual(on(), ["customization.ts", "updates.ts"]);
+    assert.equal(config.extensionChoice("somebodys.ts"), false);
+
+    config.setExtensionEnabled("customization.ts", false);
+    config.setExtensionEnabled("goals.ts", true);
+    assert.deepEqual(on(), ["goals.ts", "updates.ts"]);
 });
 
 test("the declarations give the library's rows and the features' needs", () => {
@@ -119,12 +160,9 @@ test("the declarations give the library's rows and the features' needs", () => {
     }
 });
 
-test("the declared tools are the names a drop-in cannot take", () => {
-    const kept = [...catalog.tools()].filter((tool) => tool !== "sandbox");
-
-    // `BUILT_IN_TOOLS`, kept by hand, misses Gondolin's `sandbox`: its declaration closes that.
-    assert.deepEqual([...kept, ...CORE_TOOLS].sort(), [...BUILT_IN_TOOLS].sort());
-    assert.ok(!BUILT_IN_TOOLS.has("sandbox"), "the list has it now: compare it as the others");
+test("the declared tools and Pi's own are the names a drop-in cannot take", () => {
+    assert.deepEqual([...BUILT_IN_TOOLS].sort(), [...catalog.tools(), ...CORE_TOOLS].sort());
+    assert.deepEqual([...BUILT_IN_MODULES].map((name) => `${name}.ts`).sort(), [...files].sort());
 });
 
 test("each tool that a module installs is one that it declares", async () => {

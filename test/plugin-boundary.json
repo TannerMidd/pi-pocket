@@ -56,6 +56,7 @@
     "classifier-hub.ts": ["classifier-activity.ts"],
     "claude-code.ts": ["claude-code/provider.ts"],
     "codemode.ts": ["docs.ts", "errors.ts", "host.approvals", "host.toolNames"],
+    "customization.ts": ["customizations.ts", "host.customizations"],
     "design.ts": [
         "artifact-state.ts",
         "artifacts.ts",
