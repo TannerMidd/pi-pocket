@@ -3548,6 +3548,8 @@ function dockItems(slot) {
             open: {
                 path: pathOf(spec),
                 label: spec.title,
+                panel: action.panel,
+                active: () => opened(record, action),
                 run: () => liveRecord(record) && dockAvailable(spec) && activate(record, action),
             },
             render: () => {
