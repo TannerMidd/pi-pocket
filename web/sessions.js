@@ -10,7 +10,8 @@ import { keyHint } from "./keys.js";
 import { Navigation } from "./navigation.js";
 import { PinStrip } from "./rail-pins.js";
 import { atWork, belongsTo, familyIndex } from "./session-tree.js";
-import { SESSION_PARTS } from "./shipped-points.js";
+import { safeMode } from "./safe-mode.js";
+import { DEFAULTS, SESSION_PARTS } from "./shipped-points.js";
 import {
     actions,
     canSteer,
@@ -613,6 +614,27 @@ addEventListener("pocket:signedOut", () => {
     }
 });
 
+/** How long the first list of a page waits for its module, once the sessions are here: the plain one never flashes. */
+const COMING_MS = 600;
+const LIST_MODULE = DEFAULTS.sessions.split(":")[1];
+let waits = true;
+
+/** The module that draws the list is on its way. One that takes long, or fails, leaves the place to the plain list. */
+const isComing = () =>
+    waits &&
+    !safeMode() &&
+    (store.state.server?.ui ?? []).some(({ module }) => module === LIST_MODULE);
+
+const stopWaiting = store.subscribe(({ sessionsLoaded }) => {
+    if (sessionsLoaded) {
+        stopWaiting();
+        setTimeout(() => {
+            waits = false;
+            store.set({});
+        }, COMING_MS);
+    }
+});
+
 const isWord = (value) => typeof value === "string" && value.length <= 40;
 const isCount = (value) => Number.isFinite(value) && value >= 0;
 /** What the index of sessions keeps, in the route that opened it (`family-route.js`): Back shows it as it was. */
@@ -896,7 +918,7 @@ function List({
         Header: () => plainHead(model, actions),
         Search: () => plainSearch(model, actions),
         Tabs: () => null,
-        List: () => html`<${PlainRows} ...${model} />`,
+        List: () => html`<${PlainRows} ...${model} loaded=${model.loaded && !isComing()} />`,
     };
     // The parts that the module's own list is made of, for a person's own.
     const part = (name) => () =>

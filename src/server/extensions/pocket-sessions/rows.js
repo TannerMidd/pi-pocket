@@ -532,6 +532,28 @@ export function createRows(pocket, kit, rowPoint) {
             [groups, asking, allNeeds, expand],
         );
         const total = groups.reduce((sum, group) => sum + views.get(group).sessions.length, 0);
+        // The list's own groups, and their sections as last drawn: a search hides them, and they stay as they were until
+        // it ends.
+        const under = useRef({ searching: false, list: null, sections: null }).current;
+
+        if (!searching) {
+            under.list = { groups, views, expand };
+        } else if (base && under.list === null) {
+            // It opened with a search in place.
+            const baseIds = new Set(base.shown.map(({ id }) => id));
+
+            under.list = {
+                groups: base.groups,
+                views: new Map(
+                    base.groups.map((group) => [
+                        group,
+                        groupView(group, { nodes, shownIds: baseIds, asking, all: allNeeds }),
+                    ]),
+                ),
+                expand: null,
+            };
+        }
+
         const visible = useRef([]);
 
         visible.current = useMemo(
@@ -885,7 +907,11 @@ export function createRows(pocket, kit, rowPoint) {
             const shortcut = group.key === "linked-shortcuts";
             const kids = index || words ? null : session.kids;
             const canExpand =
-                expand !== null && !shortcut && kids > 0 && hasInlineChildren(node, expand);
+                !words &&
+                Boolean(under.list?.expand) &&
+                !shortcut &&
+                kids > 0 &&
+                hasInlineChildren(node, under.list.expand);
             const trail = (index || words || shortcut) && breadcrumb(node);
             const hit = words ? hitOf(session, words, app().words(id), short) : undefined;
             const details = [
@@ -933,11 +959,12 @@ export function createRows(pocket, kit, rowPoint) {
 
         /** The groups of one view, with the rows its fill has drawn so far. */
         const sectionsOf = (view, words) => {
+            const list = view === "base" ? under.list : { groups, views };
             const node = rowsOf(view);
             let place = 0;
 
-            return (view === "base" ? base : found).groups.map((group) => {
-                const { items, sessions: rows, hidden } = views.get(group) ?? viewOf(group);
+            return list.groups.map((group) => {
+                const { items, sessions: rows, hidden } = list.views.get(group);
                 const first = place;
                 const folded = isClosed(group.key);
                 const needs = group.slot === "needs";
@@ -1019,9 +1046,6 @@ export function createRows(pocket, kit, rowPoint) {
                 </section>`;
             });
         };
-
-        // The list's own sections while a search hides them: not drawn again until it ends.
-        const under = useRef({ searching: false, sections: null }).current;
 
         if (base && !(searching && under.searching)) {
             under.sections = sectionsOf("base", "");
