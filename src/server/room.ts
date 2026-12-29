@@ -140,6 +140,8 @@ export type PeekSummary = {
         requestedBy?: string;
         /** An extension's question (`host.ask`): answered on its card, where its fields are. */
         form?: true;
+        /** Only the owner's app change card can turn on a new drop-in. */
+        customization?: true;
     }[];
 };
 
@@ -1439,6 +1441,9 @@ export class Room {
                         ? {}
                         : { requestedBy: request.requestedBy }),
                     ...(request.form === undefined ? {} : { form: true as const }),
+                    ...(request.customization === undefined
+                        ? {}
+                        : { customization: true as const }),
                 })),
         };
     }

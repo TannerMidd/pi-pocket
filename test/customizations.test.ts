@@ -3,6 +3,7 @@
 import {
     type App,
     cleanUp,
+    context,
     fakeTab,
     lastText,
     modelTexts,
@@ -220,6 +221,40 @@ test("the card gives the owner Undo instead of a second notice, and manual switc
     );
     app.detach(tab.client);
     app.detach(other.client);
+});
+
+test("only the owner's peek marks an app change, not a normal call with the same name", async () => {
+    const id = await newSession(app);
+
+    write("peekdesk");
+    const change = await card(id, "peekdesk");
+    const room = await app.room(id);
+    const ordinary = app.approvals.request(
+        {
+            id: "ordinary",
+            conversationId: id,
+            taskId: change.taskId,
+            tool: change.tool,
+            subject: "An ordinary call",
+            reason: "Needs review",
+            createdAt: app.now(),
+        },
+        context,
+    );
+
+    try {
+        const [review, other] = room.peek(true)!.approvals;
+
+        assert.equal(review?.id, change.id);
+        assert.equal(review?.customization, true);
+        assert.equal(other?.tool, TOOL);
+        assert.ok(!("customization" in other));
+        assert.deepEqual(room.peek(false)!.approvals, [other]);
+    } finally {
+        await app.answerApproval("ordinary", false, owner(app));
+        await ordinary;
+        await app.answerApproval(change.id, false, owner(app));
+    }
 });
 
 test("a plain Allow, a guest, and Decline turn nothing on", async () => {
