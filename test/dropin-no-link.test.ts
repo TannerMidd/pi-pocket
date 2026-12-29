@@ -56,6 +56,14 @@ test("with no link, TypeScript finds Pi Pocket's packages and types from the dro
     fs.writeFileSync(
         probe,
         `import type { Host } from "./_pocket.d.ts";
+import type { Host as PublicHost, Web } from "pi-pocket";
+import { quoted } from "pi-pocket/api/fence";
+export function probe(host: PublicHost, web: Web): Host {
+    web.provide({ label: quoted(host.pocketVersion) });
+    // @ts-expect-error The public types must not silently become untyped.
+    host.noSuchMember();
+    return host;
+}
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import { McpClient } from "@earendil-works/pi-mcp";
 import { useState } from "preact/hooks";

@@ -2014,10 +2014,10 @@ export interface Web {
      */
     error(status: number, message: string): Error;
     /**
-     * Runs `dispose` when this version of the module goes. It can return a promise.
+     * Runs `dispose` when this version goes. It can return a promise. Older servers give no reason.
      * @since 0.14.0
      */
-    onDispose(dispose: () => unknown): void;
+    onDispose(dispose: (reason: "reload" | "off" | "stop") => unknown): void;
     /**
      * Draws the module's public pages: what anyone with one of its links sees at `/l/<token>`, with no sign-in. One
      * handler for each module.
@@ -2033,10 +2033,11 @@ export interface Web {
     readonly links: PublicLinks;
     /**
      * Offers other modules an object of this module's own, which they get with `web.use(module)`. One for each module, while it loads.
+     * An optional capability lets peers find a live provider by `cap:<name>`. This gives no permission.
      * @since 0.22.0
      * @experimental
      */
-    provide(service: object): void;
+    provide(service: object, options?: { capability: string }): void;
     /**
      * The service that a module that is on offers now, or `undefined`. Ask again each time that you need it: a reload replaces it.
      * @since 0.22.0

@@ -8,8 +8,6 @@ import type {
     ClassifierAnswer,
     ClassifierContext,
     ClassifierModel,
-    ClassifierQuestion,
-    ImageContent,
 } from "@earendil-works/pi-ai";
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { LOCAL_CLASSIFIER_SPEC } from "./local-classifier.ts";
@@ -32,78 +30,20 @@ export function isNoClassifier(error: unknown): boolean {
     return (error as { code?: unknown } | null)?.code === "no-classifier";
 }
 
-/** One classifier call: what the model judges, and what it answers. `host.classify` takes this. */
-export interface ClassifyRequest {
-    /**
-     * The classifier model, `provider/modelId`; the id may hold more slashes. A chat model is refused. Left out, or
-     * empty, the call uses the classifier model the owner chose in Providers, and throws when there is none.
-     */
-    model?: string;
-    /** What the model judges. */
-    state: Record<string, unknown>;
-    /** Images judged together with `state`. Only models whose input accepts images answer them. */
-    images?: ImageContent[];
-    /** What it answers, by question id: a choice, a score, or yes/no. At least one. */
-    questions: Record<string, ClassifierQuestion>;
-}
-
-/**
- * The classifier a module uses: its own "Classify model" setting when that is set, else the owner's choice in
- * Providers. Undefined when neither is: the module does nothing then, as when the classifier is down.
- */
-export function classifierFor(
-    host: { classifierModel?: () => string | undefined },
-    own: unknown,
-): string | undefined {
-    if (typeof own === "string" && own.trim() !== "") {
-        return own.trim();
-    }
-
-    // A module reloads into a running server before its host changes: until a restart, no shared choice.
-    return (
-        (typeof host.classifierModel === "function" ? host.classifierModel() : undefined) ||
-        undefined
-    );
-}
-
-/** The text a module sends to a classifier is cut to this many characters: an outsider's text has no other bound. */
-export const MAX_CLASSIFY_TEXT = 6_000;
-
-/** `text` cut to `max` characters, with a mark where it was cut. */
-export function capText(text: string, max = MAX_CLASSIFY_TEXT): string {
-    return text.length > max ? `${text.slice(0, max - 1)}…` : text;
-}
+import type { ClassifyRequest } from "./api/classify.ts";
+export {
+    type ClassifyRequest,
+    capText,
+    classifierFor,
+    MAX_CLASSIFY_TEXT,
+    withDeadline,
+} from "./api/classify.ts";
 
 /** The slice of Pi's model runtime a classifier call needs, so a test can fake it. */
 export type ClassifyRuntime = Pick<
     ModelRuntime,
     "getModelOfType" | "getModelsOfType" | "hasConfiguredAuth" | "classify"
 >;
-
-/** Run one call with a deadline: its value, or undefined when it failed or ran out of time, so the caller goes on. */
-export async function withDeadline<T>(
-    run: (signal: AbortSignal) => Promise<T>,
-    timeoutMs: number,
-): Promise<T | undefined> {
-    const controller = new AbortController();
-    let timer: NodeJS.Timeout | undefined;
-
-    try {
-        return await Promise.race([
-            run(controller.signal),
-            new Promise<undefined>((resolve) => {
-                timer = setTimeout(() => {
-                    controller.abort();
-                    resolve(undefined);
-                }, timeoutMs);
-            }),
-        ]);
-    } catch {
-        return undefined;
-    } finally {
-        clearTimeout(timer);
-    }
-}
 
 const SHAPE =
     'Expected: { model?: "provider/modelId", state: { ... }, questions: { <id>: { type: "choice" | "score" | "bool", instructions, criteria } } }.';

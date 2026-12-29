@@ -2,6 +2,7 @@
  * What browsers get: compact, display-ready JSON derived from the committed conversation view. Big strings (file
  * contents in tool arguments, long tool output) are clipped; a client asks for the full entry when the user expands it.
  */
+import { snippet } from "./api/fence.ts";
 import { estimateMessageTokens } from "@earendil-works/pi-ai/utils/estimate";
 import type { EntryRecord, LiveState, UsageState } from "@earendil-works/pi-durable";
 import {
@@ -1146,12 +1147,7 @@ export function plainText(markdown: string): string {
         .replace(/^[ \t]{0,3}(#{1,6}[ \t]+|>[ \t]?|[-*+][ \t]+|\d+\.[ \t]+)/gm, "");
 }
 
-/** A short single-line snippet of a message. */
-export function snippet(text: string, max = 280): string {
-    const flat = text.replace(/\s+/g, " ").trim();
-
-    return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
-}
+export { snippet } from "./api/fence.ts";
 
 /** The visible text of a projected entry, as plain text: what a person or Pi wrote. */
 export function entryText(entry: ClientEntry): string {

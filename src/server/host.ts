@@ -1288,7 +1288,7 @@ export interface ExtensionWeb {
      * Run `dispose` when this version of the module goes: replaced by an edit, turned off, or the server stopping. It
      * may return a promise: a stopping server waits for it, up to 3 s.
      */
-    onDispose(dispose: () => unknown): void;
+    onDispose(dispose: (reason: "reload" | "off" | "stop") => unknown): void;
     /**
      * A command people run from the message box as `/name`, while the module loads. It goes with this version of the
      * module, as routes do. `scope: "conversation"` is for whoever may drive the session; `"global"` is the owner's.
@@ -1313,7 +1313,7 @@ export interface ExtensionWeb {
     /** Make, list, and end the module's public links. Usable while the module runs, not only while it loads. */
     readonly links: PublicLinks;
     /** Offer other modules an object of the module's own (`web.use(module)` there). One for each module, while it loads. */
-    provide(service: object): void;
+    provide(service: object, options?: { capability: string }): void;
     /** The service a module that is on offers now, or undefined. Ask again each time: a reload replaces it. */
     use(module: string): unknown;
     /** Hear when a module's service comes, changes, or goes. Returns how to stop; it stops when this version goes. */

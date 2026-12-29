@@ -50,6 +50,7 @@ const seen = globalThis as unknown as {
     panelGone?: number;
     workspaceRequest?: WebRequest | ConversationWebRequest;
     workspaceHost?: PocketHost;
+    workspaceWeb?: ExtensionWeb;
     workspaceGate?: Promise<void>;
     workspaceWrite?: Promise<unknown>;
 };
@@ -158,6 +159,12 @@ import { defineDoc } from "@earendil-works/pi-durable";
 const Catalog = defineDoc({ kind: "x.workspace.catalog", version: 1, scope: "session", checkpointWhen: () => false, initial: () => ({ saved: 0 }) });
 export default function(host, web) {
     globalThis.workspaceHost = host;
+    globalThis.workspaceWeb = web;
+    web.conversationRoute("GET", "bind/:source", async req => {
+        globalThis.workspaceRequest = req;
+        await globalThis.workspaceGate;
+        return {};
+    }, { conversation: "source", access: "view" });
     web.route("GET", "catalog", async req => {
         globalThis.workspaceRequest = req;
         return await req.snapshot(Catalog, req.context) ?? { saved: 0 };
@@ -668,6 +675,42 @@ test("a file is served only when what was opened is the file that was checked", 
     } finally {
         closeSync(fd);
     }
+});
+
+test("adapters check the live request, actual source, current user and exact module version", async () => {
+    const source = await newSession(app);
+    let release!: () => void;
+    const previous = seen.workspaceRequest;
+
+    seen.workspaceGate = new Promise<void>((resolve) => {
+        release = resolve;
+    });
+    const waiting = call("Gale", `/api/x/workspace/bind/${source}`);
+    await until(() => seen.workspaceRequest !== previous, "bound request");
+    const request = seen.workspaceRequest as ConversationWebRequest;
+    const web = seen.workspaceWeb!;
+
+    try {
+        assert.equal(app.webs.identity(web), "workspace");
+        assert.throws(() => app.webs.request({ ...request }, "view"));
+        assert.throws(() => app.webs.request(request, "view", seen.panelWeb!));
+        assert.throws(() => new ExtensionWebs().request(request, "view"));
+        assert.throws(
+            () => app.webs.request(request, "steer", web),
+            "a view route stays a view route",
+        );
+        Object.assign(request.user, { id: people.owner!.id, role: "owner" });
+        Object.assign(request.conversation, { id: 88888 });
+        assert.equal(app.webs.request(request, "view", web).id, people.Gale!.id);
+        assert.throws(() => app.webs.request(request, "owner"));
+        assert.equal(app.webs.source(request), source);
+    } finally {
+        release();
+    }
+
+    assert.equal((await waiting).status, 200);
+    assert.throws(() => app.webs.request(request, "view"), /ended/);
+    assert.throws(() => app.webs.source(request), /ended/);
 });
 
 test("route documents are fresh, non-viewer writes that end with their request", async () => {
