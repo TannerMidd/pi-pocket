@@ -86,6 +86,7 @@ const POCKET_MEMBERS: Record<keyof Pocket, true> = {
     Loader: true,
     Markdown: true,
     Switch: true,
+    Confirm: true,
     formatAgo: true,
     formatDuration: true,
     me: true,

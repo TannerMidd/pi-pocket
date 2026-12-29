@@ -51,6 +51,23 @@ export default function setup(pocket) {
 
 Keep the top level of the module to declarations, and do its work in the default export: the app checks `pocketApi` after it imports the module ([API versions](reference/api-versions.md)). This module uses nothing that changed in version 2 of the extension API (a tool's `output`), so it keeps `pocketApi = 1` and still loads on Pi Pocket 0.18.
 
+## Browser imports
+
+Use relative imports within the module's folder. The app also supplies `preact`, `preact/hooks`, `htm`, `marked`, `dompurify`, `pele` and `katex` by name. No package install or CDN is needed. Do not import app files or internal vendor paths. Load a renderer only when the person needs it:
+
+```js
+const { render } = await import("pele");
+const { svg } = render(source, {
+    links: false,
+    images: false,
+    limit: 50_000,
+    outputLimit: 1_000_000,
+    maxEdges: 2_000,
+});
+```
+
+Renderer output is not safe markup. Bound the input and output. Sanitize SVG with `DOMPurify.sanitize` (the default export of `dompurify` is `DOMPurify`), forbid active elements and strip external URLs, including CSS URLs, as Diagrams does. For math, use `(await import("katex")).renderToString(source, { trust: false, maxExpand: 1000, maxSize: 5 })` and sanitize the result too. Load the math fonts with `pocket.style("math.css")` when needed; put `@import url("/vendor/katex.css");` in that file. For ordinary Markdown, prefer `pocket.Markdown`, which already cleans its output.
+
 ## What the folder serves
 
 - A folder serves its `.js`, `.mjs`, `.css`, and `.json` files, its images, and its fonts.
@@ -102,6 +119,8 @@ The components of pages and sheets get `pocket` and `close`. A sheet's component
 
 - `close` closes only that page or sheet, of that version, while it shows. When you keep it for later, it closes nothing else. `pocket.closePage()` closes the module's page that shows, and [`pocket.openHome()`](reference/pocket.md#openhome) goes home.
 - A page or sheet with an `id` that the module never added says that the module no longer has it.
+
+Use [`pocket.Confirm`](reference/pocket.md#confirm) for a destructive action in the sheet. It focuses Keep it, handles Escape and Back, and restores focus. It only calls your handlers: it cannot approve a tool or grant access.
 
 ### Desktop dialogs
 

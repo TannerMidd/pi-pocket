@@ -21,6 +21,7 @@ import { jumpToEntry } from "./chat.js";
 import { modulePresentationMode, setPresentationMode } from "./entry-presentation.js";
 import { highlightLines } from "./highlight.js";
 import { markdownChanged, setFences, setMath } from "./markdown-ext.js";
+import { Confirm } from "./model-confirm.js";
 import {
     checkContribution,
     checkPoint,
@@ -36,6 +37,7 @@ import {
     setPointRunner,
     withdraw,
 } from "./points.js";
+import "./artifact-frame.js";
 import "./session-service.js";
 import { ADAPTERS, CHOICES, DEFAULTS, itemName, itemOrder } from "./shipped-points.js";
 import { keyHint, reservedKey } from "./keys.js";
@@ -1497,6 +1499,7 @@ function pocketFor(record) {
         Loader,
         Markdown,
         Switch,
+        Confirm,
         // What a panel of the app's own kind needs.
         HtmlPreview,
         Marked,
