@@ -153,7 +153,10 @@ import {
 import { useBarFit } from "./top-bar-fit.js";
 import { toggleDictation, voiceAvailable } from "./voice.js";
 
-provideCore("browser", browserService(() => store.state));
+provideCore(
+    "browser",
+    browserService(() => store.state),
+);
 
 /** What changed in the session's folder: lines added and removed, and how many files. It opens Changes. */
 function ChangesButton() {
