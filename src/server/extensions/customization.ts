@@ -4,7 +4,7 @@
 import { StringEnum } from "@earendil-works/pi-ai";
 import { obj, opt, str } from "@earendil-works/pi-schema";
 import { defineExtension, defineTool } from "@earendil-works/pi-durable";
-import { CUSTOMIZATION_TOOL } from "../customizations.ts";
+import { CUSTOMIZATION_TOOL, type CustomizationInput } from "../customizations.ts";
 import type { PocketHost } from "../host.ts";
 
 export default function createCustomization(host: PocketHost) {
@@ -18,23 +18,46 @@ export default function createCustomization(host: PocketHost) {
     const tool = defineTool({
         name: CUSTOMIZATION_TOOL,
         description:
-            "Show the owner an app change you made for them, live in their tab: a drop-in extension (a new one waits for their tap) or a theme. Later saves show by themselves.",
+            "Change the owner's app in their tab: a drop-in (a new one waits for their tap), a theme, or one layout item.",
         parameters: obj(
             {
-                kind: StringEnum(["extension", "theme"] as const),
+                kind: StringEnum(["extension", "theme", "layout"] as const),
                 file: opt(str({ description: "extension: desk.ts" })),
-                id: opt(str({ description: "theme" })),
+                id: opt(str({ description: "theme or layout item, e.g. core:find" })),
+                slot: opt(
+                    StringEnum([
+                        "topbar",
+                        "rail",
+                        "places",
+                        "status",
+                        "composer",
+                        "reply",
+                    ] as const),
+                ),
+                action: opt(StringEnum(["show", "hide", "earlier", "later"] as const)),
                 summary: str({ description: "What changes, in a few words" }),
             },
             { open: true },
         ),
         // After a restart, a card that waited shows again, for the files as they are then.
         replay: "safe",
-        execute: async ({ kind, file, id, summary }, api, context) => {
-            const text =
-                kind === "theme"
-                    ? await customizations.apply({ kind, id: id ?? "", summary }, api, context)
-                    : await customizations.apply({ kind, file: file ?? "", summary }, api, context);
+        execute: async ({ kind, file, id, slot, action, summary }, api, context) => {
+            let input: CustomizationInput;
+
+            if (kind === "layout") {
+                if (!slot || !id || !action) {
+                    throw new Error("Give the layout slot, item id and action.");
+                }
+
+                input = { kind, slot, id, action, summary };
+            } else {
+                input =
+                    kind === "theme"
+                        ? { kind, id: id ?? "", summary }
+                        : { kind, file: file ?? "", summary };
+            }
+
+            const text = await customizations.apply(input, api, context);
 
             return { output: [{ type: "text" as const, text }] };
         },

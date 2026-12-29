@@ -44,6 +44,8 @@ A `default` is a component, or the name of a contribution: `"ext:<module>:<id>"`
 
 `validate` can refuse a contribution. It gets its `id`, `module`, `title`, `keys`, and `data`, and whether it `draws` and `runs`. Return a reason, or throw. A refused contribution is left out, and the others stay.
 
+When the owner [asks Pi to apply a drop-in](customize.md), `apply_customization` chooses its first available non-default view for each module's `slot` it contributes to, such as `pocket-home.welcome`. It does not choose `list`, `keyed` or `core:` points. Undo restores only the choices that changed and have not changed again.
+
 ## Contribute
 
 ```js

@@ -1,18 +1,19 @@
 /**
  * Changes to the app that the owner asked Pi for (`apply_customization`, `extensions/customization.ts`). Pi writes a
- * drop-in or a theme; this makes it show in the tab that asked, with nothing to find in settings.
+ * drop-in or a theme, or uses the existing layout controls, in the tab that asked.
  *
  * - A new drop-in runs with the owner's rights, so it stays off until the owner taps its card. The request of that tap
  *   turns it on, as the switch in Extensions does, and its answer tells the tab what to show. The tool turns nothing on.
- * - A drop-in that is on, or a theme (CSS, no code), needs no card: the tab that sent the message hears what to show.
+ * - A drop-in that is on, a theme (CSS, no code), or a layout choice needs no card. Only the submitting tab hears.
  *
- * A tab gets a hint, never a right: it chooses views and a theme in its own browser, as its person can by hand.
+ * A tab gets a hint, never a right: it chooses in its own browser, as its person can by hand.
  */
 import { randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { join } from "node:path";
 import type { Context } from "@earendil-works/chord/context";
 import { type ConversationId, LiveDoc, type ToolExecutionApi } from "@earendil-works/pi-durable";
+import type { SlotName } from "../../types/pocket.d.ts";
 import type { PocketApp } from "./app.ts";
 import type { User } from "./config.ts";
 import { dropInDigest, fromGallery } from "./dropin-digest.ts";
@@ -30,7 +31,14 @@ const UNSEEN = new RegExp(`[${INVISIBLE_CLASS}\\p{Zl}\\p{Zp}\\s]+`, "gu");
 /** The messages whose tab is remembered: the newest, as a run that long ago has ended. */
 const MAX_TURNS = 200;
 
-/** What a tab shows after a change: which views or theme to choose, and what its Undo may turn off. */
+type LayoutChange = {
+    kind: "layout";
+    slot: SlotName;
+    id: string;
+    action: "show" | "hide" | "earlier" | "later";
+};
+
+/** What a tab shows after a change, and what its Undo may turn off. */
 export type CustomizationHint = {
     /** Whom and which session it is for: a tab that has moved on drops it. */
     personId: string;
@@ -50,11 +58,13 @@ export type CustomizationHint = {
           error?: string;
       }
     | { kind: "theme"; id: string; rev: string | null }
+    | LayoutChange
 );
 
 export type CustomizationInput =
     | { kind: "extension"; file: string; summary: string }
-    | { kind: "theme"; id: string; summary: string };
+    | { kind: "theme"; id: string; summary: string }
+    | (LayoutChange & { summary: string });
 
 /** A card that waits: what it asks to turn on, and what became of it, for the tool. */
 type Asked = { file: string; digest: string; url?: string | null; ended?: string };
@@ -65,6 +75,16 @@ type Turn = { conversationId: ConversationId; requestId: string; by: string; tab
 
 const CHANGED =
     "Its files changed while the card waited, so nothing was turned on. Finish the files, then call this again.";
+
+function summaryLine(summary: string): string {
+    const line = summary.replace(UNSEEN, " ").trim().slice(0, MAX_SUMMARY);
+
+    if (line === "") {
+        throw new Error("Say in summary what it changes, in a line.");
+    }
+
+    return line;
+}
 
 export class Customizations {
     readonly #app: PocketApp;
@@ -211,6 +231,27 @@ export class Customizations {
             );
         }
 
+        if (input.kind === "layout") {
+            const tab = await this.#tab(id, by, context);
+
+            if (tab === undefined) {
+                return this.#notShown("The layout change");
+            }
+
+            // Only the browser knows which items are available and which can move or hide.
+            this.#send(tab, {
+                personId: by,
+                conversationId: Number(id),
+                title: summaryLine(input.summary),
+                kind: "layout",
+                slot: input.slot,
+                id: input.id,
+                action: input.action,
+            });
+
+            return "Asked the owner's tab to change its layout. Only that browser knows whether it changed. Do not claim it did.";
+        }
+
         return input.kind === "theme"
             ? this.#theme(input.id, id, by, context)
             : this.#extension(input, api, by, context);
@@ -271,11 +312,7 @@ export class Customizations {
             );
         }
 
-        const line = summary.replace(UNSEEN, " ").trim().slice(0, MAX_SUMMARY);
-
-        if (line === "") {
-            throw new Error("Say in summary what it changes, in a line.");
-        }
+        const line = summaryLine(summary);
 
         const approval = `${api.taskId}:${api.callId}`;
         const asked: Asked = { file, digest: dropInDigest(this.#folder, file) };
