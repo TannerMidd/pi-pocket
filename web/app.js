@@ -407,7 +407,15 @@ function Topbar({ jumpSlot, essential = false }) {
     useBarFit(backRef);
 
     const items = slotItems("topbar");
-    const nodes = (kept) => items.filter(({ id }) => kept(id)).map(({ node }) => node);
+    // A person's view of the bar holds every item but the app's own two, which follow it. Without one, each item keeps
+    // its place, also after the menu (`after: "core:menu"`).
+    const viewed = hasView("topbar");
+    const kept = ({ id }) => BAR_KEPT.has(id);
+    const firstKept = items.findIndex(kept);
+    const inside = items.filter((item, index) =>
+        viewed ? !kept(item) : firstKept === -1 || index < firstKept,
+    );
+    const following = items.filter((item) => !inside.includes(item));
     const titleBox = () => html`
         <div class="title">
             <button
@@ -446,7 +454,7 @@ function Topbar({ jumpSlot, essential = false }) {
             </span>
         </div>
     `;
-    const own = () => nodes((id) => !BAR_KEPT.has(id));
+    const own = () => inside.map(({ node }) => node);
     const linked = TOUCH.matches && html`<${LinkedSessions} />`;
     const parent = conversation?.kind === "subagent" ? conversation.parent?.id : undefined;
 
@@ -489,7 +497,7 @@ function Topbar({ jumpSlot, essential = false }) {
             `,
         )}
         ${essential && html`<${EssentialNav} />`}
-        ${nodes((id) => BAR_KEPT.has(id))}
+        ${following.map(({ node }) => node)}
     </header>`;
 }
 
