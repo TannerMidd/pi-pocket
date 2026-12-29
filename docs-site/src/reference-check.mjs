@@ -122,6 +122,7 @@ export const PAGES = {
         "StatusSpec",
         "Placement",
         "TopbarSpec",
+        "ComposerFrame",
         "ComposerButtonSpec",
         "Reply",
         "ReplyActionSpec",

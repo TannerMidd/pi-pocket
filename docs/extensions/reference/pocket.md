@@ -1395,6 +1395,12 @@ Since 0.19.0 · Experimental
 
 A button in the top bar. `title`, `icon`, `iconPath`, and `badge` are as for a rail button. A button that opens a page or a panel shows when it is open, and a second tap closes it.
 
+### `ComposerFrame`
+
+Unreleased · Experimental
+
+The full [message box](../views.md#composer-the-message-box), as opposed to a layout inside it. Pass this type as the first type argument of `pocket.contribute` with `"composer"` and `data: { frame: true }`. It adds display facts, the visible toolbar ids and their parts, suggestion and hint mounts, the individual delivery controls and actions to manage overflow. The draft, suggestion text and file data stay in the actual controls. See [the exact type](../../../types/pocket.d.ts).
+
 ### `ComposerButtonSpec`
 
 ```ts
