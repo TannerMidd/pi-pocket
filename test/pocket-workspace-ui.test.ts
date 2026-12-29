@@ -131,9 +131,7 @@ test("workspace: delayed start, panel and page handoff, nested choices and a ren
     const act = (method: string) =>
         page.evaluate(`(await import('/points.js')).serviceOf('mine').${method}()`);
     const choose = (choices: Record<string, string>) =>
-        page.evaluate(
-            `(await import('/view-choices.js')).setViewChoices(${JSON.stringify(choices)})`,
-        );
+        page.evaluate(`setViewChoices(${JSON.stringify(choices)})`);
     const box = has(editor);
 
     const intact = async (lists: number) => {
@@ -167,7 +165,11 @@ test("workspace: delayed start, panel and page handoff, nested choices and a ren
         `${base}/login?token=${encodeURIComponent(app.config.ownerToken)}&next=/s/${first}`,
     );
     await until(() => held.length > 0, "the shipped workspace request");
-    await see(`${has(".sidebar .session-row")} && ${box} && !${has(".sidebar .resize-handle")}`);
+    // The tiled pane scales in. Its editor can move between locating it and pressing the mouse.
+    await see(`
+        ${has(".sidebar .session-row")} && ${box} && !${has(".sidebar .resize-handle")} &&
+        !${box}.closest(".pane").getAnimations().some((a) => a.animationName === "popin")
+    `);
     // The startup budget has expired. Click and type in the usable fallback before releasing the provider.
     await page.click({ selector: editor });
     assert.ok(await read(`document.activeElement === ${box}`));
@@ -191,7 +193,11 @@ test("workspace: delayed start, panel and page handoff, nested choices and a ren
         `const theme = await import('/theme.js'); theme.togglePin(${other}); theme.setPrefs({ peeks: true, sessionTabs: true });`,
     );
     await see(`${has(".pane > .tabstrip + .topbar")} && ${has(".layout > .peeks .peek")}`);
-    await page.evaluate(`globalThis.originalEditor = ${box}`);
+    // Keep each choice synchronous: Chromium can collect a pending evaluation during the remount.
+    await page.evaluate(`
+        globalThis.setViewChoices = (await import('/view-choices.js')).setViewChoices;
+        globalThis.originalEditor = ${box};
+    `);
     await click('.sidebar [data-nav="tools"]');
     await see(`${has(".sidebar .sheet-host")} && !${has(".sidebar .sessions")}`);
     await click('.sidebar [data-nav="tools"]');
