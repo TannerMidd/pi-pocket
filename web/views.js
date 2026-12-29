@@ -164,10 +164,13 @@ function Provided({ view, original, describe, wrap }) {
     const scope = useMemo(composition, []);
     const [problem, fail] = useState(null);
     const data = describe();
+    const model = data.model ?? {};
+    // A retained action follows new handlers for this target only. A switch away and back also retires it.
+    const target = useMemo(() => ({}), [model.conversationId, model.activeId, model.id, model.key]);
     const parts = {};
     const actions = {};
 
-    Object.assign(scope, { original, data, fail });
+    Object.assign(scope, { original, data, fail, target });
     useLayoutEffect(() => {
         scope.mounted = true;
 
@@ -191,8 +194,8 @@ function Provided({ view, original, describe, wrap }) {
         }
 
         actions[name] = (...args) => {
-            if (scope.mounted && active(spec.slot)?.spec === spec) {
-                run(...args);
+            if (scope.mounted && scope.target === target && active(spec.slot)?.spec === spec) {
+                scope.data.actions?.[name]?.(...args);
             }
         };
     }
@@ -201,7 +204,7 @@ function Provided({ view, original, describe, wrap }) {
         pocket,
         slot: spec.slot,
         BuiltIn: scope.BuiltIn,
-        model: Object.freeze(data.model ?? {}),
+        model: Object.freeze(model),
         actions: Object.freeze(actions),
         parts: Object.freeze(parts),
     });
