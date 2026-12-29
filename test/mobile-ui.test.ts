@@ -1,3 +1,4 @@
+import { waitForModules } from "./browser-modules.ts";
 import {
     type App,
     cleanUp,
@@ -979,6 +980,19 @@ test("a docked menu does not become a closing modal when Files replaces it", rea
     await page.evaluate(`(await import("/points.js")).serviceOf("pocket-files").hide()`);
 });
 
+/** Let the newly drawn screen finish moving before the first press, never between taps of a gesture. */
+async function waitForEntrance(): Promise<void> {
+    await page.evaluate(`
+        await new Promise(requestAnimationFrame);
+        await Promise.allSettled(
+            document
+                .getAnimations()
+                .filter((each) => Number.isFinite(each.effect.getComputedTiming().endTime))
+                .map((each) => each.finished),
+        );
+    `);
+}
+
 test(
     "a quick click on another session row wins, and a double tap opens one session",
     real,
@@ -986,23 +1000,37 @@ test(
         const second = await newSession(app);
         const side = (id: ConversationId) => `aside.sidebar .session-row[data-id="${id}"] .session`;
 
+        // The plain list has the same selectors but its rows go away when the installed views arrive.
+        const ready = async (selector: string) => {
+            await waitForModules(page, "pocket-workspace", "pocket-home", "pocket-sessions");
+            assert.ok(await page.waitFor({ selector }));
+            await waitForEntrance();
+        };
+
         await fresh();
         await page.setViewport(VIEWPORTS.desktop);
-        assert.ok(await page.waitFor({ selector: side(second) }));
+        await ready(side(second));
 
-        // The app's entrance moves the list, and a press on what moves is held: wait until it stands still.
-        await page.evaluate(`
-            await Promise.allSettled(
-                document
-                    .getAnimations()
-                    .filter((each) => Number.isFinite(each.effect.getComputedTiming().endTime))
-                    .map((each) => each.finished),
-            );
-        `);
+        // Queue the real presses in order, without a DevTools round trip between them. Waiting for
+        // the first click to finish drawing the session can take longer than the 280 ms tap guard.
+        const pair = async (selector: string, other?: string) => {
+            const start = await page.locate({ selector });
+            const end = other ? await page.locate({ selector: other }) : start;
+            const mouse = (at: typeof start, action: string, count = 1) =>
+                page.input([{ type: "mouse", x: at.x, y: at.y, action, count }]);
+            const count = other ? 1 : 2;
 
-        // Well inside the 280 ms in which a tap that lands on something that just moved is let go.
-        await page.click({ selector: side(first) });
-        await page.click({ selector: side(second) });
+            await mouse(start, "move");
+            await Promise.all([
+                mouse(start, "down"),
+                mouse(start, "up"),
+                ...(other ? [mouse(end, "move")] : []),
+                mouse(end, "down", count),
+                mouse(end, "up", count),
+            ]);
+        };
+
+        await pair(side(first), side(second));
         await reach({ path: `/s/${second}` }, "the row clicked last");
 
         // A double tap stays one: its second press is held, beside the list and where the session slid in.
@@ -1012,12 +1040,12 @@ test(
         ] as const) {
             await fresh();
             await page.setViewport(viewport);
-            assert.ok(await page.waitFor({ selector }));
+            await ready(selector);
             await page.evaluate(`
-            window.__held = [];
-            addEventListener("click", (event) => __held.push(event.defaultPrevented), true);
-        `);
-            await page.click({ selector }, { count: 2 });
+                window.__held = [];
+                addEventListener("click", (event) => __held.push(event.defaultPrevented), true);
+            `);
+            await pair(selector);
             await reach({ path: `/s/${first}`, sheet: null, files: false }, "the tapped session");
             assert.deepEqual(await inPage(`return JSON.stringify(window.__held)`), [false, true]);
         }
@@ -1235,7 +1263,9 @@ test("Assistant opens with the focused setup action in view on a short phone", r
         await page.setViewport({ ...VIEWPORTS.mobile, width: 568, height: 320 });
         const trigger = { selector: '[data-assistant-trigger="rail"]' };
 
+        await waitForModules(page, "pocket-workspace", "pocket-navigation", "pip");
         assert.ok(await page.waitFor(trigger));
+        await waitForEntrance();
         assert.equal((await page.click(trigger)).covered, undefined);
         assert.ok(await page.waitFor({ selector: ".assistant-overlay.is-open" }));
         // The app's own part, wherever the view that draws the screen puts it.
@@ -1257,6 +1287,8 @@ test("Assistant opens with the focused setup action in view on a short phone", r
         `);
 
         assert.ok(visible, "the setup action has focus and is visible from top to bottom");
+        // is-open starts the entrance. Back still holds a second tap on the screen sliding in.
+        await waitForEntrance();
         assert.equal((await page.click(setup)).covered, undefined);
         await reach({ sheet: "models" }, "the setup in Pocket Models");
     } finally {
