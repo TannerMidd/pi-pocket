@@ -1,44 +1,32 @@
-// The message box's ⋯ button and its sheet. In a box up to 480px wide the row is always one row: Plan and the buttons
-// that extensions added fold into one ⋯ button after the last item that stays, and Attach joins them where the model's
-// name would show less than eight characters. The items keep their order from the slot (Appearance sets it).
-import { useLayoutEffect, useRef, useState } from "preact/hooks";
-import { slotItems, slotMore } from "./slots.js";
-import { closeSheet, openSheet, store } from "./store.js";
-import { html, Icon, modelLabel, Sheet } from "./ui.js";
-import { renderView, viewKey } from "./views.js";
+// The boundary of the editable message box. The controller supplies real controls, never text,
+// paths, picker refs or send callbacks. A public view can arrange them, not duplicate them.
+import { useLayoutEffect, useRef } from "preact/hooks";
+import { chatUnread } from "./chat.js";
+import { layoutItems, slotMore } from "./slots.js";
+import { closeSheet, collab, openSheet, store } from "./store.js";
+import { html, Icon, modelLabel, Sheet, shortModelName } from "./ui.js";
+import { hasView, renderDefault, renderView, viewData, viewKey } from "./views.js";
 import { voiceAvailable } from "./voice.js";
 
-/** The widest box (its content, as the stylesheet's container query sees it) whose row folds. */
-export const NARROW = 480;
-/** The model's name, cut, shows less than this (about eight characters) when Attach folds too. */
-const NAME_MIN = 52;
+const delivery = ["Send", "Stop", "Mode", "Mic"];
+const singles = ["Model", "Places", "Plan", "Attach"];
 
-/** What the row last decided, for the sheet: how far it folds (0 none, 1 Plan and extensions, 2 Attach too), and its file picker. */
-const shared = {
-    fold: 0,
-    narrow: false,
-    picker: null,
-    dictation: null,
-    busy: false,
-    filled: false,
-};
+/** Keep the rows inside the private mount for the suggestion list's inert closing animation. */
+function Rows({ active, children }) {
+    const last = useRef(null);
 
-/** The items that fold at `fold`, with what the sheet and ⋯ say of each: `{ id, name, icon, iconPath, toggle, on, badge, run }`. */
-function foldedEntries(fold, picker) {
-    return fold === 0
-        ? []
-        : slotMore("composer", { picker, view: store.state.view }).filter(
-              (entry) => entry.fold <= fold,
-          );
+    if (active) {
+        last.current = children;
+    }
+
+    return last.current;
 }
 
-/** Folded slot items plus Dictate when the narrow+busy+filled layout hides the inline mic. */
-function sheetEntries({ fold, narrow, picker, dictation, busy, filled }) {
-    const entries = foldedEntries(fold, picker);
-    const offerDictate =
-        voiceAvailable() && dictation && !dictation.listening && narrow && busy && filled;
+/** What the sheet can run, resolved again for this session at the tap. No callbacks go into the public model. */
+function foldable({ picker, dictation }) {
+    const entries = slotMore("composer", { picker, view: store.state.view });
 
-    if (offerDictate) {
+    if (voiceAvailable() && !dictation.listening) {
         entries.push({
             id: "core:dictate",
             name: "Dictate",
@@ -50,186 +38,252 @@ function sheetEntries({ fold, narrow, picker, dictation, busy, filled }) {
     return entries;
 }
 
-/** ⋯'s name for a screen reader: "More actions, Plan on, Ask someone 2". */
-function moreLabel(entries) {
-    const notes = entries.flatMap((entry) => [
-        entry.on && `${entry.name} on`,
-        entry.badge && `${entry.name} ${entry.badge}`,
-    ]);
+/** A sheet does not keep a picker's previous controller after an edit, session change or loss of the turn. */
+function useOverflow(context, writable) {
+    const owner = useRef(null);
+    const revision = viewKey("composer");
 
-    return ["More actions", ...notes].filter(Boolean).join(", ");
-}
-
-/**
- * Whether the row is too tight: the model's name cut to less than `NAME_MIN`, or the row wider than its box. Both
- * states of Send and the mic count (while Pi works one shows, by whether there is text), so typing never moves a button.
- */
-function tight(row) {
-    const box = row.closest(".composer");
-    const was = box.classList.contains("filled");
-    const result = [true, false].some((filled) => {
-        box.classList.toggle("filled", filled);
-
-        const name = row.querySelector(".model-name");
-
-        return (
-            (name && name.scrollWidth > name.clientWidth && name.clientWidth < NAME_MIN) ||
-            row.scrollWidth > row.clientWidth
-        );
+    useLayoutEffect(() => {
+        owner.current = () =>
+            writable() && revision === viewKey("composer") ? foldable(context) : [];
     });
-
-    box.classList.toggle("filled", was);
-
-    return result;
-}
-
-/**
- * The message box's editor and row: the `composer` slot's items, then ⋯ with those that fold, then `delivery` (Steer and Queue,
- * the mic, Send, and Stop, which stay). `context` is what the slot's items get; `fits` is a string of what changes the
- * items' widths: the row measures again when it changes. On a wide row, Stop fits before the mic and Send so both
- * keep their positions. On a phone, the mic and Send share one slot beside Stop.
- */
-export function ComposerLayout({ context, fits, children, delivery, actions, sending, ...frame }) {
-    const parent = useRef(null);
-    const row = useRef(null);
-    const [width, setWidth] = useState(0);
-    const [grown, setGrown] = useState(false);
-    const [fonts, setFonts] = useState(0);
-    const narrow = width > 0 && width <= NARROW;
-    const first = narrow ? foldedEntries(1, context.picker) : [];
-    const fold = first.length > 0 ? (grown ? 2 : 1) : 0;
-    const folded = fold === 2 ? foldedEntries(2, context.picker) : first;
-    const entries = sheetEntries({
-        fold,
-        narrow,
-        picker: context.picker,
-        dictation: context.dictation,
-        busy: Boolean(context.busy),
-        filled: Boolean(context.filled),
-    });
-    const gone = new Set(folded.map((entry) => entry.id));
-    const key = `${narrow}|${width}|${fits}|${fonts}|${first.map((entry) => entry.id)}|${viewKey("composer")}`;
-
-    useLayoutEffect(() => {
-        const box = parent.current;
-        const watch = new ResizeObserver(([entry]) =>
-            setWidth(Math.round(entry.contentRect.width)),
-        );
-        const fontsChanged = () => setFonts((count) => count + 1);
-
-        setWidth(Math.round(box.clientWidth));
-        watch.observe(box);
-        document.fonts?.ready.then(fontsChanged);
-        document.fonts?.addEventListener("loadingdone", fontsChanged);
-
-        return () => {
-            watch.disconnect();
-            document.fonts?.removeEventListener("loadingdone", fontsChanged);
-        };
-    }, []);
-
-    // Something changed the widths: start from Plan and the extensions alone, and measure.
-    useLayoutEffect(() => setGrown(false), [key]);
-    useLayoutEffect(() => {
-        if (fold === 1 && row.current && tight(row.current)) {
-            setGrown(true);
-        }
-    }, [key, fold]);
-
-    // The sheet shows what the row folds now; a row with nothing in More closes it.
-    shared.fold = fold;
-    shared.narrow = narrow;
-    shared.picker = context.picker;
-    shared.dictation = context.dictation ?? null;
-    shared.busy = Boolean(context.busy);
-    shared.filled = Boolean(context.filled);
-
-    useLayoutEffect(() => {
-        if (entries.length === 0 && store.state.sheet?.type === "composer-more") {
-            closeSheet();
-        }
-    }, [entries.length === 0]);
     useLayoutEffect(
         () => () => {
-            shared.fold = 0;
-            shared.narrow = false;
-            shared.dictation = null;
+            owner.current = null;
 
-            if (store.state.sheet?.type === "composer-more") {
+            if (store.state.sheet?.owner === owner) {
                 closeSheet();
             }
         },
-        [],
+        [revision],
     );
 
-    const buttons = slotItems("composer", context).filter(({ id }) => !gone.has(id));
-    const items = () => buttons.map(({ node }) => node);
-    const button = (name) => () => buttons.find(({ id }) => id === `core:${name}`)?.node ?? null;
-    const more = () => entries.length > 0 && html`<${MoreButton} entries=${entries} />`;
-    const footer = (
-        full = true,
-    ) => html`<div class="composer-row" data-part="composer-tools" ref=${row}>
-        ${full && items()}
-        ${full && more()} ${delivery(narrow)}
-    </div>`;
+    const update = (ids, open) => {
+        const sheet = store.state.sheet;
+        const ours = sheet?.type === "composer-more" && sheet.owner === owner;
 
-    // The draft, upload controller and delivery callbacks never leave Composer. A replacement can move the editor
-    // and the delivery row, or reuse the whole footer. Neither may go missing or appear twice, even on a redraw.
-    const content = renderView(
-        "composer",
-        () => [children, footer()],
-        () => ({
-            model: {
-                conversationId: context.view.conversation.id,
-                busy: Boolean(context.busy),
-                filled: Boolean(context.filled),
-                sending,
-                narrow,
-                model: modelLabel(context.agent),
-                thinking: context.level,
-            },
-            actions,
-            required: ["Editor", ["Footer", "Delivery"]],
-            exclusive: [
-                ["Footer", "Items"],
-                ["Footer", "More"],
-                ...["Model", "Attach", "Plan", "Places"].flatMap((name) => [
-                    ["Footer", name],
-                    ["Items", name],
-                ]),
-            ],
-            parts: {
-                Editor: () => children,
-                Footer: () => footer(),
-                Delivery: () => footer(false),
-                Items: items,
-                More: more,
-                Model: button("model"),
-                Attach: button("attach"),
-                Plan: button("plan"),
-                Places: button("places"),
-            },
-        }),
-    );
+        if ((!open && !ours) || !Array.isArray(ids) || !writable()) {
+            return;
+        }
 
-    return html`<div ...${frame} ref=${parent}>${content}</div>`;
+        const next = foldable(context)
+            .filter(({ id }) => ids.includes(id))
+            .map(({ id }) => id);
+
+        if (next.length === 0) {
+            if (ours) {
+                closeSheet();
+            }
+        } else if (open) {
+            openSheet({ type: "composer-more", owner, ids: next });
+        } else if (sheet.ids.join() !== next.join()) {
+            store.set({ sheet: { ...sheet, ids: next } });
+        }
+    };
+
+    return { more: (ids) => update(ids, true), overflow: (ids) => update(ids, false) };
 }
 
-/** ⋯: opens the sheet of what the row folded. A dot says that one of them is on or has a count. */
-function MoreButton({ entries }) {
-    const news = entries.some((entry) => entry.on || entry.badge);
+/** A usable editor before the first import, in safe mode, and if the installed provider is gone. */
+function recovery(model, controls, actions, body) {
+    const { options, busy, filled, sending, quoting, quoteStyle, resting } = model;
 
-    return html`<button
-        class=${`icon-button more-button ${news ? "on" : ""}`}
-        data-part="composer-button composer-more"
-        aria-label=${moreLabel(entries)}
-        aria-haspopup="dialog"
-        title="More actions"
-        onClick=${() => openSheet({ type: "composer-more" })}
+    return html`<div class="composer-edit">
+        ${
+            options &&
+            html`<div
+                class=${`commands ${options.kind}-options`}
+                id="composer-options"
+                role="listbox"
+                aria-label="Suggestions"
+                onCancel=${actions.dismiss}
+            >
+                ${controls.Options()}
+            </div>`
+        }
+        ${controls.Hints()}
+        <div
+            class=${`composer ${busy ? "busy" : ""} ${filled ? "filled" : ""} ${sending ? "sending" : ""} ${quoting ? "quoting" : ""} ${resting ? "resting" : ""}`}
+            data-quote-style=${quoteStyle ?? undefined}
+            data-part="message-box"
+            aria-busy=${sending ? "true" : undefined}
+        >
+            ${body()}
+        </div>
+    </div>`;
+}
+
+export function ComposerLayout({ context, state, actions, controls, writable, dismiss }) {
+    const { agent, level, view, dictation } = context;
+    const { busy, filled, sending, width, options } = state;
+    const legacy = hasView("composer") && viewData("composer")?.frame !== true;
+    const model = {
+        conversationId: view.conversation.id,
+        busy,
+        filled,
+        sending,
+        narrow: width > 0 && width <= 480,
+        model: modelLabel(agent),
+        thinking: level,
+    };
+    const buttons = layoutItems("composer")
+        .filter(({ hidden }) => !hidden)
+        .map(({ item }) => item)
+        .filter((item) => item.shown?.(view) ?? true);
+    const items = Object.freeze(buttons.map(({ id }) => id));
+    const places = layoutItems("places").filter(({ item, hidden }) => !hidden && item.module);
+    const entries = foldable(context);
+    const details = {
+        ...model,
+        ...state,
+        items,
+        shortModel: shortModelName(model.model),
+        unavailable: agent?.available === false,
+        listening: dictation.listening,
+        canDictate: entries.some(({ id }) => id === "core:dictate"),
+        foldable: Object.freeze(
+            entries
+                .filter(({ fold }) => fold)
+                .map(({ id, name, fold, on, badge }) =>
+                    Object.freeze({ id, name, fold, on: Boolean(on), badge: badge || "" }),
+                ),
+        ),
+        places: Object.freeze(places.slice(0, 3).map(({ item }) => item.label)),
+        news: (collab() && chatUnread() > 0) || places.some(({ item }) => item.news?.()),
+    };
+    const intents = {
+        ...actions,
+        ...useOverflow(context, writable),
+        dismiss: () => writable() && dismiss(),
+        places: () => writable() && items.includes("core:places") && openSheet({ type: "places" }),
+    };
+    const button = (id) => buttons.find((item) => item.id === id)?.render?.(context);
+    const rescueModel = () =>
+        items.includes("core:model") &&
+        html`<button
+        class="model-chip"
+        data-part="model-chip"
+        onClick=${actions.chooseModel}
     >
-        <${Icon} name="more" size=${18} stroke=${2.6} />
-        ${news && html`<span class="more-dot" aria-hidden="true"></span>`}
+        <span class="model-name">${details.shortModel}</span>
     </button>`;
+    const basic = () => [button("core:attach"), rescueModel()];
+    const row = (full) => html`<div class="composer-row" data-part="composer-tools">
+        ${full && basic()}
+        <span class="grow"></span>
+        ${busy && controls.Mode()}
+        ${controls.Mic()} ${controls.Send()} ${busy && controls.Stop()}
+    </div>`;
+    const minimal = () => [controls.Editor(), row(true)];
+
+    const rescue = (part) => {
+        switch (part) {
+            case "Delivery":
+            case "Footer":
+                return row(part === "Footer");
+            case "Items":
+                return basic();
+            case "Model":
+                return rescueModel();
+            default:
+                return null;
+        }
+    };
+
+    // Resolve named composites through the verified default. A nested request gets only its own controls:
+    // it cannot also mount an Editor, or ask for a second Footer from inside Items.
+    const standard = (part) =>
+        renderDefault(
+            "composer",
+            () => rescue(part),
+            () => describe(part),
+        );
+    const names = Object.fromEntries(
+        singles.map((name) => {
+            const id = `core:${name.toLowerCase()}`;
+
+            return [
+                name,
+                () =>
+                    items.includes(id) &&
+                    (name === "Model" || name === "Places" ? standard(name) : button(id)),
+            ];
+        }),
+    );
+    const individual = Object.fromEntries(
+        items.map((id) => {
+            const name = singles.find((key) => id === `core:${key.toLowerCase()}`);
+
+            return [id, name ? names[name] : () => button(id)];
+        }),
+    );
+    const composites = Object.fromEntries(
+        ["Footer", "Delivery", "Items", "More"].map((part) => [part, () => standard(part)]),
+    );
+    const exclusive = [
+        ["Footer", "Items"],
+        ["Footer", "More"],
+        ...[...singles, ...items].flatMap((id) => [
+            ["Footer", id],
+            ["Items", id],
+        ]),
+        ...singles.map((name) => [name, `core:${name.toLowerCase()}`]),
+        ...delivery.map((name) => ["Footer", "Delivery", name]),
+    ];
+    const inside = () =>
+        renderView("composer", minimal, () => ({
+            model,
+            actions,
+            parts: { Editor: controls.Editor, ...composites, ...names },
+            required: ["Editor", ["Footer", "Delivery"]],
+            exclusive,
+        }));
+
+    function describe(part = null) {
+        const parts = {};
+        const required = [];
+
+        if (!part || part === "Frame") {
+            parts.Hints = controls.Hints;
+            parts.Options = () =>
+                html`<${Rows} active=${Boolean(options)}>${controls.Options()}<//>`;
+            required.push("Hints", ...(options ? ["Options"] : []));
+
+            if (part === "Frame") {
+                parts.Body = inside;
+                required.push("Body");
+            } else {
+                Object.assign(parts, { Editor: controls.Editor }, composites, names);
+                required.push("Editor");
+            }
+        }
+
+        if (!part || part === "Footer" || part === "Items") {
+            Object.assign(parts, individual);
+        }
+
+        if (!part || part === "Footer" || part === "Delivery") {
+            for (const name of delivery) {
+                parts[name] = controls[name];
+
+                if (busy || name === "Send" || name === "Mic") {
+                    required.push(part ? name : ["Footer", "Delivery", name]);
+                }
+            }
+        }
+
+        return { model: { ...details, part }, actions: intents, parts, required, exclusive };
+    }
+
+    if (legacy) {
+        return renderDefault(
+            "composer",
+            () => recovery(details, controls, intents, inside),
+            () => describe("Frame"),
+        );
+    }
+
+    return renderView("composer", () => recovery(details, controls, intents, minimal), describe);
 }
 
 /** What an item says of itself, on the right of its row. */
@@ -253,7 +307,12 @@ function State({ entry }) {
 
 /** The sheet ⋯ opens: each folded item by its icon and name, in the row's order, with its state. */
 export function ComposerMoreSheet() {
-    const entries = sheetEntries(shared);
+    const { sheet } = store.state;
+    const live = () =>
+        sheet?.type === "composer-more" && sheet === store.state.sheet
+            ? (sheet.owner.current?.() ?? []).filter((entry) => sheet.ids.includes(entry.id))
+            : [];
+    const entries = live();
 
     const close = () => {
         closeSheet();
@@ -282,8 +341,12 @@ export function ComposerMoreSheet() {
                     }
                     aria-pressed=${entry.toggle ? (entry.on ? "true" : "false") : undefined}
                     onClick=${() => {
-                        closeSheet();
-                        entry.run();
+                        const action = live().find(({ id }) => id === entry.id);
+
+                        if (action) {
+                            closeSheet();
+                            action.run();
+                        }
                     }}
                 >
                     <span>

@@ -10,6 +10,7 @@ export const DEFAULTS = Object.freeze({
     "core:suggest-mentions": "ext:pocket-files:mentions",
     home: "ext:pocket-home:page",
     topbar: "ext:pocket-topbar:bar",
+    composer: "ext:pocket-composer:box",
 });
 
 /** The points that draw a part of the app that views had before it was a point: `parts.Welcome` of `home`. */
