@@ -135,11 +135,24 @@ test("a session left just before signing out is not saved on the device after", 
         await until(
             async () =>
                 await inPage<boolean>(
-                    `return JSON.stringify(document.body.textContent.includes("session words"))`,
+                    `return JSON.stringify((await import("/store.js")).viewSynced(${first}) &&
+                        document.body.textContent.includes("session words"))`,
                 ),
             "the session",
         );
-        // Leave it, and sign out before its save, while the server takes its time to answer the sign-out.
+        // Prove the device has this session before testing both deletion and the delayed save on leaving.
+        await inPage(`(await import("/view-cache.js")).saveShown(); return "null";`);
+        await until(
+            () =>
+                inPage<boolean>(`
+                    const { readDevice } = await import("/view-cache.js");
+                    const saved = await readDevice(${first});
+
+                    return JSON.stringify(saved?.info.id === ${first} && saved.record.view.conversation.id === ${first});
+                `),
+            "the first session saved on the device",
+        );
+        // Leave it, and sign out before its next save, while the server takes its time to answer the sign-out.
         await inPage(`
             const store = await import("/store.js");
             const fetched = fetch;
@@ -164,11 +177,33 @@ test("a session left just before signing out is not saved on the device after", 
             "signed out",
         );
 
-        const kept = await inPage<unknown[]>(
-            `return JSON.stringify(await (await import("/session-cache.js")).list())`,
-        );
+        // This is a new document. Inspect both stores directly, without the app's deadline for a fast first paint.
+        const kept = await inPage<number[]>(`
+            const db = await new Promise((resolve, reject) => {
+                const open = indexedDB.open("pocket-sessions");
 
-        assert.deepEqual(kept, []);
+                open.onupgradeneeded = () => open.transaction.abort();
+                open.onerror = () => reject(open.error);
+                open.onblocked = () => reject(new Error("Session cache inspection blocked"));
+                open.onsuccess = () => resolve(open.result);
+            });
+            try {
+                const stores = ["info", "views"];
+                const tx = db.transaction(stores, "readonly");
+                const counts = stores.map((store) => tx.objectStore(store).count());
+
+                await new Promise((resolve, reject) => {
+                    tx.oncomplete = resolve;
+                    tx.onabort = () => reject(tx.error);
+                });
+
+                return JSON.stringify(counts.map((count) => count.result));
+            } finally {
+                db.close();
+            }
+        `);
+
+        assert.deepEqual(kept, [0, 0], "no session metadata or views left after sign-out");
     } finally {
         await browsers.closeAll({ final: true });
         server.closeAllConnections();
