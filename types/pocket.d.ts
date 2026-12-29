@@ -519,13 +519,13 @@ export interface Host {
     readonly inbox?: InboxApi;
     /**
      * Validated conversation cards bound to the current tool call.
-     * @since unreleased
+     * @since 0.38.0
      * @experimental
      */
     readonly cards: CardsApi;
     /**
      * A module-scoped relay. Core retains private connector configuration, route proofs and delivery permissions.
-     * @since unreleased
+     * @since 0.38.0
      * @experimental
      */
     readonly relay: RelayApi;
@@ -556,19 +556,19 @@ export interface Host {
     readonly compaction: Compaction;
     /**
      * Widget versions, reports and shared state, as the requester of a tool call.
-     * @since unreleased
+     * @since 0.38.0
      * @experimental
      */
     readonly widgets: import("pi-pocket/api/widgets").Widgets;
     /**
      * Versioned pages and assets for this tool or conversation request, including personal state and design notes.
-     * @since unreleased
+     * @since 0.38.0
      * @experimental
      */
     readonly artifacts: import("pi-pocket/api/artifacts").Artifacts;
     /**
      * Local design system operations and isolated renderers. No browser transport or arbitrary folder access.
-     * @since unreleased
+     * @since 0.38.0
      * @experimental
      */
     readonly design: import("pi-pocket/api/design").Design;

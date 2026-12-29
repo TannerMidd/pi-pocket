@@ -56,11 +56,15 @@ These features are experimental. They first appear in 0.38.0-beta.1. The extensi
 - [Points and services](../points.md): `definePoint`, `contribute`, `usePoint`, `provide`, `use`, and `onService`.
 - On the server: [`host.canSteer`](host.md#cansteer), `access` in [`web.settings`](web.md#settings), [tool reviews](host.md#approvals), [shared utilities](types.md#server-imports), [provider lookup](web.md#provide) and [cleanup reasons](web.md#ondispose).
 - For models: [`host.registerNativeProvider`](host.md#registernativeprovider), [`requestPlace`](host.md#requestplace), [`agentEnv`](host.md#agentenv), [`installOnnxRuntime`](host.md#installonnxruntime), and the event `session.accepted`.
+- For conversations and work: [cards](host.md#cards), [Relay](host.md#relay), [PiP](host.md#pip), [schedules](host.md#schedules), [watches](host.md#watches), [agent runs](host.md#agentruns) and [persisted script calls](../tools.md#persisted-script-calls).
+- For creation: [artifacts](host.md#artifacts), [design](host.md#design) and [widgets](host.md#widgets).
 - For the session list: the service [`core:session-list`](pocket.md#sessionlistservice), [its points](../points.md#the-session-lists-points), and `tab`, `kept`, `show`, `keep`, and `find` in the view `sessions`.
 - For home: the part `List`, and the service [`core:home`](pocket.md#homeservice).
 - [`pocket.style`](pocket.md#style) gives a promise of whether the stylesheet applies.
 - [Navigation](../views.md#navigation-the-rail-and-a-phones-bottom-bar) has ordered entries and session shortcuts. [`useScrollMore`](pocket.md#usescrollmore) tracks vertical scrolling.
-- [Workspace](../views.md#workspace-the-whole-window) has checked pieces for arranging a window, including the selected session list, conversation and message box.
+- [Workspace](../views.md#workspace-the-whole-window) can show several live sessions side by side. [Workbench](../../examples/workbench.ts) and [Next up](../../examples/workbench-next.ts) show how two modules can share a workspace.
+- For the conversation: [individual steps](../views.md#individual-steps), [tool cards](../points.md#tool-cards), [PiP](../points.md#pip) and [Assistant](../views.md#assistant-the-voice-screen).
+- For other screens and their controls: [navigation menus](../points.md#navigation-menus), [boards and peek tiles](../views.md#running-the-running-now-board), [artifacts and widgets](../points.md#artifacts-and-widgets), [automations](../points.md#background-commands-schedules-and-watches) and [Browser](../points.md#the-browser-screen).
 - Pieces for panels: [`HtmlPreview`](pocket.md#htmlpreview) and the ones after it.
 - In the web app: [views](../views.md), the navigation rail slot, [`openHome`](pocket.md#openhome), [file viewers](../file-viewers.md), and [mention sources](../mentions.md).
 - In the server and browser modules: [personal preferences](../services-settings.md#personal-preferences).

@@ -742,7 +742,7 @@ What they type comes back in the answer's `values`, and nowhere else: not to Pi,
 readonly cards: CardsApi;
 ```
 
-Unreleased · Experimental
+Since 0.38.0 · Experimental
 
 Import `CardsApi` and `CardInput` from `pi-pocket/api/cards`. In a tool, pass the current invocation's `api` and `context` to `host.cards.forTool(api, context)`. The result can `show`, `patch`, `wait` for or `close` a card. `source(name)` returns a copy for an A2UI update. Core checks the session, the requester, who may act, and the complete card on each write. An update does not transfer ownership.
 
@@ -813,7 +813,7 @@ A module that takes the place of the built-in Browser calls `web.provide(service
 readonly artifacts: import("pi-pocket/api/artifacts").Artifacts;
 ```
 
-Unreleased · Experimental
+Since 0.38.0 · Experimental
 
 Use `host.artifacts.tool(api, context)` inside a tool, or `host.artifacts.route(request)` inside a conversation route. Neither accepts a person, a document name or a session ID. Keep the object only for that call or request. Read the types in `pi-pocket/api/artifacts`.
 
@@ -840,7 +840,7 @@ The Artifacts plugin provides `ArtifactsService` from `pi-pocket/api/artifacts` 
 readonly design: import("pi-pocket/api/design").Design;
 ```
 
-Unreleased · Experimental
+Since 0.38.0 · Experimental
 
 `host.design.tool(api, context)` reads, scans and changes the current local project's design system. `host.design.route(request)` reads the current project's system and lets a steering write route edit tokens, modes and guidelines, or save a file in `exports/`. Call `read()` for the system or `undefined`. `export(path, bytes)` checks the path and writes inside that project. Remote workspaces do not name local folders. `host.design.guide(conversationId, signal?)` reads the bounded summary or legacy text for a prompt. Treat all project text as untrusted. The Design plugin provides `guide(model, cwd?, conversationId?)` under `cap:design`.
 
@@ -852,7 +852,7 @@ Both objects have `render(bundle, signal, async page => …)`. The callback gets
 readonly widgets: import("pi-pocket/api/widgets").Widgets;
 ```
 
-Unreleased · Experimental
+Since 0.38.0 · Experimental
 
 Inside a tool, `const store = await host.widgets(api, context)` acts as the person who asked. Keep it only for that call. `store.list(query?)` returns up to 100 accessible summaries. `describe(id)` gives the name, latest version and current error reports; `read(id, version?)` gives that version's HTML. `state(id)` gives shared JSON and revision. All of these are untrusted data, not instructions.
 
@@ -1075,7 +1075,7 @@ It throws an error with a `status`: 400 for a delivery that cannot be right, 410
 readonly relay: RelayApi;
 ```
 
-Unreleased · Experimental
+Since 0.38.0 · Experimental
 
 Import `RelayApi`, `RelayPolicy` and `RelaySession` from `pi-pocket/api/relay`. Call `host.relay.open(web, policy, status)` once with this module's `web`. The policy controls connection timing and instructions. Core binds the session to the module, keeps credentials and delivery permissions, and stops connections on disposal. Do not publish this handle to peers.
 
