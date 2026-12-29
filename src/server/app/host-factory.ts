@@ -6,6 +6,7 @@ import { getAgentDir, type ProviderConfig } from "@earendil-works/pi-coding-agen
 import type { ConversationId, Registry } from "@earendil-works/pi-durable";
 import type { PocketApp } from "../app.ts";
 import { classifyThrough } from "../classify.ts";
+import { agentRunsFor, linkedSessionsFor } from "./agents-api.ts";
 import { toolApprovalsFor } from "../extension-approvals.ts";
 import { ask, browserFor } from "../extension-points.ts";
 import { mayUse } from "../extension-web.ts";
@@ -152,15 +153,9 @@ export function createPocketHost(
                       options?.open === true,
                   ),
         notice: (level, message, conversationId) => app.notice(level, message, conversationId),
-        stopToolCall: (conversationId, callId) => app.stopToolCall(conversationId, callId),
-        waitsForLimit: (conversationId) =>
-            app.limits.waits().some((wait) => wait.conversationId === Number(conversationId)),
-        classifyRunOutcome: (id, answerId, answer) => app.classifyRunOutcome(id, answerId, answer),
+        agentRuns: agentRunsFor(app),
         redactHidden: (text, id) => app.hidden.replace(text, id),
-        alertOwner: (conversationId, title, body) =>
-            app.alerts.ownerAlert(conversationId, title, body),
         heldBack: (conversationId) => app.spend.heldBack(conversationId),
-        stopGate: (tx, conversationId) => app.commands.gate(tx, conversationId),
         inbox: Object.freeze({
             deliver: (target: ConversationId, delivery: InboxDelivery) =>
                 app.inbox.deliver(target, delivery),
@@ -171,7 +166,7 @@ export function createPocketHost(
             ) => app.inbox.deliver(target, delivery, checkCurrent),
         }),
         onLimitsChanged: (listener) => app.spend.onLimitsChanged(listener),
-        linkedSessions: app.linkedSessions,
+        linkedSessions: linkedSessionsFor(app),
         sessions: app.extensionSessions,
         compaction: app.extensionCompaction,
         cwdOf: (conversationId) => app.cwdOf(conversationId),

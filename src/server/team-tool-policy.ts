@@ -8,7 +8,6 @@ import {
 import { teamToolPolicy } from "./api/team-tool-policy.ts";
 import type { PocketApp } from "./app.ts";
 import { AskRequester } from "./extension-points.ts";
-import type { AgentTeams } from "./extensions/agent-teams.ts";
 
 export { teamToolPolicy };
 
@@ -24,9 +23,21 @@ function restricted(app: PocketApp, id: ConversationId): boolean {
         return false;
     }
 
-    const teams = app.webs.serviceOf("agent-teams") as AgentTeams | undefined;
+    // A capability identifies its real provider, not consent. Defaults and service returns cannot opt out.
+    const provider = app.webs.provider("cap:agent-teams");
 
-    return teams?.leadOnlyCards?.() !== false;
+    if (
+        provider === undefined ||
+        !app.webs
+            .settingsOf(provider)
+            ?.some((field) => field.name === "leadOnlyCards" && field.type === "boolean")
+    ) {
+        return true;
+    }
+
+    const options = app.config.extensionSettings(provider);
+
+    return options.strictDelegation === true || options.leadOnlyCards !== false;
 }
 
 /** Use at admission, after separately checking a parked tool that is resuming. */

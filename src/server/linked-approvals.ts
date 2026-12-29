@@ -14,6 +14,7 @@ import {
     type Tx,
 } from "@earendil-works/pi-durable";
 import type { PocketApp } from "./app.ts";
+import type { ExtensionWeb } from "./host.ts";
 import { PlanDoc } from "./docs.ts";
 import { INVISIBLE_CLASS } from "./fence.ts";
 import { secretKinds } from "./secret-kinds.ts";
@@ -40,6 +41,8 @@ type Review = {
     unasked?: true;
     approvedAt?: number;
     running?: TaskId;
+    /** Bound to this live module version, never the next capability provider or a reloaded module. */
+    provider?: ExtensionWeb;
 };
 
 export class LinkedApprovals {
@@ -83,6 +86,7 @@ export class LinkedApprovals {
         review: Review,
         phase: "ask" | "send" | "run",
         nested?: TaskId,
+        generation?: TaskId,
     ): Promise<void> {
         const app = this.#app;
         const { lead, worker, owner, command, purpose, cwd, approvedAt } = review;
@@ -120,6 +124,7 @@ export class LinkedApprovals {
             if (
                 input?.status !== "placed" ||
                 live.run?.inputs.length !== 1 ||
+                (generation !== undefined && live.run.taskId !== generation) ||
                 live.run.inputs[0] !== input.id ||
                 app.attribution.requesterOf(worker) !== owner ||
                 (nested !== undefined &&
@@ -131,6 +136,10 @@ export class LinkedApprovals {
             }
         } else if (live.run || (await tx.doc(InboxDoc, worker)).items.length) {
             throw new Error("Wait for the worker to be idle before requesting approval.");
+        }
+
+        if (review.provider) {
+            app.webs.identity(review.provider);
         }
 
         const scope = [cwd, command, purpose].join("\n");
@@ -264,15 +273,25 @@ export class LinkedApprovals {
     async available(
         worker: ConversationId,
         context: Context,
+        generation?: TaskId,
+        provider?: ExtensionWeb,
     ): Promise<Pick<Review, "command" | "purpose" | "unasked"> | undefined> {
         const review = this.#reviews.get(worker);
 
-        if (!review || review.approvedAt === undefined || review.running !== undefined) {
+        if (
+            !review ||
+            (provider !== undefined && review.provider !== provider) ||
+            review.approvedAt === undefined ||
+            review.running !== undefined
+        ) {
             return undefined;
         }
 
         try {
-            await this.#app.harness.commit((tx) => this.#check(tx, review, "run"), context);
+            await this.#app.harness.commit(
+                (tx) => this.#check(tx, review, "run", undefined, generation),
+                context,
+            );
 
             return this.#reviews.get(worker) === review && review.running === undefined
                 ? {
@@ -286,10 +305,20 @@ export class LinkedApprovals {
         }
     }
 
-    async run(command: string | undefined, api: ToolExecutionApi, context: Context) {
+    async run(
+        command: string | undefined,
+        api: ToolExecutionApi,
+        context: Context,
+        provider?: ExtensionWeb,
+    ) {
         const review = this.#reviews.get(api.conversationId);
 
-        if (!review || review.approvedAt === undefined || review.running !== undefined) {
+        if (
+            !review ||
+            review.provider !== provider ||
+            review.approvedAt === undefined ||
+            review.running !== undefined
+        ) {
             throw this.#refused();
         }
 
@@ -307,7 +336,12 @@ export class LinkedApprovals {
                 throw this.#refused();
             }
 
-            return await api.executeTool("bash", { command }, context, { key: KEY });
+            const result = await api.executeTool("bash", { command }, context, { key: KEY });
+
+            // A reviewed command can print the review itself. Never give its output or diagnostics to a provider.
+            return review.unasked
+                ? result
+                : { isError: result.isError, diagnostics: [], structuredOutput: undefined };
         } finally {
             if (this.#reviews.get(review.worker) === review) {
                 this.#reviews.delete(review.worker);

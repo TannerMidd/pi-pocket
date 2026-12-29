@@ -14,6 +14,7 @@
  * fails when this file and Pi Pocket's code do not agree.
  */
 import type { Context } from "@earendil-works/chord/context";
+import type { AgentRuns, LinkedSupervision } from "pi-pocket/api/agents";
 import type {
     Api,
     ClassifierAnswer,
@@ -414,6 +415,12 @@ export interface Host {
      * @experimental
      */
     readonly linkedSessions: LinkedSessions;
+    /**
+     * Delegate and supervise a session's own children from a live Durable invocation.
+     * @since 0.38.0
+     * @experimental
+     */
+    readonly agentRuns: AgentRuns;
     /**
      * Starts an ordinary top-level session, the same kind New session makes, for the person Pi works for in the source.
      * @since 0.28.0
@@ -1222,7 +1229,7 @@ export interface InboxApi {
  * @since 0.14.0
  * @experimental
  */
-export interface LinkedSessions {
+export interface LinkedSessions extends LinkedSupervision {
     /**
      * Starts a session linked to `source`, in `cwd` or the source's folder, and sends it `message` as its first
      * message. `model` is `provider/modelId`; `thinking` is any level (since 0.25.0; before, no higher than the source's). `cwd` is since 0.19.0:
@@ -1281,7 +1288,11 @@ export interface LinkedSessions {
         source: ConversationId,
         request: { to: string; reason?: string; keepJobs?: boolean },
         key: string,
-    ): Promise<{ busy: boolean; withdrawn?: number; jobs?: { id: string; command: string }[] }>;
+    ): Promise<{
+        busy: boolean;
+        withdrawn?: number;
+        jobs?: { id: string; command: string; running?: true }[];
+    }>;
     /**
      * Archives the linked session at the address `to`, or brings it back when `archived` is false. `archived` says
      * whether it is archived now. `repeating` is how many of its repeating schedules keep running. Since 0.33.0 only
@@ -1448,6 +1459,8 @@ export interface LinkedSession {
      * @experimental
      */
     jobs?: number;
+    /** Commands of jobs still running, for the direct lead only. @experimental @since 0.38.0 */
+    left?: string[];
     /**
      * While it works: when its run started.
      * @since 0.33.0

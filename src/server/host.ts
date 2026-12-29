@@ -34,7 +34,8 @@ import type { FetchPublic } from "./public-fetch.ts";
 import type { BrowserControl } from "./browser/page.ts";
 import type { CommandEnvProvider, HiddenValue } from "./hidden.ts";
 import type { TurnAnnotator } from "./turn-notes.ts";
-import type { LinkedSessions } from "./linked-sessions.ts";
+import type { AgentRuns, LinkedSupervision } from "./api/agents.ts";
+export type { LinkedActivity, LinkedHistoryItem, LinkedHistoryResult } from "./api/agents.ts";
 import type { AppEventName, AppEvents } from "./app-events.ts";
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import type { SettingField, SettingValue } from "./extension-settings.ts";
@@ -91,66 +92,11 @@ export interface LinkedSession {
     };
 }
 
-/** One visible human/automated/assistant text entry from a released worker's history (`LinkedSessionsApi.readHistory`). */
-export interface LinkedHistoryItem {
-    entryId: number;
-    role: "human" | "automated" | "assistant";
-    author?: string;
-    at?: number;
-    text: string;
-    from: number;
-    end: number;
-    total: number;
-    clipped?: true;
-    edited?: true;
-    storageClipped?: true;
-}
-
-/** Bounded newest-first page from a released direct worker's accepted history (`LinkedSessionsApi.readHistory`). */
-export interface LinkedHistoryResult {
-    status: "ok" | "incomplete" | "limit_exceeded" | "unavailable";
-    branch: string;
-    ceilingEntryId: number;
-    items: LinkedHistoryItem[];
-    more: boolean;
-    nextBefore?: number;
-    nextFrom?: number;
-    scanTruncated?: true;
-    providerWithheld?: true;
-    retryable?: boolean;
-    reason?: string;
-}
-
-/** A linked session at work, as a stall watch sees it (`LinkedSessionsApi.activity`). */
-export interface LinkedActivity {
-    address: string;
-    /** Changes while it makes any progress: a new message, a call, output, its answer as it streams. */
-    progress: string;
-    /** Its last tool calls and the tail of its output, trimmed, for a stall verdict to read. */
-    recent?: { calls: { tool: string; arguments: string }[]; output?: string };
-    /** When its newest message came. */
-    at?: number;
-    /** What it waits on, in words: "its bash call", "its model". */
-    waiting: string;
-    /** The call it waits on, when one runs. */
-    callId?: string;
-    /** Else its run's task now: a stop of the run (`stopCall` with no `callId`) names it. Since 0.33.0. */
-    run?: number;
-    /** The `timeout` that call gave itself, in ms: it runs until then. */
-    timeoutMs?: number;
-    /** It waits for a person to allow a call, or for a provider's limit: no stall, and its quiet time starts after. */
-    paused?: true;
-}
-
 /**
  * Sessions that a session starts and messages (`linked-sessions.ts`). Each acts as the person Pi works for in `source`,
  * with their checks; a call made again with the same `key` acts once, and returns what the first did.
  */
-export interface LinkedSessionsApi {
-    /** Internal Agent Teams path; an ordinary send cannot assert an approval. */
-    approveSend?: LinkedSessions["approveSend"];
-    ownerApprovals?: Pick<LinkedSessions["ownerApprovals"], "available" | "run"> &
-        Partial<Pick<LinkedSessions["ownerApprovals"], "guardOff">>;
+export interface LinkedSessionsApi extends LinkedSupervision {
     /**
      * Start a session linked to `source`, in `cwd` or its folder, with a copy of its agent settings but not its history,
      * and send it `message` as its first message. `model` is `provider/modelId`; `thinking` any level; one the model lacks becomes its nearest lower one, else its lowest.
@@ -234,72 +180,6 @@ export interface LinkedSessionsApi {
     ): Promise<{ take: boolean }>;
     /** The sessions linked to `source`, at any distance, that the person Pi works for there sees. */
     list(source: ConversationId): Promise<LinkedSession[]>;
-    /**
-     * Note that `source` changed the file at `path` with `edit` or `write`, and get the other team member that changed
-     * the same file in the last hour, once for each file and pair, by `source`'s address for it. Since 0.33.0.
-     */
-    changed?(
-        source: ConversationId,
-        path: string,
-    ): Promise<{ address: string; title?: string; at: number } | undefined>;
-    /**
-     * Store the step `source` says it is at: one line (cut to 80 characters), and `eta`, the minutes left when it knows
-     * them (0 to 1440). The session list carries it as `step` (`at`, and `eta` as a time). No message goes. Since 0.33.0.
-     */
-    step?(source: ConversationId, request: { text: string; eta?: number }): Promise<void>;
-    /**
-     * What `source` is in a team, for its prompt: `worker` when another session started it, `isolated` in a sandbox
-     * (where `team` is refused), else `lead`. @experimental @since 0.33.0
-     */
-    role?(source: ConversationId): "lead" | "worker" | "isolated";
-    /**
-     * Read a bounded slice of a linked peer's finished assistant answer, without waking it.
-     * Passing `report` (`r-<entryId>`) pins the read to that exact answer entry and flags `superseded`
-     * if a newer finished answer exists. Requires the requester and every viewer of `source` to see the target.
-     * `stopReason` is `"length"` when the selected answer hit the output limit, and omitted otherwise.
-     */
-    read?(
-        source: ConversationId,
-        request: { to: string; report?: string; from?: number; limit?: number },
-    ): Promise<{
-        report?: string;
-        stopReason?: "length";
-        text: string;
-        total: number;
-        from: number;
-        end: number;
-        more: boolean;
-        superseded?: boolean;
-    }>;
-    /**
-     * Page bounded visible text history (human, linked/automated input, and assistant text only, newest first)
-     * of a genuinely released, previously lead-accepted direct worktree worker through its durable accepted ceiling,
-     * without waking it. Enforces direct parent, whole-audience visibility, current reset/omit/replace/provider controls,
-     * and both sessions' hidden values, failing closed when controls are unavailable or capped.
-     */
-    readHistory?(
-        source: ConversationId,
-        request: { to: string; before?: number; from?: number; limit?: number },
-    ): Promise<LinkedHistoryResult>;
-    /** The sessions `source` started and takes the answers of, while they are at work: for a stall watch. */
-    activity?(source: ConversationId): Promise<LinkedActivity[]>;
-    /**
-     * Stop one stuck call of a session `source` leads; its run goes on. False when no such call runs. Since 0.33.0, with
-     * no `callId` it stops the run itself while it is still the task `run`, and its lead hears that it made no
-     * progress for `quiet`.
-     */
-    stopCall?(
-        source: ConversationId,
-        request: { to: string; callId?: string; run?: number; quiet?: string },
-    ): Promise<boolean>;
-    /** Call `start` with the lead each time a session it leads starts a run, whoever woke it: for a stall watch. */
-    onLedRun?(
-        start: (
-            lead: ConversationId,
-            api: { commit: <T>(change: (tx: Tx) => Promise<T>, context: Context) => Promise<T> },
-            context: Context,
-        ) => Promise<unknown>,
-    ): () => void;
 }
 
 /**
@@ -927,21 +807,8 @@ export interface PocketHost {
         message: string,
         conversationId?: ConversationId,
     ): void;
-    /**
-     * Stop one running tool call of a conversation, by its call id: its result says it was aborted, with what it
-     * printed, and the run goes on. False when no such call runs.
-     */
-    stopToolCall(conversationId: ConversationId, callId: string): Promise<boolean>;
-    /** Whether a run of the conversation waits for a provider's limit to clear (`limit-gate.ts`): no stall. */
-    waitsForLimit(conversationId: ConversationId): boolean;
-    /** Tell the owner that work in a session passed a hard limit: a notice in their tabs, and a push notification. */
-    alertOwner(conversationId: ConversationId, title: string, body: string): void;
-    /** Internal: optional final-answer verdict shared by parent reports and notifications. */
-    classifyRunOutcome?(
-        conversationId: ConversationId,
-        answerId: number,
-        answer: string,
-    ): Promise<string | undefined>;
+    /** Checked delegation, recovery and stall-watch operations. @experimental @since 0.38.0 */
+    readonly agentRuns: AgentRuns;
     /** Redact hidden values from text before sending it to a classifier. */
     redactHidden(text: string, conversationId: ConversationId): string;
     /**
@@ -949,12 +816,6 @@ export interface PocketHost {
      * spend limit its session or whoever pays there reached. Undefined when it may.
      */
     heldBack(conversationId: ConversationId): string | undefined;
-    /**
-     * Internal: in a commit that admits a message to a conversation without a person's send (a watch's warning), before
-     * it writes: throws `StopUnderway` while a Stop still ends the conversation's run, so the message goes in after it
-     * (`RunQueue.gate`; wrap the commit in `afterStops`). Undefined on a server from before it.
-     */
-    stopGate?(tx: Tx, conversationId: ConversationId): Promise<void>;
     /** Call `listener` whenever the owner changes a spend limit; returns how to stop. */
     onLimitsChanged(listener: () => void): () => void;
     /**

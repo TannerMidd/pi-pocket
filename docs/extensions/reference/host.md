@@ -679,6 +679,29 @@ Sends one message to `target`, as `[via <via>]`. Pi reads the person's `instruct
 
 It throws an error with a `status`: 400 for a delivery that cannot be right, 410 when the session is gone or its person cannot see it, 503 when PiP is off, 429 when the bucket's limit is reached, and 409 when the session does not take messages now. Try again later after a 409 or a 503, with the same key.
 
+## Agent supervision
+
+### `agentRuns`
+
+```ts
+readonly agentRuns: AgentRuns;
+```
+
+Since 0.38.0 · Experimental
+
+Use `import type { AgentRuns, AgentTask } from "pi-pocket/api/agents"`. These calls support Durable tools and background tasks, not browser requests. Pass the real API, task runtime, transaction and context from that invocation. Never build them from a model's arguments. The server checks the task, direct relationship, and recorded requester. A service capability does not confer a role or access to a session.
+
+- `createChild(api, tx, anchor, by, model)`: check the active call, requester, spend and model policy. Create the task-owned child with the parent's Plan mode. In the same commit configure its instructions, model, thinking and tools, then save the child id in `SubagentsDoc`. A child does not get the parent's cards or draft privileges.
+- `requestId(runtime, tx, by, batch?)`: get the stable automated request id for a delegated input or the current courier batch. Keep it for retries. `reporter(runtime, request)` reads the recorded requester if they can still steer here. Recheck access before sending after a wait. `held(runtime, child, key, context)` gives only `held` and `pending` for a reporter following a withdrawn submission; it does not expose a held message. `outcome(runtime, context)` gets an optional label for the reporter's own answer.
+- `waitsForLimit(runtime, child)` and `host.approvals.waits(parent, child)` distinguish waiting from a stall. Save an `act` checkpoint with `actions` (child id, requester and exact tool-call or run id) and `alerts`. `stopStalled(runtime, action, context)` rechecks the child's call or run and requester. `alertStalls(runtime, kind, context)` sends the saved notices to the owner, not to a caller-selected recipient. `kind` is `"subagent"` or `"linked"`.
+- `warnLead(runtime, tx, lead, by, text, at)` admits a watch warning behind the lead's Stop gate, with its saved marks in the same transaction. Wrap that commit with `afterStops(admit, context)` to wait and retry when Stop is in progress. An inaccessible lead or a spend hold receives no new work.
+
+The protocol exports are `SubagentsDoc`, `SubagentRecord`, `PendingReport`, `REPORT_PREFIX`, `STOPPED` and `whyUnanswered` in `pi-pocket/api/subagent-runs`, plus `LinkedWatchDoc` in `pi-pocket/api/agents`. The documents keep `pocket.subagents` and `x.agent-teams.stalls`, version 1, conversation scope, latest history and an initial value on fork. A live reload of the same module must retain its task definitions and checkpoints. A copy must **not** register another module’s tasks. Use `agentRegistration(web.module, role)` in `pi-pocket/api/agents` to derive non-reserved names for a copy’s extension, tool and new task definitions. For `mine-agent-teams.ts` the tool is `x_mine_agent_teams`; for `mine-subagents.ts` it is `x_mine_subagents`. The original module retains its names, so turning it back on restores its own tasks. See the Subagents and Agent Teams source for the reporter, courier and watch phases.
+
+Pure helpers: `pi-pocket/api/models` matches model names and lowers a thinking level. `pi-pocket/api/stall-facts` supplies progress, timeout, waiting and bounded classifier inputs. `pi-pocket/api/team-tool-policy` builds tool and prompt restrictions; it cannot relax core restrictions. `pi-pocket/api/agents` also exports `afterLabel`, `excerpt`, `AgentTeams` and `RunOutcomes`.
+
+For optional services, call `web.provide(service, { capability: "agent-teams" })`, `"subagents"` or `"run-outcomes"`. Discover them with `web.use("cap:agent-teams")`, for example. A worker can show a card only if the active provider has an explicit owner setting `leadOnlyCards: false` and strict delegation is off. Subagents cannot show cards. For a replacement to receive final answers, declare a boolean `classifyAnswers` setting and get the owner's explicit opt-in for that module. A declaration or default is not consent. The owner's prior explicit choice of Run outcomes applies only there. Core redacts hidden values, then passes only the first 1,000 and last 3,000 characters with a gap marker, or a shorter answer, and a deduplication key. A missing, invalid, or stale label cannot replace the report.
+
 ## Linked sessions
 
 ### `linkedSessions`
@@ -810,6 +833,18 @@ Since 0.14.0 · Experimental
 
 The sessions linked to `source`, at any distance, that the person Pi works for can see. Each has an address of the `source` session's own, so no session id goes into its transcript.
 
+#### Supervision and command proposals
+
+Since 0.38.0 · Experimental
+
+`LinkedSessions` includes the optional `LinkedSupervision` operations from `pi-pocket/api/agents`. For task and tool arguments use the API of the active invocation as above. Do not persist an approval, an approved command, or a generation-only instruction.
+
+- `role(source)` reports `lead`, `worker` or `isolated`. `step(api, { text, eta? })` records one short line and optional minutes remaining. `changed(api, path)` notes concurrent edits in a tool hook.
+- `read(api, { to, report?, from?, limit? })` returns a bounded finished answer. `readHistory(api, { to, before?, from?, limit? })` pages visible history only for a released, accepted direct worker through the accepted ceiling. The requester, whole audience, hidden values, transcript edits, reset and provider policy still apply.
+- `onLedRun(task, watching)` ensures a background watch for each lead receiving worker reports. Pass its unsubscribe function to `web.onDispose`. `activity(runtime)` gives the busy direct workers' progress for the current watch. Save `stop`, `requestedBy`, `at` and `alerts` in the watch's `act` checkpoint. `stopCall(runtime, requestedBy, { to, callId?, run?, quiet? })` can stop only a matching saved call or run.
+- For a command, the lead tool's exact stored arguments must contain `{ action: "send", to, message, command }`. Call `approveSend(web, { to, message, command }, api, context)`. A normal send cannot carry permission. Only an owner's lead can propose work to its idle direct worker. Core checks access, driver, plan, spend, model, workspace, secrets, expiry and Guard state. With Guard off it uses the same checked delivery without a review card.
+- In the worker's `beforeRequest`, `ownerApprovals.available(web, api, context)` gives that generation its current proposal or nothing. The worker tool receives `{ action: "runApproved", command }` and calls `ownerApprovals.run(web, command, api, context)`. One attempt runs the exact nested bash call. A mismatch spends the attempt; neither restart nor a fork restores it. All three calls require the same real, live `web` instance. Another provider or a reload cannot inherit an outstanding review. A reviewed command's output stays private. `ownerApprovals.guardOff` describes current policy; it is never a grant.
+
 #### `LinkedSession`
 
 ```ts
@@ -820,6 +855,7 @@ interface LinkedSession {
     busy?: boolean;
     archived?: boolean;
     failed?: string;
+    left?: string[];
     worktree?: {
         branch: string;
         state: "active" | "accepted" | "releasing" | "released";
@@ -834,6 +870,7 @@ A linked session, as `list` gives it.
 
 - `address`: the address that the asking session uses for it. It is never the session's id.
 - `title`, `cwd` (its folder), `busy` (Pi works in it now), `archived`, `failed`, and `worktree`: these are there only when all the people who see the asking session see this session too.
+- `left` (since 0.38.0): the commands of background jobs still running, for their direct lead only.
 - `failed` (since 0.28.0): why its last run gave up, the same short line the session list shows. It is there only while that failure stands. A later run clears it, and a run that was stopped leaves none.
 - `worktree` (since 0.36.0): the worker's Pocket branch and worktree lifecycle state (`active`, `accepted`, `releasing`, or `released`), when it has or had a Pocket worktree. `history` is `true` only for an authorized direct lead of a genuinely released, previously lead-accepted worker whose bounded history can be paged. Since 0.37.0, `accepted` also means archived by the lead, `stays` says why such a worktree is still there after its time, and `saved` names the refs of uncommitted work that was saved before the worktree went.
 
@@ -1137,11 +1174,4 @@ The host has more members, for Pi Pocket's built-in modules only. They are not i
 - `gallery`: the extension gallery, for its own routes.
 - `sessionCleanup` (since 0.30.0): archived sessions' plans, worktrees cleaned up, and sessions removed from the app, for the Session cleanup module.
 - `toolNames`: the names of the tools that the modules that are on give now (built-in and drop-in), for codemode's Only mode.
-- `stopToolCall`, `waitsForLimit`, `alertOwner` (since 0.29.0): for the stall watches of Subagents and Agent Teams. They stop one running call, say whether a run waits for a provider's limit, and tell the owner (a notice and a push).
-- `linkedSessions.activity`, `linkedSessions.stopCall`, `linkedSessions.onLedRun` (since 0.29.0): for the stall watch of Agent Teams. They give the led sessions at work, stop a stuck call of a led session, and call back when a led session starts a run. Since 0.33.0, `stopCall` with no `callId` stops the led session's run itself, for one that waits on its model past the stop time, while its task is still the `run` that `activity` gave.
-- `linkedSessions.step` (since 0.33.0): for `team step`. It stores the step a session says it is at (one line, and the minutes left as a time) on its session entry.
-- `linkedSessions.changed` (since 0.33.0): for the same-file note of Agent Teams. It records a change of a file by a team member, and returns the other member that changed it in the last hour, once for each file and pair.
-- `linkedSessions.role` (since 0.33.0): for the prompt of Agent Teams. It says what a session is in its team: `worker` when another session started it, `isolated` in a sandbox (where `team` is refused), else `lead`.
-- `linkedSessions.read`: for `team read`. It returns a bounded slice of a linked peer's latest finished assistant answer without waking it, checking both requester and audience visibility.
-- `linkedSessions.readHistory`: for lead-only `team read` with `history: true`. It pages bounded visible text history (human, linked/automated input, and assistant text only, newest first) of a genuinely released, previously lead-accepted direct worktree worker through its durable accepted ceiling without waking it, enforcing direct-parent, requester, whole-audience, reset, omit/replace, both-session hidden-value, and recipient-provider controls and failing closed when controls are unavailable or capped.
 - `updates`: updates of Pi Pocket itself, for the Updates module's routes. Its status says how the copy was installed (`installKind`: `git`, `npm-global`, `npm-local`, `npx`, or `unknown`) and what stands in the way of an update from the app.
