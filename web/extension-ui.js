@@ -1364,7 +1364,7 @@ const ui = Object.freeze({
     Row: portable("div", "portable-row"),
     Column: portable("div", "portable-column"),
     Text: portable("span", "portable-text"),
-    Button: portable("button", "button"),
+    Button: portable("button", "button portable-button"),
     Icon,
     Divider: portable("hr", "portable-divider"),
     Spacer: portable("span", "portable-spacer"),
