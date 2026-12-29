@@ -58,7 +58,8 @@ test("the playbook names every slot, and only members that the public API has", 
     );
 
     for (const name of members) {
-        assert.ok(new RegExp(`\\b${name}\\??[(:]`).test(types), `no member ${name}`);
+        // A method can declare a type parameter, e.g. view<S extends ViewSlot>(spec).
+        assert.ok(new RegExp(`\\b${name}\\??(?:<[^>\\n]+>)?[(:]`).test(types), `no member ${name}`);
     }
 });
 
