@@ -3838,14 +3838,18 @@ function inPlaceOf(
     <//>`;
 }
 
-/** Child drawings offered by this module, not lists, keyed choices, or core actions and companions. */
+/** Drawings offered by this module, including core slots that opt in. Never actions or paired controls. */
 export function childViewSlots(module) {
     const slots = {};
 
     for (const { point } of readyRecord(module)?.adds.contribution.values() ?? []) {
         const definition = points.definition(point);
 
-        if (definition?.record && definition.spec.mode === "slot") {
+        if (
+            definition?.spec.mode === "slot" &&
+            !definition.spec.runs &&
+            (definition.record || definition.spec.selectable === true)
+        ) {
             slots[point] = definition.spec.title;
         }
     }
