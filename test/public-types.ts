@@ -76,20 +76,14 @@ type Internal =
     | "pipCompaction"
     | "watches"
     | "repoWatches"
-    | "guard"
     | "schedules"
-    | "background"
-    | "jobSupervision"
-    | "browsers"
     | "surfaces"
     | "canDriveDesign"
-    | "toolNames"
     | "stopToolCall"
     | "waitsForLimit"
     | "alertOwner"
     | "classifyRunOutcome"
     | "stopGate"
-    | "runtimeFacts"
     | "things";
 
 type PublicHost = Pick<PocketHost, keyof Host>;

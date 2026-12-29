@@ -10,8 +10,7 @@ import {
     ToolTask,
     type ToolRegistration,
 } from "@earendil-works/pi-durable";
-import { CodemodeStoreDoc } from "../src/server/docs.ts";
-import createCodemode from "../src/server/extensions/codemode.ts";
+import createCodemode, { CodemodeStoreDoc } from "../src/server/extensions/codemode.ts";
 import createGuard from "../src/server/extensions/guard.ts";
 import { Approvals, type PocketHost } from "../src/server/host.ts";
 
@@ -239,9 +238,10 @@ test("with Lancet Guard asking, each nested call waits for its own answer, even 
         requesterOf: () => "alex",
         canSteer: (_id: unknown, by: string) => by === "alex",
         guard: {
-            judge: async (_tool: string, args: { command: string }) => ({
-                subject: args.command,
-                decision: { action: "ask", source: "test", reason: "risky" },
+            judge: async (call: { arguments: { command: string } }) => ({
+                action: "ask",
+                subject: call.arguments.command,
+                reason: "risky",
             }),
         },
     } as unknown as PocketHost;
@@ -306,9 +306,10 @@ test("a script's calls ask for at most 20 approvals: the next call is refused, a
         requesterOf: () => "alex",
         canSteer: (_id: unknown, by: string) => by === "alex",
         guard: {
-            judge: async (_tool: string, args: { command: string }) => ({
-                subject: args.command,
-                decision: { action: "ask", source: "test", reason: "risky" },
+            judge: async (call: { arguments: { command: string } }) => ({
+                action: "ask",
+                subject: call.arguments.command,
+                reason: "risky",
             }),
         },
     } as unknown as PocketHost;

@@ -14,16 +14,6 @@
         "tool-schema.ts"
     ],
     "anthropic-subscription.ts": ["anthropic-shape.ts"],
-    "antigravity.ts": [
-        "background.ts",
-        "fence.ts",
-        "folders.ts",
-        "host.approvals",
-        "host.background",
-        "host.guard",
-        "secret-kinds.ts",
-        "tool-schema.ts"
-    ],
     "artifacts.ts": [
         "artifacts.ts",
         "config.ts",
@@ -34,25 +24,8 @@
         "no-follow.ts",
         "paths.ts"
     ],
-    "background.ts": [
-        "background.ts",
-        "fence.ts",
-        "host.background",
-        "host.jobSupervision",
-        "host.runtimeFacts",
-        "tool-schema.ts"
-    ],
-    "browser.ts": [
-        "browser/urls.ts",
-        "browser/viewport.ts",
-        "classifier-activity.ts",
-        "classify.ts",
-        "host.browsers",
-        "paths.ts"
-    ],
     "classifier-hub.ts": ["classifier-activity.ts"],
     "claude-code.ts": ["claude-code/provider.ts"],
-    "codemode.ts": ["docs.ts", "errors.ts", "host.approvals", "host.toolNames"],
     "design.ts": [
         "artifact-state.ts",
         "artifacts.ts",
@@ -77,7 +50,6 @@
     ],
     "freehand.ts": ["fence.ts"],
     "gondolin.ts": ["host.endsWith", "host.replace", "tool-schema.ts"],
-    "guard.ts": ["host.approvals", "host.guard"],
     "hush.ts": ["extensions/local-models/local-model.ts", "onnx-runtime.ts"],
     "pip.ts": [
         "classifier-activity.ts",
@@ -115,7 +87,6 @@
         "errors.ts",
         "fence.ts",
         "host.alertOwner",
-        "host.approvals",
         "host.classifyRunOutcome",
         "host.stopToolCall",
         "host.waitsForLimit",

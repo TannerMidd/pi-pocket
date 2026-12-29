@@ -42,8 +42,14 @@ import {
     type TaskRuntime,
     type Tx,
 } from "@earendil-works/pi-durable";
+import type { BackgroundLimits } from "pi-pocket";
+import {
+    BACKGROUND_PREFIX,
+    DEFAULT_BACKGROUND_LIMITS,
+    duration,
+    outcome,
+} from "./api/background.ts";
 import type { PocketApp } from "./app.ts";
-import { DEFAULT_QUIET_MINUTES, DEFAULT_TASK_QUIET_MINUTES } from "./deadline.ts";
 import {
     BackgroundCallDoc,
     BackgroundDoc,
@@ -63,30 +69,16 @@ export type { BackgroundJobSummary, BackgroundTask } from "./docs.ts";
 
 const context = BACKGROUND_CONTEXT;
 
-/** The extension that runs background tasks; while it is off, none can start and their watches wait. */
-export const BACKGROUND_EXTENSION = "pocket-background";
-/** How a background task's message to Pi starts, so Pi (and people reading along) know where it came from. */
-export const BACKGROUND_PREFIX = "[background] ";
+export {
+    BACKGROUND_PREFIX,
+    DEFAULT_BACKGROUND_LIMITS,
+    duration,
+    outcome,
+} from "./api/background.ts";
 export { BACKGROUND_MARKER } from "./processes.ts";
 
-/**
- * What the owner can change in Extensions. `running`: how many tasks may run at once in one session.
- * `commandQuietMs`: how long a command Pi runs (bash) may print nothing before it is stopped (`deadline.ts`).
- * `taskQuietMs`: the same for a background task, unless its start says otherwise. 0: no limit.
- * `heavy`: how many heavy tasks run at once on this machine, across sessions.
- */
-export type BackgroundLimits = {
-    running: number;
-    commandQuietMs: number;
-    taskQuietMs: number;
-    heavy: number;
-};
-export const DEFAULT_BACKGROUND_LIMITS: Readonly<BackgroundLimits> = {
-    running: 10,
-    commandQuietMs: DEFAULT_QUIET_MINUTES * 60_000,
-    taskQuietMs: DEFAULT_TASK_QUIET_MINUTES * 60_000,
-    heavy: 1,
-};
+/** What the owner can change in Extensions, as the service keeps it. */
+type Limits = { -readonly [Name in keyof BackgroundLimits]: BackgroundLimits[Name] };
 
 /** A task as Pi and people see it: `queued` while a heavy task waits for its turn. */
 export type BackgroundView = BackgroundTask & { queued?: true };
@@ -283,23 +275,6 @@ function recentAdverse(items: BackgroundJobSummary[]): BackgroundJobSummary[] {
         .slice(0, ADVERSE_LIMIT);
 }
 
-// ─── Words ──────────────────────────────────────────────────────────────────
-
-/** A length of time in words: 45s, 3m 12s, 3m 05s, 2h 05m. */
-export function duration(ms: number): string {
-    const seconds = Math.max(0, Math.round(ms / 1000));
-
-    if (seconds < 60) {
-        return `${seconds}s`;
-    }
-
-    if (seconds < 3600) {
-        return `${Math.floor(seconds / 60)}m ${String(seconds % 60).padStart(2, "0")}s`;
-    }
-
-    return `${Math.floor(seconds / 3600)}h ${String(Math.floor(seconds / 60) % 60).padStart(2, "0")}m`;
-}
-
 export function isLiveBackgroundTask(item: BackgroundView): boolean {
     return (
         item.status === "running" ||
@@ -336,38 +311,6 @@ export async function liveBackgroundTaskState(
     }
 
     return "none";
-}
-
-/** How a task ended, in words, with what it left running. */
-export function outcome(item: BackgroundView): string {
-    const left = item.left?.length ?? 0;
-
-    return left === 0
-        ? ending(item)
-        : `${ending(item)}; ${left === 1 ? "1 process it started still runs" : `${left} processes it started still run`} outside it (a daemon: pid ${item.left!.join(", ")}), which a stop ends`;
-}
-
-function ending(item: BackgroundView): string {
-    switch (item.status) {
-        case "starting":
-            return "starting";
-        case "running":
-            return item.queued ? "queued: it waits for a turn among the heavy tasks" : "running";
-        case "stopped":
-            if (item.by === "person") {
-                return "stopped by a person";
-            }
-
-            return item.why === undefined ? "stopped" : `stopped by Pi Pocket: ${item.why}`;
-        case "lost":
-            return item.pid === 0
-                ? "has an unknown outcome: a restart cut its start off, and no process or exit code of it was found (it may have run and ended, or never started)"
-                : "ended without an exit code (killed by a signal, or the machine restarted)";
-        default:
-            return item.logFailed === undefined
-                ? `exited with code ${item.code ?? "?"}`
-                : `exited with code ${item.code ?? "?"}, but its log failed (split exited with code ${item.logFailed}; a full disk?), so its output may stop short`;
-    }
 }
 
 /** Wait `ms`, or less when `signal` aborts; it leaves no listener behind either way. */
@@ -457,7 +400,7 @@ function sizeOf(path: string): number {
 export class BackgroundTasks {
     readonly #app: PocketApp;
     /** What the owner set in Extensions; the background extension writes it. */
-    readonly limits: BackgroundLimits = { ...DEFAULT_BACKGROUND_LIMITS };
+    readonly limits: Limits = { ...DEFAULT_BACKGROUND_LIMITS };
     /** How the watches and stops pace themselves, and how long logs grow; tests shorten them. */
     timing = { look: 1000, grace: 4000, starting: 60_000, sweep: 5000 };
     sizes = {
@@ -588,9 +531,9 @@ export class BackgroundTasks {
         );
     }
 
-    /** Whether background tasks run now: their extension is on. */
+    /** Whether background tasks run now: a module that is on installs their watch (`host.background.task`). */
     get running(): boolean {
-        return this.#app.loader.extensionNames().includes(BACKGROUND_EXTENSION);
+        return this.#app.installsTask(this.task);
     }
 
     /** The quiet limit of Pi's commands (`deadline.ts`): the owner's setting, kept while this extension is off too. */

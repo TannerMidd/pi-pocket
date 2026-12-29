@@ -17,7 +17,6 @@ import { defang, quoted } from "../fence.ts";
 import { folders } from "../folders.ts";
 import type { ModelRequestShaper, PocketHost } from "../host.ts";
 import type { InboxDelivery } from "../inbox.ts";
-import { readJobSupervision } from "../job-supervision.ts";
 import { modelInfo, resolveModel, THINKING_LEVELS } from "../models.ts";
 import { relayApi } from "./relay-api.ts";
 import { cardsApi } from "./cards-api.ts";
@@ -50,6 +49,9 @@ import { memoryApi } from "./memory-api.ts";
 import { sessionCleanupApi } from "./session-cleanup-api.ts";
 import { transcriptRecallApi } from "./transcript-recall-api.ts";
 import { updatesApi } from "./updates-api.ts";
+import { backgroundApi } from "./background-api.ts";
+import { browserForCall } from "./browser-api.ts";
+import { guardApi } from "./guard-api.ts";
 
 /** A Design session outlives the route scope. Check its creator again, including after the turn lookup. */
 export async function canDriveDesign(
@@ -104,7 +106,7 @@ export function createPocketHost(
     let trusted: number | undefined;
 
     return {
-        guard: app.guard,
+        guard: guardApi(app),
         approvals: toolApprovalsFor(app),
         pendingApprovals: pendingApprovalsFor(app),
         agentDir,
@@ -230,10 +232,9 @@ export function createPocketHost(
             guideFor(app),
         ),
         sessionCleanup: sessionCleanupApi(app),
-        background: app.background,
-        jobSupervision: (id, after) => readJobSupervision(app, id, undefined, after),
+        background: backgroundApi(app),
+        browserForCall: (call, options, context) => browserForCall(app, call, options, context),
         goals: goalsApi(app),
-        browsers: app.browsers,
         memory: memoryApi(app),
         applyCustomization: async (change, call, context) => {
             await requireLiveTask(app, call, context);
@@ -273,5 +274,10 @@ export function createPocketHost(
                 .snapshot()
                 .tools()
                 .map(({ tool }) => tool.name),
+        folderPlaces: Object.freeze({
+            folder: (root: string, folder?: string) =>
+                folders.read(root, "folderInside", root, folder),
+            file: (root: string, path: string) => folders.read(root, "filePlace", root, path),
+        }),
     };
 }

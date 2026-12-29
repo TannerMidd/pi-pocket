@@ -55,11 +55,12 @@ These members are public:
 - `thinkingLevels`
 - `fetchPublic(url, init)` (experimental, since 0.20.0)
 - `ask(request, context)`, `hide(value)`, `commandEnv(provider)`, `browser(conversationId, options)` (experimental, since 0.22.0: [People's values and the browser](../people-values.md))
+- [`guard`](../reference/host.md#guard), [`background`](../reference/host.md#background), [`browserForCall`](../reference/host.md#browserforcall), [`runtimeFacts`](../reference/host.md#runtimefacts), [`toolNames`](../reference/host.md#toolnames), and [`folderPlaces`](../reference/host.md#folderplaces): verdicts of Lancet Guard, background commands, the browser for a running tool call, and places in a session's folder (experimental, since 0.38.0)
 - [`pendingApprovals`](../reference/host.md#pendingapprovals): read-only approval snapshots and events (experimental, since 0.30.0)
 - [`annotateTurns(name, annotate)`](../reference/host.md#annotateturns), `Turn`, and `TurnAnnotator`: notes for the model after a person's message (experimental, since 0.30.0: [Turn notes](../turn-notes.md))
 - `on(event, listener)` and the events of `AppEvents` (experimental, since 0.22.0: [Events, services, and settings](../services-settings.md))
 
-These members are on `host` for Pi Pocket's own built-in extensions: `guard`, `approvals`, `schedules`, `goals`, `browsers`, `memory`, `watches`, `repoWatches`, `gallery`, `updates`, `pip`, `pipCompaction`, and `toolNames`. They are **internal**. A drop-in can read them, but their shapes can change in any release. One of them becomes public only through a request for an extension point ([core-or-extension.md](core-or-extension.md#ask-for-a-new-extension-point)).
+An implementation in core is not a module API. Use the [public host](../reference/host.md) or ask for a new extension point ([core-or-extension.md](core-or-extension.md#ask-for-a-new-extension-point)).
 
 The host's members do not change while modules reload. A new member comes only after a restart, so a module that uses a new member must check that it is there ([Using the host](../host.md)).
 

@@ -27,6 +27,7 @@ import {
 import {
     AgentDoc,
     type AgentState,
+    type AnyTask,
     type CommitPublication,
     type Conversation,
     type ConversationId,
@@ -269,7 +270,6 @@ export type AccessInfo = {
 
 /** How long the server waits, when it stops, for extension modules' cleanups that wait. */
 const CLEANUP_LIMIT_MS = 3000;
-const BROWSER_EXTENSION = "pocket-browser";
 
 /**
  * The most conversations a tab gets live peeks for at once: the sessions on its screen, and the subagents working
@@ -2098,6 +2098,8 @@ export class PocketApp {
             // follow the switch and turn back without losing their settings. Keep the checks on bash in either mode.
             get extensions() {
                 const installed = app.#registry?.snapshot().installed();
+                // A module that takes the guard's place keeps its hook in Freehand, as the built-in one does.
+                const guard = app.webs.provider("cap:guard");
 
                 return app.freehand
                     ? installed?.filter(({ name }) =>
@@ -2106,6 +2108,7 @@ export class PocketApp {
                               "pocket-freehand",
                               "pocket-plan",
                               "pocket-guard",
+                              ...(guard === undefined ? [] : app.loader.extensionsOf(guard)),
                           ].includes(name),
                       )
                     : installed?.filter(({ name }) => name !== PIP_EXTENSION);
@@ -5262,14 +5265,21 @@ export class PocketApp {
         return this.#registry?.snapshot().extension("pocket-freehand") !== undefined;
     }
 
-    /** Whether Lancet Guard's module is on here; Pi's own setting may still turn the guard off. */
+    /**
+     * Whether Lancet Guard's module is on here, or another that offers the capability `guard`; Pi's own setting may still
+     * turn the guard off. A module's word only adds checks: none can say that the guard is off.
+     */
     guardOn(): boolean {
-        return this.loader.enabled(GUARD_FILE);
+        return this.loader.enabled(GUARD_FILE) || this.webs.provider("cap:guard") !== undefined;
     }
 
     /** Whether the owner has Lancet Guard off, here or in Pi's own setting. One that is on but not ready, or missing, is not off. */
     guardOff(): boolean {
-        return this.config.extensionChoice(GUARD_FILE) !== true || this.guard.switchedOff;
+        const chosenOff =
+            this.config.extensionChoice(GUARD_FILE) !== true &&
+            this.webs.provider("cap:guard") === undefined;
+
+        return chosenOff || this.guard.switchedOff;
     }
 
     guardStatus(): Promise<GuardStatus> {
@@ -5450,9 +5460,14 @@ export class PocketApp {
 
     // ─── Browser ────────────────────────────────────────────────────────────
 
-    /** The browser is on while its extension module is: the owner turns both off together in Extensions. */
+    /** The browser is on while a module that is on offers it (`web.provide` with the capability `browser`). */
     browserOn(): boolean {
-        return this.loader.extensionNames().includes(BROWSER_EXTENSION);
+        return this.webs.provider("cap:browser") !== undefined;
+    }
+
+    /** Whether a module that is on installs this durable task. */
+    installsTask(task: AnyTask): boolean {
+        return this.#registry?.snapshot().task(task.definition.name) === task;
     }
 
     #browserEvent(conversationId: ConversationId, state: BrowserState) {
