@@ -28,6 +28,15 @@ let app: Awaited<ReturnType<typeof openApp>>;
 let server: Server;
 let base = "";
 const tokens: Record<string, string> = {};
+const PEOPLE = ["owner", "guest", "viewer", "limited"] as const;
+/** Modules by who loads their screen, what they say of their settings, and who reads those then. */
+const SCREENS = [
+    ["view-plain", "view", undefined, ["owner", "guest", "viewer"]],
+    ["view-owner", "view", "owner", ["owner"]],
+    ["view-steer", "view", "steer", ["owner", "guest"]],
+    ["steer-view", "steer", "view", ["owner", "guest"]],
+    ["owner-view", "owner", "view", ["owner"]],
+] as const;
 
 const module = (name: string, body: string) =>
     writeFileSync(join(dropIns, `${name}.ts`), `/** ${name}: for tests. */\n${body}`);
@@ -101,6 +110,29 @@ before(async () => {
 `,
     );
     writeFileSync(join(dropIns, "configured.js"), "export default () => {};\n");
+
+    // One screen for each audience, and settings kept to an audience of their own.
+    for (const [name, client, settings] of SCREENS) {
+        module(
+            name,
+            `export default (_host, web) => {
+    web.settings([
+        { name: "model", label: "Model", type: "text", default: "" },
+        { name: "key", label: "Key", type: "text", secret: true },
+    ]${settings === undefined ? "" : `, { access: "${settings}" }`});
+    web.client("configured.js", { access: "${client}" });
+};
+`,
+        );
+    }
+
+    module(
+        "misnamed-audience",
+        `export default (_host, web) => {
+    web.settings([{ name: "a", label: "A", type: "boolean" }], { access: "everyone" });
+};
+`,
+    );
     module(
         "broken",
         `export default (_host, web) => {
@@ -309,6 +341,130 @@ test("settings: core keeps the owner's values, the module reads them, and secret
 
     // A module that declares none has none here.
     assert.equal((await call("/api/extension-settings/consumer", "owner")).status, 404);
+});
+
+/** Whose tab hears that the settings of `module` changed, while `act` runs. */
+async function heard(module: string, act: () => Promise<unknown>) {
+    const got: string[] = [];
+    const tabs = PEOPLE.map((who) => ({
+        user: app.config.userByToken(tokens[who]!)!,
+        connectionId: who,
+        send: (event: string, data: unknown) => {
+            const sent = data as { module?: string; event?: string };
+
+            if (event === "ext" && sent.module === module && sent.event === "pocket:settings") {
+                got.push(who);
+            }
+        },
+    }));
+
+    for (const tab of tabs) {
+        await app.attach(tab as never);
+    }
+
+    try {
+        await act();
+    } finally {
+        for (const tab of tabs) {
+            await app.detach(tab as never);
+        }
+    }
+
+    return got;
+}
+
+test("a module can keep its settings to fewer people than load its screen, never open them to more", async () => {
+    for (const [name, client, , readers] of SCREENS) {
+        await app.setExtensionEnabled(owner(app), `${name}.ts`, true);
+
+        const at = `/api/extension-settings/${name}`;
+        const loads = {
+            owner: ["owner"],
+            steer: ["owner", "guest"],
+            view: ["owner", "guest", "viewer"],
+        };
+
+        for (const who of PEOPLE) {
+            const person = app.config.userByToken(tokens[who]!)!;
+
+            assert.equal(
+                app.webs.clients(person).some((each) => each.module === name),
+                loads[client].includes(who),
+                `${who} loads the screen of ${name}`,
+            );
+            assert.equal(
+                (await call(at, who)).status,
+                (readers as readonly string[]).includes(who) ? 200 : 404,
+                `${who} reads the settings of ${name}`,
+            );
+
+            if (who !== "owner") {
+                assert.equal((await call(at, who, { model: "theirs" }, "PUT")).status, 403);
+            }
+        }
+
+        assert.deepEqual(
+            await heard(name, () => call(at, "owner", { model: "x", key: "sk-hidden" }, "PUT")),
+            readers,
+            `who hears that the settings of ${name} changed`,
+        );
+        assert.doesNotMatch(JSON.stringify((await call(at)).data), /sk-hidden/);
+        await app.setExtensionEnabled(owner(app), `${name}.ts`, false);
+    }
+
+    await assert.rejects(
+        app.setExtensionEnabled(owner(app), "misnamed-audience.ts", true),
+        /access is "owner", "steer", or "view"/,
+    );
+});
+
+test("Browser's settings are the owner's, to read, to change, and to hear of", async () => {
+    const at = "/api/extension-settings/browser";
+
+    await app.setExtensionEnabled(owner(app), "browser.ts", true);
+
+    for (const who of PEOPLE) {
+        assert.equal((await call(at, who)).status, who === "owner" ? 200 : 404, who);
+
+        if (who !== "owner") {
+            assert.equal((await call(at, who, { triageScreenshots: true }, "PUT")).status, 403);
+        }
+    }
+
+    const others = (
+        await heard("browser", () => call(at, "owner", { triageScreenshots: true }, "PUT"))
+    ).filter((who) => who !== "owner");
+
+    assert.deepEqual(others, []);
+    assert.equal(app.config.extensionSettings("browser").triageScreenshots, true);
+    await app.setExtensionEnabled(owner(app), "browser.ts", false);
+});
+
+test("no shipped module's settings open to more people than are written down here", async () => {
+    const open: Record<string, string> = {};
+
+    for (const { file, enabled, source } of app.loader.list()) {
+        if (source !== "built-in") {
+            continue;
+        }
+
+        if (!enabled) {
+            await app.setExtensionEnabled(owner(app), file, true);
+        }
+
+        const name = file.replace(/\.ts$/, "");
+        const access = app.webs.settingsAccess(name);
+
+        if (app.webs.settingsOf(name) !== undefined && access !== undefined && access !== "owner") {
+            open[name] = access;
+        }
+
+        if (!enabled) {
+            await app.setExtensionEnabled(owner(app), file, false);
+        }
+    }
+
+    assert.deepEqual(open, { "agent-teams": "view", hush: "steer" });
 });
 
 test("personal fields require a client, reject secrets and are declared only once", () => {

@@ -85,7 +85,7 @@ A built-in module, `design` (title "Design", on by default), with a browser modu
 - Export: buttons for PNG, PDF, PPTX (decks), and HTML zip, through D's route, wired in `design.ts`. Built: the buttons `POST /api/x/design/export`, which writes the file in the session's `exports/` folder and answers `{ path, relative, name, size }`. The browser then downloads it through the core route `GET /api/c/<conversation>/download?path=<relative>`, which streams a file of the session folder as an attachment for the people that the file viewer lets read it, and does not follow a link at the file. The Design module has no download route of its own.
 - Share: the existing Share, as in the viewer.
 - `design.ts` registers D's tools and prompt section: `import { designTools, designGuide, designRoutes } from "../design/index.ts"` (see D). Until D lands, stub them.
-- Register the module in `reload.ts`: `ORDER`, `TITLES`, and the names of D's tools in `BUILT_IN_TOOLS`.
+- Declare the module in `extensions/design/plugin.json`: its title, its order, and the names of D's tools.
 - Viewers (people who cannot steer) see the canvas, versions, and comments, but cannot comment, edit, tweak, or send.
 
 ## D. The agent side

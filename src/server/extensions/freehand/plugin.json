@@ -1,0 +1,11 @@
+{
+    "title": "Freehand (experimental)",
+    "order": 20,
+    "default": "off",
+    "library": {
+        "group": "Tools & system",
+        "icon": "command",
+        "line": "Give Pi a short prompt and only the command line.",
+        "order": 310
+    }
+}

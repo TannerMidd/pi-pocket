@@ -1,0 +1,12 @@
+{
+    "title": "Codemode",
+    "order": 170,
+    "default": "on-in-old-profiles",
+    "tools": ["codemode"],
+    "library": {
+        "group": "Tools & system",
+        "icon": "terminal",
+        "line": "Combine tool calls in JavaScript.",
+        "order": 290
+    }
+}

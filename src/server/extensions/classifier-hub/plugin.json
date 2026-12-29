@@ -1,0 +1,11 @@
+{
+    "title": "Classifier Hub",
+    "order": 250,
+    "default": "on-in-old-profiles",
+    "library": {
+        "group": "Tools & system",
+        "icon": "pulse",
+        "line": "See recent answers from the classifier model.",
+        "order": 330
+    }
+}

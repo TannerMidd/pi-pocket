@@ -1,0 +1,11 @@
+{
+    "title": "Claude subscription billing",
+    "order": 140,
+    "default": "off",
+    "library": {
+        "group": "Tools & system",
+        "icon": "key",
+        "line": "Use Claude subscription billing.",
+        "order": 360
+    }
+}

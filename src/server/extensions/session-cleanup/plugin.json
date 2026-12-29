@@ -1,0 +1,11 @@
+{
+    "title": "Session cleanup",
+    "order": 270,
+    "default": "on-in-old-profiles",
+    "library": {
+        "group": "Work & safety",
+        "icon": "archive",
+        "line": "Clean up archived sessions and their worktrees.",
+        "order": 220
+    }
+}

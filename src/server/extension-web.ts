@@ -61,7 +61,14 @@ const METHODS: ReadonlySet<string> = new Set(["GET", "POST", "PUT", "PATCH", "DE
 const ACCESS: ReadonlySet<string> = new Set(["owner", "steer", "view"]);
 /** A module with a web part needs a name that is one part of an address as it is. */
 const MODULE_NAME = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
-const TRUSTED_DIAGRAMS_FILE = fileURLToPath(new URL("./extensions/diagrams.ts", import.meta.url));
+/** The app's own modules. */
+const SHIPPED = fileURLToPath(new URL("./extensions/", import.meta.url));
+/**
+ * The app's own modules whose browser part draws what everyone in a session sees, people invited to only that session
+ * too. Core says which, never a module or its declaration: a new one goes here once it is known that those people see
+ * its screen already. It gives them the files alone, no route of the module; core's own routes check each request.
+ */
+const SHIPPED_SCREENS: ReadonlySet<string> = new Set(["diagrams"]);
 const SEGMENT = /^(?::[A-Za-z_][A-Za-z0-9_]*|[A-Za-z0-9._~-]+)$/;
 /** A browser module's file or folder: a name that is one part of an address as it is. */
 const ENTRY = /^[A-Za-z0-9_][A-Za-z0-9._-]*$/;
@@ -173,28 +180,39 @@ export function mayUse(user: Pick<User, "role" | "sessions">, access: WebAccess)
     return access === "view" || (access === "steer" && user.role === "guest");
 }
 
-/** The only browser module a session-invited user may load. */
-function isTrustedDiagramsClient(part: WebPart): boolean {
+/** The narrower of two audiences: whoever is in both. */
+function narrower(one: WebAccess, other: WebAccess): WebAccess {
+    const order: WebAccess[] = ["owner", "steer", "view"];
+
+    return order[Math.min(order.indexOf(one), order.indexOf(other))]!;
+}
+
+/** Whether the version that runs came from the app's own folder: where its file is says so, never its name or itself. */
+function isShipped(part: WebPart): boolean {
+    return join(part.directory, part.file) === join(SHIPPED, part.file);
+}
+
+/** Whether a browser module is one of the app's own screens (`SHIPPED_SCREENS`), from the app's own folder. */
+function isShippedScreen(part: WebPart): boolean {
     const client = part.client;
 
     return (
         client !== undefined &&
-        part.module === "diagrams" &&
-        join(part.directory, part.file) === TRUSTED_DIAGRAMS_FILE &&
-        client.name === "diagrams" &&
+        SHIPPED_SCREENS.has(part.module) &&
+        isShipped(part) &&
+        client.name === part.module &&
         client.folder &&
         client.access === "view"
     );
 }
 
-/** Session invitations allow the trusted built-in diagrams client, but not extension routes. */
+/** Session invitations allow the app's own screens, but not extension routes. */
 function mayUseClient(part: WebPart, user: Pick<User, "role" | "sessions">): boolean {
     const client = part.client;
 
     return (
         client !== undefined &&
-        (mayUse(user, client.access) ||
-            (user.sessions !== undefined && isTrustedDiagramsClient(part)))
+        (mayUse(user, client.access) || (user.sessions !== undefined && isShippedScreen(part)))
     );
 }
 
@@ -239,6 +257,8 @@ export class WebPart {
     /** What the module offers other modules (`web.provide`), and the settings it declares (`web.settings`). */
     service: object | undefined;
     settings: SettingField[] | undefined;
+    /** Who of the browser module's audience reads those settings, when the module says: else all of it. */
+    settingsAccess: WebAccess | undefined;
     preferences: SettingField[] | undefined;
     /** What the module listens to: other modules' services, and its own settings. They go with this version. */
     readonly serviceListeners: { module: string; listener: () => void }[] = [];
@@ -510,14 +530,21 @@ export class ExtensionWebs {
                     }
                 };
             },
-            settings: (fields) => {
+            settings: (fields, options) => {
                 open("settings");
+
+                const access = options?.access;
+
+                if (access !== undefined && !ACCESS.has(access)) {
+                    throw new Error('web.settings: access is "owner", "steer", or "view"');
+                }
 
                 if (part.settings !== undefined) {
                     throw new Error("web.settings: declare a module's settings once");
                 }
 
                 part.settings = checkSettings(fields);
+                part.settingsAccess = access;
             },
             preferences: (fields) => {
                 open("preferences");
@@ -931,12 +958,13 @@ export class ExtensionWebs {
         }
     }
 
-    /** The owner changed a module's settings: its version that is on hears it, and its tabs (`pocket.onSettings`). */
+    /** The owner changed a module's settings: its version that is on hears it, and the tabs that may read them. */
     settingsChanged(module: string): void {
         const part = this.#parts.get(module);
+        const access = this.settingsAccess(module);
 
-        if (part?.client !== undefined) {
-            this.#options.deliver?.(part, part.client.access, "pocket:settings", null);
+        if (part !== undefined && access !== undefined) {
+            this.#options.deliver?.(part, access, "pocket:settings", null);
         }
 
         for (const listener of [...(part?.settingsListeners ?? [])]) {
@@ -974,9 +1002,16 @@ export class ExtensionWebs {
         return this.#parts.get(module)?.settings;
     }
 
-    /** Whose tabs load a module's browser module, when it has one: they may read its settings, secrets left out. */
-    clientAccess(module: string): WebAccess | undefined {
-        return this.#parts.get(module)?.client?.access;
+    /**
+     * Who besides the owner may read a module's settings, secrets left out, and hears that they changed: whoever its
+     * browser module is for, or fewer when the module says so (`web.settings(fields, { access })`), never more. To
+     * load a screen is not to read its settings. Undefined without a browser module: only the owner.
+     */
+    settingsAccess(module: string): WebAccess | undefined {
+        const part = this.#parts.get(module);
+        const client = part?.client?.access;
+
+        return client && narrower(client, part?.settingsAccess ?? client);
     }
 
     /** The module failed to load: what it registered goes, and the version before stays. */
@@ -1049,16 +1084,24 @@ export class ExtensionWebs {
             : { route: best.route, part, params: best.params };
     }
 
-    /** The browser modules someone's tabs load: each module's name, title, and address. */
-    clients(
-        user: Pick<User, "role" | "sessions">,
-    ): { module: string; title: string; url: string; preferences?: boolean }[] {
+    /**
+     * The browser modules someone's tabs load: each module's name, title, and address, and whether it is the app's own.
+     * Only one that is `shipped` may be a default of the app, or stand in for one of its `core:` items.
+     */
+    clients(user: Pick<User, "role" | "sessions">): {
+        module: string;
+        title: string;
+        url: string;
+        shipped?: true;
+        preferences?: boolean;
+    }[] {
         return [...this.#parts.values()]
             .filter((part) => part.client !== undefined && mayUseClient(part, user))
             .map((part) => ({
                 module: part.module,
                 title: part.title,
                 url: `/x/${part.module}/${part.client!.rev}/${part.client!.entry}`,
+                ...(isShipped(part) ? { shipped: true as const } : {}),
                 ...(part.preferences && mayUse(user, part.client!.access)
                     ? { preferences: true }
                     : {}),
@@ -1243,7 +1286,7 @@ export class ExtensionWebs {
 
     /** Tell the tabs of the people who load either part's browser module. */
     #changed(...parts: (WebPart | undefined)[]): void {
-        if (parts.some((part) => part !== undefined && isTrustedDiagramsClient(part))) {
+        if (parts.some((part) => part !== undefined && isShippedScreen(part))) {
             // The access filter cannot select session-invited users, so refresh every tab list.
             this.#options.changed?.("all");
 

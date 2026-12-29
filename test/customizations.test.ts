@@ -192,6 +192,36 @@ test("one tap turns on the new drop-in it names, and only its answer says what t
     app.detach(tab.client);
 });
 
+test("the card gives the owner Undo instead of a second notice, and manual switches still announce", async () => {
+    const id = await newSession(app);
+    const tab = await open(id);
+    const other = await open(id, app.config.addUser("Pat", "guest").user);
+    const notices = ({ events }: typeof tab) =>
+        events.filter(({ event }) => event === "notice").map(({ data }) => data.message);
+    const on = `${owner(app).name} turned desknotice on.`;
+    const off = `${owner(app).name} turned desknotice off.`;
+
+    write("desknotice");
+    const { body, status } = await allow((await card(id, "desknotice")).id);
+
+    assert.equal(status, 200);
+    assert.ok(body.customization?.undo);
+    assert.ok(!notices(tab).includes(on));
+    assert.ok(notices(other).includes(on));
+    await says(id, /The owner turned it on/);
+
+    for (const enabled of [false, true, false]) {
+        assert.equal((await post("extensions/desknotice.ts", { enabled })).status, 200);
+    }
+
+    assert.deepEqual(
+        notices(tab).filter((each) => each === on || each === off),
+        [off, on, off],
+    );
+    app.detach(tab.client);
+    app.detach(other.client);
+});
+
 test("a plain Allow, a guest, and Decline turn nothing on", async () => {
     const id = await newSession(app);
     const guest = app.config.addUser("Gus", "guest");

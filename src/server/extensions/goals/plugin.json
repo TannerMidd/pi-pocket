@@ -1,0 +1,11 @@
+{
+    "title": "Done when",
+    "order": 120,
+    "default": "on-in-old-profiles",
+    "library": {
+        "group": "Agents & automation",
+        "icon": "check",
+        "line": "Set a condition for finishing work.",
+        "order": 80
+    }
+}

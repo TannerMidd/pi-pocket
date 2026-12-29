@@ -1,0 +1,11 @@
+{
+    "title": "Claude Code",
+    "order": 150,
+    "default": "on-in-old-profiles",
+    "library": {
+        "group": "Tools & system",
+        "icon": "key",
+        "line": "Use your Claude plan through your own Claude Code.",
+        "order": 370
+    }
+}

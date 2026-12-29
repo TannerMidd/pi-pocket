@@ -1,0 +1,12 @@
+{
+    "title": "App changes",
+    "order": 315,
+    "default": "on",
+    "tools": ["apply_customization"],
+    "library": {
+        "group": "Creation & display",
+        "icon": "palette",
+        "line": "See the app changes you ask Pi for, right away.",
+        "order": 285
+    }
+}

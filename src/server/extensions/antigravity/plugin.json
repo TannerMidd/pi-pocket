@@ -1,0 +1,13 @@
+{
+    "title": "Antigravity",
+    "order": 110,
+    "default": "off",
+    "needs": ["background"],
+    "tools": ["antigravity"],
+    "library": {
+        "group": "Agents & automation",
+        "icon": "pulse",
+        "line": "Delegate whole tasks to Google's Antigravity CLI.",
+        "order": 30
+    }
+}

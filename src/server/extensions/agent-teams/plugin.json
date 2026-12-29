@@ -1,0 +1,12 @@
+{
+    "title": "Agent Teams",
+    "order": 80,
+    "default": "off",
+    "tools": ["team"],
+    "library": {
+        "group": "Agents & automation",
+        "icon": "fork",
+        "line": "Delegate to linked sessions.",
+        "order": 10
+    }
+}

@@ -3,6 +3,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSy
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { shippedPlugins } from "./plugin-metadata.ts";
 
 /** The repository root: `web/` and `src/` live here, and `node_modules/` too, except in an npx or local install. */
 export const APP_ROOT = fileURLToPath(new URL("../..", import.meta.url));
@@ -236,12 +237,6 @@ function sameHash(a: string, b: string): boolean {
 
 /** The most invites one person keeps live at once. */
 export const MAX_INVITES = 50;
-
-/**
- * Built-in modules that a clean-slate profile leaves on their default (`reload.ts`) until the owner chooses, as an older
- * one does for all: without App changes, "change the app" would start with a visit to Extensions. It turns no drop-in on.
- */
-const ON_WITHOUT_CHOICE: ReadonlySet<string> = new Set(["customization.ts"]);
 
 /** `config.json` in the data directory, written atomically with mode 0600. */
 export class ConfigStore {
@@ -645,7 +640,7 @@ export class ConfigStore {
 
     /**
      * Whether a module is on or off by the owner's choice. Without a choice: off in a clean-slate profile, and undefined
-     * in an older one, or for a module of `ON_WITHOUT_CHOICE`, so the module's default applies.
+     * in an older one, or for one of the app's own that starts on in every profile (`plugin.json`), so its default applies.
      */
     extensionChoice(file: string): boolean | undefined {
         if (this.#config.disabledExtensions?.includes(file)) {
@@ -656,7 +651,9 @@ export class ConfigStore {
             return true;
         }
 
-        return this.#config.cleanSlate === true && !ON_WITHOUT_CHOICE.has(file) ? false : undefined;
+        return this.#config.cleanSlate === true && !shippedPlugins.startsOn(file, true)
+            ? false
+            : undefined;
     }
 
     setExtensionEnabled(file: string, enabled: boolean): void {

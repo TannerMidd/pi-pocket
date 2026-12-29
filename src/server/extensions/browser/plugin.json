@@ -1,0 +1,12 @@
+{
+    "title": "Browser",
+    "order": 50,
+    "default": "on-in-old-profiles",
+    "tools": ["browser"],
+    "library": {
+        "group": "Work & safety",
+        "icon": "globe",
+        "line": "Open and inspect pages with Pi.",
+        "order": 200
+    }
+}

@@ -145,7 +145,7 @@ after(async () => {
 
 test("it opens for the owner of a new profile, and never for a guest", real, async () => {
     await heading("Welcome to Pi Pocket");
-    assert.match(await text(".setup-foot .ghost"), /Skip, keep stock Pi/);
+    assert.equal((await text(".setup-foot .ghost")).trim(), "Skip");
 
     const guest = await signIn(fresh, fresh.app.config.addUser("Guest", "guest").token);
 
@@ -164,7 +164,9 @@ test("it never opens by itself on a profile from before it", real, async () => {
     assert.equal(await evaluate(`${query(".setup")} === null`, tab), true);
 });
 
-test("everything starts off but the update check, and a reload keeps the place", real, async () => {
+test("App changes and updates start on, and a reload keeps the place", real, async () => {
+    await startAtGroup("Creation & display", "customization.ts");
+    assert.equal(await isOn("customization.ts"), true);
     await startAtGroup("Tools & system", "updates.ts");
     await page.reload();
     await heading("Tools & system");
@@ -542,7 +544,6 @@ test(
 
         await heading("Welcome to Pi Pocket", other);
         await turn("memory.ts", true);
-        await ready(`${query(".setup-foot .ghost")}.textContent.trim() === "Skip"`, other);
         await startAt("device", "On this device");
         await next();
         await heading("All set");
@@ -626,7 +627,7 @@ test(
     },
 );
 
-test("skipping at the start leaves it bare, for good", real, async () => {
+test("skipping at the start keeps just updates and app changes with Pi", real, async () => {
     const bare = await start("bare", true);
     const tab = await signIn(bare, bare.app.config.ownerToken);
 
@@ -637,7 +638,8 @@ test("skipping at the start leaves it bare, for good", real, async () => {
         bare.app.loader
             .list()
             .filter((module) => module.enabled && !module.required)
-            .map((module) => module.file),
-        ["updates.ts"],
+            .map((module) => module.file)
+            .sort(),
+        ["customization.ts", "updates.ts"],
     );
 });
