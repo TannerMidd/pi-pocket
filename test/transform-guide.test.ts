@@ -69,6 +69,11 @@ test("the playbook names every slot, and only members that the public API has", 
     for (const [name] of text.matchAll(/\b(?:pocket|web)\.\w+\b/g)) {
         assert.ok(members.has(name), `no member ${name}`);
     }
+
+    // A notice takes its level first.
+    for (const [call] of guide.matchAll(/pocket\.notify\([^)]*\)/g)) {
+        assert.match(call, /\("(?:info|warning|error)", "/);
+    }
 });
 
 test("the playbook's examples are scripts that a browser can read", () => {
