@@ -70,6 +70,14 @@ test("a URI cwd runs in its provider, without local AGENTS.md; a local cwd stays
         assert.ok((await modelTexts(app, id)).some((text) => text.includes(`${remote}\\n`)));
         assert.ok(sections.length > 0);
         assert.ok(!sections.some((text) => text.includes("LOCAL-ONLY-MARKER")));
+        // Pi Pocket's docs are on this machine: a remote session is told so, and a local one is not.
+        const elsewhere = (text: string) => text.includes("start a session in a local folder");
+
+        assert.ok(sections.some(elsewhere));
+        sections.length = 0;
+        await say(app, await newSession(app), "run");
+        assert.ok(sections.some((text) => text.includes("read the playbook")));
+        assert.ok(!sections.some(elsewhere));
         // An edit takes a queued message back to the composer: in a remote session too.
         await app.commands.submit(id, owner(app), { text: "WAIT", requestId: "wait-1" });
         await until(() => app.isBusy(id), "the long run");

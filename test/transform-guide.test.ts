@@ -1,0 +1,115 @@
+// The playbook for changing the app itself: it ships, its links lead somewhere, its examples parse, and each agent that
+// a person talks to is told where it is, in few words.
+import { cleanUp, newSession, openApp, owner, root, say, scriptedModel } from "./helpers.ts";
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { after, test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { fauxAssistantMessage, fauxText } from "@earendil-works/pi-ai/providers/faux";
+import { TRANSFORM_GUIDE } from "../src/server/extensions/prompt.ts";
+
+const ROOT = fileURLToPath(new URL("..", import.meta.url));
+const guide = readFileSync(TRANSFORM_GUIDE, "utf8");
+
+after(cleanUp);
+
+test("the playbook is in the package, and its links lead to files that are there too", () => {
+    const { files } = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")) as {
+        files: string[];
+    };
+    const packed = (path: string) =>
+        files.some((entry) => (entry.endsWith("/") ? path.startsWith(entry) : path === entry));
+    const targets = [...guide.matchAll(/\]\(([^)#]+)(#[^)]*)?\)/g)].map(([, path]) =>
+        resolve(dirname(TRANSFORM_GUIDE), path!),
+    );
+
+    targets.push(TRANSFORM_GUIDE, join(ROOT, "bin/try-extension.js"));
+    assert.ok(targets.length > 5);
+
+    for (const target of targets) {
+        assert.ok(existsSync(target), `${target} is not there`);
+        assert.ok(packed(target.slice(ROOT.length)), `${target} is not in the package`);
+    }
+
+    // An agent that starts at the index meets the playbook first.
+    const [, first] = readFileSync(join(ROOT, "docs/index.md"), "utf8").split("\n## ");
+
+    assert.match(first!, /^The playbook[\s\S]*\]\(\.\.\/src\/server\/guides\/transform\.md\)/);
+});
+
+test("the playbook names every slot, and only members that the public API has", () => {
+    const views = readFileSync(join(ROOT, "web/views.js"), "utf8");
+    const types = readFileSync(join(ROOT, "types/pocket.d.ts"), "utf8");
+    const slots = /VIEW_SLOTS = Object\.freeze\(\{([\s\S]*?)\}\)/.exec(views)![1]!;
+    const listed = /The slots, from large to small:\n\n([\s\S]*?)\n\n/.exec(guide)![1]!;
+    const names = (text: string, pattern: RegExp) =>
+        [...text.matchAll(pattern)].map(([, name]) => name!).sort();
+
+    assert.deepEqual(names(listed, /`([a-z]+)`/g), names(slots, /\b([a-z]+): ["']/g));
+
+    // Each member that the text or an example uses, such as pocket.view.
+    const members = new Set(
+        names(
+            guide.replaceAll(/pocket\.(?:d\.ts|sqlite)/g, ""),
+            /\b(?:pocket|web)\.([a-zA-Z]+)\b/g,
+        ),
+    );
+
+    for (const name of members) {
+        assert.ok(new RegExp(`\\b${name}\\??[(:]`).test(types), `no member ${name}`);
+    }
+});
+
+test("the playbook's examples are scripts that a browser can read", () => {
+    const examples = [...guide.matchAll(/```javascript\n([\s\S]*?)```/g)].map(([, code]) => code!);
+
+    assert.equal(examples.length, 2);
+
+    for (const code of examples) {
+        const { status, stderr } = spawnSync(
+            process.execPath,
+            ["--input-type=module", "--check", "-"],
+            { input: code, encoding: "utf8" },
+        );
+
+        assert.equal(status, 0, stderr);
+    }
+});
+
+test("a session and PiP are told of the playbook, in few words, and never get its text", async () => {
+    const prompts: string[] = [];
+    const app = await openApp(
+        scriptedModel((request) => {
+            prompts.push(
+                (request.messages as { sections?: Record<string, string> }[])
+                    .flatMap((message) => Object.values(message.sections ?? {}))
+                    .join("\n"),
+            );
+
+            return fauxAssistantMessage([fauxText("ok")]);
+        }),
+        join(root, "transform"),
+    );
+
+    try {
+        await say(app, await newSession(app), "make the app calmer");
+        const id = await app.pip.ensure(owner(app));
+
+        await app.commands.configure(id, owner(app), {
+            model: { provider: "faux", modelId: "faux-1" },
+            thinkingLevel: "off",
+        });
+        await say(app, id, "make the app calmer");
+    } finally {
+        await app.close();
+    }
+
+    assert.equal(prompts.length, 2);
+
+    for (const prompt of prompts) {
+        assert.equal(prompt.split(TRANSFORM_GUIDE).length, 2, "its path, once");
+        assert.ok(!prompt.includes("Pick the lightest layer"), "and not its text");
+    }
+});
