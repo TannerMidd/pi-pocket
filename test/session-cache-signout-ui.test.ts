@@ -1,4 +1,5 @@
 // Session and draft ownership on the device, through reloads and sign-out.
+import { waitForModules } from "./browser-modules.ts";
 import { cleanUp, newSession, openApp, owner, root, say, scriptedModel, until } from "./helpers.ts";
 import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
@@ -235,29 +236,72 @@ test(
             await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
             const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
             const page = await browsers.open(1);
+
+            // page.type clicks the measured center. The pane grows from 87%, moving the box
+            // out from under that point even when the installed editor already has focus.
+            const ready = async () => {
+                await waitForModules(
+                    page,
+                    "pocket-workspace",
+                    "pocket-composer",
+                    "pocket-sessions",
+                );
+                await until(
+                    async () =>
+                        (await page.evaluate(`
+                            const { viewSynced } = await import("/store.js");
+                            const box = document.querySelector(".composer textarea");
+
+                            return String(viewSynced(${first}) && box?.checkVisibility() &&
+                                getComputedStyle(box.closest(".pane")).transform === "none");
+                        `)) === "true",
+                    "the live message box at rest",
+                );
+            };
+
             const labels = async (scope: string) =>
                 JSON.parse(
                     await page.evaluate(`
                         const scope = document.querySelector(${JSON.stringify(scope)});
 
-                        if (!scope || scope.textContent.includes("Nightjar")) {
+                        if (!scope) {
                             return "[]";
                         }
 
-                        const hints = scope.querySelectorAll(".session-draft:not(:empty)");
+                        if (scope.textContent.includes("Nightjar")) {
+                            throw new Error("A draft is visible outside its preview");
+                        }
 
-                        return JSON.stringify([...hints].map(e => e.textContent).sort());
+                        // In session order: a sorted list would also pass with two drafts swapped.
+                        const hints = [...scope.querySelectorAll(".session-draft:not(:empty)")];
+                        const shown = [${first}, ${second}, ${named}].map(id => {
+                            const hint = hints.find(e =>
+                                e.closest(".session-row")?.dataset.id === String(id) ||
+                                e.id === "launcher-option-session%3A" + id + "-draft" ||
+                                e.id === "home-draft-" + id
+                            );
+
+                            return hint?.checkVisibility({ visibilityProperty: true }) ? hint.textContent : "";
+                        });
+
+                        return JSON.stringify(shown.filter(Boolean).length === hints.length ? shown : []);
                     `),
                 ) as string[];
+            const count = async (scope: string) => (await labels(scope)).filter(Boolean).length;
 
             await page.navigate(`${base}/login?token=${encodeURIComponent(app.config.ownerToken)}`);
             await page.navigate(`${base}/s/${first}`);
-            assert.ok(await page.waitFor({ selector: ".composer textarea" }));
+            await ready();
             await page.type({ selector: ".composer textarea" }, "Nightjar");
-            await until(
-                async () => (await labels(".sidebar"))?.[0] === "Draft · 1 word",
-                "a draft",
+            assert.equal(
+                await page.evaluate(
+                    `return (await import("/store.js")).drafts.get(${first}) === "Nightjar"`,
+                ),
+                "true",
+                "the typed draft belongs to the first session",
             );
+            await until(async () => (await labels(".sidebar"))[0] === "Draft · 1 word", "a draft");
+            assert.deepEqual(await labels(".sidebar"), ["Draft · 1 word", "", ""]);
             await page.evaluate(`
                 const { drafts } = await import("/store.js");
 
@@ -265,27 +309,22 @@ test(
                 drafts.set(${named}, "Nightjar at dawn");
             `);
             await page.reload();
-            const expected = ["Draft", "Draft · 1 word", "Draft · 3 words"];
+            await ready();
+            const expected = ["Draft · 1 word", "Draft · 3 words", "Draft"];
 
-            await until(
-                async () => (await labels(".sidebar"))?.length === 3,
-                "restored draft labels",
-            );
+            await until(async () => (await count(".sidebar")) === 3, "restored draft labels");
             assert.deepEqual(await labels(".sidebar"), expected);
             await page.press(process.platform === "darwin" ? "Meta+k" : "Control+k");
-            await until(
-                async () => (await labels(".launcher"))?.length === 3,
-                "launcher draft labels",
-            );
+            await until(async () => (await count(".launcher")) === 3, "launcher draft labels");
             assert.deepEqual(await labels(".launcher"), expected);
             await page.press("Escape");
             await page.type({ selector: ".composer textarea" }, "");
-            await until(async () => (await labels(".sidebar"))?.length === 2, "a cleared draft");
-            assert.deepEqual(await labels(".sidebar"), ["Draft", "Draft · 3 words"]);
+            await until(async () => (await count(".sidebar")) === 2, "a cleared draft");
+            assert.deepEqual(await labels(".sidebar"), ["", "Draft · 3 words", "Draft"]);
 
             // Same folder, title, word count and length: only a deliberate peek tells them apart.
             await page.type({ selector: ".composer textarea" }, "Nightjar at dawn");
-            await until(async () => (await labels(".sidebar")).length === 3, "the matching drafts");
+            await until(async () => (await count(".sidebar")) === 3, "the matching drafts");
             const { x, y } = await page.locate({
                 selector: `.sidebar [data-id="${second}"] button.session`,
             });
@@ -300,9 +339,9 @@ test(
             assert.match(await preview(), /Nightjar at dusk/);
             assert.doesNotMatch(await preview(), /Nightjar at dawn/);
             assert.deepEqual(await labels(".sidebar"), [
+                "Draft · 3 words",
+                "Draft · 3 words",
                 "Draft",
-                "Draft · 3 words",
-                "Draft · 3 words",
             ]);
             assert.equal(
                 await page.evaluate(`
@@ -320,11 +359,11 @@ test(
             assert.ok(app.sessions(owner(app)).every((s) => !s.title?.includes("Nightjar")));
 
             await page.navigate(`${base}/`);
-            await until(async () => (await labels(".splash")).length === 3, "Home draft labels");
+            await until(async () => (await count(".splash")) === 3, "Home draft labels");
             assert.deepEqual(await labels(".splash"), [
+                "Draft · 3 words",
+                "Draft · 3 words",
                 "Draft",
-                "Draft · 3 words",
-                "Draft · 3 words",
             ]);
         } finally {
             await browsers.closeAll({ final: true });
