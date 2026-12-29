@@ -12,10 +12,11 @@ import {
 } from "./helpers.ts";
 import type { ConversationId } from "@earendil-works/pi-durable";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { findBrowser } from "../src/server/browser/discovery.ts";
 import type { BrowserPage } from "../src/server/browser/page.ts";
 import { Browsers } from "../src/server/browser.ts";
@@ -25,6 +26,7 @@ const real = {
     skip: findBrowser() === undefined ? "no Chromium-based browser on this machine" : false,
 } as const;
 const dropIns = join(root, "data", "extensions");
+const shipped = fileURLToPath(new URL("../src/server/extensions/", import.meta.url));
 
 /** What a person writes: nothing here that the app's own module could not do too, and the other way round. */
 const MINE = `export const pocketApi = 2;
@@ -203,6 +205,31 @@ test(
         );
     },
 );
+
+test("the same files work as a drop-in under a name of their own", real, async () => {
+    // The search of the test before is kept through every change of who draws the list.
+    await page.evaluate(
+        `const at = document.querySelector(".sidebar .search input"); at.value = ""; at.dispatchEvent(new Event("input", { bubbles: true })); return "null"`,
+    );
+    writeFileSync(
+        join(dropIns, "my-sessions.ts"),
+        `/** My sessions */\nexport default (_host, web) => { web.client("my-sessions", { access: "view" }); };\n`,
+    );
+    cpSync(join(shipped, "pocket-sessions"), join(dropIns, "my-sessions"), { recursive: true });
+    await turn("pocket-sessions.ts", false);
+    await goes(".sidebar .session-tabs");
+    await turn("my-sessions.ts", true);
+    await choose("sessions", "ext:my-sessions:list");
+    await shows(".sidebar .session-tabs");
+    assert.equal(await count(".sidebar .session-row[data-id]"), 2);
+    await click('.sidebar [data-tab="priority"]');
+    await shows('.sidebar [data-group="quiet"]');
+    await click('.sidebar [data-tab="recent"]');
+    await choose("sessions", null);
+    await turn("my-sessions.ts", false);
+    await turn("pocket-sessions.ts", true);
+    await shows(".sidebar .session-tabs");
+});
 
 test(
     "safe mode has the plain list: it searches, opens a session, and starts one",
