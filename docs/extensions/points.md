@@ -44,7 +44,7 @@ A `default` is a component, or the name of a contribution: `"ext:<module>:<id>"`
 
 `validate` can refuse a contribution. It gets its `id`, `module`, `title`, `keys`, and `data`, and whether it `draws` and `runs`. Return a reason, or throw. A refused contribution is left out, and the others stay.
 
-When the owner [asks Pi to apply a drop-in](customize.md), `apply_customization` chooses its first available non-default view for each module's `slot` it contributes to, such as `pocket-home.welcome`. This also applies to `core:` slots marked selectable and to each [tool card](#tool-cards) key the module offers. It does not choose actions, companion slots, lists or other keyed points. Undo restores only the choices that changed and have not changed again.
+When the owner [asks Pi to apply a drop-in](customize.md), `apply_customization` chooses its first available non-default view for each module's `slot` it contributes to, such as `pocket-home.welcome`. This also applies to `core:` slots marked selectable and to each [tool card](#tool-cards) key the module offers. The 2 [Files actions](#replace-the-files-actions) opt in separately. It does not choose other actions, companion-only slots, lists or other keyed points. Undo restores only the choices that changed and have not changed again.
 
 ## Contribute
 
@@ -185,6 +185,30 @@ The app gives a plain button only for what would be out of reach:
 A plain button goes when a module gives one with the same name. It never brings back a feature that was turned off.
 
 These are the app's alone, with no place for a module: every approval and its card, Lancet Guard in the status line, Extensions, Account and Sign out, and the settings of the server.
+
+## Replace the Files actions
+
+Contribute a `run` to either slot or both. [Apply the drop-in](customize.md) in the conversation to choose its first available handler for each. Or choose them separately in Appearance → Layout. A choice is for this person in this browser. Enabling a module alone changes neither choice. Undo keeps any newer choice.
+
+- `core:open-file` (Open a file) gets [`OpenFileInput`](reference/pocket.md#openfileinput) when someone opens a path in a message or tool card. For `src/app.ts:42` it gets `{ path: "src/app.ts", line: 42 }`, not the contents. Get the current session from `pocket.use("core:sessions").get()`. The path is a request, not permission to read.
+- `core:suggest-mentions` (Suggest what @ can mean) gets [`SuggestMentionsInput`](reference/pocket.md#suggestmentionsinput). It gets only the words after `@`, not the draft. Call `show` with results for this query. Stop listening when `signal` aborts. To **add** a source instead, use [`pocket.mention`](mentions.md).
+
+```js
+pocket.contribute("core:suggest-mentions", {
+    id: "places",
+    title: "Places",
+    run({ query, show }) {
+        if (query !== null) {
+            const items = query === "map" ? [{ label: "Map", text: "@map.md" }] : [];
+            show({ items });
+        }
+    },
+});
+```
+
+Both slots work with `pocket-files` off. Without a selected, loaded handler, the shipped Files action runs if available. With neither, a path tap gives a notice and `@` still offers widgets and other sources.
+
+The app supplies [`core:files`](reference/pocket.md#filesservice) and [`core:diff`](reference/pocket.md#diffservice), even when Files is off. Use `files.find(id, path)` for a path as written, `files.view(id, path)` for an exact path and `files.diff(id, path)` for a change. Give the diff to `pocket.use("core:diff").parse(text, path)`. These services use the same routes and permissions as Files. Check the current session before acting and discard a late answer. Never read a file just to suggest its name.
 
 ## Add to Files
 

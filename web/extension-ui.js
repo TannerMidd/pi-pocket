@@ -4203,7 +4203,7 @@ function toolViewSlots(module) {
     return slots;
 }
 
-/** Drawings offered by this module, including core slots that opt in. Never actions or paired controls. */
+/** Module drawings and opt-in core slots. Only core can make an action independently selectable. */
 export function childViewSlots(module) {
     const slots = toolViewSlots(module);
 
@@ -4212,8 +4212,7 @@ export function childViewSlots(module) {
 
         if (
             definition?.spec.mode === "slot" &&
-            !definition.spec.runs &&
-            (definition.record || definition.spec.selectable === true)
+            (definition.record ? !definition.spec.runs : definition.spec.selectable === true)
         ) {
             slots[point] = definition.spec.title;
         }

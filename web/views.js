@@ -27,10 +27,15 @@ export const VIEW_SLOTS = Object.freeze({
     peeks: "Peek tiles",
 });
 
-// The menus have their own row beside the shell views. They remain a point, with the same contribution checks.
-const menus = CORE_POINTS["core:navigation-menu"];
+// Independent menu and action choices use the same picker, but keep their own point validation.
+const choices = Object.values(CORE_POINTS).filter(
+    (point) => point.id === "core:navigation-menu" || (point.runs && point.selectable),
+);
 
-export const LAYOUT_VIEWS = Object.freeze({ ...VIEW_SLOTS, [menus.id]: menus.title });
+export const LAYOUT_VIEWS = Object.freeze({
+    ...VIEW_SLOTS,
+    ...Object.fromEntries(choices.map(({ id, title }) => [id, title])),
+});
 
 let source;
 const failed = new WeakSet();

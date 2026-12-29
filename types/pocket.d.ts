@@ -7658,6 +7658,196 @@ export interface ToolCallProps<A = Record<string, unknown>> {
 }
 
 /**
+ * A path tap for `core:open-file`. The app expands a leading `~/` and separates the line number.
+ * @since 0.38.0
+ * @experimental
+ */
+export interface OpenFileInput {
+    readonly path: string;
+    readonly line?: number;
+}
+
+/**
+ * One request to `core:suggest-mentions`. Only the words after `@` are shared.
+ * @since 0.38.0
+ * @experimental
+ */
+export interface SuggestMentionsInput {
+    /** Null on focus, to get ready. An empty string means a bare @. */
+    readonly query: string | null;
+    /** The first query at this @. */
+    readonly fresh: boolean;
+    readonly signal: AbortSignal;
+    /** Call again when the results change. Stop on abort. */
+    readonly show: (answer: {
+        items?: {
+            label: string;
+            text: string;
+            hint?: string;
+            icon?: string;
+            labelHits?: number[];
+            hintHits?: number[];
+            typed?: string;
+            more?: boolean;
+        }[];
+        loading?: string;
+        note?: string;
+        empty?: string;
+    }) => void;
+}
+
+/**
+ * A file or folder from `core:files`, with its full path and the name to display.
+ * @since 0.38.0
+ * @experimental
+ */
+export type FilePreview = { path: string; display: string } & (
+    | { kind: "text"; size: number; text: string; truncated: boolean }
+    | { kind: "image" | "binary" | "other"; size: number }
+    | { kind: "folder"; entries: { name: string; dir: boolean }[]; truncated: boolean }
+);
+
+/**
+ * The app's `core:files` service. Session requests check the current person and session before and after the request.
+ * @since 0.38.0
+ * @experimental
+ */
+export interface FilesService {
+    view(id: number, path: string): Promise<FilePreview>;
+    find(
+        id: number,
+        path: string,
+    ): Promise<
+        | (FilePreview & { target?: string })
+        | {
+              kind: "matches";
+              whole: boolean;
+              matches: { path: string; display: string }[];
+              more: number;
+          }
+        | { kind: "missing"; folder?: { path: string; display: string } }
+    >;
+    changes(id: number): Promise<{
+        repo?: { root: string; branch?: string; head?: string };
+        files: {
+            path: string;
+            kind: "modified" | "added" | "deleted" | "renamed" | "new";
+            added?: number;
+            removed?: number;
+            byPi: boolean;
+            version?: string;
+        }[];
+        more: number;
+        piOnly: { path: string; entryId: number }[];
+    }>;
+    diff(id: number, path: string): Promise<string>;
+    revert(id: number, path: string): Promise<{ ok: true }>;
+    reveal(id: number, path: string): Promise<{ ok: true }>;
+    bytes(
+        id: number,
+        path: string,
+        options: { size?: number | null; signal: AbortSignal },
+    ): Promise<ArrayBuffer>;
+    url(id: number, path: string, options?: { download?: boolean }): string;
+    list(options?: { ifMissing?: boolean }): void;
+    suggest(text: string): {
+        items: {
+            path: string;
+            dir: boolean;
+            name: string;
+            parent: string;
+            nameHits: number[];
+            parentHits: number[];
+        }[];
+        loading: boolean;
+        truncated: boolean;
+    };
+    onList(run: () => void): () => void;
+    switchBranch(from: string): void;
+    keysFree(): boolean;
+    olderTab(id: number): "files" | "changes";
+    viewed(id: number): Record<string, string>;
+    setViewed(id: number, marks: Record<string, string>): void;
+    readonly RunPage: FunctionComponent<{ source: string; title: string }>;
+}
+
+/**
+ * One file parsed from a unified diff or Pi's edit output.
+ * @since 0.38.0
+ * @experimental
+ */
+export interface ParsedDiffFile {
+    path: string;
+    oldPath: string | null;
+    kind: "modified" | "added" | "deleted" | "renamed";
+    binary: boolean;
+    mode: boolean;
+    truncated: boolean;
+    added: number;
+    removed: number;
+    hunks: {
+        oldStart: number;
+        newStart: number;
+        oldCount?: number;
+        newCount?: number;
+        oldEnd: number;
+        newEnd: number;
+        context: string;
+        lines: { type: "ctx" | "add" | "del" | "note"; text: string; old?: number; new?: number }[];
+    }[];
+}
+
+/**
+ * How many context lines a diff shows from each end of each gap, by gap index.
+ * @since 0.38.0
+ * @experimental
+ */
+export type DiffExpansion = Record<number, { top: number; bottom: number }>;
+
+/**
+ * How this device shows diffs.
+ * @since 0.38.0
+ * @experimental
+ */
+export interface DiffPreferences {
+    layout: "auto" | "unified" | "split";
+    wrap: boolean;
+}
+
+/**
+ * The app's `core:diff` service for parsing and showing diffs.
+ * @since 0.38.0
+ * @experimental
+ */
+export interface DiffService {
+    parse(text: string, path?: string): { files: ParsedDiffFile[] };
+    fingerprint(text: string): string;
+    readonly File: FunctionComponent<{
+        file: ParsedDiffFile;
+        path?: string;
+        version?: string;
+        width?: number | null;
+        expand?: boolean;
+        shown?: DiffExpansion | null;
+        onShown?: ((update: (before: DiffExpansion) => DiffExpansion) => void) | null;
+        head?: boolean;
+        tools?: ComponentChildren;
+        viewed?: boolean | null;
+        onViewed?: ((viewed: boolean) => void) | null;
+        open?: boolean;
+        onToggle?: (() => void) | null;
+        note?: ComponentChildren;
+        onReflow?: () => void;
+        loading?: boolean;
+        error?: string | null;
+    }>;
+    prefs(): Readonly<DiffPreferences>;
+    setPrefs(patch: Partial<DiffPreferences>): void;
+    kept(id: number, path: string, version: string): boolean;
+    forget(id: number): void;
+}
+
+/**
  * Another way to show files of some types, which the person can choose in the file viewer.
  * @since 0.38.0
  * @experimental
@@ -8306,6 +8496,14 @@ export interface Pocket {
      * @since 0.38.0
      * @experimental
      */
+    contribute(
+        point: "core:open-file",
+        spec: ContributionSpec<object, unknown, OpenFileInput>,
+    ): Added<ContributionSpec<object, unknown, OpenFileInput>>;
+    contribute(
+        point: "core:suggest-mentions",
+        spec: ContributionSpec<object, unknown, SuggestMentionsInput>,
+    ): Added<ContributionSpec<object, unknown, SuggestMentionsInput>>;
     contribute<P extends object = object, D = unknown, I = unknown>(
         point: string,
         spec: ContributionSpec<P, D, I>,
@@ -8329,6 +8527,8 @@ export interface Pocket {
      * @experimental
      */
     use(service: "core:sessions"): SessionsService;
+    use(service: "core:files"): FilesService;
+    use(service: "core:diff"): DiffService;
     use(service: "core:artifacts"): ArtifactsService;
     use(service: "core:home"): HomeService;
     use(service: "core:session-list"): SessionListService;

@@ -36,6 +36,7 @@ export const CORE_POINTS = Object.freeze({
         mode: "slot",
         title: "Open a file",
         runs: true,
+        selectable: true,
     }),
     "core:background": selectable("core:background", "Background commands"),
     "core:background-status": selectable("core:background-status", "Background status"),
@@ -48,6 +49,7 @@ export const CORE_POINTS = Object.freeze({
         mode: "slot",
         title: "Suggest what @ can mean",
         runs: true,
+        selectable: true,
     }),
     "core:pip-box": Object.freeze({
         id: "core:pip-box",

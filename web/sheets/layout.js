@@ -9,6 +9,7 @@ import {
     undoable,
     undoLayout as undo,
 } from "../layout-choices.js";
+import { CORE_POINTS } from "../points.js";
 import { layoutItems, move, resetSlot, setShown, slotChanged, SLOTS } from "../slots.js";
 import { attempt } from "../store.js";
 import { html, Icon, Switch } from "../ui.js";
@@ -162,8 +163,9 @@ function Items({ slot }) {
 function Views({ slot, options }) {
     const chosen = viewChoice(slot);
     const gone = chosen !== null && !options.some(({ id }) => id === chosen);
+    const verb = CORE_POINTS[slot]?.runs ? "handled by" : "drawn by";
 
-    return html`<div role="radiogroup" aria-label=${`${LAYOUT_VIEWS[slot]}: drawn by`}>
+    return html`<div role="radiogroup" aria-label=${`${LAYOUT_VIEWS[slot]}: ${verb}`}>
         <${Choice}
             name=${`view-${slot}`}
             label="Built-in"

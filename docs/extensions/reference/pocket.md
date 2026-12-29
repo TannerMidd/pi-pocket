@@ -907,6 +907,14 @@ Defines a place that other modules contribute to. Its full name is `<module>.<id
 ### `contribute`
 
 ```ts
+contribute(
+    point: "core:open-file",
+    spec: ContributionSpec<object, unknown, OpenFileInput>,
+): Added<ContributionSpec<object, unknown, OpenFileInput>>;
+contribute(
+    point: "core:suggest-mentions",
+    spec: ContributionSpec<object, unknown, SuggestMentionsInput>,
+): Added<ContributionSpec<object, unknown, SuggestMentionsInput>>;
 contribute<P extends object = object, D = unknown, I = unknown>(
     point: string,
     spec: ContributionSpec<P, D, I>,
@@ -941,6 +949,8 @@ Offers other modules a service, one for each module. It counts from when the mod
 
 ```ts
 use(service: "core:sessions"): SessionsService;
+use(service: "core:files"): FilesService;
+use(service: "core:diff"): DiffService;
 use(service: "core:artifacts"): ArtifactsService;
 use(service: "core:home"): HomeService;
 use(service: "core:session-list"): SessionListService;
@@ -3447,6 +3457,219 @@ What a tool call's `component` gets.
 
 - `load`: gets the whole of a finished call. `call` then changes, and its `clipped` is false. When it fails, a notice says so, and `call` stays as it is. It does nothing while the tool runs.
 - `BuiltIn`: the call's input and output as the app draws them.
+
+### `OpenFileInput`
+
+```ts
+interface OpenFileInput {
+    readonly path: string;
+    readonly line?: number;
+}
+```
+
+Since 0.38.0 · Experimental
+
+A path tap for `core:open-file`. The app expands a leading `~/` and separates the line number.
+
+### `SuggestMentionsInput`
+
+```ts
+interface SuggestMentionsInput {
+    readonly query: string | null;
+    readonly fresh: boolean;
+    readonly signal: AbortSignal;
+    readonly show: (answer: {
+        items?: {
+            label: string;
+            text: string;
+            hint?: string;
+            icon?: string;
+            labelHits?: number[];
+            hintHits?: number[];
+            typed?: string;
+            more?: boolean;
+        }[];
+        loading?: string;
+        note?: string;
+        empty?: string;
+    }) => void;
+}
+```
+
+Since 0.38.0 · Experimental
+
+One request to `core:suggest-mentions`. Only the words after `@` are shared. `query` is null on focus (get ready), empty after a bare @. `fresh` starts a new @. Call `show` at once or as results arrive. Stop on abort; later answers are ignored. `text` replaces the @ and its words. `labelHits` and `hintHits` are offsets to mark. With `more`, no space follows the text, so the next list opens. When `typed` matches the query, Enter can send instead of completing.
+
+### `FilePreview`
+
+```ts
+type FilePreview = { path: string; display: string } & (
+    | { kind: "text"; size: number; text: string; truncated: boolean }
+    | { kind: "image" | "binary" | "other"; size: number }
+    | { kind: "folder"; entries: { name: string; dir: boolean }[]; truncated: boolean }
+);
+```
+
+Since 0.38.0 · Experimental
+
+A file or folder from `core:files`, with its full path and the name to display.
+
+### `FilesService`
+
+```ts
+interface FilesService {
+    view(id: number, path: string): Promise<FilePreview>;
+    find(
+        id: number,
+        path: string,
+    ): Promise<
+        | (FilePreview & { target?: string })
+        | {
+              kind: "matches";
+              whole: boolean;
+              matches: { path: string; display: string }[];
+              more: number;
+          }
+        | { kind: "missing"; folder?: { path: string; display: string } }
+    >;
+    changes(id: number): Promise<{
+        repo?: { root: string; branch?: string; head?: string };
+        files: {
+            path: string;
+            kind: "modified" | "added" | "deleted" | "renamed" | "new";
+            added?: number;
+            removed?: number;
+            byPi: boolean;
+            version?: string;
+        }[];
+        more: number;
+        piOnly: { path: string; entryId: number }[];
+    }>;
+    diff(id: number, path: string): Promise<string>;
+    revert(id: number, path: string): Promise<{ ok: true }>;
+    reveal(id: number, path: string): Promise<{ ok: true }>;
+    bytes(
+        id: number,
+        path: string,
+        options: { size?: number | null; signal: AbortSignal },
+    ): Promise<ArrayBuffer>;
+    url(id: number, path: string, options?: { download?: boolean }): string;
+    list(options?: { ifMissing?: boolean }): void;
+    suggest(text: string): {
+        items: {
+            path: string;
+            dir: boolean;
+            name: string;
+            parent: string;
+            nameHits: number[];
+            parentHits: number[];
+        }[];
+        loading: boolean;
+        truncated: boolean;
+    };
+    onList(run: () => void): () => void;
+    switchBranch(from: string): void;
+    keysFree(): boolean;
+    olderTab(id: number): "files" | "changes";
+    viewed(id: number): Record<string, string>;
+    setViewed(id: number, marks: Record<string, string>): void;
+    readonly RunPage: FunctionComponent<{ source: string; title: string }>;
+}
+```
+
+Since 0.38.0 · Experimental
+
+The app's `core:files` service. Session requests check the current person and session before and after the request. Use the current session id. A stale answer rejects with `AbortError`. The server checks access. `view` takes an exact path. `find` resolves a path from a message or reports matches or a missing path. `bytes` reads up to 25 MB. `url` builds an image or download address; it grants no access. `reveal` opens the owner's file manager. Ask first: `revert` discards uncommitted changes to the path.
+
+`list` requests the current session's names. `onList` gives a function to stop listening. Search with `suggest` when names arrive. `switchBranch` opens the picker from a selector. `keysFree` tells whether the panel can take keys. `olderTab` reads the old panel choice. Viewed marks map paths to diff fingerprints on this device. `RunPage` shows HTML in the artifact sandbox.
+
+### `ParsedDiffFile`
+
+```ts
+interface ParsedDiffFile {
+    path: string;
+    oldPath: string | null;
+    kind: "modified" | "added" | "deleted" | "renamed";
+    binary: boolean;
+    mode: boolean;
+    truncated: boolean;
+    added: number;
+    removed: number;
+    hunks: {
+        oldStart: number;
+        newStart: number;
+        oldCount?: number;
+        newCount?: number;
+        oldEnd: number;
+        newEnd: number;
+        context: string;
+        lines: { type: "ctx" | "add" | "del" | "note"; text: string; old?: number; new?: number }[];
+    }[];
+}
+```
+
+Since 0.38.0 · Experimental
+
+One file parsed from a unified diff or Pi's edit output.
+
+### `DiffExpansion`
+
+```ts
+type DiffExpansion = Record<number, { top: number; bottom: number }>;
+```
+
+Since 0.38.0 · Experimental
+
+How many context lines a diff shows from each end of each gap, by gap index.
+
+### `DiffPreferences`
+
+```ts
+interface DiffPreferences {
+    layout: "auto" | "unified" | "split";
+    wrap: boolean;
+}
+```
+
+Since 0.38.0 · Experimental
+
+How this device shows diffs.
+
+### `DiffService`
+
+```ts
+interface DiffService {
+    parse(text: string, path?: string): { files: ParsedDiffFile[] };
+    fingerprint(text: string): string;
+    readonly File: FunctionComponent<{
+        file: ParsedDiffFile;
+        path?: string;
+        version?: string;
+        width?: number | null;
+        expand?: boolean;
+        shown?: DiffExpansion | null;
+        onShown?: ((update: (before: DiffExpansion) => DiffExpansion) => void) | null;
+        head?: boolean;
+        tools?: ComponentChildren;
+        viewed?: boolean | null;
+        onViewed?: ((viewed: boolean) => void) | null;
+        open?: boolean;
+        onToggle?: (() => void) | null;
+        note?: ComponentChildren;
+        onReflow?: () => void;
+        loading?: boolean;
+        error?: string | null;
+    }>;
+    prefs(): Readonly<DiffPreferences>;
+    setPrefs(patch: Partial<DiffPreferences>): void;
+    kept(id: number, path: string, version: string): boolean;
+    forget(id: number): void;
+}
+```
+
+Since 0.38.0 · Experimental
+
+The app's `core:diff` service for parsing and showing diffs. `parse` accepts a unified diff or Pi's edit output. `path` supplies a missing file name. `fingerprint` identifies the text for viewed marks. Give `File` one parsed file and its full path to open lines. With `expand`, the component can read missing context again when `version` changes. `kept` checks the context cache and `forget` clears it for a session.
 
 ### `FileViewerSpec`
 

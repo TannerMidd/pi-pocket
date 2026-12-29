@@ -9,6 +9,7 @@ import {
     root,
     scriptedModel,
     until,
+    work,
 } from "./helpers.ts";
 import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -45,7 +46,20 @@ const client = `export default function setup(pocket) {
     contribute("off.note", { ...blank, id: "absent" });
     contribute("pocket-sessions.row", { ...blank, id: "row" });
     contribute("pocket-files.viewer", { ...blank, id: "file", key: "csv", data: { reads: "text" } });
-    contribute("core:open-file", { id: "open", title: "Open", run() {} });
+    contribute("core:assistant-home", { id: "home", title: "Shortcut", run() {} });
+    contribute("core:open-file", { id: "open", title: "Open", run({ path, line }) {
+        window.openedFile = { path, line, id: pocket.use("core:sessions").get().id };
+    }});
+    contribute("core:suggest-mentions", { id: "suggest", title: "Suggest", run(input) {
+        const { query, signal, show } = input;
+        if (query === null) return;
+        window.suggestionKeys = Object.keys(input).sort();
+        show({ items: [{ label: "Match " + query, text: "@" + query }] });
+        signal.addEventListener("abort", () => {
+            window.stoppedQuery = query;
+            show({ items: [{ label: "Late match", text: "late" }] });
+        }, { once: true });
+    }});
 }`;
 const box = ".composer textarea";
 const find = `document.querySelector('.topbar .find-toggle')`;
@@ -73,6 +87,7 @@ test("change controls and child drawings in this conversation, with no detour to
         `export default (_, web) => { web.client("badge.js", { access: "owner" }); };`,
     );
     writeFileSync(join(folder, "badge.js"), client);
+    writeFileSync(join(work, "sample.ts"), "// first\n// second\n");
     const prior = await openApp(scriptedModel(), undefined, undefined, undefined, {
         newProfile: true,
     });
@@ -83,6 +98,7 @@ test("change controls and child drawings in this conversation, with no detour to
     await prior.close();
     let next: CustomizationInput;
     let reply = "";
+    let showedPath = false;
     const model = scriptedModel((request) => {
         const { role, text } = lastText(request);
 
@@ -93,6 +109,12 @@ test("change controls and child drawings in this conversation, with no detour to
         }
 
         reply = text;
+
+        if (next.kind === "extension" && !showedPath) {
+            showedPath = true;
+
+            return fauxAssistantMessage([fauxText("See `sample.ts:2`.")]);
+        }
 
         return fauxAssistantMessage([fauxText("ok")]);
     });
@@ -248,12 +270,12 @@ test("change controls and child drawings in this conversation, with no detour to
         "false",
     );
 
-    // The module started in both browsers. Only the requested, registered drawings become choices here.
+    // The module started in both browsers. Only eligible drawings and actions become choices here.
     const before = { "file:csv": "ext:tables:old", "pocket-home.welcome": "ext:old:hello" };
     const use = {
         kind: "extension",
         file: "badge.ts",
-        summary: "Use the Search button, welcome, words, model and steps",
+        summary: "Use the Search button, welcome, words, model, steps and file actions",
     } as const;
 
     assert.deepEqual(await choices(page), {});
@@ -273,7 +295,47 @@ test("change controls and child drawings in this conversation, with no detour to
         "pocket-transcript.text": "ext:badge:words",
         "pocket-composer.model": "ext:badge:model",
         activity: "ext:badge:steps",
+        "core:open-file": "ext:badge:open",
+        "core:suggest-mentions": "ext:badge:suggest",
     });
+
+    const path = '.md code[data-path="sample.ts:2"]';
+    const shown = `document.querySelector('.file-option .file-name')?.textContent.trim()`;
+
+    const tapPath = async () => {
+        await see(page, `document.querySelector('${path}')`);
+        // The path moves while the preceding activity group folds. Wait for the actual tap target.
+        await page.evaluate(`
+            await new Promise(requestAnimationFrame);
+            await Promise.allSettled(document.querySelector('.transcript')
+                .getAnimations({ subtree: true })
+                .filter((animation) => Number.isFinite(animation.effect.getComputedTiming().endTime))
+                .map((animation) => animation.finished));
+            await new Promise(requestAnimationFrame);
+        `);
+        assert.equal((await page.click({ selector: path })).covered, undefined);
+    };
+
+    const useFiles = async () => {
+        await page.evaluate(`window.openedFile = null; window.stoppedQuery = null`);
+        await tapPath();
+        assert.deepEqual(JSON.parse(await page.evaluate(`JSON.stringify(window.openedFile)`)), {
+            path: "sample.ts",
+            line: 2,
+            id: Number(id),
+        });
+        await page.type({ selector: box }, "Private text @sa");
+        await see(page, `${shown} === 'Match sa'`);
+        await page.type(undefined, "m", { append: true });
+        await see(page, `window.stoppedQuery === 'sa' && ${shown} === 'Match sam'`);
+        assert.equal(
+            await page.evaluate(`window.suggestionKeys.join(',')`),
+            "fresh,query,show,signal",
+        );
+        await page.type({ selector: box }, "");
+    };
+
+    await useFiles();
     const children = `document.querySelector('.badge-words, .badge-steps, .badge-model')`;
 
     for (const tab of [other, guest]) {
@@ -287,9 +349,16 @@ test("change controls and child drawings in this conversation, with no detour to
     await see(page, `!${children}`);
     assert.deepEqual(await choices(page), before);
     assert.ok(app.loader.enabled("badge.ts"));
+    await page.type({ selector: box }, "@sample");
+    await see(page, `${shown} === 'sample.ts'`);
+    await page.type({ selector: box }, "");
 
+    // Both actions are core points. They must also be selectable with the stock Files module off.
+    await app.setExtensionEnabled(owner(app), "pocket-files.ts", false);
+    await see(page, `!(await import('/extension-ui.js')).browserModuleState('pocket-files')`);
     await send(use);
     await see(page, `document.querySelector('.my-search')`);
+    await useFiles();
     await page.evaluate(`
         window.breakSearch = true;
         (await import('/view-choices.js')).setViewChoice('pocket-home.welcome', 'ext:later:hello');
@@ -310,4 +379,25 @@ test("change controls and child drawings in this conversation, with no detour to
             "true",
         );
     }
+
+    // Undo while Files was off left no stale handler. The same tap uses the shipped one when it returns.
+    await page.evaluate(`window.openedFile = null`);
+    await tapPath();
+    // Earlier notices can still cover the newest one in the stack.
+    await see(
+        page,
+        `(await import('/store.js')).store.state.notices.at(-1)?.message === 'Nothing opens files here now: the Files extension is off, or still starting.'`,
+    );
+    assert.equal(
+        await page.evaluate(`window.openedFile === null && !document.querySelector('.sheet')`),
+        "true",
+    );
+    await app.setExtensionEnabled(owner(app), "pocket-files.ts", true);
+    await see(
+        page,
+        `(await import('/extension-ui.js')).browserModuleState('pocket-files')?.status === 'ready'`,
+    );
+    await tapPath();
+    await see(page, `document.querySelector('.sheet .file-line.on[data-line="2"]')`);
+    assert.equal(await page.evaluate(`window.openedFile === null`), "true");
 });
