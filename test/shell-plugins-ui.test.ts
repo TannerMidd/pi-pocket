@@ -112,6 +112,8 @@ test(
         await page.navigate(`${base}/`);
         await one(".splash-row");
         await one(".rail-brand");
+        await one(".sidebar .session-tabs");
+        await one(".sessions");
         await toggle("pocket-navigation.ts", false);
         await one('[data-recovery="navigation"] [data-nav="account"]');
         await click(".splash-row");
@@ -133,6 +135,8 @@ test(
         await choose({ workspace: "ext:arrange:windows", topbar: "ext:arrange:header" });
         await one(".layout > .pane + .sidebar > .resize-handle");
         await one(".pane .topbar-view .title-sub");
+        await one(".sidebar .session-tabs");
+        await one(".sessions");
         await protectedInput();
         assert.deepEqual(
             JSON.parse(
@@ -169,11 +173,31 @@ test(
         await page.setViewport(VIEWPORTS.mobile);
         await one(".home-list .sessions");
         await one(".mobile-rail .rail-account");
-        assert.equal(await count(".sessions"), 1);
+        await one(".home-list .session-tabs");
+        await one(".sessions");
+        await click('.home-list [data-tab="priority"]');
+        await one('.home-list [data-group="quiet"]');
+        await toggle("pocket-sessions.ts", false);
+        await until(async () => (await count(".session-tabs")) === 0, "the plain Home list");
+        await one(".home-list .new-button");
+        await one(".sessions");
+        await click(`.home-list .session-row[data-id="${id}"] .session`);
+        await protectedInput();
+        await one(".pane .topbar-view .title-sub");
+        await page.setViewport(VIEWPORTS.desktop);
+        await one(".sidebar .sessions .new-button");
+        await one(".sessions");
+        assert.equal(await count(".session-tabs"), 0);
+        await toggle("pocket-sessions.ts", true);
+        await one(".sidebar .session-tabs");
+        await one(".sessions");
+        await protectedInput();
 
         // A fresh document must not evaluate even the selected drop-in. Core keeps the exits and input.
-        await page.setViewport(VIEWPORTS.desktop);
         await page.navigate(`${base}/s/${id}?noext=1`);
+        await one(".sidebar .sessions .new-button");
+        await one(".sessions");
+        assert.equal(await count(".session-tabs"), 0);
         await one('[data-recovery="navigation"] [data-nav="account"]');
         await protectedInput();
         assert.equal(
