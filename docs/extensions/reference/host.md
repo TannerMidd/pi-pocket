@@ -1752,16 +1752,16 @@ The task that a module's hook or tool runs in: pass its `api`. Core refuses one 
 ### `ToolCallRef`
 
 ```ts
-interface ToolCallRef extends TaskRef {
+interface ToolCallRef {
+    readonly conversationId: ConversationId;
+    readonly taskId: TaskId;
     readonly callId: string;
 }
 ```
 
 Since 0.38.0 · Experimental
 
-The tool call that a module's tool runs in: pass its `api`.
-
-- `callId`: the call's id.
+A tool call that runs now: pass the `api` that the tool's `execute` got. A durable task of a module passes its own `conversationId` and `taskId`, and a name for the step as `callId`. Core checks that the task runs in that session.
 
 ### `LessonScope`
 

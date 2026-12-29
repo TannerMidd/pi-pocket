@@ -560,16 +560,14 @@ export interface TaskRef {
 }
 
 /**
- * The tool call that a module's tool runs in: pass its `api`.
+ * A tool call that runs now: pass the `api` that the tool's `execute` got. A durable task of a module passes its own
+ * `conversationId` and `taskId`, and a name for the step as `callId`. Core checks that the task runs in that session.
  * @since 0.38.0
  * @experimental
  */
-export interface ToolCallRef extends TaskRef {
-    /**
-     * The call's id.
-     * @since 0.38.0
-     * @experimental
-     */
+export interface ToolCallRef {
+    readonly conversationId: ConversationId;
+    readonly taskId: TaskId;
     readonly callId: string;
 }
 
