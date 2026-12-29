@@ -323,6 +323,7 @@ test("a browser module loads for the people it is for, and its folder serves onl
     assert.deepEqual(sidUi.map((each) => each.module).sort(), [
         "browser",
         "diagrams",
+        "pocket-composer",
         "pocket-files",
         "pocket-home",
         "pocket-navigation",
@@ -342,6 +343,12 @@ test("a browser module loads for the people it is for, and its folder serves onl
         sidUi.find((each) => each.module === "pocket-navigation")!.url,
         ownerUi.find((each) => each.module === "pocket-navigation")!.url,
     );
+    const composerUrl = ownerUi.find((each) => each.module === "pocket-composer")!.url;
+
+    assert.equal(sidUi.find((each) => each.module === "pocket-composer")!.url, composerUrl);
+    assert.equal((await call(null, composerUrl)).status, 401);
+    assert.equal((await call("Sid", composerUrl)).status, 200);
+
     const topbarUrl = ownerUi.find((each) => each.module === "pocket-topbar")!.url;
 
     assert.equal(sidUi.find((each) => each.module === "pocket-topbar")!.url, topbarUrl);

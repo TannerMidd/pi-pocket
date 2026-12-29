@@ -3723,6 +3723,51 @@ export type ViewMap = {
 };
 
 /**
+ * A complete message box. Use `pocket.contribute<ComposerFrame>("composer", { data: { frame: true }, ... })`.
+ * The original ViewMap["composer"] still gets its automatic frame and only the 3 editor actions.
+ * @since unreleased
+ * @experimental
+ */
+export type ComposerFrame = ViewMap["composer"] &
+    ViewData<
+        {
+            width: number;
+            mode: "steer" | "followUp" | "interrupt";
+            released: boolean;
+            reserve: number | null;
+            quoteStyle: "fade" | "tint" | "ghost" | null;
+            quoting: boolean;
+            resting: boolean;
+            options: Readonly<{
+                kind: "history" | "mention" | "slash";
+                pick: number;
+                count: number;
+            }> | null;
+            shortModel: string;
+            unavailable: boolean;
+            listening: boolean;
+            canDictate: boolean;
+            places: readonly string[];
+            news: boolean;
+            items: readonly (`core:${string}` | `ext:${string}`)[];
+            foldable: readonly Readonly<{
+                id: string;
+                name: string;
+                fold: 1 | 2;
+                on: boolean;
+                badge: string;
+            }>[];
+        },
+        {
+            places(): void;
+            dismiss(): void;
+            more(ids: readonly string[]): void;
+            overflow(ids: readonly string[]): void;
+        },
+        "Options" | "Hints" | "Mode" | "Mic" | "Stop" | "Send" | `core:${string}` | `ext:${string}`
+    >;
+
+/**
  * A replaceable view, not a list of ordered items (`SlotName`).
  * @since 0.38.0
  * @experimental

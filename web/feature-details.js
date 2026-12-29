@@ -276,6 +276,14 @@ export const featureDetails = new Map([
         },
     ],
     [
+        "pocket-composer.ts",
+        {
+            does: "Fits the message box, suggestions and buttons to the space above your keyboard.",
+            helps: "Useful on a phone, where buttons that do not fit move to More actions.",
+            note: "Without it, a simpler box still lets you write, attach files, send and stop.",
+        },
+    ],
+    [
         "things.ts",
         {
             does: "Pi can make small tools that you reopen from any session. Each one keeps its data.",

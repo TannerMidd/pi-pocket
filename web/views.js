@@ -83,6 +83,9 @@ export const hasView = (slot) => {
 
 export const viewKey = (slot) => (active(slot) ?? standard(slot))?.key ?? "";
 
+/** Read the effective contribution's metadata, for places with an opt-in layout contract. */
+export const viewData = (slot) => (active(slot) ?? standard(slot))?.spec.data;
+
 /**
  * Each mount gets stable, zero-prop components. They draw with the latest core callbacks, without exposing those
  * callbacks or private props. Count mounted parts, not calls: a view can move a part, or draw it in a child that

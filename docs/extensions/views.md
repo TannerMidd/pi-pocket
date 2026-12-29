@@ -266,6 +266,40 @@ component: ({ actions, parts }) => html`<${parts.Editor} />
     <${parts.Delivery} />`,
 ```
 
+#### Draw the whole frame (unreleased)
+
+The installed `pocket-composer` module uses `pocket.contribute("composer", { data: { frame: true }, … })`. This is an opt-in, not another choice: without `frame: true`, a view still gets the automatic frame and the 3 actions above. In TypeScript use [`ComposerFrame`](reference/pocket.md#composerframe) as the first type argument of `contribute`.
+
+```js
+pocket.contribute("composer", {
+    id: "writing",
+    title: "Tools above the text",
+    data: { frame: true },
+    component({ model, parts, BuiltIn }) {
+        // Give back the ordinary frame for suggestions, quotes and a running turn.
+        if (model.options || model.quoting || model.busy || model.sending || model.released) {
+            return html`<${BuiltIn} />`;
+        }
+
+        return html`<div class="composer-edit">
+            <${parts.Hints} />
+            <div class=${model.filled ? "composer filled" : "composer"} data-part="message-box">
+                <${parts.Footer} />
+                <${parts.Editor} />
+            </div>
+        </div>`;
+    },
+});
+```
+
+Keep `.composer-edit` around the frame and `.composer` around the real editor for sizing, focus and file drops. Render `Hints`, `Editor`, and one delivery path: `Footer`, `Delivery`, or `Mic` and `Send` plus `Mode` and `Stop` while busy. The app checks that none are duplicated. `BuiltIn` is the whole installed frame, not just its inside.
+
+- When `model.options` is not null, draw `parts.Options` in a listbox named `composer-options`. The facts are `kind` (history, mention, slash), `count` and `pick` (the zero-based index). Bind `actions.dismiss` to its cancel event. The buttons, selection and keyboard stay together. The model never contains a query, file path or result text.
+- `width` is the content width in pixels. Other display facts are `mode`, `released`, `reserve` (the height to keep briefly after a send, or null), `quoteStyle`, `quoting`, `resting`, `shortModel`, `unavailable`, `listening`, `canDictate`, `places` (labels) and `news`. `actions.places()` opens the visible Places control's sheet.
+- `items` gives the toolbar ids in saved order. Draw `parts[id]` or its named equivalent once. `foldable` describes the ones that also work in More actions: `id`, `name`, `fold` (1 first, 2 if tighter), `on` and `badge`. A tap on More calls `actions.more(ids)`. Call `actions.overflow(ids)` after the list changes to update an open sheet. The id `core:dictate` is also available when `canDictate`. The real sheet checks each action when tapped.
+
+To replace just the model button, contribute to `pocket-composer.model`. It gets `model` (the fields `model`, `shortModel`, `thinking` and `unavailable`) and `actions.chooseModel()`. If the installed frame is off or fails, a simpler message box still lets you write, attach, send and stop.
+
 ## A complete example
 
 [atlas.ts](../examples/atlas.ts) puts projects first in 3 views: the [workspace, the session list, and home](../examples/atlas/index.js). They share one person's preferences, and work alone too. The workspace adds its top bar button in an effect, only while the button does something, and removes it in the effect's cleanup. What they show comes from [projects.js](../examples/atlas/projects.js), which draws nothing, so a test can call it.

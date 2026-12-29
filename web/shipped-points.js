@@ -16,6 +16,7 @@ export const DEFAULTS = Object.freeze({
     conversation: "ext:pocket-transcript:page",
     message: "ext:pocket-transcript:message",
     turn: "ext:pocket-transcript:answer",
+    composer: "ext:pocket-composer:box",
 });
 
 /** The points that draw a part of the app that views had before it was a point: `parts.Welcome` of `home`. */

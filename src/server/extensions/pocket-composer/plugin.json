@@ -1,0 +1,11 @@
+{
+    "title": "Message box",
+    "order": 52,
+    "default": "on",
+    "library": {
+        "group": "Creation & display",
+        "icon": "send",
+        "line": "Arrange suggestions and message controls to fit the screen.",
+        "order": 252
+    }
+}
