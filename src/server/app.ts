@@ -72,6 +72,7 @@ import { ExtensionCompaction } from "./extension-compaction.ts";
 import { ExtensionSessions } from "./extension-sessions.ts";
 import { isolatedToolBlock } from "./isolated-workspace.ts";
 import { workerCardPolicy } from "./team-tool-policy.ts";
+import { scopedGuard } from "./app/guard-api.ts";
 import { LinkedSessions } from "./linked-sessions.ts";
 import { removeAvatar, saveAvatar } from "./avatars.ts";
 import { APP_ROOT, ConfigStore, helloUser, modulesWith, type User } from "./config.ts";
@@ -1144,6 +1145,7 @@ export class PocketApp {
 
         const registry = createRegistry();
         const cards = workerCardPolicy(this);
+        const guard = scopedGuard(this);
 
         registry.install(await codingTools(this.#log));
         // Durable work of the app itself, whatever extension modules are on.
@@ -1178,7 +1180,7 @@ export class PocketApp {
                                 }
                             }
 
-                            return undefined;
+                            return guard(call, api, context);
                         },
                         afterTool: (_call, result, api) => {
                             // A secret that changed while the tool ran is hidden from its result too.
@@ -2098,8 +2100,6 @@ export class PocketApp {
             // follow the switch and turn back without losing their settings. Keep the checks on bash in either mode.
             get extensions() {
                 const installed = app.#registry?.snapshot().installed();
-                // A module that takes the guard's place keeps its hook in Freehand, as the built-in one does.
-                const guard = app.webs.provider("cap:guard");
 
                 return app.freehand
                     ? installed?.filter(({ name }) =>
@@ -2108,7 +2108,6 @@ export class PocketApp {
                               "pocket-freehand",
                               "pocket-plan",
                               "pocket-guard",
-                              ...(guard === undefined ? [] : app.loader.extensionsOf(guard)),
                           ].includes(name),
                       )
                     : installed?.filter(({ name }) => name !== PIP_EXTENSION);

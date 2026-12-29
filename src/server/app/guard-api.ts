@@ -2,9 +2,40 @@
  * `host.guard`: Lancet Guard's verdict on a call, for the modules that check calls. Core finds the session's folder, and
  * nothing of the guard itself (its settings, model, and rules) is within a module's reach.
  */
-import type { ConversationId } from "@earendil-works/pi-durable";
+import type { ConversationId, ToolHooks } from "@earendil-works/pi-durable";
 import type { Guard, GuardVerdict } from "pi-pocket";
+import { guardTool } from "../api/approvals.ts";
 import type { PocketApp } from "../app.ts";
+import { toolApprovalsFor } from "../extension-approvals.ts";
+import { PIP_EXTENSION } from "../pip.ts";
+
+/**
+ * Neither PiP nor Freehand inherits arbitrary extensions from a provider of `guard`. Keep the same core check there
+ * without trusting that provider with the restricted session. Look at this call's actual selection, not the next
+ * registry version: when the reserved stock hook runs, it alone judges the call and requests any approval.
+ */
+export function scopedGuard(app: PocketApp): ToolHooks["beforeTool"] {
+    const check = guardTool({
+        guard: guardApi(app),
+        approvals: toolApprovalsFor(app),
+        requesterOf: (id) => app.attribution.requesterOf(id),
+        canSteer: (id, by) => app.steeringUser(id, by) !== undefined,
+    });
+
+    return async (call, api, context) => {
+        const { extensions } = await api.agent(context);
+
+        if (
+            !extensions.some(({ name }) => name === PIP_EXTENSION || name === "pocket-freehand") ||
+            extensions.some(({ name }) => name === "pocket-guard") ||
+            !app.guardOn()
+        ) {
+            return undefined;
+        }
+
+        return check(call, api, context);
+    };
+}
 
 /** Judge a call as Pi's own calls are judged. */
 export async function judgeCall(

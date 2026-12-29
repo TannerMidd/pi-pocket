@@ -35,7 +35,7 @@ The shared helpers are:
 - `pi-pocket/api/secrets`: `isEnvFile` checks a file name and `secretKinds` identifies common credential patterns without returning matches. Neither gives access to stored secrets or detects every secret.
 - `pi-pocket/api/classify`: classifier selection, length limits and deadlines. `pi-pocket/api/classifier-activity` tracks aggregate status and bounded verdicts for calls through the same host classifier, even across a reload. It does not give a module the provider's credentials or another module's raw answers.
 - `pi-pocket/api/model-facts` formats model facts. `pi-pocket/api/onnx-runtime` gives the compatible version and platform checks, not an installer.
-- `pi-pocket/api/tool-schema`: `literal` and `record` for tool schemas. `pi-pocket/api/when` parses and describes dates and repeat windows without scheduling work. `pi-pocket/api/approvals` gives types for [tool reviews](host.md#approvals).
+- `pi-pocket/api/tool-schema`: `literal` and `record` for tool schemas. `pi-pocket/api/when` parses and describes dates and repeat windows without scheduling work. `pi-pocket/api/approvals` gives types for [tool reviews](host.md#approvals). Its `guardTool(host)` returns a `ToolTask` `beforeTool` handler that checks the call with `host.guard.judge` and requests any required review.
 
 Use the [service registry](web.md#provide) for optional peers, not imports of another module. On an older server that lacks a required package export, import fails before setup. Set a minimum Pi Pocket release in a gallery entry. Browser modules use the browser API, not these server imports.
 
