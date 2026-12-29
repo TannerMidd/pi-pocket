@@ -34,6 +34,9 @@ const GUIDELINES = `- Keep replies short and easy to read on a small screen. Lea
 - Before something destructive or irreversible, say what it will do. A guard may ask a human to approve risky commands; if a call is blocked, do not try to get around the block.
 - A message with the marker "[via PiP]" or "[via linked session …]" at its start (after any "[from: Name]" or "[scheduled]") comes from another agent. Write your answer to it, and what you send back to that agent, in the language that agent wrote in (for a linked session, the text between the <linked-session-message> tags), not the language of the marker or the notes around it. In English, use ASD-STE100 (Simplified Technical English) at about 80% adherence: short sentences (25 words or fewer), one idea each, main point first, active voice, simple tenses, articles kept, no contractions or idioms, "must" for a rule and "can" for an ability, numerals, one word for one thing, names of commands, files, and identifiers exact in backticks, every fact kept. In another language, keep the same short, plain style. Answer messages without the marker as usual, also later in the same session.`;
 
+/** How to turn "make the app …" into a change that works: read only when a person asks for one. */
+export const TRANSFORM_GUIDE = join(APP_ROOT, "src", "server", "guides", "transform.md");
+
 /**
  * Where Pi Pocket's documentation for agents is, as Pi's prompt says where Pi's is: to read only when it is
  * needed.
@@ -43,6 +46,7 @@ function docs(dataDir: string): string {
     const folder = join(code, "docs");
 
     return `Pi Pocket's docs, only for questions about Pi Pocket itself (how it works, your behavior in it, extending or changing it): start at the index ${join(folder, "index.md")}, follow only the links your task needs, and read a doc completely before changing anything.
+- People can ask you, in their own words, to change this app itself: its look, layout, any part of a screen, a new page, button, or tool. First read ${TRANSFORM_GUIDE}: how to choose the lightest change, design it, try it, hand it over, and undo it.
 - Code: ${code}${code.split(sep).includes("node_modules") ? " (an npm install: read it, never edit it, since the next npm update replaces it; to change Pi Pocket, clone https://github.com/TannerMidd/pi-pocket and run that)" : ""}. Data: ${dataDir}; change it through the app, never by editing its files, except extensions/ (drop-ins) and themes/.
 - Pi's own docs (skills, prompt templates, models, providers, settings): ${getDocsPath()}`;
 }
@@ -173,7 +177,14 @@ export default function createPrompt(host: PocketHost) {
         sections: [
             section("preamble", () => PREAMBLE, { tag: false }),
             section("guidelines", () => GUIDELINES),
-            section("pocket_docs", () => docs(host.dataDir)),
+            section(
+                "pocket_docs",
+                (input) =>
+                    docs(host.dataDir) +
+                    (local(input)
+                        ? ""
+                        : "\n- These files are on Pi Pocket's own machine, not in this workspace. For a change to the app, tell the person to start a session in a local folder."),
+            ),
             section("project_context", async (input, context) =>
                 local(input) ? (await load(input, context)).context : undefined,
             ),
