@@ -40,6 +40,7 @@ import { setSpeeches } from "./speech.js";
 import { dictateInSession, setDictations } from "./voice.js";
 import { arranged, fromExtensions, SLOTS, slotsChanged } from "./slots.js";
 import { setCallSummary } from "./turns.js";
+import { setViewSource, VIEW_SLOTS } from "./views.js";
 import {
     formatAgo,
     formatDuration,
@@ -66,6 +67,7 @@ const OLDEST_POCKET_API = 1;
 
 /** What a browser module can add, each kept by its id. */
 const KINDS = [
+    "view",
     "rail",
     "menu",
     "launcher",
@@ -765,6 +767,22 @@ function check(kind, spec, module) {
         }
     };
 
+    if (kind === "view") {
+        if (typeof spec.slot !== "string" || !Object.hasOwn(VIEW_SLOTS, spec.slot)) {
+            throw new Error(
+                `${name} ${spec.id}: choose a slot: ${Object.keys(VIEW_SLOTS).join(", ")}`,
+            );
+        }
+
+        text("title");
+
+        if (typeof spec.component !== "function") {
+            throw new Error(`${name} ${spec.id}: give it a Preact component, not a rendered node`);
+        }
+
+        return;
+    }
+
     // A recognizer for the mic: a label for its tooltip, and a function that makes one recognizer per dictation.
     if (kind === "dictation") {
         text("label");
@@ -1011,6 +1029,12 @@ function pocketFor(record) {
         if (live()) {
             const before = record.adds[kind].get(current.id);
 
+            if (kind === "view" && before && before.slot !== current.slot) {
+                throw new Error(
+                    `pocket.view ${current.id}: already used for ${before.slot}; give ${current.slot} another id`,
+                );
+            }
+
             // The same again (a component that adds as it draws) keeps what is there and draws nothing again: a new
             // object would get a new revision (`revisionOf`), and the actions under answers would draw again.
             // The 2 handles then share 1 item: either one's update or remove changes it.
@@ -1052,6 +1076,12 @@ function pocketFor(record) {
                 }
 
                 const next = { ...current, ...patch, id: current.id };
+
+                if (kind === "view" && next.slot !== current.slot) {
+                    throw new Error(
+                        `pocket.view ${current.id}: update title or component; register another id for another slot`,
+                    );
+                }
 
                 // Nothing changed (an update on every draw): nothing draws again.
                 if (sameSpec(current, next)) {
@@ -1106,6 +1136,22 @@ function pocketFor(record) {
                 }
             },
         });
+    };
+
+    const listen = (name, event, run) => {
+        tick(record);
+
+        if (typeof run !== "function") {
+            throw new Error(`pocket.${name}: give it a function`);
+        }
+
+        const listener = { event, run: () => run() };
+
+        if (live()) {
+            record.listeners.add(listener);
+        }
+
+        return () => record.listeners.delete(listener);
     };
 
     /** Its own folder's address, `/x/<module>/<version>/`, where its stylesheets are. */
@@ -1355,21 +1401,20 @@ function pocketFor(record) {
             return (async () => api(`extension-settings/${encodeURIComponent(record.module)}`))();
         },
         /** Hear when the owner changes the module's settings; returns how to stop. */
-        onSettings(run) {
+        onSettings: (run) => listen("onSettings", SETTINGS_EVENT, run),
+        /** Read or change this person's own non-secret preferences for the module. */
+        preferences(change) {
             tick(record);
 
-            if (typeof run !== "function") {
-                throw new Error("pocket.onSettings: give it a function");
+            if (!live()) {
+                return Promise.reject(new Error("This version of the module is not loaded"));
             }
 
-            const listener = { event: SETTINGS_EVENT, run: () => run() };
+            const path = `extension-preferences/${encodeURIComponent(record.module)}`;
 
-            if (live()) {
-                record.listeners.add(listener);
-            }
-
-            return () => record.listeners.delete(listener);
+            return change === undefined ? api(path) : api(path, change, { method: "PUT" });
         },
+        onPreferences: (run) => listen("onPreferences", "pocket:preferences", run),
         /** Hear an event the module sends (`web.send` on the server); returns how to stop. */
         on(event, run) {
             tick(record);
@@ -1394,6 +1439,7 @@ function pocketFor(record) {
                 noticeFrom(record, LEVELS.has(level) ? level : "info", String(message));
             }
         },
+        view: (spec) => add("view", spec),
         rail: (spec) => add("rail", spec),
         menu: (spec) => add("menu", spec),
         launcher: (spec) => add("launcher", spec),
@@ -2290,6 +2336,15 @@ export function moduleEntryPoints(moduleName) {
         }
     }
 
+    for (const { slot, title } of record.adds.view.values()) {
+        points.push({
+            kind: "view",
+            label: title,
+            where: `Appearance → Layout → ${VIEW_SLOTS[slot]}`,
+            open: () => openViewChoices(slot),
+        });
+    }
+
     return points;
 }
 
@@ -2325,6 +2380,7 @@ export function extensionRailItems() {
         return {
             id,
             title: spec.title,
+            module: record.title,
             iconPath,
             badge,
             open,
@@ -2401,7 +2457,7 @@ const ACTION_TEXT = 24;
 /** What extensions see of a session: a frozen copy, made once for each version of the session the server sent. */
 const infos = new WeakMap();
 
-function sessionInfo(session) {
+export function sessionInfo(session) {
     let info = infos.get(session);
 
     if (info === undefined) {
@@ -2917,6 +2973,14 @@ function replyItems() {
 }
 
 const sources = {
+    rail: () =>
+        extensionRailItems().map((item) => ({
+            id: item.id,
+            label: item.title,
+            module: item.module,
+            pin: true,
+            render: ({ pin }) => pin?.(item) ?? null,
+        })),
     status: statusItems,
     topbar: topbarItems,
     places: placeItems,
@@ -2957,15 +3021,62 @@ class Guard extends Component {
     componentDidCatch(error) {
         console.error(`${this.props.name} failed`, error);
         this.setState({ failed: true, message: reason(error) });
+        this.props.onError?.(error);
     }
 
-    render({ children, name, fallback }, { failed, message }) {
+    render({ children, name, fallback, recover }, { failed, message }) {
+        if (failed && recover) {
+            return recover();
+        }
+
         return failed
             ? html`<div class="error-box">${name} failed: ${message}</div>
                   ${fallback}`
             : children;
     }
 }
+
+const openViewChoices = (slot) => openSheet({ type: "appearance", tab: "layout", area: slot });
+const viewOf = (record, spec) => ({
+    id: itemId(record, spec),
+    key: `view:${revisionOf(spec)}`,
+    pocket: record.pocket,
+    spec,
+});
+
+setViewSource({
+    Guard,
+    list: (slot) =>
+        added("view")
+            .filter(({ record, spec }) => record.status === "ready" && spec.slot === slot)
+            .map(({ record, spec }) => viewOf(record, spec)),
+    // A transcript asks once per visible row. Look up the one provider, not a list of all modules.
+    find(id) {
+        const colon = id.indexOf(":", 4);
+        const record = modules.get(id.slice(4, colon));
+        const spec = record?.adds.view.get(id.slice(colon + 1));
+
+        if (spec && record.status === "ready" && itemId(record, spec) === id) {
+            return viewOf(record, spec);
+        }
+    },
+    failed({ spec, pocket }, error) {
+        // One failure restores all instances of this view, not the module's other drawings.
+        redraw();
+        queueMicrotask(() => {
+            const record = modules.get(pocket.module);
+
+            if (record?.adds.view.get(spec.id) === spec) {
+                noticeFrom(
+                    record,
+                    "error",
+                    `${spec.title} failed: ${reason(error)}. Using the built-in ${VIEW_SLOTS[spec.slot]}. Tap to choose a view.`,
+                    () => openViewChoices(spec.slot),
+                );
+            }
+        });
+    },
+});
 
 // Preact reads `.then` of whatever a component throws while it draws, to tell a pause from a failure, so a thrown `null`
 // or `undefined` breaks Preact itself, past every boundary (and, from a component that drew again alone, out of its

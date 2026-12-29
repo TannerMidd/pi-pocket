@@ -38,6 +38,9 @@ const seen = globalThis as unknown as { meterWeb?: ExtensionWeb };
 const POCKET_MEMBERS: Record<keyof Pocket, true> = {
     settings: true,
     onSettings: true,
+    preferences: true,
+    onPreferences: true,
+    view: true,
     version: true,
     pocketVersion: true,
     module: true,
@@ -367,6 +370,141 @@ test(
             async () => (await has(".composer")) && !(await has(".ext-page")),
             "normal conversation navigation",
         );
+    },
+);
+
+test(
+    "a view is opt-in, composes stable parts, and restores the built-in on failure",
+    real,
+    async () => {
+        await visit(`${base}/s/${session}`);
+        await meterReady();
+
+        // Draw an isolated adapter for Home while a session is open. No selection should leak to the next test.
+        const result = await withMeter<Record<string, unknown>>(`
+        const { h } = pocket;
+        const { render } = await import("preact");
+        const { renderView, hasView, viewOptions, viewKey } = await import("/views.js");
+        const { viewChoice, setViewChoice } = await import("/view-choices.js");
+        const host = document.createElement("div");
+        const id = "ext:meter:test:home";
+        const slot = "home";
+        const previous = viewChoice(slot);
+        const out = {};
+        let described = 0, calls = 0, editors = 0, last, toggle;
+        const draw = () => render(renderView(slot, () => "original", () => ({
+            model: { n: ++described },
+            actions: { open: () => calls++ },
+            required: ["Editor", ["Footer", "Delivery"]],
+            parts: {
+                Editor: () => { editors++; return h("input"); },
+                Footer: () => "footer",
+                Delivery: () => "delivery",
+            },
+        }), node => h("section", null, node)), host);
+        const settle = () => new Promise(resolve => setTimeout(resolve, 0));
+        const spec = {
+            id: "test:home", slot, title: "The meter",
+            component(props) {
+                last = props;
+                return h("strong", null, props.model.n, h(props.BuiltIn));
+            },
+        };
+        const handle = pocket.view(spec);
+        try {
+            out.invalid = [];
+            for (const run of [
+                () => pocket.view({ ...spec, slot: "not-a-view" }),
+                () => pocket.view({ ...spec, slot: "sessions" }),
+                () => handle.update({ slot: "message" }),
+                () => handle.update({ component: null }),
+            ]) {
+                try { run(); } catch (error) { out.invalid.push(error.message); }
+            }
+            const option = () => viewOptions(slot).find(v => v.id === id);
+            draw();
+            out.default = [hasView(slot), host.innerHTML, described, option().title];
+            setViewChoice(slot, id);
+            draw();
+            const key = viewKey(slot);
+            out.wrapped = [host.innerHTML, last.pocket === pocket, last.slot,
+                Object.isFrozen(last.model), Object.isFrozen(last.actions), Object.isFrozen(last.parts)];
+            const old = last.actions.open;
+            old();
+            handle.update({ title: "Composed", component({ parts }) {
+                return [h(parts.Editor), h(parts.Delivery)];
+            }});
+            old();
+            draw();
+            const editor = host.querySelector("input");
+            draw();
+            await settle();
+            out.composed = [option().title, host.innerHTML, editor === host.querySelector("input"),
+                calls, key !== viewKey(slot)];
+            editors = 0;
+            handle.update({ component: ({ parts }) => [h(parts.Editor), h(parts.Editor), h(parts.Footer)] });
+            draw();
+            await settle();
+            out.duplicate = [editors, host.innerHTML, option().failed, hasView(slot)];
+            function Nested({ parts }) {
+                const [shown, show] = pocket.useState(true);
+                toggle = show;
+                return [h(parts.Editor), shown && h(parts.Footer)];
+            }
+            handle.update({ component: ({ parts }) => h(Nested, { parts }) });
+            draw();
+            await settle();
+            out.nested = host.innerHTML;
+            toggle(false);
+            await settle();
+            out.missing = [host.innerHTML, option().failed];
+            handle.update({ component() { throw null; } });
+            draw();
+            await settle();
+            out.threw = [host.innerHTML, option().failed, viewChoice(slot)];
+            handle.update({ component: () => "replacement" });
+            draw();
+            out.recovered = [host.innerHTML, option().failed];
+            handle.remove();
+            draw();
+            out.removed = [host.innerHTML, !option(), viewChoice(slot)];
+        } finally {
+            render(null, host);
+            handle.remove();
+            setViewChoice(slot, previous);
+        }
+        return JSON.stringify(out);
+    `);
+
+        const errors = result.invalid as string[];
+
+        assert.equal(errors.length, 4);
+        assert.match(errors[0]!, /choose a slot: workspace, sessions/);
+        assert.match(errors[1]!, /already used for home/);
+        assert.match(errors[2]!, /update title or component/);
+        assert.match(errors[3]!, /Preact component/);
+        assert.deepEqual(result.default, [false, "original", 0, "The meter"]);
+        assert.deepEqual(result.wrapped, [
+            "<section><strong>1original</strong></section>",
+            true,
+            "home",
+            true,
+            true,
+            true,
+        ]);
+        assert.deepEqual(result.composed, [
+            "Composed",
+            "<section><input>delivery</section>",
+            true,
+            1,
+            true,
+        ]);
+        assert.deepEqual(result.duplicate, [1, "original", true, false]);
+        assert.equal(result.nested, "<section><input>footer</section>");
+        assert.deepEqual(result.missing, ["original", true]);
+        assert.deepEqual(result.threw, ["original", true, "ext:meter:test:home"]);
+        assert.deepEqual(result.recovered, ["<section>replacement</section>", false]);
+        assert.deepEqual(result.removed, ["original", true, "ext:meter:test:home"]);
     },
 );
 
