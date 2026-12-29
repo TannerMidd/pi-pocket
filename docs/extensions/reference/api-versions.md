@@ -54,7 +54,7 @@ Each member in the reference and in [types/pocket.d.ts](../../../types/pocket.d.
 These features are experimental. They first appear in 0.38.0-beta.1. The extension API version stays at 2.
 
 - [Points and services](../points.md): `definePoint`, `contribute`, `usePoint`, `provide`, `use`, and `onService`.
-- On the server: [`host.canSteer`](host.md#cansteer), `access` in [`web.settings`](web.md#settings), [tool reviews](host.md#approvals), [shared utilities](types.md#server-imports), [provider lookup](web.md#provide) and [cleanup reasons](web.md#ondispose).
+- On the server: [`host.canSteer`](host.md#cansteer), [`host.ownerOnlySession`](host.md#owneronlysession), `access` in [`web.settings`](web.md#settings), [tool reviews](host.md#approvals), [shared utilities](types.md#server-imports), [provider lookup](web.md#provide) and [cleanup reasons](web.md#ondispose).
 - For models: [`host.registerNativeProvider`](host.md#registernativeprovider), [`requestPlace`](host.md#requestplace), [`agentEnv`](host.md#agentenv), [`installOnnxRuntime`](host.md#installonnxruntime), and the event `session.accepted`.
 - For conversations and work: [cards](host.md#cards), [Relay](host.md#relay), [PiP](host.md#pip), [schedules](host.md#schedules), [watches](host.md#watches), [agent runs](host.md#agentruns) and [persisted script calls](../tools.md#persisted-script-calls).
 - For creation: [artifacts](host.md#artifacts), [design](host.md#design) and [widgets](host.md#widgets).
