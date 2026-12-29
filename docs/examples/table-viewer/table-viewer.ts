@@ -1,6 +1,6 @@
 /** Read the owner's CSV and TSV file previews as tables, without downloading the rest of the file. */
-// For editor support after copying the example, use "./_pocket.d.ts" in the drop-in folder.
-import type { Web } from "../../../types/pocket.d.ts";
+// A type import is gone when the module runs. This one works in the drop-in folder as it is.
+import type { Web } from "pi-pocket";
 
 export const pocketApi = 2;
 

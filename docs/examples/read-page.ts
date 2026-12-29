@@ -3,7 +3,7 @@
  */
 import { num, obj, opt, str } from "@earendil-works/pi-schema";
 import { defineExtension, defineTool } from "@earendil-works/pi-durable";
-import type { Host } from "../../types/pocket.d.ts";
+import type { Host } from "pi-pocket";
 
 /** The text of an HTML page, roughly: no scripts, styles, or tags, and its common entities decoded. */
 function pageText(html: string): string {
