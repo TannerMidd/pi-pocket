@@ -101,6 +101,7 @@ import {
     toggleThinking,
 } from "./theme.js";
 import { DEFAULTS, PARTS } from "./shipped-points.js";
+import { viewChoice } from "./view-choices.js";
 import { hasView, renderView, viewData, viewKey } from "./views.js";
 import { WorkspacePane } from "./workspace-pane.js";
 import { TOUCH, TOUCH_WIDE, WIDE } from "./wide.js";
@@ -1562,27 +1563,40 @@ if (new URLSearchParams(location.search).has("pip")) {
                 return;
             }
 
-            // Wait for this entry only, not for all the modules in the tab. Never delay the shell itself.
-            const name = "core:assistant-home";
-            const owner = DEFAULTS[name].split(":")[1];
-            const entry = server.ui?.find(({ shipped, module }) => shipped && module === owner);
-            const status = entry && browserModuleState(owner, entry.url)?.status;
+            // Only the owner can open it. Never run even a chosen provider's entry for an unavailable route.
+            if (me.role !== "owner" || !assistantEnabled()) {
+                stop();
+                notify("info", pipAvailable()
+                    ? "Assistant mode is turned off in App settings."
+                    : "Assistant mode needs PiP.");
 
-            if (!safeMode() && entry && (!status || status === "loading")) {
                 return;
             }
 
-            stop();
+            if (safeMode()) {
+                stop();
+                openAssistant();
 
-            // A tab without a browser provider can still explain an unavailable route, or open plain recovery.
-            if (!runPoint(name)) {
-                if (!pipAvailable()) {
-                    notify("info", "Assistant mode needs PiP.");
-                } else if (!assistantEnabled()) {
-                    notify("info", "Assistant mode is turned off in App settings.");
-                } else {
-                    openAssistant();
+                return;
+            }
+
+            // Wait only for the chosen voice provider and the shipped fallback. Never delay the shell itself.
+            const name = "core:assistant-home";
+            const chosen = viewChoice("assistant")?.split(":")[1];
+            const backup = DEFAULTS[name].split(":")[1];
+            const waiting = server.ui?.some(({ shipped, module, url }) => {
+                if (module !== chosen && !(shipped && module === backup)) {
+                    return false;
                 }
+
+                const status = browserModuleState(module, url)?.status;
+
+                return !status || status === "loading";
+            });
+
+            if (!waiting) {
+                stop();
+                runPoint(name);
             }
         };
 

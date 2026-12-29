@@ -4151,9 +4151,9 @@ setViewSource({
 
 // The app asks one of its own points to run: the person's choice, else what Pi Pocket ships.
 setPointRunner((name, input) => {
-    const choice = viewChoice(name);
-    const chosen = choice && findView(choice);
-    const view = chosen?.point === name ? chosen : defaultOf(name);
+    // Use the same resolved provider as the point's metadata, including an action paired with a selected view.
+    const id = viewId(name);
+    const view = id && findView(id);
 
     if (!view) {
         return false;

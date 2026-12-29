@@ -55,15 +55,7 @@ export default function setup(pocket) {
         id: "home",
         title: "Assistant home-screen shortcut",
         data: { hold: true },
-        run() {
-            if (assistant()) {
-                open();
-            } else {
-                pocket.notify("info", pip()?.get().available
-                    ? "Assistant mode is turned off in App settings."
-                    : "Assistant mode needs PiP.");
-            }
-        },
+        run: open,
     });
     pocket.launcher({
         id: "assistant",
