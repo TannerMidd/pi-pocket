@@ -4,6 +4,7 @@
 import { createAssistant } from "./assistant.js";
 import { createPanel } from "./panel.js";
 import { addSettings } from "./settings.js";
+import { setupCard } from "./setup.js";
 
 export const pocketApi = 2;
 
@@ -20,6 +21,11 @@ export default function setup(pocket) {
     });
 
     addSettings(pocket);
+    pocket.contribute("core:assistant-setup", {
+        id: "setup",
+        title: "Assistant setup",
+        component: setupCard,
+    });
 
     pocket.contribute("core:passage", {
         id: "ask",

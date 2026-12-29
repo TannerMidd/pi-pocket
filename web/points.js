@@ -65,6 +65,7 @@ export const CORE_POINTS = Object.freeze({
         title: "PiP mark in the corner",
         selectable: true,
     }),
+    "core:assistant-setup": selectable("core:assistant-setup", "Assistant setup"),
     "core:passage": Object.freeze({
         id: "core:passage",
         mode: "list",

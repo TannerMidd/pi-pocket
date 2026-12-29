@@ -25,9 +25,10 @@ import {
     usePulse,
     watchModels,
 } from "../pocket-models.js";
-import { speechAvailable, unlockSpeech } from "../speech.js";
+import { speechAvailable } from "../speech.js";
+import { SpeechSwitch } from "../pip-settings.js";
 import { closeSheet, openSheet, store } from "../store.js";
-import { prefs, setPrefs } from "../theme.js";
+import { renderView } from "../views.js";
 import { html, Icon, Loader, Sheet, Switch } from "../ui.js";
 import { moduleDictationAvailable } from "../voice.js";
 
@@ -49,8 +50,6 @@ const ModelIcon = ({ name, size = 20 }) =>
 const ABOUT =
     "Hush (dictation) and Pippen voice run locally — no audio leaves this machine. Pippen voice supports English only for now; Hush adds 25 European languages on its Multilingual tier.";
 const ASK_DICTATION = "Ask the owner to set up dictation in Pocket Models.";
-const ASK_VOICE = "Spoken replies need Pippen voice. Ask the owner to set this up.";
-const NEEDS_VOICE = "Requires Pippen voice · this browser";
 const NOT_HERE_SAFE = "Safe mode disables dictation in this tab. Reopen without ?noext=1.";
 const NOT_HERE_YET = "Hush isn't loaded in this tab yet. Reload the page.";
 const NOT_HERE_INSECURE = "Microphone access requires HTTPS or localhost.";
@@ -809,52 +808,6 @@ function Steps({ steps, statuses }) {
     </ol>`;
 }
 
-/** Spoken replies: each person's own choice, also for people who are not the owner. */
-function SpokenReplies() {
-    const p = prefs();
-    const has = speechAvailable();
-
-    return html`<div class="models-hero-row">
-        <div class="grow">
-            <div class="models-hero-row-title">Spoken replies</div>
-            <div class="small muted">
-                ${has ? "PiP reads answers aloud · this browser" : NEEDS_VOICE}
-            </div>
-        </div>
-        <${Switch}
-            on=${has && p.assistantSpeak === true}
-            disabled=${!has || p.assistantMode === false}
-            label="Spoken replies"
-            onChange=${() => {
-                if (!p.assistantSpeak) {
-                    unlockSpeech();
-                }
-
-                setPrefs({ assistantSpeak: !p.assistantSpeak });
-            }}
-        />
-    </div>`;
-}
-
-function Shortcut({ ready }) {
-    return html`<div class="models-hero-shortcut small muted">
-        <span class="models-keys">
-            Hold
-            ${shortcutKeys().map((key) => html`<kbd key=${key}>${key}</kbd>`)}
-            <span>to talk</span>
-        </span>
-        <div class="models-shortcut-actions">
-            ${
-                ready &&
-                html`<button type="button" class="button small ghost" onClick=${openAssistant}>
-                    Try it
-                </button>`
-            }
-            <button type="button" class="models-link" onClick=${changeShortcut}>Change</button>
-        </div>
-    </div>`;
-}
-
 /** Why the group shows its failure, and where the reason is. */
 const failedWords = (failedAt, inCard) =>
     [
@@ -865,23 +818,6 @@ const failedWords = (failedAt, inCard) =>
     ]
         .filter(Boolean)
         .join(" ");
-
-/** What the group says once dictation is ready: to the owner, to others, with or without PiP. */
-function readyWords({ hush, voiceReady, owner, pip }) {
-    if (!pip) {
-        return owner ? NO_PIP : NOT_YOURS;
-    }
-
-    if (hush.updateAvailable && owner) {
-        return `Hush v${hush.latestVersion} available in its card below.`;
-    }
-
-    if (voiceReady) {
-        return "Dictation and spoken replies run locally.";
-    }
-
-    return owner ? "Dictation runs locally. Spoken replies not set up." : ASK_VOICE;
-}
 
 /** Why the model the server has does not talk in this tab: a page that is not secure, safe mode, or a module not loaded. */
 const whyNotHere = () => {
@@ -928,8 +864,14 @@ function AssistantHero({ owner, focus }) {
     // The server's model is ready, and this tab's mic is Hush's: only then can it talk here.
     const talksHere = hushReady && moduleDictationAvailable();
 
+    const heading = () => headRef.current?.querySelector("#models-hero-title") ?? headRef.current;
+
     const go = (withVoice) => {
-        headRef.current?.focus({ preventScroll: true });
+        if (store.state.me?.role !== "owner" || store.state.me.id !== me?.id || store.state.sheet !== sheet) {
+            return;
+        }
+
+        heading()?.focus({ preventScroll: true });
         getAssistantReady({ spoken: withVoice });
     };
 
@@ -942,83 +884,68 @@ function AssistantHero({ owner, focus }) {
         if (!focused.current && refreshes > opened.current) {
             focused.current = true;
             // A frame later: the app under Assistant mode's overlay stays inert until the overlay's own effects end.
-            requestAnimationFrame(() => (goRef.current ?? headRef.current)?.focus());
+            requestAnimationFrame(() => (goRef.current ?? heading())?.focus());
         }
     }, [refreshes]);
 
-    let tone = "";
-    let title;
-    let summary;
-    let controls;
+    const state = !hush
+        ? "checking"
+        : hush.state === "hidden" || hush.state === "unavailable"
+          ? "unavailable"
+          : working
+            ? "working"
+            : failedAt
+              ? "failed"
+              : !hushReady
+                ? "missing"
+                : pip && !talksHere
+                  ? "local"
+                  : "ready";
+    const percent = state === "working" ? overallPercent(steps, statuses) : 0;
+    const { me, sheet } = store.state;
+    const current = () =>
+        me?.role === "owner" &&
+        store.state.me?.role === "owner" &&
+        store.state.me.id === me.id &&
+        store.state.sheet === sheet &&
+        pipAvailable();
+    const parts = {};
+    const actions = {};
 
-    if (hush === null) {
-        title = "Assistant";
-        summary = html`<${Loader} label="Checking" />`;
-    } else if (hush.state === "hidden") {
-        title = "Dictation is not for viewers";
-        summary = html`<p>${HIDDEN_WORDS}</p>`;
-    } else if (hush.state === "unavailable") {
-        title = "Dictation is not available here";
-        summary = html`<p>${hush.detail}</p>`;
-    } else if (working) {
-        title = html`Getting ready${" "}<span class="models-hero-num">
-                ${overallPercent(steps, statuses)}%
-            </span>`;
-        controls = html`<${Steps} steps=${steps} statuses=${statuses} />
-            <p class="small muted">${owner ? CAN_CLOSE : "The owner is setting it up."}</p>`;
-    } else if (failedAt) {
-        tone = "err";
-        title = failedAt === "hush" ? "Dictation did not set up" : "Spoken replies did not set up";
-
+    // A module places these controls, never starts a download, changes consent or sees a raw status or failure.
+    if (state === "unavailable") {
+        parts.Issue = () => html`<p>${hush.state === "hidden" ? HIDDEN_WORDS : hush.detail}</p>`;
+    } else if (state === "working") {
+        parts.Steps = () => html`<${Steps} steps=${steps} statuses=${statuses} />`;
+    } else if (state === "failed") {
         const inCard = statuses[failedAt]?.state === "failed";
 
-        summary = html`<p>${failedWords(failedAt, inCard)}</p>
-            ${
-                !inCard &&
-                run?.error &&
-                html`<div class="error-box small" role="alert">${run.error}</div>`
-            }`;
-        controls = html`
-            ${
-                owner
-                    ? html`<button
-                          type="button"
-                          class="button primary models-go"
-                          ref=${goRef}
-                          onClick=${() => go(run?.spoken ?? failedAt !== "hush")}
-                      >
-                          Try again
-                      </button>`
-                    : html`<p class="small muted">${ASK_DICTATION}</p>`
-            }
-            ${hushReady && pip && html`<${SpokenReplies} />`}
-        `;
-    } else if (hushReady && pip && !talksHere) {
-        title = "Dictation is ready on the server";
-        summary = html`<p class="warn">${whyNotHere()}</p>`;
-        controls = html`<${SpokenReplies} />`;
-    } else if (hushReady) {
-        title = pip && (voiceReady || owner) ? "Ready to talk" : "Dictation is ready";
-        summary = html`<p>${readyWords({ hush, voiceReady, owner, pip })}</p>`;
-        controls = html`
-            ${
-                owner &&
-                !voiceReady &&
-                html`<button
-                    type="button"
-                    class="button models-add"
-                    ref=${goRef}
-                    onClick=${() => go(true)}
-                >
-                    Set up spoken replies (≈38 MB)
-                </button>`
-            }
-            ${pip && html`<${SpokenReplies} />`}
-        `;
-    } else if (owner) {
-        title = "Talk to PiP, on this server";
-        summary = html`<p>${ABOUT}</p>`;
-        controls = html`
+        parts.Issue = () => html`<p>${failedWords(failedAt, inCard)}</p>
+            ${!inCard && run?.error && html`<div class="error-box small" role="alert">${run.error}</div>`}`;
+
+        if (owner) {
+            parts.Setup = () => html`<button
+                type="button"
+                class="button primary models-go"
+                ref=${goRef}
+                onClick=${() => go(run?.spoken ?? failedAt !== "hush")}
+            >
+                Try again
+            </button>`;
+        }
+    } else if (state === "local") {
+        parts.Issue = () => html`<p class="warn">${whyNotHere()}</p>`;
+    } else if (state === "ready" && owner && !voiceReady) {
+        parts.Setup = () => html`<button
+            type="button"
+            class="button models-add"
+            ref=${goRef}
+            onClick=${() => go(true)}
+        >
+            Set up spoken replies (≈38 MB)
+        </button>`;
+    } else if (state === "missing" && owner) {
+        parts.Setup = () => html`
             ${
                 !voiceReady &&
                 html`<label class="check">
@@ -1041,21 +968,61 @@ function AssistantHero({ owner, focus }) {
             <p class="small muted">${downloadWords(voiceReady ? "ready" : spoken)}</p>
             ${!pip && html`<p class="small warn">${NO_PIP}</p>`}
         `;
-    } else {
-        title = "Dictation is not set up";
-        summary = html`<p>${ASK_DICTATION}</p>`;
     }
 
-    return html`<section
-        class="models-hero"
-        data-tone=${tone}
-        aria-labelledby="models-hero-title"
-        data-part="assistant-hero"
-    >
-        <div class="models-sr" role="status" aria-live="polite" aria-atomic="true">
-            ${announcement(steps, run, failedAt)}
-        </div>
-        <div class="models-hero-summary">
+    if (pip && hushReady && state !== "working") {
+        parts.Speech = SpeechSwitch;
+    }
+
+    if (pip && hush && state !== "unavailable") {
+        actions.change = () => current() && changeShortcut();
+
+        if (talksHere && !working) {
+            actions.try = () => current() && moduleDictationAvailable() && openAssistant();
+        }
+    }
+
+    const describe = () => ({
+        model: {
+            state,
+            hush: hushReady,
+            voice: voiceReady,
+            percent,
+            failed: failedAt,
+            update: hush?.updateAvailable ? hush.latestVersion : null,
+            speech: speechAvailable(),
+            keys: Object.freeze(shortcutKeys()),
+        },
+        parts,
+        actions,
+        required: Object.keys(parts).filter((part) => part !== "Speech"),
+    });
+
+    // A viewer, a guest or a server without PiP still has Pocket Models. Show the same independent setup and
+    // progress, also in safe mode or while the provider is unavailable. Never draw two download buttons.
+    const plain = () => {
+        let title = "Assistant";
+        let summary;
+
+        if (state === "checking") {
+            summary = html`<${Loader} label="Checking" />`;
+        } else if (state === "unavailable") {
+            title = hush.state === "hidden" ? "Dictation is not for viewers" : "Dictation is not available here";
+        } else if (state === "working") {
+            title = html`Getting ready${" "}<span class="models-hero-num">${percent}%</span>`;
+        } else if (state === "failed") {
+            title = failedAt === "hush" ? "Dictation did not set up" : "Spoken replies did not set up";
+        } else if (state === "local") {
+            title = "Dictation is ready on the server";
+        } else if (state === "ready") {
+            title = "Dictation is ready";
+            summary = html`<p>${pip ? "Dictation runs locally." : owner ? NO_PIP : NOT_YOURS}</p>`;
+        } else {
+            title = owner ? "Talk to PiP, on this server" : "Dictation is not set up";
+            summary = html`<p>${owner ? ABOUT : ASK_DICTATION}</p>`;
+        }
+
+        return html`<div class="models-hero-summary">
             <div class="models-hero-top">
                 <div class="models-duo" aria-hidden="true">
                     <span class=${hushReady ? "" : "off"}>
@@ -1067,19 +1034,40 @@ function AssistantHero({ owner, focus }) {
                 </div>
                 <div>
                     <div class="models-kicker">Assistant</div>
-                    <h3 id="models-hero-title" ref=${headRef} tabindex="-1">${title}</h3>
+                    <h3 id="models-hero-title" tabindex="-1">${title}</h3>
                 </div>
             </div>
             ${summary}
+            ${parts.Issue?.()}
         </div>
-        ${controls && html`<div class="models-hero-controls">${controls}</div>`}
         ${
-            pip &&
-            hush &&
-            hush.state !== "hidden" &&
-            hush.state !== "unavailable" &&
-            html`<${Shortcut} ready=${talksHere && !working} />`
+            (parts.Steps || parts.Setup || parts.Speech || state === "failed") &&
+            html`<div class="models-hero-controls">
+                ${parts.Steps?.()}
+                ${parts.Steps && html`<p class="small muted">${owner ? CAN_CLOSE : "The owner is setting it up."}</p>`}
+                ${parts.Setup?.()}
+                ${!owner && state === "failed" && html`<p class="small muted">${ASK_DICTATION}</p>`}
+                ${parts.Speech && html`<div class="models-hero-row">Spoken replies <${parts.Speech} /></div>`}
+            </div>`
         }
+        ${actions.change && html`<div class="models-hero-shortcut small muted">
+            Hold ${shortcutKeys().map((key) => html`<kbd key=${key}>${key}</kbd>`)} to talk
+            <button type="button" class="models-link" onClick=${actions.change}>Change</button>
+        </div>`}`;
+    };
+
+    return html`<section
+        class="models-hero"
+        data-tone=${state === "failed" ? "err" : ""}
+        aria-labelledby="models-hero-title"
+        data-part="assistant-hero"
+        ref=${headRef}
+        tabindex="-1"
+    >
+        <div class="models-sr" role="status" aria-live="polite" aria-atomic="true">
+            ${announcement(steps, run, failedAt)}
+        </div>
+        ${owner && pip ? renderView("core:assistant-setup", plain, describe) : plain()}
     </section>`;
 }
 

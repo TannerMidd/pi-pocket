@@ -34,6 +34,7 @@ export const DEFAULTS = Object.freeze({
     "core:pip-box": "ext:pip:box",
     "core:pip-mark": "ext:pip:mark",
     assistant: "ext:pip:voice",
+    "core:assistant-setup": "ext:pip:setup",
     "core:plan-bar": "ext:pocket-progress:plan",
     "core:plan-draft": "ext:pocket-progress:draft",
     "core:goal-bar": "ext:pocket-progress:goal",
