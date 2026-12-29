@@ -2,12 +2,23 @@
 // module's service (`web.provide`) is used by another (`web.use`) and follows it as it goes and comes back; and a
 // module's settings (`web.settings`) are kept by core, set by the owner alone, read by the module, and never give a
 // secret to a browser.
-import { cleanUp, newSession, openApp, owner, root, say, scriptedModel, until } from "./helpers.ts";
+import {
+    cleanUp,
+    fakeTab,
+    newSession,
+    openApp,
+    owner,
+    root,
+    say,
+    scriptedModel,
+    until,
+} from "./helpers.ts";
 import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
+import { ConfigStore } from "../src/server/config.ts";
 import { checkSettings } from "../src/server/extension-settings.ts";
 import { createHandler } from "../src/server/http.ts";
 
@@ -72,6 +83,12 @@ before(async () => {
         { name: "token", label: "Token", type: "text", secret: true, default: "env-secret-default" },
     ]);
     web.onSettings(() => { changes++; });
+    web.preferences([
+        { name: "loud", label: "My sound", type: "boolean", default: true },
+        { name: "size", label: "Size", type: "number", min: 1, max: 20, default: 3 },
+        { name: "title", label: "Title", type: "text" },
+        { name: "order", label: "Order", type: "choice", choices: [{ value: "a", label: "A" }] },
+    ]);
     web.client("configured.js", { access: "view" });
     web.route("GET", "values", () => ({
         every: web.setting("every"),
@@ -104,6 +121,7 @@ before(async () => {
     tokens.owner = app.config.ownerToken;
     tokens.guest = app.config.addUser("Gus", "guest").token;
     tokens.viewer = app.config.addUser("Vic", "viewer").token;
+    tokens.limited = app.config.addUser("Lee", "guest", ["1"]).token;
 
     for (const file of ["watcher.ts", "provider.ts", "consumer.ts", "configured.ts"]) {
         await app.setExtensionEnabled(owner(app), file, true);
@@ -291,6 +309,192 @@ test("settings: core keeps the owner's values, the module reads them, and secret
 
     // A module that declares none has none here.
     assert.equal((await call("/api/extension-settings/consumer", "owner")).status, 404);
+});
+
+test("personal fields require a client, reject secrets and are declared only once", () => {
+    const { part, web } = app.webs.stage("bad-prefs.ts", dropIns, "Bad");
+    const field = { name: "text", type: "text", label: "Text" } as const;
+
+    try {
+        assert.throws(
+            () => web.preferences([{ ...field, secret: true } as never]),
+            /cannot be secret/,
+        );
+        assert.throws(() => web.preferences([{ ...field, default: "z".repeat(4097) }]), /4096/);
+        assert.throws(() => web.preferences([field, field]), /same name/);
+        web.preferences([field]);
+        assert.throws(() => web.preferences([field]), /once/);
+        assert.throws(() => app.webs.check(part), /web.client/);
+        assert.throws(() => web.setting("text"), /not one of/);
+    } finally {
+        app.webs.discard(part);
+    }
+});
+
+test("preferences: a reload rechecks client access, fields and defaults; off means no API", async () => {
+    const path = "/api/extension-preferences/restricted";
+
+    const install = (access: "owner" | "steer", max: number) => {
+        const { part, web } = app.webs.stage("restricted.ts", dropIns, "Restricted");
+
+        web.client("configured.js", { access });
+        web.preferences([{ name: "n", label: "N", type: "number", default: 1, max }]);
+        app.webs.check(part);
+        app.webs.commit(part);
+    };
+
+    try {
+        install("steer", 10);
+        assert.equal((await call(path, "guest", { n: 9 }, "PUT")).status, 200);
+        assert.equal((await call(path, "viewer")).status, 404);
+        assert.equal((await call(path, "viewer", { n: 1 }, "PUT")).status, 404);
+        install("owner", 10);
+        assert.equal((await call(path, "guest")).status, 404);
+        assert.equal((await call(path, "guest", { n: null }, "PUT")).status, 404);
+        assert.deepEqual((await call(path, "owner")).data.values, { n: 1 });
+        install("steer", 5);
+        assert.deepEqual((await call(path, "guest")).data.values, { n: 1 });
+        install("steer", 10);
+        assert.deepEqual((await call(path, "guest")).data.values, { n: 9 });
+    } finally {
+        app.webs.remove("restricted.ts");
+    }
+
+    assert.equal((await call(path, "owner")).status, 404);
+    assert.equal((await call(path, "guest", { n: 2 }, "PUT")).status, 404);
+});
+
+test("a person's preference storage is bounded across modules", async () => {
+    const fields = Array.from({ length: 6 }, (_, index) => ({
+        type: "text" as const,
+        name: `field${index}`,
+        label: "Title",
+    }));
+    const patch = Object.fromEntries(fields.map(({ name }) => [name, "書".repeat(4096)]));
+    const modules = ["large-a", "large-b"];
+
+    try {
+        for (const name of modules) {
+            const { part, web } = app.webs.stage(`${name}.ts`, dropIns, name);
+
+            web.client("configured.js", { access: "view" });
+            web.preferences(fields);
+            app.webs.check(part);
+            app.webs.commit(part);
+        }
+
+        const a = "/api/extension-preferences/large-a";
+        const b = "/api/extension-preferences/large-b";
+
+        assert.equal((await call(a, "guest", patch, "PUT")).status, 200);
+        assert.equal((await call(b, "guest", patch, "PUT")).status, 413);
+        assert.deepEqual((await call(b, "guest")).data.set, []);
+        assert.deepEqual((await call(a, "guest")).data.values, patch);
+    } finally {
+        for (const name of modules) {
+            app.webs.remove(`${name}.ts`);
+        }
+    }
+});
+
+const personal = "/api/extension-preferences/configured";
+
+test("preferences: access follows the browser module and a bad patch changes nothing", async () => {
+    const person = app.config.userByToken(tokens.limited!)!;
+
+    assert.equal((await call(personal, "limited")).status, 404);
+    assert.equal((await call(personal, "limited", { size: 4 }, "PUT")).status, 404);
+    assert.equal((await call("/api/extension-preferences/consumer")).status, 404);
+    assert.equal((await call(personal, "signed-out")).status, 401);
+    assert.equal(
+        app.webs.clients(person).some((each) => each.module === "configured"),
+        false,
+    );
+    assert.equal(
+        (await call("/api/extension-settings/configured", "viewer", { loud: false }, "PUT")).status,
+        403,
+    );
+
+    for (const change of [
+        { size: 4, apiKey: "not personal" },
+        { size: 21 },
+        { size: "2" },
+        { title: "a".repeat(4097) },
+        { order: "b" },
+        { loud: 0 },
+        { user: owner(app).id },
+        { constructor: null },
+    ]) {
+        assert.equal((await call(personal, "viewer", change, "PUT")).status, 400);
+    }
+
+    const noHeader = await fetch(`${base}${personal}`, {
+        method: "PUT",
+        headers: { authorization: `Bearer ${tokens.viewer}` },
+        body: JSON.stringify({ size: 5 }),
+    });
+
+    assert.equal(noHeader.status, 403);
+    const read = await call(personal, "viewer");
+
+    assert.deepEqual(read.data.set, []);
+    assert.deepEqual(read.data.values, { size: 3, title: null, loud: true, order: null });
+    assert.doesNotMatch(JSON.stringify(read.data), /apiKey|token|env-secret-default/);
+});
+
+test("preferences: only the same person's tabs hear a save, and reset restores defaults", async () => {
+    const person = app.config.userByToken(tokens.viewer!)!;
+    const tabs = [person, person, owner(app)].map((user) => fakeTab(undefined, user));
+    const ownerValues = (await call("/api/x/configured/values")).data;
+    const messages = () =>
+        tabs.map(({ events }) => events.filter((e) => e.event === "ext").map((e) => e.data));
+    const change = { module: "configured", event: "pocket:preferences", data: null };
+
+    for (const tab of tabs) {
+        await app.attach(tab.client);
+    }
+
+    try {
+        assert.equal(
+            app.webs.clients(person).find((each) => each.module === "configured")?.preferences,
+            true,
+        );
+        const values = { title: "Only Vic", size: 9, loud: false, order: "a" };
+        const saved = await call(personal, "viewer", values, "PUT");
+
+        assert.equal(saved.status, 200);
+        assert.deepEqual(saved.data.values, values);
+        assert.deepEqual(messages(), [[change], [change], []]);
+        assert.deepEqual((await call(personal, "viewer")).data.values, values);
+        assert.deepEqual((await call(personal, "guest")).data.set, []);
+        assert.deepEqual((await call(personal, "owner")).data.set, []);
+        assert.deepEqual((await call("/api/x/configured/values")).data, ownerValues);
+        assert.doesNotMatch(JSON.stringify((await call("/api/me", "owner")).data), /Only Vic/);
+        assert.deepEqual(
+            new ConfigStore(dataDir).userById(person.id)?.extensionPreferences?.configured,
+            values,
+        );
+
+        await call(personal, "viewer", values, "PUT");
+        assert.deepEqual(messages(), [[change], [change], []], "a no-op sends nothing");
+        const reset = await call(personal, "viewer", { size: null }, "PUT");
+
+        assert.deepEqual(reset.data.values, { ...values, size: 3 });
+        assert.deepEqual(messages(), [[change, change], [change, change], []]);
+        const cleared = await call(
+            personal,
+            "viewer",
+            { title: null, order: null, loud: null },
+            "PUT",
+        );
+
+        assert.deepEqual(cleared.data.set, []);
+        assert.equal(new ConfigStore(dataDir).userById(person.id)?.extensionPreferences, undefined);
+    } finally {
+        for (const tab of tabs) {
+            app.detach(tab.client);
+        }
+    }
 });
 
 test("a module whose settings are wrong does not load, and says why", async () => {

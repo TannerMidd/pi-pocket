@@ -239,6 +239,7 @@ export class WebPart {
     /** What the module offers other modules (`web.provide`), and the settings it declares (`web.settings`). */
     service: object | undefined;
     settings: SettingField[] | undefined;
+    preferences: SettingField[] | undefined;
     /** What the module listens to: other modules' services, and its own settings. They go with this version. */
     readonly serviceListeners: { module: string; listener: () => void }[] = [];
     readonly settingsListeners: (() => void)[] = [];
@@ -275,6 +276,7 @@ export class WebPart {
             this.page === undefined &&
             this.service === undefined &&
             this.settings === undefined &&
+            this.preferences === undefined &&
             this.commands.length === 0 &&
             this.presentations.length === 0 &&
             this.surfaceComponents.length === 0
@@ -515,6 +517,15 @@ export class ExtensionWebs {
 
                 part.settings = checkSettings(fields);
             },
+            preferences: (fields) => {
+                open("preferences");
+
+                if (part.preferences !== undefined) {
+                    throw new Error("web.preferences: declare a module's preferences once");
+                }
+
+                part.preferences = checkSettings(fields, "preferences");
+            },
             setting: (name) => {
                 const field = part.settings?.find((each) => each.name === name);
 
@@ -748,6 +759,10 @@ export class ExtensionWebs {
      * Throws, so the version before stays.
      */
     check(part: WebPart): void {
+        if (part.preferences && !part.client) {
+            throw new Error("web.preferences: declare a browser module with web.client");
+        }
+
         for (const command of part.commands) {
             this.#clash(part, command.name);
         }
@@ -879,6 +894,11 @@ export class ExtensionWebs {
             this.#changed(previous, part);
         }
 
+        // An edit to the fields or defaults need not change the browser file.
+        if (previous && JSON.stringify(previous.preferences) !== JSON.stringify(part.preferences)) {
+            this.preferencesChanged(part.module);
+        }
+
         if ((previous?.commands.length ?? 0) > 0 || part.commands.length > 0) {
             this.#options.commandsChanged?.();
         }
@@ -924,6 +944,22 @@ export class ExtensionWebs {
                 this.#options.log?.(`${part!.file}: web.onSettings failed: ${safeDescribe(error)}`);
             }
         }
+    }
+
+    /** Personal changes go only to this person's tabs. A change to the declaration goes to all its clients. */
+    preferencesChanged(module: string, to?: string): void {
+        const part = this.#parts.get(module);
+
+        if (part?.client !== undefined) {
+            this.#options.deliver?.(part, part.client.access, "pocket:preferences", null, to);
+        }
+    }
+
+    /** The browser module's preference fields, only for its audience. */
+    preferencesOf(module: string, user: User): SettingField[] | undefined {
+        const part = this.#parts.get(module);
+
+        return part?.client && mayUse(user, part.client.access) ? part.preferences : undefined;
     }
 
     /** What an installed module offers, if it is on. */
@@ -1014,13 +1050,16 @@ export class ExtensionWebs {
     /** The browser modules someone's tabs load: each module's name, title, and address. */
     clients(
         user: Pick<User, "role" | "sessions">,
-    ): { module: string; title: string; url: string }[] {
+    ): { module: string; title: string; url: string; preferences?: boolean }[] {
         return [...this.#parts.values()]
             .filter((part) => part.client !== undefined && mayUseClient(part, user))
             .map((part) => ({
                 module: part.module,
                 title: part.title,
                 url: `/x/${part.module}/${part.client!.rev}/${part.client!.entry}`,
+                ...(part.preferences && mayUse(user, part.client!.access)
+                    ? { preferences: true }
+                    : {}),
             }));
     }
 
@@ -1545,7 +1584,7 @@ function clientKey(part: WebPart | undefined): string {
 
     return client === undefined
         ? ""
-        : `${client.access}:${client.rev}:${client.entry}:${part!.tools.join(",")}`;
+        : `${client.access}:${client.rev}:${client.entry}:${part!.tools.join(",")}:${!!part?.preferences}`;
 }
 
 /** A folder and the folders in it, as `revision` walks them: not hidden ones, nor `node_modules`. */

@@ -189,6 +189,18 @@ Since 0.22.0 · Experimental
 
 Declares the module's settings, while it loads. Core keeps the owner's values in `config.json`, shows them in Menu → Extensions under the module, and checks each value against its field before it keeps it. A mistake in `fields` throws, so the module does not load and the Extensions sheet says why. See [`SettingField`](#settingfield) and [Extensions that work together](../services-settings.md#settings).
 
+### `preferences`
+
+```ts
+preferences(fields: readonly (SettingField & { secret?: false })[]): void;
+```
+
+Since 0.38.0 · Experimental
+
+Declares a form of [personal preferences](../services-settings.md#personal-preferences) for this module's browser users. Call it once while loading, in a module that registers [`client`](#client). A bad field, a secret, a second declaration, or no browser module prevents the version from loading. On older servers check `typeof web.preferences === "function"`.
+
+Each person the browser module's `access` lets in reads and saves only their own choices, on all their devices. Use [`pocket.preferences`](pocket.md#preferences) and [`pocket.onPreferences`](pocket.md#onpreferences) in the browser. These fields are separate from [`settings`](#settings); they do not affect `web.setting` or `web.onSettings`.
+
 ### `setting`
 
 ```ts
@@ -496,7 +508,7 @@ One setting.
 - `secret` (text only; on another type it throws): the value never leaves the server, nor does its `default`. The sheet shows only that it is set, and `pocket.settings` leaves both out. Use it for a key or a token.
 - `default`: the value until the owner sets one, and again after **Default** or **Clear**.
 
-A module declares 30 settings at most.
+A module declares up to 30 owner settings and 30 personal preferences. A preference cannot be secret. Its default applies until that person saves a value and again after they reset it.
 
 ### `SettingValue`
 

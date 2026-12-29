@@ -1386,6 +1386,18 @@ export function createApi(options: HttpOptions, auth: Auth) {
             return json(response, 200, await app.extensions(user));
         }
 
+        // A person can change only their own declared preferences, never the module's owner settings.
+        if (
+            first === "extension-preferences" &&
+            second !== undefined &&
+            third === undefined &&
+            (method === "GET" || method === "PUT")
+        ) {
+            const change = method === "PUT" ? await readJson(request) : undefined;
+
+            return json(response, 200, app.extensionPreferences(user, second, change));
+        }
+
         // A module's settings (`web.settings`): the owner sets them; whoever its browser module is for reads them.
         if (first === "extension-settings" && second !== undefined && third === undefined) {
             if (method === "GET") {

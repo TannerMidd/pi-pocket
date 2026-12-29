@@ -1311,6 +1311,8 @@ export interface ExtensionWeb {
     onService(module: string, listener: () => void): () => void;
     /** Declare the module's settings, while it loads: core keeps the owner's values and shows them in Extensions. */
     settings(fields: readonly SettingField[]): void;
+    /** Declare non-secret browser preferences, kept separately for each person with access to the client. */
+    preferences(fields: readonly (SettingField & { secret?: false })[]): void;
     /** A setting's value now: the owner's, or its default. */
     setting(name: string): SettingValue | undefined;
     /** Hear when the owner changes the module's settings. Returns how to stop; it stops when this version goes. */

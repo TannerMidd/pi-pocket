@@ -430,6 +430,45 @@ export function extensionSettings(app: PocketApp, user: User, module: string) {
     return shownSettings(fields, app.config.extensionSettings(module), false);
 }
 
+/** A browser module's personal settings. No actor in the patch and no server module callback. */
+export function extensionPreferences(app: PocketApp, user: User, module: string, change?: unknown) {
+    // Resolve again after reading the body: access may have changed or this person may be gone.
+    const person = app.config.userById(user.id);
+    const fields = person && app.webs.preferencesOf(module, person);
+
+    if (!person || !fields) {
+        throw new HttpError(404, "That module has no preferences here.");
+    }
+
+    const stored = { ...person.extensionPreferences?.[module] };
+
+    if (change === undefined) {
+        return shownSettings(fields, stored, false);
+    }
+
+    let next;
+
+    try {
+        next = changeSettings(fields, stored, change);
+    } catch (error) {
+        throw new HttpError(400, describe(error));
+    }
+
+    if (JSON.stringify(next) !== JSON.stringify(stored)) {
+        // The server rewrites config.json on each save. Bound the part each person can grow.
+        const all = { ...person.extensionPreferences, [module]: next };
+
+        if (Object.keys(next).length > 0 && Buffer.byteLength(JSON.stringify(all)) > 128 * 1024) {
+            throw new HttpError(413, "Extension preferences can take up to 128 KiB per person.");
+        }
+
+        app.config.setExtensionPreferences(person, module, next);
+        app.webs.preferencesChanged(module, person.id);
+    }
+
+    return shownSettings(fields, next, false);
+}
+
 /** The owner changes a module's settings; the module hears it (`web.onSettings`). */
 export function setExtensionSettings(app: PocketApp, user: User, module: string, change: unknown) {
     if (user.role !== "owner") {
