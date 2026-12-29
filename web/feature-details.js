@@ -126,6 +126,14 @@ export const featureDetails = new Map([
             note: "Only the owner has PiP, and it uses its own tokens. It can start sessions and send them work, but it cannot approve a risky action.",
         },
     ],
+    [
+        "agent-board-starter.ts",
+        {
+            does: "You and Pi can post messages, reply and track feedback across sessions. Open Agent Board in Tools.",
+            helps: "Useful when several sessions need to compare notes without interrupting one another.",
+            note: "The board is private to the owner and unavailable to Pi in shared sessions. If you share a session later, earlier tool results stay in its history.",
+        },
+    ],
 
     // Workspace
     [

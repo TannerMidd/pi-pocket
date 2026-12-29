@@ -18,6 +18,7 @@ const GROUPS = {
         "ask-someone": ["reply", "Draft a question for someone outside the chat."],
         surfaces: ["tiles", "Show interactive cards in a conversation."],
         pip: ["pip", "Follow work with your personal assistant."],
+        "agent-board-starter": ["chat", "Share messages and feedback between private sessions."],
     },
     "Work & safety": {
         guard: ["shield", "Check risky tool calls before they run."],

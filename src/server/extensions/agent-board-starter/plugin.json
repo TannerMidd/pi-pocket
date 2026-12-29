@@ -1,0 +1,12 @@
+{
+    "title": "Agent Board",
+    "order": 85,
+    "default": "off",
+    "tools": ["agent_board"],
+    "library": {
+        "group": "Communication",
+        "icon": "chat",
+        "line": "Share messages and feedback between private sessions.",
+        "order": 145
+    }
+}
