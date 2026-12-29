@@ -3838,6 +3838,21 @@ function inPlaceOf(
     <//>`;
 }
 
+/** Child drawings offered by this module, not lists, keyed choices, or core actions and companions. */
+export function childViewSlots(module) {
+    const slots = {};
+
+    for (const { point } of readyRecord(module)?.adds.contribution.values() ?? []) {
+        const definition = points.definition(point);
+
+        if (definition?.record && definition.spec.mode === "slot") {
+            slots[point] = definition.spec.title;
+        }
+    }
+
+    return slots;
+}
+
 const openViewChoices = (slot) => openSheet({ type: "appearance", tab: "layout", area: slot });
 const viewOf = (record, spec) => ({
     id: contributionId(record.module, spec.id),

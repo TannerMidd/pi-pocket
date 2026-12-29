@@ -1,7 +1,7 @@
 // Only the tab that tapped Turn on, or sent the message, receives the server's choice. Never choose from the list
 // of installed modules itself: every tab gets that list. Follow a single request only until its exact version loads.
 import { browserModuleState } from "./extension-ui.js";
-import { chooseModuleViews } from "./layout-choices.js";
+import { changeLayoutItem, chooseModuleViews } from "./layout-choices.js";
 import { safeMode } from "./safe-mode.js";
 import { api, attempt, dismiss, notify, onCustomization, store } from "./store.js";
 import { choosePersonalTheme } from "./theme.js";
@@ -17,6 +17,10 @@ const here = (hint) =>
 function ready(hint, seen) {
     if (!here(hint)) {
         return null;
+    }
+
+    if (hint.kind === "layout") {
+        return hint;
     }
 
     if (hint.kind === "theme") {
@@ -83,7 +87,7 @@ function waitForChoice(hint) {
 }
 
 // A new choice of the same kind retires the earlier notice, even if it chose the very same views again.
-const latest = { extension: null, theme: null };
+const latest = { extension: null, theme: null, layout: null };
 
 /** The approval response and the targeted live event take the same path. Neither opens a sheet nor changes route. */
 export async function applyCustomization(hint) {
@@ -108,9 +112,13 @@ export async function applyCustomization(hint) {
     }
 
     let error = target.error;
+    let message = `${hint.title} is on.`;
     let undo;
 
-    if (hint.kind === "theme" && !error) {
+    if (hint.kind === "layout") {
+        undo = changeLayoutItem(hint);
+        message = undo ? hint.title : "Layout unchanged.";
+    } else if (hint.kind === "theme" && !error) {
         const choice = choosePersonalTheme(target);
 
         if (!choice) {
@@ -148,11 +156,9 @@ export async function applyCustomization(hint) {
         }
     }
 
-    const message = error ? `${hint.title}: ${error}` : `${hint.title} is on.`;
-
     request.notice = notify(
         error ? "error" : "info",
-        message,
+        error ? `${hint.title}: ${error}` : message,
         undo ? () => current() && attempt(undo) : undefined,
         undo ? "Undo" : undefined,
     );

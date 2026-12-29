@@ -2,11 +2,13 @@
 
 A view is an extension's own version of a part of the app: the session list, home, a message, the message box, or the arrangement of the whole window. It can replace the part, wrap it, or arrange its pieces in another way. Views are experimental since 0.38.0 ([API versions](reference/api-versions.md)).
 
-A view changes nothing by itself. Each person chooses, for each part, the built-in one or an extension's, in Appearance → **Layout**. When Pi makes a view that the owner asked for, the owner's tap in the conversation chooses it, in that browser ([Changing the app with Pi](customize.md)). A module with views for 2 or more parts also shows there as a whole layout, which one tap chooses. The choice is the person's, in that browser.
+A view changes nothing by itself. In Appearance → **Layout**, each person chooses who draws each part. A module with views for 2 or more parts also shows there as a whole layout. The choice is the person's, in that browser.
+
+When the owner [asks Pi to apply a drop-in](customize.md), `apply_customization` chooses its views in that browser, including [child slots](points.md) such as `pocket-home.welcome`. The drop-in need not replace all of Home. A new drop-in waits for the owner's tap in the conversation.
 
 Views work in the web app, in any browser and as an installed app. The native Pi Pocket Desktop does not run browser modules: it draws its own parts. A person invited to one session can load the app's verified screens for that session, but no drop-ins.
 
-To change the look alone, make a [theme](themes.md). To hide or move single buttons, use Appearance → Layout, or [`pocket.arrange`](reference/pocket.md#arrange). To add something new beside what is there, use a page, a panel, or a button ([Browser modules](browser-modules.md)).
+To change the look alone, make a [theme](themes.md). To hide or move single buttons, ask Pi, use Appearance → Layout, or use [`pocket.arrange`](reference/pocket.md#arrange). To add something new beside what is there, use a page, a panel, or a button ([Browser modules](browser-modules.md)).
 
 ## Add a view
 

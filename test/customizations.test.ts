@@ -529,6 +529,33 @@ test("what is on already shows in the tab that sent the message, and in no other
     }
 });
 
+test("a layout request goes only to the submitting owner tab and makes no claim about its result", async () => {
+    const id = await newSession(app);
+    const tab = await open(id);
+    const other = await open(id);
+    const guest = app.config.addUser("Mo", "guest");
+    const change = { kind: "layout", slot: "topbar", id: "core:find", action: "hide" };
+    const ask = `apply ${JSON.stringify({ ...change, summary: "Hide\nFind" })}`;
+    const done = () => until(() => !app.isBusy(id), "the layout reply");
+
+    await submit(id, ask, tab.client.id, guest.token);
+    await says(id, /Only the owner can change the app/);
+    await done();
+    await submit(id, ask);
+    await says(id, /ready, but not shown/);
+    await done();
+    await submit(id, ask, tab.client.id);
+    await says(id, /Only that browser knows whether it changed/);
+    await done();
+    assert.deepEqual(hints(tab), [
+        { ...change, personId: owner(app).id, conversationId: Number(id), title: "Hide Find" },
+    ]);
+    assert.deepEqual(hints(other), []);
+    assert.equal(waiting(id), undefined);
+    app.detach(tab.client);
+    app.detach(other.client);
+});
+
 test("the tool goes when its module is off, and a gallery drop-in is not its to turn on", async () => {
     const id = await newSession(app);
 
