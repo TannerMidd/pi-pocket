@@ -212,3 +212,83 @@ test("Layout offers a place's default only as Built-in, not as a choice too", re
 
     assert.deepEqual(ids, ["ext:m:mine"]);
 });
+
+test(
+    "a part that a view keeps follows its place, and a steady one draws when it is new",
+    real,
+    async () => {
+        const steps = await inPage<unknown[]>(`
+        const { h, render } = await import("preact");
+        const { useMemo } = await import("preact/hooks");
+        const { renderDefault, setViewSource } = await import("/views.js");
+        const drawn = {};
+        const count = (name) => { drawn[name] = (drawn[name] ?? 0) + 1; };
+        let kept;
+        // Both keep their parts in a memo: the page its rows, a row its words.
+        const components = {
+            home: ({ parts }) => {
+                kept = parts;
+
+                return useMemo(() => ["Fixed", "Run", "a", "b"].map((name) => h(parts[name], { key: name })), []);
+            },
+            message: ({ parts }) => useMemo(() => h(parts.Words), []),
+        };
+        const views = Object.fromEntries(Object.entries(components).map(([point, component]) =>
+            [point, { id: "ext:m:" + point, key: point, point, component, pocket: { module: "m" }, spec: {} }]));
+
+        setViewSource({
+            list: () => [], find: () => undefined, standard: (slot) => views[slot], failed() {},
+            Boundary: ({ children }) => children, Guard: ({ children }) => children,
+        });
+
+        const box = document.body.appendChild(document.createElement("div"));
+        const calls = [];
+        const row = (name, text) => () => {
+            count(name);
+
+            return renderDefault("message", () => text, () =>
+                ({ model: { id: name }, parts: { Words: () => { count(name + " words"); return h("i", null, text); } } }));
+        };
+        let now = 0;
+        // One function for good, which reads what changes, as the rail's picture does.
+        const Fixed = () => h("b", null, "at " + now);
+        const Page = ({ rows }) => renderDefault("home", () => "none", () => ({
+            model: {},
+            steady: rows,
+            parts: { Fixed, Run: ((turn) => () => h("button", { onClick: () => calls.push(turn) }))(now), ...rows },
+        }));
+        const steps = [];
+        const show = async (rows) => {
+            now += 1;
+            render(h(Page, { rows }), box);
+            await new Promise((done) => setTimeout(done, 20));
+            box.querySelector("button").click();
+            steps.push([box.textContent, { ...drawn }]);
+        };
+        const a = row("a", "one");
+
+        await show({ a, b: row("b", "t") });
+        await show({ a, b: row("b", "to") });
+        await show({ a, b: row("b", "tok") });
+        steps.push(calls);
+
+        // Gone with its place: a part that something held on to draws nothing.
+        render(null, box);
+        render(h(kept.a), box);
+        steps.push(box.textContent, drawn.a);
+        render(null, box);
+        box.remove();
+
+        return JSON.stringify(steps);
+    `);
+
+        assert.deepEqual(steps, [
+            ["at 1onet", { a: 1, "a words": 1, b: 1, "b words": 1 }],
+            ["at 2oneto", { a: 1, "a words": 1, b: 2, "b words": 2 }],
+            ["at 3onetok", { a: 1, "a words": 1, b: 3, "b words": 3 }],
+            [1, 2, 3],
+            "",
+            1,
+        ]);
+    },
+);
