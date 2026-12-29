@@ -246,7 +246,7 @@ test(
             ["workspace", "workspace"],
             ["rail", "navigation"],
             ["places", "places"],
-        ]) {
+        ] as const) {
             await open({ area });
             assert.deepEqual(((await at()) as { open: string[] }).open, [part], area);
         }
