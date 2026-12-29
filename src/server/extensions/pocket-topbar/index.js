@@ -33,7 +33,7 @@ export default function setup(pocket) {
         const ref = useBarFit(pocket, model.conversationId, actions.overflow);
         // What is open is read. Show the mark only when it has something else to say.
         const mark = !["idle", "done"].includes(model.state);
-        const shape = model.state === "failed" && model.seen ? "failed seen" : model.state;
+        const shape = model.state === "failed" && model.failureSeen ? "failed seen" : model.state;
 
         return html`<div class="title" ref=${ref}>
             <${parts.Open} />
@@ -64,66 +64,60 @@ export default function setup(pocket) {
         </div>`;
     }
 
-    function Items({ model, actions, parts }) {
-        const { waiting, busy, artifacts } = model;
+    function Button({ model, actions }) {
+        const { button: id, waiting, busy, artifacts } = model;
 
-        return model.items.map((id) => {
-            if (id === "core:find") {
-                return html`<button
-                    key=${id}
-                    class="icon-button top-toggle find-toggle"
-                    aria-label="Find in this session"
-                    aria-expanded=${model.findOpen}
-                    title=${`Find in this session${model.findHint}`}
-                    disabled=${!model.ready}
-                    onClick=${actions.find}
+        if (id === "core:find") {
+            return html`<button
+                class="icon-button top-toggle find-toggle"
+                aria-label="Find in this session"
+                aria-expanded=${model.findOpen}
+                title=${`Find in this session${model.findHint}`}
+                disabled=${!model.ready}
+                onClick=${actions.find}
+            >
+                <${Icon} name="search" size=${17} />
+            </button>`;
+        }
+
+        if (id === "core:subagents") {
+            return (
+                busy > 0 &&
+                html`<button
+                    class=${`icon-button badge-host ${waiting > 0 ? "subagents-waiting" : ""}`}
+                    aria-label=${
+                        waiting > 0
+                            ? `Subagents: ${waiting} needs approval, ${busy} active`
+                            : `Subagents: ${busy} working`
+                    }
+                    title=${waiting > 0 ? "Subagents waiting for approval" : "Subagents working"}
+                    onClick=${actions.subagents}
                 >
-                    <${Icon} name="search" size=${17} />
-                </button>`;
-            }
+                    <span class=${`pulse ${waiting > 0 ? "warn" : ""}`}></span>
+                    <span class="count">${busy}</span>
+                    ${waiting > 0 && html`<span class="badge warn">${waiting}</span>`}
+                </button>`
+            );
+        }
 
-            if (id === "core:subagents") {
-                return (
-                    busy > 0 &&
-                    html`<button
-                        key=${id}
-                        class=${`icon-button badge-host ${waiting > 0 ? "subagents-waiting" : ""}`}
-                        aria-label=${
-                            waiting > 0
-                                ? `Subagents: ${waiting} needs approval, ${busy} active`
-                                : `Subagents: ${busy} working`
-                        }
-                        title=${waiting > 0 ? "Subagents waiting for approval" : "Subagents working"}
-                        onClick=${actions.subagents}
-                    >
-                        <span class=${`pulse ${waiting > 0 ? "warn" : ""}`}></span>
-                        <span class="count">${busy}</span>
-                        ${waiting > 0 && html`<span class="badge warn">${waiting}</span>`}
-                    </button>`
-                );
-            }
+        if (id === "core:artifacts") {
+            return html`<button
+                class=${`icon-button badge-host ${artifacts > 0 ? "top-toggle" : "quiet"}`}
+                aria-label="Artifacts"
+                title="Artifacts"
+                onClick=${actions.artifacts}
+            >
+                <${Icon} name="artifact" />
+                ${artifacts > 0 && html`<span class="badge">${artifacts}</span>`}
+            </button>`;
+        }
 
-            if (id === "core:artifacts") {
-                return html`<button
-                    key=${id}
-                    class=${`icon-button badge-host ${artifacts > 0 ? "top-toggle" : "quiet"}`}
-                    aria-label="Artifacts"
-                    title="Artifacts"
-                    onClick=${actions.artifacts}
-                >
-                    <${Icon} name="artifact" />
-                    ${artifacts > 0 && html`<span class="badge">${artifacts}</span>`}
-                </button>`;
-            }
-
-            // The contributor owns how its control works, including a dock's active and toggle state.
-            return html`<${parts[id]} key=${id} />`;
-        });
+        return null;
     }
 
     function Bar({ model, actions, parts }) {
         const Heading = pocket.usePoint(`${pocket.module}.title`);
-        const Buttons = pocket.usePoint(`${pocket.module}.items`);
+        const SessionButton = pocket.usePoint(`${pocket.module}.button`);
 
         return html`
             <${Heading}
@@ -134,11 +128,19 @@ export default function setup(pocket) {
             />
             ${model.touch && html`<${parts.Linked} />`}
             <${parts.Jump} />
-            <${Buttons} model=${model} actions=${actions} parts=${parts} />
+            ${model.items.map((id) =>
+                ["core:find", "core:subagents", "core:artifacts"].includes(id)
+                    ? html`<${SessionButton}
+                          key=${id}
+                          model=${Object.freeze({ ...model, button: id })}
+                          actions=${actions}
+                      />`
+                    : html`<${parts[id]} key=${id} />`,
+            )}
         `;
     }
 
     pocket.definePoint("title", { mode: "slot", title: "Session title", default: Title });
-    pocket.definePoint("items", { mode: "slot", title: "Session buttons", default: Items });
+    pocket.definePoint("button", { mode: "slot", title: "Session button", default: Button });
     pocket.view({ slot: "topbar", id: "bar", title: "Top bar", component: Bar });
 }
