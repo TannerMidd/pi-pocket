@@ -73,8 +73,9 @@ export function closeTab(bench, id) {
 }
 
 /**
- * Pi Pocket Desktop runs this file too, with no page, styles, or server routes. There it is the same bench, made from the
- * app's portable controls: tabs, the session in front, and the others beside it.
+ * The same bench for a client with no page, styles, or server routes, made from the app's portable controls: tabs, the
+ * session in front, and the others beside it. Pi Pocket Desktop does not draw a `workspace` view yet: there it opens
+ * Workbench in the web app. Nothing here calls what such a client leaves out, such as `definePoint` and `panel`.
  */
 function setupDesktop(pocket) {
     const { html, ui, useEffect, useState } = pocket;
