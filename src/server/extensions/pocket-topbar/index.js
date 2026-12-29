@@ -64,7 +64,8 @@ export default function setup(pocket) {
         </div>`;
     }
 
-    function Button({ model, actions }) {
+    /** Find is the bar's own. The others come from the modules of their features. */
+    function Button({ model, actions, parts }) {
         if (model.button === "core:find") {
             return html`<button
                 class="icon-button top-toggle find-toggle"
@@ -78,7 +79,9 @@ export default function setup(pocket) {
             </button>`;
         }
 
-        return null;
+        const Own = parts?.[model.button];
+
+        return Own ? html`<${Own} />` : null;
     }
 
     function Bar({ model, actions, parts }) {
@@ -95,11 +98,12 @@ export default function setup(pocket) {
             ${model.touch && html`<${parts.Linked} />`}
             <${parts.Jump} />
             ${model.items.map((id) =>
-                id === "core:find"
+                ["core:find", "core:subagents", "core:artifacts"].includes(id)
                     ? html`<${SessionButton}
                           key=${id}
                           model=${Object.freeze({ ...model, button: id })}
                           actions=${actions}
+                          parts=${Object.freeze({ [id]: parts[id] })}
                       />`
                     : html`<${parts[id]} key=${id} />`,
             )}

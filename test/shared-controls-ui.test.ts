@@ -39,6 +39,13 @@ const DROP_IN = `export default (pocket) => {
     pocket.contribute("core:message", { id: "count", title: "Count", component: ({ model }) =>
         html\`<button class="list-item" onClick=\${() => { globalThis.counted = model.text; }}><span>Count words</span></button>\` });
     pocket.arrange("rail", { hide: ["core:peeks", "core:running"] });
+    pocket.contribute("pocket-topbar.button", { id: "frame", title: "Framed", component: ({ model, BuiltIn }) =>
+        html\`<span class="framed" data-button=\${model.button}><\${BuiltIn} /></span>\` });
+    pocket.contribute("pocket-topbar.button", { id: "words", title: "Words", component: ({ model, actions }) =>
+        html\`<button class="worded" data-button=\${model.button}
+            onClick=\${actions[model.button.slice(5)]}>\${model.button}</button>\` });
+    pocket.contribute("topbar", { id: "items", title: "Items", component: ({ parts }) => html\`<\${parts.Items} />\` });
+    pocket.contribute("topbar", { id: "same", title: "Same", component: ({ BuiltIn }) => html\`<\${BuiltIn} />\` });
 };`;
 
 let app: Awaited<ReturnType<typeof openApp>>;
@@ -299,6 +306,67 @@ test("a drop-in has the same places, and cannot hide Running now", real, async (
         null,
     );
     await page.setViewport(VIEWPORTS.desktop);
+});
+
+test("the top bar's button point still has the buttons that moved to modules", real, async () => {
+    const page = pages.owner;
+    const buttons = ["core:artifacts", "core:find", "core:subagents"];
+
+    const choose = (point: string, view: string | null) =>
+        page.evaluate(
+            `(await import("/view-choices.js")).setViewChoice(${JSON.stringify(point)}, ${JSON.stringify(view)})`,
+        );
+
+    /** The buttons that the chosen view of the point drew, each as often as it did. */
+    const drawn = (selector: string) =>
+        `[...document.querySelectorAll(".topbar ${selector}")].map((each) => each.dataset.button).sort().join()`;
+
+    await page.evaluate(`
+        const { setShown } = await import("/slots.js");
+        const { store } = await import("/store.js");
+        setShown("topbar", "core:artifacts", true);
+        setShown("topbar", "core:subagents", true);
+        store.set({ view: { ...store.state.view, subagents: [{ conversationId: 9, name: "one", busy: true }] } });
+    `);
+
+    const own = `document.querySelectorAll('.topbar :is(.find-toggle, [aria-label="Artifacts"], [aria-label="Subagents: 1 working"])').length`;
+
+    await see(page, `${own} === 3`);
+
+    for (const bar of [null, "ext:crew:items", "ext:crew:same"]) {
+        await choose("topbar", bar);
+        await choose("pocket-topbar.button", "ext:crew:frame");
+        await see(page, `${drawn(".framed")} === "${buttons.join()}"`);
+        assert.equal(await read(page, `return ${own}`), 3, `the real buttons in ${bar}`);
+
+        await choose("pocket-topbar.button", "ext:crew:words");
+        await see(page, `${drawn(".worded")} === "${buttons.join()}"`);
+        assert.equal(await read(page, `return ${own}`), 0, `no second button in ${bar}`);
+        await choose("pocket-topbar.button", null);
+        await see(page, `${own} === 3`);
+    }
+
+    await choose("topbar", null);
+    await choose("pocket-topbar.button", "ext:crew:words");
+    await see(page, 'document.querySelector(".topbar .worded")');
+    await page.evaluate(`document.querySelector('.worded[data-button="core:artifacts"]').click()`);
+    await see(page, '(await import("/store.js")).store.state.sheet?.type === "artifacts"');
+    await page.evaluate(`
+        const { closeSheet, store } = await import("/store.js");
+        closeSheet();
+        store.set({ teamOpen: null, view: { ...store.state.view, subagents: [] } });
+    `);
+    await see(page, '!document.querySelector(".sheet-host")');
+    // The feature is on, so a bar can ask for them before the first one starts.
+    await page.evaluate(`document.querySelector('.worded[data-button="core:subagents"]')?.click()`);
+    await see(page, `(await import("/store.js")).store.state.teamOpen === ${id}`);
+    await page.evaluate(`
+        const { resetSlot } = await import("/slots.js");
+        const { store } = await import("/store.js");
+        resetSlot("topbar");
+        store.set({ teamOpen: null });
+    `);
+    await choose("pocket-topbar.button", null);
 });
 
 test("a message's menu has the modules' rows, and a row that fails goes alone", real, async () => {
