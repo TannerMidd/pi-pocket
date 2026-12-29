@@ -132,6 +132,7 @@ import {
     type LocalClassifierStatus,
 } from "./local-classifier.ts";
 import { takeLock } from "./lock.ts";
+import { Customizations } from "./customizations.ts";
 import { Memory } from "./memory.ts";
 import type { AgentTeams } from "./extensions/agent-teams.ts";
 import type { RunOutcomes } from "./extensions/run-outcomes.ts";
@@ -310,6 +311,7 @@ type SessionAsk = {
     reason: string;
     requestedBy?: string;
     form?: true;
+    customization?: true;
     at: number;
     count: number;
 };
@@ -609,6 +611,8 @@ export class PocketApp {
     readonly inbox = new Inbox(this);
     /** Lessons Pi keeps across sessions, for a project or everywhere. */
     readonly memory = new Memory(this);
+    /** Changes to the app that the owner asked Pi for: the tap that turns a new drop-in on, and the tab they show in. */
+    readonly customizations = new Customizations(this);
     /** Each person's favorite working folders, shared by their devices. */
     readonly folderFavorites = new FolderFavorites(this);
     readonly workspaceNames = new WorkspaceNames(this);
@@ -4197,6 +4201,7 @@ export class PocketApp {
                 reason: request.reason.slice(0, ASK_REASON),
                 ...(request.requestedBy === undefined ? {} : { requestedBy: request.requestedBy }),
                 ...(request.form === undefined ? {} : { form: true as const }),
+                ...(request.customization === undefined ? {} : { customization: true as const }),
                 at: request.createdAt,
                 count: (kept?.count ?? 0) + 1,
             });
@@ -4882,6 +4887,15 @@ export class PocketApp {
             return "Only the owner can allow this call.";
         }
 
+        // A drop-in runs with the owner's rights: only the owner's own request, with nobody else's since, turns one on.
+        if (
+            request.customization !== undefined &&
+            (request.requestedBy !== user.id ||
+                this.attribution.requesterOf(request.conversationId) !== user.id)
+        ) {
+            return "This change was not asked for by you, or someone else wrote here since. Ask Pi for it again.";
+        }
+
         if (this.config.approvalRule !== "others" || user.role === "owner") {
             return undefined;
         }
@@ -4896,6 +4910,8 @@ export class PocketApp {
         allow: boolean,
         user: User,
         values?: unknown,
+        /** `Customizations.allow` checked it, and turned the drop-in on. */
+        turnedOn = false,
     ): Promise<boolean> {
         const current = this.config.userById(user.id);
 
@@ -4914,7 +4930,12 @@ export class PocketApp {
             throw new HttpError(403, "Only the owner can decline this call.");
         }
 
-        const refused = allow ? this.cannotAllow(current, request) : undefined;
+        // A plain Allow (from a notification, an embedder, or an older page) never turns code on.
+        if (allow && request.customization !== undefined && !turnedOn) {
+            throw new HttpError(409, "Open the session in Pi Pocket to turn this on.");
+        }
+
+        const refused = allow && !turnedOn ? this.cannotAllow(current, request) : undefined;
 
         if (refused !== undefined) {
             throw new HttpError(403, refused);

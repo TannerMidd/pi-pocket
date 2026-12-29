@@ -1129,6 +1129,7 @@ export function createApi(options: HttpOptions, auth: Auth) {
                 values?: unknown;
                 source?: unknown;
                 device?: unknown;
+                customization?: unknown;
             }>(request);
 
             if (body.source === "push") {
@@ -1136,6 +1137,14 @@ export function createApi(options: HttpOptions, auth: Auth) {
             } else if (body.source !== "app" && parseCookies(request.headers.cookie)[COOKIE]) {
                 // Older workers send only { allow }. Never mistake one for an in-app decision.
                 throw new HttpError(409, "Reload Pi Pocket to answer this approval.");
+            }
+
+            // Only the card that turns a drop-in on says so, and only its tab hears what to show.
+            if (body.source === "app" && body.allow === true && body.customization === true) {
+                return json(response, 200, {
+                    ok: true,
+                    customization: await app.customizations.allow(parts.slice(1).join("/"), user),
+                });
             }
 
             // An id may hold a slash, which the path decoded into a part of its own: a codemode script's calls are
@@ -1451,13 +1460,19 @@ export function createApi(options: HttpOptions, auth: Auth) {
             method === "POST"
         ) {
             requireOwner(user);
-            const body = await readJson<{ enabled?: unknown }>(request);
+            const body = await readJson<{ enabled?: unknown; undo?: unknown }>(request);
 
             if (typeof body.enabled !== "boolean") {
                 throw new HttpError(400, "enabled must be true or false");
             }
 
-            await app.setExtensionEnabled(user, second, body.enabled);
+            if (body.undo === undefined) {
+                await app.setExtensionEnabled(user, second, body.enabled);
+            } else if (body.enabled) {
+                throw new HttpError(400, "undo only turns an extension off");
+            } else {
+                await app.customizations.undo(user, second, body.undo);
+            }
 
             return json(response, 200, await app.extensions(user));
         }

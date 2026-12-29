@@ -291,8 +291,9 @@ export function serveApp(
         const json = JSON.stringify(facts).replace(/</g, "\\u003c");
 
         body = body.replace(
-            "</head>",
-            () => `<script type="application/json" id="pocket-known">${json}</script></head>`,
+            // The first-paint script also checks the person before it loads a personal theme.
+            '<meta charset="utf-8" />',
+            (meta) => `${meta}<script type="application/json" id="pocket-known">${json}</script>`,
         );
         // The static boot screen must not flash before IndexedDB has its chance. `start` reveals the root once it
         // has either a checked view to paint or no copy (then the normal boot screen, while `/api/me` answers).

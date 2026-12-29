@@ -18,7 +18,7 @@ Anyone who can steer a session can make Pi call every tool that is on there. Tha
 
 Sources: SECURITY.md, "Drop-in extensions"; [Drop-in or built-in](../../extensions.md#drop-in-or-built-in).
 
-A module's server part runs inside the server. It can read `config.json` (with the owner's token), every session, Pi's sign-ins, and every file that the owner's user can read. It can start processes and open network connections. There is no sandbox. A drop-in starts off, and only the owner turns it on.
+A module's server part runs inside the server. It can read `config.json` (with the owner's token), every session, Pi's sign-ins, and every file that the owner's user can read. It can start processes and open network connections. There is no sandbox. A drop-in starts off, and only the owner turns it on: in Extensions, or with a tap in the conversation when Pi made it for them (`apply_customization`). That tap counts only from the app's own question, for this one drop-in, and for its files as they were when Pi asked. A drop-in that is on loads each save with no question.
 
 - **S1.1. Do only what the description says.**\
   _Reason:_ the description is how the owner decides to trust the module.

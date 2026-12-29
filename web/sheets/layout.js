@@ -2,11 +2,17 @@
 // the order of what it holds (`slots.js`). All of it is this person's, in this browser.
 import { useEffect, useRef, useState } from "preact/hooks";
 import { canCustomize, startCustomizing } from "../customize.js";
+import {
+    changeLayout as change,
+    moduleLayouts,
+    setLayoutViews,
+    undoable,
+    undoLayout as undo,
+} from "../layout-choices.js";
 import { layoutItems, move, resetSlot, setShown, slotChanged, SLOTS } from "../slots.js";
-import { attempt, store } from "../store.js";
-import { prefs, setPrefs } from "../theme.js";
+import { attempt } from "../store.js";
 import { html, Icon, Switch } from "../ui.js";
-import { setViewChoice, setViewChoices, viewChoice, viewChoices } from "../view-choices.js";
+import { setViewChoice, viewChoice, viewChoices } from "../view-choices.js";
 import { VIEW_SLOTS, viewOptions } from "../views.js";
 import { ExtensionPreferences } from "./extension-inspector.js";
 
@@ -42,68 +48,6 @@ const listed = (area) => (area.slot === undefined ? [] : layoutItems(area.slot))
 const areaOf = (id) =>
     id === undefined ? undefined : AREAS.find((each) => each.id === id || each.slot === id)?.id;
 
-// ─── Undo ────────────────────────────────────────────────────────────────────
-
-/** This person's layout as it stands: who draws each part, what the parts hold, and the rail's pins. */
-function arrangement() {
-    const { layout, railPins } = prefs();
-    const views = Object.fromEntries(Object.keys(VIEW_SLOTS).map((id) => [id, viewChoice(id)]));
-
-    return { person: store.state.me?.id, views, layout, railPins };
-}
-
-const same = (one, other) => JSON.stringify(one) === JSON.stringify(other);
-
-/** The last change made here, as the arrangements `before` and `after` it, or null. */
-let last = null;
-
-/** Undo holds only while the layout is as that change left it: it never takes back what came later, from elsewhere. */
-const undoable = () => last !== null && same(last.after, arrangement());
-
-/** Read what another tab saved since, so a change and its Undo start from there. */
-const refresh = () => setPrefs({});
-
-/** Every change here goes through this, one item's or the whole layout's, so that Undo takes back the last one. */
-function change(run) {
-    refresh();
-    const before = arrangement();
-
-    run();
-    const after = arrangement();
-
-    if (!same(before, after)) {
-        last = { before, after };
-    }
-}
-
-/** A whole layout changes only its own parts, not the viewers chosen for file types. */
-function setLayoutViews(views) {
-    const choices = viewChoices();
-
-    for (const slot of Object.keys(VIEW_SLOTS)) {
-        if (views[slot]) {
-            choices[slot] = views[slot];
-        } else {
-            delete choices[slot];
-        }
-    }
-
-    setViewChoices(choices);
-}
-
-function undo() {
-    refresh();
-
-    if (undoable()) {
-        const { views, layout, railPins } = last.before;
-
-        setPrefs({ layout, railPins });
-        setLayoutViews(views);
-    }
-
-    last = null;
-}
-
 /** Every part and item as the app has them. */
 const resetAll = () =>
     change(() => {
@@ -112,31 +56,6 @@ const resetAll = () =>
     });
 
 // ─── Whole layouts ───────────────────────────────────────────────────────────
-
-/** The extensions that draw more than one part, which one tap can use together: `{ title, views, parts }`. */
-function wholeLayouts() {
-    const modules = new Map();
-
-    for (const { id, label, view } of AREAS) {
-        for (const option of view ? viewOptions(id) : []) {
-            const whole = modules.get(option.module) ?? {
-                title: option.moduleTitle,
-                views: {},
-                parts: [],
-            };
-
-            // An extension with two views of one part offers the first; the part itself has both.
-            if (whole.views[id] === undefined) {
-                whole.views[id] = option.id;
-                whole.parts.push(label);
-            }
-
-            modules.set(option.module, whole);
-        }
-    }
-
-    return [...modules.values()].filter(({ parts }) => parts.length > 1);
-}
 
 /** One choice of several, with the ring and the arrow keys of the browser's own. */
 function Choice({ name, label, detail, on, onChoose }) {
@@ -354,7 +273,7 @@ function Area({ area, options, items, open, onToggle }) {
 export function LayoutParts({ area }) {
     const [open, setOpen] = useState(() => areaOf(area));
     const parts = useRef(null);
-    const wholes = wholeLayouts();
+    const wholes = [...moduleLayouts().values()].filter(({ parts }) => parts.length > 1);
     const areas = AREAS.map((each) => ({
         area: each,
         options: each.view ? viewOptions(each.id) : [],

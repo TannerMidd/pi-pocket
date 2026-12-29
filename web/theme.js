@@ -242,8 +242,18 @@ const PERSONAL = ["layout", "railPins", "keys"];
 /** Who is signed in: as the server says, or before it did, as the page it sent does. */
 const personOf = ({ me }) => (me === undefined ? knownFromPage()?.user.id : me?.id);
 
-const arrangedBy = (personal, id) =>
-    id !== undefined && Object.hasOwn(personal ?? {}, id) ? personal[id] : {};
+function arrangedBy(personal, id) {
+    const mine = id !== undefined && Object.hasOwn(personal ?? {}, id) ? personal[id] : null;
+
+    return mine && typeof mine === "object" ? mine : {};
+}
+
+/** Personal themes use the existing cache, but only for the person who chose one. */
+function cachedTheme() {
+    const cached = readJson(CACHE, null);
+
+    return cached?.person === undefined || cached.person === personOf(store.state) ? cached : null;
+}
 
 /** Which of the theme (`look`) and the colors (`theme`) this browser's person chose; the rest follow the owner's default. */
 const CHOSEN = "pocket.themeChosen";
@@ -274,7 +284,7 @@ function tiled(state = store.state) {
     const { me } = state;
 
     if (!me) {
-        return unnamed?.tiling ?? readJson(CACHE, null)?.attrs?.tiling !== "off";
+        return unnamed?.tiling ?? cachedTheme()?.attrs?.tiling !== "off";
     }
 
     return own.tilingBy?.[me.id] ?? (!me.tilingOff && (own.tiling ?? true));
@@ -289,13 +299,13 @@ function inForce() {
 
     return {
         ...own,
-        ...arrangedBy(own.personal, personOf(store.state)),
         sidebarWidth: own.sidebarWidth ?? SIDEBAR_WIDTH,
         tiling: tiled(),
         ...(fallback && !chosen.look ? { look: fallback.look } : {}),
         // Colors nobody chose are the owner's default, or else the app's: what this browser saved before it chose none
         // (the desktop's colors, once the default) does not stand.
         ...(chosen.theme ? {} : { theme: fallback ? fallback.colors : DEFAULTS.theme }),
+        ...arrangedBy(own.personal, personOf(store.state)),
     };
 }
 
@@ -384,18 +394,23 @@ function latestPins() {
     return Array.isArray(pins) ? pins : railPins();
 }
 
-export function setPrefs(patch) {
+export function setPrefs(patch, { personalTheme = false } = {}) {
     const moved = Object.keys(patch).some((key) => MORPHS.has(key) && patch[key] !== prefs()[key]);
 
-    if (moved && morph(() => setPrefs(patch))) {
+    if (moved && morph(() => setPrefs(patch, { personalTheme }))) {
         return;
     }
 
     const { tiling, ...rest } = patch;
     const id = personOf(store.state);
     const arrangement = {};
+    const saved = readJson(KEY, {});
+    const { tilingBy, personal, railPins, layout } = saved;
+    const mine = arrangedBy(personal, id);
+    // A later tap on a setting Pi changed replaces the personal choice, not the browser default.
+    const fields = PERSONAL.concat(["look", "theme"].filter((key) => personalTheme || key in mine));
 
-    for (const key of PERSONAL) {
+    for (const key of fields) {
         if (id !== undefined && key in rest) {
             arrangement[key] = rest[key];
             delete rest[key];
@@ -404,10 +419,9 @@ export function setPrefs(patch) {
 
     // Keep both the personal choices and the older browser defaults that another tab may have
     // changed. Never promote this person's effective pins or layout to everyone else's defaults.
-    const { tilingBy, personal, railPins, layout } = readJson(KEY, {});
-
     own = {
         ...own,
+        ...(personalTheme ? saved : {}),
         tilingBy,
         personal,
         railPins: Array.isArray(railPins) ? railPins : own.railPins,
@@ -416,7 +430,15 @@ export function setPrefs(patch) {
     };
 
     if (Object.keys(arrangement).length > 0) {
-        own.personal = { ...personal, [id]: { ...arrangedBy(personal, id), ...arrangement } };
+        const next = { ...mine, ...arrangement };
+
+        for (const key of ["look", "theme"]) {
+            if (next[key] === undefined) {
+                delete next[key];
+            }
+        }
+
+        own.personal = { ...personal, [id]: next };
     }
 
     // Tiling is its person's, not the browser's (`tiled`): the `tiling` saved before stays as it was.
@@ -432,7 +454,7 @@ export function setPrefs(patch) {
 
     // Choosing the theme or the colors makes them this browser's own: the owner's default no longer moves them.
     for (const key of ["look", "theme"]) {
-        if (key in patch) {
+        if (key in rest) {
             chosen[key] = true;
             localStorage.setItem(CHOSEN, JSON.stringify(chosen));
         }
@@ -686,12 +708,12 @@ function loadSheets(urls) {
             next.removeEventListener("error", real);
         };
 
-        const real = () => {
+        const real = (event) => {
             if (!settled) {
                 settled = true;
                 cleanup();
                 update();
-                resolve();
+                resolve(event.type === "load");
             } else if (late) {
                 late = false;
                 cleanup();
@@ -711,7 +733,7 @@ function loadSheets(urls) {
             settled = true;
             late = true;
             update();
-            resolve();
+            resolve(false);
         }, 4000);
 
         next.addEventListener("load", real);
@@ -720,6 +742,45 @@ function loadSheets(urls) {
     document.head.append(next);
 
     return sheetsLoaded;
+}
+
+const lookChoice = (id, folder) => ({ look: id, ...(folder?.colors ? { theme: id } : {}) });
+
+/** The owner's in-chat choice. Keep an unset choice unset on Undo so that it follows future defaults again. */
+export function choosePersonalTheme(folder) {
+    const { id } = folder;
+    const person = personOf(store.state);
+    const saved = () => arrangedBy(readJson(KEY, {}).personal, person);
+    const before = saved();
+    const patch = colorsOnly(folder) ? { theme: id } : lookChoice(id, folder);
+    const keys = Object.keys(patch).filter((key) => prefs()[key] !== patch[key]);
+
+    if (!keys.length) {
+        return null;
+    }
+
+    const select = (source, fields) =>
+        setPrefs(Object.fromEntries(fields.map((key) => [key, source[key]])), {
+            personalTheme: true,
+        });
+
+    select(patch, keys);
+
+    return {
+        loaded: sheetsLoaded,
+        undo() {
+            if (person !== personOf(store.state)) {
+                return;
+            }
+
+            const now = saved();
+            const unchanged = keys.filter((key) => now[key] === patch[key]);
+
+            if (unchanged.length) {
+                select(before, unchanged);
+            }
+        },
+    };
 }
 
 /** Switch to the theme folder `id` (or "pocket"), with the reveal; a theme with colors of its own brings them too. */
@@ -736,7 +797,7 @@ export function chooseLook(id, event) {
     const look = store.state.themeList?.find((each) => each.id === id);
 
     transition(() => {
-        setPrefs({ look: id, ...(look?.colors ? { theme: id } : {}) });
+        setPrefs(lookChoice(id, look));
 
         return sheetsLoaded;
     }, at);
@@ -876,7 +937,7 @@ function paletteBackground() {
         return themeVars(palette)["--o-bg"];
     }
 
-    const cached = readJson(CACHE, null);
+    const cached = cachedTheme();
     const half = cached?.pair?.[lightQuery.matches ? "light" : "dark"];
 
     return half?.palette?.["--o-bg"] ?? cached?.palette?.["--o-bg"];
@@ -922,7 +983,7 @@ function cacheIsOurs(cached) {
 
 /** Remember the color the page resolved to, so the next first paint starts with it. */
 function rememberColor(resolved) {
-    const cached = readJson(CACHE, null);
+    const cached = cachedTheme();
 
     if (!cached || typeof cached !== "object" || !cacheIsOurs(cached)) {
         return;
@@ -968,7 +1029,7 @@ document.addEventListener("pocket:theme", () => {
 export function apply() {
     const root = document.documentElement;
     const p = prefs();
-    const cached = readJson(CACHE, {});
+    const cached = cachedTheme() ?? {};
     // Colors of a theme folder before the server listed them: keep what index.html put on the page from the cache.
     const palette = paletteKnown(p.theme) ? paletteOf() : null;
     const systemMode = lightQuery.matches ? "light" : "dark";
@@ -1070,9 +1131,13 @@ export function apply() {
           ? undefined
           : cached.pair;
 
+    const person = personOf(store.state);
+    const mine = arrangedBy(own.personal, person);
+
     localStorage.setItem(
         CACHE,
         JSON.stringify({
+            ...("look" in mine || "theme" in mine ? { person } : {}),
             palette: vars,
             vars: inline,
             attrs,

@@ -348,6 +348,13 @@ export function helloRevision() {
 /** Who hears extensions' events: `extension-ui.js`, which imports this module and so cannot be imported here. */
 const extensionListeners = new Set();
 
+/** A direct response to a message from this tab. Only live-apply.js chooses anything in this browser. */
+let customizationListener;
+
+export function onCustomization(listener) {
+    customizationListener = listener;
+}
+
 /** Who hears the events of open widgets: `widget-live.js`, which imports this module. */
 let widgetListener = null;
 
@@ -560,6 +567,7 @@ const handlers = {
             ...(state.view.conversation?.id === data.conversationId ? { view: emptyView() } : {}),
         }));
     },
+    customization: (data) => customizationListener?.(data),
     // An event of a widget this tab has open (`widget-live.js`).
     widget: (data) => widgetListener?.(data),
     // An event an extension module sent its browser module (`extension-ui.js`).
@@ -975,7 +983,15 @@ function streamEvents(query) {
 // ─── Switching sessions on the connection the tab has ─────────────────────────────────────────────────────────────
 
 /** Events about the session a tab shows: while a switch is on its way, those that come are the old session's. */
-const SESSION_EVENTS = new Set(["view", "chat", "notes", "presence", "browser", "missing"]);
+const SESSION_EVENTS = new Set([
+    "view",
+    "chat",
+    "notes",
+    "presence",
+    "browser",
+    "missing",
+    "customization",
+]);
 /** The number of the last switch asked, so the server drops one that arrives after a newer one. */
 let switchSeq = 0;
 /** The switch on its way: its number, until the server's `switched` says it went through. */

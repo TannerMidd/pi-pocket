@@ -1,61 +1,65 @@
 # Changing the app with Pi
 
-Ask Pi for the Pi Pocket you want: "put my sessions on the right", "a home that shows each project", "a calmer message box". Pi writes a small extension, tries it on a throwaway copy, and shows it to you. You turn it on.
+Ask Pi for the Pi Pocket you want: "put my sessions on the right", "a home that shows each project", "a calmer message box". The app changes in front of you, in the browser where you asked. Say what to change next, and it changes again. **Undo** brings the old one back.
 
-**Start one** in any session, or with **Customize Pi Pocket with Pi** in the launcher (Ctrl+K or ⌘+K). It opens a session in the drop-in folder with a message begun. Only the owner can, as an extension runs with the owner's rights.
+**Start one** in any session: just ask. **Customize Pi Pocket with Pi** in the launcher (Ctrl+K or ⌘+K) begins the message for you, in the session that is open. When none fits, it opens a new one. Only the owner can, as an extension runs with the owner's rights.
+
+**1 question, the first time.** When Pi made something new that has code, the app asks you in the conversation: “Turn on desk.ts?” **Turn on** turns on that extension only, and shows it in this browser. **Decline** changes nothing. Colors and other looks have no code, so they show with no question. After that, Pi's edits of it show at once, with no question. Other extensions stay as they are, and a new file that you or Pi put in the folder stays off until you turn it on.
+
+**The new layout shows where you asked.** Your other devices, and other people, keep the layout that they have. You can choose the new one there in Appearance → **Layout**. A new page, button, or tool is not a layout: it is there in each of your browsers once the extension is on.
 
 What you make shows in the web app, in any browser and as an installed app. The native Pi Pocket Desktop draws its own parts: it gets an extension's tools and server parts, but not its views, pages, or buttons.
 
-The rest of this page is for the agent that makes the change: the steps, and the tools for them. How to turn a wish into a good design is in [the playbook](../../src/server/guides/transform.md).
+The rest of this page is for the agent that makes the change: the steps, and the tools for them. All of it happens in the conversation where the person asked. How to turn a wish into a good design is in [the playbook](../../src/server/guides/transform.md).
 
 ## 1. Pick the lightest change
 
 | The person wants                                                 | Make                                                                    |
 | ---------------------------------------------------------------- | ----------------------------------------------------------------------- |
-| To hide, show, or move a button, or to choose a view that exists | Nothing: tell them Appearance → **Layout**                              |
+| To hide, show, or move a button, or to choose a view that exists | Nothing new: they have it in Appearance → **Layout**                    |
 | Other colors, type, corners, or spacing                          | A theme ([themes.md](themes.md))                                        |
 | Another arrangement or look of a part of the app                 | A **view** ([views.md](views.md))                                       |
 | Something new: a page, a panel, a button, a live number          | A browser module ([browser-modules.md](browser-modules.md))             |
 | Data from a file, a program, or a service                        | A route for it ([routes.md](routes.md)), which the browser module reads |
 | Pi to do something new, or never to do it                        | A tool or a hook ([../extensions.md](../extensions.md))                 |
 
-One extension can do several of these. Before you write a new one, look in the drop-in folder (`extensions/` in the data folder) for one to change. Say in a sentence what you will make, and ask only what changes the result.
+One extension can do several of these. Before you write a new one, look in the drop-in folder (`extensions/` in the data folder) for one to change. Say in 1 sentence what you will make, and ask only what changes the result.
 
 ## 2. Write it
 
-Files go in the drop-in folder: `<name>.ts`, and a folder `<name>/` with `index.js` and its CSS for the browser. Start from an example that runs: [atlas.ts](../examples/atlas.ts) with [its folder](../examples/atlas/index.js) for views, a button, and personal preferences, or [server-status.ts](../examples/server-status.ts) for a page with live data.
+Files go in the drop-in folder: `<name>.ts`, and a folder `<name>/` with `index.js` and its CSS for the browser. A new drop-in is off there: a save runs none of its code. Start from an example that runs: [atlas.ts](../examples/atlas.ts) with [its folder](../examples/atlas/index.js) for views, a button, and personal preferences, or [server-status.ts](../examples/server-status.ts) for a page with live data.
 
 - Use only `host`, `web`, and `pocket`. Never import the app's own files, read its page's DOM, or select its class names: the next release changes them.
 - Use the app's tokens (`var(--text)`, `var(--accent)`, …) for every color, so each theme works ([theme-surface.md](reference/theme-surface.md)).
+- Leave the browser module's `access` at `"owner"`, its default. With a wider one, its code also loads for other people: only when the owner asks for that.
 - Lay it out for 390 px first, then wide. A touch control is at least 44 px.
 - A choice that each person makes: `web.preferences` and `pocket.preferences`. A choice for everyone, or a key: `web.settings` ([services-settings.md](services-settings.md)). Do not write a settings screen: the app draws both.
-- Put server helpers in `<name>/` and import them by relative `.ts` paths. [Which helpers reload](modules.md#loading-it-again).
+- Put server helpers in `<name>/` and import them by relative `.ts` paths. Keep them there: the owner's yes covers the files of this extension and the `_*.ts` files beside it, and an import from another place is refused. [Which helpers reload](modules.md#loading-it-again).
 
-## 3. Try it on a throwaway copy
+## 3. Show it in the app
 
-`bin/try-extension.js` is in Pi Pocket's own folder. It runs the extension in a Pi Pocket with its own data, a home folder of its own, and a scripted model. It touches no real session and spends nothing. The code itself still runs with your rights: read code from other people before you try it.
+1. Run `node --check` on each browser file. It cannot read the `.ts` file: the app says if that one loads.
+2. Say in 1 or 2 sentences what will change. For a server part, say also what it reads, runs, and calls.
+3. Call the tool `apply_customization` with `{ kind: "extension", file: "<name>.ts", summary }`. `summary` is 1 line, 120 characters at most. For a drop-in that is off, the app asks the owner in the conversation. **Turn on** turns on this drop-in, and chooses its first view for each part, in the browser where the owner tapped. An agent cannot give this answer, and must not look for another way to turn a drop-in on.
+4. Edit none of these files while the question waits, nor a `_*.ts` file beside them. The tap is for the files as they were, so you must ask again.
+5. When the owner says no, nothing changed. Do not ask again.
 
-```sh
-node <pi-pocket>/bin/try-extension.js <name>.ts --check            # server load and browser file syntax
-node <pi-pocket>/bin/try-extension.js <name>.ts --check --browser  # also run the browser module and try views
-node <pi-pocket>/bin/try-extension.js <name>.ts                    # sign-in links, sample sessions, live edits
-```
+The tool works only in the turn that the owner's own message started, in an ordinary session. It refuses a guest's request, a subagent, a linked worker, PiP, and an extension from the gallery.
 
-For browser modules, use `--check --browser`. It needs a Chromium-based browser (`PI_POCKET_BROWSER` can give its path). It signs in as the owner on loopback, in a temporary headless profile. It checks registration, chooses each view alone, then tries the **Whole layout** (the first view of each part) on Home and in a sample session. It says which views drew: choosing one does not prove it showed. No browser, a failed registration, a view failure (such as a workspace without `Main`), or a console error gives a nonzero exit. It does not test buttons, pages, panels, or interactions.
+A theme has no code to turn on: `{ kind: "theme", id, summary }` chooses it at once, with no question, in the tab where the owner asked ([themes.md](themes.md)). A view of an extension that is on and runs works the same way. Without that tab, or when it is in safe mode, the result says that it is ready but not shown. It never goes to another tab, or to a later message.
 
-For a visual check, run the last command in the background, open the owner's link with the browser tool, and look at it at the size of a phone and of a desktop. A view shows once it is chosen: Appearance → **Layout**. Read the console. Try what a view replaced: open a session, search, answer an approval. Then show the person a screenshot, and stop the copy with the `kill` that it printed.
+When PiP, a schedule, or another session asked for the work, only the files are made. The owner opens that session and sends "Show it": this message of their own is what shows it, or brings the question.
 
-## 4. Hand it over
+To check a large change by yourself first, there is [a throwaway copy](testing.md#try-it-on-a-throwaway-copy). It is optional, and never a step for the person.
 
-An agent cannot turn an extension on, and must not try to. Tell the person:
+## 4. Undo it
 
-1. What it does, what it reads, and which files it has.
-2. Tools → **Extensions** → **Installed** → its name → **Enable extension**.
-3. For a view: **Choose in Layout** (or Appearance → **Layout**), and which views to choose. Turning an extension on changes no view by itself. An extension with views for 2 or more parts is one choice there, under **Whole layout**.
+- **Undo** in the app's notice brings back the views or the theme that this browser had. When that change also turned on the extension, Undo turns it off again. It never turns off an extension that was on before, or that changed or was turned on again since. It takes back no newer choice, and changes no file. After a restart of the server it still brings the views back, but the extension stays on: turn it off in Tools → Extensions → **Installed**.
+- **"Undo that"** after an edit is for you: put back the files from before the edit. So copy them before each wish that changes them, to a new numbered folder: `.before/<name>/1/`, then `2/`, in the drop-in folder. Nothing in a folder that starts with a dot loads. The app keeps no older versions of a drop-in.
 
 ## 5. Change it while it is on
 
-Each save loads at once in every open tab. When it does not load, the version before stays. The notice goes to the owner, not to you, so read `.status.json` in the drop-in folder about a second after each save of the `.ts` file:
+Each save loads at once, with no question, in every open tab that has the extension. Save whole steps: a new helper file first, the file that imports it last. When it does not load, the version before stays. The notice goes to the owner, not to you, so read `.status.json` in the drop-in folder about a second after each save of the `.ts` file:
 
 ```json
 {
@@ -89,17 +93,17 @@ Each save loads at once in every open tab. When it does not load, the version be
 ```
 
 - No `browser`: no tab of the owner's said anything about this version yet. It is not a sign that the module works. Each save of a browser file takes it away, until a tab loads the new version. A `reportedAt` from before your save is about the version before.
-- `browser.state` is `loaded` when the module started. A view, page, or result that throws is only known once a tab draws it.
+- `browser.state` is `loaded` when the module started. It does not say that a browser chose the view, or drew it. A view, page, or result that throws is only known once a tab draws it.
 - `problem` is one of `import`, `api`, `default-export`, `registration`, `setup`, `stopped`, `session-list`, `view`, `file-viewer`, `tool-result`, `page`, `sheet`, `panel`. `part` is the view's slot, or the member of `pocket` that refused. `at` is a place in the module's own files, when the browser gave one. At most 5 failures are kept.
-- The words of the error are not there, since they can quote what a person wrote. They show in the tab, and in the copy's console.
+- The words of the error are not there, since they can quote what a person wrote. They show in the tab's console.
 
 ## When it goes wrong
 
-- **A view is broken or in the way:** Appearance → **Layout** → **Built-in**. A view that throws gives its place back to the built-in one by itself.
+- **A view is broken or in the way:** ask Pi to undo it, or choose Appearance → **Layout** → **Built-in**. A view that throws gives its place back to the built-in one by itself.
 - **The app is unusable:** open it with `?noext=1` at the end of the address. That tab loads no extension. Then turn the extension off.
-- **An edit loads, but is wrong:** nothing keeps older versions of a drop-in. Before you change one that works, copy its files to a folder that starts with a dot (`.before/`), or keep the folder in git.
+- **An edit loads, but is wrong:** put back the newest `.before/` folder ([Undo it](#4-undo-it)).
 
 ## See also
 
-- [Your first extension](first-extension.md), step by step. [Testing](testing.md), with a scripted model.
+- [Your first extension](first-extension.md), step by step. [Testing](testing.md), with a scripted model or on a throwaway copy.
 - [Publishing to the gallery](publishing.md), when others would like it too.

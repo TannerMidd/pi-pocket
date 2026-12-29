@@ -36,6 +36,7 @@ const GROUPS = {
         things: ["widget", "Make small tools you can reopen anywhere."],
         design: ["palette", "Design and check screens in the canvas."],
         diagrams: ["grid", "Render diagrams and math in the conversation."],
+        customization: ["palette", "See the app changes you ask Pi for, right away."],
     },
     "Tools & system": {
         codemode: ["terminal", "Combine tool calls in JavaScript."],

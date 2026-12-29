@@ -38,7 +38,18 @@ if (host !== null) {
         onHost("open", (event) => openAddress(event.url));
         onHost("approve", (event) =>
             attempt(async () => {
-                await actions.approve(String(event.id), event.allow === true);
+                const id = String(event.id);
+                const review = store.state.sessions.find(
+                    ({ approval }) => approval?.id === id && approval.customization,
+                );
+
+                if (review && event.allow === true) {
+                    navigate(review.id);
+
+                    return;
+                }
+
+                await actions.approve(id, event.allow === true);
             }).then(() => undefined),
         );
     } else if (hostCan("open")) {

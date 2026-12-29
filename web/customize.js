@@ -1,23 +1,90 @@
-// Changing the app with Pi: a session in the drop-in folder, with a message begun that says where Pi's guide is, as
-// Appearance's Edit with Pi does for a theme. The person ends the sentence and sends it; what Pi makes stays off until
-// the owner turns it on. A leaf for the launcher, Extensions, and Appearance.
-import { actions, api, closeSheet, drafts, navigate, store } from "./store.js";
+// Change with Pi and Edit with Pi only start a draft. Neither action grants permission or sends a message.
+import {
+    actions,
+    api,
+    insertIntoComposer,
+    navigate,
+    panelsBeside,
+    scoped,
+    showsPip,
+    store,
+    viewSynced,
+    worktreeReleasedOf,
+} from "./store.js";
 
 /** Drop-ins run with the owner's rights, so only the owner makes them. */
-export const canCustomize = () => store.state.me?.role === "owner";
+export const canCustomize = () => store.state.me?.role === "owner" && !scoped();
 
-async function start(query) {
-    const { cwd, draft } = await api(`customize${query}`);
-    const { id } = await actions.createSession(cwd);
+// Require a host path (Unix, Windows drive or UNC), never a workspace URI or an unknown folder.
+const local = (cwd) => typeof cwd === "string" && /^(?:\/|[a-z]:[\\/]|\\\\)/i.test(cwd);
 
-    drafts.set(id, draft);
-    closeSheet();
-    navigate(id);
+function canEditHere() {
+    const { conversationId: id, view, sessions, me, missing, board, page } = store.state;
+    // A new session can have a live view before its row arrives in the debounced list.
+    const session = sessions.find((each) => each.id === id);
+
+    return (
+        !board &&
+        !page &&
+        !missing &&
+        !session?.linkedFrom &&
+        !session?.linkedOrigin &&
+        !showsPip() &&
+        viewSynced(id) &&
+        view.conversation.kind === "session" &&
+        local(view.conversation.cwd) &&
+        local(view.agent?.cwd) &&
+        !view.workspaceUnavailable &&
+        !worktreeReleasedOf(id) &&
+        !view.plan?.on &&
+        (!view.turns?.on || view.turns.driver === me.id)
+    );
+}
+
+async function start(path) {
+    if (!canCustomize()) {
+        return;
+    }
+
+    // Do not follow someone into a different session, account or sheet while the server checks the target.
+    const { conversationId, me, sheet } = store.state;
+    const here = () =>
+        canCustomize() &&
+        store.state.me.id === me.id &&
+        store.state.conversationId === conversationId &&
+        store.state.sheet === sheet;
+    const { cwd, draft } = await api(path);
+
+    if (!here()) {
+        return;
+    }
+
+    if (canEditHere()) {
+        // A dock can stay beside the message box, but not over it on a phone.
+        store.set({
+            drawer: false,
+            ...(!panelsBeside() && { browserOpen: false, filesOpen: false, extPanel: null }),
+        });
+    } else {
+        const { id } = await actions.createSession(cwd);
+
+        if (!here()) {
+            return;
+        }
+
+        navigate(id);
+    }
+
+    // The composer closes the sheet, appends after any draft, keeps files and focuses the caret.
+    insertIntoComposer(draft);
 }
 
 /** Make something new: for one view slot of the app (`"sessions"`), or for anything (null). */
 export const startCustomizing = (slot = null) =>
-    start(slot === null ? "" : `?slot=${encodeURIComponent(slot)}`);
+    start(slot === null ? "customize" : `customize?slot=${encodeURIComponent(slot)}`);
 
 /** Change one of the owner's own drop-ins, by its file (`"atlas.ts"`). */
-export const customizeExtension = (file) => start(`?file=${encodeURIComponent(file)}`);
+export const customizeExtension = (file) => start(`customize?file=${encodeURIComponent(file)}`);
+
+/** Change one of the owner's own themes, by its folder name. */
+export const startThemeEdit = (id) => start(`themes/${encodeURIComponent(id)}/edit`);

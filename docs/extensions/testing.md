@@ -77,7 +77,19 @@ Pi Pocket's own tests show more:
 
 ## Try it on a throwaway copy
 
-`node <pi-pocket>/bin/try-extension.js <module.ts>` runs one module in a Pi Pocket of its own, with sample sessions and a scripted model, and loads it again as you save. With `--check`, it loads the module, says what it adds or why it fails, and ends with 0 or 1. It works in an npm install too, which has no `test/` folder ([Changing the app with Pi](customize.md#3-try-it-on-a-throwaway-copy)).
+This is an optional check for authors. To change your own app, ask Pi: the change shows in the app itself ([Changing the app with Pi](customize.md)).
+
+`bin/try-extension.js` is in Pi Pocket's own folder. It runs the extension in a Pi Pocket with its own data, a home folder of its own, and a scripted model. It touches no real session and spends nothing. The code itself still runs with your rights: read code from other people before you try it.
+
+```sh
+node <pi-pocket>/bin/try-extension.js <name>.ts --check            # server load and browser file syntax
+node <pi-pocket>/bin/try-extension.js <name>.ts --check --browser  # also run the browser module and try views
+node <pi-pocket>/bin/try-extension.js <name>.ts                    # sign-in links, sample sessions, live edits
+```
+
+For browser modules, use `--check --browser`. It needs a Chromium-based browser (`PI_POCKET_BROWSER` can give its path). It signs in as the owner on loopback, in a temporary headless profile. It checks registration, chooses each view alone, then tries the **Whole layout** (the first view of each part) on Home and in a sample session. It says which views drew: choosing one does not prove it showed. No browser, a failed registration, a view failure (such as a workspace without `Main`), or a console error gives a nonzero exit. It does not test buttons, pages, panels, or interactions.
+
+For a visual check, run the third command in the background, open the owner's link with the browser tool, and look at it at the size of a phone and of a desktop. A view shows once it is chosen: Appearance → **Layout**. Read the console. Try what a view replaced: open a session, search, answer an approval. Then stop the copy with the `kill` that it printed.
 
 ## Check it on a copy of the repository
 

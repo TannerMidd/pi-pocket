@@ -155,6 +155,10 @@ for (const each of Object.keys(process.env)) {
 Object.assign(process.env, {
     HOME: home,
     USERPROFILE: home,
+    // Chromium also writes temporary files outside its profile. Remove them with the trial.
+    TMPDIR: root,
+    TMP: root,
+    TEMP: root,
     PI_POCKET_DIR: data,
     PI_CODING_AGENT_DIR: join(root, "agent"),
     PI_POCKET_GUARD: "off",

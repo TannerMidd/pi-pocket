@@ -700,7 +700,7 @@ export class Themes {
         this.#scan(true);
     }
 
-    /** Where a session that edits one of the owner's themes works, and what its message box starts with. */
+    /** Start an unsent edit in the current session, or in the theme folder if a local session is needed. */
     edit(id: string): { cwd: string; draft: string } {
         if (!this.#owned(id)) {
             throw new HttpError(
@@ -709,12 +709,10 @@ export class Themes {
             );
         }
 
-        const name = this.list().find((each) => each.id === id)?.name ?? id;
-        const docs = join(APP_ROOT, "docs", "extensions");
-
+        // The id identifies the right theme from any folder, even when 2 themes have the same display name.
         return {
             cwd: join(this.dir, id),
-            draft: `Help me change the theme “${name}” in this folder. Read the theme guide (${join(docs, "themes.md")}) and the list of tokens and parts (${join(docs, "reference", "theme-surface.md")}) first. What I want: `,
+            draft: `Change my Pi Pocket theme “${id}” and show the result live here: `,
         };
     }
 
