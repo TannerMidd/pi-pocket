@@ -47,6 +47,8 @@ import type {
     Sessions,
     Compaction,
     Module,
+    Pocket,
+    ViewProps,
     AppEvents,
     SettingField,
     AskRequest,
@@ -188,6 +190,10 @@ export const sessions = (real: RealSessions): Sessions => real;
 export const sessionsBack = (types: Sessions): RealSessions => types;
 export const compaction = (real: RealCompaction): Compaction => real;
 export const compactionBack = (types: Compaction): RealCompaction => types;
+
+// `pocket` has no types in the code, so what an author writes against them is checked here to compile as it should.
+export const across = ({ model }: ViewProps<"navigation">): boolean => model.across;
+export const goHome = (pocket: Pocket): void => pocket.openHome();
 
 /** A module written against the public types is one the loader takes. */
 export const module = (types: Module): ExtensionModule => types;

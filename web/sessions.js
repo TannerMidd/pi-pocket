@@ -6,7 +6,7 @@ import { isNetworkError, NETWORK_ERROR_MESSAGE } from "./api-client.js";
 import { useTouchHoldToTalk } from "./assistant-hold.js";
 import { assistantEnabled, openAssistant } from "./assistant-mode.js";
 import { Avatar, folderColor, initials } from "./avatar.js";
-import { goBack, goHome, routeUnder, useBack } from "./back.js";
+import { goBack, routeUnder, useBack } from "./back.js";
 import {
     sessionActions,
     sessionChips,
@@ -59,6 +59,7 @@ import {
     openFamily,
     openId as markedOpen,
     toggleNavigation,
+    toSessions,
     viewSynced,
     worktreeReleasedOf,
 } from "./store.js";
@@ -108,12 +109,6 @@ import {
     workspacesOn,
     WorkspaceTitle,
 } from "./workspaces.js";
-
-/**
- * Back to the session list, where it is not beside the conversation: back past the sessions opened from it, as a
- * phone's back would go, or to it in this session's place when history does not lead there.
- */
-export const toSessions = () => goHome(() => navigate(null, { replace: true }));
 
 /** Warn about stale rows without redrawing the list on each reconnect. */
 function SessionCount({ count, firstSession }) {

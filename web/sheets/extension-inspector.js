@@ -720,13 +720,13 @@ function Inspector({ module, data, onChanged, installed, galleryManaged = false 
             (openable.length > 0 || locations.length > 0 || commands.length > 0) &&
             html`<div class="ext-inspector-open">
                 ${openable.map(
-                    (point) => html`<button
+                    (point, at) => html`<button
                         type="button"
                         class="button small"
-                        key=${`${point.kind}:${point.label}`}
+                        key=${at}
                         onClick=${point.open}
                     >
-                        Open ${point.label}
+                        ${point.action}
                     </button>`,
                 )}
                 ${

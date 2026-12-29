@@ -83,7 +83,6 @@ import {
     SessionList,
     sessionMark,
     toggleSessions,
-    toSessions,
     viewSessions,
 } from "./sessions.js";
 import { SessionTabs } from "./session-tabs.js";
@@ -119,6 +118,7 @@ import {
     start,
     store,
     toggleNavigation,
+    toSessions,
     viewSynced,
     workspaceOrder,
     worktreeReleasedOf,

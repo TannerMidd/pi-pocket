@@ -372,7 +372,12 @@ test(
         await shot("navigation-words");
         await page.setViewport(PHONE);
         await see('document.querySelector(".mobile-rail .words")');
-        assert.equal(await read("return globalThis.navigationModel.location"), "bar");
+        assert.deepEqual(
+            await read(
+                "const { location, across } = globalThis.navigationModel; return [location, across]",
+            ),
+            ["bar", true],
+        );
         await shot("navigation-words-phone");
     },
 );

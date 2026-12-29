@@ -65,6 +65,7 @@ const POCKET_MEMBERS: Record<keyof Pocket, true> = {
     me: true,
     conversationId: true,
     openConversation: true,
+    openHome: true,
     api: true,
     on: true,
     notify: true,
