@@ -18,7 +18,7 @@ import { layoutItems, slotItems } from "./slots.js";
 import { closeSheet, collab, openSheet, signOut, store } from "./store.js";
 import { isRailPinned, toggleRailPin } from "./theme.js";
 import { html } from "./ui.js";
-import { hasView, renderView } from "./views.js";
+import { hasView, renderView, viewKey } from "./views.js";
 
 const titles = { activity: "Activity", tools: "Tools", account: "Account" };
 
@@ -204,7 +204,8 @@ function rescue(type) {
 }
 
 export function RailPage({ type }) {
-    return html`<${MenuFrame} title=${titles[type]}>
+    // A changed provider gets the usual MenuFrame bookmark and focus restore for this same sheet.
+    return html`<${MenuFrame} key=${viewKey("core:navigation-menu")} title=${titles[type]}>
         ${renderView(
             "core:navigation-menu",
             () => rescue(type),
