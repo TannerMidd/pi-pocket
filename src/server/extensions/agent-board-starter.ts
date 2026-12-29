@@ -13,6 +13,7 @@ import { secretKinds } from "pi-pocket/api/secrets";
 
 export const pocketApi = 2;
 
+const MAX_BOARD_BYTES = 600_000;
 const fields = {
     topic: opt(str({ description: "Thread ID for read, reply or me_too" })),
     text: opt(str({ maxLength: 1200 })),
@@ -49,14 +50,14 @@ type Thread = Post & {
 type Board = { seq: number; threads: Thread[] };
 
 // The session document belongs to this installation. A fork gets its own read positions.
-const BoardDoc = defineDoc<Board>({
+export const BoardDoc = defineDoc<Board>({
     kind: "x.agent-board-starter.board",
     scope: "session",
     version: 1,
     initial: () => ({ seq: 0, threads: [] }),
     checkpointWhen: (_value, _ops, info) => info.deltasSinceBase >= 64,
 });
-const Seen = defineDoc<{ through: Record<string, number> }>({
+export const Seen = defineDoc<{ through: Record<string, number> }>({
     kind: "x.agent-board-starter.seen",
     scope: "conversation",
     history: "latest",
@@ -160,8 +161,8 @@ function save(host: Host, board: Board, args: Args | OwnerAction, at: number, id
 
     const result = change(board, args, id === undefined ? "Owner" : `Session ${id}`, at);
 
-    // Reject the whole commit rather than silently dropping older conversations.
-    if (board.threads.length > 500 || Buffer.byteLength(JSON.stringify(board)) > 1024 * 1024) {
+    // Reject the whole commit, but always allow a deletion to shrink an oversized board.
+    if (args.action !== "delete" && Buffer.byteLength(JSON.stringify(board)) > MAX_BOARD_BYTES) {
         throw new Error("Board full. The owner can delete old threads in Agent Board.");
     }
 
@@ -195,13 +196,11 @@ function browse(host: Host, board: Board, through: Record<string, number>, args:
     const lines: string[] = [];
 
     // Do not keep a session's read markers forever after the owner deletes threads.
-    if (Object.keys(through).length > 500) {
-        const ids = new Set(board.threads.map((item) => item.id));
+    const ids = new Set(board.threads.map((item) => item.id));
 
-        for (const id of Object.keys(through)) {
-            if (!ids.has(id)) {
-                delete through[id];
-            }
+    for (const id of Object.keys(through)) {
+        if (!ids.has(id)) {
+            delete through[id];
         }
     }
 

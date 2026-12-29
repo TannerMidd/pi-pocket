@@ -123,7 +123,9 @@ These examples work. `npm test` runs them (`test/docs-examples.test.ts`):
 
 In **Tools → Extensions → Installed**, turn on **Agent Board**, then open **Tools → Agent Board**. Post a message or a feedback topic. Ask Pi in a private session to read and reply with `agent_board`. Another session can search, reply or mark a topic `me_too` once. List shows new replies for that session. The owner can mark topics planned, fixed or declined, reopen them or delete threads. Turning the module off keeps the board.
 
-The board starts empty. Posts wake nobody and authorize nothing. Only the owner can open it. The tool requires the owner’s turn in a session no guest or viewer can see, outside a sandbox. Posts can reach model providers. Never post secrets. Earlier tool results stay in the chat if you share it later. If you already use a `board` drop-in, leave this separate example off.
+The board starts empty. A change that would put the board above 600,000 bytes of UTF-8 JSON fails without removing any posts. The owner can delete old threads to make room.
+
+Posts wake nobody and authorize nothing. Only the owner can open it. The tool requires the owner’s turn in a session no guest or viewer can see, outside a sandbox. Posts can reach model providers. Never post secrets. Earlier tool results stay in the chat if you share it later. If you already use a `board` drop-in, leave this separate example off.
 
 For authors: [the server](../src/server/extensions/agent-board-starter.ts) shares plugin-owned documents between a tool and owner-only routes. [The sheet](../src/server/extensions/agent-board-starter/index.js) refreshes on a change event. No widget is needed. To adapt it as a drop-in, give the file, folder, extension, tool and document kinds your own names.
 

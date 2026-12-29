@@ -15,11 +15,12 @@ import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
-import { after, test } from "node:test";
+import { after, test, type TestContext } from "node:test";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import type { ConversationId } from "@earendil-works/pi-durable";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { ConfigStore } from "../src/server/config.ts";
+import { BoardDoc, Seen } from "../src/server/extensions/agent-board-starter.ts";
 import { createHandler } from "../src/server/http.ts";
 
 const file = "agent-board-starter.ts";
@@ -27,7 +28,7 @@ const tool = "agent_board";
 
 after(cleanUp);
 
-test("the private board works across sessions and owner requests, never in a shared or isolated session", async (t) => {
+async function setup(t: TestContext, folder: string) {
     let input = {};
     let result = "";
     const model = scriptedModel((request) => {
@@ -41,7 +42,7 @@ test("the private board works across sessions and owner requests, never in a sha
 
         return fauxAssistantMessage([fauxToolCall(tool, input)], { stopReason: "toolUse" });
     });
-    const app = await openApp(model, join(root, "fresh"), undefined, undefined, {
+    const app = await openApp(model, join(root, folder), undefined, undefined, {
         newProfile: true,
     });
     const http = createServer(
@@ -76,6 +77,12 @@ test("the private board works across sessions and owner requests, never in a sha
     };
 
     const turn = (enabled: boolean) => app.setExtensionEnabled(owner(app), file, enabled);
+
+    return { app, api, call, turn };
+}
+
+test("the private board works across sessions and owner requests, never in a shared or isolated session", async (t) => {
+    const { app, api, call, turn } = await setup(t, "fresh");
     const first = await newSession(app);
     const second = await newSession(app);
     const list = { action: "list" };
@@ -185,6 +192,67 @@ test("the private board works across sessions and owner requests, never in a sha
     assert.doesNotMatch(await (await api()).text(), /must not appear/);
     assert.equal((await api({ action: "delete", topic: "1" })).status, 200);
     assert.doesNotMatch(await (await api()).text(), /Build window/);
+});
+
+test("the board limits UTF-8 bytes, not thread count, and rejects overflow without losing posts", async (t) => {
+    const { app, api, call, turn } = await setup(t, "capacity");
+    const id = await newSession(app);
+    const post = (text: string) => api({ action: "post", text });
+    const snapshot = async () => (await app.harness.snapshot(BoardDoc, context))!;
+
+    await turn(true);
+    assert.equal((await post("a")).status, 200);
+    const sample = (await snapshot()).threads[0]!;
+    const message = (seq: number) => ({
+        ...sample,
+        seq,
+        id: seq.toString(36),
+        replies: [],
+        affected: [],
+    });
+
+    // Seed the first 500 small threads without making 500 HTTP requests.
+    await app.harness.commit(async (tx) => {
+        const board = await tx.doc(BoardDoc);
+
+        while (board.seq < 500) {
+            board.threads.push(message(++board.seq));
+        }
+    }, context);
+    assert.equal((await post("a")).status, 200);
+    const small = await snapshot();
+
+    assert.equal(small.threads.length, 501);
+    // Leave room for exactly one more ASCII post. Its timestamp has the same width as the sample.
+    const next = { seq: 502, threads: [...small.threads, message(502)] };
+    let padding = 600_000 - Buffer.byteLength(JSON.stringify(next));
+
+    await app.harness.commit(async (tx) => {
+        const board = await tx.doc(BoardDoc);
+
+        for (const item of board.threads) {
+            const size = Math.min(1199, padding);
+
+            item.text += "x".repeat(size);
+            padding -= size;
+        }
+    }, context);
+    const before = await snapshot();
+    const overflow = await post("é");
+
+    assert.equal(overflow.status, 400);
+    assert.match(await overflow.text(), /Board full/);
+    assert.deepEqual(await snapshot(), before);
+    assert.equal((await post("a")).status, 200);
+    assert.equal(Buffer.byteLength(JSON.stringify(await snapshot())), 600_000);
+    const topic = (502).toString(36);
+
+    await call(id, { action: "read", topic });
+    assert.equal((await app.harness.snapshot(Seen, id, context))?.through[topic], 502);
+    assert.equal((await api({ action: "delete", topic })).status, 200);
+    assert.equal((await post("a")).status, 200);
+    await call(id, { action: "list" });
+    assert.equal((await app.harness.snapshot(Seen, id, context))?.through[topic], undefined);
 });
 
 test("an existing board drop-in still owns board after an upgrade", async (t) => {
