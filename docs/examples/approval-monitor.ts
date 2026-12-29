@@ -4,7 +4,7 @@
  */
 import { obj } from "@earendil-works/pi-schema";
 import { type ConversationId, defineExtension, defineTool } from "@earendil-works/pi-durable";
-// In the drop-in folder, import these types from "./_pocket.d.ts".
+// In the drop-in folder, import these types from "pi-pocket".
 import type { Host, Web } from "../../types/pocket.d.ts";
 
 export const pocketApi = 2;

@@ -3,7 +3,7 @@
  * An example drop-in: copy it and `session-mention.js` into `~/.pi-pocket/extensions/`, then turn it on in
  * Menu → Extensions.
  */
-// A type import is gone when the module runs. In the drop-in folder, import the types from "./_pocket.d.ts".
+// A type import is gone when the module runs. In the drop-in folder, import these types from "pi-pocket".
 import type { Web } from "../../types/pocket.d.ts";
 
 export default function createSessionMention(_host: unknown, web: Web) {
