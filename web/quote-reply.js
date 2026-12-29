@@ -9,7 +9,8 @@ import { listViews, renderContribution } from "./views.js";
 
 // Whoever cannot write to Pi has no message box to put the quote in.
 const canReply = () =>
-    prefs().quoteReply !== false && Boolean(document.querySelector('[data-part="composer"] textarea'));
+    prefs().quoteReply !== false &&
+    Boolean(document.querySelector('[data-part="composer"] textarea'));
 
 const coarse = matchMedia("(pointer: coarse)").matches;
 const HEIGHT = 32;
@@ -108,10 +109,14 @@ export function QuoteReplyButton() {
         const fit = () => {
             const { anchor, below } = shownAt;
             const width = node.offsetWidth;
-            const left = Math.max(8, Math.min(anchor - (below ? width : 0), innerWidth - width - 8));
+            const left = Math.max(
+                8,
+                Math.min(anchor - (below ? width : 0), innerWidth - width - 8),
+            );
 
             node.style.left = `${left}px`;
         };
+
         const watch = new ResizeObserver(fit);
 
         fit();
@@ -141,8 +146,11 @@ export function QuoteReplyButton() {
         };
     }, []);
 
-    if (!shownAt || shownAt.person !== store.state.me?.id ||
-        shownAt.conversationId !== store.state.conversationId) {
+    if (
+        !shownAt ||
+        shownAt.person !== store.state.me?.id ||
+        shownAt.conversationId !== store.state.conversationId
+    ) {
         return null;
     }
 
@@ -174,12 +182,17 @@ export function QuoteReplyButton() {
 
     const askPip = passageAction(shownAt, done);
     const additions = safeMode()
-        ? askPip && html`<button type="button" class="quote-reply-action" onClick=${askPip}>Ask PiP</button>`
+        ? askPip &&
+          html`<button type="button" class="quote-reply-action" onClick=${askPip}>Ask PiP</button>`
         : listViews("core:passage").map((entry) =>
-              renderContribution(entry, () => null, () => ({
-                  model: { conversationId: shownAt.conversationId, key: shownAt.key },
-                  actions: { askPip, dismiss: done },
-              })),
+              renderContribution(
+                  entry,
+                  () => null,
+                  () => ({
+                      model: { conversationId: shownAt.conversationId, key: shownAt.key },
+                      actions: { askPip, dismiss: done },
+                  }),
+              ),
           );
 
     // Pressing a button must not take the selection away before the click reads it.

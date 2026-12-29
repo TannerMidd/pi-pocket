@@ -1566,9 +1566,12 @@ if (new URLSearchParams(location.search).has("pip")) {
             // Only the owner can open it. Never run even a chosen provider's entry for an unavailable route.
             if (me.role !== "owner" || !assistantEnabled()) {
                 stop();
-                notify("info", pipAvailable()
-                    ? "Assistant mode is turned off in App settings."
-                    : "Assistant mode needs PiP.");
+                notify(
+                    "info",
+                    pipAvailable()
+                        ? "Assistant mode is turned off in App settings."
+                        : "Assistant mode needs PiP.",
+                );
 
                 return;
             }

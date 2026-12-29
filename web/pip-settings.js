@@ -190,7 +190,8 @@ export function appPreferences() {
             setup: change(() => openSheet({ type: "models", focus: "assistant" })),
         },
         parts: {
-            Shortcut: () => html`<${ShortcutSetting} disabled=${prefs().assistantMode === false} />`,
+            Shortcut: () =>
+                html`<${ShortcutSetting} disabled=${prefs().assistantMode === false} />`,
             Speech: SpeechSwitch,
         },
     };
@@ -205,8 +206,11 @@ export function heldShortcut(Chords) {
 export function plainShortcut(Chords) {
     const { parts } = heldShortcut(Chords);
 
-    return parts && html`<dt><${parts.Chords} /></dt>
-        <dd>Hold for Assistant mode (change in App settings)</dd>`;
+    return (
+        parts &&
+        html`<dt><${parts.Chords} /></dt>
+        <dd>Hold for Assistant mode (change in App settings)</dd>`
+    );
 }
 
 export function windowPreferences() {
@@ -237,7 +241,9 @@ export function passagePreferences() {
 export function plainAppPreferences() {
     const { model, actions, parts } = appPreferences();
 
-    return model && html`<section class="group menu-group">
+    return (
+        model &&
+        html`<section class="group menu-group">
         <h3 class="group-title">Assistant mode</h3>
         <div class="sheet-list">
             <div class="setting-row">
@@ -248,31 +254,40 @@ export function plainAppPreferences() {
             <${parts.Shortcut} />
             <div class="setting-row">Spoken replies <${parts.Speech} /></div>
         </div>
-    </section>`;
+    </section>`
+    );
 }
 
 export function plainWindowPreferences() {
     const { model, actions } = windowPreferences();
 
-    return model && html`<div class="setting-row">
+    return (
+        model &&
+        html`<div class="setting-row">
         PiP
         <div class="segmented">
-            ${["floating", "board"].map((value) => html`<button
+            ${["floating", "board"].map(
+                (value) => html`<button
                 class=${model.place === value ? "on" : ""}
                 aria-pressed=${model.place === value}
                 onClick=${() => actions.place(value)}
             >
                 ${value === "board" ? "Board" : "Floating"}
-            </button>`)}
+            </button>`,
+            )}
         </div>
-    </div>`;
+    </div>`
+    );
 }
 
 export function plainPassagePreferences() {
     const { model, actions } = passagePreferences();
 
-    return model && html`<div class="setting-row">
+    return (
+        model &&
+        html`<div class="setting-row">
         Ask PiP about a passage
         <${Switch} label="Ask PiP about a passage" on=${model.enabled} onChange=${actions.toggle} />
-    </div>`;
+    </div>`
+    );
 }

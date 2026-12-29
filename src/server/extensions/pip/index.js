@@ -33,15 +33,18 @@ export default function setup(pocket) {
         component({ actions }) {
             const { html, Icon } = pocket;
 
-            return actions.askPip && html`<button
-                type="button"
-                class="quote-reply-action quote-reply-pip"
-                title="Ask PiP about this passage"
-                onClick=${actions.askPip}
-            >
-                <${Icon} name="pip" size=${16} />
-                <span>Ask PiP</span>
-            </button>`;
+            return (
+                actions.askPip &&
+                html`<button
+                    type="button"
+                    class="quote-reply-action quote-reply-pip"
+                    title="Ask PiP about this passage"
+                    onClick=${actions.askPip}
+                >
+                    <${Icon} name="pip" size=${16} />
+                    <span>Ask PiP</span>
+                </button>`
+            );
         },
     });
 
@@ -81,9 +84,10 @@ export default function setup(pocket) {
         label: "Assistant",
         icon: "mic",
         available: assistant,
-        getHint: () => matchMedia("(pointer: coarse)").matches
-            ? "Tap or hold to talk to PiP"
-            : `Hold ${shortcut().replaceAll(" ", "+")}`,
+        getHint: () =>
+            matchMedia("(pointer: coarse)").matches
+                ? "Tap or hold to talk to PiP"
+                : `Hold ${shortcut().replaceAll(" ", "+")}`,
         run: open,
     });
 

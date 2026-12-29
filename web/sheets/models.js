@@ -867,7 +867,11 @@ function AssistantHero({ owner, focus }) {
     const heading = () => headRef.current?.querySelector("#models-hero-title") ?? headRef.current;
 
     const go = (withVoice) => {
-        if (store.state.me?.role !== "owner" || store.state.me.id !== me?.id || store.state.sheet !== sheet) {
+        if (
+            store.state.me?.role !== "owner" ||
+            store.state.me.id !== me?.id ||
+            store.state.sheet !== sheet
+        ) {
             return;
         }
 
@@ -1007,11 +1011,15 @@ function AssistantHero({ owner, focus }) {
         if (state === "checking") {
             summary = html`<${Loader} label="Checking" />`;
         } else if (state === "unavailable") {
-            title = hush.state === "hidden" ? "Dictation is not for viewers" : "Dictation is not available here";
+            title =
+                hush.state === "hidden"
+                    ? "Dictation is not for viewers"
+                    : "Dictation is not available here";
         } else if (state === "working") {
             title = html`Getting ready${" "}<span class="models-hero-num">${percent}%</span>`;
         } else if (state === "failed") {
-            title = failedAt === "hush" ? "Dictation did not set up" : "Spoken replies did not set up";
+            title =
+                failedAt === "hush" ? "Dictation did not set up" : "Spoken replies did not set up";
         } else if (state === "local") {
             title = "Dictation is ready on the server";
         } else if (state === "ready") {
@@ -1050,10 +1058,13 @@ function AssistantHero({ owner, focus }) {
                 ${parts.Speech && html`<div class="models-hero-row">Spoken replies <${parts.Speech} /></div>`}
             </div>`
         }
-        ${actions.change && html`<div class="models-hero-shortcut small muted">
+        ${
+            actions.change &&
+            html`<div class="models-hero-shortcut small muted">
             Hold ${shortcutKeys().map((key) => html`<kbd key=${key}>${key}</kbd>`)} to talk
             <button type="button" class="models-link" onClick=${actions.change}>Change</button>
-        </div>`}`;
+        </div>`
+        }`;
     };
 
     return html`<section

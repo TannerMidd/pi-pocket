@@ -34,16 +34,7 @@ import { isPinned, lookLabel, togglePin } from "../theme.js";
 import { currentTrust, trustAvailable } from "../trust.js";
 import { branchAvailable, headLabel } from "./branch.js";
 import { defaultLabel, defaultsKept } from "./model.js";
-import {
-    copyText,
-    html,
-    Icon,
-    item,
-    modelLabel,
-    PlaceTile,
-    Sheet,
-    shortPath,
-} from "../ui.js";
+import { copyText, html, Icon, item, modelLabel, PlaceTile, Sheet, shortPath } from "../ui.js";
 
 // Key hints are for people with a keyboard: a touch screen has none.
 const touch = matchMedia("(pointer: coarse)").matches;
@@ -451,11 +442,12 @@ function quickRows() {
 function overview(places) {
     const { conversation } = store.state.view;
     const app = extensionMenuItems();
-    const row = (each) => menuRow(each.label, each.run, {
-        icon: each.icon ?? "grid",
-        iconPath: each.iconPath,
-        hint: each.hint,
-    });
+    const row = (each) =>
+        menuRow(each.label, each.run, {
+            icon: each.icon ?? "grid",
+            iconPath: each.iconPath,
+            hint: each.hint,
+        });
     const all = html`<button class="menu-all" onClick=${() => openSection("all")}>
         All places <${Icon} name="chevron" size=${16} />
     </button>`;
@@ -722,7 +714,9 @@ function settings() {
 function extensionGroup() {
     return menuGroup("Application", [
         item("Extensions", () => openSheet({ type: "extensions" }), extensionsHint()),
-        extensionMenuItems().filter(({ id }) => id !== "core:assistant").map((each) => item(each.label, each.run, each.hint)),
+        extensionMenuItems()
+            .filter(({ id }) => id !== "core:assistant")
+            .map((each) => item(each.label, each.run, each.hint)),
     ]);
 }
 

@@ -45,7 +45,12 @@ const SHORTCUTS = [
             "core:files",
             "core:changes",
             "core:pip",
-            () => settingsRows("shortcuts", () => heldShortcut(Chords), () => plainShortcut(Chords)),
+            () =>
+                settingsRows(
+                    "shortcuts",
+                    () => heldShortcut(Chords),
+                    () => plainShortcut(Chords),
+                ),
             "core:peeks",
             "core:next-widget",
             "core:thinking",

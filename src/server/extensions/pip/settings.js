@@ -33,9 +33,11 @@ export function addSettings(pocket) {
                 <//>
                 <${Row}
                     title="Set up"
-                    detail=${dictation
-                        ? "Local dictation ready."
-                        : "Requires local dictation from Pocket Models."}
+                    detail=${
+                        dictation
+                            ? "Local dictation ready."
+                            : "Requires local dictation from Pocket Models."
+                    }
                 >
                     <button type="button" class="button small" onClick=${actions.setup}>
                         ${dictation ? "Manage…" : "Set up…"}
@@ -44,9 +46,11 @@ export function addSettings(pocket) {
                 <${parts.Shortcut} />
                 <${Row}
                     title="Spoken replies"
-                    detail=${speech !== null
-                        ? `Using ${speech}`
-                        : "Unavailable: no speech extension is active"}
+                    detail=${
+                        speech !== null
+                            ? `Using ${speech}`
+                            : "Unavailable: no speech extension is active"
+                    }
                 >
                     <${parts.Speech} />
                 <//>
@@ -55,40 +59,50 @@ export function addSettings(pocket) {
     }
 
     function Window({ model, actions }) {
-        return actions.place && html`<${Row} title="PiP" detail="Corner window or full conversation view">
-            <div class="segmented">
-                ${[
-                    ["floating", "Floating"],
-                    ["board", "Board"],
-                ].map(
-                    ([value, label]) => html`<button
-                        class=${model.place === value ? "on" : ""}
-                        aria-pressed=${model.place === value}
-                        onClick=${() => actions.place(value)}
-                    >
-                        ${label}
-                    </button>`,
-                )}
-            </div>
-        <//>`;
+        return (
+            actions.place &&
+            html`<${Row} title="PiP" detail="Corner window or full conversation view">
+                <div class="segmented">
+                    ${[
+                        ["floating", "Floating"],
+                        ["board", "Board"],
+                    ].map(
+                        ([value, label]) =>
+                            html`<button
+                                class=${model.place === value ? "on" : ""}
+                                aria-pressed=${model.place === value}
+                                onClick=${() => actions.place(value)}
+                            >
+                                ${label}
+                            </button>`,
+                    )}
+                </div>
+            <//>`
+        );
     }
 
     function Passage({ model, actions }) {
-        return actions.toggle && html`<${Row}
-            title="Ask PiP about a passage"
-            detail="Show a PiP button when selecting text in Pi's replies"
-        >
-            <${Switch}
-                on=${model.enabled}
-                label="Ask PiP about a passage"
-                onChange=${actions.toggle}
-            />
-        <//>`;
+        return (
+            actions.toggle &&
+            html`<${Row}
+                title="Ask PiP about a passage"
+                detail="Show a PiP button when selecting text in Pi's replies"
+            >
+                <${Switch}
+                    on=${model.enabled}
+                    label="Ask PiP about a passage"
+                    onChange=${actions.toggle}
+                />
+            <//>`
+        );
     }
 
     function Shortcut({ parts }) {
-        return parts.Chords && html`<dt><${parts.Chords} /></dt>
-            <dd>Hold for Assistant mode (change in App settings)</dd>`;
+        return (
+            parts.Chords &&
+            html`<dt><${parts.Chords} /></dt>
+                <dd>Hold for Assistant mode (change in App settings)</dd>`
+        );
     }
 
     for (const [key, title, component] of [
