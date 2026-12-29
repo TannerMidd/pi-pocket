@@ -96,6 +96,21 @@ What you leave out, the app gives in another way: without `Sessions`, the rail's
 
 `List` (unreleased) is the session list without the frame that `Sessions` has. Draw one of the two: the app refuses both. What else home shows, such as where a new session starts, is in the service [`core:home`](reference/pocket.md#homeservice).
 
+Pi Pocket's own home is a module too, `pocket-home`. To replace only the welcome that stands beside the session list, contribute to its point (unreleased). Your component gets home's `model` and `actions`, and `BuiltIn`:
+
+```javascript
+pocket.contribute?.("pocket-home.welcome", {
+    id: "hello",
+    title: "Hello",
+    component: ({ model, actions, BuiltIn }) => html`
+        <button class="button" onClick=${() => actions.launcher()}>Hello, ${model.user}</button>
+        <${BuiltIn} />
+    `,
+});
+```
+
+`parts.Welcome` draws the same welcome, the one that the person chose. When no module draws home, the app shows the session list, or New session beside it.
+
 ### `topbar`: over a session
 
 |           |                                                                              |

@@ -45,8 +45,7 @@ import {
     extPanelShown,
 } from "./extension-ui.js";
 import { startEdgeBack, startSwipes, useDragToClose } from "./gestures.js";
-import { Splash } from "./home.js";
-import { currentWorkspace, startInWorkspace } from "./workspaces.js";
+import { listBesideHome, startSession } from "./home-service.js";
 import { bindActions, keyHint, runKey } from "./keys.js";
 import { Launcher, launchSession } from "./launcher.js";
 import { walkthroughShown } from "./onboarding.js";
@@ -133,8 +132,9 @@ import {
     toggleList,
     toggleThinking,
 } from "./theme.js";
-import { hasView, renderView } from "./views.js";
-import { LIST_OVER, TOUCH, TOUCH_WIDE, WIDE } from "./wide.js";
+import { PARTS } from "./shipped-points.js";
+import { hasView, renderView, viewKey } from "./views.js";
+import { TOUCH, TOUCH_WIDE, WIDE } from "./wide.js";
 import { Drawn, drawn, onDrawn } from "./workspace-parts.js";
 import { Transcript } from "./transcript.js";
 import { useOpeningAsk } from "./transcript-approvals.js";
@@ -919,55 +919,115 @@ function SidebarList({ folded, canFind }) {
     return shown && html`<${SessionList} location="sidebar" inert=${leaving} canFind=${canFind} />`;
 }
 
-/** Start a session: in the workspace that shows, or in a folder that the person picks. */
-function newSession() {
-    const workspace = currentWorkspace();
+/** New, as the list's own button and its key do it. */
+const newSession = () => startSession(".new-button");
 
-    if (workspace) {
-        startInWorkspace(workspace, ".new-button");
-    } else {
-        openSheet({ type: "cwd", mode: "new" });
+const SEARCH = ".home-list .search input";
+
+/**
+ * The list of Home can change hands while a person types in its search: the module that draws Home came, or went. The
+ * list keeps the words itself (`listKept`), and this the caret. `drawn`: who draws it now.
+ */
+function useKeptCaret(drawn) {
+    const was = useRef({ drawn, caret: null }).current;
+
+    if (was.drawn !== drawn) {
+        const field = document.activeElement;
+
+        was.drawn = drawn;
+        was.caret = field?.matches(SEARCH) ? [field.selectionStart, field.selectionEnd] : null;
     }
+
+    useLayoutEffect(() => {
+        const field = was.caret && document.querySelector(SEARCH);
+
+        if (field && field !== document.activeElement) {
+            field.focus();
+            field.setSelectionRange(...was.caret);
+        }
+
+        was.caret = null;
+    }, [drawn]);
 }
 
-/** What `/` shows: the wide home screen beside the list, or where the list is not beside it, the list. */
-function Home({ sidebar, listOut }) {
-    const splash = sidebar && !LIST_OVER.matches;
-    const list = () => html`<div class="home-list" data-part="home-list">
-        ${!sidebar && html`<${PinStrip} />`}
-        <${Drawn} name="sessions" />
-        <${SessionList} location="home" />
+/**
+ * What Pi Pocket itself has for Home: with no module to draw it (it is on its way, off, or failed, or in safe mode). The
+ * list, or beside it a way to begin.
+ */
+function PlainHome({ list }) {
+    if (!listBesideHome()) {
+        return html`<div class="home-list" data-part="home-list">
+            ${!WIDE.matches && html`<${PinStrip} />`}
+            ${list()}
+        </div>`;
+    }
+
+    return html`<div class="scroller">
+        <div class="empty">
+            ${
+                canSteer() && !scoped()
+                    ? html`<button class="button primary" onClick=${newSession}>New session</button>`
+                    : html`<p>Choose a session from the list.</p>`
+            }
+            <button class="button" onClick=${() => store.set({ launcher: true })}>Launcher</button>
+        </div>
     </div>`;
+}
+
+/**
+ * What `/` shows. A module draws it (`DEFAULTS` in `shipped-points.js`), or this person's own: a welcome beside the
+ * session list, or the list where that does not stand beside it.
+ */
+function Home({ sidebar, listOut }) {
+    const list = () => html`<${Drawn} name="sessions" /><${SessionList} location="home" />`;
+    const plain = () => html`<${PlainHome} list=${list} />`;
+    // The sidebar's own, where it has it: never two lists.
+    const holdsList = !listBesideHome() || listOut;
+
+    useKeptCaret(viewKey("home"));
 
     return renderView(
         "home",
-        () => (splash ? html`<${Splash} />` : list()),
-        () => ({
-            model: {
+        plain,
+        () => {
+            const model = {
                 sessions: viewSessions(),
                 loaded: store.state.sessionsLoaded,
                 wide: sidebar,
                 user: store.state.me?.name ?? null,
-            },
-            actions: {
+            };
+            const actions = {
                 open: (id) =>
                     store.state.sessions.some((session) => session.id === id) && navigate(id),
                 openMenu: (id) => openRowMenu(id),
                 launcher: () => store.set({ launcher: true }),
                 ...(canSteer() && !scoped() ? { newSession } : {}),
-            },
-            parts: {
-                Welcome: () => html`<${Splash} />`,
-                // The sidebar's own, where it has it: never two lists.
-                Sessions: () =>
-                    (!sidebar || LIST_OVER.matches || listOut) &&
-                    html`<div class="home-list" data-part="home-list">
-                        ${!sidebar && html`<${Drawn} name="sessions" />`}
-                        <${SessionList} location="home" />
-                    </div>`,
-                Shortcuts: () => html`<${PinStrip} />`,
-            },
-        }),
+            };
+
+            return {
+                model,
+                actions,
+                parts: {
+                    // The one that stands in the module's own Home too. Without it, no list: that is another part.
+                    Welcome: () =>
+                        renderView(
+                            PARTS.Welcome,
+                            () => listBesideHome() && plain(),
+                            () => ({ props: { model, actions } }),
+                        ),
+                    Sessions: () =>
+                        holdsList &&
+                        html`<div class="home-list" data-part="home-list">
+                            ${!sidebar && html`<${Drawn} name="sessions" />`}
+                            <${SessionList} location="home" />
+                        </div>`,
+                    // The same list with no frame, for a Home that has its own.
+                    List: () => holdsList && list(),
+                    Shortcuts: () => html`<${PinStrip} />`,
+                },
+                exclusive: [["Sessions", "List"]],
+            };
+        },
         (node) => html`<main class="home-view" data-part="home-view">${node}</main>`,
     );
 }
