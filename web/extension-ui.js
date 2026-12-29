@@ -88,6 +88,7 @@ import {
     Spinner,
     Switch,
     usePresence,
+    useScrollMore,
     useSlide,
     writtenText,
 } from "./ui.js";
@@ -1506,6 +1507,7 @@ function pocketFor(record) {
         keyHint: (id) => keyHint(itemId(record, { id })),
         isPanelOpen: (id) => live() && opened(record, { panel: id }),
         usePresence,
+        useScrollMore,
         useSlide,
         dragWidth,
         panelsBeside,

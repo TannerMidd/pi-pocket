@@ -59,6 +59,7 @@ const POCKET_MEMBERS: Record<keyof Pocket, true> = {
     Slide: true,
     useBack: true,
     usePresence: true,
+    useScrollMore: true,
     useSlide: true,
     dragWidth: true,
     panelsBeside: true,

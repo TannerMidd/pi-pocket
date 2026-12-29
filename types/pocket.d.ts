@@ -3988,6 +3988,10 @@ export interface Added<S> {
  * @since 0.14.0
  */
 export interface IconProps {
+    /** Extra CSS class on the icon. @since unreleased */
+    class?: string;
+    /** Stroke width in the 24 × 24 icon. @since unreleased */
+    stroke?: number;
     /**
      * The name of one of the app's icons.
      * @since 0.14.0
@@ -4247,6 +4251,12 @@ export interface Pocket {
      * @experimental
      */
     usePresence<T>(value: T | null | undefined, ms?: number): [T | null, boolean];
+    /**
+     * A ref for a vertical scroller. Its `data-more` says `up`, `down` or `both` until it all fits.
+     * @since unreleased
+     * @experimental
+     */
+    useScrollMore(): (element: HTMLElement | null) => void;
     /**
      * A hook: where the element that matches `selector` stands in `ref`, for `Slide`. Measured again when `key` changes.
      * @since unreleased

@@ -289,6 +289,16 @@ Unreleased · Experimental
 
 A hook: keeps a value for `ms` after it goes, so that it can animate out. Gives the value, and whether it leaves.
 
+### `useScrollMore`
+
+```ts
+useScrollMore(): (element: HTMLElement | null) => void;
+```
+
+Unreleased · Experimental
+
+A hook: a ref for a vertical scroller. Its `data-more` says `up`, `down` or `both` until it all fits. The ref watches scrolling, size and content changes and stops when the element goes.
+
 ### `useSlide`
 
 ```ts
@@ -2348,6 +2358,8 @@ What `rail`, `menu`, `launcher`, `page`, `sheet`, `fence`, `fileViewer`, `mentio
 
 ```ts
 interface IconProps {
+    class?: string;
+    stroke?: number;
     name?: string;
     path?: string;
     size?: number;
@@ -2356,6 +2368,7 @@ interface IconProps {
 
 Since 0.14.0 · Stable
 
+- `class`, `stroke` (unreleased): an extra CSS class and the stroke width in the 24 × 24 icon.
 - `name`: the name of one of the app's icons.
 - `path`: an icon of your own, as for `iconPath`.
 - `size`: its width and height, in pixels.
