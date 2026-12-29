@@ -30,11 +30,11 @@ import { ARCHIVED_LINE, RESTORED_LINE } from "./collab.ts";
 import { afterLabel, type User } from "./config.ts";
 import type {
     HumanLinkedSessions,
+    ExtensionWeb,
     LinkedActivity,
     LinkedHistoryItem,
     LinkedHistoryResult,
     LinkedSession,
-    LinkedSessionsApi,
 } from "./host.ts";
 import type { RequestActor } from "./extension-request.ts";
 import {
@@ -561,7 +561,7 @@ export function callKey(source: ConversationId, key: string): string {
     return createHash("sha256").update(`${source}:${key}`).digest("hex");
 }
 
-export class LinkedSessions implements LinkedSessionsApi {
+export class LinkedSessions {
     readonly ownerApprovals: LinkedApprovals;
     readonly #app: PocketApp;
     /**
@@ -1733,6 +1733,7 @@ export class LinkedSessions implements LinkedSessionsApi {
     async stopCall(
         source: ConversationId,
         request: { to: string; callId?: string; run?: number; quiet?: string },
+        requestedBy?: string,
     ): Promise<boolean> {
         const peers =
             (await this.#app.harness.snapshot(LinkedSessionPeersDoc, source, context))?.peers ?? {};
@@ -1742,6 +1743,7 @@ export class LinkedSessions implements LinkedSessionsApi {
 
         if (
             target === undefined ||
+            (requestedBy !== undefined && by !== requestedBy) ||
             !this.#leads(source, target as unknown as ConversationId) ||
             !this.#app.steeringUser(source, by) ||
             !this.#app.steeringUser(target as unknown as ConversationId, by)
@@ -1757,7 +1759,14 @@ export class LinkedSessions implements LinkedSessionsApi {
 
         const live = await this.#app.harness.snapshot(LiveDoc, id, context);
 
-        if (live?.run === undefined || Number(live.run.taskId) !== request.run) {
+        if (
+            live?.run === undefined ||
+            Number(live.run.taskId) !== request.run ||
+            this.#app.attribution.requesterOf(source) !== by ||
+            !this.#leads(source, id) ||
+            !this.#app.steeringUser(source, by) ||
+            !this.#app.steeringUser(id, by)
+        ) {
             return false;
         }
 
@@ -3159,6 +3168,7 @@ export class LinkedSessions implements LinkedSessionsApi {
         { to, command, message }: { to: string; command: string; message: string },
         api: Pick<ToolExecutionApi, "conversationId" | "taskId" | "callId">,
         context: Context,
+        provider?: ExtensionWeb,
     ): Promise<boolean> {
         const lead = api.conversationId;
         const {
@@ -3195,6 +3205,7 @@ export class LinkedSessions implements LinkedSessionsApi {
                 address: to,
                 command,
                 purpose: message,
+                provider,
                 requestId: requestFor(user.id, token),
             },
             api,
