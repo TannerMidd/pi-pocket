@@ -66,6 +66,7 @@ const VIEWS = `
     setViewSource({
         list: (slot) => window.views.filter(({ spec }) => spec.slot === slot),
         find: () => undefined,
+        standard: () => undefined,
         failed: () => {},
     });
     const { store } = await import("/store.js");

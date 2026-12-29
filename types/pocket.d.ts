@@ -33,7 +33,14 @@ import type {
     Tx,
 } from "@earendil-works/pi-durable";
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
-import type { ComponentType, Fragment, FunctionComponent, h, VNode } from "preact";
+import type {
+    ComponentChildren,
+    ComponentType,
+    Fragment,
+    FunctionComponent,
+    h,
+    VNode,
+} from "preact";
 import type {
     useCallback,
     useEffect,
@@ -319,6 +326,13 @@ export interface Host {
      * @experimental
      */
     roleOf(personId: string): Role | undefined;
+    /**
+     * Whether a person may steer Pi in a session now, by core's own rules. Read only: it gives no access. Check it
+     * again before work that waited.
+     * @since unreleased
+     * @experimental
+     */
+    canSteer(conversationId: ConversationId, personId: string | undefined): boolean;
     /**
      * Listens to what happens in the app: sessions made, renamed, and archived, messages people send to Pi, and runs that start and end. Returns how to stop: pass it to `web.onDispose`. PiP's conversations send none.
      * @since 0.22.0
@@ -2036,11 +2050,13 @@ export interface Web {
      */
     onService(module: string, listener: () => void): () => void;
     /**
-     * Declares the module's settings, while it loads. Core keeps the owner's values, and shows the settings in the Extensions sheet.
+     * Declares the module's settings, while it loads. Core keeps the owner's values, and shows the settings in the
+     * Extensions sheet. Its browser module reads them in the tabs of the people it is for, or of fewer with `access`
+     * (unreleased). Only the owner changes them.
      * @since 0.22.0
      * @experimental
      */
-    settings(fields: readonly SettingField[]): void;
+    settings(fields: readonly SettingField[], options?: { access?: WebAccess }): void;
     /**
      * Declares non-secret preferences for the browser module, separate for each person. Declare once while loading.
      * @since 0.38.0
@@ -3350,6 +3366,176 @@ export interface ViewSpec<S extends ViewSlot = ViewSlot> {
 }
 
 /**
+ * How a point holds what modules contribute: `slot` draws one, `list` all in order, `keyed` one for each key.
+ * @since unreleased
+ * @experimental
+ */
+export type PointMode = "slot" | "list" | "keyed";
+
+/**
+ * What `validate` gets of a contribution: its plain data, and whether it draws and runs.
+ * @since unreleased
+ * @experimental
+ */
+export interface PointCandidate<D = unknown> {
+    /** `ext:<module>:<id>`. */
+    readonly id: string;
+    readonly module: string;
+    readonly title: string;
+    readonly keys: readonly string[];
+    readonly data: D;
+    /** It has a component. */
+    readonly draws: boolean;
+    /** It has a `run`. */
+    readonly runs: boolean;
+}
+
+/**
+ * A place that other modules can contribute to.
+ * @since unreleased
+ * @experimental
+ */
+export interface PointSpec<P extends object = object, D = unknown> {
+    mode: PointMode;
+    /** What the point is, for people. */
+    title: string;
+    /** For a `slot`: what draws when the person chose nothing. A component, or a contribution (`ext:<module>:<id>`). */
+    default?: ComponentType<PointProps<P>> | string;
+    /** Refuses a contribution: return why, or throw. Return nothing, or true, to take it. Not a promise. */
+    validate?(candidate: PointCandidate<D>): string | boolean | void;
+}
+
+/**
+ * The props of a contribution's component: what the point's owner gives it, and these.
+ * @since unreleased
+ * @experimental
+ */
+export type PointProps<P extends object = object> = P & {
+    /** The `pocket` of the module that contributed it. */
+    readonly pocket: Pocket;
+    /** The point's full name. */
+    readonly slot: string;
+    /** What would draw without this one. */
+    readonly BuiltIn: FunctionComponent;
+};
+
+/**
+ * What a module contributes to a point.
+ * @since unreleased
+ * @experimental
+ */
+export interface ContributionSpec<P extends object = object, D = unknown, I = unknown> {
+    id: string;
+    title: string;
+    /** For a `keyed` point: the key it is for, or up to 32 of them. */
+    key?: string | string[];
+    /** Its place in a `list`: before this contribution (`ext:<module>:<id>`). */
+    before?: string;
+    /** Its place in a `list`: after this contribution. */
+    after?: string;
+    component?: ComponentType<PointProps<P>>;
+    run?(input: I): unknown;
+    /** Plain data for the point's owner, who gets a copy. */
+    data?: D;
+}
+
+/**
+ * A contribution as `usePoint` gives it. `Component` and `run` are safe: a failure stays with the module that has it.
+ * @since unreleased
+ * @experimental
+ */
+export interface PointEntry<P extends object = object, D = unknown, I = unknown> {
+    /** `ext:<module>:<id>`. */
+    readonly id: string;
+    readonly module: string;
+    readonly title: string;
+    readonly data: D;
+    /** Draws `fallback` when it fails. */
+    readonly Component?: FunctionComponent<P & { fallback?: ComponentChildren }>;
+    readonly run?: (input: I) => void;
+}
+
+/**
+ * What `usePoint` gives for a `keyed` point.
+ * @since unreleased
+ * @experimental
+ */
+export interface KeyedPoint<P extends object = object, D = unknown, I = unknown> {
+    /** What the person chose for `key`, else what the point's own module contributes, else null. */
+    get(key: string): FunctionComponent<P & { fallback?: ComponentChildren }> | null;
+    /** All contributions for `key`. */
+    all(key: string): readonly PointEntry<P, D, I>[];
+    /** Saves this person's choice, or forgets it with null. Only the point's own module has it. */
+    choose?(key: string, id: string | null): void;
+}
+
+/**
+ * What `core:sessions` says of the session that this tab shows. Frozen, and the same object until a fact changes.
+ * @since unreleased
+ * @experimental
+ */
+export interface ShownSession {
+    /** As in its address, or null at home. */
+    readonly id: number | null;
+    /** The app has the session's facts. The rest says nothing before that. */
+    readonly ready: boolean;
+    readonly cwd: string | null;
+    /** `cwd`, short: `~` stands for the home folder. */
+    readonly folder: string | null;
+    /** The folder is on another machine, whose files the server cannot read. */
+    readonly remote: boolean;
+    /** The branch, or null. */
+    readonly branch: string | null;
+    readonly busy: boolean;
+    /** The id of the newest entry, or null. */
+    readonly latest: string | null;
+    readonly canSteer: boolean;
+    /** `canSteer`, and it is this person's turn when the session takes turns. */
+    readonly drives: boolean;
+    readonly owner: boolean;
+    /** The session is gone, or not this person's to see. */
+    readonly missing: boolean;
+    /** Its worktree was cleaned up. */
+    readonly released: boolean;
+}
+
+/**
+ * The app's service `core:sessions`.
+ * @since unreleased
+ * @experimental
+ */
+export interface SessionsService {
+    get(): ShownSession;
+    /** Calls `run` when a fact changes. Returns how to stop. */
+    subscribe(run: () => void): () => void;
+    /** A path as the app shows it. */
+    short(path: string): string;
+}
+
+/**
+ * A tile of the app's places.
+ * @since unreleased
+ * @experimental
+ */
+export interface PlaceTileProps {
+    place: {
+        id: string;
+        label: string;
+        icon?: string;
+        iconPath?: string;
+        /** What it opens shows now. */
+        on?: boolean;
+        run(): void;
+        dot?: boolean;
+        dotLabel?: string;
+        count?: number;
+        /** What `count` counts, for screen readers. */
+        counted?: string;
+        badge?: string;
+    };
+}
+
+/**
  * How a module arranges a slot: items to hide, and an order for some of them. The named items take the places those
  * items had, in this order; the rest stay. The app's items are `core:…`, extensions' `ext:<module>:<id>`.
  * @since 0.19.0
@@ -3696,6 +3882,18 @@ export interface MarkdownProps {
      * @since 0.14.0
      */
     text: string;
+    /**
+     * `false` for a Markdown file, where a single line break is a space.
+     * @since unreleased
+     * @experimental
+     */
+    breaks?: boolean;
+    /**
+     * The folder that the text's relative file links start from.
+     * @since unreleased
+     * @experimental
+     */
+    base?: string | null;
 }
 
 /**
@@ -3866,6 +4064,82 @@ export interface Pocket {
      */
     readonly Switch: FunctionComponent<SwitchProps>;
     /**
+     * HTML drawn as a page, with its scripts off.
+     * @since unreleased
+     * @experimental
+     */
+    readonly HtmlPreview: FunctionComponent<{ source: string; title?: string }>;
+    /**
+     * Text with the letters at `hits` (indexes) marked.
+     * @since unreleased
+     * @experimental
+     */
+    readonly Marked: FunctionComponent<{ text: string; hits?: readonly number[] }>;
+    /**
+     * A tile of the app's places: an icon with a count or a dot, and a label.
+     * @since unreleased
+     * @experimental
+     */
+    readonly PlaceTile: FunctionComponent<PlaceTileProps>;
+    /**
+     * The bar that a `useSlide` box draws.
+     * @since unreleased
+     * @experimental
+     */
+    readonly Slide: FunctionComponent<{
+        box: { at: number; size: number; instant: boolean } | null;
+        axis?: "x" | "y";
+    }>;
+    /**
+     * A hook: while `open` is true, back calls `close`, which must make `open` false.
+     * @since unreleased
+     * @experimental
+     */
+    useBack(open: boolean, close: () => void): void;
+    /**
+     * A hook: keeps a value for `ms` after it goes, so that it can animate out. Gives the value, and whether it leaves.
+     * @since unreleased
+     * @experimental
+     */
+    usePresence<T>(value: T | null | undefined, ms?: number): [T | null, boolean];
+    /**
+     * A hook: where the element that matches `selector` stands in `ref`, for `Slide`. Measured again when `key` changes.
+     * @since unreleased
+     * @experimental
+     */
+    useSlide(
+        ref: { readonly current: Element | null },
+        selector: string,
+        axis?: "x" | "y",
+        key?: unknown,
+    ): { at: number; size: number; instant: boolean } | null;
+    /**
+     * Drags an element's width from a `pointerdown`. `done` gets the width when the pointer lets go.
+     * @since unreleased
+     * @experimental
+     */
+    dragWidth(
+        event: PointerEvent,
+        options: {
+            element: HTMLElement;
+            property: string;
+            widthAt(event: PointerEvent): number;
+            done(width: number): void;
+        },
+    ): void;
+    /**
+     * Whether panels stand beside the conversation now. In a narrower window they cover it.
+     * @since unreleased
+     * @experimental
+     */
+    panelsBeside(): boolean;
+    /**
+     * Lines of code in the app's colors, one node for each line.
+     * @since unreleased
+     * @experimental
+     */
+    highlight(lines: readonly string[], lang: string): VNode[];
+    /**
      * How long ago a time (ms since the epoch) was, as the app says it: "just now", "5 minutes ago", "3 hours ago",
      * "2 days ago".
      * @since 0.32.0
@@ -3998,6 +4272,51 @@ export interface Pocket {
      */
     rail(spec: RailSpec): Added<RailSpec>;
     /**
+     * Defines a place that other modules contribute to. Its full name is `<module>.<id>`.
+     * @since unreleased
+     * @experimental
+     */
+    definePoint<P extends object = object, D = unknown>(
+        id: string,
+        spec: PointSpec<P, D>,
+    ): Added<PointSpec<P, D>> & { readonly id: string };
+    /**
+     * Contributes to a point: another module's (`<module>.<id>`), or one of the app's own views (`home`). It waits for a
+     * point that is not there yet.
+     * @since unreleased
+     * @experimental
+     */
+    contribute<P extends object = object, D = unknown, I = unknown>(
+        point: string,
+        spec: ContributionSpec<P, D, I>,
+    ): Added<ContributionSpec<P, D, I>>;
+    /**
+     * A hook: what a point holds now. A component for a `slot`, an array for a `list`, a `KeyedPoint` for a `keyed` one, and
+     * null when no module defines it. Give the shape you expect as the type.
+     * @since unreleased
+     * @experimental
+     */
+    usePoint<T = unknown>(point: string): T | null;
+    /**
+     * Offers other modules a service, one for each module. It counts from when the module is set up.
+     * @since unreleased
+     * @experimental
+     */
+    provide(service: object): void;
+    /**
+     * What a module offers now, or the app (`core:sessions`). Undefined when it does not run. Do not keep it.
+     * @since unreleased
+     * @experimental
+     */
+    use(service: "core:sessions"): SessionsService;
+    use<T extends object = object>(service: string): T | undefined;
+    /**
+     * Calls `run` when a service comes, changes, or goes. Returns how to stop.
+     * @since unreleased
+     * @experimental
+     */
+    onService(service: string, run: () => void): () => void;
+    /**
      * Offers a replacement for one view. Only the person can select it. Missing or failed views use the built-in.
      * @since 0.38.0
      * @experimental
@@ -4127,11 +4446,12 @@ export interface Pocket {
      */
     mathInline(spec: MathInlineSpec): Added<MathInlineSpec>;
     /**
-     * Puts text into the message box, after what is there, for the person to send. It never sends.
+     * Puts text into the message box, after what is there, for the person to send. It never sends. With
+     * `mention: true` (unreleased, experimental), the text is a file mention, as the Files panel puts one.
      * @since 0.19.0
      * @experimental
      */
-    insertText(text: string, options?: { inline?: boolean }): void;
+    insertText(text: string, options?: { inline?: boolean; mention?: boolean }): void;
     /**
      * Gives text to the person's PiP, their assistant.
      * @since 0.26.0

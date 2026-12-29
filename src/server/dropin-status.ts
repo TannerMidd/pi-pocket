@@ -67,6 +67,9 @@ const SLOTS: Record<ViewSlot, true> = {
     composer: true,
 };
 const MEMBERS = [
+    "definePoint",
+    "contribute",
+    "provide",
     "view",
     "rail",
     "menu",

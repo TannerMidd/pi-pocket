@@ -1,4 +1,4 @@
-// The first-run walkthrough: what Pi Pocket can do, a screen at a time, with everything off until its owner turns it on.
+// The first-run walkthrough: what Pi Pocket can do, a screen at a time.
 // Each choice applies as it is made, so leaving at any screen loses nothing. `onboarding.js` says when it shows.
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { useBack } from "./back.js";
@@ -67,7 +67,7 @@ function Welcome() {
                       See everything Pi Pocket can do, and change what is on.
                   <//>`
                 : html`<${Heading} title="Welcome to Pi Pocket">
-                      Pi Pocket starts as stock Pi. You choose what it does, one feature at a time.
+                      App changes with Pi and update checks start on. You can turn either off.
                   <//>`
         }
     </div>`;
@@ -397,8 +397,6 @@ export function Walkthrough() {
     }
 
     const last = at === steps.length - 1;
-    // What a new profile has on by itself is no choice of anyone.
-    const bare = !store.state.server?.choices?.on.some((file) => file !== "updates.ts");
     // Signing in is what that screen is for: going on without it is the quiet way.
     const passing = id === "provider" && signedIn.length === 0;
     const forward = last
@@ -471,7 +469,7 @@ export function Walkthrough() {
                         aria-disabled=${ending || undefined}
                         onClick=${end}
                     >
-                        ${bare ? "Skip, keep stock Pi" : "Skip"}
+                        Skip
                     </button>`
                 }
                 <button
