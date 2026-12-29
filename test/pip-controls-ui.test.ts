@@ -137,6 +137,9 @@ before(async () => {
     }
 
     app = await openApp(scriptedModel());
+    // New drop-ins start off. Use the owner's real enablement path for both independent providers.
+    await turn("other.ts", true);
+    await turn("screen.ts", true);
     id = await newSession(app);
     await say(app, id, "A passage to quote");
     server = createServer(
@@ -167,7 +170,7 @@ test(
     "one menu, launcher and navigation item; settings outlive a broken neighbor and retire when closed",
     real,
     async () => {
-        await waitForModules(page, "other");
+        await waitForModules(page, "other", "screen");
         await shows(bar);
         assert.equal(await count(bar), 1);
         assert.deepEqual(await items(), original);
@@ -290,10 +293,21 @@ test(
         await until(() => read<boolean>("return globalThis.homes===1"), "chosen home");
         assert.equal(await count(".assistant-overlay"), 0);
         assert.equal(await read("return location.search"), "");
+        assert.equal(
+            await page.evaluate(
+                `return (await import("/points.js")).serviceOf("core:pip").get().shortcut`,
+            ),
+            "",
+        );
         await choose("assistant", "ext:screen:only");
         await visit("?assistant=1");
         await shows(".assistant-overlay");
         assert.equal(await read("return globalThis.homes"), null);
+        assert.ok(
+            await page.evaluate(
+                `return (await import("/points.js")).serviceOf("core:pip").get().shortcut`,
+            ),
+        );
         await choose("assistant", "ext:other:screen");
         await turn("other.ts", false);
 
