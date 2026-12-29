@@ -2,6 +2,7 @@
 // server sent this person for this session. Not the machine's home folder: `short` shortens a path without it.
 import { canSteer } from "./people-state.js";
 import { provideCore } from "./points.js";
+import { headLabel } from "./sheets/branch.js";
 import { store, worktreeReleasedOf } from "./store-state.js";
 import { shortPath } from "./ui.js";
 
@@ -23,7 +24,7 @@ function read() {
         folder: cwd === null ? null : shortPath(cwd, state.server?.home),
         // Another machine's folder (`ssh://…`): the server reads no files there.
         remote: ready && (REMOTE.test(cwd ?? "") || REMOTE.test(view.conversation.cwd ?? "")),
-        branch: (ready && view.branch) || null,
+        branch: (ready && headLabel(view.branch)) || null,
         busy: ready && view.live?.busy === true,
         latest: (ready && view.order.at(-1)) || null,
         canSteer: steers,

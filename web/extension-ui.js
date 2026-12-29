@@ -529,6 +529,40 @@ export function onExtensionsGone(listener) {
     return () => goneListeners.delete(listener);
 }
 
+/** New versions on their way, by module: the address of each. */
+const coming = new Map();
+
+/** The version that runs stays until the new one is here: the module can draw the screen that a person looks at. */
+function replace(entry) {
+    const { module, url } = entry;
+
+    if (coming.get(module) === url) {
+        return;
+    }
+
+    coming.set(module, url);
+
+    const swap = () => {
+        // Another version came since, or the module went.
+        if (coming.get(module) !== url) {
+            return;
+        }
+
+        coming.delete(module);
+
+        const record = modules.get(module);
+
+        if (record) {
+            unload(record);
+        }
+
+        void load(entry);
+    };
+
+    // One that does not import says so as it loads.
+    import(url).then(swap, swap);
+}
+
 /** Load what the server lists, and unload what it no longer does or lists at a new address (a new version). */
 function sync(list, known = true) {
     const nextOrder = list.map((each) => each.module);
@@ -546,6 +580,12 @@ function sync(list, known = true) {
 
     const wanted = new Map(safeMode() ? [] : list.map((each) => [each.module, each]));
 
+    for (const [module, url] of coming) {
+        if (wanted.get(module)?.url !== url) {
+            coming.delete(module);
+        }
+    }
+
     for (const record of [...modules.values()]) {
         const entry = wanted.get(record.module);
         const tools = Array.isArray(entry?.tools) ? entry.tools : null;
@@ -553,7 +593,9 @@ function sync(list, known = true) {
         const retooled = tools !== null && String(tools) !== String(record.tools);
 
         // One that failed (describing a tool its server module did not have yet, say) gets another go.
-        if (entry?.url !== record.url || (retooled && record.dead)) {
+        if (entry && entry.url !== record.url && record.status === "ready") {
+            replace(entry);
+        } else if (entry?.url !== record.url || (retooled && record.dead)) {
             unload(record);
         } else if (retooled) {
             record.tools = tools;
