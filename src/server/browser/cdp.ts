@@ -183,11 +183,17 @@ export class Chromium {
     brand = "Chromium";
     version = "";
 
-    private constructor(child: ChildProcess, connection: Connection) {
+    readonly #waitForHelpers: boolean;
+
+    private constructor(child: ChildProcess, connection: Connection, waitForHelpers: boolean) {
         this.#child = child;
         this.connection = connection;
+        this.#waitForHelpers = waitForHelpers;
         this.exited = new Promise((done) => {
-            if (child.exitCode !== null || child.signalCode !== null) {
+            if (waitForHelpers) {
+                // `exit` is only the main process. `close` also waits for helpers that inherited stderr.
+                child.once("close", () => done());
+            } else if (child.exitCode !== null || child.signalCode !== null) {
                 done();
             } else {
                 child.once("exit", () => done());
@@ -199,6 +205,7 @@ export class Chromium {
         executable: string,
         profile: string,
         extra: readonly string[],
+        waitForHelpers = false,
     ): Promise<Chromium> {
         mkdirSync(profile, { recursive: true, mode: 0o700 });
         const child = spawn(
@@ -239,7 +246,7 @@ export class Chromium {
         }
 
         const connection = new Connection(child.stdio[3] as Writable, child.stdio[4] as Readable);
-        const chromium = new Chromium(child, connection);
+        const chromium = new Chromium(child, connection, waitForHelpers);
 
         child.once("exit", () => connection.close("The browser stopped."));
 
@@ -259,6 +266,10 @@ export class Chromium {
         } catch (error) {
             chromium.kill();
 
+            if (waitForHelpers) {
+                await chromium.exited;
+            }
+
             throw error;
         }
 
@@ -268,9 +279,20 @@ export class Chromium {
     kill(): void {
         this.connection.close("The browser stopped.");
 
-        // A helper process can hold the other ends open after the browser exits, which would keep this process alive.
-        for (const pipe of this.#child.stdio) {
-            pipe?.destroy();
+        // A helper can hold a pipe open indefinitely. Only a disposable trial waits, within the
+        // same shutdown deadline, so its owner can remove the profile after the last writer.
+        const disconnect = () => {
+            for (const pipe of this.#child.stdio) {
+                pipe?.destroy();
+            }
+        };
+
+        if (this.#waitForHelpers) {
+            const limit = setTimeout(disconnect, 4000);
+
+            void this.exited.then(() => clearTimeout(limit));
+        } else {
+            disconnect();
         }
 
         if (this.#child.exitCode !== null || this.#child.signalCode !== null) {

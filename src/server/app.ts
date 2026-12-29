@@ -499,6 +499,8 @@ export interface OpenOptions {
     clockCheckMs?: number;
     /** The browser to run for the Browser panel and tool; null for none. Undefined finds one on this machine. */
     browser?: string | null;
+    /** A throwaway copy removes its profile as soon as the app closes. */
+    waitForBrowserHelpers?: boolean;
     /** The home folder, whose `.agents/skills/` every session has. Undefined is Pi's: `$HOME`. Tests use their own. */
     home?: string;
     /** Restart the server, as Menu → Restart server does (`main.ts`); undefined where nothing can (tests). */
@@ -896,6 +898,7 @@ export class PocketApp {
         this.browsers = new Browsers({
             dataDir: options.dataDir,
             ...(options.browser === undefined ? {} : { executable: options.browser }),
+            waitForHelpers: options.waitForBrowserHelpers === true,
             log: (line) => this.#log(line),
             load: async (id) =>
                 (await this.harness.snapshot(

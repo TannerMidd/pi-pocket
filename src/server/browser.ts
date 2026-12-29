@@ -29,6 +29,8 @@ export interface BrowsersOptions {
     dataDir: string;
     /** The browser to run. Undefined finds one; null means there is none (tests). */
     executable?: string | null;
+    /** Wait for inherited pipes before removing a disposable profile. */
+    waitForHelpers?: boolean;
     /** Extra Chromium flags, such as `--no-sandbox` where sandboxes are not available. */
     args?: readonly string[];
     /** A conversation's saved address and size, to open its page again. */
@@ -166,6 +168,7 @@ export class Browsers {
             executable,
             profileFolder(executable, this.#options.dataDir),
             extra,
+            this.#options.waitForHelpers,
         );
 
         this.#chromium = launching;
@@ -209,7 +212,8 @@ export class Browsers {
         };
 
         chromium.connection.onClose = () => {
-            if (this.#chromium === launching) {
+            // A disposable profile may still have writers after the DevTools pipe closes.
+            if (this.#chromium === launching && !this.#options.waitForHelpers) {
                 this.#chromium = undefined;
             }
 

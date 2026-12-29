@@ -203,6 +203,7 @@ copy();
 const app = await PocketApp.open({
     dataDir: data,
     browser,
+    waitForBrowserHelpers: true,
     defaultCwd: work,
     home,
     supervised: false,
