@@ -2042,6 +2042,12 @@ export interface Web {
      */
     settings(fields: readonly SettingField[]): void;
     /**
+     * Declares non-secret preferences for the browser module, separate for each person. Declare once while loading.
+     * @since 0.38.0
+     * @experimental
+     */
+    preferences(fields: readonly (SettingField & { secret?: false })[]): void;
+    /**
      * A setting's value now: the owner's, or its default.
      * @since 0.22.0
      * @experimental
@@ -3117,11 +3123,197 @@ export interface SpeechOptions {
 /**
  * A place in the app built from named items: `"topbar"` (the buttons after the session's title), `"status"` (the
  * status line under the message box), `"places"` (the tiles of the places and the menu), `"composer"` (the buttons on
- * the left of the message box's row), or `"reply"` (the actions under Pi's answers).
+ * the left of the message box's row), `"reply"` (the actions under Pi's answers), or `"rail"` (navigation, since 0.38.0).
  * @since 0.19.0
  * @experimental
  */
-export type SlotName = "topbar" | "status" | "places" | "composer" | "reply";
+export type SlotName = "topbar" | "status" | "places" | "composer" | "reply" | "rail";
+
+/**
+ * A session in a view. The state is the same as on a session row. A linked session has a parent.
+ * @since 0.38.0
+ * @experimental
+ */
+export interface ViewSession extends SessionInfo {
+    readonly state: "waiting" | "limited" | "working" | "failed" | "done" | "idle";
+    readonly running: boolean;
+    readonly needsYou: "ask" | "failed" | "agents" | null;
+    readonly unread: boolean;
+    readonly pinned: boolean;
+    readonly parentId: number | null;
+}
+
+type ViewData<Model, Actions, Parts extends string> = {
+    readonly model: Readonly<Model>;
+    readonly actions: Readonly<Actions>;
+    readonly parts: Readonly<Record<Parts, FunctionComponent>>;
+};
+
+/**
+ * Public snapshots, actions and composable built-in parts for each view. Actions run for the current mount only.
+ * @since 0.38.0
+ * @experimental
+ */
+export type ViewMap = {
+    workspace: ViewData<
+        {
+            route: "home" | "session" | "index" | "board" | "page";
+            conversationId: number | null;
+            wide: boolean;
+            sidebar: "open" | "folded" | "none";
+            panel: "files" | "browser" | "extension" | "people" | "peeks" | null;
+        },
+        { open(id: number): void; home(): void; toggleSidebar(): void },
+        "Main" | "Navigation" | "Sessions" | "Sidebar" | "Panel"
+    >;
+    sessions: ViewData<
+        {
+            sessions: readonly ViewSession[];
+            activeId: number | null;
+            loaded: boolean;
+            location: "sidebar" | "drawer" | "home";
+            query: string;
+        },
+        {
+            open(id: number): void;
+            openMenu(id: number): void;
+            search(text: string): void;
+            newSession?(): void;
+        },
+        "Header" | "Search" | "Tabs" | "List"
+    >;
+    navigation: ViewData<
+        {
+            location: "rail" | "bar";
+            folded: boolean;
+            active: string | null;
+            needsYou: number;
+            working: number;
+            waiting: number;
+            items: readonly Readonly<{
+                id: string;
+                label: string;
+                badge: string;
+                active: boolean;
+            }>[];
+        },
+        { open(itemId: string): void; home(): void },
+        "Items" | "Sessions" | "Activity" | "Tools" | "Assistant" | "Pins" | "Tiles"
+    >;
+    topbar: ViewData<
+        {
+            conversationId: number;
+            title: string;
+            folder: string | null;
+            branch: string | null;
+            state: ViewSession["state"];
+            subagentOf: number | null;
+            wide: boolean;
+        },
+        { menu(): void; find(): void; model(): void; parent(): void },
+        "Title" | "Items"
+    >;
+    home: ViewData<
+        { sessions: readonly ViewSession[]; loaded: boolean; wide: boolean; user: string | null },
+        {
+            open(id: number): void;
+            openMenu(id: number): void;
+            newSession?(): void;
+            launcher(): void;
+        },
+        "Welcome" | "Sessions" | "Shortcuts"
+    >;
+    conversation: ViewData<
+        {
+            conversationId: number;
+            title: string;
+            busy: boolean;
+            hasEarlier: boolean;
+            rows: readonly Readonly<{
+                key: string;
+                id: string | null;
+                role: "user" | "assistant";
+                text: string;
+                at: number | null;
+            }>[];
+        },
+        { open(id: string): void; bottom(): void },
+        "Empty" | "Transcript"
+    >;
+    message: ViewData<
+        {
+            conversationId: number;
+            id: string;
+            text: string;
+            at: number | null;
+            author: string | null;
+            mine: boolean;
+            attached: boolean;
+        },
+        { open(): void },
+        "Header" | "Body"
+    >;
+    turn: ViewData<
+        {
+            conversationId: number;
+            key: string;
+            id: string | null;
+            text: string;
+            at: number | null;
+            streaming: boolean;
+            latest: boolean;
+            end: boolean;
+        },
+        { open(): void },
+        "Text" | "Actions"
+    >;
+    composer: ViewData<
+        {
+            conversationId: number;
+            busy: boolean;
+            filled: boolean;
+            sending: boolean;
+            narrow: boolean;
+            model: string;
+            thinking: string | null;
+        },
+        { focus(): void; insert(text: string): void; chooseModel(): void },
+        "Editor" | "Footer" | "Delivery" | "Items" | "More" | "Model" | "Attach" | "Plan" | "Places"
+    >;
+};
+
+/**
+ * A replaceable view, not a list of ordered items (`SlotName`).
+ * @since 0.38.0
+ * @experimental
+ */
+export type ViewSlot = keyof ViewMap;
+
+/**
+ * Draw BuiltIn once to wrap the view, or draw individual parts. Workspace requires Main; composer requires Editor
+ * and either Footer or Delivery. Draw each part at most once. Use actions only for a person's own gestures.
+ * @since 0.38.0
+ * @experimental
+ */
+export type ViewProps<S extends ViewSlot = ViewSlot> = {
+    [K in S]: ViewMap[K] & {
+        readonly pocket: Pocket;
+        readonly slot: K;
+        readonly BuiltIn: FunctionComponent;
+    };
+}[S];
+
+/**
+ * A view to offer in Appearance → Layout. Give each view in the module a different id, across all slots.
+ * @since 0.38.0
+ * @experimental
+ */
+export interface ViewSpec<S extends ViewSlot = ViewSlot> {
+    id: string;
+    slot: S;
+    title: string;
+    component: ComponentType<ViewProps<S>>;
+}
 
 /**
  * How a module arranges a slot: items to hide, and an order for some of them. The named items take the places those
@@ -3608,6 +3800,22 @@ export interface Pocket {
      */
     onSettings(run: () => void): () => void;
     /**
+     * Reads this person's preferences, or changes the given fields and returns the result. Null resets a field.
+     * @since 0.38.0
+     * @experimental
+     */
+    preferences(change?: Record<string, SettingValue | null>): Promise<{
+        fields: SettingField[];
+        values: Record<string, SettingValue | null>;
+        set: string[];
+    }>;
+    /**
+     * Calls `run` when this person's preferences change. Returns a function that stops it.
+     * @since 0.38.0
+     * @experimental
+     */
+    onPreferences(run: () => void): () => void;
+    /**
      * Shows a notice, as the app's own.
      * @since 0.14.0
      */
@@ -3617,6 +3825,12 @@ export interface Pocket {
      * @since 0.14.0
      */
     rail(spec: RailSpec): Added<RailSpec>;
+    /**
+     * Offers a replacement for one view. Only the person can select it. Missing or failed views use the built-in.
+     * @since 0.38.0
+     * @experimental
+     */
+    view<S extends ViewSlot>(spec: ViewSpec<S>): Added<Pick<ViewSpec<S>, "title" | "component">>;
     /**
      * Adds a row in the menu.
      * @since 0.14.0
