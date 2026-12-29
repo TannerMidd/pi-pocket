@@ -16,6 +16,7 @@ import {
     sessionWords,
 } from "./extension-ui.js";
 import { useDragToClose } from "./gestures.js";
+import { keyHint } from "./keys.js";
 import { wholeOnTile } from "./peeks.js";
 import { pipUnread } from "./pip.js";
 import { drawPin, isPin, PinGroup, PinStrip, resolvedRailPins } from "./rail-pins.js";
@@ -3875,7 +3876,7 @@ function AllSessions({
                 html`<button
                     class="new-button"
                     aria-label="New session"
-                    title="New session (Alt+N)"
+                    title=${`New session${keyHint("core:new-session")}`}
                     onClick=${startSession}
                 >
                     <${Icon} name="plus" size=${14} />
@@ -4640,7 +4641,6 @@ function Rail({ folded = false, mobile = false }) {
         [sessions],
     );
     const needs = useMemo(() => needsYouCount(sessions), [sessions, unread, peekSeen, server]);
-    const keys = APPLE ? "⌘B" : "Ctrl+B";
     const role = me?.role === "owner" ? "owner" : me?.role === "viewer" ? "view only" : "guest";
     const more = useScrollMore();
     const rail = useRef(null);
@@ -4763,7 +4763,7 @@ function Rail({ folded = false, mobile = false }) {
     const places = {
         sessions: () =>
             place("sessions", "Sessions", html`<${Icon} name="chat" size=${19} />`, {
-                title: mobile ? "Sessions" : `Sessions (${keys})`,
+                title: mobile ? "Sessions" : `Sessions${keyHint("core:sidebar")}`,
                 description: needs
                     ? `Sessions, ${needs} ${needs === 1 ? "needs" : "need"} ${canSteer() ? "you" : "attention"}`
                     : "Sessions",
@@ -4776,7 +4776,7 @@ function Rail({ folded = false, mobile = false }) {
             html`<button
                 class="rail-button rail-new"
                 data-part="rail-button"
-                title="New session (Alt+N)"
+                title=${`New session${keyHint("core:new-session")}`}
                 aria-label="New session"
                 onClick=${() => openSheet({ type: "cwd", mode: "new" })}
             >

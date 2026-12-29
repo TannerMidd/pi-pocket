@@ -35,6 +35,7 @@ import {
     STEP_TEXT,
 } from "../theme.js";
 import { html, Icon, Sheet, Switch } from "../ui.js";
+import { keyHint } from "../keys.js";
 import { pipAvailable } from "../pip.js";
 import { QUOTE_STYLES, quoteStyleOf } from "../quote-box.js";
 import { galleryAvailable } from "./gallery.js";
@@ -684,7 +685,7 @@ function AppearanceLayout({ p, desktop, area }) {
             <//>
             <${SettingRow}
                 title="Peek tiles"
-                detail=${`Active sessions beside this one${touch ? "" : " (Alt+P)"}`}
+                detail=${`Active sessions beside this one${touch ? "" : keyHint("core:peeks")}`}
             >
                 <${Switch}
                     on=${p.peeks}
@@ -853,7 +854,7 @@ function AppearanceConversation({ p }) {
             <${SettingRow}
                 title="Show thinking"
                 detail=${
-                    `Live and finished thoughts${touch ? "" : " · Alt+T"}.` +
+                    `Live and finished thoughts${touch ? "" : keyHint("core:thinking")}.` +
                     " Folded keeps a thought's words shut until you open it"
                 }
             >

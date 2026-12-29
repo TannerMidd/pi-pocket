@@ -121,6 +121,8 @@ const DEFAULTS = {
     layout: {},
     /** Shortcut ids pinned directly to the rail (`ext:<module>:<id>` or `core:<id>`), in pin order. */
     railPins: ["core:widgets"],
+    /** This person's own keys of actions (`keys.js`): `{ [action id]: "Alt+Shift+E" }`, or null for no key. */
+    keys: {},
     /** Assistant mode: hold its shortcut to talk to PiP in a dimmed voice overlay. On by default. */
     assistantMode: true,
     /**
@@ -235,7 +237,7 @@ let own = { ...DEFAULTS, ...savedPrefs() };
  * What each person who signs in here arranges for themselves, saved by their id (`own.personal`). What the browser saved
  * before that counts for a person who arranged nothing since.
  */
-const PERSONAL = ["layout", "railPins"];
+const PERSONAL = ["layout", "railPins", "keys"];
 
 /** Who is signed in: as the server says, or before it did, as the page it sent does. */
 const personOf = ({ me }) => (me === undefined ? knownFromPage()?.user.id : me?.id);
@@ -510,6 +512,16 @@ export function toggleRailPin(id) {
 export const railPinsChanged = () => railPins().join() !== DEFAULTS.railPins.join();
 
 export const resetRailPins = () => setPrefs({ railPins: DEFAULTS.railPins });
+
+// ─── Keys of actions (this person's, in this browser) ───────────────────────────────
+
+/** Change this person's keys with `change`, which gets them as another tab can have saved them since. */
+export function changeKeys(change) {
+    const saved = readJson(KEY, {});
+    const { keys = saved.keys } = arrangedBy(saved.personal, personOf(store.state));
+
+    setPrefs({ keys: change({ ...keys }) });
+}
 
 // ─── Palettes ───────────────────────────────────────────────────────────────────
 

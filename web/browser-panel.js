@@ -14,6 +14,7 @@ import {
     setBrowserOpen,
     toggleBrowser,
 } from "./browser.js";
+import { actionRow, keyHint, pressedAction } from "./keys.js";
 import { api, attempt, canSteer, notify, panelsBeside, store } from "./store.js";
 import { APPLE, dragWidth, html, Icon, Spinner, usePresence } from "./ui.js";
 import { VIEWPORT_SIZES } from "./viewport-sizes.js";
@@ -234,19 +235,22 @@ function useSender(conversationId) {
     return ref.current.send;
 }
 
-/** Keys the app keeps even while the page has the keyboard: the launcher, the sidebar, and Alt shortcuts. */
+/** Keys the app keeps even while the page has the keyboard: the launcher, the sessions' numbers, and some actions'. */
 function appKey(event) {
     const mod = event.ctrlKey || event.metaKey;
 
-    if (mod && !event.altKey && ["k", "b"].includes(event.key.toLowerCase())) {
-        return true;
+    if (mod && !event.altKey) {
+        const key = event.key.toLowerCase();
+
+        // The sidebar's key: ⌘ or Ctrl, until the person gives it another.
+        if (key === "k" || (key === "b" && !actionRow("core:sidebar").changed)) {
+            return true;
+        }
     }
 
     return (
-        event.altKey &&
-        !event.ctrlKey &&
-        !event.metaKey &&
-        /^(Digit[1-9]|ArrowUp|ArrowDown|KeyN|KeyB|KeyA|KeyV)$/.test(event.code)
+        (event.altKey && !mod && /^Digit[1-9]$/.test(event.code)) ||
+        pressedAction(event)?.overPage === true
     );
 }
 
@@ -988,7 +992,7 @@ export function BrowserPanel({ leaving = false }) {
                     class="button small browser-leave"
                     type="button"
                     aria-label="Done: back to the conversation"
-                    title="Back to the conversation (Alt+B)"
+                    title=${`Back to the conversation${keyHint("core:browser")}`}
                     onClick=${() => setBrowserOpen(false)}
                 >
                     Done
@@ -1122,7 +1126,7 @@ export function BrowserPanel({ leaving = false }) {
                 html`<button
                     class="icon-button browser-close"
                     aria-label="Close the browser"
-                    title="Close the browser (Alt+B)"
+                    title=${`Close the browser${keyHint("core:browser")}`}
                     onClick=${() => setBrowserOpen(false)}
                 >
                     <${Icon} name="close" size=${18} />
@@ -1181,7 +1185,7 @@ export function BrowserButton() {
         class=${`icon-button badge-host ${browserOpen ? "on" : live ? "top-toggle" : "quiet"}`}
         aria-label="Browser"
         aria-pressed=${browserOpen}
-        title="Browser (Alt+B)"
+        title=${`Browser${keyHint("core:browser")}`}
         onClick=${toggleBrowser}
     >
         <${Icon} name="globe" />

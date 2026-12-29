@@ -10,6 +10,7 @@ import { useTouchHoldToTalk } from "./assistant-hold.js";
 import { useBack } from "./back.js";
 import { boxKey, keyBox } from "./box-keys.js";
 import { useDragToClose } from "./gestures.js";
+import { keyHint } from "./keys.js";
 import { createPipDraft } from "./pip-attachments.js";
 import { personStorage } from "./person-storage.js";
 import { splitQuote, withQuote } from "./quote-text.js";
@@ -1756,7 +1757,7 @@ function PipBubble() {
         class=${`pip-bubble ${kept} ${leaving ? "leaving" : ""}`}
         style=${rise === null ? undefined : `--composer-rise: ${rise}px`}
         aria-label=${kept === "busy" ? "PiP is working: open PiP" : "PiP has something new: open PiP"}
-        title="PiP (Alt+A)"
+        title=${`PiP${keyHint("core:pip")}`}
         onPointerDown=${hold.onPointerDown}
         onClick=${() => openPip()}
     >
@@ -1812,7 +1813,7 @@ export function PipRailButton() {
         class=${`list-item menu-row tool-row rail-button rail-pip ${pip?.busy ? "lit" : ""} ${pipOpen ? "open" : ""}`}
         data-part="rail-button"
         data-state=${railState(pipOpen, Boolean(pip?.busy))}
-        title="PiP, your assistant (Alt+A)"
+        title=${`PiP, your assistant${keyHint("core:pip")}`}
         aria-label=${["PiP", pip?.busy && "working", unread && "something new"].filter(Boolean).join(", ")}
         aria-pressed=${pipOpen}
         onPointerDown=${hold.onPointerDown}

@@ -3,6 +3,7 @@
 // ever sent by itself. Chrome sends the audio to Google's servers to be recognised; Safari on iOS has it too; Firefox
 // has none, and there the mic shows only with a module's recognizer.
 import { useEffect, useRef, useState } from "preact/hooks";
+import { keyHint } from "./keys.js";
 import { notify } from "./store.js";
 import { html, Icon } from "./ui.js";
 
@@ -676,11 +677,12 @@ export function MicButton({ dictation, class: className = "", size = 17, part, d
 
     const { listening, toggle } = dictation;
     const by = fromModule()?.label;
+    const hint = keyHint("core:dictation");
     const title = listening
-        ? "Listening: tap to stop (Alt+V)"
+        ? `Listening: tap to stop${hint}`
         : by
-          ? `Dictate with ${by} (Alt+V)`
-          : "Dictate (Alt+V)";
+          ? `Dictate with ${by}${hint}`
+          : `Dictate${hint}`;
 
     return html`<button
         type="button"
