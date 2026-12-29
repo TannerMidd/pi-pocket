@@ -74,6 +74,11 @@ export function createLessons({ html, useEffect, useRef, useState }) {
                 setText("");
             }
         }, [model.saved]);
+        useEffect(() => {
+            if (!model.saving) {
+                sent.current = false;
+            }
+        }, [model.saving]);
 
         const save = () => {
             if (ready) {
