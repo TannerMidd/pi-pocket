@@ -151,7 +151,7 @@ component: ({ actions, parts }) => html`<${parts.Editor} />
 
 ## A complete example
 
-[atlas.ts](../examples/atlas.ts) puts projects first in 3 views: the [workspace, the session list, and home](../examples/atlas/index.js). They share one person's preferences, and work alone too. What they show comes from [projects.js](../examples/atlas/projects.js), which draws nothing, so a test can call it.
+[atlas.ts](../examples/atlas.ts) puts projects first in 3 views: the [workspace, the session list, and home](../examples/atlas/index.js). They share one person's preferences, and work alone too. The workspace adds its top bar button in an effect, only while the button does something, and removes it in the effect's cleanup. What they show comes from [projects.js](../examples/atlas/projects.js), which draws nothing, so a test can call it.
 
 ## See also
 

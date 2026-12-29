@@ -71,6 +71,17 @@ const shot = async (name: string) => {
     }
 };
 
+/** Whether Atlas's button is registered: in the bar, or in the menu where the bar has no room. */
+const focusAction = (title: string | null) =>
+    until(
+        async () =>
+            (await read<string | null>(
+                `return (await import("/slots.js")).arranged("topbar").find(({ item }) => item.id === "ext:atlas:focus")?.item.label ?? null`,
+            )) === title,
+        `the focus action to be ${title}`,
+        10_000,
+    );
+
 /** No component of Atlas failed in this tab: the app would show its own part instead, and say why in a notice. */
 const noErrors = async () =>
     assert.deepEqual(
@@ -284,3 +295,57 @@ test(
         await shot("customize");
     },
 );
+
+test("the focus action is there only where it works, and goes with its view", real, async () => {
+    const wide = () => page.setViewport({ width: 1280, height: 820, scale: 1, mobile: false });
+    const press = () =>
+        page.evaluate(`document.querySelector('[data-item="ext:atlas:focus"]').click(); return ""`);
+
+    await wide();
+    await page.navigate(`${base}/`);
+    await until(
+        () =>
+            read<boolean>(
+                `return (await import("/extension-ui.js")).browserModuleState("atlas")?.status === "ready"`,
+            ),
+        "the module to load",
+    );
+    await choose({});
+    await focusAction(null);
+
+    // On the board there is no list to hide.
+    await choose(ALL);
+    await see(`document.querySelectorAll(".atlas-card").length === 2`);
+    await focusAction(null);
+
+    // Beside a session it works, both ways.
+    await page.evaluate(
+        `[...document.querySelectorAll(".atlas-row")].find((each) => each.textContent.includes("raised beds")).click(); return ""`,
+    );
+    await focusAction("Hide the session list");
+    await see(`document.querySelector(".atlas-list")`);
+    await see(`document.querySelector('[data-item="ext:atlas:focus"]')`);
+    await press();
+    await focusAction("Show the session list");
+    await see(`!document.querySelector(".atlas-list")`);
+    await press();
+    await focusAction("Hide the session list");
+    await see(`document.querySelector(".atlas-list")`);
+
+    // The same tab gets narrow, and wide again.
+    await page.setViewport({ width: 390, height: 844, scale: 2, mobile: true });
+    await focusAction(null);
+    await shot("session-phone");
+    await wide();
+    await focusAction("Hide the session list");
+
+    // Only the workspace goes back to the built-in one; then the whole extension goes off.
+    await choose({ sessions: ALL.sessions, home: ALL.home });
+    await focusAction(null);
+    await choose(ALL);
+    await focusAction("Hide the session list");
+    await noErrors();
+    await app.setExtensionEnabled(owner(app), "atlas.ts", false);
+    await focusAction(null);
+    await see(`!document.querySelector("[class^=atlas-]")`);
+});

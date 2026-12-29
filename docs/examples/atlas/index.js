@@ -1,6 +1,7 @@
 // Atlas's browser module: 3 views (the workspace, the session list, home) that share one idea and one person's choices,
-// and a button for one of them. Each view is chosen by itself in Appearance → Layout. A view draws what Atlas is about, and gives the
-// rest back to the app (`parts`, `BuiltIn`), so search, the row menu, and approvals work as before.
+// and the workspace adds a button for one of them. Each view is chosen by itself in Appearance → Layout. A view draws
+// what Atlas is about, and gives the rest back to the app (`parts`, `BuiltIn`), so search, the row menu, and approvals
+// work as before.
 import { nowOf, projectsOf, rank, shortAgo, WORDS } from "./projects.js";
 
 export const pocketApi = 2;
@@ -35,10 +36,7 @@ export default function setup(pocket) {
         }
     };
 
-    const take = ({ values }) => {
-        change({ ...DEFAULTS, ...values });
-        focus.update({ title: focusTitle() });
-    };
+    const take = ({ values }) => change({ ...DEFAULTS, ...values });
 
     const read = () =>
         pocket.preferences().then(take, () => {
@@ -246,6 +244,24 @@ export default function setup(pocket) {
 
     function Workspace({ model, parts, BuiltIn }) {
         const { side, focus: away, board } = useChoices();
+        const focusable = model.wide && model.route === "session";
+
+        // The top bar (or its menu) has the button only while it does something: beside a session, in a wide window.
+        // It goes with this view, a narrower window, or home. The person's preferences keep the choice.
+        useLayoutEffect(() => {
+            if (!focusable) {
+                return undefined;
+            }
+
+            const button = pocket.topbar({
+                id: "focus",
+                title: away ? "Show the session list" : "Hide the session list",
+                iconPath: FOCUS,
+                run: async () => take(await pocket.preferences({ focus: !away })),
+            });
+
+            return () => button.remove();
+        }, [focusable, away]);
 
         // A phone shows one thing at a time already.
         if (!model.wide) {
@@ -269,16 +285,6 @@ export default function setup(pocket) {
     pocket.view({ id: "workspace", slot: "workspace", title: "Atlas", component: Workspace });
     pocket.view({ id: "sessions", slot: "sessions", title: "Atlas projects", component: Sessions });
     pocket.view({ id: "home", slot: "home", title: "Atlas board", component: Home });
-
-    // ─── One button, for the choice people change often ──────────────────────
-
-    const focusTitle = () => (choices.focus ? "Show the session list" : "Hide the session list");
-    const focus = pocket.topbar({
-        id: "focus",
-        title: focusTitle(),
-        iconPath: FOCUS,
-        run: async () => take(await pocket.preferences({ focus: !choices.focus })),
-    });
 
     void read();
     pocket.onPreferences(read);
