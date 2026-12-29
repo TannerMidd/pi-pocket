@@ -1,11 +1,14 @@
-// The conversation, as a column of turns: a person's message, then what Pi did (its thinking and tool calls folded
-// into one line that opens into a timeline), then Pi's reply, any approval, and the live line while Pi works.
+// Where the conversation stands: its scroller, which rows are here and where the reader is among them, and what no view
+// can take away (approvals, a failure or a stop and the way on, the live line). The page itself, with its rows, is the
+// `conversation` view's: the installed one is `pocket-transcript`. It gets each row's facts, and a mount to place.
+import { Fragment } from "preact";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { agyViewer } from "./agy-links.js";
 import { isAssistantOpen } from "./assistant-state.js";
 import { routeSliding } from "./back.js";
 import { markdownRevision } from "./markdown-ext.js";
 import { nameOf } from "./sheets/paths.js";
+import { DEFAULTS } from "./shipped-points.js";
 import { slotKey } from "./slots.js";
 import { cardWaiting } from "./surfaces-model.js";
 import {
@@ -23,10 +26,18 @@ import {
 } from "./store.js";
 import { motionLevel, prefs } from "./theme.js";
 import { itemsOf, loadedSkills, rowsBefore, says, STOPPED } from "./turns.js";
-import { Boot, html, Icon, shortPath, Spinner, usePresence, writtenText } from "./ui.js";
-import { agentsKey, COARSE, Memo, openTranscriptEntry, settle } from "./transcript-shared.js";
+import { Boot, html, Icon, shortPath, usePresence, writtenText } from "./ui.js";
+import {
+    agentsKey,
+    COARSE,
+    inSession,
+    Memo,
+    openTranscriptEntry,
+    settle,
+    settledFor,
+} from "./transcript-shared.js";
 import { viewRows } from "./transcript-views.js";
-import { hasView, renderView, viewKey } from "./views.js";
+import { hasView, renderDefault, renderView, viewKey } from "./views.js";
 import { ApprovalCard, pendingLabel } from "./transcript-approvals.js";
 import {
     ActivityGroup,
@@ -36,176 +47,83 @@ import {
     setNewestLessonCall,
     stepLive,
 } from "./transcript-activity.js";
-import { EntryView, PENDING_MS, PendingShells, Reply, TurnRecovery } from "./transcript-entries.js";
+import {
+    Answer,
+    EntryView,
+    PENDING_MS,
+    PendingShells,
+    TurnRecovery,
+} from "./transcript-entries.js";
 import { LiveLine, runStart } from "./transcript-live.js";
+import { isPrompt, Prompt } from "./transcript-messages.js";
 import { workspaceOf, workspacesOn } from "./workspaces.js";
 export { LESSON_CARDS } from "./transcript-activity.js";
 
-function EmptyHint({ view }) {
-    const { conversation, agent } = view;
+/** What a session with nothing in it says of itself. Its path is a mount, not a fact that a view gets. */
+function emptyOf({ conversation, agent }) {
     const session = store.state.sessions.find((each) => each.id === conversation.id);
     const workspace = workspacesOn() && session ? workspaceOf(session) : undefined;
     const path = shortPath(agent?.cwd ?? conversation.cwd, store.state.server?.home);
+    const known = conversation.kind === "session" && Boolean(path);
 
-    return html`<div class="empty hint">
-        <div class="pi" aria-hidden="true">π</div>
-        ${
-            conversation.kind !== "session" || !path
-                ? html`<p>No messages yet.</p>`
-                : html`<h2>
-                        Session in${" "}
-                        <bdi>${workspace?.name ?? nameOf(path)}</bdi>
-                    </h2>
-                    ${workspace && html`<p class="workspace-where"><bdi>${path}</bdi></p>`}
-                    ${
-                        store.state.me &&
-                        canSteer() &&
-                        html`<p class="file-hint">Type <strong>@</strong> to mention a file or folder.</p>`
-                    }`
-        }
-    </div>`;
+    return {
+        empty: Object.freeze({
+            place: known ? (workspace?.name ?? nameOf(path)) : null,
+            mention: known && Boolean(store.state.me) && canSteer(),
+        }),
+        Where: () => known && workspace && html`<p class="workspace-where"><bdi>${path}</bdi></p>`,
+    };
 }
 
 const HISTORY_PAGE = 400;
 
-function History({ firstId, results, keepPlace, conversationId }) {
-    const history = store.state.history;
-    const historyMeta = store.state.historyMeta;
-    const { entries } = store.state.view;
-    const talk = collab();
-    const [loadingMore, setLoadingMore] = useState(false);
-    // Built again only when the history or the entries change, not on each draw of the transcript.
-    const items = useMemo(
-        () =>
-            history === null
-                ? []
-                : itemsOf(
-                      history.filter((entry) => isRow(entry) && !entries.has(entry.id)),
-                      null,
-                      { prefix: "h", talk },
-                  ),
-        [history, entries, talk],
-    );
+/**
+ * Load what was said before the context began again: its newest messages first, then the page before the oldest here.
+ * `keepPlace` holds the reader where they are. A response belongs to the conversation and context that asked for it,
+ * not the one now open.
+ */
+async function loadHistory(firstId, keepPlace) {
+    const { conversationId, history } = store.state;
+    const before = history === null ? firstId : history[0]?.id;
 
-    if (history === null) {
-        return html`<div class="divider">
-            <button
-                class="link"
-                disabled=${loadingMore}
-                onClick=${() =>
-                    attempt(async () => {
-                        setLoadingMore(true);
-
-                        try {
-                            const earlier = await actions.history(firstId);
-                            const current = store.state;
-
-                            // A response belongs to the conversation and context that asked for it, not the one now open.
-                            if (
-                                current.conversationId !== conversationId ||
-                                current.view.order[0] !== firstId
-                            ) {
-                                return;
-                            }
-
-                            keepPlace();
-                            store.set({
-                                history: earlier,
-                                historyMeta: {
-                                    detached: false,
-                                    hasOlder: earlier.length >= HISTORY_PAGE,
-                                },
-                            });
-                        } finally {
-                            setLoadingMore(false);
-                        }
-                    })}
-            >
-                ${loadingMore ? "Loading earlier messages…" : "Show earlier messages"}
-            </button>
-        </div>`;
+    if (before === undefined) {
+        return;
     }
 
-    const oldestId = history.length > 0 ? history[0].id : null;
-    const showLoadEarlier = oldestId !== null && historyMeta?.hasOlder !== false;
+    const batch = await actions.history(before);
+    const now = store.state;
 
-    const loadOlderPage = () =>
-        attempt(async () => {
-            if (loadingMore || oldestId === null) {
-                return;
-            }
+    if (
+        now.conversationId !== conversationId ||
+        (history === null ? now.view.order[0] !== firstId : now.history?.[0]?.id !== before)
+    ) {
+        return;
+    }
 
-            setLoadingMore(true);
-
-            try {
-                const batch = await actions.history(oldestId);
-                const current = store.state;
-
-                if (
-                    current.conversationId !== conversationId ||
-                    current.history === null ||
-                    current.history[0]?.id !== oldestId
-                ) {
-                    return;
-                }
-
-                if (!Array.isArray(batch) || batch.length === 0) {
-                    store.set({
-                        historyMeta: { ...(current.historyMeta ?? {}), hasOlder: false },
-                    });
-
-                    return;
-                }
-
-                keepPlace();
-                store.set({
-                    history: [...batch, ...current.history],
-                    historyMeta: {
-                        ...(current.historyMeta ?? {}),
-                        hasOlder: batch.length >= HISTORY_PAGE && batch[0].id < oldestId,
-                    },
-                });
-            } finally {
-                setLoadingMore(false);
-            }
+    if (history === null) {
+        keepPlace();
+        store.set({
+            history: batch,
+            historyMeta: { detached: false, hasOlder: batch.length >= HISTORY_PAGE },
         });
 
-    const backToCurrent = () => {
-        store.set({ history: null, historyMeta: null, transcriptFrom: null });
-    };
+        return;
+    }
 
-    return html`<div class="history">
-        ${
-            showLoadEarlier &&
-            html`<div class="divider history-controls">
-            <button class="link" disabled=${loadingMore} onClick=${loadOlderPage}>
-                ${loadingMore ? "Loading earlier messages…" : "Load earlier messages"}
-            </button>
-        </div>`
-        }
-        <${Items}
-            items=${items}
-            results=${results}
-            slots=${NO_SLOTS}
-            approvals=${NO_APPROVALS}
-            busy=${false}
-            past=${true}
-            conversationId=${conversationId}
-        />
-        ${
-            historyMeta?.detached === true &&
-            html`<div class="divider history-gap">
-            <span class="history-gap-label">
-                ${
-                    historyMeta.aroundEntryId
-                        ? `Archived context around e#${historyMeta.aroundEntryId} — later archived turns omitted`
-                        : "Archived context — later archived turns omitted"
-                }
-            </span>
-            <button class="link" onClick=${backToCurrent}>Back to current context</button>
-        </div>`
-        }
-    </div>`;
+    if (!Array.isArray(batch) || batch.length === 0) {
+        store.set({ historyMeta: { ...(now.historyMeta ?? {}), hasOlder: false } });
+
+        return;
+    }
+
+    keepPlace();
+    store.set({
+        history: [...batch, ...now.history],
+        historyMeta: {
+            ...(now.historyMeta ?? {}),
+            hasOlder: batch.length >= HISTORY_PAGE && batch[0].id < before,
+        },
+    });
 }
 
 /** How long a scroller may glide on after a finger lets go of it, at most. */
@@ -417,16 +335,78 @@ function stoppedInCall(item, results) {
     return STOPPED.test(results.get(last?.block.id)?.text ?? "");
 }
 
+const sameDeps = (before, after) =>
+    before.length === after.length &&
+    before.every((value, index) => Object.is(value, after[index]));
+
 /**
- * The transcript's items, each rendered again only when what it shows changed. A group is live while one of its calls
- * works or waits, or while it is the last thing in a run; groups after the last person's message are the newest turn.
+ * The rows of one draw as a view gets them. A row's facts are the same object for as long as what it shows is the same,
+ * so a view can skip it, and a long thread stays cheap while Pi streams into its newest message.
  */
-function Items({ items, results, slots, approvals, busy, past = false, conversationId }) {
+function createRows() {
+    let before = new Map();
+    let rows = new Map();
+    let mounts = {};
+
+    return {
+        begin() {
+            before = rows;
+            rows = new Map();
+            mounts = {};
+        },
+        /** One row: `facts()` when it is new or changed, and `draw(facts)`, what only the app draws of it. */
+        row(key, deps, facts, draw) {
+            const name = String(key);
+            let row = before.get(name);
+
+            if (!row || !sameDeps(row.deps, deps)) {
+                const now = Object.freeze({ key: name, ...facts() });
+
+                row = {
+                    deps,
+                    facts: now,
+                    // As lasting as the facts, so that a kept row does not draw its mount again either (`views.js`).
+                    mount: () => html`<${Memo} deps=${deps}>${draw(now)}<//>`,
+                };
+            }
+
+            rows.set(name, row);
+            mounts[name] = row.mount;
+
+            return row.facts;
+        },
+        mounts: () => mounts,
+    };
+}
+
+const anchorName = (id) => `entry-${id}`;
+
+/** A row's facts, with what most kinds of row do not have. */
+const rowOf = (kind, facts) => ({
+    kind,
+    id: null,
+    anchor: null,
+    mine: false,
+    blocks: 0,
+    end: false,
+    ...facts,
+});
+
+/**
+ * The transcript's items as rows (`createRows`). A group is live while one of its calls works or waits, or while it is
+ * the last thing in a run; groups after the last person's message are the newest turn. Calls, thoughts, cards, output
+ * and dividers are the app's to draw: of those a view gets the place in the order, and the mount.
+ */
+function rowsOf(
+    items,
+    { rows, results, slots, approvals, busy, past = false, conversationId, users, view },
+) {
     let lastMessage = -1;
-    const actions = slotKey("reply");
-    const messageView = viewKey("message");
+    const replyActions = slotKey("reply");
+    const messageView = `${viewKey("message")} ${viewKey(MESSAGE_TEXT)}`;
     const turnView = viewKey("turn");
     const activityView = viewKey("activity");
+    const me = store.state.me?.id;
 
     items.forEach((item, index) => {
         if (item.type === "row" && item.entry.kind === "user") {
@@ -436,23 +416,41 @@ function Items({ items, results, slots, approvals, busy, past = false, conversat
 
     const seenSkills = new Set();
 
-    return items.flatMap((item, index) => {
+    const drawn = items.map((item, index) => {
         if (item.type === "row") {
-            if (item.entry.kind === "user") {
+            const { entry } = item;
+
+            if (entry.kind === "user") {
                 seenSkills.clear();
             }
 
-            return html`<${Memo} key=${item.key} deps=${rowDeps(item.entry, messageView)}>
-                <${EntryView} entry=${item.entry} />
-            <//>`;
+            const facts = () => {
+                if (entry.kind !== "user") {
+                    return rowOf("event");
+                }
+
+                return isPrompt(entry, view, users)
+                    ? rowOf("message", {
+                          id: String(entry.id),
+                          anchor: anchorName(entry.id),
+                          mine: me !== undefined && view.authors?.[entry.id] === me,
+                      })
+                    : rowOf("card");
+            };
+
+            return rows.row(item.key, rowDeps(entry, messageView), facts, ({ kind }) =>
+                kind === "message"
+                    ? html`<${Prompt} entry=${entry} view=${view} users=${users} />`
+                    : html`<${EntryView} entry=${entry} />`,
+            );
         }
 
         if (item.type === "inline") {
             const { block, entry, streaming, canRun } = item.step;
 
-            return html`<${Memo}
-                key=${item.key}
-                deps=${[
+            return rows.row(
+                item.key,
+                [
                     block,
                     entry,
                     streaming,
@@ -461,37 +459,49 @@ function Items({ items, results, slots, approvals, busy, past = false, conversat
                     conversationId,
                     item.anchors.join(),
                     ...callDeps(block, results, slots, approvals),
-                ]}
-            >
-                <${InlineRow}
+                ],
+                () => rowOf("card"),
+                () => html`<${InlineRow}
                     item=${item}
                     results=${results}
                     slots=${slots}
                     approvals=${approvals}
                     busy=${busy}
                     conversationId=${conversationId}
-                />
-            <//>`;
+                />`,
+            );
         }
 
         // An answer with nothing to show (blank words): only where a jump to it lands.
         if (item.type === "mark") {
-            return html`<span
-                key=${item.key}
-                class="entry-anchor entry-mark"
-                id=${`entry-${item.entry.id}`}
-            ></span>`;
+            return rows.row(
+                item.key,
+                [item.entry.id],
+                () => rowOf("mark", { anchor: anchorName(item.entry.id) }),
+                () => null,
+            );
         }
 
         if (item.type === "reply") {
             const latest = !past && index === items.length - 1;
 
-            return html`<${Memo}
-                key=${item.key}
-                deps=${replyDeps(item, actions, latest, busy, turnView)}
-            >
-                <${Reply} item=${item} conversationId=${conversationId} latest=${latest} busy=${busy} />
-            <//>`;
+            return rows.row(
+                item.key,
+                replyDeps(item, replyActions, latest, busy, turnView),
+                () =>
+                    rowOf("answer", {
+                        id: item.entry.id == null ? null : String(item.entry.id),
+                        anchor: item.anchor ? anchorName(item.entry.id) : null,
+                        blocks: item.blocks.length,
+                        end: item.end,
+                    }),
+                () => html`<${Answer}
+                    item=${item}
+                    conversationId=${conversationId}
+                    latest=${latest}
+                    busy=${busy}
+                />`,
+            );
         }
 
         const live =
@@ -511,7 +521,15 @@ function Items({ items, results, slots, approvals, busy, past = false, conversat
             }
         }
 
+        // Stopped in a call, no answer follows to say so: the run ends here, as a stopped answer does.
+        const stopped =
+            !past && !busy && index === items.length - 1 && stoppedInCall(item, results);
         const deps = [
+            stopped,
+            // Who can go on from the stop.
+            ...(stopped
+                ? [view.turns?.on, view.turns?.driver, store.state.me, store.state.server]
+                : []),
             skills.join(),
             activityView,
             Boolean(activityView && newest && approvals.length),
@@ -551,36 +569,91 @@ function Items({ items, results, slots, approvals, busy, past = false, conversat
             }
         }
 
-        const group = html`<${Memo} key=${item.key} deps=${deps}>
-            <${ActivityGroup}
-                item=${item}
-                skills=${skills}
-                live=${live}
-                newest=${newest}
-                after=${after}
-                busy=${busy}
-                results=${results}
-                slots=${slots}
-                approvals=${approvals}
-                conversationId=${conversationId}
-            />
-        <//>`;
-
-        // Stopped in a call, no answer follows to say so: the run ends here, as a stopped answer does.
-        if (past || busy || index !== items.length - 1 || !stoppedInCall(item, results)) {
-            return group;
-        }
-
-        return [
-            group,
-            html`<div key=${`${item.key}:stopped`} class="reply" data-part="reply">
-                <div class="stopped-end">
-                    <span class="muted small">Stopped.</span>
-                    <${TurnRecovery} kind="stopped" />
-                </div>
-            </div>`,
-        ];
+        return rows.row(
+            item.key,
+            deps,
+            () => rowOf("activity"),
+            () => html`<${ActivityGroup}
+                    key="group"
+                    item=${item}
+                    skills=${skills}
+                    live=${live}
+                    newest=${newest}
+                    after=${after}
+                    busy=${busy}
+                    results=${results}
+                    slots=${slots}
+                    approvals=${approvals}
+                    conversationId=${conversationId}
+                />
+                ${
+                    stopped &&
+                    html`<div key="stopped" class="reply" data-part="reply">
+                        <div class="stopped-end">
+                            <span class="muted small">Stopped.</span>
+                            <${TurnRecovery} kind="stopped" />
+                        </div>
+                    </div>`
+                }`,
+        );
     });
+
+    return Object.freeze(drawn);
+}
+
+/** The installed words of a message (`pocket-transcript.text`), which a person can replace alone. */
+const MESSAGE_TEXT = `${DEFAULTS.message?.split(":")[1]}.text`;
+
+/**
+ * The page while no module draws it: as the app opens, in safe mode, and when one fails. The rows in their places, with
+ * the ways up the history. What each row shows is its own mount, so nothing in it differs from the page around it.
+ */
+function plainPage({ model, actions: act, parts }) {
+    const { part, history, items } = model;
+    const row = ({ key, kind, anchor }) =>
+        kind === "message" || kind === "answer"
+            ? html`<div
+                  key=${key}
+                  class=${kind === "message" ? "user-row" : "reply"}
+                  id=${anchor ?? undefined}
+              >
+                  ${parts[key]()}
+              </div>`
+            : kind === "mark"
+              ? html`<span key=${key} class="entry-anchor entry-mark" id=${anchor}></span>`
+              : html`<${Fragment} key=${key}>${parts[key]()}<//>`;
+    const more = html`<div class="divider">
+        <button class="link" disabled=${model.loading !== null} onClick=${act.earlier}>
+            Show earlier messages
+        </button>
+    </div>`;
+
+    return html`
+        ${
+            (part === null || part === "Start") &&
+            (history
+                ? html`<div class="history">
+                      ${history.older && more}
+                      ${history.items.map(row)}
+                      ${
+                          history.gap &&
+                          html`<div class="divider">
+                              <button class="link" onClick=${act.current}>
+                                  Back to current context
+                              </button>
+                          </div>`
+                      }
+                  </div>`
+                : model.hasEarlier && more)
+        }
+        ${
+            part !== "Start" &&
+            part !== "Transcript" &&
+            model.empty &&
+            html`<div class="empty hint"><p>No messages yet.</p></div>`
+        }
+        ${part !== "Start" && part !== "Empty" && items.map(row)}
+    `;
 }
 
 /**
@@ -842,7 +915,7 @@ function landed({ target, animationName }) {
 }
 
 export function Transcript({ jumpSlot }) {
-    const { view, missing, history, transcriptFrom, holding } = store.state;
+    const { view, missing, history, historyMeta, transcriptFrom, holding } = store.state;
     const me = store.state.me?.id;
     // A kept session that changed while the tab was away, behind the loading screen until its changes come.
     const held = holding !== null && holding === store.state.conversationId;
@@ -888,6 +961,21 @@ export function Transcript({ jumpSlot }) {
     if (entrance.current === null && view.conversation && !missing && !held) {
         // Returning to a saved row: it should already be where the reader left it.
         entrance.current = routeSliding() || keep.current !== null ? "" : "rising";
+    }
+
+    // Another version of the page, or none, draws the same rows again: the reader stays at theirs, as in a kept session.
+    const drawer = ["conversation", "message", "turn"].map(viewKey).join(" ");
+    const drew = useRef(drawer);
+
+    if (drew.current !== drawer) {
+        const { transcriptPlace } = store.state;
+
+        drew.current = drawer;
+
+        if (!stick.current && keep.current === null && transcriptPlace) {
+            keep.current = transcriptPlace.keep;
+            keepRow.current = transcriptPlace.row;
+        }
     }
 
     // When the catch-up began, or 0. It begins with the first view after `due`, however late that view comes.
@@ -1150,11 +1238,28 @@ export function Transcript({ jumpSlot }) {
         () => itemsOf(rows.slice(start), partial, { from, talk }),
         [rows, start, partial, from, talk],
     );
+    const first = entries[0];
+    const early = start > 0 || unloaded > 0;
+    // Before the context began again, there is more of the conversation.
+    const begun = !early && (first?.kind === "compaction" || first?.kind === "reset");
+    // Built again only when the history or the entries change, not on each draw of the transcript.
+    const pastItems = useMemo(
+        () =>
+            history === null || !begun
+                ? null
+                : itemsOf(
+                      history.filter((entry) => isRow(entry) && !view.entries.has(entry.id)),
+                      null,
+                      { prefix: "h", talk },
+                  ),
+        [history, begun, view.entries, talk],
+    );
     const custom = hasView("conversation");
     const visible = useMemo(
-        () => (custom ? viewRows(items, view.authors, writtenText) : null),
-        [custom, items, view.authors],
+        () => viewRows(items, view.authors, writtenText),
+        [items, view.authors],
     );
+    const pageRows = useMemo(createRows, []);
     const [revealing, setRevealing] = useState(null);
     const results = useMemo(() => {
         const map = new Map();
@@ -1186,7 +1291,8 @@ export function Transcript({ jumpSlot }) {
             return map;
         }, [results]),
     );
-    const [fetching, setFetching] = useState(false);
+    /** Which earlier messages are on their way: `rows` of this context, `history` before it, or null. */
+    const [loading, setLoading] = useState(null);
     // Rows of the catch-up about to be drawn: where the reader looks, before Preact changes the page (it does after this
     // function returns), to keep it there after.
     const drawnRows = useRef(rows);
@@ -1275,7 +1381,40 @@ export function Transcript({ jumpSlot }) {
         } else if (grew && stick.current && rows.length - start > 2 * TRANSCRIPT_ROWS) {
             store.set({ transcriptFrom: rows[rows.length - TRANSCRIPT_ROWS].id });
         }
-    }, [view, history, start, me]);
+    }, [view, history, start, me, drawer]);
+
+    // The same swap takes what had the focus with it: its twin in the same row has it next, or the conversation. Never
+    // back from a sheet, or from the message box.
+    const focused = useRef(null);
+
+    const noteFocus = ({ target }) => {
+        const row = target.closest('[id^="entry-"]')?.id;
+
+        focused.current = { target, row, label: target.ariaLabel, part: target.dataset.part };
+    };
+
+    useLayoutEffect(() => {
+        const last = focused.current;
+
+        if (!last || last.target.isConnected) {
+            return;
+        }
+
+        focused.current = null;
+
+        if (document.activeElement !== document.body || store.state.sheet || store.state.launcher) {
+            return;
+        }
+
+        const row = last.row ? document.getElementById(last.row) : null;
+        const twin =
+            (last.label || last.part) &&
+            [...(row?.querySelectorAll("button, [tabindex]") ?? [])].find(
+                (each) => each.ariaLabel === last.label && each.dataset.part === last.part,
+            );
+
+        (twin || scroller.current)?.focus({ preventScroll: true });
+    }, [drawer]);
 
     /**
      * The catch-up's rows are drawn and the scroller is where it goes (above): what the reader looked at moves no more
@@ -1880,6 +2019,13 @@ export function Transcript({ jumpSlot }) {
     };
 
     const showEarlier = () => {
+        if (start === 0 && unloaded === 0) {
+            setLoading("history");
+            attempt(() => loadHistory(first.id, keepPlace)).finally(() => setLoading(null));
+
+            return;
+        }
+
         if (start >= TRANSCRIPT_ROWS || unloaded === 0) {
             keepPlace();
             store.set({ transcriptFrom: rows[Math.max(0, start - TRANSCRIPT_ROWS)].id });
@@ -1890,7 +2036,7 @@ export function Transcript({ jumpSlot }) {
         // Not here yet: load the rows to show (and as many more), then show them.
         const id = conversation.id;
 
-        setFetching(true);
+        setLoading("rows");
         attempt(async () => {
             await loadEarlier({ rows: 2 * TRANSCRIPT_ROWS });
             const { view: now } = store.state;
@@ -1907,10 +2053,9 @@ export function Transcript({ jumpSlot }) {
 
             keepPlace();
             store.set({ transcriptFrom: loaded[Math.max(0, at - TRANSCRIPT_ROWS)]?.id ?? null });
-        }).finally(() => setFetching(false));
+        }).finally(() => setLoading(null));
     };
 
-    const first = entries[0];
     const compacting = (view.live.compactions ?? []).length > 0;
     const conversation = view.conversation;
     const started = runStart(conversation.id, entries, busy);
@@ -1934,16 +2079,6 @@ export function Transcript({ jumpSlot }) {
         typeof stoppedAt === "number" &&
         stoppedAt >= (newest.at ?? Infinity);
 
-    const empty = () => entries.length === 0 && !busy && html`<${EmptyHint} view=${view} />`;
-    const transcript = () => html`<${Items}
-        items=${items}
-        results=${results}
-        slots=${slots}
-        approvals=${approvals}
-        busy=${busy}
-        conversationId=${conversation.id}
-    />`;
-    const builtIn = () => [empty(), transcript()];
     const waiting = custom || busy || compacting ? cardWaiting(view.surfaces) : "";
     const reveal = custom && revealing === viewKey("conversation");
     // A parked input card and the latest run's failure or stop must stay reachable in a summary-only view.
@@ -1952,35 +2087,94 @@ export function Transcript({ jumpSlot }) {
         !busy &&
         ((tail?.type === "reply" && ["error", "aborted"].includes(tail.entry.stopReason)) ||
             (tail?.type === "activity" && stoppedInCall(tail, results)));
-    const body =
-        !custom || reveal || waiting || recoveringRun
-            ? builtIn()
-            : renderView("conversation", builtIn, () => ({
-                  model: {
-                      conversationId,
-                      title: conversation.title ?? "New session",
-                      busy,
-                      hasEarlier:
-                          start > 0 ||
-                          unloaded > 0 ||
-                          first?.kind === "compaction" ||
-                          first?.kind === "reset",
-                      rows: visible,
-                  },
-                  actions: {
-                      open(id) {
-                          if (typeof id === "string" && visible.some((row) => row.id === id)) {
-                              openTranscriptEntry(conversationId, Number(id));
-                          }
-                      },
-                      bottom() {
-                          if (scroller.current && store.state.conversationId === conversationId) {
-                              jumpToBottom({ detail: 0 });
-                          }
-                      },
-                  },
-                  parts: { Empty: empty, Transcript: transcript },
-              }));
+
+    pageRows.begin();
+
+    const shared = { rows: pageRows, results, conversationId, view, users: store.state.users };
+    const past = pastItems && {
+        items: rowsOf(pastItems, {
+            ...shared,
+            slots: NO_SLOTS,
+            approvals: NO_APPROVALS,
+            busy: false,
+            past: true,
+        }),
+        older: history.length > 0 && historyMeta?.hasOlder !== false,
+        gap: historyMeta?.detached === true,
+        around: historyMeta?.aroundEntryId == null ? null : String(historyMeta.aroundEntryId),
+    };
+    const model = {
+        conversationId,
+        title: conversation.title ?? "New session",
+        busy,
+        hasEarlier: early || begun,
+        rows: visible,
+        items: rowsOf(items, { ...shared, slots, approvals, busy }),
+        history: past && Object.freeze(past),
+        loading,
+        arriving: settledFor === conversationId,
+        forkedFrom:
+            conversation.forkedFrom && sessionsLoaded
+                ? Object.freeze({
+                      id: source ? source.id : null,
+                      title: source?.title ?? null,
+                  })
+                : null,
+    };
+    const { empty, Where } = emptyOf(view);
+    const pageActions = {
+        open(id) {
+            if (typeof id === "string" && visible.some((row) => row.id === id)) {
+                openTranscriptEntry(conversationId, Number(id));
+            }
+        },
+        bottom() {
+            if (scroller.current && store.state.conversationId === conversationId) {
+                jumpToBottom({ detail: 0 });
+            }
+        },
+        earlier: inSession(conversationId, () => {
+            if (loading === null && (early || begun)) {
+                showEarlier();
+            }
+        }),
+        current: inSession(conversationId, () =>
+            store.set({ history: null, historyMeta: null, transcriptFrom: null }),
+        ),
+        source: inSession(conversationId, () => source && navigate(source.id)),
+    };
+    // The whole page, or a piece of it: a view that replaces the rows leaves what stands above them to the app, which
+    // asks the installed page for it, as it does for the pieces that a view places itself.
+    const describe =
+        (part = null) =>
+        () => ({
+            model: {
+                ...model,
+                part,
+                empty: entries.length === 0 && !busy ? empty : null,
+            },
+            actions: pageActions,
+            steady: pageRows.mounts(),
+            parts: {
+                ...pageRows.mounts(),
+                Where,
+                Empty: () => installed("Empty"),
+                Transcript: () => installed("Transcript"),
+            },
+        });
+
+    const plain = (part) => () => {
+        const { model: facts, actions: act, parts } = describe(part)();
+
+        return plainPage({ model: facts, actions: act, parts });
+    };
+
+    const installed = (part) => renderDefault("conversation", plain(part), describe(part));
+    const body = !custom
+        ? installed(null)
+        : reveal || waiting || recoveringRun
+          ? installed("Body")
+          : renderView("conversation", plain("Body"), describe("Body"));
 
     return html`<main
         class="scroller"
@@ -1994,36 +2188,11 @@ export function Transcript({ jumpSlot }) {
             class=${`transcript ${entrance.current}`}
             data-part="transcript"
             ref=${column}
+            onFocusIn=${noteFocus}
             onAnimationEnd=${landed}
             onAnimationCancel=${landed}
         >
-            ${
-                conversation.forkedFrom &&
-                sessionsLoaded &&
-                (source
-                    ? html`<button class="breadcrumb" onClick=${() => navigate(source.id)}>
-                        <${Icon} name="fork" size=${14} /> Forked from ${source.title ?? "New session"}
-                    </button>`
-                    : html`<p class="muted small">
-                        <${Icon} name="fork" size=${14} /> Forked from another session
-                    </p>`)
-            }
-            ${
-                start > 0 || unloaded > 0
-                    ? html`<div class="divider">
-                        <button class="link" disabled=${fetching} onClick=${showEarlier}>
-                            ${fetching ? html`<${Spinner} /> Loading earlier messages` : "Show earlier messages"}
-                        </button>
-                    </div>`
-                    : first &&
-                      (first.kind === "compaction" || first.kind === "reset") &&
-                      html`<${History}
-                          firstId=${first.id}
-                          results=${results}
-                          keepPlace=${keepPlace}
-                          conversationId=${conversation.id}
-                      />`
-            }
+            ${custom && installed("Start")}
             ${
                 reveal &&
                 html`<div class="divider">
