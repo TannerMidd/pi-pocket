@@ -29,7 +29,7 @@ import { basename, dirname, join, normalize } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { Extension, Registry } from "@earendil-works/pi-durable";
 import { describe } from "./errors.ts";
-import { documentImports } from "./extension-document-imports.ts";
+import { documentImports, dropInEntry } from "./extension-document-imports.ts";
 import { ExtensionWebs, OLDEST_POCKET_API, POCKET_API } from "./extension-web.ts";
 import type { ExtensionModule, PocketHost, WebAccess } from "./host.ts";
 
@@ -405,7 +405,8 @@ export class ExtensionLoader {
     readonly #timers = new Map<string, NodeJS.Timeout>();
     /** Drop-ins already reported for having a built-in module's name, so each is reported once. */
     readonly #clashes = new Set<string>();
-    readonly #watchers: FSWatcher[] = [];
+    readonly #watchers = new Map<string, FSWatcher>();
+    #watching = false;
     readonly #notify: (level: "info" | "warning" | "error", message: string) => void;
     /**
      * Each file's latest load, counted. A load counts only while it is the latest: one that finishes after a newer load
@@ -413,7 +414,12 @@ export class ExtensionLoader {
      */
     readonly #generations = new Map<string, number>();
     readonly #loadLimitMs: number;
-    readonly #stopDocumentImports: () => void;
+    readonly #stopDocumentImports: () => void = () => {};
+    /** Relative TypeScript imports of the latest attempt, including an attempt that failed in a helper. */
+    readonly #helpers = new Map<
+        string,
+        { version: string; stamps: Map<string, string | undefined> }
+    >();
     /** The folder of each file's latest load: its removal from that folder takes that version away. */
     readonly #sources = new Map<string, string>();
     /** Each module file's stamp at its latest load (`stampOf`): an event that leaves the file so loads nothing. */
@@ -454,10 +460,27 @@ export class ExtensionLoader {
         this.#notify = options.notify ?? ((level, message) => host.notice(level, message));
         this.#loadLimitMs = options.loadLimitMs ?? LOAD_LIMIT_MS;
         this.#pipChanged = options.pipChanged ?? (() => {});
-        this.#stopDocumentImports =
-            this.#dropIn === undefined
-                ? () => {}
-                : documentImports(this.#dropIn, (message) => this.#notify("warning", message));
+
+        if (this.#dropIn !== undefined) {
+            this.#stopDocumentImports = documentImports(
+                this.#dropIn,
+                (message) => this.#notify("warning", message),
+                (file, version, path) => {
+                    const graph = this.#helpers.get(file);
+
+                    // Imports after a reload or removal still belong to their original version, not to its successor.
+                    if (graph?.version !== version || graph.stamps.has(path)) {
+                        return;
+                    }
+
+                    graph.stamps.set(path, stampOf(path));
+
+                    if (!this.#watchers.has(dirname(path))) {
+                        this.#syncWatches();
+                    }
+                },
+            );
+        }
     }
 
     /** Every module, built-in ones first in install order. A drop-in with a built-in's name is left out. */
@@ -583,6 +606,8 @@ export class ExtensionLoader {
         // A load still running for it installs nothing.
         this.#generation(file);
         this.#sources.delete(file);
+        this.#helpers.delete(file);
+        this.#syncWatches();
 
         for (const extension of this.#installed.get(file) ?? []) {
             try {
@@ -720,6 +745,8 @@ export class ExtensionLoader {
             }
 
             throw error;
+        } finally {
+            this.#syncWatches();
         }
     }
 
@@ -730,12 +757,21 @@ export class ExtensionLoader {
         deadline: number,
     ): Promise<Extension[]> {
         const { file } = module;
-        // A load waits for the module (its import, and an async default export), but not forever: one that never settles
-        // would hold up the server's start, and every load after it.
-        const url =
-            pathToFileURL(join(module.directory, file)).href +
-            // Each load its own address, or a second load in the same millisecond would get the first one's module.
-            (cacheBust ? `?v=${Date.now()}-${++imports}` : "");
+        // An address for this load alone, even in the same millisecond. Drop-ins always get a fresh helper graph,
+        // also when a second loader opens the same folder in this process.
+        const version = `${Date.now()}-${++imports}`;
+        let url: string;
+
+        if (module.source === "drop-in") {
+            this.#helpers.set(file, { version, stamps: new Map() });
+            url = dropInEntry(module.directory, file, version);
+        } else {
+            this.#helpers.delete(file);
+            url =
+                pathToFileURL(join(module.directory, file)).href +
+                (cacheBust ? `?v=${version}` : "");
+        }
+
         const loaded = (await this.#within(import(url), deadline, file)) as ExtensionModule;
 
         // The import can take a while (a module may wait at its top level): the module may be off by now, or edited.
@@ -1031,9 +1067,33 @@ export class ExtensionLoader {
     /** Watch both folders and reload a module shortly after it changes. Keeps the old code when the new one fails. */
     watch(): void {
         this.#webs.watch();
+        this.#watching = true;
+        this.#syncWatches();
+    }
 
-        for (const directory of [this.#builtIn, this.#dropIn]) {
-            if (directory === undefined) {
+    /** Watch the two roots and just the folders of imported helpers, never a recursive walk into packages. */
+    #syncWatches(): void {
+        if (!this.#watching) {
+            return;
+        }
+
+        const folders = new Set([this.#builtIn, this.#dropIn]);
+
+        for (const { stamps } of this.#helpers.values()) {
+            for (const path of stamps.keys()) {
+                folders.add(dirname(path));
+            }
+        }
+
+        for (const [directory, watcher] of this.#watchers) {
+            if (!folders.has(directory)) {
+                watcher.close();
+                this.#watchers.delete(directory);
+            }
+        }
+
+        for (const directory of folders) {
+            if (directory === undefined || this.#watchers.has(directory)) {
                 continue;
             }
 
@@ -1051,7 +1111,7 @@ export class ExtensionLoader {
                 );
 
                 watcher.on("error", warn);
-                this.#watchers.push(watcher);
+                this.#watchers.set(directory, watcher);
             } catch (error) {
                 warn(error);
             }
@@ -1060,20 +1120,36 @@ export class ExtensionLoader {
 
     /** Release directory handles without unloading the extensions. */
     stopWatching(): void {
-        for (const watcher of this.#watchers) {
+        this.#watching = false;
+
+        for (const watcher of this.#watchers.values()) {
             watcher.close();
         }
 
-        this.#watchers.length = 0;
+        this.#watchers.clear();
     }
 
     #changed(file: string, directory: string): void {
-        if (this.#paused) {
+        if (this.#paused || !this.#watching) {
             return;
         }
 
-        // A browser module's file, or its folder: tabs load the new version.
-        this.#webs.touched(directory, file);
+        if (directory === this.#builtIn || directory === this.#dropIn) {
+            // A browser module's file, or its folder: tabs load the new version.
+            this.#webs.touched(directory, file);
+        }
+
+        if (directory !== this.#builtIn && (directory !== this.#dropIn || file.startsWith("_"))) {
+            const path = join(directory, file);
+
+            for (const [entry, { stamps }] of this.#helpers) {
+                if (stamps.has(path) && helperChanged(path, stamps.get(path))) {
+                    this.#schedule(entry, this.#dropIn!);
+                }
+            }
+
+            return;
+        }
 
         if (!file.endsWith(".ts") || file.endsWith(".test.ts") || file.startsWith("_")) {
             return;
@@ -1083,6 +1159,10 @@ export class ExtensionLoader {
             this.#reportClashes();
         }
 
+        this.#schedule(file, directory);
+    }
+
+    #schedule(file: string, directory: string): void {
         // A moment later, for an edit and a removal alike: an editor that saves by writing a new file and renaming it
         // over the old one removes the file for an instant, and that is no removal. One wait for each file in each
         // folder: a built-in's edit and a drop-in's of the same name do not share one.
@@ -1130,7 +1210,14 @@ export class ExtensionLoader {
         }
 
         // The file as it was loaded: Windows reports a read or a new attribute too (the Extensions sheet reads each file).
-        if (this.#stamps.has(file) && this.#stamps.get(file) === stampOf(join(directory, file))) {
+        const helpers = this.#helpers.get(file)?.stamps;
+
+        if (
+            this.#stamps.has(file) &&
+            this.#stamps.get(file) === stampOf(join(directory, file)) &&
+            (helpers === undefined ||
+                ![...helpers].some(([path, stamp]) => helperChanged(path, stamp)))
+        ) {
             return;
         }
 
@@ -1287,6 +1374,21 @@ function stampOf(path: string): string | undefined {
         return stats.isDirectory() ? "folder" : `${stats.ino}:${stats.size}:${stats.mtimeMs}`;
     } catch {
         return undefined;
+    }
+}
+
+/** A removal merits a load error. A link replacing a local helper must not activate its target by itself. */
+function helperChanged(path: string, stamp: string | undefined): boolean {
+    const now = stampOf(path);
+
+    if (stamp === now) {
+        return false;
+    }
+
+    try {
+        return realpathSync.native(path) === path;
+    } catch {
+        return now === undefined;
     }
 }
 

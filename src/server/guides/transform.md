@@ -183,7 +183,7 @@ For a drop-in with a server part, name what it reads, runs, and calls, and give 
 | They cannot reach the menu, or the tab hangs  | Open the app with `?noext=1` at the end of its address: no drop-in's browser part and no theme loads in that tab. Turn it off there |
 | A theme hides something                       | The same address, then Appearance → **Pocket**                                                                                      |
 | An edit loads but is wrong                    | Put back the copy from section 6                                                                                                    |
-| A helper file changed and nothing happens     | A server file that a module imports loads again only after a restart. The owner restarts, never you                                 |
+| A helper file changed and nothing happens     | Check `.status.json` and [which helpers reload](../../../docs/extensions/modules.md#loading-it-again). Only the owner restarts      |
 
 First get the person back to a working app. Then find the cause.
 
