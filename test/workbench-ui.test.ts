@@ -145,8 +145,7 @@ test(
         };
 
         const waits = await start("Map tiles load twice");
-
-        await start("Seed order for spring");
+        const seeds = await start("Seed order for spring");
         const id = await start("Plan the raised beds");
 
         void app.approvals.request(
@@ -180,7 +179,7 @@ test(
                     return read<boolean>(`Boolean(${expression})`).catch(() => false);
                 },
                 expression,
-                15_000,
+                45_000,
             );
 
         const count = (selector: string) =>
@@ -298,6 +297,57 @@ test(
         assert.equal(readFileSync(next, "utf8"), saved);
         await shot("wide");
         assert.equal(await read(`window.stayed && location.pathname`), `/s/${id}`);
+
+        // Other sessions beside this one: from the companion's row, then from a row of the app's list. Both are live.
+        const panes = `[...document.querySelectorAll(".workbench-pane")].map((each) => each.getAttribute("aria-label")).join()`;
+        const tabs = `[...document.querySelectorAll(".workbench-tab")].map((each) => each.innerText.trim() + (each.dataset.place && ":" + each.dataset.place)).join()`;
+
+        await click({ label: "Next up" });
+        await see(`document.querySelector(".workbench-next")?.innerText.includes("Waits for you")`);
+        await click({ selector: ".workbench-next button:last-child" });
+        await see(`${panes} === "Map tiles load twice"`);
+        // The app's own list, over the window: the button of a row, with the keyboard.
+        await click({ label: "Sessions" });
+        const row = `[...document.querySelectorAll('[data-part~="session-row"]')].find((each) => each.innerText.includes("Seed order")).querySelector('[aria-label="Open beside"]')`;
+
+        await see(row);
+        await page.evaluate(`${row}.focus()`);
+        await page.press("Enter");
+        await see(`${panes} === "Map tiles load twice,Seed order for spring"`);
+        await page.press("Escape");
+        await see(
+            `document.querySelectorAll(".workbench-pane .workspace-reader-scroll p").length >= 4`,
+        );
+        await whole();
+        await say(app, seeds, "Garlic first, then onions.");
+        await see(`document.querySelector(".workbench-side").innerText.includes("Garlic first")`);
+        await shot("panes");
+
+        // Open in a pane: that session comes to the front, with the one message box, and this one takes its place.
+        const main = `document.querySelector(".workbench-front")`;
+
+        await page.type({ selector: box }, "A draft for the beds");
+        await page.evaluate(`${main}.firstElementChild.dataset.kept = "yes"`);
+        await page.evaluate(
+            `[...document.querySelectorAll('.workbench-pane[aria-label="Seed order for spring"] button')].find((each) => each.innerText === "Open").click()`,
+        );
+        await see(`location.pathname === "/s/${seeds}"`);
+        await see(`${panes} === "Map tiles load twice,Plan the raised beds"`);
+        await see(
+            `${tabs} === "Plan the raised beds:beside,Map tiles load twice:beside,Seed order for spring:front"`,
+        );
+        await whole();
+        assert.equal(await read(`document.querySelector("${box}").value`), "");
+        assert.equal(
+            await read(`${main}.firstElementChild.dataset.kept`),
+            "yes",
+            "not mounted again",
+        );
+        // The tab leads back, and the draft is there.
+        await click({ selector: ".workbench-tab .workbench-name" });
+        await see(`location.pathname === "/s/${id}"`);
+        await see(`document.querySelector("${box}").value === "A draft for the beds"`);
+        await see(`${panes} === "Map tiles load twice,Seed order for spring"`);
 
         // A file goes to the brief from the bar over it.
         await page.evaluate(

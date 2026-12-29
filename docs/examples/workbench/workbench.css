@@ -354,6 +354,74 @@
     padding-inline-start: 18px;
 }
 
+/* ─── Pi's steps ───────────────────────────────────────────────────────── */
+
+.workbench-step {
+    min-width: 0;
+    padding-inline-start: 8px;
+    border-inline-start: 2px solid transparent;
+}
+
+.workbench-step[data-state="running"] {
+    border-color: var(--accent);
+}
+
+.workbench-step[data-state="error"] {
+    border-color: var(--err);
+}
+
+.workbench-line {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    box-sizing: border-box;
+    width: 100%;
+    min-height: 30px;
+    margin: 0;
+    padding: 0 8px 0 0;
+    border: 0;
+    border-radius: var(--r-row, 2px);
+    background: none;
+    color: var(--body, var(--text));
+    cursor: pointer;
+    font: 12px var(--mono);
+    text-align: start;
+}
+
+.workbench-line:focus-visible {
+    outline: 2px solid var(--focus-ring, var(--accent));
+    outline-offset: -2px;
+}
+
+.workbench-line b,
+.workbench-line small {
+    flex: none;
+    color: var(--muted);
+    font-size: inherit;
+    font-weight: 400;
+}
+
+.workbench-step[data-state="error"] .workbench-line :is(b, small) {
+    color: var(--err);
+}
+
+.workbench-what {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.workbench-sr {
+    position: absolute;
+    overflow: hidden;
+    width: 1px;
+    height: 1px;
+    clip-path: inset(50%);
+    white-space: nowrap;
+}
+
 /* ─── Home ─────────────────────────────────────────────────────────────── */
 
 .workbench-resume {
@@ -397,6 +465,7 @@
     }
 
     .workbench-row,
+    .workbench-line,
     .workbench-resume,
     .workbench-point label,
     .workbench-brief form input,

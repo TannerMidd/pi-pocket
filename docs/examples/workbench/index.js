@@ -121,7 +121,7 @@ function setupDesktop(pocket) {
         return [
             html`<${parts.Navigation} key="navigation" />`,
             html`<${ui.Column} key="bench" style=${{ flex: 1, minWidth: 0 }}>
-                <${ui.Row} aria-label="Open sessions" style=${{ gap: 8, padding: 8 }}>
+                <${ui.Row} aria-label="Open sessions" style=${{ gap: "8px", padding: "8px" }}>
                     ${bench.tabs
                         .map(find)
                         .filter(Boolean)
@@ -773,6 +773,72 @@ export default function setup(pocket) {
                       </ul>
                   </div>`
                 : html`<${BuiltIn} />`,
+    });
+
+    // ─── Pi's steps: a command and an edit are 1 line each, also in earlier history ──
+
+    const SIGNS = { bash: "$", edit: "±" };
+
+    /** The words, the output, and the diff are the app's own parts: this module never gets them. */
+    function Step({ model, actions, parts }) {
+        const { tool, state: how, open, changes, compact } = model;
+
+        return html`<div class="workbench-step" data-state=${how}>
+            ${
+                !compact &&
+                html`<button
+                    type="button"
+                    class="workbench-line"
+                    aria-expanded=${open}
+                    onClick=${actions.toggle}
+                >
+                    <b aria-hidden="true">${SIGNS[tool]}</b>
+                    <span class="workbench-sr">${tool}</span>
+                    <span class="workbench-what"><${parts.Subject} /></span>
+                    ${
+                        changes
+                            ? html`<small>+${changes.added} −${changes.removed}</small>`
+                            : parts.Outcome && html`<small><${parts.Outcome} /></small>`
+                    }
+                </button>`
+            }
+            ${parts.Beside && html`<${parts.Beside} />`}
+            ${parts.Extras && html`<${parts.Extras} />`}
+            ${open && parts.Body && html`<${parts.Body} />`}
+        </div>`;
+    }
+
+    pocket.contribute("pocket-transcript.tool", {
+        id: "step",
+        title: "Workbench step",
+        key: Object.keys(SIGNS),
+        component: Step,
+    });
+
+    /** Under a command that failed: what must be true before the work is done. */
+    pocket.contribute("pocket-transcript.step-extra", {
+        id: "must-pass",
+        title: "Add to the brief",
+        key: "bash",
+        component: ({ model }) =>
+            model.state === "error" &&
+            html`<button
+                type="button"
+                class="button small"
+                onClick=${() =>
+                    pocket
+                        .api(
+                            `briefs/${model.conversationId}`,
+                            { add: "The command that failed passes" },
+                            { method: "PATCH" },
+                        )
+                        .then(
+                            () => pocket.notify("info", "Added to the brief."),
+                            (failure) => pocket.notify("error", failure.message),
+                        )}
+            >
+                Must pass
+            </button>`,
     });
 
     /** For other modules: which sessions stand where, and a way to put one beside. Ask for it with `use` each time. */
