@@ -16,6 +16,7 @@ export const DEFAULTS = Object.freeze({
     conversation: "ext:pocket-transcript:page",
     message: "ext:pocket-transcript:message",
     turn: "ext:pocket-transcript:answer",
+    activity: "ext:pocket-transcript:activity",
     composer: "ext:pocket-composer:box",
 });
 

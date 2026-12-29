@@ -1,10 +1,11 @@
 // What the transcript's parts share: when new rows can move, the message clock, the unrolling of what a
-// person opened, a kept map's bound, the subagents' key, and `Memo`. It imports no part of the transcript.
+// person opened, a kept map's bound, the subagents' key, `Memo`, and the rows that a view draws. It imports no part of
+// the transcript.
 import { Component } from "preact";
 import { fromServer } from "./seen.js";
 import { DEFAULTS } from "./shipped-points.js";
 import { stateOf } from "./subagents.js";
-import { clockTime } from "./ui.js";
+import { clockTime, html } from "./ui.js";
 import { openSheet, store } from "./store.js";
 import { renderDefault } from "./views.js";
 
@@ -128,4 +129,49 @@ export class Memo extends Component {
     render({ children }) {
         return children;
     }
+}
+
+const sameDeps = (before, after) =>
+    before.length === after.length &&
+    before.every((value, index) => Object.is(value, after[index]));
+
+/**
+ * The rows of one draw as a view gets them: the page's, or the steps of a group. A row's facts are the same object for
+ * as long as what it shows is the same, so a view can skip it, and a long thread stays cheap while Pi streams into its
+ * newest message.
+ */
+export function createRows() {
+    let before = new Map();
+    let rows = new Map();
+    let mounts = {};
+
+    return {
+        begin() {
+            before = rows;
+            rows = new Map();
+            mounts = {};
+        },
+        /** One row: `facts()` when it is new or changed, and `draw(facts)`, what only the app draws of it. */
+        row(key, deps, facts, draw) {
+            const name = String(key);
+            let row = before.get(name);
+
+            if (!row || !sameDeps(row.deps, deps)) {
+                const now = Object.freeze({ key: name, ...facts() });
+
+                row = {
+                    deps,
+                    facts: now,
+                    // As lasting as the facts, so that a kept row does not draw its mount again either (`views.js`).
+                    mount: () => html`<${Memo} deps=${deps}>${draw(now)}<//>`,
+                };
+            }
+
+            rows.set(name, row);
+            mounts[name] = row.mount;
+
+            return row.facts;
+        },
+        mounts: () => mounts,
+    };
 }

@@ -30,8 +30,8 @@ import { Boot, html, Icon, shortPath, usePresence, writtenText } from "./ui.js";
 import {
     agentsKey,
     COARSE,
+    createRows,
     inSession,
-    Memo,
     openTranscriptEntry,
     settle,
     settledFor,
@@ -335,50 +335,6 @@ function stoppedInCall(item, results) {
     return STOPPED.test(results.get(last?.block.id)?.text ?? "");
 }
 
-const sameDeps = (before, after) =>
-    before.length === after.length &&
-    before.every((value, index) => Object.is(value, after[index]));
-
-/**
- * The rows of one draw as a view gets them. A row's facts are the same object for as long as what it shows is the same,
- * so a view can skip it, and a long thread stays cheap while Pi streams into its newest message.
- */
-function createRows() {
-    let before = new Map();
-    let rows = new Map();
-    let mounts = {};
-
-    return {
-        begin() {
-            before = rows;
-            rows = new Map();
-            mounts = {};
-        },
-        /** One row: `facts()` when it is new or changed, and `draw(facts)`, what only the app draws of it. */
-        row(key, deps, facts, draw) {
-            const name = String(key);
-            let row = before.get(name);
-
-            if (!row || !sameDeps(row.deps, deps)) {
-                const now = Object.freeze({ key: name, ...facts() });
-
-                row = {
-                    deps,
-                    facts: now,
-                    // As lasting as the facts, so that a kept row does not draw its mount again either (`views.js`).
-                    mount: () => html`<${Memo} deps=${deps}>${draw(now)}<//>`,
-                };
-            }
-
-            rows.set(name, row);
-            mounts[name] = row.mount;
-
-            return row.facts;
-        },
-        mounts: () => mounts,
-    };
-}
-
 const anchorName = (id) => `entry-${id}`;
 
 /** A row's facts, with what most kinds of row do not have. */
@@ -406,6 +362,7 @@ function rowsOf(
     const messageView = `${viewKey("message")} ${viewKey(MESSAGE_TEXT)}`;
     const turnView = viewKey("turn");
     const activityView = viewKey("activity");
+    const activityChosen = hasView("activity");
     const me = store.state.me?.id;
 
     items.forEach((item, index) => {
@@ -532,7 +489,7 @@ function rowsOf(
                 : []),
             skills.join(),
             activityView,
-            Boolean(activityView && newest && approvals.length),
+            Boolean(activityChosen && newest && approvals.length),
             item.steps.length,
             item.before.length,
             item.before[0]?.block,
@@ -553,7 +510,7 @@ function rowsOf(
         // The calls before the rows shown count in the group's line: their results, for its time.
         for (const step of item.before) {
             if (step.block.type === "toolCall") {
-                if (activityView) {
+                if (activityChosen) {
                     deps.push(...callDeps(step.block, results, slots, approvals));
                 } else {
                     deps.push(results.get(step.block.id));
@@ -964,7 +921,7 @@ export function Transcript({ jumpSlot }) {
     }
 
     // Another version of the page, or none, draws the same rows again: the reader stays at theirs, as in a kept session.
-    const drawer = ["conversation", "message", "turn"].map(viewKey).join(" ");
+    const drawer = ["conversation", "message", "turn", "activity"].map(viewKey).join(" ");
     const drew = useRef(drawer);
 
     if (drew.current !== drawer) {

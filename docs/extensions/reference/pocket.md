@@ -2708,6 +2708,7 @@ What `rail`, `menu`, `launcher`, `page`, `sheet`, `fence`, `fileViewer`, `mentio
 ```ts
 interface IconProps {
     class?: string;
+    part?: string;
     stroke?: number;
     name?: string;
     path?: string;
@@ -2718,6 +2719,7 @@ interface IconProps {
 Since 0.14.0 · Stable
 
 - `class`, `stroke` (unreleased): an extra CSS class and the stroke width in the 24 × 24 icon.
+- `part` (unreleased): its `data-part`, for themes.
 - `name`: the name of one of the app's icons.
 - `path`: an icon of your own, as for `iconPath`.
 - `size`: its width and height, in pixels.

@@ -408,7 +408,10 @@ test(
 test(
     "a view is opt-in, composes stable parts, and restores the built-in on failure",
     real,
-    async () => {
+    async (t) => {
+        // What the place itself gives, with no shipped view of Home over it.
+        await app.setExtensionEnabled(owner(app), "pocket-home.ts", false);
+        t.after(() => app.setExtensionEnabled(owner(app), "pocket-home.ts", true));
         await visit(`${base}/s/${session}`);
         await meterReady();
 
