@@ -44,6 +44,25 @@ export default function setup(pocket) {
         available: () => current().background,
         run: () => open("background"),
     });
+    // The open session's, in Activity.
+    pocket.menu({
+        id: "here-background",
+        label: "Background",
+        icon: "terminal",
+        group: "activity",
+        keepMenu: true,
+        available: () => current().commands,
+        run: () => open("background"),
+    });
+    pocket.menu({
+        id: "here-schedules",
+        label: "Scheduled messages",
+        icon: "clock",
+        group: "activity",
+        keepMenu: true,
+        available: () => current().schedules,
+        run: () => open("schedules"),
+    });
     const schedules = {
         id: "schedules",
         label: "Scheduled messages",

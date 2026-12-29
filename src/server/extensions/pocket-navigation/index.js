@@ -201,7 +201,10 @@ export default function setup(pocket) {
                 group.push(html`<${parts[id]} key=${id} />`);
                 shown.push(id);
             } else if (!(part && id === "core:account")) {
-                const node = places[id.slice(5)]?.();
+                // A module's own place comes as its drawn button.
+                const node = places[id.replace(/^core:/, "")]
+                    ? places[id.replace(/^core:/, "")]()
+                    : parts[id] && html`<${parts[id]} />`;
 
                 if (node) {
                     group = null;

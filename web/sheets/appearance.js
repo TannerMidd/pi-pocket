@@ -31,6 +31,7 @@ import { pipAvailable } from "../pip.js";
 import { QUOTE_STYLES, quoteStyleOf } from "../quote-box.js";
 import { galleryAvailable } from "./gallery.js";
 import { LayoutParts, SettingRow } from "./layout.js";
+import { settingsRows } from "../settings-rows.js";
 import { memoryAvailable } from "./memory.js";
 
 // Key hints are for people with a keyboard: a touch screen has none.
@@ -664,16 +665,7 @@ function AppearanceLayout({ p, desktop, area }) {
                     )}
                 </div>
             <//>
-            <${SettingRow}
-                title="Peek tiles"
-                detail=${`Active sessions beside this one${touch ? "" : keyHint("core:peeks")}`}
-            >
-                <${Switch}
-                    on=${p.peeks}
-                    label="Peek tiles"
-                    onChange=${() => setPrefs({ peeks: !p.peeks })}
-                />
-            <//>
+            ${settingsRows("window")}
             ${
                 desktop?.wallpaper &&
                 html`<${SettingRow}

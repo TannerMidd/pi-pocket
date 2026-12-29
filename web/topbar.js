@@ -4,11 +4,9 @@ import { useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 
 import { folderColor } from "./avatar.js";
 import { goBack } from "./back.js";
 import { PeopleButton } from "./chat.js";
-import { subagentsAvailable } from "./delegation.js";
-import { artifactsAvailable, openMedia } from "./media.js";
+import { openMedia } from "./media.js";
 import { keyHint } from "./keys.js";
 import { LinkedSessions } from "./linked-sessions.js";
-import { PeeksButton } from "./peeks.js";
 import { closePip, pipAvailable, pipBoard } from "./pip.js";
 import { EssentialNav, sessionMark } from "./sessions.js";
 import { headLabel } from "./sheets/branch.js";
@@ -29,34 +27,14 @@ import { html, Icon, modelLabel, shortModelName, shortPath, useEdge } from "./ui
 import { hasView, renderView, viewKey } from "./views.js";
 import { TOUCH, WIDE } from "./wide.js";
 
-// Keep the saved ids, including those a module names in `before` and `after`. A button without
-// an independent feature control draws through the bar's button point, also in a person's view.
-const IN_MENU = { optional: true, note: "In the menu" };
-const hasAgents = () => subagentsAvailable() || (store.state.view.subagents?.length ?? 0) > 0;
-const sessionButton = (spec) =>
-    defineItem("topbar", { ...spec, render: ({ button }) => button?.(spec.id) });
-
-sessionButton({
-    id: "core:subagents",
-    ...IN_MENU,
-    label: "Subagents working",
-    order: 100,
-    available: hasAgents,
-});
-sessionButton({ id: "core:find", label: "Find", order: 150 });
+// The app's own buttons, with their saved ids: a module names them in `before` and `after`. The buttons of a feature come
+// from its module (`pocket.topbar`). Find is the session's own: it draws through the bar's button point, also in a
+// person's view.
 defineItem("topbar", {
-    id: "core:peeks",
-    ...IN_MENU,
-    label: "Peek tiles",
-    order: 300,
-    render: () => html`<${PeeksButton} />`,
-});
-sessionButton({
-    id: "core:artifacts",
-    ...IN_MENU,
-    label: "Artifacts",
-    order: 600,
-    available: artifactsAvailable,
+    id: "core:find",
+    label: "Find",
+    order: 150,
+    render: ({ button }) => button?.("core:find"),
 });
 defineItem("topbar", {
     id: "core:people",
@@ -270,8 +248,8 @@ export function Topbar({ jumpSlot, essential = false }) {
                 openSheet({ type: "worktree" });
             }
         }),
-        artifacts: here(() => artifactsAvailable() && openMedia("artifacts")),
-        subagents: here(() => hasAgents() && openSubagents()),
+        artifacts: here(() => openMedia("artifacts")),
+        subagents: here(() => store.state.view.subagents?.length > 0 && openSubagents()),
         overflow: here((ids) => {
             if (Array.isArray(ids)) {
                 overflow(ids);

@@ -18,7 +18,7 @@ const {
 } = (await web("panel-dock")) as {
     checkDock(kind: string, spec: Dict): void;
     dockAvailable(spec: Dict): boolean;
-    dockValue(callback: () => unknown, fallback: string): string;
+    dockValue<T>(callback: (given: never) => unknown, fallback: T, given?: object): T;
     launcherAction(record: Dict, spec: Dict, id: string, activate: () => void): Item;
     launcherCommands(items: Item[], taken: Set<string>): Item["slash"][];
     panelPatch(module: string, id: string, item: string): Dict;
@@ -72,6 +72,13 @@ test("a malformed dock fails registration, a bad availability check fails closed
     assert.throws(() => checkDock("launcher", { listed: "no" }), /listed/);
     assert.throws(() => checkDock("menu", { keepMenu: "yes" }), /keepMenu/);
     assert.throws(() => checkDock("composerButton", { pressed: true }), /pressed/);
+    assert.throws(() => checkDock("rail", { group: "account" }), /group/);
+    assert.throws(() => checkDock("rail", { getBadge: 3 }), /getBadge/);
+    assert.throws(() => checkDock("rail", { label: () => "Name" }), /label/);
+    assert.throws(() => checkDock("place", { news: true }), /news/);
+    for (const group of [undefined, "tools", "activity", "navigation"]) {
+        checkDock("rail", { group, label: "Notes", keepMenu: true, pins: () => [] });
+    }
     assert.throws(
         () => checkDock("launcher", { slash: { name: "/notes", description: "Notes", run() {} } }),
         /slash/,
@@ -92,6 +99,12 @@ test("a malformed dock fails registration, a bad availability check fails closed
         dockValue(() => ({}), "text"),
         "text",
     );
+    // Where a navigation button would show is given to it, and still fails closed.
+    const shows = ({ location }: { location: string }) => location === "bar";
+
+    assert.equal(dockValue(shows, false, { location: "bar" }), true);
+    assert.equal(dockValue(shows, false, { location: "rail" }), false);
+    assert.equal(dockValue(shows, false), false);
 });
 
 test("launcher commands respect existing names and stop with the action that supplied them", () => {

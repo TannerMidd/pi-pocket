@@ -36,6 +36,21 @@ export function checkDock(kind, spec) {
         launcher: ["available", "getLabel", "runKey"],
         menu: ["available", "getHint"],
         composerButton: ["button", "available", "pressed"],
+        rail: [
+            "available",
+            "getTitle",
+            "getHint",
+            "getBadge",
+            "current",
+            "pressed",
+            "lit",
+            "news",
+            "alert",
+            "press",
+            "pins",
+            "shows",
+        ],
+        place: ["available", "getBadge", "pressed", "news"],
     };
     const name = `pocket.${kind} ${spec.id}`;
 
@@ -49,7 +64,21 @@ export function checkDock(kind, spec) {
         throw new Error(`${name}: use frame: "own" to draw the panel's frame`);
     }
 
-    if (kind === "menu" && spec.keepMenu !== undefined && typeof spec.keepMenu !== "boolean") {
+    if (kind === "rail" && ![undefined, "tools", "activity", "navigation"].includes(spec.group)) {
+        throw new Error(`${name}: group is "tools", "activity" or "navigation"`);
+    }
+
+    for (const key of { rail: ["label"], place: ["newsLabel"] }[kind] ?? []) {
+        if (spec[key] !== undefined && typeof spec[key] !== "string") {
+            throw new Error(`${name}: ${key} is text`);
+        }
+    }
+
+    if (
+        ["menu", "rail", "place"].includes(kind) &&
+        spec.keepMenu !== undefined &&
+        typeof spec.keepMenu !== "boolean"
+    ) {
         throw new Error(`${name}: keepMenu is true or false`);
     }
 
@@ -94,7 +123,7 @@ export function checkDock(kind, spec) {
 // that are being collected now. Refuse recursion and wrong types, and never put arbitrary values in the shell.
 const reading = new Set();
 
-export function dockValue(read, fallback) {
+export function dockValue(read, fallback, given) {
     if (typeof read !== "function" || reading.has(read)) {
         return fallback;
     }
@@ -102,7 +131,7 @@ export function dockValue(read, fallback) {
     reading.add(read);
 
     try {
-        const value = read();
+        const value = read(given);
 
         return typeof value === typeof fallback ? value : fallback;
     } catch {

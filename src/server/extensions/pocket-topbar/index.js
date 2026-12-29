@@ -65,9 +65,7 @@ export default function setup(pocket) {
     }
 
     function Button({ model, actions }) {
-        const { button: id, waiting, busy, artifacts } = model;
-
-        if (id === "core:find") {
+        if (model.button === "core:find") {
             return html`<button
                 class="icon-button top-toggle find-toggle"
                 aria-label="Find in this session"
@@ -77,38 +75,6 @@ export default function setup(pocket) {
                 onClick=${actions.find}
             >
                 <${Icon} name="search" size=${17} />
-            </button>`;
-        }
-
-        if (id === "core:subagents") {
-            return (
-                busy > 0 &&
-                html`<button
-                    class=${`icon-button badge-host ${waiting > 0 ? "subagents-waiting" : ""}`}
-                    aria-label=${
-                        waiting > 0
-                            ? `Subagents: ${waiting} needs approval, ${busy} active`
-                            : `Subagents: ${busy} working`
-                    }
-                    title=${waiting > 0 ? "Subagents waiting for approval" : "Subagents working"}
-                    onClick=${actions.subagents}
-                >
-                    <span class=${`pulse ${waiting > 0 ? "warn" : ""}`}></span>
-                    <span class="count">${busy}</span>
-                    ${waiting > 0 && html`<span class="badge warn">${waiting}</span>`}
-                </button>`
-            );
-        }
-
-        if (id === "core:artifacts") {
-            return html`<button
-                class=${`icon-button badge-host ${artifacts > 0 ? "top-toggle" : "quiet"}`}
-                aria-label="Artifacts"
-                title="Artifacts"
-                onClick=${actions.artifacts}
-            >
-                <${Icon} name="artifact" />
-                ${artifacts > 0 && html`<span class="badge">${artifacts}</span>`}
             </button>`;
         }
 
@@ -129,7 +95,7 @@ export default function setup(pocket) {
             ${model.touch && html`<${parts.Linked} />`}
             <${parts.Jump} />
             ${model.items.map((id) =>
-                ["core:find", "core:subagents", "core:artifacts"].includes(id)
+                id === "core:find"
                     ? html`<${SessionButton}
                           key=${id}
                           model=${Object.freeze({ ...model, button: id })}

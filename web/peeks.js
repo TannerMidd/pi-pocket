@@ -12,13 +12,13 @@ import { describeCall } from "./calls.js";
 import { CallAnswer, TileCall } from "./call-parts.js";
 import { extPanelShown } from "./extension-ui.js";
 import { keeper } from "./facts.js";
-import { actionText, keyHint } from "./keys.js";
+import { actionText } from "./keys.js";
 import { messageGist } from "./message-gist.js";
 import { useOnScreen } from "./on-screen.js";
+import { provideCore } from "./points.js";
 import { finishedUnseen, markSeen, seenSince } from "./seen.js";
 import {
     canSteer,
-    closeSheet,
     navigate,
     notify,
     openId,
@@ -27,7 +27,7 @@ import {
     workspaceOrder,
 } from "./store.js";
 import { prefs, setPrefs } from "./theme.js";
-import { html, Icon, railState, shortPath, usePresence } from "./ui.js";
+import { html, shortPath, usePresence } from "./ui.js";
 import { renderView } from "./views.js";
 
 /** Wide enough for the column beside the conversation: where People and the Browser panel dock too. */
@@ -162,57 +162,27 @@ export function togglePeeks() {
     }
 }
 
-/** The rail's switch, where the top bar's is out of room (a narrow pane). */
-export function PeeksRailButton() {
-    if (store.state.server?.peeks !== true) {
-        return null;
-    }
+/** Another session waits for a person. */
+const waitsElsewhere = ({ sessions, conversationId }) =>
+    sessions.some(
+        (session) => session.waiting && !session.archived && session.id !== conversationId,
+    );
 
-    const on = peeksOn();
-
-    return html`<button
-        class=${`list-item menu-row tool-row rail-button rail-peeks ${on ? "open" : ""}`}
-        data-part="rail-button"
-        data-state=${railState(on)}
-        title=${`${on ? "Hide peek tiles" : "Peek at other sessions"}${keyHint("core:peeks")}`}
-        aria-label="Peek tiles"
-        aria-pressed=${on}
-        onClick=${() => {
-            closeSheet();
-            togglePeeks();
-        }}
-    >
-        <${Icon} name="tiles" size=${19} />
-        <span class="tool-label">Peek tiles</span>
-    </button>`;
-}
-
-/** The top bar's switch. While off, a dot says another session waits for you. */
-export function PeeksButton() {
-    const { server, sessions, conversationId } = store.state;
-
-    if (server?.peeks !== true) {
-        return null;
-    }
-
-    const on = peeksOn();
-    const waiting =
-        !on &&
-        sessions.some(
-            (session) => session.waiting && !session.archived && session.id !== conversationId,
-        );
-
-    return html`<button
-        class=${`icon-button badge-host top-toggle ${on ? "on" : ""}`}
-        aria-label="Peek tiles"
-        aria-pressed=${on}
-        title=${`${on ? "Hide peek tiles" : "Peek at other sessions"}${keyHint("core:peeks")}`}
-        onClick=${togglePeeks}
-    >
-        <${Icon} name="tiles" size=${18} />
-        ${waiting && html`<span class="peek-dot" aria-hidden="true"></span>`}
-    </button>`;
-}
+// What a module's own switches for the tiles use (`pocket.use("core:peeks")`).
+provideCore(
+    "peeks",
+    Object.freeze({
+        get: () =>
+            Object.freeze({
+                /** This server sends peeks. */
+                available: store.state.server?.peeks === true,
+                on: peeksOn(),
+                /** Another session waits for a person. */
+                waiting: waitsElsewhere(store.state),
+            }),
+        toggle: () => store.state.server?.peeks === true && togglePeeks(),
+    }),
+);
 
 // ─── What a tile shows ───────────────────────────────────────────────────────────────
 
