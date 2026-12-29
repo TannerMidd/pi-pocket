@@ -45,6 +45,8 @@ const GROUPS = {
         "pocket-transcript": ["chat", "Read messages, answers and earlier history."],
         "pocket-composer": ["send", "Arrange suggestions and message controls to fit the screen."],
         things: ["widget", "Make small tools you can reopen anywhere."],
+        "pocket-running": ["pulse", "See what runs now, your subagents and linked sessions."],
+        "pocket-peeks": ["tiles", "Watch other sessions beside the open one."],
         design: ["palette", "Design and check screens in the canvas."],
         diagrams: ["grid", "Render diagrams and math in the conversation."],
         customization: ["palette", "See the app changes you ask Pi for, right away."],

@@ -75,6 +75,8 @@ const SHIPPED_SCREENS: ReadonlySet<string> = new Set([
     "pocket-files",
     "pocket-home",
     "pocket-navigation",
+    "pocket-peeks",
+    "pocket-running",
     "pocket-sessions",
     "pocket-topbar",
     "pocket-transcript",

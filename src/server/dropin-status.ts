@@ -65,6 +65,11 @@ const SLOTS: Record<ViewSlot, true> = {
     turn: true,
     activity: true,
     composer: true,
+    work: true,
+    links: true,
+    running: true,
+    subagents: true,
+    peeks: true,
 };
 const MEMBERS = [
     "definePoint",

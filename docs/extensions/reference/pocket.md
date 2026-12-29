@@ -1452,7 +1452,7 @@ type ViewSlot = keyof ViewMap;
 
 Since 0.38.0 · Experimental
 
-A part of the app that a view can draw: `"workspace"`, `"sessions"`, `"navigation"`, `"topbar"`, `"home"`, `"conversation"`, `"message"`, `"turn"`, `"activity"`, or `"composer"`.
+A part of the app that a view can draw: `"workspace"`, `"sessions"`, `"navigation"`, `"topbar"`, `"home"`, `"conversation"`, `"message"`, `"turn"`, `"activity"`, `"composer"`, `"work"`, `"links"`, `"running"`, `"subagents"`, or `"peeks"`.
 
 ### `ViewSpec`
 
@@ -2026,6 +2026,36 @@ type ViewMap = {
 Since 0.38.0 · Experimental
 
 The `model`, `actions`, and `parts` of each slot. [Views](../views.md#the-parts-of-the-app) lists them, and [types/pocket.d.ts](../../../types/pocket.d.ts) has the exact types. A model is frozen, plain data. An action returns nothing. A part is a component with no props.
+
+### `SubagentFacts`
+
+Since 0.38.0 · Experimental
+
+A subagent in the views [`subagents`](../views.md#subagents-the-subagents-board) and [`peeks`](../views.md#peeks-other-sessions-beside-the-open-one): `id`, `name`, `state`, what it does (`now`), the `call` it waits on, and what became of it. Times are on this device's clock. See [the exact type](../../../types/pocket.d.ts).
+
+### `WorkItem`
+
+Since 0.38.0 · Experimental
+
+A worker or a subagent in the view [`work`](../views.md#work-the-bar-over-the-message-box): its `state`, a worker's `step` and jobs, what it waits for, and how it ended. `key` is its name in the actions and parts. Times are on this device's clock. See [the exact type](../../../types/pocket.d.ts).
+
+### `RunningRow`
+
+Since 0.38.0 · Experimental
+
+A session in the view [`running`](../views.md#running-the-running-now-board): its `run` with the tasks, what it waits for (`request`, `question`), and its `schedules`. Times are on the server's clock: subtract `model.offset` from it for this device's. See [the exact type](../../../types/pocket.d.ts).
+
+### `RunningSchedule`
+
+Since 0.38.0 · Experimental
+
+A schedule in the view [`running`](../views.md#running-the-running-now-board): its `text`, the `next` and `upcoming` times, how it repeats in words, and why it is `held`. `key` is its name in the actions. Times are on the server's clock. See [the exact type](../../../types/pocket.d.ts).
+
+### `PeekFacts`
+
+Since 0.38.0 · Experimental
+
+A session in the view [`peeks`](../views.md#peeks-other-sessions-beside-the-open-one): its `status`, its last `lines`, and its subagents at work. See [the exact type](../../../types/pocket.d.ts).
 
 ### `ViewSession`
 

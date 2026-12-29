@@ -17,6 +17,11 @@ export const VIEW_SLOTS = Object.freeze({
     turn: "Turns",
     activity: "Activity groups",
     composer: "Message box",
+    work: "Work bar",
+    links: "Linked sessions",
+    running: "Running now",
+    subagents: "Subagents board",
+    peeks: "Peek tiles",
 });
 
 let source;

@@ -85,7 +85,7 @@ Start from how the app is, and change what the wish names. Then:
 
 The app is modules that fill **places**. A module adds to a place with `pocket.contribute(place, { id, title, component })`. There are 2 kinds:
 
-- **The app's own**, for its big parts. The slots, from large to small: `workspace` (how the whole window is put together), `navigation` (the rail, and the bar on a phone), `sessions`, `topbar`, `home`, `conversation` (the transcript as a whole), `turn` (Pi's words), `message` (a person's words), `activity` (a group of Pi's steps), `composer` (the message box). `pocket.view({ slot, … })` is the same call under its older name.
+- **The app's own**, for its big parts. The slots, from large to small: `workspace` (how the whole window is put together), `navigation` (the rail, and the bar on a phone), `sessions`, `topbar`, `home`, `conversation` (the transcript as a whole), `turn` (Pi's words), `message` (a person's words), `activity` (a group of Pi's steps), `composer` (the message box), `work` (the bar over it), `links` (a session's lead and linked sessions), `running` and `subagents` (the 2 boards), `peeks` (other sessions beside the open one). `pocket.view({ slot, … })` is the same call under its older name.
 - **Points inside a module**, named `<module>.<point>`, such as `pocket-home.welcome` or `pocket-files.action`. Any module can define some, yours too: look for them (section 3).
 
 A place's `mode` says when yours shows. A `slot` draws 1, as all the big parts do: yours shows where a person chose it, and `apply_customization` does that. A `list` shows it in each tab that has the drop-in, as soon as it is on. A `keyed` point, such as `pocket-files.viewer`, leaves the choice to the person, over the file.

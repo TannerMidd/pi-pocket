@@ -649,6 +649,8 @@ test(
                 "pocket-files.ts",
                 "pocket-home.ts",
                 "pocket-navigation.ts",
+                "pocket-peeks.ts",
+                "pocket-running.ts",
                 "pocket-sessions.ts",
                 "pocket-topbar.ts",
                 "pocket-transcript.ts",

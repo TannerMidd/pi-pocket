@@ -2,7 +2,7 @@
 // it, and sends the answer: a module that draws the list places it (`Ask` in `session-list-service.js`), and gets
 // neither the call's words nor a way to answer it.
 import { useLayoutEffect, useMemo, useReducer, useRef } from "preact/hooks";
-import { wholeOnTile } from "./peeks.js";
+import { wholeOnTile } from "./call-parts.js";
 import { fromServer } from "./seen.js";
 import { nameOf } from "./sheets/paths.js";
 import { actions, attempt, canSteer, notify, store, viewSynced } from "./store.js";

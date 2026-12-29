@@ -23610,6 +23610,43 @@ textarea.notes {
     padding: 12px calc(12px + var(--inset-r)) 16px calc(12px + var(--inset-l));
 }
 
+/* A board, the work bar or the peek tiles without a view of a module: a row for each, with its ways to act. */
+.plain-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 12px;
+    border-bottom: 1px solid var(--hair);
+}
+
+.plain-open {
+    flex: 1 1 12rem;
+    min-width: 0;
+    min-height: 40px;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    justify-content: center;
+    gap: 2px;
+    text-align: start;
+}
+
+.plain-open > span {
+    max-width: 100%;
+    overflow-wrap: anywhere;
+}
+
+.plain-row > :is(.peek-ask, .team-confirm) {
+    flex: 1 1 100%;
+    margin: 0;
+}
+
+.peek-strip-list > .plain-row {
+    flex: none;
+    width: min(260px, 72vw);
+}
+
 /* Room under the last row for the bar over it. */
 .board-list.with-bar {
     padding-bottom: 200px;

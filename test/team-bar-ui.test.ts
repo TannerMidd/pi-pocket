@@ -387,17 +387,28 @@ test(
 
         // A list from a server before 0.33 has no step, start, stop, or card: render the real TeamBar on an isolated
         // page (no live SSE overwriting store.state.sessions) at phone width and verify the legacy row draws cleanly.
+        // `pocket-running` draws the row, as in the app: the server's list says where its browser part is.
+        const ui = await inPage<object[]>(
+            `return JSON.stringify((await import("/store.js")).store.state.server.ui.filter((each) => each.module === "pocket-running"))`,
+        );
         const legacy = await browsers.open(3);
+
+        assert.equal(ui.length, 1);
 
         try {
             await legacy.setViewport(VIEWPORTS.mobile);
-            await legacy.navigate(`${base}/__test/team-bar`);
+            await legacy.navigate(
+                `${base}/login?token=${encodeURIComponent(app.config.ownerToken)}&next=/__test/team-bar`,
+            );
             const drawn = JSON.parse(
                 await legacy.evaluate(`
                     const { h, render } = await import("preact");
                     const { useEffect, useState } = await import("preact/hooks");
                     const { store } = await import("/store.js");
                     const { TeamBar } = await import("/team-bar.js");
+                    const { viewKey } = await import("/views.js");
+
+                    await import("/extension-ui.js");
                     const leadId = ${Number(lead)};
                     const now = Date.now();
 
@@ -405,11 +416,16 @@ test(
                         conversationId: leadId,
                         teamOpen: leadId,
                         me: { id: "owner", name: "Owner", role: "owner" },
+                        server: { ui: ${JSON.stringify(ui)} },
                         sessions: [
                             { id: leadId, title: "Lead the team", cwd: "/w", busy: false, waiting: false, updatedAt: now, createdAt: now },
                             { id: 987654, title: "Old worker", cwd: "/w", linkedFrom: { id: leadId }, busy: true, waiting: false, updatedAt: now, createdAt: now },
                         ],
                     });
+
+                    for (let tries = 0; viewKey("work") === "" && tries < 200; tries++) {
+                        await new Promise((resolve) => setTimeout(resolve, 25));
+                    }
 
                     function Harness() {
                         const [, setTick] = useState(0);
