@@ -256,13 +256,21 @@ test("the key a person gives Done when starts its command, and is free while it 
     const { default: setup } = (await import(
         new URL("../src/server/extensions/goals/index.js", import.meta.url).href
     )) as { default(pocket: Record<string, unknown>): void };
+    const { keyFits } = (await web("shipped-points.js")) as {
+        keyFits(item: string, draft: string): boolean;
+    };
     const inserted: unknown[] = [];
+    // The message box: what is in it, and what is selected there.
+    let box = { draft: "", selection: [0, 0] };
     const adds = new Map<string, Record<string, unknown>>();
     let on = true;
 
     setup({
         use: (service: string) => service === "core:goals" && { available: () => on },
-        insertText: (text: string, options: unknown) => inserted.push([text, options]),
+        insertText(text: string, options: unknown) {
+            inserted.push([text, options]);
+            box = { draft: `${box.draft}${text}`, selection: [text.length, text.length] };
+        },
         launcher: (spec: Record<string, unknown>) => adds.set(String(spec.id), spec),
     });
 
@@ -273,9 +281,15 @@ test("the key a person gives Done when starts its command, and is free while it 
         extensions = [
             ...(dockAvailable(spec)
                 ? [
-                      launcherAction(record, spec, "core:until", (_: unknown, it: typeof spec) =>
-                          (it.run as () => void)(),
-                      ),
+                      {
+                          ...launcherAction(
+                              record,
+                              spec,
+                              "core:until",
+                              (_: unknown, it: typeof spec) => (it.run as () => void)(),
+                          ),
+                          when: () => keyFits("core:until", box.draft),
+                      },
                   ]
                 : []),
             extension("a", "Alt+U"),
@@ -291,7 +305,22 @@ test("the key a person gives Done when starts its command, and is free while it 
     choices = { "core:until": "Alt+U" };
     assert.equal(runKey(press("Alt+U"), { apple: false }), true);
     assert.deepEqual(inserted, [["/until ", { inline: true }]]);
+    assert.equal(box.draft, "/until ");
     assert.equal(row("ext:a").taken, "Done when");
+
+    // With words in the box, the key does nothing: they stay as they are, with what is selected in them.
+    for (const draft of ["Fix the tests", "/until ", " "]) {
+        box = { draft, selection: [0, 1] };
+        const event = press("Alt+U");
+
+        assert.equal(runKey(event, { apple: false, typing: true }), false);
+        assert.equal(event.prevented, false);
+        assert.deepEqual(box, { draft, selection: [0, 1] });
+        assert.equal(inserted.length, 1);
+    }
+
+    assert.equal(keyFits("core:plan", "Fix the tests"), true, "only a key that starts a command");
+    box = { draft: "", selection: [0, 0] };
 
     // Off, it has no row and holds no key. The choice stays for when it is on again.
     on = false;
