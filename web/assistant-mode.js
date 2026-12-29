@@ -705,6 +705,7 @@ export function AssistantHost() {
 
     return useMemo(
         () => (active ? html`<${AssistantOverlay} snap=${active} leaving=${leaving} />` : null),
-        [active, leaving],
+        // Another view takes over at once, also while nothing is said.
+        [active, leaving, viewKey("assistant")],
     );
 }

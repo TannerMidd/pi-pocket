@@ -79,6 +79,13 @@ const enable = (file: string, on: boolean) => app.setExtensionEnabled(owner(app)
 const openPanel = () => page.evaluate(`(await import("/pip.js")).openPip()`);
 const closePanel = () => page.evaluate(`(await import("/pip.js")).closePip()`);
 
+/** Nothing in it moves any more: it came in whole, so a click lands where it was measured. */
+const still = (selector: string) =>
+    see(
+        `document.querySelector(${JSON.stringify(selector)}).getAnimations({ subtree: true })
+            .every((each) => each.playState !== "running" || each.effect.getTiming().iterations === Infinity)`,
+    );
+
 /** A scripted recognizer: \`say\` gives it words. Clearly not a microphone. */
 const scriptSpeech = () =>
     page.evaluate(`
@@ -275,6 +282,7 @@ test("dictation into PiP's box goes on in the field of another provider", real, 
     await scriptSpeech();
     await openPanel();
     await has(".pip-panel .pip-head");
+    await still(".pip-panel");
     await page.click({ selector: ".pip-panel .pip-mic" });
     await see(`globalThis.scriptedSpeech.now`);
     await page.evaluate(`globalThis.scriptedSpeech.now.say("tell the", false)`);
@@ -360,7 +368,7 @@ test("on a phone the panel fits, takes the keys and brings up no keyboard", real
         await choose("pip", id);
         await openPanel();
         await has(id ? "#my-pip" : ".pip-panel .pip-head");
-        await new Promise((done) => setTimeout(done, 400));
+        await still(".pip-panel");
 
         const seen = await read<{ focus: boolean; inside: boolean; wide: number }>(`(() => {
             const panel = document.querySelector(".pip-panel");
@@ -376,6 +384,40 @@ test("on a phone the panel fits, takes the keys and brings up no keyboard", real
     }
 
     await choose("pip", null);
+    await page.setViewport(DESKTOP);
+});
+
+test("the mic stays where it is, and the hint fits, at every width", real, async () => {
+    await scriptSpeech();
+
+    for (const width of [340, 390, 700, 844, 1280]) {
+        await page.setViewport({ width, height: 860, scale: 1, mobile: width < 700 });
+        await page.evaluate(`(await import("/assistant-mode.js")).openAssistant()`);
+        await has(".assistant-foot .assistant-hold");
+        await still(".assistant-overlay");
+
+        const measure = () =>
+            read<{ mic: number[]; fits: boolean; clear: boolean }>(`(() => {
+                const mic = document.querySelector(".assistant-hold").getBoundingClientRect();
+                const range = document.createRange();
+                range.selectNodeContents(document.querySelector(".assistant-hint"));
+                const hint = range.getBoundingClientRect();
+
+                return { mic: [mic.left + mic.width / 2, mic.top + mic.height / 2].map(Math.round),
+                    fits: hint.width > 0 && hint.left >= 0 && hint.right <= innerWidth && hint.bottom <= innerHeight,
+                    clear: hint.left >= mic.right || hint.bottom <= mic.top };
+            })()`);
+        const rest = await measure();
+
+        await page.evaluate(`(await import("/assistant-state.js")).startHold("pointer")`);
+        await see(`document.querySelector('.assistant-overlay[data-state="listening"]')`);
+        await still(".assistant-overlay");
+        assert.deepEqual(await measure(), rest, `at ${width}`);
+        assert.deepEqual([rest.fits, rest.clear], [true, true], `at ${width}`);
+        await page.evaluate(`(await import("/assistant-mode.js")).closeAssistant()`);
+        await gone(".assistant-overlay");
+    }
+
     await page.setViewport(DESKTOP);
 });
 
