@@ -2890,6 +2890,7 @@ function railItem({ record, spec }) {
     return {
         id,
         title: spec.title,
+        label: spec.title,
         module: record.title,
         iconPath,
         badge,
@@ -2898,19 +2899,19 @@ function railItem({ record, spec }) {
         onClick,
         panelPlace: spec.panel === undefined ? null : itemId(record, { id: spec.panel }),
         node: html`<button
-                key=${`${record.module}:${spec.id}`}
-                class=${`list-item menu-row tool-row rail-button rail-ext ${open ? "open" : ""}`}
-                data-part="rail-button"
-                data-state=${railState(open)}
-                title=${spec.title}
-                aria-label=${badge === "" ? spec.title : `${spec.title}, ${badge}`}
-                aria-pressed=${toggles ? open : undefined}
-                onClick=${onClick}
-            >
-                <${Icon} path=${iconPath} size=${18} />
-                <span class="tool-label">${spec.title}</span>
-                ${badge !== "" && html`<span class="rail-count">${badge}</span>`}
-            </button>`,
+            key=${`${record.module}:${spec.id}`}
+            class=${`list-item menu-row tool-row rail-button rail-ext ${open ? "open" : ""}`}
+            data-part="rail-button"
+            data-state=${railState(open)}
+            title=${spec.title}
+            aria-label=${badge === "" ? spec.title : `${spec.title}, ${badge}`}
+            aria-pressed=${toggles ? open : undefined}
+            onClick=${onClick}
+        >
+            <${Icon} path=${iconPath} size=${18} />
+            <span class="tool-label">${spec.title}</span>
+            ${badge !== "" && html`<span class="rail-count">${badge}</span>`}
+        </button>`,
     };
 }
 

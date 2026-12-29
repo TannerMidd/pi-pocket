@@ -216,7 +216,7 @@ function Frame({ mobile, across, setAcross, children }) {
 }
 
 /** Only the exits. The normal rail, menus, pins and gestures need no second implementation here. */
-function Recovery({ mobile, folded }) {
+function Recovery({ mobile, folded, part }) {
     const button = (id, title, icon, run) => html`<button
         type="button"
         class=${`rail-button rail-place rail-${id}`}
@@ -229,15 +229,26 @@ function Recovery({ mobile, folded }) {
         <span class="rail-label">${title}</span>
     </button>`;
 
+    const controls = {
+        Sessions: button("sessions", "Sessions", "chat", () => showSessions(mobile, folded)),
+        Activity: button("activity", "Activity", "pulse", () =>
+            toggleNavigation({ type: "activity" }),
+        ),
+        Tools: button("tools", "Tools", "grid", () => toggleNavigation({ type: "tools" })),
+    };
+
+    // A wrapper keeps its frame and its own independent Account even as its BuiltIn is unloaded.
+    if (part) {
+        return part === "Items" ? Object.values(controls) : (controls[part] ?? null);
+    }
+
     return html`<nav
         class=${`rail places-rail ${mobile ? "mobile-rail" : "desktop-rail"}`}
         data-part="rail"
         data-recovery="navigation"
         aria-label="Main navigation"
     >
-        ${button("sessions", "Sessions", "chat", () => showSessions(mobile, folded))}
-        ${button("activity", "Activity", "pulse", () => toggleNavigation({ type: "activity" }))}
-        ${button("tools", "Tools", "grid", () => toggleNavigation({ type: "tools" }))}
+        ${Object.values(controls)}
         <${EssentialNav} />
     </nav>`;
 }
@@ -268,11 +279,20 @@ export function Navigation({ mobile, folded, needs, work, agents }) {
         root.current = destinations.includes(sheet?.type) ? sheet.type : null;
     }
 
+    // The same frozen facts for all the parts drawn together, rather than one workspace walk per part.
+    let snapshot;
+    const recovery = (part) => html`<${Recovery} mobile=${mobile} folded=${folded} part=${part} />`;
+
     function describe(part = hasView("navigation") ? "Items" : null) {
+        snapshot ??= inputs();
+
+        return { ...snapshot, model: { ...snapshot.model, part } };
+    }
+
+    function inputs() {
         const parts = { Avatar: AvatarPart };
         const entries = ordered(mobile, parts);
         const model = {
-            part,
             location: mobile ? "bar" : "rail",
             across: mobile || across,
             folded,
@@ -350,7 +370,7 @@ export function Navigation({ mobile, folded, needs, work, agents }) {
             parts[name] = () =>
                 renderDefault(
                     "navigation",
-                    () => null,
+                    () => recovery(name),
                     () => describe(name),
                 );
         }
@@ -360,7 +380,7 @@ export function Navigation({ mobile, folded, needs, work, agents }) {
 
     return html`<${Drawn} name="navigation" />${renderView(
         "navigation",
-        () => html`<${Recovery} mobile=${mobile} folded=${folded} />`,
+        () => recovery(hasView("navigation") ? "Items" : null),
         describe,
         (node) =>
             html`<${Frame} mobile=${mobile} across=${across} setAcross=${setAcross}>${node}<//>`,
