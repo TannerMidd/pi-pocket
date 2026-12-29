@@ -33,7 +33,10 @@ test("the playbook is in the package, and its links lead to files that are there
         assert.ok(packed(target.slice(ROOT.length)), `${target} is not in the package`);
     }
 
-    assert.match(readFileSync(join(ROOT, "docs/index.md"), "utf8"), /guides\/transform\.md/);
+    // Sessions get the index's path alone, so the playbook is the first thing in it.
+    const [, first] = readFileSync(join(ROOT, "docs/index.md"), "utf8").split("\n## ");
+
+    assert.match(first!, /^The playbook[\s\S]*\]\(\.\.\/src\/server\/guides\/transform\.md\)/);
 });
 
 test("the playbook names every slot, and only members that the public API has", () => {
@@ -104,12 +107,13 @@ test("a session and PiP are told of the playbook, in few words, and never get it
     }
 
     assert.equal(prompts.length, 2);
+    const [session, pip] = prompts as [string, string];
+
+    assert.ok(session.includes(join(ROOT, "docs", "index.md")), "a session has the index's path");
+    assert.equal(session.split("read the index's playbook first").length, 2, "said once");
+    assert.equal(pip.split(TRANSFORM_GUIDE).length, 2, "PiP has the path, once");
 
     for (const prompt of prompts) {
-        assert.equal(prompt.split(TRANSFORM_GUIDE).length, 2, "named once");
         assert.ok(!prompt.includes("Pick the lightest layer"));
-        const line = prompt.split("\n").find((each) => each.includes(TRANSFORM_GUIDE))!;
-
-        assert.ok(line.length - TRANSFORM_GUIDE.length < 420, `${line.length} characters`);
     }
 });

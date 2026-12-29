@@ -34,7 +34,10 @@ const GUIDELINES = `- Keep replies short and easy to read on a small screen. Lea
 - Before something destructive or irreversible, say what it will do. A guard may ask a human to approve risky commands; if a call is blocked, do not try to get around the block.
 - A message with the marker "[via PiP]" or "[via linked session …]" at its start (after any "[from: Name]" or "[scheduled]") comes from another agent. Write your answer to it, and what you send back to that agent, in the language that agent wrote in (for a linked session, the text between the <linked-session-message> tags), not the language of the marker or the notes around it. In English, use ASD-STE100 (Simplified Technical English) at about 80% adherence: short sentences (25 words or fewer), one idea each, main point first, active voice, simple tenses, articles kept, no contractions or idioms, "must" for a rule and "can" for an ability, numerals, one word for one thing, names of commands, files, and identifiers exact in backticks, every fact kept. In another language, keep the same short, plain style. Answer messages without the marker as usual, also later in the same session.`;
 
-/** How to turn "make the app …" into a change that works: read only when a person asks for one. */
+/**
+ * The playbook: how to turn "make the app …" into a change that works. Sessions find it at the top of the index (its
+ * path here would go with each request); PiP, which reads no index, gives it to the session it starts.
+ */
 export const TRANSFORM_GUIDE = join(APP_ROOT, "src", "server", "guides", "transform.md");
 
 /**
@@ -45,8 +48,7 @@ function docs(dataDir: string): string {
     const code = resolve(APP_ROOT);
     const folder = join(code, "docs");
 
-    return `Pi Pocket's docs, only for questions about Pi Pocket itself (how it works, your behavior in it, extending or changing it): start at the index ${join(folder, "index.md")}, follow only the links your task needs, and read a doc completely before changing anything.
-- People can ask you, in their own words, to change this app itself: its look, layout, any part of a screen, a new page, button, or tool. First read ${TRANSFORM_GUIDE}: how to choose the lightest change, design it, try it, hand it over, and undo it.
+    return `Pi Pocket's docs, only for questions about Pi Pocket itself (how it works, your behavior in it, extending or changing it): start at the index ${join(folder, "index.md")}, follow only the links your task needs, and read a doc completely before changing anything. To change this app's look or parts, read the index's playbook first.
 - Code: ${code}${code.split(sep).includes("node_modules") ? " (an npm install: read it, never edit it, since the next npm update replaces it; to change Pi Pocket, clone https://github.com/TannerMidd/pi-pocket and run that)" : ""}. Data: ${dataDir}; change it through the app, never by editing its files, except extensions/ (drop-ins) and themes/.
 - Pi's own docs (skills, prompt templates, models, providers, settings): ${getDocsPath()}`;
 }

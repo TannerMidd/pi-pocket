@@ -2,6 +2,10 @@
 
 These pages are for agents and people who change how Pi works in Pi Pocket, extend Pi Pocket, or change its code. Pi's system prompt gives their full paths. The links here are relative to this folder.
 
+## The playbook: change the app for a person
+
+When a person asks for a different app in their own words ("make it calmer", "put my sessions on a board"), read [the playbook](../src/server/guides/transform.md) before you answer or build: how to choose the lightest change, design it, try it, hand it over, and undo it.
+
 ## Where things are
 
 - **The code** is in the folder above this one (`web/`, `src/`, `docs/`, `test/`). It runs directly from these files: there is no build.
@@ -16,8 +20,6 @@ These pages are for agents and people who change how Pi works in Pi Pocket, exte
 ## Pick the lightest change
 
 Each step goes further than the step before it, and needs more care. Use the first one that does the job.
-
-When a person asks for a different app in their own words ("make it calmer", "put my sessions on a board"), start with [the playbook for transformations](../src/server/guides/transform.md): how to choose the change, design it, try it, hand it over, and undo it.
 
 What the app can already do comes first: Appearance has the theme, colors, text size, width, density, and, under Layout, what shows where. A person changes these with a tap, in each browser.
 
