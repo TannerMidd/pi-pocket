@@ -3,13 +3,7 @@
 // themes.
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { folderColor } from "./avatar.js";
-import {
-    planAvailable,
-    schedulesAvailable,
-    triggersOn,
-    watchAvailable,
-    watchPr,
-} from "./commands.js";
+import { schedulesAvailable, triggersOn, watchAvailable, watchPr } from "./commands.js";
 import { extensionLauncherItems, sessionWords } from "./extension-ui.js";
 import {
     allArtifactsAvailable,
@@ -34,7 +28,6 @@ import { markRead, sessionStatus, setArchived, toggleBoard } from "./sessions.js
 import { branchAvailable, headLabel } from "./sheets/branch.js";
 import { recentLabels } from "./sheets/folder.js";
 import { galleryAvailable } from "./sheets/gallery.js";
-import { memoryAvailable } from "./sheets/memory.js";
 import { piSessionsAvailable } from "./sheets/pi-sessions.js";
 import {
     actions,
@@ -344,14 +337,7 @@ function actionItems() {
                         notify("info", "Opened the fork. The original is unchanged.");
                     }),
             },
-        session &&
-            steer &&
-            planAvailable() && {
-                label: view.plan?.on ? "Turn plan mode off" : "Turn plan mode on",
-                detail: "Pi proposes, changes nothing",
-                icon: "shield",
-                run: () => attempt(() => actions.setPlan(!view.plan?.on)),
-            },
+        place("core:plan"),
         session && {
             label: isPinned(conversation.id) ? "Unpin from the top" : "Pin to the top",
             detail: "this browser",
@@ -434,13 +420,7 @@ function actionItems() {
                 icon: "reload",
                 run: () => openSheet({ type: "reset" }),
             },
-        conversation &&
-            memoryAvailable() && {
-                label: "Memory",
-                detail: "lessons Pi keeps across sessions",
-                icon: "sparkle",
-                run: () => openSheet({ type: "memory" }),
-            },
+        place("core:memory"),
         watchAvailable() &&
             steer &&
             view.watch?.status !== "watching" && {

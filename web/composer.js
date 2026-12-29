@@ -8,7 +8,6 @@ import {
     offFeature,
     parseCommand,
     parseTemplate,
-    planAvailable,
     suggestCommands,
     templatesKnown,
 } from "./commands.js";
@@ -2786,7 +2785,7 @@ export function Composer({ focusOnOpen = true }) {
 }
 
 // Keep the slot identities and saved order. Model and Places are drawn by the installed
-// provider. Attach and Plan are real controls, also when they move into the overflow sheet.
+// provider. Attach is a real control, also when it moves into the overflow sheet. Plan is its module's.
 defineItem("composer", { id: "core:places", label: "Places (phones)", order: 100 });
 defineItem("composer", {
     id: "core:attach",
@@ -2811,38 +2810,6 @@ defineItem("composer", {
         </button>`,
 });
 defineItem("composer", { id: "core:model", label: "Model", order: 300 });
-defineItem("composer", {
-    id: "core:plan",
-    label: "Plan",
-    available: planAvailable,
-    shown: (view) => planShown(view),
-    order: 400,
-    // In a box up to 480px wide, in the row's ⋯ menu (`composer-more.js`).
-    fold: 1,
-    more: ({ view }) =>
-        planShown(view) && {
-            name: "Plan",
-            icon: "plan",
-            toggle: true,
-            on: view.plan?.on === true,
-            run: () => attempt(() => actions.setPlan(!view.plan?.on)),
-        },
-    render: ({ view, writable }) =>
-        html`<button
-            class=${`plan-chip ${view.plan?.on ? "on" : ""}`}
-            data-part="composer-button plan-chip"
-            aria-pressed=${view.plan?.on === true}
-            title="Plan mode: Pi reads and proposes, and changes nothing until you approve"
-            onMouseDown=${(event) => event.preventDefault()}
-            onClick=${() => writable() && planAvailable() && attempt(() => actions.setPlan(!store.state.view.plan?.on))}
-        >
-            Plan
-        </button>`,
-});
-
-/** Whether Plan shows in a session's message box: not in a subagent's. */
-const planShown = (view) => view.conversation?.kind !== "subagent";
-
 /** The browser sizes the message box to its text itself (`field-sizing` in style.css): nothing to measure. */
 const SIZES_ITSELF = globalThis.CSS?.supports?.("field-sizing", "content") ?? false;
 

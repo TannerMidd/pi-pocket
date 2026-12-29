@@ -4004,6 +4004,224 @@ export interface SessionsService {
 }
 
 /**
+ * Plan mode in the session that this tab shows: the app's service `core:plan`.
+ * @since 0.38.0
+ * @experimental
+ */
+export interface PlanService {
+    /** `available`: this person can turn it on or off here. */
+    get(): Readonly<{ on: boolean; available: boolean }>;
+    set(on: boolean): Promise<void>;
+}
+
+/**
+ * Done when, in the session that this tab shows: the app's service `core:goals`. It says what is on now, also when
+ * another module than Pi Pocket's own does the work.
+ * @since 0.38.0
+ * @experimental
+ */
+export interface GoalsService {
+    /** This person can set a check here. */
+    available(): boolean;
+    /** Pi keeps going until `command` passes. */
+    set(command: string): Promise<void>;
+}
+
+/**
+ * The lessons that Pi keeps: the app's service `core:memory`.
+ * @since 0.38.0
+ * @experimental
+ */
+export interface MemoryService {
+    /** Memory is on, and a session is open. */
+    available(): boolean;
+    /** How many lessons apply here, in words. "" until they are known. */
+    hint(): string;
+    /** Opens the sheet of lessons, which the point `core:memory` draws. */
+    open(): void;
+    /**
+     * What waits for the owner, across every project and session. `restart`: the server must restart to list it. Null
+     * for everyone else, and until it is known. `id`: the session to ask from, else the one this tab shows.
+     */
+    queue(id?: number): Readonly<{ count: number; restart: boolean }> | null;
+    /** Opens the sheet of what waits for the owner. */
+    review(id?: number): void;
+    /** Saves a lesson for this project. `pending`: it waits for the owner. */
+    remember(text: string): Promise<{ pending: boolean }>;
+}
+
+/**
+ * What the point `core:plan-bar` gives, over the message box: `pocket.contribute<PlanBar>("core:plan-bar", …)`. It also
+ * shows with plan mode off, for a plan that Pi wrote before. Mount `Approve` when `parts` has it.
+ * @since 0.38.0
+ * @experimental
+ */
+export type PlanBar = ViewData<
+    {
+        conversationId: number;
+        on: boolean;
+        /** A subagent follows its session's plan mode. */
+        subagent: boolean;
+        /** It is someone else's turn. */
+        blocked: boolean;
+        /** Pi has answered since plan mode went on. */
+        proposed: boolean;
+        /** The number of the plan that Pi wrote, or null. */
+        draft: number | null;
+        canTurnOff: boolean;
+    },
+    {
+        off(): void;
+        /** Opens the plan that Pi wrote. */
+        review(): void;
+    },
+    never
+> & { readonly parts: { readonly Approve?: FunctionComponent } };
+
+/**
+ * What the point `core:plan-draft` gives, in the sheet of a plan that Pi wrote. Mount `Text` and `Approve` when `parts`
+ * has them: a person approves what they read.
+ * @since 0.38.0
+ * @experimental
+ */
+export type PlanDraft = ViewData<
+    {
+        conversationId: number;
+        rev: number;
+        /** Why there is no plan to read (yet), or null. */
+        message: string | null;
+        canEdit: boolean;
+        saving: boolean;
+    },
+    {
+        /** Puts words that ask for a change in the message box. */
+        request(): void;
+    },
+    never
+> & {
+    readonly parts: { readonly Text?: FunctionComponent; readonly Approve?: FunctionComponent };
+};
+
+/**
+ * What the point `core:goal-bar` gives, over the message box, while a session has a check.
+ * @since 0.38.0
+ * @experimental
+ */
+export type GoalBar = ViewData<
+    {
+        conversationId: number;
+        command: string;
+        status: "working" | "met" | "gave-up";
+        /** The checks so far, of `max`. */
+        tries: number;
+        max: number;
+        paused: boolean;
+        canClear: boolean;
+    },
+    { clear(): void },
+    never
+>;
+
+/**
+ * What the point `core:context-summary` gives, for the summary that stands for earlier messages. Mount `Text` while it
+ * is open.
+ * @since 0.38.0
+ * @experimental
+ */
+export type ContextSummary = ViewData<
+    {
+        conversationId: number;
+        /** The entry's id. */
+        id: string;
+        open: boolean;
+        /** The messages that it cites. */
+        sources: readonly Readonly<{ id: number; clipped: boolean }>[];
+    },
+    {
+        toggle(): void;
+        /** Goes to a message that it cites. */
+        jump(id: number): void;
+    },
+    never
+> & { readonly parts: { readonly Text?: FunctionComponent } };
+
+/**
+ * A lesson, with what this person may do with it.
+ * @since 0.38.0
+ * @experimental
+ */
+export interface Lesson {
+    readonly id: string;
+    readonly text: string;
+    /** "Pi", "you", or a name. */
+    readonly by: string;
+    /** Whom Pi saved it for, when that is someone else. */
+    readonly forWhom: string | null;
+    /** The session it came from. */
+    readonly from: Readonly<{ id: number; title: string }> | null;
+    /** How long ago, in words. */
+    readonly when: string;
+    /** Where it applies, in words. */
+    readonly reach: string;
+    /** It is new, or a change to it waits for the owner. */
+    readonly waiting: boolean;
+    readonly proposal: Readonly<{ says: string; text: string | null }> | null;
+    readonly canEdit: boolean;
+    readonly canForget: boolean;
+    readonly canWithdraw: boolean;
+}
+
+/**
+ * What the point `core:memory` gives, in the sheet of lessons. For the owner, `parts` has `lesson:<id>` for each lesson
+ * in `waiting`, with its words, Approve and Discard: mount them all.
+ * @since 0.38.0
+ * @experimental
+ */
+export type MemorySheet = ViewData<
+    {
+        conversationId: number;
+        /** It is the queue of what waits, across every project and session. */
+        pendingOnly: boolean;
+        project: string | null;
+        /** The scope that shows. Null in the queue. */
+        scope: "project" | "everywhere" | "session" | null;
+        scopes: readonly Readonly<{
+            id: "project" | "everywhere" | "session";
+            label: string;
+            short: string;
+            count: number;
+            waiting: number;
+        }>[];
+        waiting: readonly Lesson[];
+        lessons: readonly Lesson[];
+        /** The lessons in this scope, of `room`. */
+        kept: number;
+        room: number | null;
+        full: boolean;
+        maxLength: number;
+        canAdd: boolean;
+        /** Words to begin a new lesson with. */
+        draft: string;
+        saving: boolean;
+        /** Goes up each time something was saved. A refusal leaves it. */
+        saved: number;
+        error: string | null;
+    },
+    {
+        choose(scope: "project" | "everywhere" | "session"): void;
+        retry(): void;
+        add(text: string): void;
+        edit(id: string, text: string): void;
+        forget(id: string): void;
+        /** Takes back this person's own proposal. */
+        withdraw(id: string): void;
+        /** Opens the session that a lesson came from. */
+        open(id: string): void;
+    },
+    `lesson:${string}`
+>;
+
+/**
  * What Home shows of the app, besides its model. Frozen, and the same object until a fact changes.
  * @since 0.38.0
  * @experimental
@@ -5100,13 +5318,16 @@ export interface Pocket {
      */
     provide(service: object): void;
     /**
-     * What a module offers now, or the app (`core:sessions`, `core:home`, `core:session-list`). Undefined when it does not run. Do not keep it.
+     * What a module offers now, or the app (`core:sessions`, `core:home`, `core:session-list`, `core:plan`, `core:goals`, `core:memory`). Undefined when it does not run. Do not keep it.
      * @since 0.38.0
      * @experimental
      */
     use(service: "core:sessions"): SessionsService;
     use(service: "core:home"): HomeService;
     use(service: "core:session-list"): SessionListService;
+    use(service: "core:plan"): PlanService;
+    use(service: "core:goals"): GoalsService;
+    use(service: "core:memory"): MemoryService;
     use<T extends object = object>(service: string): T | undefined;
     /**
      * Calls `run` when a service comes, changes, or goes. Returns how to stop.

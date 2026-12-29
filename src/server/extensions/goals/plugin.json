@@ -2,6 +2,7 @@
     "title": "Done when",
     "order": 120,
     "default": "on-in-old-profiles",
+    "commands": ["until"],
     "library": {
         "group": "Agents & automation",
         "icon": "check",

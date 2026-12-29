@@ -3,7 +3,6 @@ import { artifactsAvailable } from "./features.js";
 import { browserModuleState, extensionLauncherItems } from "./extension-ui.js";
 import { launcherCommands } from "./panel-dock.js";
 import { branchAvailable } from "./sheets/branch.js";
-import { memoryAvailable, remember } from "./sheets/memory.js";
 import { togglePeeks } from "./peeks.js";
 import { safeMode } from "./safe-mode.js";
 import { askPip, openPip, pipAvailable } from "./pip.js";
@@ -33,15 +32,11 @@ import { copyText, formatTokens, formatWhen, modelLabel, replyText, shortPath } 
 const agent = () => store.state.view.agent;
 const isSession = () => store.state.view.conversation?.kind === "session";
 
-/** Plan mode needs its extension, which the owner can turn off. */
-export const planAvailable = () => store.state.server?.extensions?.includes("pocket-plan") === true;
-/** Scheduled messages need theirs, and a session; so do goals. */
+/** Scheduled messages need their extension, which the owner can turn off, and a session. */
 export const schedulesAvailable = () =>
     isSession() && store.state.server?.extensions?.includes("pocket-schedules") === true;
 export const freehandOn = () =>
     store.state.server?.extensions?.includes("pocket-freehand") === true;
-const goalsAvailable = () =>
-    isSession() && store.state.server?.extensions?.includes("pocket-goals") === true;
 
 /** Webhooks need the triggers extension; so does watching a PR, which is for sessions other than PiP. */
 export const triggersOn = () =>
@@ -300,23 +295,8 @@ const COMMANDS = [
                 ? openSheet({ type: "cwd", mode: "change" })
                 : actions.configure({ cwd: pathFrom(arg) }),
     },
-    {
-        name: "plan",
-        feature: ["plan", "Plan mode"],
-        description: "Plan mode on or off: Pi reads and proposes, and changes nothing",
-        available: () => planAvailable() && isSession(),
-        run: async () => {
-            const on = !store.state.view.plan?.on;
-
-            await actions.setPlan(on);
-            notify(
-                "info",
-                on
-                    ? "Plan mode is on: Pi proposes a plan and changes nothing until you approve it."
-                    : "Plan mode is off.",
-            );
-        },
-    },
+    // A command of one of the app's own modules, by its launcher action: here it has its place in the list.
+    { item: "core:plan" },
     {
         name: "schedule",
         feature: ["schedules", "Scheduled messages"],
@@ -334,42 +314,8 @@ const COMMANDS = [
             notify("info", `Scheduled for ${formatWhen(added.next)}.`);
         },
     },
-    {
-        name: "remember",
-        feature: ["memory", "Memory"],
-        args: "<lesson>",
-        description: "Keep a lesson for Pi in every session of this project",
-        available: () => memoryAvailable() && store.state.me?.role !== "viewer",
-        run: async (arg) => {
-            if (arg === "") {
-                return openSheet({ type: "memory" });
-            }
-
-            const lesson = await remember(arg);
-
-            notify(
-                "info",
-                lesson.pending
-                    ? "Remembered. Pi uses it once the owner approves it."
-                    : "Remembered. Pi gets it from its next message.",
-            );
-        },
-    },
-    {
-        name: "until",
-        feature: ["goals", "Done when"],
-        args: "<command>",
-        description: "Pi keeps going until a check passes, such as npm test (5 checks at most)",
-        available: goalsAvailable,
-        run: async (arg) => {
-            if (arg === "") {
-                throw new Error("Say which command has to pass, such as /until npm test.");
-            }
-
-            await actions.setGoal(arg);
-            notify("info", `Pi keeps going until ${arg} passes, checked after each answer.`);
-        },
-    },
+    { item: "core:memory" },
+    { item: "core:until" },
     {
         name: "watch",
         feature: ["triggers", "Triggers"],

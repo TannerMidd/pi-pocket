@@ -35,7 +35,6 @@ import { speechAvailable, speechProvider, unlockSpeech } from "../speech.js";
 import { isPinned, lookLabel, prefs, setPrefs, togglePin } from "../theme.js";
 import { currentTrust, trustAvailable } from "../trust.js";
 import { branchAvailable, headLabel } from "./branch.js";
-import { memoryAvailable, memoryHint, useMemory } from "./memory.js";
 import { defaultLabel, defaultsKept } from "./model.js";
 import {
     copyText,
@@ -610,7 +609,7 @@ function workspaceGroups() {
     ];
 }
 
-function contextGroups(memory) {
+function contextGroups() {
     const { view } = store.state;
     const { conversation, steer, driving, session } = sessionAccess();
 
@@ -640,9 +639,9 @@ function contextGroups(memory) {
                     () => openSheet({ type: "reset" }),
                     "Pi starts fresh; history stays",
                 ),
-            conversation &&
-                memoryAvailable() &&
-                item("Memory", () => openSheet({ type: "memory" }), memoryHint(memory)),
+            ...(conversation ? extensionMenuItems("agent") : []).map((each) =>
+                item(each.label, each.run, each.hint),
+            ),
         ]),
         menuGroup("Automation", [
             schedulesAvailable() &&
@@ -664,10 +663,6 @@ function contextGroups(memory) {
                 ),
         ]),
     ];
-}
-
-function ContextPage() {
-    return contextGroups(useMemory());
 }
 
 function commands() {
@@ -699,7 +694,7 @@ function commands() {
         ]),
         menuGroup("Session setup", [
             workspaceGroups().some(Boolean) && sectionRow("manage", "folder"),
-            contextGroups(null).some(Boolean) && sectionRow("context", "sliders"),
+            contextGroups().some(Boolean) && sectionRow("context", "sliders"),
         ]),
     ];
 }
@@ -985,7 +980,7 @@ export function MenuSheet({ section = "menu", places = true }) {
             break;
         case "context":
             eyebrow = TITLES.commands;
-            body = html`<${ContextPage} />`;
+            body = contextGroups();
             break;
         case "settings":
             eyebrow = "Pi Pocket";

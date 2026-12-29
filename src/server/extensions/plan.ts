@@ -334,6 +334,8 @@ export function blockedInPlanMode(
 }
 
 export default function createPlan(host: PocketHost, web?: ExtensionWeb) {
+    web?.client("plan", { access: "steer" });
+
     const guard = defineExtension({
         name: "pocket-plan",
         sections: [

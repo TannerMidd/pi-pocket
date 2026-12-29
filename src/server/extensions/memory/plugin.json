@@ -3,6 +3,7 @@
     "order": 180,
     "default": "on-in-old-profiles",
     "tools": ["memory"],
+    "commands": ["remember"],
     "library": {
         "group": "Work & safety",
         "icon": "pin",

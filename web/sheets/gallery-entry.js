@@ -4,7 +4,6 @@
 //
 // Everything the index says is untrusted: it shows as text only, and links go only to addresses the server built.
 import { useEffect, useRef, useState } from "preact/hooks";
-import { planAvailable } from "../commands.js";
 import {
     actions,
     api,
@@ -16,6 +15,7 @@ import {
     store,
     uid,
 } from "../store.js";
+import { featureOn } from "../store-state.js";
 import { BASE_LOOK, chooseLook, prefs, setPrefs } from "../theme.js";
 import { formatBytes, html, Icon, Loader, Sheet, timeAgo, usePresence } from "../ui.js";
 import {
@@ -80,7 +80,7 @@ function Declares({ declares }) {
  * things, the review is not sent.
  */
 async function askForReview(name) {
-    if (!planAvailable()) {
+    if (!featureOn("plan")) {
         throw new Error(
             "The review runs in plan mode, which is off: turn Plan mode on in Extensions first.",
         );

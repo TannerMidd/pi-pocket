@@ -61,6 +61,7 @@ export const OLDEST_POCKET_API = 1;
 
 // Older clients show these controls by extension name. Never an authority, a tool, or a shipped identity.
 const CLIENT_FEATURES = [
+    "plan",
     "goals",
     "memory",
     "gallery",
@@ -72,6 +73,7 @@ const CLIENT_FEATURES = [
     "background",
 ];
 const CAPABILITY = /^[a-z][a-z0-9-]{0,63}$/;
+
 type Dispose = Parameters<ExtensionWeb["onDispose"]>[0];
 type DisposeReason = Parameters<Dispose>[0];
 
@@ -89,10 +91,14 @@ const SHIPPED = fileURLToPath(new URL("./extensions/", import.meta.url));
 const SHIPPED_SCREENS: ReadonlySet<string> = new Set([
     "browser",
     "diagrams",
+    "goals",
+    "memory",
+    "plan",
     "pocket-composer",
     "pocket-files",
     "pocket-home",
     "pocket-navigation",
+    "pocket-progress",
     "pocket-sessions",
     "pocket-topbar",
     "pocket-transcript",

@@ -6,7 +6,7 @@
 import { defineExtension, GenerationTask, hook, section } from "@earendil-works/pi-durable";
 import { GoalDoc, PlanDoc } from "../docs.ts";
 import { GOAL_PREFIX, GOALS_EXTENSION } from "../goals.ts";
-import type { PocketHost } from "../host.ts";
+import type { ExtensionWeb, PocketHost } from "../host.ts";
 
 /** The check of one answer, kept in its generation task: a restart runs the hook again, but not the check. */
 const CHECK_MEMO = "pocket.goal-check";
@@ -22,7 +22,9 @@ const CUT_OFF = {
     cutOff: true,
 } as const;
 
-export default function createGoals(host: PocketHost) {
+export default function createGoals(host: PocketHost, web?: ExtensionWeb) {
+    web?.client("goals", { access: "steer" });
+
     return defineExtension({
         name: GOALS_EXTENSION,
         sections: [
