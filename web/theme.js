@@ -400,10 +400,18 @@ export function setPrefs(patch) {
         }
     }
 
-    // People's own choices as saved now: another tab can have made one since this one started.
-    const { tilingBy, personal } = readJson(KEY, {});
+    // Keep both the personal choices and the older browser defaults that another tab may have
+    // changed. Never promote this person's effective pins or layout to everyone else's defaults.
+    const { tilingBy, personal, railPins, layout } = readJson(KEY, {});
 
-    own = { ...own, tilingBy, personal, ...rest };
+    own = {
+        ...own,
+        tilingBy,
+        personal,
+        railPins: Array.isArray(railPins) ? railPins : own.railPins,
+        layout: layout ?? own.layout,
+        ...rest,
+    };
 
     if (Object.keys(arrangement).length > 0) {
         own.personal = { ...personal, [id]: { ...arrangedBy(personal, id), ...arrangement } };

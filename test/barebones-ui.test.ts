@@ -387,6 +387,8 @@ test("saved pins win, and the default pin comes once", real, async () => {
     const start = async (saved: unknown, marker: string | null) => {
         await ownerPage.evaluate(`
             const saved = JSON.parse(localStorage.getItem(${JSON.stringify(KEY)}) ?? "{}");
+            // A legacy profile has no personal override, even if the previous case made one.
+            delete saved.personal;
             localStorage.setItem(${JSON.stringify(KEY)}, JSON.stringify({ ...saved, railPins: ${JSON.stringify(saved)} }));
             ${marker === null ? 'localStorage.removeItem("pocket.railPinsVersion")' : ""}
         `);
@@ -430,6 +432,39 @@ test("saved pins win, and the default pin comes once", real, async () => {
     `);
     await see(ownerPage, 'document.querySelectorAll(".rail-pinned").length === 2');
     assert.deepEqual(await pins(ownerPage), ["core:running", "core:extensions"]);
+
+    // The same races after the owner has personal pins. Keep both the other tab's change
+    // and the separate fallback for a person who has never changed their pins.
+    const changed = await read(
+        ownerPage,
+        `
+        const { setPrefs, toggleRailPin, railPins } = await import("/theme.js");
+        const id = (await import("/store.js")).store.state.me.id;
+        const key = ${JSON.stringify(KEY)};
+        const saved = JSON.parse(localStorage.getItem(key));
+        saved.personal[id].railPins = ["core:widgets"];
+        localStorage.setItem(key, JSON.stringify(saved));
+        setPrefs({ text: 18 });
+        const shown = railPins();
+        const next = JSON.parse(localStorage.getItem(key));
+        const stored = next.personal[id].railPins;
+        next.personal[id].railPins = ["core:extensions"];
+        localStorage.setItem(key, JSON.stringify(next));
+        toggleRailPin("core:running");
+        const now = JSON.parse(localStorage.getItem(key));
+        return { shown, stored, text: now.text, personal: now.personal[id].railPins, legacy: now.railPins };
+    `,
+    );
+
+    assert.deepEqual(changed, {
+        shown: ["core:widgets"],
+        stored: ["core:widgets"],
+        text: 18,
+        personal: ["core:extensions", "core:running"],
+        legacy: ["core:running"],
+    });
+    await reload(ownerPage);
+    assert.deepEqual(await pins(ownerPage), ["core:extensions", "core:running"]);
 });
 
 test("the app starts with the storage of the browser full", real, async () => {
