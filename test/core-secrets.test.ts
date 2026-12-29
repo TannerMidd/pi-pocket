@@ -17,13 +17,14 @@ import {
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { syncBuiltinESMExports } from "node:module";
+import path, { join } from "node:path";
 import { after, before, test } from "node:test";
 import type { FauxResponseStep } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import type { ConversationId } from "@earendil-works/pi-durable";
 import { HiddenValues } from "../src/server/hidden.ts";
-import { isEnvFile } from "../src/server/secrets.ts";
+import { isEnvFile, SecretLook } from "../src/server/secrets.ts";
 
 /** A made-up secret, unlike anything else in the test's output. */
 const fake = (name: string) => `synthetic-${name}-${randomBytes(9).toString("hex")}`;
@@ -416,33 +417,46 @@ test("a glob of every file, a name as text, and a write to .env are not reads of
 });
 
 test("a long command is judged at once: each word is not checked again for each folder it names", async () => {
-    const words = Array.from({ length: 1000 }, (_, at) => `/usr/lib/p${at} rel${at}`);
-    const started = performance.now();
+    async function check(command: string, expectedExtra: number) {
+        assert.equal(await app.secrets.blocked("bash", { command }, work), undefined);
 
-    assert.equal(
-        await app.secrets.blocked("bash", { command: `ls ${words.join(" ")}` }, work),
-        undefined,
-    );
-    // About 5 ms; the check that ran for each word and folder took minutes.
-    assert.ok(performance.now() - started < 1000, "judged in under a second");
+        // Count resolve(base, word) in the same matcher here, not time waiting for the folder helper.
+        // Counting only link probes would miss the expensive literal checks after the link budget runs out.
+        const look = new SecretLook({ dataDir, agentDir, home: root, files: app.secrets.files() });
+        const resolve = path.resolve;
+        let extra = 0;
 
-    // Code such as `x.items.map` is not a drop-in's folder: it was joined to each folder named (2.8 s for 401).
+        function counted(...parts: string[]) {
+            if (parts.length === 2 && parts[0] !== work && parts[0] !== "/") {
+                extra++;
+            }
+
+            return resolve(...parts);
+        }
+
+        try {
+            Object.assign(path, { resolve: counted });
+            syncBuiltinESMExports();
+            assert.equal(look.command(command, work), undefined);
+        } finally {
+            Object.assign(path, { resolve });
+            syncBuiltinESMExports();
+        }
+
+        assert.equal(extra, expectedExtra, "words resolved in other folders");
+    }
+
+    const words = Array.from({ length: 1000 }, (_, at) => `${join(work, `p${at}`)} rel${at}`);
+
+    // None of these absolute paths is a folder.
+    await check(`ls ${words.join(" ")}`, 0);
+
+    // Code such as `x.items.map` is not a drop-in's folder: only the 1,000 extra link checks are needed.
     const folders = Array.from({ length: 400 }, (_, at) => join(work, "folders", `f${at}`));
     const code = Array.from({ length: 4000 }, (_, at) => `v${at} = x.items.map((x) => x.v${at});`);
 
     folders.forEach((folder) => mkdirSync(folder, { recursive: true }));
-
-    const again = performance.now();
-
-    assert.equal(
-        await app.secrets.blocked(
-            "bash",
-            { command: `ls ${folders.join(" ")}; node -e '${code.join("\n")}'` },
-            work,
-        ),
-        undefined,
-    );
-    assert.ok(performance.now() - again < 500, "judged in under half a second");
+    await check(`ls ${folders.join(" ")}; node -e '${code.join("\n")}'`, 1000);
 });
 
 test("with home in the data folder (as an installation's service has), ~ and $HOME name core's files", async () => {
