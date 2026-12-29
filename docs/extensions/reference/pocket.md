@@ -2026,10 +2026,10 @@ What the point `core:context-summary` gives, for the summary that stands for ear
 - `sources`: the messages that it cites.
 - `jump`: goes to a message that it cites.
 
-### `Lesson`
+### `MemorySheetLesson`
 
 ```ts
-interface Lesson {
+interface MemorySheetLesson {
     readonly id: string;
     readonly text: string;
     readonly by: string;
@@ -2072,8 +2072,8 @@ type MemorySheet = ViewData<
             count: number;
             waiting: number;
         }>[];
-        waiting: readonly Lesson[];
-        lessons: readonly Lesson[];
+        waiting: readonly MemorySheetLesson[];
+        lessons: readonly MemorySheetLesson[];
         kept: number;
         room: number | null;
         full: boolean;

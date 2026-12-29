@@ -6709,7 +6709,7 @@ export type ContextSummary = ViewData<
  * @since 0.38.0
  * @experimental
  */
-export interface Lesson {
+export interface MemorySheetLesson {
     readonly id: string;
     readonly text: string;
     /** "Pi", "you", or a name. */
@@ -6751,8 +6751,8 @@ export type MemorySheet = ViewData<
             count: number;
             waiting: number;
         }>[];
-        waiting: readonly Lesson[];
-        lessons: readonly Lesson[];
+        waiting: readonly MemorySheetLesson[];
+        lessons: readonly MemorySheetLesson[];
         /** The lessons in this scope, of `room`. */
         kept: number;
         room: number | null;
