@@ -61,7 +61,6 @@ export const OLDEST_POCKET_API = 1;
 
 // Older clients show these controls by extension name. Never an authority, a tool, or a shipped identity.
 const CLIENT_FEATURES = [
-    "plan",
     "goals",
     "memory",
     "gallery",
