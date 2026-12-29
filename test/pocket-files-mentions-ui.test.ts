@@ -59,7 +59,21 @@ const hint = () =>
     evaluate<string>(
         `return JSON.stringify(document.querySelector(".command-hint[role=status]")?.textContent.replace(/\\s+/g, " ").trim() ?? "")`,
     );
-const type = (text: string) => page.type({ selector: BOX }, text);
+
+async function type(text: string) {
+    // page.type clicks the measured center. The pane can grow past that point on opening
+    // a session or switching back from the phone viewport, even with the box focused.
+    await until(
+        () =>
+            evaluate<boolean>(`
+                const box = document.querySelector(${JSON.stringify(BOX)});
+                return JSON.stringify(!!box?.checkVisibility() &&
+                    !box.closest(".pane").getAnimations().some(a => a.animationName === "popin"));
+            `),
+        "the message box at rest",
+    );
+    await page.type({ selector: BOX }, text);
+}
 
 async function shows(expected: string[]) {
     let last: string[] = [];
