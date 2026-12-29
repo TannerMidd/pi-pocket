@@ -22754,6 +22754,15 @@ textarea.notes {
     overflow-wrap: anywhere;
 }
 
+.portable-button:not(.primary, :disabled, [aria-disabled="true"]):is(
+        [aria-pressed="true"],
+        [aria-current]:not([aria-current="false"], [aria-current=""])
+    ) {
+    background: var(--accent-soft);
+    border-color: var(--accent-line);
+    color: var(--accent);
+}
+
 .portable-divider {
     margin: 0;
     border: 0;
