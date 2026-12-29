@@ -53,6 +53,23 @@ export const CORE_POINTS = Object.freeze({
         title: "Suggest what @ can mean",
         runs: true,
     }),
+    "core:pip-box": Object.freeze({
+        id: "core:pip-box",
+        mode: "slot",
+        title: "PiP message box",
+        selectable: true,
+    }),
+    "core:pip-mark": Object.freeze({
+        id: "core:pip-mark",
+        mode: "slot",
+        title: "PiP mark in the corner",
+        selectable: true,
+    }),
+    "core:pip-strip": Object.freeze({
+        id: "core:pip-strip",
+        mode: "list",
+        title: "PiP strips",
+    }),
 });
 
 export const pointName = (module, id) => `${module}.${id}`;

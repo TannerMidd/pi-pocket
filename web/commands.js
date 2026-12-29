@@ -5,7 +5,6 @@ import { branchAvailable } from "./sheets/branch.js";
 import { memoryAvailable, remember } from "./sheets/memory.js";
 import { togglePeeks } from "./peeks.js";
 import { safeMode } from "./safe-mode.js";
-import { askPip, openPip, pipAvailable } from "./pip.js";
 import {
     actions,
     collab,
@@ -364,14 +363,7 @@ const COMMANDS = [
         available: branchAvailable,
         run: (arg) => openSheet({ type: "branch", query: arg }),
     },
-    {
-        name: "pip",
-        feature: ["pip", "PiP"],
-        args: "[message]",
-        description: "Open PiP, your assistant over every session, or ask it something",
-        available: pipAvailable,
-        run: (arg) => (arg === "" ? openPip() : askPip(arg)),
-    },
+    { item: "core:pip" },
     {
         name: "peek",
         description: "Show or hide peek tiles: other sessions' live work beside this one",

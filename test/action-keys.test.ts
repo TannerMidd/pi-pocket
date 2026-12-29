@@ -81,6 +81,8 @@ const panels = [
     { id: "core:files", keyLabel: "Toggle Files & Changes panel", keys: "Alt+E" },
     { id: "core:next-widget", keyLabel: "Go to the next widget", keys: "Alt+W" },
     { id: "core:browser", keyLabel: "Open or close the browser", keys: "Alt+B", overPage: true },
+    // The shipped `pip` module's, with the id that saved choices have.
+    { id: "core:pip", keyLabel: "Toggle PiP", keys: "Alt+A", overPage: true },
 ];
 
 beforeEach(() => {
@@ -368,7 +370,7 @@ test("a key moves from one action to another, and Reset gives it back", () => {
 
     set("core:pip", "Alt+E");
     assert.deepEqual(choices, { "core:pip": "Alt+E" });
-    assert.equal(row("core:files").taken, ACTIONS["core:pip"]!.label);
+    assert.equal(row("core:files").taken, "Toggle PiP");
     set("core:pip", undefined);
     assert.deepEqual(choices, {});
     assert.equal(run(press("Alt+E")), "core:files");

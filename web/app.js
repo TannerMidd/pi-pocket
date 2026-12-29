@@ -43,15 +43,8 @@ import "./embedder.js";
 import "./window-controls.js";
 import { registerWorker, syncPushSubscription, updateBadge } from "./notify.js";
 import { PEEK_WIDE, PeekHost, PeekStrip, peekTiles, peeksWanted, togglePeeks } from "./peeks.js";
-import {
-    closePip,
-    openPip,
-    PipBoardBox,
-    PipHost,
-    pipAvailable,
-    pipBoard,
-    togglePip,
-} from "./pip.js";
+import { closePip, openPip, pipAvailable, pipBoard } from "./pip.js";
+import { PipBoardBox, PipHost } from "./pip-view.js";
 import { LinkedSessions } from "./linked-sessions.js";
 import {
     Drawer,
@@ -1105,13 +1098,6 @@ bindActions({
                     toggleList();
                 }
             },
-        },
-        // PiP, the assistant over every screen; not under a sheet, where it would open unseen.
-        "core:pip": {
-            overPage: true,
-            available: pipAvailable,
-            when: () => !store.state.sheet,
-            run: () => void togglePip(),
         },
         "core:peeks": { available: () => store.state.server?.peeks === true, run: togglePeeks },
         "core:thinking": {

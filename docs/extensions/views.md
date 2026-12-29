@@ -326,6 +326,28 @@ Keep `.composer-edit` around the frame and `.composer` around the real editor fo
 
 To replace just the model button, contribute to `pocket-composer.model`. It gets `model` (the fields `model`, `shortModel`, `thinking` and `unavailable`) and `actions.chooseModel()`. If the installed frame is off or fails, a simpler message box still lets you write, attach, send and stop.
 
+### `pip`: inside PiP's panel
+
+|           |                                                                                                                                                                                                                            |
+| --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `model`   | `conversationId`, `ready`, `busy`, `compacting`, `state`, `status`, `model`, `hasModel`, `thinking`, `context`, `user`, `narrow`, `asking`, `empty`, `rows` ([`PipRow`](reference/pocket.md#piprow)), `suggestions`, `can` |
+| `actions` | `close()`, `expand()`, `chooseModel()`, `compact()`, `fresh()`, `suggest(id)`, `withdraw(rowKey)`                                                                                                                          |
+| `parts`   | `Box`, `Question`, and `parts[row.files]` for what went with a message                                                                                                                                                     |
+
+Only the owner has a PiP. The app keeps the window: its size, focus, Back, and the sheet that it is on a phone. `Box` and `Question` are required. `Box` has the draft, its files, dictation, Send, Stop, and the approval that waits. `Question` asks before a fresh start, and shows only then. A `report` row's `data` came from outside: draw it as plain text.
+
+`pip` leaves the message box's own layout and the mark in the corner to 2 more points, [`core:pip-box` and `core:pip-mark`](points.md#pip). A module that the person chose for `pip` draws those too when it contributes to them.
+
+### `assistant`: the voice screen
+
+|           |                                                                                                                                                                                                                                                          |
+| --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `model`   | `phase`, `state`, `leaving`, `reading`, `listening` (`tap`, `hold`, or null), `turn`, `question` (`{ settled, interim }`), `answer`, `streaming`, `activity`, `did`, `stopped`, `notice`, `error`, `approval`, `conversationId`, `keys`, `levels`, `can` |
+| `actions` | `close()`, `openPip()`, `replay()`                                                                                                                                                                                                                       |
+| `parts`   | `Close`, `Setup`, `Retry`, `Approval`, `Mic`, `Stop`                                                                                                                                                                                                     |
+
+Draw all 6 parts in every phase. Each one shows only when there is something to do with it. The app keeps the microphone, its gestures, the shortcut, and sending: a view can neither start listening nor hear. `model.levels` has only numbers for a drawing: `read()` gives `{ voice, speech }` from 0 to 1, and `subscribe(run)` tells of a change. A press on `Mic` goes on when another view takes over.
+
 ## A complete example
 
 [atlas.ts](../examples/atlas.ts) puts projects first in 3 views: the [workspace, the session list, and home](../examples/atlas/index.js). They share one person's preferences, and work alone too. The workspace adds its top bar button in an effect, only while the button does something, and removes it in the effect's cleanup. What they show comes from [projects.js](../examples/atlas/projects.js), which draws nothing, so a test can call it.

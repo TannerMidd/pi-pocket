@@ -141,8 +141,8 @@ before(async () => {
         `${base}/login?token=${encodeURIComponent(app.config.ownerToken)}&next=${encodeURIComponent(`/s/${sessionId}`)}`,
     );
     // This click only gives the page its first gesture. On a slow machine the app's own plain message box shows first and
-    // the module's replaces it: click the one that stays.
-    await waitForModules(page, "pocket-workspace", "pocket-composer");
+    // the module's replaces it: click the one that stays. The voice screen is the `pip` module's.
+    await waitForModules(page, "pocket-workspace", "pocket-composer", "pip");
     await ready(`document.querySelector(".composer textarea")`);
     await page.click({ selector: ".composer textarea" });
     await page.evaluate(`(await import("/theme.js")).setPrefs({ motion: "reduced" })`);

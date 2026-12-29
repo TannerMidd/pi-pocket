@@ -15,6 +15,7 @@
         "repo_watch",
         "session_watch_pr"
     ],
+    "commands": ["pip"],
     "library": {
         "group": "Communication",
         "icon": "pip",

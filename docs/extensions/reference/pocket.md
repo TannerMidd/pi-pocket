@@ -936,12 +936,13 @@ use(service: "core:home"): HomeService;
 use(service: "core:session-list"): SessionListService;
 use(service: "core:automations"): AutomationService;
 use(service: "core:media"): MediaService;
+use(service: "core:pip"): PipService;
 use<T extends object = object>(service: string): T | undefined;
 ```
 
 Since 0.38.0 · Experimental
 
-What a module offers now, or the app (`core:sessions`, `core:artifacts`, `core:home`, `core:session-list`). Undefined when it does not run. Do not keep it. See [Points and services](../points.md).
+What a module offers now, or the app (`core:sessions`, `core:artifacts`, `core:home`, `core:session-list`, `core:automations`, `core:media`, `core:pip`). Undefined when it does not run. Do not keep it. See [Points and services](../points.md).
 
 ### `onService`
 
@@ -2106,6 +2107,34 @@ Since 0.38.0 · Experimental
 
 The list's own selection, for the Select of a session's menu. `select` adds a session to it, and `count` says how many it has.
 
+### `PipService`
+
+```ts
+interface PipService {
+    get(): Readonly<{
+        available: boolean;
+        open: boolean;
+        board: boolean;
+        busy: boolean;
+        news: boolean;
+    }>;
+    subscribe(run: () => void): () => void;
+    open(): void;
+    toggle(): void;
+    close(): void;
+    say(words: string): Promise<PipAskResult>;
+}
+```
+
+Since 0.38.0 · Experimental
+
+The app's service `core:pip`. `get()` gives the same frozen object until a fact changes, and `subscribe` tells of a change.
+
+- `available`: this person has a PiP now. It is the owner's, while its module runs.
+- `open`, `board`: it shows, and it is in the session's place rather than the corner.
+- `busy`, `news`: it works, or said something that the person did not see.
+- `say(words)`: sends the words that the person typed after this module's own command, exactly as they are, as the person's message. Call it in the `run` of a launcher action's `slash`, before any `await`. Any other text goes with [`pocket.pip.ask`](#pocketpip), which says where it came from.
+
 ### `SessionListService`
 
 ```ts
@@ -2211,7 +2240,7 @@ type ViewMap = {
 
 Since 0.38.0 · Experimental
 
-The `model`, `actions`, and `parts` of each slot. [Views](../views.md#the-parts-of-the-app) lists them, and [types/pocket.d.ts](../../../types/pocket.d.ts) has the exact types. A model is frozen, plain data. An action returns nothing. A part is a component with no props.
+The `model`, `actions`, and `parts` of each slot. [Views](../views.md#the-parts-of-the-app) lists them, and [types/pocket.d.ts](../../../types/pocket.d.ts) has the exact types. A model is frozen, plain data; only the `levels` of `assistant` have functions. An action returns nothing. A part is a component with no props.
 
 ### `WorkspacePane`
 
@@ -2284,6 +2313,104 @@ A row of the conversation, in the `items` of the [`conversation`](../views.md#co
 - `anchor`: the `id` that the frame, or the `mark`, needs in the page. Find and links lead there. Null when there is none, or when the mount has its own.
 - `mine`: the person who looks wrote it.
 - `blocks`, `end`: how many blocks of words an answer has here, and whether its last words are among them.
+
+### `PipRow`
+
+```ts
+type PipRow = { readonly key: string; readonly text: string } & (
+    | {
+          readonly kind: "message";
+          readonly quote: string | null;
+          readonly files: `files:${string}` | null;
+      }
+    | {
+          readonly kind: "report";
+          readonly label: string;
+          readonly data: string | null;
+          readonly outcome: Readonly<{ id: string; label: string; note: string }> | null;
+      }
+    | {
+          readonly kind: "answer";
+          readonly growing: boolean;
+          readonly stopped: boolean;
+          readonly error: string | null;
+      }
+    | { readonly kind: "work"; readonly live: boolean }
+    | { readonly kind: "event"; readonly scheduled: boolean }
+    | { readonly kind: "waiting"; readonly note: string }
+);
+```
+
+Since 0.38.0 · Experimental
+
+A row of PiP's conversation, in the `rows` of the [`pip`](../views.md#pip-inside-pips-panel) view. `text` is Markdown in an `answer` and a `report`, and plain text in the others.
+
+- `message`: the person's own words. `quote` is a passage they asked about. Mount `parts[files]` for what went with the message.
+- `report`: from a session that PiP follows, a webhook, or a watch; `label` says which. `data` is what came from outside, always plain text. `outcome` is what the session said of its work, with a `note` on what that means.
+- `answer`: PiP's words. `growing` while it still writes them.
+- `work`: PiP's calls, in a few words. `event`: a divider, a note, or a message that came on schedule (`scheduled`).
+- `waiting`: the person's message that PiP did not take yet. `note` says when it will, and `actions.withdraw(key)` takes it back.
+
+### `VoiceLevels`
+
+```ts
+interface VoiceLevels {
+    read(): Readonly<{ voice: number; speech: number | null }>;
+    subscribe(listener: () => void): () => void;
+}
+```
+
+Since 0.38.0 · Experimental
+
+How loud the person and the spoken reply are, from 0 to 1, in the `levels` of the [`assistant`](../views.md#assistant-the-voice-screen) view. It never has the sound. `speech` is null when what speaks does not say how loud it is. Once the voice screen is gone, it reads 0 and calls no listener.
+
+### `PipBox`
+
+```ts
+type PipBox = ViewData<
+    {
+        place: "panel" | "board";
+        ready: boolean;
+        busy: boolean;
+        filled: boolean;
+        sending: boolean;
+        listening: boolean;
+    },
+    { focus(): void; insert(text: string): void },
+    "Strips" | "Attach" | "Editor" | "Mic" | "Send" | "Model"
+>;
+```
+
+Since 0.38.0 · Experimental
+
+What the point [`core:pip-box`](../points.md#pip) gives the layout of PiP's message box.
+
+### `PipMark`
+
+```ts
+type PipMark = ViewData<
+    { state: "busy" | "news"; leaving: boolean; label: string; hint: string },
+    { open(): void },
+    never
+>;
+```
+
+Since 0.38.0 · Experimental
+
+What the point [`core:pip-mark`](../points.md#pip) gives the mark in the corner. `label` says it in words, and `hint` has the key that opens PiP, for a tooltip.
+
+### `PipStrip`
+
+```ts
+interface PipStrip {
+    readonly id: number;
+    before(): void;
+}
+```
+
+Since 0.38.0 · Experimental
+
+What the point [`core:pip-strip`](../points.md#pip) gives a strip over PiP's message box: the `id` of PiP's conversation, and `before()`, which closes the panel ahead of a sheet. It does nothing where PiP is in the session's place.
 
 ### `SessionInfo`
 
@@ -2999,6 +3126,7 @@ interface MarkdownProps {
     base?: string | null;
     class?: string;
     cache?: boolean;
+    conversationId?: number | null;
 }
 ```
 
@@ -3009,6 +3137,7 @@ Since 0.14.0 · Stable
 - `base` (experimental since 0.38.0): the folder that the text's relative file links start from.
 - `class` (experimental since 0.38.0): more classes for its element.
 - `cache` (experimental since 0.38.0): `false` for text that is still being written. Its pages, images, and diffs show as code until it is whole.
+- `conversationId` (experimental since 0.38.0): the session that the text's file and image paths are of, or the one in view when left out. The server checks who can read them.
 
 ### `FenceProps`
 

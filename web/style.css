@@ -24129,6 +24129,35 @@ textarea.notes {
     border-bottom: 1px solid var(--hair);
 }
 
+/* With no module to draw PiP: its words as they are, and the app's own controls. */
+.pip-plain-head {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: var(--gap-in);
+    padding: 8px 8px 8px 16px;
+    border-bottom: 1px solid var(--hair);
+}
+
+.pip-plain-head > [role="status"] {
+    flex: 1;
+    color: var(--muted);
+    font-size: 12px;
+}
+
+.pip-plain-body {
+    flex: 1;
+    min-height: 0;
+    overflow: hidden auto;
+    overscroll-behavior: contain;
+    padding: 12px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
 .pip-head {
     --pip-action: 40px;
     display: grid;
@@ -24710,7 +24739,7 @@ textarea.notes {
 
 /* PiP's box on its board, in the session composer's place: that place's room, and the status line under it. */
 .pip-board-box > .pip-composer-wrap {
-    padding: 0 0 4px;
+    padding: 0;
 }
 
 .pip-board-tools {
@@ -24718,7 +24747,7 @@ textarea.notes {
     align-items: center;
     gap: 6px;
     min-width: 0;
-    padding: 2px 2px 4px;
+    padding: 6px 2px 4px;
 }
 
 .pip-board-model {
@@ -24945,7 +24974,7 @@ textarea.notes {
         border-color var(--t-hover) var(--ease-out);
 }
 
-.pip-bubble.holding {
+.pip-corner.holding > .pip-bubble {
     transform: scale(0.92);
     background: var(--accent-soft);
     border-color: var(--accent-line);

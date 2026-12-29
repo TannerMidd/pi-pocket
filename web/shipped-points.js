@@ -30,6 +30,10 @@ export const DEFAULTS = Object.freeze({
     "core:schedules-status": "ext:pocket-automations:schedules-status",
     "core:webhooks": "ext:pocket-automations:webhooks",
     "core:watch-bar": "ext:pocket-automations:watch-bar",
+    pip: "ext:pip:panel",
+    "core:pip-box": "ext:pip:box",
+    "core:pip-mark": "ext:pip:mark",
+    assistant: "ext:pip:voice",
 });
 
 /** The points that draw a part of the app that views had before it was a point: `parts.Welcome` of `home`. */
@@ -58,6 +62,7 @@ export const CHOICES = Object.freeze({ "pocket-files.viewer": "file:" });
 /** Items whose name people saved (orders, pins, keys) before a module had them: `<module>:<id>`, and that name. */
 const ITEMS = Object.freeze({
     "browser:browser": "core:browser",
+    "pip:pip": "core:pip",
     "pocket-artifact-views:artifacts": "core:artifacts",
     "pocket-artifact-views:all-artifacts": "core:all-artifacts",
     "pocket-widget-views:widgets": "core:next-widget",
