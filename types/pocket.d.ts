@@ -3357,6 +3357,52 @@ export type ViewMap = {
             across: boolean;
             folded: boolean;
             active: string | null;
+            /** A request for one part of the standard navigation, or null for its complete frame. */
+            part:
+                "Items" | "Sessions" | "Activity" | "Assistant" | "Tools" | "Pins" | "Tiles" | null;
+            conversationId: number | null;
+            activeId: number | null;
+            shortcuts: readonly Readonly<{
+                id: number;
+                title: string;
+                busy: boolean;
+                waiting: boolean;
+                failed: boolean;
+                background: boolean;
+                unread: boolean;
+            }>[];
+            /** All visible slot identities in saved order. A pin also has a component in parts by its id. */
+            entries: readonly Readonly<{
+                id: string;
+                label: string;
+                pin: boolean;
+                badge?: string;
+                active?: boolean;
+            }>[];
+            root: "account" | "activity" | "tools" | null;
+            sheetPin: string | null;
+            board: "running" | "subagents" | null;
+            page: boolean;
+            panel: boolean;
+            drawer: boolean;
+            listOver: boolean;
+            touchWide: boolean;
+            steer: boolean;
+            assistant: boolean;
+            pipBusy: boolean;
+            pipUnread: boolean;
+            newHint: string;
+            sidebarHint: string;
+            reducedMotion: boolean;
+            density: string;
+            agents: Readonly<{
+                working: number;
+                waiting: number;
+                failed: number;
+                dealt: number;
+                stopped: number;
+                done: number;
+            }>;
             needsYou: number;
             working: number;
             waiting: number;
@@ -3367,8 +3413,24 @@ export type ViewMap = {
                 active: boolean;
             }>[];
         },
-        { open(itemId: string): void; home(): void },
-        "Items" | "Sessions" | "Activity" | "Tools" | "Assistant" | "Pins" | "Tiles"
+        {
+            open(itemId: string): void;
+            home(): void;
+            session(id: number): void;
+            newSession?(): void;
+            hold(event: PointerEvent): void;
+        },
+        | "Items"
+        | "Sessions"
+        | "Activity"
+        | "Tools"
+        | "Assistant"
+        | "Pins"
+        | "Tiles"
+        | "Avatar"
+        | `core:${string}`
+        | `ext:${string}`
+        | `widget:${string}`
     >;
     topbar: ViewData<
         {
@@ -4072,6 +4134,10 @@ export interface Added<S> {
  * @since 0.14.0
  */
 export interface IconProps {
+    /** Extra CSS class on the icon. @since unreleased */
+    class?: string;
+    /** Stroke width in the 24 × 24 icon. @since unreleased */
+    stroke?: number;
     /**
      * The name of one of the app's icons.
      * @since 0.14.0
@@ -4331,6 +4397,12 @@ export interface Pocket {
      * @experimental
      */
     usePresence<T>(value: T | null | undefined, ms?: number): [T | null, boolean];
+    /**
+     * A ref for a vertical scroller. Its `data-more` says `up`, `down` or `both` until it all fits.
+     * @since unreleased
+     * @experimental
+     */
+    useScrollMore(): (element: HTMLElement | null) => void;
     /**
      * A hook: where the element that matches `selector` stands in `ref`, for `Slide`. Measured again when `key` changes.
      * @since unreleased

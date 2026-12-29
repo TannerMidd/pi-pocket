@@ -628,7 +628,7 @@ test(
 );
 
 test(
-    "skipping at the start keeps just updates, Home, Files, and app changes with Pi",
+    "skipping at the start keeps the shipped screen defaults, updates and app changes with Pi",
     real,
     async () => {
         const bare = await start("bare", true);
@@ -643,7 +643,13 @@ test(
                 .filter((module) => module.enabled && !module.required)
                 .map((module) => module.file)
                 .sort(),
-            ["customization.ts", "pocket-files.ts", "pocket-home.ts", "updates.ts"],
+            [
+                "customization.ts",
+                "pocket-files.ts",
+                "pocket-home.ts",
+                "pocket-navigation.ts",
+                "updates.ts",
+            ],
         );
     },
 );

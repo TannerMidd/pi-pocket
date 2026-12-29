@@ -1,0 +1,11 @@
+{
+    "title": "Navigation",
+    "order": 46,
+    "default": "on",
+    "library": {
+        "group": "Creation & display",
+        "icon": "grid",
+        "line": "Switch sessions and reach Activity, Tools and Account.",
+        "order": 246
+    }
+}

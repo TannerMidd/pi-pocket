@@ -169,6 +169,14 @@ export const featureDetails = new Map([
         },
     ],
     [
+        "pocket-navigation.ts",
+        {
+            does: "Shows the navigation rail, the bottom bar on a phone, and the menus they open.",
+            helps: "Useful for switching sessions, checking what needs you, and pinning shortcuts.",
+            note: "Without it, basic controls still lead to sessions, Appearance and Extensions.",
+        },
+    ],
+    [
         "pocket-files.ts",
         {
             does: "Shows the session's folder as a tree beside a file viewer, and Changes, a review of its uncommitted changes.",

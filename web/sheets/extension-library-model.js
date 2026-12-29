@@ -34,6 +34,7 @@ const GROUPS = {
     },
     "Creation & display": {
         "pocket-home": ["home", "See your latest sessions and start a new one."],
+        "pocket-navigation": ["grid", "Switch sessions and reach Activity, Tools and Account."],
         artifacts: ["artifact", "Publish pages, slides and other artifacts."],
         things: ["widget", "Make small tools you can reopen anywhere."],
         design: ["palette", "Design and check screens in the canvas."],
