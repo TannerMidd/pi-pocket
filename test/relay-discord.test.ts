@@ -1,11 +1,7 @@
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 import discord from "../src/server/extensions/pocket-relay/connectors/discord.ts";
-import {
-    RelayError,
-    type RelayContext,
-    type RelayEvent,
-} from "../src/server/extensions/pocket-relay/types.ts";
+import { RelayError, type RelayContext, type RelayEvent } from "pi-pocket/api/relay";
 import { mockServer, type MockSocket } from "./relay-ws-mock.ts";
 
 const TOKEN = "test-token-value";

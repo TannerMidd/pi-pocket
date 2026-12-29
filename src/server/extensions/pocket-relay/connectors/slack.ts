@@ -7,7 +7,7 @@ import {
     type RelayFile,
     type RelayOutFile,
     type RelayValues,
-} from "../types.ts";
+} from "pi-pocket/api/relay";
 
 /** Slack takes files of up to 1 GB: the relay keeps them in memory, so it sends 50 MB at most. */
 const MAX_FILE = 50 * 1024 * 1024;

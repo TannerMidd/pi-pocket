@@ -8,7 +8,7 @@ import {
     type RelayContext,
     type RelayEvent,
     type RelayValues,
-} from "../src/server/extensions/pocket-relay/types.ts";
+} from "pi-pocket/api/relay";
 import { mockServer } from "./relay-ws-mock.ts";
 
 function context(values: RelayValues, state: Record<string, unknown> = {}) {

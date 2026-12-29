@@ -520,7 +520,7 @@ export async function fromRelay(
     }
 }
 
-/** What the relay's module uses (`PocketHost.surfaces`). */
+/** Private channel between the validated relay engine and the card store, never a module capability. */
 export interface SurfacesRelayApi {
     prepare(
         conversationId: ConversationId,

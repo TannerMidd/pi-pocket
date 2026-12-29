@@ -1,7 +1,10 @@
 /**
  * The relay's connector API: what a connector (built in, or from a drop-in through `web.use("pocket-relay")`) gives,
- * and what the relay gives it. Types only: a drop-in copies the shapes it needs (docs/extensions/relay.md).
+ * and what the relay gives it. Import from pi-pocket/api/relay (docs/extensions/relay.md).
  */
+import type { Context } from "@earendil-works/chord/context";
+import type { ConversationId, ToolExecutionApi } from "@earendil-works/pi-durable";
+import type { Web, WebRequest } from "pi-pocket";
 
 /** A field the owner fills in for one connector of this kind. A `secret` field never leaves the server. */
 export interface RelayField {
@@ -293,4 +296,87 @@ export interface RelayService {
      * set wins; the return unsets it, and the hook goes with the relay when its module reloads.
      */
     outbound: (hook: RelayOutbound) => () => void;
+}
+
+type StatusState =
+    "off" | "starting" | "running" | "waiting" | "failed" | "stopped" | "no-connector";
+
+export interface RelayStatus {
+    state: StatusState;
+    text?: string;
+    lastError?: string;
+    lastErrorAt?: number;
+    lastEventAt?: number;
+    delivered: number;
+    dropped: number;
+    pending: number;
+}
+
+/** A scheduler can control retry and connection timing without access to credentials, cursors, or pending events. */
+export interface RelayConnection {
+    readonly signal: AbortSignal;
+    readonly shape: "poll" | "stream";
+    readonly interval: number;
+    /** Connect once. The server handles credentials, errors, and fatal stops. */
+    connect(): Promise<"ok" | "stopped" | { retryAfter?: number }>;
+    sleep(ms: number): Promise<void>;
+    waiting(ms: number): void;
+}
+
+export interface RelayPolicy {
+    run(connection: RelayConnection): Promise<void>;
+    instructions(name: string, instructions: string, canReply: boolean): string;
+}
+
+/** A connector form. The server obtains the author and applies secret retention itself. */
+export interface RelayDraft {
+    kind: string;
+    name: string;
+    enabled: boolean;
+    target: number;
+    instructions: string;
+    ownerIds: string[];
+    mentionOnly: boolean;
+    perHour: number;
+    perAuthor: number;
+    values: Record<string, unknown>;
+}
+
+export interface RelayView extends RelayDraft {
+    id: string;
+    createdAt: number;
+    updatedAt: number;
+    values: Record<string, string | number | boolean>;
+    secrets: Record<string, boolean>;
+    status: RelayStatus;
+}
+
+/** A conversation tool sees no connector, secret, service event ID, attachment reference, or other session. */
+export interface RelayRoute {
+    readonly name: string;
+    readonly heard: boolean;
+    readonly current: boolean;
+    reply(input: { text: string; surface?: string; files?: string[] }): Promise<string>;
+    fetch(attachment: number): Promise<{ path: string; type: string; bytes: number }>;
+}
+
+/** A module's own relay. Publish only the connector and screening service to peers, not this handle. */
+export interface RelaySession extends Omit<RelayService, "api"> {
+    list(request: WebRequest): Promise<RelayView[]>;
+    create(request: WebRequest, draft: RelayDraft): Promise<RelayView>;
+    update(request: WebRequest, id: string, draft: RelayDraft): Promise<RelayView>;
+    remove(request: WebRequest, id: string): Promise<boolean>;
+    /** Names and labels only, for a conversation's guide. */
+    boundTo(target: ConversationId): { name: string; label: string }[];
+    /** Bind a reply or a fetch to the active tool call, its actual session and an optional incoming event reference. */
+    forTool(api: ToolExecutionApi, context: Context, event?: string): Promise<RelayRoute[]>;
+}
+
+export interface RelayApi {
+    /** Once per registered Web. Replaces no peer's data; stops on module disposal. */
+    open(
+        web: Web,
+        policy: RelayPolicy,
+        status: (id: string, status: RelayStatus) => void,
+    ): RelaySession;
 }
