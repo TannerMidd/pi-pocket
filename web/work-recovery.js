@@ -17,6 +17,7 @@ import { store } from "./store-state.js";
 const plan = () => serviceOf("core:plan");
 const goals = () => serviceOf("core:goals");
 const memory = () => serviceOf("core:memory");
+const pip = () => serviceOf("core:pip");
 
 const planHere = () => safeMode() && plan().get().available;
 const goalsHere = () => safeMode() && goals().available();
@@ -27,6 +28,26 @@ const togglePlan = () => attempt(() => plan().set(!plan().get().on));
 /** The actions and commands, as `extensionLauncherItems` gives the modules' own. */
 export function plainLauncherItems() {
     return [
+        safeMode() &&
+            pip()?.get().assistant && {
+                id: "core:assistant",
+                label: "Assistant",
+                detail: "voice assistant",
+                icon: "mic",
+                listed: true,
+                hint: pip().get().shortcut,
+                run: () => pip().assistant(),
+            },
+        safeMode() &&
+            pip()?.get().available &&
+            !pip().get().dictation && {
+                id: "core:assistant-setup",
+                label: "Set up Assistant",
+                detail: "dictation and spoken replies, in Pocket Models",
+                icon: "mic",
+                listed: true,
+                run: () => pip().setup(),
+            },
         store.state.me && {
             id: "core:running",
             label: "Running now",
@@ -176,8 +197,36 @@ const peeksButton = {
 };
 
 /** By kind, as a module gives them to `pocket.rail`, `pocket.place` and `pocket.menu`. */
+const plainPip = {
+    id: "core:pip",
+    title: "PiP",
+    icon: "pip",
+    available: () => safeMode() && pip()?.get().available,
+    news: () => pip().get().news,
+    run: () => pip().open(),
+};
+const plainAssistant = {
+    id: "core:assistant",
+    label: "Assistant",
+    title: "Assistant",
+    icon: "mic",
+    available: () => safeMode() && pip()?.get().assistant,
+    run: () => pip().assistant(),
+};
 const PLAIN = {
     rail: [
+        {
+            ...plainPip,
+            pressed: () => pip().get().open,
+            press: (event) => pip().hold(event),
+            run: () => pip().toggle(),
+        },
+        {
+            ...plainAssistant,
+            group: "navigation",
+            shows: ({ location, touchWide }) => location === "bar" || touchWide,
+            press: (event) => pip().hold(event),
+        },
         // What runs can always be found, and stopped.
         runningButton,
         {
@@ -226,6 +275,7 @@ const PLAIN = {
         },
     ],
     place: [
+        plainPip,
         ...[
             ["artifacts", "Artifacts", "artifact"],
             ["widgets", "Widgets", "widget"],
@@ -240,6 +290,7 @@ const PLAIN = {
         { ...peeksButton, title: "Peeks" },
     ],
     menu: [
+        { ...plainAssistant, getHint: () => `Hold ${pip().get().shortcut.replaceAll(" ", "+")}` },
         {
             id: "core:memory",
             label: "Memory",

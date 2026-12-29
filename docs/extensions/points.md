@@ -92,13 +92,32 @@ The component gets the resolved `slot` (for example `pocket-transcript.tool/read
 
 ## PiP
 
-PiP's panel and its voice screen are [views](views.md#pip-inside-pips-panel). The app has 3 more points around them, for the owner's tabs:
+PiP's panel and its voice screen are [views](views.md#pip-inside-pips-panel). These points add the controls around them:
 
 - **`core:pip-box`** (`slot`) lays out PiP's message box, in the panel and in the session's place (`model.place` is `"panel"` or `"board"`). `Strips`, `Editor`, and `Send` are required, and so is `Model` where `parts` has it. `Attach` and `Mic` can stay out. The draft, the caret, and dictation go on when another layout takes over.
 - **`core:pip-mark`** (`slot`) is the mark in the corner while PiP works or has news. `model` has `state` (`"busy"` or `"news"`), `leaving`, `label`, and `hint`. `actions.open()` opens PiP. The app puts the mark in its place and hears a hold on it.
 - **`core:pip-strip`** (`list`) adds a strip over the message box. The component gets `id`, PiP's conversation, and `before()`, which closes the panel before a sheet opens. Draw nothing when there is nothing to say.
 
+- **`core:assistant-setup`** (`slot`) draws the owner's card in Pocket Models. The [model](reference/pocket.md#assistantsetup) gives the state, progress, available speech, keys and ready models. Mount `Setup`, `Steps` and `Issue` once each when supplied, or mount `BuiltIn` alone. `Speech` is optional. The app keeps the download, retry and speech controls. When offered, `actions.change()` goes to the shortcut setting and `actions.try()` opens Assistant, without starting the mic.
+- **`core:assistant-home`** (`slot`, action) can accompany the selected `assistant` view. Its `run()` gets no input. It handles the `?assistant=1` route for an owner with Assistant mode enabled. Give `data: { hold: true }` to keep the app's hold shortcut. No key event goes to the action. Without this contribution the shipped action and shortcut remain, if available.
+- **`core:passage`** (`list`) adds buttons beside Reply when a person selects a passage. [The model](reference/pocket.md#passageaction) identifies a session and a selection, never the selected words. `actions.dismiss()` clears that selection. When offered, `actions.askPip()` opens PiP with that passage quoted for the owner; it does not send.
+
 The service `core:pip` opens and closes PiP and says how it is: [`PipService`](reference/pocket.md#pipservice). It never sends a module's own text: that is `pocket.pip.ask`.
+
+## Settings rows
+
+Use `pocket.contribute("core:settings", { id, key, title, component })`. This list takes a section name as `key`, not `"*"`. Each [row](reference/pocket.md#settingsrow) gets its `model.section`, not the whole settings object. Rows from different modules can sit together. One that fails leaves its neighbors in place. For a new setting, store its value in your own module. Check for each action or part before drawing its control.
+
+| Key            | Where                    | What the app can offer here                                                                                                                                                                    |
+| -------------- | ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `app`          | App settings             | Assistant mode: `enabled`, `shortcut`, `keyboard`, `dictation`, `speech` (provider label or null); `actions.toggle()` and `actions.setup()`; the real `Shortcut` recorder and `Speech` switch. |
+| `window`       | Appearance, Layout       | A module's own window settings.                                                                                                                                                                |
+| `placement`    | Appearance, Layout       | PiP's `place`; `actions.place("floating")` or `actions.place("board")`.                                                                                                                        |
+| `passages`     | Appearance, Conversation | Ask PiP about a passage: `enabled` and `actions.toggle()`.                                                                                                                                     |
+| `shortcuts`    | Keyboard shortcuts       | `parts.Chords` for the current Assistant shortcut. Use a `dt` and a `dd` here.                                                                                                                 |
+| `conversation` | Appearance, Conversation | A module's own settings.                                                                                                                                                                       |
+
+Only the owner with PiP gets the PiP and Assistant facts and controls. A retained settings action cannot change a preference after its sheet closes.
 
 ## Plans, checks, summaries and lessons
 

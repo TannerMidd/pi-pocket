@@ -13,9 +13,10 @@ import {
     openAssistant,
 } from "./assistant-mode.js";
 import { assistantShortcut } from "./assistant-shortcut.js";
+import { holdsKey } from "./assistant-state.js";
 import { canGoBack, goBack, replaceAddress, startHistory, useBack } from "./back.js";
 import { browserService } from "./browser-service.js";
-import { provideCore } from "./points.js";
+import { provideCore, runPoint } from "./points.js";
 import { automationService } from "./automations.js";
 import { nextWidget, railWidgets, WidgetLayer, WidgetSlot } from "./widget-layer.js";
 import { launchWidget } from "./widget-target.js";
@@ -102,6 +103,7 @@ import {
     toggleThinking,
 } from "./theme.js";
 import { DEFAULTS, PARTS } from "./shipped-points.js";
+import { viewChoice } from "./view-choices.js";
 import { hasView, renderView, viewData, viewKey } from "./views.js";
 import { WorkspacePane } from "./workspace-pane.js";
 import { TOUCH, TOUCH_WIDE, WIDE } from "./wide.js";
@@ -1080,7 +1082,7 @@ const besideSession = () => !store.state.board && !store.state.page;
 bindActions({
     choices: () => prefs().keys,
     extensions: extensionLauncherItems,
-    assistant: () => (assistantEnabled() ? assistantShortcut() : null),
+    assistant: () => (assistantEnabled() && holdsKey() ? assistantShortcut() : null),
     actions: {
         "core:previous-session": { overPage: true, run: () => step(-1) },
         "core:next-session": { overPage: true, run: () => step(1) },
@@ -1552,16 +1554,49 @@ if (new URLSearchParams(location.search).has("pip")) {
         replaceAddress(location.pathname + (nextSearch ? `?${nextSearch}` : "") + location.hash);
 
         const openWhenReady = () => {
-            if (store.state.me && store.state.server) {
-                stop();
+            const { me, server } = store.state;
 
-                if (assistantEnabled()) {
-                    openAssistant();
-                } else if (pipAvailable()) {
-                    notify("info", "Assistant mode is turned off in App settings.");
-                } else {
-                    notify("info", "Assistant mode needs PiP.");
+            if (!me || !server) {
+                return;
+            }
+
+            // Only the owner can open it. Never run even a chosen provider's entry for an unavailable route.
+            if (me.role !== "owner" || !assistantEnabled()) {
+                stop();
+                notify(
+                    "info",
+                    pipAvailable()
+                        ? "Assistant mode is turned off in App settings."
+                        : "Assistant mode needs PiP.",
+                );
+
+                return;
+            }
+
+            if (safeMode()) {
+                stop();
+                openAssistant();
+
+                return;
+            }
+
+            // Wait only for the chosen voice provider and the shipped fallback. Never delay the shell itself.
+            const name = "core:assistant-home";
+            const chosen = viewChoice("assistant")?.split(":")[1];
+            const backup = DEFAULTS[name].split(":")[1];
+            const waiting = server.ui?.some(({ shipped, module, url }) => {
+                if (module !== chosen && !(shipped && module === backup)) {
+                    return false;
                 }
+
+                const status = browserModuleState(module, url)?.status;
+
+                return !status || status === "loading";
+            });
+
+            if (!waiting) {
+                stop();
+                runPoint(name);
             }
         };
 

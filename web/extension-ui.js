@@ -85,6 +85,7 @@ import { setSpeeches } from "./speech.js";
 import { dictateInSession, setDictations } from "./voice.js";
 import { arranged, fromExtensions, SLOTS, slotsChanged } from "./slots.js";
 import { setCallSummary } from "./turns.js";
+import { withRailPress } from "./assistant-hold.js";
 import { setViewChoice, viewChoice } from "./view-choices.js";
 import { LAYOUT_VIEWS, renderView, setViewSource, VIEW_SLOTS, viewId } from "./views.js";
 import {
@@ -3057,7 +3058,12 @@ function railItem({ record, spec, id }) {
         spec.press &&
         ((event, leave = closeSheet) =>
             railAvailable(entry) &&
-            activate(record, { id: spec.id, run: () => spec.press(event, leave) }));
+            withRailPress(
+                event,
+                leave,
+                () => railAvailable(entry),
+                () => activate(record, { id: spec.id, run: () => spec.press(event, leave) }),
+            ));
 
     return {
         id,
@@ -4362,9 +4368,9 @@ setViewSource({
 
 // The app asks one of its own points to run: the person's choice, else what Pi Pocket ships.
 setPointRunner((name, input) => {
-    const choice = viewChoice(name);
-    const chosen = choice && findView(choice);
-    const view = chosen?.point === name ? chosen : defaultOf(name);
+    // Use the same resolved provider as the point's metadata, including an action paired with a selected view.
+    const id = viewId(name);
+    const view = id && findView(id);
 
     if (!view) {
         return false;

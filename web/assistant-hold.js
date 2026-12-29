@@ -54,13 +54,46 @@ function suppressNextClick() {
     window.addEventListener("click", onClick, true);
 }
 
+// A public rail action can opt into this gesture only for the event the host is dispatching now.
+// Neither an event it saves nor a callback of its own can start another hold or choose when to leave a menu.
+let pressing = null;
+
+export function withRailPress(event, leave, current, run) {
+    const previous = pressing;
+
+    pressing = { event, leave, current };
+
+    try {
+        run();
+    } finally {
+        pressing = previous;
+    }
+}
+
+export function holdRailPress(event) {
+    if (
+        !pressing ||
+        event !== pressing.event ||
+        event.type !== "pointerdown" ||
+        !event.currentTarget?.isConnected
+    ) {
+        return;
+    }
+
+    const { leave, current } = pressing;
+    const target = event.currentTarget;
+
+    pressing = null;
+    startTouchHold(event, { onBeforeStart: leave, current: () => target.isConnected && current() });
+}
+
 /**
  * Begin tracking a touch-only press-and-hold gesture from `event` (`pointerdown`). Mouse and pen pointers are
  * ignored, so desktop behaviour stays as it is. Returns a cleanup handle that cancels a pre-threshold
  * timer if the component unmounts before listening starts (an already-listening gesture stays tracked on `window`
  * until the finger lifts or drags away).
  */
-export function startTouchHold(event, { onBeforeStart } = {}) {
+export function startTouchHold(event, { onBeforeStart, current } = {}) {
     if (event.pointerType !== "touch" || event.isPrimary === false || !hooks?.enabled()) {
         return null;
     }
@@ -188,7 +221,7 @@ export function startTouchHold(event, { onBeforeStart } = {}) {
             return;
         }
 
-        if (!hooks?.enabled()) {
+        if (!hooks?.enabled() || (current && !current())) {
             cleanup();
 
             return;

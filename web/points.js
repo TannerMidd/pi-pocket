@@ -61,6 +61,18 @@ export const CORE_POINTS = Object.freeze({
         title: "PiP mark in the corner",
         selectable: true,
     }),
+    "core:assistant-home": Object.freeze({
+        id: "core:assistant-home",
+        mode: "slot",
+        title: "Assistant home-screen shortcut",
+        runs: true,
+    }),
+    "core:assistant-setup": selectable("core:assistant-setup", "Assistant setup"),
+    "core:passage": Object.freeze({
+        id: "core:passage",
+        mode: "list",
+        title: "Passage actions",
+    }),
     "core:settings": Object.freeze({
         id: "core:settings",
         mode: "list",

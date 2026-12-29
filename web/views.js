@@ -70,6 +70,7 @@ const GOES_WITH = Object.freeze({
     "core:session-index": "sessions",
     "core:pip-box": "pip",
     "core:pip-mark": "pip",
+    "core:assistant-home": "assistant",
 });
 
 function active(slot) {

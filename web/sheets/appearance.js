@@ -27,7 +27,12 @@ import {
 } from "../theme.js";
 import { html, Icon, Sheet, Switch } from "../ui.js";
 import { keyHint } from "../keys.js";
-import { pipAvailable } from "../pip.js";
+import {
+    passagePreferences,
+    plainPassagePreferences,
+    plainWindowPreferences,
+    windowPreferences,
+} from "../pip-settings.js";
 import { QUOTE_STYLES, quoteStyleOf } from "../quote-box.js";
 import { galleryAvailable } from "./gallery.js";
 import { LayoutParts, SettingRow } from "./layout.js";
@@ -721,26 +726,7 @@ function AppearanceLayout({ p, desktop, area }) {
                     )}
                 </div>
             <//>
-            ${
-                pipAvailable() &&
-                html`<${SettingRow} title="PiP" detail="Corner window or full conversation view">
-                    <div class="segmented">
-                        ${[
-                            ["floating", "Floating"],
-                            ["board", "Board"],
-                        ].map(
-                            ([value, label]) =>
-                                html`<button
-                                    class=${p.pip === value ? "on" : ""}
-                                    aria-pressed=${p.pip === value}
-                                    onClick=${() => setPrefs({ pip: value })}
-                                >
-                                    ${label}
-                                </button>`,
-                        )}
-                    </div>
-                <//>`
-            }
+            ${settingsRows("placement", windowPreferences, plainWindowPreferences)}
             <${SettingRow}
                 title="Motion"
                 detail="Auto follows your system setting; Fluid adds spring motion"
@@ -888,19 +874,7 @@ function AppearanceConversation({ p }) {
                     </div>
                 <//>`
             }
-            ${
-                pipAvailable() &&
-                html`<${SettingRow}
-                    title="Ask PiP about a passage"
-                    detail="Show a PiP button when selecting text in Pi's replies"
-                >
-                    <${Switch}
-                        on=${p.askPipQuote}
-                        label="Ask PiP about a passage"
-                        onChange=${() => setPrefs({ askPipQuote: !p.askPipQuote })}
-                    />
-                <//>`
-            }
+            ${settingsRows("passages", passagePreferences, plainPassagePreferences)}
             <${SettingRow}
                 title="Wait for updates"
                 detail="Wait for fresh updates before showing a session you return to"

@@ -342,6 +342,27 @@ export function openPip(text) {
     return Promise.resolve();
 }
 
+/** No quote in PiP's own conversation. Only a session of the list is named, never a subagent's conversation. */
+export function passageAction({ text, conversationId, person }, done) {
+    const current = () =>
+        store.state.me?.role === "owner" &&
+        store.state.me.id === person &&
+        store.state.conversationId === conversationId &&
+        pipAvailable() &&
+        !showsPip() &&
+        prefs().askPipQuote !== false;
+
+    if (current()) {
+        return () => {
+            if (current() && done()) {
+                const listed = store.state.sessions.some((each) => each.id === conversationId);
+
+                quotePip(text, listed ? conversationId : undefined);
+            }
+        };
+    }
+}
+
 /**
  * Ask PiP about a passage of Pi's reply in session `session` (or none): a quote strip over PiP's box holds it, and the
  * next message to PiP goes with it quoted first. The server tells PiP, unseen, which session it came from.

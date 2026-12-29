@@ -10,10 +10,7 @@ import { canCustomize, startCustomizing } from "./customize.js";
 import { useDragToClose } from "./gestures.js";
 import { actionKeys, keyNames } from "./keys.js";
 import { modelRefreshAvailable, refreshModels } from "./model-refresh.js";
-import { assistantEnabled, openAssistant } from "./assistant-mode.js";
-import { shortcutKeys } from "./assistant-shortcut.js";
 import { openWalkthrough } from "./onboarding.js";
-import { pipAvailable } from "./pip.js";
 import { finishedUnseen } from "./seen.js";
 import { DraftLabel } from "./session-draft.js";
 import { markRead, sessionStatus, setArchived } from "./sessions.js";
@@ -62,7 +59,6 @@ import {
 } from "./theme.js";
 import { WIDE } from "./wide.js";
 import { trustAvailable } from "./trust.js";
-import { moduleDictationAvailable } from "./voice.js";
 import { isFavorite, loadWidgets, openThisWidget, widgetList } from "./widget-open.js";
 import {
     APPLE,
@@ -433,22 +429,8 @@ function actionItems() {
                 run: () => setArchived([conversation.id], !conversation.archived),
             },
         place("core:pip"),
-        assistantEnabled() && {
-            label: "Assistant",
-            detail: "voice assistant",
-            keywords: "voice assistant mode speak talk hush",
-            icon: "mic",
-            keys: shortcutKeys().join(" "),
-            run: () => openAssistant(),
-        },
-        pipAvailable() &&
-            !moduleDictationAvailable() && {
-                label: "Set up Assistant",
-                detail: "dictation and spoken replies, in Pocket Models",
-                keywords: "assistant voice hush pippen setup dictation",
-                icon: "mic",
-                run: () => openSheet({ type: "models", focus: "assistant" }),
-            },
+        place("core:assistant"),
+        place("core:assistant-setup"),
         {
             label: "Pocket Models",
             detail: "local models on this server",
@@ -584,7 +566,7 @@ function actionItems() {
 
     return list.filter(Boolean).map((item) => ({
         ...item,
-        keys: item.action ? keys.get(item.action) : item.keys,
+        keys: item.action ? keys.get(item.action) || item.hint : item.keys,
         kind: "action",
         key: item.key ?? `action:${item.label}`,
         text: `${item.label} ${item.detail ?? ""} ${item.keywords ?? ""}`,

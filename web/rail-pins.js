@@ -1,7 +1,4 @@
 // User-pinned shortcuts in the navigation rail (and the mobile session drawer).
-import { startTouchHold } from "./assistant-hold.js";
-import { keyHint } from "./keys.js";
-import { pipAvailable, pipShown, pipUnread, togglePip } from "./pip.js";
 import { closeSheet, openSheet, store } from "./store.js";
 import { itemOrder } from "./shipped-points.js";
 import { defineItem, SLOTS, slotItems } from "./slots.js";
@@ -24,28 +21,6 @@ const pinned = (id, label, more) =>
         ...more,
     });
 
-pinned("pip", "PiP", {
-    available: pipAvailable,
-    render({ pin }) {
-        const busy = Boolean(store.state.pip?.busy);
-
-        return pin?.({
-            id: "core:pip",
-            label: "PiP",
-            title: `PiP, your assistant${keyHint("core:pip")}`,
-            icon: "pip",
-            badge: "",
-            lit: busy,
-            news: Boolean(busy || pipUnread()),
-            open: pipShown(),
-            toggles: true,
-            onClick: () => {
-                closeSheet();
-                togglePip();
-            },
-        });
-    },
-});
 pinned("extensions", "Extensions", {
     order: SLOTS.rail.extensions,
     render: ({ pin }) =>
@@ -82,9 +57,11 @@ export function drawPin(item, { compact = false, place = false, onPick = null } 
         item.widget !== undefined && saidOf(item.widget).short
             ? html`<span class="widget-mark"><${Short} id=${item.widget} /></span>`
             : item.iconPath !== undefined
-              ? html`<${Icon} path=${item.iconPath} size=${compact ? 16 : 18} />`
+              ? html`<${Icon} path=${item.iconPath} size=${compact ? 16 : place ? 19 : 18} />`
               : html`<${Icon} name=${item.icon} size=${compact ? 16 : 18} />`;
     const named = item.id.startsWith("core:") ? `rail-${item.id.slice(5)}` : "rail-ext";
+    // Existing public selector and accessible name for the shipped navigation entry.
+    const assistant = place && item.id === "core:assistant";
     const ariaLabel = [
         item.title,
         item.badge,
@@ -108,21 +85,15 @@ export function drawPin(item, { compact = false, place = false, onPick = null } 
         data-nav=${place ? item.id.replace(/^core:/, "") : undefined}
         data-state=${railState(item.open, Boolean(item.badge || item.news || item.alert))}
         title=${item.title}
-        aria-label=${ariaLabel}
+        data-assistant-trigger=${assistant ? "rail" : undefined}
+        aria-label=${assistant ? "Assistant: tap to open, hold to talk" : ariaLabel}
         aria-pressed=${item.toggles ? item.open : undefined}
         onFocus=${scrollFocusedIntoView}
-        onPointerDown=${(event) => {
-            item.onPointerDown?.(event);
-
-            if (item.id === "core:pip") {
-                startTouchHold(event, {
-                    onBeforeStart: () => {
-                        onPick?.();
-                        closeSheet();
-                    },
-                });
-            }
-        }}
+        onPointerDown=${(event) =>
+            item.onPointerDown?.(event, () => {
+                onPick?.();
+                closeSheet();
+            })}
         onClick=${() => {
             onPick?.();
             item.onClick();

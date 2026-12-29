@@ -1311,6 +1311,7 @@ A row in the menu. It goes in the App group by default.
 type LauncherSpec = Action & {
     available?: () => boolean;
     getLabel?: () => string;
+    getHint?: () => string;
     keyLabel?: string;
     runKey?: () => void;
     overPage?: boolean;
@@ -1336,6 +1337,7 @@ Since 0.14.0 · Stable
 An action in the launcher.
 
 - `available`, `getLabel` (since 0.38.0 · experimental): whether to offer the action now, and its current label.
+- `getHint` (since 0.38.0 · experimental): a key hint to show when there is no assigned key. It does not bind a key.
 - `keyLabel`, `runKey`, `overPage` (since 0.38.0 · experimental): the label in Keyboard shortcuts, a different keyboard action and whether the key stays with the app over a remote page.
 - `listed` (since 0.38.0 · experimental): with `false`, the launcher shows no row for it. Its `slash` command and its key work.
 - `slash` (since 0.38.0 · experimental): a local command, without a leading slash. It cannot replace app commands, server commands or prompt templates. Removing the action removes its command.
@@ -2530,11 +2532,17 @@ interface PipService {
         board: boolean;
         busy: boolean;
         news: boolean;
+        assistant: boolean;
+        shortcut: string;
+        dictation: boolean;
     }>;
     subscribe(run: () => void): () => void;
     open(): void;
     toggle(): void;
     close(): void;
+    assistant(): void;
+    setup(): void;
+    hold(event: PointerEvent): void;
     say(words: string): Promise<PipAskResult>;
 }
 ```
@@ -2546,6 +2554,9 @@ The app's service `core:pip`. `get()` gives the same frozen object until a fact 
 - `available`: this person has a PiP now. It is the owner's, while its module runs.
 - `open`, `board`: it shows, and it is in the session's place rather than the corner.
 - `busy`, `news`: it works, or said something that the person did not see.
+- `assistant`, `shortcut`, `dictation`: whether Assistant mode is on, its shortcut as space-separated key names, and whether local dictation works here.
+- `assistant()` opens the voice screen, never listening. `setup()` opens its setup in Pocket Models, without starting a download.
+- `hold(event)`: only in a rail item's `press`, with the event it received. The app handles the entire touch gesture, including release and cancellation. It gives no sound or microphone to the module.
 - `say(words)`: sends the words that the person typed after this module's own command, exactly as they are, as the person's message. Call it in the `run` of a launcher action's `slash`, before any `await`. Any other text goes with [`pocket.pip.ask`](#pocketpip), which says where it came from.
 
 ### `SessionListService`
@@ -2841,6 +2852,71 @@ type PipMark = ViewData<
 Since 0.38.0 · Experimental
 
 What the point [`core:pip-mark`](../points.md#pip) gives the mark in the corner. `label` says it in words, and `hint` has the key that opens PiP, for a tooltip.
+
+### `SettingsRow`
+
+```ts
+type SettingsRow = {
+    readonly model: Readonly<{
+        section: "app" | "shortcuts" | "window" | "placement" | "passages" | "conversation";
+        enabled?: boolean;
+        shortcut?: string;
+        keyboard?: boolean;
+        dictation?: boolean;
+        speech?: string | null;
+        place?: "floating" | "board";
+    }>;
+    readonly actions: Readonly<{
+        toggle?(): void;
+        setup?(): void;
+        place?(value: "floating" | "board"): void;
+    }>;
+    readonly parts: Readonly<Partial<Record<"Shortcut" | "Speech" | "Chords", FunctionComponent>>>;
+};
+```
+
+Since 0.38.0 · Experimental
+
+One row of `core:settings`. Only this row's section, available choices and host controls are supplied. See [PiP](../points.md#pip).
+
+### `PassageAction`
+
+```ts
+type PassageAction = ViewData<
+    { conversationId: number | null; key: number },
+    { askPip?(): void; dismiss(): void },
+    never
+>;
+```
+
+Since 0.38.0 · Experimental
+
+A `core:passage` button for the current selection. No selection text, author or draft. See [PiP](../points.md#pip).
+
+### `AssistantSetup`
+
+```ts
+type AssistantSetup = {
+    readonly model: Readonly<{
+        state: "checking" | "unavailable" | "working" | "failed" | "local" | "ready" | "missing";
+        hush: boolean;
+        voice: boolean;
+        percent: number;
+        failed: string | null;
+        update: string | null;
+        speech: boolean;
+        keys: readonly string[];
+    }>;
+    readonly actions: Readonly<{ change?(): void; try?(): void }>;
+    readonly parts: Readonly<
+        Partial<Record<"Setup" | "Steps" | "Issue" | "Speech", FunctionComponent>>
+    >;
+};
+```
+
+Since 0.38.0 · Experimental
+
+The owner's `core:assistant-setup` card. Render each offered part except optional `Speech` exactly once. See [PiP](../points.md#pip).
 
 ### `PipStrip`
 
